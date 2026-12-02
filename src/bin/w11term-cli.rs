@@ -54,6 +54,7 @@ struct Invocation {
 enum SuccessCheck {
     Command,
     SshGroup,
+    OomEvidence,
 }
 
 impl Invocation {
@@ -395,7 +396,7 @@ async fn main() -> ExitCode {
             "w11term-cli [--pid PID] ssh-health-history --pane ID [--connection-generation N] [--output-file PATH]"
         );
         println!(
-            "w11term-cli [--pid PID] ssh-health-record --pane ID --seconds SECONDS [--connection-generation N] [--output-file PATH]"
+            "w11term-cli [--pid PID] ssh-health-record --pane ID --seconds SECONDS [--connection-generation N] [--output-file PATH] [--oom-evidence-file PATH]"
         );
         println!(
             "w11term-cli [--pid PID] ssh-descriptor-record --pane ID --connection-generation N --process-pid PID --process-start-ticks N --seconds SECONDS [--output-file PATH]"
@@ -584,6 +585,12 @@ fn cli_exit_code(reply: &Reply, success_check: Option<SuccessCheck>) -> ExitCode
             ExitCode::SUCCESS
         } else {
             ExitCode::from(2)
+        };
+    }
+    if success_check == SuccessCheck::OomEvidence {
+        return match result["oom_evidence"]["status"].as_str() {
+            Some("saved" | "no-recorded-increase") => ExitCode::SUCCESS,
+            _ => ExitCode::FAILURE,
         };
     }
     let Some(run) = result.get("run") else {

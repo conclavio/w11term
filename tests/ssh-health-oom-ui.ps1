@@ -134,16 +134,27 @@ try {
     $sampled = Join-Path $fixture 'oom-record-sampled'
     [IO.File]::WriteAllText((Join-Path $fixture 'health-mode'), 'oom-record')
     $timed = Join-Path $State 'oom-timed.json'
+    $autoBundle = Join-Path $State 'recorded incident.w11oom'
     $recordingArgs = @('--pid',"$($app.Id)",'ssh-health-record','--pane',"$pane",
-        '--connection-generation',"$generation",'--seconds','5','--output-file',('"' + $timed + '"'))
+        '--connection-generation',"$generation",'--seconds','5','--output-file',('"' + $timed + '"'),
+        '--oom-evidence-file',('"' + $autoBundle + '"'))
     $recordingOutput = Join-Path $State 'recording.json'
     $recording = Start-Process -FilePath $Cli -ArgumentList $recordingArgs -WindowStyle Hidden -PassThru -RedirectStandardOutput $recordingOutput
     $null = Wait-Until 'the recording captured its first count' { Test-Path -LiteralPath $sampled }
     Set-Sample $boot 105 18
     if (!$recording.WaitForExit(20000)) { throw 'The timed recording did not return' }
     $recordingReply = Get-Content -Raw -LiteralPath $recordingOutput | ConvertFrom-Json
-    if (!$recordingReply.ok -or $recordingReply.result.successful_samples -ne 2 -or ![IO.File]::Exists($timed)) {
+    if ($recording.ExitCode -ne 0 -or !$recordingReply.ok -or $recordingReply.result.successful_samples -ne 2 -or
+        ![IO.File]::Exists($timed) -or $recordingReply.result.oom_evidence.status -cne 'saved' -or
+        $recordingReply.result.oom_evidence.path -cne $autoBundle -or $recordingReply.result.oom_evidence.oom_increase.kills -ne 6) {
         throw "Timed OOM recording failed: $($recordingReply | ConvertTo-Json -Compress)"
+    }
+    $automatic = & $Cli unpack-ssh-oom-evidence $autoBundle --output-dir (Join-Path $State 'automatic evidence') | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$automatic.ok -or $automatic.result.evidence.seconds_before_latest_interval -ne 0 -or
+        [IO.File]::ReadAllText($automatic.result.journal_file) -notlike '*Out of memory: Killed process 891*' -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($automatic.result.history_file)) -cne
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($timed))) {
+        throw 'The timed command did not bundle the captured journal and exact saved history'
     }
     $timedReport = Get-Content -Raw -LiteralPath $timed | ConvertFrom-Json
     $timedIncreases = @($timedReport.buckets | Where-Object oom_increase)
@@ -154,6 +165,13 @@ try {
     if ($LASTEXITCODE -ne 0 -or $check.outcome -cne 'passed' -or $check.observed_kills -ne 6 -or
         $check.first_sample.oom_kills_since_boot -ne 12 -or $check.last_sample.oom_kills_since_boot -ne 18) {
         throw "Unexpected recorded OOM budget: $($check | ConvertTo-Json -Depth 6 -Compress)"
+    }
+    $quietBundle = Join-Path $State 'quiet evidence.w11oom'
+    $quiet = Control @('ssh-health-record','--pane',"$pane",'--connection-generation',"$generation",
+        '--seconds','5','--oom-evidence-file',$quietBundle)
+    if ($quiet.oom_evidence.status -cne 'no-recorded-increase' -or $quiet.successful_samples -ne 2 -or
+        !$quiet.history -or [IO.File]::Exists($quietBundle)) {
+        throw "A quiet recording did not retain its history without a bundle: $($quiet | ConvertTo-Json -Compress)"
     }
 
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
@@ -317,6 +335,26 @@ try {
         if ($LASTEXITCODE -ne 1 -or $failure.ok -or $failure.error -notlike $case.Error -or [IO.File]::Exists($rejected)) {
             throw "The invalid capture was accepted: $($failure | ConvertTo-Json -Compress)"
         }
+    }
+
+    [IO.File]::Delete($sampled)
+    [IO.File]::WriteAllText((Join-Path $fixture 'oom-journal-boot'), '9bad41f738254cc5b7e928eba53a1699')
+    Set-Sample $boot 200 18
+    $preserved = Join-Path $State 'preserved history.json'
+    $failedBundle = Join-Path $State 'unavailable journal.w11oom'
+    $failedOutput = Join-Path $State 'failed-evidence.json'
+    $failedArgs = @('--pid',"$($app.Id)",'ssh-health-record','--pane',"$pane",
+        '--connection-generation',"$generation",'--seconds','5','--output-file',('"' + $preserved + '"'),
+        '--oom-evidence-file',('"' + $failedBundle + '"'))
+    $recording = Start-Process -FilePath $Cli -ArgumentList $failedArgs -WindowStyle Hidden -PassThru -RedirectStandardOutput $failedOutput
+    $null = Wait-Until 'the failure-path recording captured its first count' { Test-Path -LiteralPath $sampled }
+    Set-Sample $boot 205 19
+    if (!$recording.WaitForExit(20000)) { throw 'The failed journal capture did not return' }
+    $partial = Get-Content -Raw -LiteralPath $failedOutput | ConvertFrom-Json
+    if ($recording.ExitCode -ne 1 -or !$partial.ok -or $partial.result.oom_evidence.status -cne 'failed' -or
+        !$partial.result.oom_evidence.error -or $partial.result.history_path -cne $preserved -or
+        ![IO.File]::Exists($preserved) -or [IO.File]::Exists($failedBundle)) {
+        throw "A journal failure did not preserve the completed history: $($partial | ConvertTo-Json -Compress)"
     }
 
     Close-FixtureApp $app

@@ -182,7 +182,7 @@ fn increases(history: &SavedHistory) -> impl Iterator<Item = (u64, OomIncrease)>
     })
 }
 
-fn latest_increase(history: &SavedHistory) -> Option<(u64, OomIncrease)> {
+pub(crate) fn latest_increase(history: &SavedHistory) -> Option<(u64, OomIncrease)> {
     increases(history).max_by_key(|(_, increase)| increase.observed_at)
 }
 

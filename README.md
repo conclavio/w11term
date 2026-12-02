@@ -1062,6 +1062,8 @@ From the recording viewer, choose **Compare with saved SSH Health history…** t
 
 Use `w11term-cli ssh-health-record --pane ID --seconds 30 --output-file health.json` to record from a script. [Timed SSH Health recordings](CONTROL.md#record-ssh-health-for-a-fixed-duration)
 
+Add `--oom-evidence-file incident.w11oom` to save the latest recorded OOM increase and its kernel journal in the same run. [Timed SSH Health recordings](CONTROL.md#record-ssh-health-for-a-fixed-duration)
+
 Use `w11term-cli compare-ssh-health-history before.json after.json --changes-only` to compare peak readings and sample coverage across two saved histories. The offline JSON report includes the Windows time and offset of each peak. Add `--format markdown` for a shareable report. [Compare saved SSH Health histories](CONTROL.md#compare-saved-ssh-health-histories)
 
 Expand **Compare OOM kills** to see each capture’s count and sample window. The latest recorded increase can open its kernel journal on a matching SSH pane. The JSON and Markdown reports include both sides’ OOM evidence. [Compare saved SSH Health histories](CONTROL.md#compare-saved-ssh-health-histories)

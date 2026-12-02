@@ -2451,7 +2451,11 @@ Run `w11term-cli ssh-health-record --pane ID --seconds SECONDS [--connection-gen
 
 The reply contains the same history and Windows-offset timestamps as the retained report, plus `successful_samples` and `missed_samples`. With `--output-file`, the CLI saves a new history file and returns `history_path`. Reopen it from Diagnostics or with `w11term --open-health-history PATH`. An unsuccessful first probe or a disconnected or replaced SSH connection ends the request with an error. Later probe failures leave gaps between successful samples, and a missed final sample marks the last retained reading stale. Closing the CLI during collection cancels the recording.
 
-The direct request uses `verb: "ssh-health-record"` with `pane`, `seconds`, optional `connection_generation`, and optional absolute `output_file`.
+Add `--oom-evidence-file incident.w11oom` to include OOM evidence in the same run. After saving or preparing the Health history, w11term uses the original SSH connection to capture the latest recorded increase’s kernel journal and write the bundle. If you also save the history to disk, the bundle contains those same bytes. The two destinations must be separate new files.
+
+The reply’s `oom_evidence.status` is `saved`, `no-recorded-increase`, or `failed`. A saved result includes the bundle path and selected increase. A recording with no observed increase keeps its history and creates no bundle. If the journal or bundle write fails after recording, the response retains the history or its path, includes an error under `oom_evidence`, and the CLI exits 1.
+
+The direct request uses `verb: "ssh-health-record"` with `pane`, `seconds`, optional `connection_generation`, and optional absolute `output_file` and `oom_evidence_file`.
 
 ### Compare saved SSH Health histories
 
