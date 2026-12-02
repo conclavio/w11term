@@ -1370,7 +1370,6 @@ fn health_resources(
                             ))
                         }))
                         .content("Rank processes by major faults")
-                        .into()
                 });
                 StackPanel::new().children((
                     reading.history.memory_overview(),
