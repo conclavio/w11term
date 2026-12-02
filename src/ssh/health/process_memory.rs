@@ -11,7 +11,7 @@ const PROBE: &str = concat!(
 );
 
 mod cgroup;
-pub use cgroup::{CgroupMemory, MemoryValue, ParentCoverage};
+pub use cgroup::{CgroupMemory, LimitMargin, MemoryValue, ParentCoverage};
 const RESIDENT: [(&str, &str); 6] = [
     ("VmRSS", "Resident (RSS)"),
     ("RssAnon", "Anonymous RSS"),
@@ -246,6 +246,57 @@ mod tests {
         ] {
             assert!(parse(format!("{header}{invalid}\nend\n").as_bytes()).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn compares_signed_limit_margins_at_each_group_and_preserves_pressure_zeros() -> Result<()> {
+        let body = concat!(
+            "w11term-health-process-memory-v1\ncgroup.path\tL3RvcC9wYXJlbnQvbGVhZg==\n",
+            "cgroup.memory.current\t10\ncgroup.memory.max\t14\ncgroup.memory.high\t8\n",
+            "cgroup.memory.swap.current\t4\ncgroup.memory.swap.max\t4\n",
+            "cgroup.pressure.some\tavg60=0.50 avg10=1.25 avg300=0.10 total=5000\n",
+            "cgroup.pressure.full\tavg10=NaN avg60=0 avg300=0 total=0\n",
+            "cgroup.pressure.full\tavg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+            "cgroup.parent\t1\ncgroup.parent.memory.current\t95\ncgroup.parent.memory.high\t90\n",
+            "cgroup.parent.memory.max\t96\ncgroup.parent.memory.swap.max\tmax\n",
+            "cgroup.parent\t2\ncgroup.parent.memory.max\t0\ncgroup.parents\tpartial\nend\n",
+        );
+        let memory = parse(body.as_bytes())?;
+        let group = memory.cgroup.unwrap();
+        let margins = group.limit_margins().collect::<Vec<_>>();
+        assert_eq!(
+            margins,
+            [
+                (
+                    "Memory hard limit",
+                    LimitMargin {
+                        path: b"/top/parent",
+                        usage: 95,
+                        limit: 96
+                    }
+                ),
+                (
+                    "Memory high threshold",
+                    LimitMargin {
+                        path: b"/top/parent",
+                        usage: 95,
+                        limit: 90
+                    }
+                ),
+                (
+                    "Swap hard limit",
+                    LimitMargin {
+                        path: b"/top/parent/leaf",
+                        usage: 4,
+                        limit: 4
+                    }
+                ),
+            ]
+        );
+        assert_eq!(group.pressure.some, Some([1.25, 0.50, 0.10]));
+        assert_eq!(group.pressure.full, Some([0.0; 3]));
+        assert_eq!(group.parent_coverage(), Some(ParentCoverage::Partial));
         Ok(())
     }
 }

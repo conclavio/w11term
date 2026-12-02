@@ -1,3 +1,4 @@
+use crate::ssh::health::ResourceStalls;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 
@@ -16,6 +17,12 @@ const EVENTS: [(&str, &str); 5] = [
     ("oom", "OOM events"),
     ("oom_kill", "Processes killed by OOM"),
     ("oom_group_kill", "Group OOM kills"),
+];
+
+const MARGINS: [(&str, &str, &str); 3] = [
+    ("Memory hard limit", "memory.current", "memory.max"),
+    ("Memory high threshold", "memory.current", "memory.high"),
+    ("Swap hard limit", "memory.swap.current", "memory.swap.max"),
 ];
 
 const MAX_PARENTS: usize = 32;
@@ -39,6 +46,13 @@ pub struct ParentMemory {
     sizes: MemorySizes,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct LimitMargin<'a> {
+    pub path: &'a [u8],
+    pub usage: u64,
+    pub limit: u64,
+}
+
 impl ParentMemory {
     pub fn sizes(&self) -> impl Iterator<Item = (&'static str, MemoryValue)> + '_ {
         size_rows(&self.sizes)
@@ -52,6 +66,7 @@ pub struct CgroupMemory {
     events: [Option<u64>; EVENTS.len()],
     parents: Vec<ParentMemory>,
     parent_coverage: Option<ParentCoverage>,
+    pub pressure: ResourceStalls,
 }
 
 impl CgroupMemory {
@@ -75,6 +90,7 @@ impl CgroupMemory {
             events: [None; EVENTS.len()],
             parents: Vec::new(),
             parent_coverage: None,
+            pressure: ResourceStalls::default(),
         })
     }
 
@@ -101,6 +117,8 @@ impl CgroupMemory {
                 .last_mut()
                 .context("Missing cgroup parent row")?;
             record_size(&mut parent.sizes, field, value)?;
+        } else if let Some(scope) = field.strip_prefix("pressure.") {
+            self.pressure.record(scope, value.split_ascii_whitespace());
         } else if let Some(event) = field.strip_prefix("event.") {
             let index = EVENTS
                 .iter()
@@ -159,9 +177,7 @@ impl CgroupMemory {
     }
 
     pub fn tightest_parent_hard_limit(&self) -> Option<(&[u8], u64)> {
-        let index = SIZES
-            .iter()
-            .position(|(name, _, _)| *name == "memory.max")?;
+        let index = size_index("memory.max")?;
         self.parents()
             .filter_map(|(path, parent)| match parent.sizes[index]? {
                 MemoryValue::Bytes(limit) => Some((path, limit)),
@@ -172,6 +188,26 @@ impl CgroupMemory {
 
     pub fn sizes(&self) -> impl Iterator<Item = (&'static str, MemoryValue)> + '_ {
         size_rows(&self.sizes)
+    }
+
+    pub fn limit_margins(&self) -> impl Iterator<Item = (&'static str, LimitMargin<'_>)> + '_ {
+        MARGINS.into_iter().filter_map(|(label, usage, limit)| {
+            let usage_index = size_index(usage)?;
+            let limit_index = size_index(limit)?;
+            let groups = std::iter::once((self.path.as_slice(), &self.sizes))
+                .chain(self.parents().map(|(path, parent)| (path, &parent.sizes)));
+            let closest = groups
+                .filter_map(
+                    |(path, sizes)| match (sizes[usage_index]?, sizes[limit_index]?) {
+                        (MemoryValue::Bytes(usage), MemoryValue::Bytes(limit)) => {
+                            Some(LimitMargin { path, usage, limit })
+                        }
+                        _ => None,
+                    },
+                )
+                .min_by_key(|reading| i128::from(reading.limit) - i128::from(reading.usage))?;
+            Some((label, closest))
+        })
     }
 
     pub fn events(&self) -> impl Iterator<Item = (&'static str, u64)> + '_ {
@@ -187,10 +223,7 @@ fn size_rows(values: &MemorySizes) -> impl Iterator<Item = (&'static str, Memory
 }
 
 fn record_size(sizes: &mut MemorySizes, field: &str, value: &str) -> Result<()> {
-    let index = SIZES
-        .iter()
-        .position(|(name, _, _)| *name == field)
-        .context("Unknown memory cgroup size")?;
+    let index = size_index(field).context("Unknown memory cgroup size")?;
     let size = if value == "max" && SIZES[index].2 {
         MemoryValue::Unlimited
     } else {
@@ -201,4 +234,8 @@ fn record_size(sizes: &mut MemorySizes, field: &str, value: &str) -> Result<()> 
         "Duplicate memory cgroup size"
     );
     Ok(())
+}
+
+fn size_index(field: &str) -> Option<usize> {
+    SIZES.iter().position(|(name, _, _)| *name == field)
 }

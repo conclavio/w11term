@@ -304,6 +304,15 @@ try {
             (Find-Element 'Local memory events') -and (Find-Element 'OOM events') -and
             (Find-Element '3') -and (Find-Element 'Processes killed by OOM')
     }
+    $null = Wait-Until 'pressure and closest margins use the selected group or the applicable parent' {
+        (Find-Element 'Tightest measured limit margins') -and
+            (Find-Element "10.0 MiB below${dot}/system.slice") -and
+            (Find-Element "1.0 MiB below${dot}/system.slice/test-worker.service") -and
+            (Find-Element "At limit${dot}/system.slice") -and
+            (Find-Element 'Cgroup memory pressure') -and
+            (Find-Element "10 s 1.25%${dot}1 min 0.50%${dot}5 min 0.10%") -and
+            (Find-Element "10 s 0.00%${dot}1 min 0.00%${dot}5 min 0.00%")
+    }
     $parentScroll = @{ scroll = $null }
     $null = Wait-Until 'the parent limit control is in view' {
         $parent = Get-NativeExpanderElement 'Parent cgroup limits'

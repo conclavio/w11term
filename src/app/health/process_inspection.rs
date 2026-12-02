@@ -1,10 +1,10 @@
 use super::*;
 use chrono::{DateTime, FixedOffset, Local};
-use std::num::NonZeroU32;
+use std::{cmp::Ordering, num::NonZeroU32};
 use w11term::ssh::health::{
     Target,
     process_io::{IoSnapshot, StorageSample},
-    process_memory::{CgroupMemory, MemoryValue, ParentCoverage, ProcessMemory},
+    process_memory::{CgroupMemory, LimitMargin, MemoryValue, ParentCoverage, ProcessMemory},
     process_threads::ThreadSnapshot,
 };
 
@@ -314,6 +314,16 @@ fn memory_value((label, value): (&'static str, MemoryValue)) -> (&'static str, S
     (label, value)
 }
 
+fn limit_margin((label, reading): (&'static str, LimitMargin<'_>)) -> (&'static str, String) {
+    let difference = reading.usage.abs_diff(reading.limit);
+    let value = match reading.usage.cmp(&reading.limit) {
+        Ordering::Less => format!("{} below", bytes(difference)),
+        Ordering::Equal => "At limit".into(),
+        Ordering::Greater => format!("{} above", bytes(difference)),
+    };
+    (label, format!("{value} · {}", cgroup_path(reading.path)))
+}
+
 fn cgroup_parents(cgroup: &CgroupMemory, expanded: bool, on_change: Callback<bool>) -> View {
     const TITLE: &str = "Parent cgroup limits";
     let Some(coverage) = cgroup.parent_coverage() else {
@@ -386,8 +396,31 @@ fn memory_cgroup_rows(cgroup: &CgroupMemory, parents: View) -> View {
             .map(|(label, value)| (label, value.to_string())),
         "Local memory events unavailable",
     );
+    let margins = section(
+        "Tightest measured limit margins",
+        cgroup.limit_margins().map(limit_margin),
+        "No finite limits with measured usage",
+    );
+    let pressure = section(
+        "Cgroup memory pressure",
+        [
+            ("Some memory stalls", cgroup.pressure.some),
+            ("Full memory stalls", cgroup.pressure.full),
+        ]
+        .into_iter()
+        .filter_map(|(label, averages)| {
+            let [short, medium, long] = averages?;
+            Some((
+                label,
+                format!("10 s {short:.2}% · 1 min {medium:.2}% · 5 min {long:.2}%"),
+            ))
+        }),
+        "Cgroup memory pressure unavailable",
+    );
     StackPanel::new().keyed_children(
         rows.into_iter()
+            .chain(margins)
+            .chain(pressure)
             .chain(std::iter::once(KeyedView::new("parents", parents)))
             .chain(events),
     )

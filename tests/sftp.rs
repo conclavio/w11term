@@ -1262,8 +1262,10 @@ impl server::Handler for Peer {
                         "cgroup.path\tL3N5c3RlbS5zbGljZS90ZXN0LXdvcmtlci5zZXJ2aWNl\n",
                         "cgroup.memory.current\t15728640\ncgroup.memory.high\t16777216\ncgroup.memory.max\tmax\n",
                         "cgroup.memory.swap.current\t0\ncgroup.event.oom\t3\ncgroup.event.oom_kill\t0\n",
+                        "cgroup.pressure.some\tavg10=1.25 avg60=0.50 avg300=0.10 total=1200\n",
+                        "cgroup.pressure.full\tavg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
                         "cgroup.parent\t1\ncgroup.parent.memory.current\t23068672\n",
-                        "cgroup.parent.memory.max\t33554432\ncgroup.parent.memory.swap.max\t0\n",
+                        "cgroup.parent.memory.max\t33554432\ncgroup.parent.memory.swap.current\t0\ncgroup.parent.memory.swap.max\t0\n",
                         "cgroup.parents\tmount-root\nend\n",
                     )
                 } else {
