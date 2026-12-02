@@ -1,5 +1,5 @@
 use super::{text_draft::TextDraft, *};
-use crate::app::text_diff::{Difference, merge_file};
+use crate::app::text_diff::{Difference, MergePlan, plan_file_merge};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -30,9 +30,16 @@ impl Review {
         Self::from_draft(read_saved_copy(path, base)?, original, false)
     }
 
+    #[cfg(test)]
     pub(super) fn merge(original: &str, current: &str, draft: &str) -> Result<Self> {
-        let merged = merge_file(original, current, draft)?;
-        Self::from_draft(TextDraft::new(&merged), current, true)
+        Self::resolved(
+            current,
+            &plan_file_merge(original, current, draft)?.render(&[])?,
+        )
+    }
+
+    pub(super) fn resolved(current: &str, text: &str) -> Result<Self> {
+        Self::from_draft(TextDraft::new(text), current, true)
     }
 
     fn from_draft(draft: TextDraft, original: &str, merged: bool) -> Result<Self> {
@@ -96,6 +103,22 @@ impl Review {
     }
 }
 
+pub(super) enum MergeCandidate {
+    Ready(Review),
+    Conflicts(MergePlan),
+}
+
+impl MergeCandidate {
+    pub(super) fn prepare(original: &str, current: &str, draft: &str) -> Result<Self> {
+        let plan = plan_file_merge(original, current, draft)?;
+        if plan.conflicts.is_empty() {
+            Ok(Self::Ready(Review::resolved(current, &plan.render(&[])?)?))
+        } else {
+            Ok(Self::Conflicts(plan))
+        }
+    }
+}
+
 fn read_saved_copy(path: &Path, mut base: TextDraft) -> Result<TextDraft> {
     let saved = w11term::sftp::local_preview_text(path, &TransferCancel::default())?;
     // VS Code may normalize EOLs or drop the BOM on save. Apply changes using
@@ -115,6 +138,10 @@ pub enum Update {
     Refreshed {
         current: String,
         review: Arc<Review>,
+    },
+    Conflicts {
+        current: String,
+        plan: Arc<MergePlan>,
     },
     Cancelled,
 }
@@ -257,10 +284,15 @@ impl Recovery {
     }
 
     pub(super) fn review(self, copy: PathBuf) -> Result<Update> {
-        let review = self.read(&copy)?;
-        Ok(Update::Reviewed {
-            copy,
-            review: Arc::new(review),
+        Ok(match self.read(&copy)? {
+            MergeCandidate::Ready(review) => Update::Reviewed {
+                copy,
+                review: Arc::new(review),
+            },
+            MergeCandidate::Conflicts(plan) => Update::Conflicts {
+                current: self.original,
+                plan: Arc::new(plan),
+            },
         })
     }
 
@@ -314,7 +346,7 @@ impl Recovery {
         Ok(catalog)
     }
 
-    fn read(&self, path: &Path) -> Result<Review> {
+    fn read(&self, path: &Path) -> Result<MergeCandidate> {
         let draft = path
             .parent()
             .filter(|work| work.ends_with(WORK_DIRECTORY))
@@ -334,7 +366,8 @@ impl Recovery {
         );
         let record = self.registered_record(draft)?;
         if record.original_sha256 == self.record.original_sha256 {
-            return Review::read(path, TextDraft::new(&self.original), &self.original);
+            return Review::read(path, TextDraft::new(&self.original), &self.original)
+                .map(MergeCandidate::Ready);
         }
         let base = w11term::sftp::local_preview_text(
             &draft.join(ORIGINAL_FILE),
@@ -346,7 +379,7 @@ impl Recovery {
             "The saved original does not match its recovery record. Open the local copy in VS Code to merge your edits."
         );
         let saved = read_saved_copy(path, TextDraft::new(&base))?;
-        Review::merge(&base, &self.original, &saved.contents())
+        MergeCandidate::prepare(&base, &self.original, &saved.contents())
             .context("Open the local copy in VS Code if the edits need a manual merge")
     }
 
@@ -520,12 +553,16 @@ mod tests {
             "keep\r\nunsaved in editor\nlast\r\n"
         );
         fs::write(&path, "keep\nnew\nlast\n")?;
-        let review = target(original)?.read(&path)?;
+        let MergeCandidate::Ready(review) = target(original)?.read(&path)? else {
+            panic!("expected a direct review");
+        };
         assert_eq!(review.draft.contents(), "\u{feff}keep\r\nnew\nlast\r\n");
         assert!(review.changed);
         assert!(!review.merged);
         let competing = original.replace("\r\n", "\n");
-        let merged = target(&competing)?.read(&path)?;
+        let MergeCandidate::Ready(merged) = target(&competing)?.read(&path)? else {
+            panic!("expected a clean merge");
+        };
         assert!(merged.merged);
         assert_eq!(merged.draft.contents(), "\u{feff}keep\nnew\nlast\n");
         assert_eq!(fs::read_to_string(&path)?, "keep\nnew\nlast\n");

@@ -7,53 +7,153 @@ struct FileEdit<'a> {
     after: Vec<&'a str>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Draft,
+    Remote,
+}
+
+pub struct Conflict {
+    pub original_lines: Range<usize>,
+    pub original: String,
+    pub draft: String,
+    pub remote: String,
+}
+
+#[derive(Default)]
+pub struct MergePlan {
+    parts: Vec<Part>,
+    pub conflicts: Vec<Conflict>,
+}
+
+enum Part {
+    Text(String),
+    Conflict(usize),
+}
+
+impl MergePlan {
+    fn push(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        match self.parts.last_mut() {
+            Some(Part::Text(previous)) => previous.push_str(text),
+            _ => self.parts.push(Part::Text(text.into())),
+        }
+    }
+
+    pub(in crate::app) fn render(&self, choices: &[Option<Side>]) -> Result<String> {
+        ensure!(
+            choices.len() == self.conflicts.len() && choices.iter().all(Option::is_some),
+            "Choose a version for every conflicting section"
+        );
+        let mut merged = String::new();
+        for part in &self.parts {
+            let text = match part {
+                Part::Text(text) => text,
+                Part::Conflict(index) => match choices[*index] {
+                    Some(Side::Draft) => &self.conflicts[*index].draft,
+                    Some(Side::Remote) => &self.conflicts[*index].remote,
+                    None => unreachable!("all conflict choices were checked before rendering"),
+                },
+            };
+            merged.push_str(text);
+        }
+        Ok(merged)
+    }
+}
+
 /// Merge two sets of line edits against a common baseline. The caller
 /// normalizes the saved copy with the editor's existing line ending rules.
-pub(in crate::app) fn merge_file(original: &str, remote: &str, saved: &str) -> Result<String> {
+pub(in crate::app) fn plan_file_merge(
+    original: &str,
+    remote: &str,
+    saved: &str,
+) -> Result<MergePlan> {
     const BOM: char = '\u{feff}';
     let base = original.strip_prefix(BOM).unwrap_or(original);
     let current = remote.strip_prefix(BOM).unwrap_or(remote);
     let local = saved.strip_prefix(BOM).unwrap_or(saved);
+    let mut plan = MergePlan::default();
     if local == base || local == current {
-        return Ok(remote.to_owned());
+        plan.push(remote);
+        return Ok(plan);
     }
-    let mut text = String::with_capacity(remote.len().max(saved.len()));
     if remote.starts_with(BOM) {
-        text.push(BOM);
+        plan.push("\u{feff}");
     }
     if current == base {
-        text.push_str(local);
-        return Ok(text);
+        plan.push(local);
+        return Ok(plan);
     }
-    let mut edits = file_edits(base, current)?;
-    edits.extend(file_edits(base, local)?);
-    edits.sort_unstable_by_key(|edit| (edit.before.start, edit.before.end));
+    let mut edits: Vec<_> = file_edits(base, current)?
+        .into_iter()
+        .map(|edit| (Side::Remote, edit))
+        .chain(
+            file_edits(base, local)?
+                .into_iter()
+                .map(|edit| (Side::Draft, edit)),
+        )
+        .collect();
+    edits.sort_unstable_by_key(|(_, edit)| (edit.before.start, edit.before.end));
 
     let lines = LineFormat::File.lines(base);
     let mut cursor = 0;
-    let mut previous: Option<FileEdit<'_>> = None;
-    for edit in edits {
-        if let Some(prior) = &previous
-            && prior.before == edit.before
-            && prior.after == edit.after
-        {
-            continue;
+    let mut edits = edits.into_iter().peekable();
+    while let Some(first) = edits.next() {
+        let mut range = first.1.before.clone();
+        let mut section = vec![first];
+        // Join transitive overlaps. Insertions at the same gap conflict with
+        // each other, while insertions at the boundary of a change compose.
+        while let Some((_, edit)) = edits.peek() {
+            if edit.before.start >= range.end && !(range.is_empty() && edit.before == range) {
+                break;
+            }
+            range.end = range.end.max(edit.before.end);
+            section.push(edits.next().unwrap());
         }
-        ensure!(
-            edit.before.start >= cursor
-                && previous
-                    .as_ref()
-                    .is_none_or(|prior| prior.before != edit.before),
-            "The remote file and draft overlap near original line {}",
-            edit.before.start + 1
-        );
+        for line in &lines[cursor..range.start] {
+            plan.push(line);
+        }
+        let original = lines[range.clone()].concat();
+        let remote = project(&lines, &range, &section, Side::Remote);
+        let draft = project(&lines, &range, &section, Side::Draft);
+        if remote == original {
+            plan.push(&draft);
+        } else if draft == original || draft == remote {
+            plan.push(&remote);
+        } else {
+            plan.parts.push(Part::Conflict(plan.conflicts.len()));
+            plan.conflicts.push(Conflict {
+                original_lines: range.clone(),
+                original,
+                draft,
+                remote,
+            });
+        }
+        cursor = range.end;
+    }
+    for line in &lines[cursor..] {
+        plan.push(line);
+    }
+    Ok(plan)
+}
+
+fn project(
+    lines: &[&str],
+    range: &Range<usize>,
+    edits: &[(Side, FileEdit<'_>)],
+    side: Side,
+) -> String {
+    let mut cursor = range.start;
+    let mut text = String::new();
+    for (_, edit) in edits.iter().filter(|(source, _)| *source == side) {
         text.extend(lines[cursor..edit.before.start].iter().copied());
         text.extend(edit.after.iter().copied());
         cursor = edit.before.end;
-        previous = Some(edit);
     }
-    text.extend(lines[cursor..].iter().copied());
-    Ok(text)
+    text.extend(lines[cursor..range.end].iter().copied());
+    text
 }
 
 fn file_edits<'a>(base: &'a str, after: &'a str) -> Result<Vec<FileEdit<'a>>> {
@@ -64,10 +164,22 @@ fn file_edits<'a>(base: &'a str, after: &'a str) -> Result<Vec<FileEdit<'a>>> {
     );
     let mut edits = Vec::new();
     let mut finish = |start: (usize, usize), end: (usize, usize)| {
-        if start != end {
+        if start == end {
+            return;
+        }
+        let before = start.0..end.0;
+        let after = &sections.after[start.1..end.1];
+        if before.len() > 1 && before.len() == after.len() {
+            // Equal-length replacements let adjacent lines be resolved
+            // independently without guessing the pairing of added lines.
+            edits.extend(before.zip(after).map(|(line, &text)| FileEdit {
+                before: line..line + 1,
+                after: vec![text],
+            }));
+        } else {
             edits.push(FileEdit {
-                before: start.0..end.0,
-                after: sections.after[start.1..end.1].to_vec(),
+                before,
+                after: after.to_vec(),
             });
         }
     };
@@ -101,6 +213,10 @@ fn file_edits<'a>(base: &'a str, after: &'a str) -> Result<Vec<FileEdit<'a>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn merge_file(original: &str, remote: &str, saved: &str) -> Result<String> {
+        plan_file_merge(original, remote, saved)?.render(&[])
+    }
 
     #[test]
     fn merges_multiple_disjoint_edits_and_preserves_current_remote_format() -> Result<()> {
@@ -148,6 +264,43 @@ mod tests {
                 assert_eq!(text, after, "from {before:?}");
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn resolves_sections_independently_and_keeps_adjacent_uncontested_edits() -> Result<()> {
+        let original = "one\r\nadjacent\nmiddle\rtwo\nend";
+        let remote = "remote one\r\nremote adjacent\nmiddle\rremote two\nend";
+        let draft = "draft one\r\nadjacent\nmiddle\rdraft two\nend";
+        let plan = plan_file_merge(original, remote, draft)?;
+        assert_eq!(plan.conflicts.len(), 2);
+        assert_eq!(plan.conflicts[0].original_lines, 0..1);
+        assert_eq!(plan.conflicts[0].original, "one\r\n");
+        assert_eq!(plan.conflicts[1].original_lines, 3..4);
+        assert!(plan.render(&[Some(Side::Draft), None]).is_err());
+        assert_eq!(
+            plan.render(&[Some(Side::Draft), Some(Side::Remote)])?,
+            "draft one\r\nremote adjacent\nmiddle\rremote two\nend"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn joins_transitive_conflicts_and_handles_insertions_and_deletions() -> Result<()> {
+        let original = "a\nb\nc\nd\ne\nf\n";
+        let remote = "a\nremote first\nd\nremote final\nf\n";
+        let draft = "a\nb\ndraft\nf\n";
+        let plan = plan_file_merge(original, remote, draft)?;
+        assert_eq!(plan.conflicts.len(), 1);
+        assert_eq!(plan.conflicts[0].original_lines, 1..5);
+        assert_eq!(plan.render(&[Some(Side::Remote)])?, remote);
+        assert_eq!(plan.render(&[Some(Side::Draft)])?, draft);
+        let plan = plan_file_merge("a\nb\n", "a\n", "a\nreplacement\n")?;
+        assert!(plan.conflicts[0].remote.is_empty());
+        assert_eq!(plan.render(&[Some(Side::Remote)])?, "a\n");
+        let plan = plan_file_merge("a\nb\n", "a\nR\nb\n", "a\nD\nb\n")?;
+        assert_eq!(plan.conflicts[0].original_lines, 1..1);
+        assert_eq!(plan.render(&[Some(Side::Draft)])?, "a\nD\nb\n");
         Ok(())
     }
 }

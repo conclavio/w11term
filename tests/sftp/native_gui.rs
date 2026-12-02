@@ -6979,7 +6979,7 @@ async fn native_sftp_editor_saves_explicitly_and_recovers_a_conflicting_draft() 
     );
     assert_eq!(
         fs::read(folder.join("draft 雪.ini")).unwrap(),
-        "\u{feff}pilot=two\r\nspeed=fast\nlabel=雪".as_bytes()
+        "\u{feff}pilot=two\r\nspeed=peer\nlabel=remote".as_bytes()
     );
     assert_eq!(
         fs::read(generated.join("pilot 雪.ini")).unwrap(),

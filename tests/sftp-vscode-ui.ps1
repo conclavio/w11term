@@ -115,20 +115,23 @@ try {
     Click-Work ('Recover VS Code copy' + [char]0x2026)
     Select-WorkingCopy $copy -Stale
     Click-Work ('Merge copy' + [char]0x2026)
-    $null = Wait-Until 'overlapping changes leave the copy and remote file available' {
-        (Editor-Status) -like '*overlap*' -and !(Find-Element 'Upload reviewed changes' $button)
+    $null = Wait-Until 'overlapping changes open the resolver for the saved copy' {
+        (Find-Element 'Use draft' $button) -and !(Find-Element 'Upload reviewed changes' $button)
     }
+    Click-Work 'Cancel merge'
     Browse-WorkingCopy $copy
-    $null = Wait-Until 'the restarted editor refuses recovery against changed remote text' {
-        (Editor-Status) -like '*overlap*' -and
-            !(Find-Element 'Upload reviewed changes' $button)
+    Click-Work 'Use remote'
+    Click-Work 'Review resolved changes'
+    $null = Wait-Until 'using the current remote version offers no upload' {
+        $upload = Find-Element 'Upload reviewed changes' $button
+        (Find-Element 'The merge leaves the current remote file unchanged.') -and $upload -and !$upload.Current.IsEnabled
     }
     if ([IO.File]::ReadAllText($remote) -cne "competing edit before recovery`n" -or
         [IO.File]::ReadAllText($copy) -cne "#!/bin/sh`nreviewed command`nlast`n") {
-        throw 'Rejected recovery modified the remote file or working copy'
+        throw 'Resolving the working copy modified one of the input files'
     }
 
-    Click-Work 'Back to editor'
+    Click-Work 'Use in editor'
     Click-Work ('Discard draft' + [char]0x2026)
     Click-Work 'Discard draft'
     [IO.File]::WriteAllBytes($remote, $current)

@@ -5,7 +5,7 @@ use std::{
 };
 
 mod merge;
-pub(super) use merge::merge_file;
+pub(super) use merge::{MergePlan, Side, plan_file_merge};
 
 const MAX_ALIGNMENT_CELLS: usize = 1_000_000;
 const MAX_CHANGED_LINES: usize = 256;

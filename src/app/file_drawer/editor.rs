@@ -1,5 +1,13 @@
-use super::{text_draft::TextDraft, vscode::CopyAction, *};
+use super::{
+    text_draft::TextDraft,
+    vscode::{CopyAction, MergeCandidate},
+    *,
+};
+use crate::app::text_diff::{MergePlan, Side};
 use std::cell::OnceCell;
+
+mod conflict;
+use conflict::Resolution;
 
 pub(super) struct Editor {
     id: u64,
@@ -36,6 +44,7 @@ enum Mode {
         selected: Option<usize>,
     },
     Review(Arc<vscode::Review>),
+    Resolve(Box<Resolution>),
 }
 
 #[derive(Clone)]
@@ -51,6 +60,9 @@ pub enum Action {
     BrowseCodeCopy,
     ReviewCode,
     UploadCode,
+    ChooseConflict(Arc<MergePlan>, usize, Side),
+    VisitConflict(Arc<MergePlan>, usize),
+    ReviewResolved,
     UseCodeInEditor,
     Name(String),
     Create,
@@ -91,11 +103,13 @@ impl Editor {
 
     pub(super) fn stash(&mut self) {
         self.open = false;
-        self.mode = if self.working_copy.is_some() {
-            Mode::External
-        } else {
-            Mode::Edit
-        };
+        if !matches!(self.mode, Mode::Resolve(_)) {
+            self.mode = if self.working_copy.is_some() {
+                Mode::External
+            } else {
+                Mode::Edit
+            };
+        }
         self.multiline_ready = false;
         self.native_text.take();
         self.input.take();
@@ -213,6 +227,20 @@ impl Editor {
         if self.open {
             self.status = "Refreshed the remote file and merged the draft.".into();
             self.mode = Mode::Review(review);
+        }
+    }
+
+    fn start_resolution(&mut self, current: String, plan: Arc<MergePlan>) {
+        let previous = std::mem::replace(&mut self.mode, Mode::Edit);
+        self.mode = Mode::Resolve(Box::new(Resolution::new(current, plan, previous)));
+        self.status.clear();
+    }
+
+    fn leave_resolution(&mut self) {
+        if let Mode::Resolve(resolution) = &mut self.mode {
+            self.mode = std::mem::replace(&mut resolution.previous, Mode::Edit);
+            self.status.clear();
+            self.input.take();
         }
     }
 
@@ -395,6 +423,7 @@ impl Editor {
                         StackPanel::new().spacing(8.0).keyed_children(content)
                     }
                     Mode::Review(review) => review.view(),
+                    Mode::Resolve(resolution) => resolution.view(available, message, context),
                     _ => input().clone(),
                 },
             ),
@@ -519,6 +548,14 @@ impl Editor {
                 ),
                 button("Use in editor", available, Action::UseCodeInEditor),
                 button("Back", available, Action::Back),
+            ],
+            Mode::Resolve(resolution) => vec![
+                button(
+                    "Review resolved changes",
+                    available && self.generation == generation && resolution.ready(),
+                    Action::ReviewResolved,
+                ),
+                button("Cancel merge", available, Action::Back),
             ],
             Mode::ConfirmDiscard => {
                 fields.push(KeyedView::new(
@@ -704,6 +741,23 @@ impl FileDrawer {
                     editor.status.clear();
                 }
             }
+            Action::ChooseConflict(plan, index, side) => {
+                if let Mode::Resolve(resolution) = &mut editor.mode
+                    && Arc::ptr_eq(&plan, &resolution.plan)
+                    && resolution.index == index
+                {
+                    resolution.choices[index] = Some(side);
+                }
+            }
+            Action::VisitConflict(plan, index) => {
+                if let Mode::Resolve(resolution) = &mut editor.mode
+                    && Arc::ptr_eq(&plan, &resolution.plan)
+                    && index < resolution.choices.len()
+                {
+                    resolution.index = index;
+                }
+            }
+            Action::Back if matches!(editor.mode, Mode::Resolve(_)) => editor.leave_resolution(),
             Action::Back
                 if matches!(editor.mode, Mode::Review(_)) && editor.working_copy.is_some() =>
             {
@@ -752,6 +806,7 @@ impl FileDrawer {
             | Action::OpenCode
             | Action::RecoverCode
             | Action::BrowseCodeCopy
+            | Action::ReviewResolved
             | Action::ReviewCode => {}
         }
         None
@@ -849,15 +904,35 @@ impl FileDrawer {
                 let recovery = editor.recovery(session, original);
                 Box::new(move || recovery?.review(path))
             }
+            Action::ReviewResolved if editor.generation == self.generation => {
+                let Mode::Resolve(resolution) = &editor.mode else {
+                    return;
+                };
+                if !resolution.ready() {
+                    return;
+                }
+                let plan = resolution.plan.clone();
+                let current = resolution.current.clone();
+                let choices = resolution.choices.clone();
+                Box::new(move || {
+                    let review = vscode::Review::resolved(&current, &plan.render(&choices)?)?;
+                    Ok(vscode::Update::Refreshed {
+                        current,
+                        review: Arc::new(review),
+                    })
+                })
+            }
             _ => return,
         };
         let status = match action {
             Action::RecoverCode => "Finding saved working copies…",
             Action::BrowseCodeCopy => "Choosing a local working copy…",
             Action::ReviewCode => "Reviewing saved changes…",
+            Action::ReviewResolved => "Reviewing the resolved draft…",
             _ => "Opening the local working copy…",
         };
-        editor.start_work(pane, None, status, request, context);
+        let generation = matches!(action, Action::ReviewResolved).then_some(editor.generation);
+        editor.start_work(pane, generation, status, request, context);
     }
 
     pub(super) fn refresh_editor(
@@ -930,11 +1005,18 @@ impl FileDrawer {
             Some(request.generation),
             "Merging the draft…",
             move || {
-                let review = vscode::Review::merge(&request.original, &current, &request.draft)?;
-                Ok(vscode::Update::Refreshed {
-                    current,
-                    review: Arc::new(review),
-                })
+                Ok(
+                    match MergeCandidate::prepare(&request.original, &current, &request.draft)? {
+                        MergeCandidate::Ready(review) => vscode::Update::Refreshed {
+                            current,
+                            review: Arc::new(review),
+                        },
+                        MergeCandidate::Conflicts(plan) => vscode::Update::Conflicts {
+                            current,
+                            plan: Arc::new(plan),
+                        },
+                    },
+                )
             },
             context,
         );
@@ -995,6 +1077,11 @@ impl FileDrawer {
             Ok(vscode::Update::Refreshed { current, review }) => {
                 editor.accept_refresh(current, review);
             }
+            Ok(vscode::Update::Conflicts { current, plan }) => {
+                if editor.generation == self.generation {
+                    editor.start_resolution(current, plan);
+                }
+            }
             Ok(vscode::Update::Cancelled) => editor.status.clear(),
             Err(error) => editor.status = error,
         }
@@ -1024,6 +1111,7 @@ impl FileDrawer {
 
     pub(super) fn detach_editor(&mut self) -> Option<Editor> {
         let mut editor = self.editor.take()?;
+        editor.leave_resolution();
         let tail = editor.changed_connection_message();
         editor.status = match &mut self.pending {
             Some(Pending {

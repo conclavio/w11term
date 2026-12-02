@@ -92,7 +92,10 @@ $merged = $external.Replace('peer','next').Replace('one','two')
 $originalBytes = ([char]0xfeff).ToString() + "pilot=one`r`nspeed=slow`nlabel=$snow"
 $savedBytes = $originalBytes.Replace('slow','fast')
 $externalBytes = $savedBytes.Replace('fast','peer')
-$overlapBytes = $externalBytes.Replace('one','peer')
+$overlapBytes = $externalBytes.Replace('one','peer').Replace("label=$snow", 'label=remote')
+$conflictDraft = $draft.Replace("label=$snow", 'label=local')
+$resolvedBytes = $overlapBytes.Replace('pilot=peer','pilot=two')
+$resolved = $resolvedBytes.TrimStart([char]0xfeff).Replace("`r`n", "`n")
 $latestBytes = $externalBytes.Replace('peer','next')
 $mergedBytes = $latestBytes.Replace('one','two')
 
@@ -143,24 +146,45 @@ try {
     $null = Wait-Draft $draft 'save conflict'
     Check-File $file $externalBytes
 
+    Replace-Word "$snow" 'local'
+    $null = Wait-Draft $conflictDraft 'editing both conflicting lines'
     [IO.File]::WriteAllBytes($file, [Text.Encoding]::UTF8.GetBytes($overlapBytes))
     Refresh-Editor
-    $null = Wait-Until 'refresh reports overlapping changes without replacing the open draft' {
-        $status = By-Id 'sftp-editor-status'
-        $status -and $status.Current.Name.Contains('overlap') -and
+    $null = Wait-Until 'the two conflicts require explicit choices' {
+        $review = Find-Element 'Review resolved changes' $button
+        (Find-Element "Conflict 1 of 2 $([char]0xb7) original line 1") -and
+            (Find-Element 'Draft conflict text') -and (Find-Element 'Remote conflict text') -and
+            $review -and !$review.Current.IsEnabled -and
             !(Find-Element 'Upload reviewed changes' $button)
     }
-    $null = Wait-Draft $draft 'overlapping refresh'
+    Click 'Cancel merge'
+    $null = Wait-Draft $conflictDraft 'cancelling a conflict keeps the original draft'
     Check-File $file $overlapBytes
-    [IO.File]::WriteAllBytes($file, [Text.Encoding]::UTF8.GetBytes($externalBytes))
 
+    Refresh-Editor
+    Click 'Use draft'
+    $null = Wait-Until 'the first choice leaves the other conflict unresolved' {
+        $review = Find-Element 'Review resolved changes' $button
+        (Find-Element 'Draft selected') -and $review -and !$review.Current.IsEnabled
+    }
+    Click 'Close editor'
+    Click 'Resume draft'
+    $null = Wait-Until 'resuming keeps the selected conflict version' { Find-Element 'Draft selected' }
+    Click 'Next conflict'
+    Click 'Use remote'
+    Click 'Review resolved changes'
+    $null = Wait-Until 'both choices enter the standard review' { Find-Element 'Reviewed text differences' }
+    Check-File $file $overlapBytes
+    Click 'Use in editor'
+    $null = Wait-Draft $resolved 'using the resolved review in the editor'
     Click $saveAs
     $field = Wait-Until 'new remote filename' { By-Id 'sftp-editor-filename' }
     $field.GetCurrentPattern($getValue).SetValue($copy)
     Click 'Create file'
     $null = Wait-Until 'new file in refreshed listing' { (Find-Element "Created $copy") -and (Find-Element $copy $button) }
-    Check-File $file $externalBytes
-    Check-File (Join-Path $folder $copy) ($savedBytes.Replace('one','two'))
+    Check-File $file $overlapBytes
+    Check-File (Join-Path $folder $copy) $resolvedBytes
+    [IO.File]::WriteAllBytes($file, [Text.Encoding]::UTF8.GetBytes($externalBytes))
 
     Open-Editor
     $null = Wait-Draft $external 'opening the peer version'
