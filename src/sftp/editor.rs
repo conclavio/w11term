@@ -1,7 +1,38 @@
 use super::*;
 use russh_sftp::protocol::Packet;
+use upload_directory::{Source, open_source};
+use windows::Win32::Storage::FileSystem::{FILE_READ_DATA, FILE_SHARE_READ};
 
 pub(super) const POSIX_RENAME: &str = "posix-rename@openssh.com";
+
+/// Export the bytes of a Windows SFTP editor copy to a new file.
+pub fn export_editor_copy(source: &Path, destination: &Path) -> Result<()> {
+    ensure!(destination.is_absolute(), "Choose an absolute export path");
+    let (parent, filename) = destination
+        .parent()
+        .zip(destination.file_name().and_then(|name| name.to_str()))
+        .context("Choose a name for the exported copy")?;
+    validate_download_name(filename)?;
+    let Source::File(mut source, length) = open_source(source, FILE_READ_DATA, FILE_SHARE_READ)?
+    else {
+        bail!("Choose a regular saved editor copy");
+    };
+    let mut staged =
+        tempfile::NamedTempFile::new_in(parent).context("Staging the editor copy for export")?;
+    ensure!(
+        std::io::copy(&mut source, staged.as_file_mut())? == length,
+        "The saved editor copy changed while exporting"
+    );
+    staged.as_file().sync_all()?;
+    apply_mark_of_the_web(staged.path())?;
+    match staged.persist_noclobber(destination) {
+        Ok(_) => Ok(()),
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            bail!("Choose a new file name. The existing file was kept.")
+        }
+        Err(error) => Err(error.error).context("Publishing the exported editor copy"),
+    }
+}
 
 impl Engine {
     pub(super) async fn save_text(
@@ -177,6 +208,33 @@ impl Engine {
             )
             .await
             .context("Preserving remote file permissions")?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn export_keeps_the_exact_bytes_and_marks_a_new_file_without_replacing_it() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("working copy.txt");
+        let output = directory.path().join("recovered 雪.txt");
+        let original = b"\xff\xfeline\0\r\nlast";
+        fs::write(&source, original)?;
+        export_editor_copy(&source, &output)?;
+        assert_eq!(fs::read(&output)?, original);
+        let mut stream = output.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        assert!(fs::read_to_string(&stream)?.contains("ZoneId=3"));
+
+        fs::write(&source, b"later revision")?;
+        assert!(export_editor_copy(&source, &output).is_err());
+        assert_eq!(fs::read(&output)?, original);
+        assert_eq!(fs::read(&source)?, b"later revision");
+        assert_eq!(fs::read_dir(directory.path())?.count(), 2);
         Ok(())
     }
 }

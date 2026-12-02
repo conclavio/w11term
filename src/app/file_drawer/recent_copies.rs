@@ -12,14 +12,22 @@ pub enum Action {
     Open(Arc<()>, String),
     BrowseLocal(Arc<()>, String),
     BackToFiles(Arc<()>),
-    OpenLocal(Arc<()>, PathBuf),
+    UseLocal(Arc<()>, PathBuf, LocalWork),
     LocalReady(Arc<()>, Result<LocalUpdate, String>),
+}
+
+#[derive(Clone, Copy)]
+pub enum LocalWork {
+    Open,
+    Save,
 }
 
 #[derive(Clone)]
 pub enum LocalUpdate {
     Listed(Arc<Catalog>),
     Opened,
+    Saved(PathBuf),
+    Cancelled,
 }
 
 struct LocalCopies {
@@ -221,17 +229,34 @@ impl LocalCopies {
                 ));
             }
             for copy in &catalog.copies {
-                let path = copy.path.clone();
-                let action = Action::OpenLocal(self.ticket.clone(), path.clone());
-                let name = format!("Open local copy {} in VS Code", path.display());
+                let open =
+                    Action::UseLocal(self.ticket.clone(), copy.path.clone(), LocalWork::Open);
+                let save =
+                    Action::UseLocal(self.ticket.clone(), copy.path.clone(), LocalWork::Save);
+                let name = format!("Open local copy {} in VS Code", copy.path.display());
+                let save_name = format!("Save local copy {} as", copy.path.display());
                 rows.push(KeyedView::new(
                     name.as_str(),
-                    Button::new()
-                        .automation_name(&name)
-                        .horizontal_alignment(HorizontalAlignment::Stretch)
-                        .is_enabled(!opening)
-                        .on_click(context.callback(move |_| message(action.clone())))
-                        .content(format!("{} · Open in VS Code", copy.label)),
+                    Grid::new()
+                        .columns([GridLength::STAR, GridLength::Auto])
+                        .children((
+                            Button::new()
+                                .automation_name(&name)
+                                .horizontal_alignment(HorizontalAlignment::Stretch)
+                                .is_enabled(!opening)
+                                .on_click(context.callback(move |_| message(open.clone())))
+                                .content(format!("{} · Open in VS Code", copy.label)),
+                            Border::new()
+                                .grid_column(1)
+                                .padding(Thickness::new(6.0, 0.0, 0.0, 0.0))
+                                .content(
+                                    Button::new()
+                                        .automation_name(&save_name)
+                                        .is_enabled(!opening)
+                                        .on_click(context.callback(move |_| message(save.clone())))
+                                        .content("Save as…"),
+                                ),
+                        )),
                 ));
             }
             if catalog.limited {
@@ -356,7 +381,7 @@ impl FileDrawer {
                     panel.status.clear();
                 }
             }
-            Action::OpenLocal(ticket, copy) => {
+            Action::UseLocal(ticket, copy, work) => {
                 let Some(panel) = self.recent_copies.as_mut().filter(|panel| !panel.opening) else {
                     return Ok(());
                 };
@@ -369,10 +394,20 @@ impl FileDrawer {
                     return Ok(());
                 };
                 let target = local.target.clone();
+                let owner = crate::input::window().map(|window| window.0 as usize);
                 panel.opening = true;
-                panel.status = "Opening the local copy…".into();
-                queue_local(pane, self.generation, ticket, context, move || {
-                    target.reopen(copy).map(|()| LocalUpdate::Opened)
+                panel.status = match work {
+                    LocalWork::Open => "Opening the local copy…",
+                    LocalWork::Save => "Saving the local copy…",
+                }
+                .into();
+                queue_local(pane, self.generation, ticket, context, move || match work {
+                    LocalWork::Open => target.reopen(copy).map(|()| LocalUpdate::Opened),
+                    LocalWork::Save => {
+                        let owner = owner.context("Window is not ready")?;
+                        let saved = target.save_copy(&copy, owner)?;
+                        Ok(saved.map_or(LocalUpdate::Cancelled, LocalUpdate::Saved))
+                    }
                 });
             }
             Action::LocalReady(ticket, result) => {
@@ -395,6 +430,10 @@ impl FileDrawer {
                     Ok(LocalUpdate::Opened) => {
                         panel.status = "Opened the local copy in VS Code.".into()
                     }
+                    Ok(LocalUpdate::Saved(path)) => {
+                        panel.status = format!("Saved local copy to {}", path.display());
+                    }
+                    Ok(LocalUpdate::Cancelled) => panel.status.clear(),
                     Err(error) => panel.status = error,
                 }
             }

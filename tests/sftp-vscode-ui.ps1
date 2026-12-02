@@ -132,6 +132,24 @@ try {
     [IO.File]::Delete($remote)
     Invoke-SftpFolderAction ('Saved VS Code copies' + [char]0x2026)
     Click-Work "Browse local copies of /shell directory/$name"
+    $exported = Join-Path $State 'recovered copy.sh'
+    $save = "Save local copy $copy as"
+    Click-Work $save
+    $exportDialog = Wait-OwnedDialog 'Save local editor copy'
+    Enter-OpenDialogPath $exportDialog $exported
+    $null = Wait-Until 'cancel the local export' { [FixtureDialog]::ClickButton($exportDialog, 2) }
+    if ([IO.File]::Exists($exported)) { throw 'Cancelling created a destination file' }
+    Click-Work $save
+    $exportDialog = Wait-OwnedDialog 'Save local editor copy'
+    $null = Wait-Until 'enter the new path using the local working filename as the suggestion' {
+        [FixtureDialog]::SetFilename($exportDialog, $exported, $name)
+    }
+    $null = Wait-Until 'confirm the local export' { [FixtureDialog]::ClickButton($exportDialog, 1) }
+    $null = Wait-Until 'the export is saved' { Find-Element "Saved local copy to $exported" }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($exported)) -cne
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($copy))) {
+        throw 'The exported copy differs from the selected saved version'
+    }
     Click-Work "Open local copy $copy in VS Code"
     $null = Wait-Until 'the original local copy reopens even though the remote file is absent' {
         [IO.File]::ReadAllText($trace) -ceq $copy
@@ -141,7 +159,7 @@ try {
         [IO.File]::ReadAllText($trace) -ceq $other
     }
     if ([IO.File]::Exists($remote) -or [IO.File]::ReadAllText($wire) -cne $wireBefore) {
-        throw 'Opening a local working copy contacted the remote file'
+        throw 'Using a local working copy contacted the remote file'
     }
     [IO.File]::WriteAllText($remote, "competing edit before recovery`n", $utf8)
     Click-Work 'Back to saved files'

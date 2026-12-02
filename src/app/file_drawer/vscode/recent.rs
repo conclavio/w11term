@@ -54,6 +54,24 @@ impl LocalTarget {
         Ok(())
     }
 
+    pub(in crate::app::file_drawer) fn save_copy(
+        &self,
+        source: &Path,
+        owner: usize,
+    ) -> Result<Option<PathBuf>> {
+        self.validate(source)?;
+        let Some(selection) = file_picker::pick(
+            owner,
+            file_picker::Purpose::SaveEditorCopy(self.filename.clone()),
+        )?
+        else {
+            return Ok(None);
+        };
+        self.validate(source)?;
+        w11term::sftp::export_editor_copy(source, &selection.path)?;
+        Ok(Some(selection.path))
+    }
+
     fn validate(&self, path: &Path) -> Result<()> {
         let draft = path
             .parent()

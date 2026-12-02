@@ -50,6 +50,7 @@ mod group_upload;
 pub use group_upload::{GroupUploadFile, GroupUploadSet, validate_group_upload_path};
 mod drop_source;
 mod editor;
+pub use editor::export_editor_copy;
 mod file_tail;
 mod log_snapshot;
 pub use file_tail::FileTail;

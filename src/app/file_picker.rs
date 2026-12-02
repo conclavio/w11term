@@ -24,6 +24,7 @@ pub(super) enum Purpose {
     CompareLocalFile,
     CompareLocalFolder,
     RecoverEditorCopy(PathBuf),
+    SaveEditorCopy(String),
     SshConfig(PathBuf),
     DotfilesBundle(PathBuf),
     DotfileFragment(PathBuf),
@@ -1197,6 +1198,14 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
                 let suggested: Vec<u16> = suggestion.encode_utf16().chain(Some(0)).collect();
                 dialog.SetFileName(PCWSTR(suggested.as_ptr()))?;
+                None
+            }
+            Purpose::SaveEditorCopy(suggestion) => {
+                dialog.SetTitle(w!("Save local editor copy"))?;
+                let suggested: Vec<u16> = suggestion.encode_utf16().chain(Some(0)).collect();
+                dialog.SetFileName(PCWSTR(suggested.as_ptr()))?;
+                options &= !FOS_OVERWRITEPROMPT;
+                options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE | FOS_DONTADDTORECENT;
                 None
             }
             Purpose::SaveWindowsZip(suggestion) => {

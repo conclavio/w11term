@@ -539,6 +539,8 @@ If you only remember the host, open **Files → More folder actions → Saved VS
 
 If the remote file was removed, renamed, or has become unreadable, choose **Local copies…** beside that file. Pick a saved version by its Windows-local modification time and size to reopen it in VS Code. This uses the registered Windows working file and does not send an SFTP request.
 
+Choose **Save as…** beside a local version to export its exact saved bytes to a new Windows file. You can then open it in any editor. Export works without VS Code, leaves existing destination files in place, and keeps the same Windows security marking as an SFTP download.
+
 Copies made against older remote contents are marked **Remote file changed**. New handoffs keep the original remote text alongside the working copy in the local application data directory. Choose **Merge copy…** to combine separate edits and resolve overlaps inside w11term. Copies without the original text can be merged manually in VS Code using the displayed path. **Upload reviewed changes** checks the remote file again before replacing it.
 
 Use **Browse…** to select a registered copy directly, including one outside the list. The picker starts in that file's working-copy directory. Open its dated draft folder, then **work**, and select the saved file. Copies created before recovery was added can still be opened directly from **editor-work** in the application data directory.
