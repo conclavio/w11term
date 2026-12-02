@@ -89,6 +89,17 @@ pub enum Request {
         options: crate::ssh::health::log_snapshot::capture::Options,
         output_file: PathBuf,
     },
+    SshHealthOomLog {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<std::num::NonZeroU64>,
+        history_file: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seconds_before_latest_interval: Option<u64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        original_timestamps: bool,
+        output_file: PathBuf,
+    },
     SshHealthServiceRuns {
         pane: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1680,6 +1691,24 @@ impl Registry {
                 )
                 .await
             }
+            Request::SshHealthOomLog {
+                pane,
+                connection_generation,
+                history_file,
+                seconds_before_latest_interval,
+                original_timestamps,
+                output_file,
+            } => {
+                self.ssh_health_oom_log(
+                    pane,
+                    connection_generation,
+                    history_file,
+                    seconds_before_latest_interval,
+                    original_timestamps,
+                    output_file,
+                )
+                .await
+            }
             Request::SshHealthServiceRuns {
                 pane,
                 connection_generation,
@@ -2861,6 +2890,7 @@ async fn serve(
                     Request::SshHealthSnapshot { .. }
                         | Request::SshHealthHistory { .. }
                         | Request::SshHealthLog { .. }
+                        | Request::SshHealthOomLog { .. }
                         | Request::SshHealthServiceRuns { .. }
                         | Request::CompareSshServiceRuns { .. }
                         | Request::SshHealthRecord { .. }
@@ -3251,7 +3281,9 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
             Request::SshHealthSnapshot { .. }
             | Request::SshHealthHistory { .. }
             | Request::SshHealthServiceRuns { .. } => TIMEOUT.as_secs() + 20,
-            Request::SshHealthLog { .. } => TIMEOUT.as_secs() + 55,
+            Request::SshHealthLog { .. } | Request::SshHealthOomLog { .. } => {
+                TIMEOUT.as_secs() + 55
+            }
             Request::CompareSshServiceRuns {
                 before_range: Some(_),
                 ..

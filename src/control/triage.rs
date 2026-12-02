@@ -2,12 +2,13 @@ use super::*;
 use crate::ssh::{
     CaptureStop, TriageReport, TriageTarget,
     health::{
-        InvocationId, JournalSeverity, LogRange, ProcessScope, ServiceRunList, ServiceUnit,
-        Target as HealthTarget,
+        InvocationId, JournalBootId, JournalSeverity, LogRange, ProcessScope, ServiceRunList,
+        ServiceUnit, Target as HealthTarget,
         log_snapshot::{
             capture as health_log,
             comparison::{CaptureRequest, CaptureSource, save_journal_archive},
         },
+        saved::history::{SavedHistory, SavedOomIncrease, oom::select_increase},
         validate_record_duration,
     },
     triage::{cpu_profile::Recording, diagnostic_destination},
@@ -29,6 +30,31 @@ pub(super) struct ServiceRunSelection<'a> {
     pub unit: &'a str,
     pub invocation: &'a str,
     pub range: Option<health_log::Bounds>,
+}
+
+async fn save_ssh_health_log(
+    pane: u64,
+    target: HealthTarget,
+    options: health_log::Options,
+    output_file: PathBuf,
+) -> Result<Value> {
+    let generation = target.connection_generation();
+    let (_cancel, cancel) = oneshot::channel();
+    tokio::task::spawn_blocking(move || -> Result<Value> {
+        let mut snapshot = health_log::Snapshot::collect(target, options, cancel)?;
+        crate::transcript::save_with(&output_file, false, |file| {
+            snapshot.write(std::io::BufWriter::new(file))
+        })?;
+        Ok(json!({
+            "pane": pane,
+            "connection_generation": generation,
+            "endpoint": snapshot.header.endpoint,
+            "source": snapshot.header.source,
+            "snapshot_path": output_file,
+        }))
+    })
+    .await
+    .context("Collecting the SSH log snapshot")?
 }
 
 fn first_service_run_window(
@@ -327,27 +353,61 @@ impl Registry {
             options.range = Some(health_log::Bounds::cover_command(entry.timing)?);
         }
         let target = self.ssh_health_target(pane, generation).await?;
-        let generation = target.connection_generation();
-        let (_cancel, cancel) = oneshot::channel();
-        tokio::task::spawn_blocking(move || -> Result<Value> {
-            let mut snapshot = health_log::Snapshot::collect(target, options, cancel)?;
-            crate::transcript::save_with(&output_file, false, |file| {
-                snapshot.write(std::io::BufWriter::new(file))
-            })?;
-            let mut reply = json!({
-                "pane": pane,
-                "connection_generation": generation,
-                "endpoint": snapshot.header.endpoint,
-                "source": snapshot.header.source,
-                "snapshot_path": output_file,
-            });
-            if let Some(id) = command_id {
-                reply["command_id"] = id.get().into();
-            }
-            Ok(reply)
-        })
-        .await
-        .context("Collecting the SSH log snapshot")?
+        let mut reply = save_ssh_health_log(pane, target, options, output_file).await?;
+        if let Some(id) = command_id {
+            reply["command_id"] = id.get().into();
+        }
+        Ok(reply)
+    }
+
+    pub(super) async fn ssh_health_oom_log(
+        &self,
+        pane: u64,
+        generation: Option<NonZeroU64>,
+        history_file: PathBuf,
+        interval_age: Option<u64>,
+        original_timestamps: bool,
+        output_file: PathBuf,
+    ) -> Result<Value> {
+        diagnostic_destination(&output_file, "SSH log snapshot")?;
+        ensure!(
+            history_file.is_absolute(),
+            "Choose an absolute SSH Health history path"
+        );
+        let history = tokio::task::spawn_blocking(move || SavedHistory::open(&history_file))
+            .await
+            .context("Loading the OOM history")??;
+        let (age, increase) = select_increase(&history, interval_age)?;
+        let boot = history
+            .boot_id
+            .as_deref()
+            .and_then(JournalBootId::from_kernel_id)
+            .context("The recorded OOM increase needs a Linux boot ID")?;
+        let range = increase
+            .range()
+            .context("Invalid recorded OOM probe window")?;
+        let (host, user, port) = history.endpoint_parts();
+        let target = self.ssh_health_target(pane, generation).await?;
+        let (connected_host, connected_user, connected_port) = target.endpoint();
+        ensure!(
+            host.eq_ignore_ascii_case(connected_host)
+                && user == connected_user
+                && port == connected_port,
+            "The selected SSH pane does not match the history endpoint {}",
+            history.endpoint_label()
+        );
+        let options = health_log::Options {
+            source: health_log::Source::Kernel {
+                severity: JournalSeverity::All,
+                boot: Some(boot.as_str().into()),
+            },
+            range: Some(range.into()),
+            original_timestamps,
+        };
+        let mut reply = save_ssh_health_log(pane, target, options, output_file).await?;
+        reply["seconds_before_latest_interval"] = age.into();
+        reply["oom_increase"] = json!(SavedOomIncrease::from(increase));
+        Ok(reply)
     }
 
     pub(super) async fn ssh_health_history(

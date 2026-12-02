@@ -230,6 +230,45 @@ try {
     $null = Wait-Until 'return restores expanded evidence in the swapped order' {
         (Find-Element ('Before' + $dot + $count)) -and (Find-Element $beforeJournal $button)
     }
+
+    $multiple = Join-Path $State 'oom-two-increases.json'
+    $two = Get-Content -Raw -LiteralPath $timed | ConvertFrom-Json
+    $first = $two.buckets[-2].last_sampled_at
+    $older = @{
+        kills = 2
+        from = [DateTimeOffset]::Parse($first).AddSeconds(-1).ToString('o')
+        observed_at = $first
+    }
+    $two.buckets[-2] | Add-Member -NotePropertyName oom_increase -NotePropertyValue $older
+    [IO.File]::WriteAllText($multiple, ($two | ConvertTo-Json -Depth 12))
+    $captured = Join-Path $State 'oom-kernel.txt'
+    $captureArgs = @('ssh-health-oom-log','--pane',"$pane",'--connection-generation',"$generation")
+    $receipt = Control ($captureArgs + @('--history',$multiple,'--output-file',$captured))
+    $snapshot = [IO.File]::ReadAllLines($captured)
+    if ($receipt.seconds_before_latest_interval -ne 0 -or $receipt.oom_increase.kills -ne 6 -or
+        $receipt.source -cne 'Kernel journal' -or $receipt.snapshot_path -cne $captured -or
+        $snapshot -cnotcontains ('Journal boot' + $dot + $boot.Replace('-', '')) -or
+        -not ($snapshot -like '*Out of memory: Killed process 891*')) {
+        throw "The latest CLI capture lost the range, boot, or journal evidence: $($receipt | ConvertTo-Json -Compress)"
+    }
+    $olderPath = Join-Path $State 'oom-older.txt'
+    $receipt = Control ($captureArgs + @('--history',$multiple,'--seconds-before-latest','5',
+        '--original-timestamps','--output-file',$olderPath))
+    if ($receipt.seconds_before_latest_interval -ne 5 -or $receipt.oom_increase.kills -ne 2 -or
+        [IO.File]::ReadAllLines($olderPath) -cnotcontains 'Original log timestamps') {
+        throw "The CLI did not select the older recorded interval: $($receipt | ConvertTo-Json -Compress)"
+    }
+    $rejected = Join-Path $State 'must-not-write.txt'
+    foreach ($case in @(
+        @{ File = $other; Age = '0'; Error = '*does not match the history endpoint*' },
+        @{ File = $multiple; Age = '10'; Error = '*has no recorded OOM increase*' },
+        @{ File = $multiple; Age = '1'; Error = '*in 5-second steps*' }
+    )) {
+        $failure = & $Cli --pid $app.Id @captureArgs --history $case.File --seconds-before-latest $case.Age --output-file $rejected | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 1 -or $failure.ok -or $failure.error -notlike $case.Error -or [IO.File]::Exists($rejected)) {
+            throw "The invalid capture was accepted: $($failure | ConvertTo-Json -Compress)"
+        }
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Visible text: $((Get-NativeTextLabels) -join ' | ')"
 } finally {

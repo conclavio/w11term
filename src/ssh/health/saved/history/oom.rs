@@ -1,5 +1,6 @@
 use super::{Reading, SavedHistory, SavedOomIncrease};
-use crate::ssh::health::{OomIncrease, saved::Outcome};
+use crate::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS, OomIncrease, saved::Outcome};
+use anyhow::{Context, ensure};
 use chrono::{DateTime, FixedOffset, SecondsFormat};
 use serde::Serialize;
 use std::io::{self, Write};
@@ -157,11 +158,7 @@ impl Summary {
             sample_span_milliseconds: evidence
                 .span()
                 .map(|[first, last]| (last - first).num_milliseconds()),
-            last_increase: history
-                .measured
-                .iter()
-                .filter_map(|sample| sample.oom_increase)
-                .max_by_key(|increase| increase.observed_at),
+            last_increase: latest_increase(history).map(|(_, increase)| increase),
         }
     }
 
@@ -172,6 +169,38 @@ impl Summary {
             _ => "Kernel OOM count unavailable".into(),
         }
     }
+}
+
+fn increases(history: &SavedHistory) -> impl Iterator<Item = (u64, OomIncrease)> + '_ {
+    history.measured.iter().filter_map(|sample| {
+        let age = ((HISTORY_SLOTS - 1) as u64 - sample.number) * HISTORY_INTERVAL.as_secs();
+        Some((age, sample.oom_increase?))
+    })
+}
+
+fn latest_increase(history: &SavedHistory) -> Option<(u64, OomIncrease)> {
+    increases(history).max_by_key(|(_, increase)| increase.observed_at)
+}
+
+pub(crate) fn select_increase(
+    history: &SavedHistory,
+    interval_age: Option<u64>,
+) -> anyhow::Result<(u64, OomIncrease)> {
+    let Some(age) = interval_age else {
+        return latest_increase(history)
+            .context("The SSH Health history has no recorded OOM increase");
+    };
+    let interval = HISTORY_INTERVAL.as_secs();
+    let max_age = (HISTORY_SLOTS - 1) as u64 * interval;
+    ensure!(
+        age <= max_age && age.is_multiple_of(interval),
+        "Choose a history interval from 0 through {max_age} seconds in {interval}-second steps"
+    );
+    increases(history)
+        .find(|(candidate, _)| *candidate == age)
+        .with_context(|| {
+            format!("The interval {age} seconds before the latest has no recorded OOM increase")
+        })
 }
 
 fn write_increase<S>(increase: &Option<OomIncrease>, serializer: S) -> Result<S::Ok, S::Error>

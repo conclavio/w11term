@@ -7583,9 +7583,11 @@ async fn native_ssh_health_oom_increase_opens_its_kernel_journal() {
         .lines()
         .map(|line| line.split_once(' ').unwrap())
         .collect();
-    assert_eq!(requests.len(), 3, "{trace}");
-    // The saved interval and the comparison must query the same captured window.
+    assert_eq!(requests.len(), 5, "{trace}");
+    // The saved interval, comparison, and default CLI capture use the same recorded window.
     assert_eq!(requests[1].1, requests[2].1);
+    assert_eq!(requests[2].1, requests[3].1);
+    assert_ne!(requests[3].1, requests[4].1);
     for (channel, query) in requests {
         assert_ne!(channel, shell.trim());
         assert!(query.ends_with(&format!(

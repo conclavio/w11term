@@ -2416,6 +2416,14 @@ The direct request uses `verb: "ssh-health-history"` with `pane`, optional `conn
 
 Both retained and timed histories can include a bucket’s optional `oom_increase` object. Its `kills` count sums the increases observed in that bucket. The `from` and `observed_at` timestamps delimit the sampled window and keep their Windows offsets. A window can span missed probes. An absent object means the bucket has no recorded increase. Use **Inspect interval** to see the evidence offline or open its kernel journal from a matching SSH pane.
 
+#### Capture the kernel journal for a saved OOM increase
+
+Run `w11term-cli ssh-health-oom-log --pane ID --history history.json --output-file kernel.txt` with an authenticated SSH pane for the recorded host, account, and port. The command selects the most recent recorded increase, queries the exact saved probe window on its Linux boot, and saves a normal SSH log snapshot. Open it in Diagnostics or share it alongside the Health history. The SSH shell and window focus stay available while the tool channel works.
+
+Use `--seconds-before-latest N` to select a specific saved bucket. The interval age is one of 0, 5, …, 115 seconds. Use `--connection-generation N` to require a specific authenticated connection, or add `--original-timestamps` to keep the server's timestamps. The JSON reply includes the snapshot path, chosen bucket age, and original `oom_increase` evidence. A missing increase or endpoint mismatch fails before opening the journal channel.
+
+The direct request uses `verb: "ssh-health-oom-log"` with `pane`, absolute `history_file` and `output_file` paths, and optional `seconds_before_latest_interval`, `connection_generation`, and `original_timestamps`.
+
 ### Record SSH Health for a fixed duration
 
 The SSH Health sidebar offers **Record SSH Health history** beside the sample time. Choose a duration and keep working in the terminal while the original SSH pane records in the background. Return to the sidebar to save the completed history or cancel a recording in progress.

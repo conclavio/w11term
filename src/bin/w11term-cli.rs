@@ -166,6 +166,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 return Ok(Invocation::new(pid, diagnostics::parse(args)?));
             }
             log_capture::VERB
+            | log_capture::OOM_VERB
             | log_capture::SERVICE_RUNS_VERB
             | log_capture::COMPARE_SERVICE_RUNS_VERB
                 if verb.is_none() =>
@@ -179,6 +180,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 );
                 let request = match arg.as_str() {
                     log_capture::VERB => log_capture::parse(args, pane)?,
+                    log_capture::OOM_VERB => log_capture::parse_oom(args, pane)?,
                     _ => log_capture::parse_service_runs(&arg, args, pane)?,
                 };
                 return Ok(Invocation::new(pid, request));
@@ -415,6 +417,7 @@ async fn main() -> ExitCode {
         println!("{}", log_capture::SERVICE_RUNS_HELP);
         println!("{}", log_capture::COMPARE_SERVICE_RUNS_HELP);
         println!("{}", log_capture::HELP);
+        println!("{}", log_capture::OOM_HELP);
         println!("{}", health::CHECK_HELP);
         println!("{}", health::CHECK_HISTORY_HELP);
         println!("{}", health::oom::HELP);
@@ -491,6 +494,10 @@ async fn main() -> ExitCode {
     }
     if args == ["open-diagnostic", "--help"] || args == ["open-diagnostic", "-h"] {
         println!("{}", diagnostics::HELP);
+        return ExitCode::SUCCESS;
+    }
+    if args == [log_capture::OOM_VERB, "--help"] || args == [log_capture::OOM_VERB, "-h"] {
+        println!("{}", log_capture::OOM_HELP);
         return ExitCode::SUCCESS;
     }
     if args == [command_reference::OPEN_VERB, "--help"]
