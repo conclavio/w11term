@@ -47,6 +47,7 @@ impl Row {
                 SftpFolderScope::Bookmarks => "find_sftp_bookmark",
                 SftpFolderScope::Visited => "find_visited_sftp_folder",
             },
+            CommandId::FindSavedSftpCopies(_) => "find_saved_sftp_copies",
             CommandId::FindSavedSftpSearch(_) => "find_saved_sftp_search",
             CommandId::FindSavedManuals => "find_saved_manuals",
             CommandId::FindSavedDiagnostics => "find_saved_diagnostics",

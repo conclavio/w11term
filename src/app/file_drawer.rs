@@ -117,6 +117,7 @@ pub enum FileAction {
     ShowSavedDownload(u64, SavedDownload),
     Bookmarks(u64, u64, bookmarks::Action),
     OpenSftpFolder(u64, u64, FolderSource, String),
+    OpenSavedSftpCopies(u64, u64),
     RunSavedSftpSearch(u64, u64, find::saved::Choice),
     ResetDefaultFolder(u64, u64, SftpStartFolder),
     OpenDefaultFolder(u64, u64, SftpStartFolder),
@@ -3565,6 +3566,7 @@ impl TerminalApp {
             | Close(id)
             | Bookmarks(id, ..)
             | OpenSftpFolder(id, ..)
+            | OpenSavedSftpCopies(id, ..)
             | RunSavedSftpSearch(id, ..)
             | ResetDefaultFolder(id, ..)
             | OpenDefaultFolder(id, ..)
@@ -3669,7 +3671,12 @@ impl TerminalApp {
                 || self.packet_capture.open)
             && matches!(
                 action,
-                Toggle | OpenHere | ShowTransfer(_) | OpenSftpFolder(..) | RunSavedSftpSearch(..)
+                Toggle
+                    | OpenHere
+                    | ShowTransfer(_)
+                    | OpenSftpFolder(..)
+                    | OpenSavedSftpCopies(..)
+                    | RunSavedSftpSearch(..)
             )
         {
             self.command_reference.close();
@@ -3874,6 +3881,22 @@ impl TerminalApp {
                     files.browse_named(pane, session, path, description, None, context)?;
                 }
                 OpenSftpFolder(..) => {}
+                OpenSavedSftpCopies(_, generation)
+                    if may_open_dialog
+                        && generation == files.generation
+                        && files.can_show_recent_copies() =>
+                {
+                    files.open = true;
+                    self.initial_grid.set(None);
+                    crate::input::clear_grid();
+                    files.recent_copies_action(
+                        pane,
+                        recent_copies::Action::Show,
+                        session,
+                        context,
+                    )?;
+                }
+                OpenSavedSftpCopies(..) => {}
                 RunSavedSftpSearch(_, generation, choice)
                     if may_open_dialog
                         && generation == files.generation

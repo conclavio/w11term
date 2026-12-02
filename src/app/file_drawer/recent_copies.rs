@@ -118,12 +118,7 @@ impl Panel {
             self.file_rows(&mut rows, message, context);
         }
         let mut content = Vec::new();
-        if self.local.is_none()
-            && self
-                .files
-                .as_ref()
-                .is_some_and(|files| files.as_ref().is_ok_and(|files| !files.paths.is_empty()))
-        {
+        if self.local.is_none() {
             let ticket = self.ticket.clone();
             content.push(KeyedView::new(
                 "filter",
@@ -419,8 +414,12 @@ impl LocalCopies {
 }
 
 impl FileDrawer {
+    pub(super) fn can_show_recent_copies(&self) -> bool {
+        self.editor.is_none() && self.can_reveal_path()
+    }
+
     pub(super) fn can_browse_recent_copies(&self) -> bool {
-        self.open && self.generation != 0 && self.editor.is_none() && !self.busy()
+        self.open && self.generation != 0 && self.can_show_recent_copies()
     }
 
     pub(super) fn recent_copies_action(
@@ -500,9 +499,10 @@ impl FileDrawer {
                         && panel.local.is_none()
                         && !panel.opening
                         && panel.query != query
-                }) && let Some(Ok(files)) = &panel.files
-                {
-                    panel.hits = search_paths(files, &query);
+                }) {
+                    if let Some(Ok(files)) = &panel.files {
+                        panel.hits = search_paths(files, &query);
+                    }
                     panel.query = query;
                     panel.status.clear();
                 }
@@ -736,6 +736,13 @@ impl FileDrawer {
     }
 }
 
+impl TerminalApp {
+    pub(in crate::app) fn sftp_saved_copy_origin(&self) -> Option<clipboard_paste::Origin> {
+        let (tab, origin) = self.sftp_folder_context()?;
+        tab.files.can_show_recent_copies().then_some(origin)
+    }
+}
+
 fn queue_local(
     pane: u64,
     generation: u64,
@@ -763,6 +770,17 @@ fn queue_local(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn palette_entry_can_open_a_closed_drawer_and_preserves_a_stashed_editor() {
+        let mut files = FileDrawer::default();
+        assert!(files.can_show_recent_copies());
+        assert!(!files.can_browse_recent_copies());
+        files.open_recovered_editor("/work".into(), "draft");
+        files.editor_action(files.dialog_serial, editor::Action::Close);
+        assert!(!files.busy());
+        assert!(!files.can_show_recent_copies());
+    }
 
     #[test]
     fn filter_searches_past_the_first_page_and_preserves_remote_spelling() {

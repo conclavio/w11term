@@ -198,6 +198,7 @@ pub enum CommandId {
     UnavailablePin(w11term::palette_pins::Entry),
     FindSftpFolder(SftpFolderScope, Option<clipboard_paste::Origin>),
     OpenSftpFolder(clipboard_paste::Origin, FolderSource, String),
+    FindSavedSftpCopies(Option<clipboard_paste::Origin>),
     FindSavedSftpSearch(Option<clipboard_paste::Origin>),
     RunSavedSftpSearch(clipboard_paste::Origin, file_drawer::find::saved::Choice),
     Menu(String),
@@ -893,6 +894,13 @@ impl TerminalApp {
                 enabled: origin.is_some(),
             });
         }
+        let saved_copy_origin = self.sftp_saved_copy_origin();
+        rows.push(Row {
+            id: CommandId::FindSavedSftpCopies(saved_copy_origin),
+            label: "Find saved SFTP copies…".into(),
+            chord: String::new(),
+            enabled: saved_copy_origin.is_some(),
+        });
         let saved_search_origin = self.sftp_saved_search_origin();
         rows.push(Row {
             id: CommandId::FindSavedSftpSearch(saved_search_origin),
@@ -1429,6 +1437,15 @@ impl TerminalApp {
                 ))
             }
             CommandId::FindSftpFolder(_, None) | CommandId::OpenSftpFolder(..) => return,
+            CommandId::FindSavedSftpCopies(Some(origin))
+                if self.sftp_saved_copy_origin() == Some(origin) =>
+            {
+                Message::Files(FileAction::OpenSavedSftpCopies(
+                    origin.pane,
+                    origin.connection,
+                ))
+            }
+            CommandId::FindSavedSftpCopies(_) => return,
             CommandId::FindSavedSftpSearch(Some(origin)) => {
                 return self.open_saved_sftp_search_picker(origin, ctx);
             }

@@ -539,6 +539,8 @@ If you only remember the host, open **Files → More folder actions → Saved VS
 
 Use **Filter saved file paths** to search the loaded index, including entries beyond the first 64 results. For example, `^/etc dply !archive` finds saved files whose names match `dply` under `/etc` and excludes archive paths. Returning from **Local copies…** keeps the filter.
 
+From a connected SSH pane, choose **Find saved SFTP copies…** in the command palette to open the picker before browsing any remote directory. The path filter is ready for typing when the picker opens.
+
 If the remote file was removed, renamed, or has become unreadable, choose **Local copies…** beside that file. Pick a saved version by its Windows-local modification time and size to see its changes against the SSH file captured at handoff. The review supports UTF-8 files up to 256 KiB and shows changes to the BOM and line endings.
 
 Choose **Open in VS Code** or **Save as…** from the selected version. Export copies the exact saved bytes to a new Windows file, keeps existing destinations intact, and applies the same Windows security marking as an SFTP download. The local review, open, and export actions work when the original remote file is unavailable.

@@ -40,10 +40,14 @@ function Start-EditorFixture([string]$Log) {
     Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State $Log)
 }
 
-function Open-EditorDrawer {
+function Wait-EditorConnection {
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $pane = (Control @('list')).sessions[0].id
     $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15','src/trace.rs')
+}
+
+function Open-EditorDrawer {
+    Wait-EditorConnection
     Run-Palette 'Open files here'
 }
 
@@ -118,6 +122,26 @@ try {
     [IO.File]::WriteAllText($remote, "competing edit before recovery`n", $utf8)
     $app = Start-EditorFixture 'gui-restarted.log'
     $window = Wait-InputWindow
+    Wait-EditorConnection
+    $listingTrace = Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($remote))) 'listing-trace'
+    $beforePalette = [IO.File]::ReadAllText($listingTrace)
+    Run-Palette ('Find saved SFTP copies' + [char]0x2026) -Enter
+    $paletteFilter = Wait-Until 'the saved-copy filter gains keyboard focus' {
+        $item = Find-Element 'Filter saved file paths' ([System.Windows.Automation.ControlType]::Edit)
+        if ($item -and $item.Current.HasKeyboardFocus) { $item }
+    }
+    $paletteFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('^/shell dply')
+    $null = Wait-Until 'the saved copy is available before listing a remote directory' {
+        Find-Element "Browse local copies of /shell directory/$name" $button
+    }
+    if ([IO.File]::ReadAllText($listingTrace) -cne $beforePalette) {
+        throw 'Opening saved copies from the palette listed a remote directory'
+    }
+    Click-Work 'Close saved copies'
+    $null = Wait-Until 'the saved-copy dialog releases the Files drawer' {
+        $go = Find-Element ('Go to folder' + [char]0x2026) $button
+        !(Find-Element 'Filter saved file paths') -and $go -and $go.Current.IsEnabled
+    }
     Open-EditorDrawer
     Click-Work ('Go to folder' + [char]0x2026)
     $folderPath = Wait-Until 'the folder navigation dialog accepts a path' {
