@@ -8,6 +8,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod path_aliases;
+use path_aliases::PathAliases;
+
 const MAX_RECENT: usize = 12;
 const MAX_PINNED: usize = 12;
 const MAX_COMPARISONS: usize = 8;
@@ -107,6 +110,10 @@ impl Artifact {
     fn valid_for_history(&self) -> bool {
         self.valid() || self.packet_excerpt_pair().is_some()
     }
+
+    fn same_files(&self, other: &Self, aliases: &mut PathAliases) -> bool {
+        self.kind == other.kind && aliases.same(&self.paths, &other.paths)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -127,6 +134,61 @@ impl Default for Catalog {
     }
 }
 
+impl Catalog {
+    fn collapse_aliases(&mut self, aliases: &mut PathAliases) -> Result<()> {
+        let mut entries: Vec<Entry> = Vec::with_capacity(self.entries.len());
+        for entry in self.entries.drain(..) {
+            if let Some(previous) = entries
+                .iter_mut()
+                .find(|previous| previous.artifact.same_files(&entry.artifact, aliases))
+            {
+                if previous.capture_report.is_none() && entry.capture_report.is_some() {
+                    previous.capture_report = entry.capture_report;
+                    if previous.size()? > MAX_ENTRY_BYTES {
+                        previous.capture_report = None;
+                    }
+                }
+            } else {
+                entries.push(entry);
+            }
+        }
+        self.entries = entries;
+
+        let mut comparisons: Vec<SavedComparison> = Vec::with_capacity(self.comparisons.len());
+        for comparison in self.comparisons.drain(..) {
+            if let Some(previous) = comparisons
+                .iter_mut()
+                .find(|previous| previous.same_files(comparison.kind, &comparison.sides, aliases))
+            {
+                for (side, duplicate) in comparison.capture_reports.into_iter().enumerate() {
+                    if previous.capture_reports[side].is_none() && duplicate.is_some() {
+                        previous.capture_reports[side] = duplicate;
+                        if previous.size()? > MAX_COMPARISON_BYTES {
+                            previous.capture_reports[side] = None;
+                        }
+                    }
+                }
+            } else {
+                comparisons.push(comparison);
+            }
+        }
+        self.comparisons = comparisons;
+        Ok(())
+    }
+
+    fn refresh_comparison_reports(&mut self, aliases: &mut PathAliases) {
+        for comparison in &mut self.comparisons {
+            for (paths, report) in comparison.sides.iter().zip(&mut comparison.capture_reports) {
+                if let Some(current) =
+                    matching_report(&self.entries, comparison.kind, paths, aliases)
+                {
+                    *report = Some(current.to_path_buf());
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedComparison {
     pub kind: Kind,
@@ -138,6 +200,15 @@ pub struct SavedComparison {
 impl SavedComparison {
     pub fn same_sources(&self, other: &Self) -> bool {
         self.kind == other.kind && self.sides == other.sides
+    }
+
+    fn same_files(&self, kind: Kind, sides: &[Vec<PathBuf>; 2], aliases: &mut PathAliases) -> bool {
+        self.kind == kind
+            && self
+                .sides
+                .iter()
+                .zip(sides)
+                .all(|(previous, current)| aliases.same(previous, current))
     }
 
     fn valid(&self) -> bool {
@@ -153,6 +224,10 @@ impl SavedComparison {
                             .as_deref()
                             .is_none_or(|report| self.kind.accepts_report(paths, report))
                 })
+    }
+
+    fn size(&self) -> Result<usize> {
+        Ok(serde_json::to_vec_pretty(self)?.len())
     }
 }
 
@@ -199,6 +274,19 @@ fn pinned_count(entries: &[Entry]) -> usize {
     entries.iter().take_while(|entry| entry.pinned).count()
 }
 
+fn matching_report<'a>(
+    entries: &'a [Entry],
+    kind: Kind,
+    paths: &[PathBuf],
+    aliases: &mut PathAliases,
+) -> Option<&'a Path> {
+    entries.iter().find_map(|entry| {
+        let report = entry.capture_report.as_deref()?;
+        (entry.artifact.kind == kind && aliases.same(&entry.artifact.paths, paths))
+            .then_some(report)
+    })
+}
+
 pub struct Store {
     path: PathBuf,
 }
@@ -210,7 +298,7 @@ impl Store {
         })
     }
 
-    fn load(&self) -> Result<Catalog> {
+    fn load(&self, aliases: &mut PathAliases) -> Result<Catalog> {
         let file = match File::open(&self.path) {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -224,7 +312,7 @@ impl Store {
             bytes.len() as u64 <= MAX_FILE_BYTES,
             "Recent diagnostics file is too large"
         );
-        let catalog: Catalog =
+        let mut catalog: Catalog =
             serde_json::from_slice(&bytes).context("Reading recent diagnostics files")?;
         let pinned = pinned_count(&catalog.entries);
         let recent = &catalog.entries[pinned..];
@@ -246,15 +334,16 @@ impl Store {
         }
         for comparison in &catalog.comparisons {
             ensure!(
-                serde_json::to_vec_pretty(comparison)?.len() <= MAX_COMPARISON_BYTES,
+                comparison.size()? <= MAX_COMPARISON_BYTES,
                 "Recent diagnostics file has an oversized comparison"
             );
         }
+        catalog.collapse_aliases(aliases)?;
         Ok(catalog)
     }
 
     pub fn list(&self) -> Result<Vec<Entry>> {
-        Ok(self.load()?.entries)
+        Ok(self.load(&mut PathAliases::default())?.entries)
     }
 
     pub fn remember(&self, artifact: &Artifact) -> Result<Vec<Entry>> {
@@ -284,47 +373,55 @@ impl Store {
     }
 
     pub fn apply(&self, edit: Edit) -> Result<Catalog> {
-        if matches!(edit, Edit::Load) {
-            return self.load();
-        }
-        self.update(|catalog| {
-            let entries = &mut catalog.entries;
-            match &edit {
-                Edit::Load => unreachable!(),
-                Edit::Remember(artifact, report) => {
-                    Self::remember_entry(entries, artifact, report.as_deref())
+        let mut aliases = PathAliases::default();
+        let mut catalog = if matches!(edit, Edit::Load) {
+            self.load(&mut aliases)?
+        } else {
+            self.update(&mut aliases, |catalog, aliases| {
+                let entries = &mut catalog.entries;
+                match &edit {
+                    Edit::Load => unreachable!(),
+                    Edit::Remember(artifact, report) => {
+                        Self::remember_entry(entries, artifact, report.as_deref(), aliases)
+                    }
+                    Edit::Pin(artifact, pin) => Self::pin_entry(entries, artifact, *pin, aliases),
+                    Edit::Forget(artifact) => {
+                        entries.retain(|entry| !entry.artifact.same_files(artifact, aliases));
+                        Ok(())
+                    }
+                    Edit::RememberComparison(kind, sides) => {
+                        Self::remember_comparison(catalog, *kind, sides, aliases)
+                    }
+                    Edit::ForgetComparison(comparison) => {
+                        catalog.comparisons.retain(|entry| {
+                            !entry.same_files(comparison.kind, &comparison.sides, aliases)
+                        });
+                        Ok(())
+                    }
                 }
-                Edit::Pin(artifact, pin) => Self::pin_entry(entries, artifact, *pin),
-                Edit::Forget(artifact) => {
-                    entries.retain(|entry| entry.artifact != *artifact);
-                    Ok(())
-                }
-                Edit::RememberComparison(kind, sides) => {
-                    Self::remember_comparison(catalog, *kind, sides)
-                }
-                Edit::ForgetComparison(comparison) => {
-                    catalog
-                        .comparisons
-                        .retain(|entry| !entry.same_sources(comparison));
-                    Ok(())
-                }
-            }
-        })
+            })?
+        };
+        // Prefer current receipts when reopening a comparison, without replacing its saved fallback.
+        catalog.refresh_comparison_reports(&mut aliases);
+        Ok(catalog)
     }
 
     fn remember_entry(
         entries: &mut Vec<Entry>,
         artifact: &Artifact,
         capture_report: Option<&Path>,
+        aliases: &mut PathAliases,
     ) -> Result<()> {
         ensure!(
             artifact.valid_for_history(),
             "Recent diagnostics requires a valid set of absolute artifact paths"
         );
-        let index = entries.iter().position(|entry| entry.artifact == *artifact);
+        let index = entries
+            .iter()
+            .position(|entry| entry.artifact.same_files(artifact, aliases));
         let previous = index.map(|index| &entries[index]);
         let entry = Entry {
-            artifact: artifact.clone(),
+            artifact: previous.map_or_else(|| artifact.clone(), |entry| entry.artifact.clone()),
             pinned: previous.is_some_and(|entry| entry.pinned),
             capture_report: capture_report
                 .map(Path::to_path_buf)
@@ -351,10 +448,15 @@ impl Store {
         Ok(())
     }
 
-    fn pin_entry(entries: &mut Vec<Entry>, artifact: &Artifact, pin: bool) -> Result<()> {
+    fn pin_entry(
+        entries: &mut Vec<Entry>,
+        artifact: &Artifact,
+        pin: bool,
+        aliases: &mut PathAliases,
+    ) -> Result<()> {
         let index = entries
             .iter()
-            .position(|entry| entry.artifact == *artifact)
+            .position(|entry| entry.artifact.same_files(artifact, aliases))
             .context("The diagnostic artifact is no longer in the list")?;
         if entries[index].pinned == pin {
             return Ok(());
@@ -379,17 +481,21 @@ impl Store {
         catalog: &mut Catalog,
         kind: Kind,
         sides: &[Vec<PathBuf>; 2],
+        aliases: &mut PathAliases,
     ) -> Result<()> {
+        ensure!(
+            kind.supports_comparison()
+                && sides.iter().all(|paths| kind.valid_paths(paths))
+                && !aliases.same(&sides[0], &sides[1]),
+            "A remembered comparison needs two distinct source sets with absolute paths"
+        );
         let previous = catalog
             .comparisons
             .iter()
-            .position(|entry| entry.kind == kind && entry.sides == *sides);
+            .position(|entry| entry.same_files(kind, sides, aliases));
         let capture_reports = std::array::from_fn(|side| {
-            catalog
-                .entries
-                .iter()
-                .find(|entry| entry.artifact.kind == kind && entry.artifact.paths == sides[side])
-                .and_then(|entry| entry.capture_report.clone())
+            matching_report(&catalog.entries, kind, &sides[side], aliases)
+                .map(Path::to_path_buf)
                 .or_else(|| {
                     previous
                         .and_then(|index| catalog.comparisons[index].capture_reports[side].clone())
@@ -397,15 +503,14 @@ impl Store {
         });
         let entry = SavedComparison {
             kind,
-            sides: sides.clone(),
+            sides: previous.map_or_else(
+                || sides.clone(),
+                |index| catalog.comparisons[index].sides.clone(),
+            ),
             capture_reports,
         };
         ensure!(
-            entry.valid(),
-            "A remembered comparison needs two distinct source sets with absolute paths"
-        );
-        ensure!(
-            serde_json::to_vec_pretty(&entry)?.len() <= MAX_COMPARISON_BYTES,
+            entry.size()? <= MAX_COMPARISON_BYTES,
             "The comparison has too many path bytes to remember"
         );
         if let Some(index) = previous {
@@ -416,14 +521,18 @@ impl Store {
         Ok(())
     }
 
-    fn update(&self, change: impl Fn(&mut Catalog) -> Result<()>) -> Result<Catalog> {
+    fn update(
+        &self,
+        aliases: &mut PathAliases,
+        change: impl Fn(&mut Catalog, &mut PathAliases) -> Result<()>,
+    ) -> Result<Catalog> {
         // Two open windows can finish captures together. Retry contention
         // briefly, and always read the catalog under the write lock.
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let result = crate::stored_json::update(&self.path, LABEL, || {
-                let mut catalog = self.load()?;
-                change(&mut catalog)?;
+                let mut catalog = self.load(aliases)?;
+                change(&mut catalog, aliases)?;
                 Ok(catalog)
             });
             match result {
@@ -445,6 +554,158 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn diagnostic_file(directory: &Path, name: &str) -> (PathBuf, PathBuf) {
+        let path = directory.join(name);
+        std::fs::write(&path, b"saved diagnostic").unwrap();
+        let normalized = std::fs::canonicalize(&path).unwrap();
+        let alias = if normalized == path {
+            PathBuf::from(normalized.to_str().unwrap().strip_prefix(r"\\?\").unwrap())
+        } else {
+            normalized
+        };
+        assert_ne!(path, alias);
+        (path, alias)
+    }
+
+    #[test]
+    fn aliases_share_one_recent_slot_and_keep_the_existing_pin_and_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store {
+            path: dir.path().join("history.json"),
+        };
+        let (path, alias) = diagnostic_file(dir.path(), "profile recording.folded");
+        let [artifact, alias] = [path.clone(), alias].map(|path| Artifact {
+            kind: Kind::CpuProfile,
+            paths: vec![path],
+        });
+        let report = dir.path().join("verified report.json");
+        let unrelated = (0..MAX_RECENT - 1)
+            .map(|index| Artifact {
+                kind: Kind::CpuProfile,
+                paths: vec![dir.path().join(format!("missing snapshot {index}.folded"))],
+            })
+            .collect::<Vec<_>>();
+        store
+            .remember_with_report(&artifact, Some(&report))
+            .unwrap();
+        for entry in &unrelated {
+            store.remember(entry).unwrap();
+        }
+
+        let recent = store.remember(&alias).unwrap();
+        assert_eq!(recent.len(), MAX_RECENT);
+        assert_eq!(recent[0].artifact, artifact);
+        assert_eq!(recent[0].capture_report.as_ref(), Some(&report));
+        assert_eq!(recent.last().unwrap().artifact, unrelated[0]);
+
+        store.set_pinned(&alias, true).unwrap();
+        let recent = store.remember(&alias).unwrap();
+        assert!(recent[0].pinned);
+        assert_eq!(recent[0].artifact, artifact);
+        assert_eq!(recent[0].capture_report, Some(report));
+        assert_eq!(store.forget(&alias).unwrap().len(), MAX_RECENT - 1);
+        assert!(path.is_file());
+    }
+
+    #[test]
+    fn legacy_aliases_merge_with_reports_and_keep_before_after_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store {
+            path: dir.path().join("history.json"),
+        };
+        let (before, before_alias) = diagnostic_file(dir.path(), "before profile.folded");
+        let (after, after_alias) = diagnostic_file(dir.path(), "after profile.folded");
+        let sides = [vec![before], vec![after]];
+        let aliased_sides = [vec![before_alias], vec![after_alias]];
+        let reversed = [sides[1].clone(), sides[0].clone()];
+        let kind = Kind::CpuProfile;
+        let before_report = dir.path().join("before profile report.json");
+        let after_report = dir.path().join("after profile report.json");
+        let entry = |paths: Vec<PathBuf>, pinned, capture_report| Entry {
+            artifact: Artifact { kind, paths },
+            pinned,
+            capture_report,
+        };
+        let comparison = |sides, capture_reports| SavedComparison {
+            kind,
+            sides,
+            capture_reports,
+        };
+        let saved = Catalog {
+            version: 1,
+            entries: vec![
+                entry(sides[0].clone(), true, None),
+                entry(sides[1].clone(), false, None),
+                entry(aliased_sides[0].clone(), false, Some(before_report.clone())),
+            ],
+            comparisons: vec![
+                comparison(aliased_sides.clone(), [None, None]),
+                comparison(sides.clone(), [None, Some(after_report.clone())]),
+                comparison(reversed.clone(), [None, None]),
+            ],
+        };
+        std::fs::write(&store.path, serde_json::to_vec(&saved).unwrap()).unwrap();
+
+        let catalog = store.apply(Edit::Load).unwrap();
+        assert_eq!(catalog.entries.len(), 2);
+        assert_eq!(catalog.entries[0].artifact.paths, sides[0]);
+        assert!(catalog.entries[0].pinned);
+        assert_eq!(
+            catalog.entries[0].capture_report.as_ref(),
+            Some(&before_report)
+        );
+        assert_eq!(catalog.comparisons.len(), 2);
+        assert_eq!(catalog.comparisons[0].sides, aliased_sides);
+        assert_eq!(
+            catalog.comparisons[0].capture_reports[1].as_ref(),
+            Some(&after_report)
+        );
+        assert_eq!(catalog.comparisons[1].sides, reversed);
+
+        assert!(
+            store
+                .apply(Edit::RememberComparison(
+                    kind,
+                    [sides[0].clone(), aliased_sides[0].clone()]
+                ))
+                .is_err()
+        );
+        let catalog = store
+            .apply(Edit::RememberComparison(kind, aliased_sides.clone()))
+            .unwrap();
+        assert_eq!(catalog.comparisons.len(), 2);
+        assert_eq!(catalog.comparisons[0].sides, aliased_sides);
+        assert_eq!(
+            catalog.comparisons[0].capture_reports,
+            [Some(before_report.clone()), Some(after_report)]
+        );
+
+        let replacement = dir.path().join("new verified profile report.json");
+        let before = Artifact {
+            kind,
+            paths: sides[0].clone(),
+        };
+        store
+            .remember_with_report(&before, Some(&replacement))
+            .unwrap();
+        let catalog = store.apply(Edit::Load).unwrap();
+        assert_eq!(catalog.comparisons[0].capture_reports[0], Some(replacement));
+
+        let stored: Catalog = serde_json::from_slice(&std::fs::read(&store.path).unwrap()).unwrap();
+        assert_eq!(stored.entries.len(), 2);
+        assert_eq!(stored.comparisons.len(), 2);
+        assert_eq!(
+            stored.comparisons[0].capture_reports[0],
+            Some(before_report)
+        );
+
+        let catalog = store
+            .apply(Edit::ForgetComparison(comparison(sides, [None, None])))
+            .unwrap();
+        assert_eq!(catalog.comparisons.len(), 1);
+        assert_eq!(catalog.comparisons[0].sides, reversed);
+    }
 
     #[test]
     fn remembers_whole_trace_sets_and_forgets_only_history() {

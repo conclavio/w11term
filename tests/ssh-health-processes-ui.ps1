@@ -1077,7 +1077,32 @@ try {
     $null = Wait-Until 'the control request opens the original recording offline' {
         (Find-Element "5 s${dot}2 of 2 samples${dot}Every 5 s") -and (Find-Element '8.0 MiB')
     }
-    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-process-memory-history','--file',$uiMemoryHistory)
+    $catalogPath = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
+    $waitForRecentHistory = {
+        param([string]$Expected)
+        $null = Wait-Until "one recent entry for $([IO.Path]::GetFileName($Expected)) at the top" {
+            try {
+                $catalog = [IO.File]::ReadAllText($catalogPath) | ConvertFrom-Json
+                $matching = @($catalog.entries | Where-Object {
+                    $_.kind -ceq 'health-process-memory-history' -and [FixtureDialog]::SameFile($Expected, $_.paths[0])
+                })
+                $recent = $catalog.entries | Where-Object { !$_.pinned } | Select-Object -First 1
+                $matching.Count -eq 1 -and $recent.paths[0] -ceq $matching[0].paths[0]
+            } catch [IO.IOException] {
+                # The catalog writer may be replacing the file.
+            }
+        }
+    }
+    & $waitForRecentHistory $recordedMemory
+    $openHistoryArgs = @('open-diagnostic','--window',"$windowId",'--kind','health-process-memory-history','--file')
+    $null = Control ($openHistoryArgs + @($gapHistory))
+    & $waitForRecentHistory $gapHistory
+    $recordingAlias = if ($recordedMemory.StartsWith('\\?\')) { $recordedMemory.Substring(4) } else { '\\?\' + $recordedMemory }
+    $null = Control ($openHistoryArgs + @($recordingAlias))
+    & $waitForRecentHistory $recordedMemory
+
+    Click-ProcessView 'Return to diagnostics overview'
+    Click-ProcessView 'Reopen GUI process memory recording.json'
     $null = Wait-Until 'the GUI recording reopens offline after subsequent diagnostics' {
         (Find-Element 'Saved SSH process memory history') -and (Find-Element "RSS history${dot}Peak 8.0 MiB")
     }
