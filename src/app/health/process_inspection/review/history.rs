@@ -16,6 +16,8 @@ pub struct Review {
     pub(super) path: Option<PathBuf>,
     pub(super) history: Arc<History>,
     pub(super) baseline: super::recording_baseline::Picker,
+    pub(super) peak_times: [Option<DateTime<FixedOffset>>; 3],
+    pub(super) log_visit: Arc<()>,
     selected: usize,
     pub(super) expanded: [bool; 3],
     pub(super) groups_expanded: bool,
@@ -28,17 +30,21 @@ impl Review {
     }
 
     pub(super) fn new(history: Arc<History>, path: Option<PathBuf>) -> Self {
-        let selected = history.summary().resident.peak_bucket().unwrap_or_else(|| {
+        let summary = history.summary();
+        let selected = summary.resident.peak_bucket().unwrap_or_else(|| {
             history
                 .buckets()
                 .iter()
                 .position(Option::is_some)
                 .expect("validated memory history")
         });
+        let peak_times = summary.peak_sample_times();
         Self {
             path,
             history,
             baseline: super::recording_baseline::Picker::default(),
+            peak_times,
+            log_visit: Arc::new(()),
             selected,
             expanded: [false; 3],
             groups_expanded: false,

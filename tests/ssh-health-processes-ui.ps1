@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
 $env:W11TERM_HEALTH_PICKER_SMOKE_DIR = $State
@@ -80,6 +81,25 @@ function Save-MemoryReport([string]$Path, [scriptblock]$WhileOpen = {}) {
     $null = Wait-Until 'process memory report was committed' { [IO.File]::Exists($Path) }
 }
 
+function Open-MemoryPeakJournal([string]$Peak, [string]$Source, [DateTimeOffset]$Time, [string]$Event) {
+    $menuName = 'Journal around memory peak' + [char]0x2026
+    $scroll = @{ scroll = $null }
+    $reveal = {
+        $trigger = Find-Element $menuName $button
+        if ($trigger) { Move-NativeControlIntoView $trigger $scroll }
+    }.GetNewClosure()
+    Invoke-Button (Get-NativeMenuAction $menuName "$Peak${dot}$Source" -VisibleItem -Reveal $reveal)
+    $format = 'yyyy-MM-dd HH:mm:ss zzz'
+    $start = $Time.AddSeconds(-150).ToLocalTime().ToString($format)
+    $end = $Time.AddSeconds(150).ToLocalTime().ToString($format)
+    $null = Wait-Until "$Source at the recorded $Peak" {
+        (Find-Element "From $start${dot}Before $end") -and
+            (Find-Element "$Source${dot}historical range") -and
+            ((Read-DisplayedHealthLog $window) -like "*$Event*")
+    }
+    Click-ProcessView 'Back to memory history'
+}
+
 function Compare-LiveMemoryRecording([string]$RecordingPath) {
     $compare = 'Compare with saved process memory history' + [char]0x2026
     $pickerTitle = 'Choose baseline SSH process memory history'
@@ -88,6 +108,10 @@ function Compare-LiveMemoryRecording([string]$RecordingPath) {
     $baseline = Join-Path $State 'smaller memory baseline.json'
     $baselineHistory = [IO.File]::ReadAllText((Join-Path $State 'process memory history.json')) | ConvertFrom-Json
     $baselineHistory.buckets[1].reading = $baselineHistory.buckets[1].reading.Replace("VmRSS`t8192", "VmRSS`t6144")
+    $pssPeak = [DateTimeOffset]::Parse('2026-11-01T01:20:00-07:00')
+    $rssPeak = $pssPeak.AddSeconds(5)
+    $baselineHistory.buckets[0].sampled_at = $pssPeak.ToString('o')
+    $baselineHistory.buckets[1].sampled_at = $rssPeak.ToString('o')
     [IO.File]::WriteAllText($baseline, ($baselineHistory | ConvertTo-Json -Depth 8))
 
     Click-ProcessView $compare
@@ -119,11 +143,39 @@ function Compare-LiveMemoryRecording([string]$RecordingPath) {
     $peak = Wait-Until 'live comparison peak budget' { Find-Element 'Max RSS peak increase (bytes)' $editType }
     $peak.GetCurrentPattern($value).SetValue('0')
     $null = Wait-Until 'the live comparison exceeds its zero-growth budget' { Find-Element 'Memory budget exceeded' }
+
+    $journalMode = Join-Path $fixture 'log-history-mode'
+    $journalTrace = Join-Path $fixture 'log-history-trace'
+    [IO.File]::WriteAllText($journalTrace, '')
+    [IO.File]::WriteAllText($journalMode, 'journal-windows')
+    $pssSecond = $pssPeak.ToUnixTimeSeconds()
+    $rssSecond = $rssPeak.ToUnixTimeSeconds()
+    [IO.File]::WriteAllLines((Join-Path $fixture 'log-history-journal-windows'), @(
+        "--since=@$($pssSecond - 150) --until=@$($pssSecond + 149).999999 --system",
+        "--since=@$($rssSecond - 150) --until=@$($rssSecond + 149).999999 --system -- _TRANSPORT=kernel"
+    ))
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-0'), "2026-11-01T08:20:00+0000 memory PSS peak event`n")
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-1'), "2026-11-01T08:20:05+0000 memory RSS peak event`n")
+    Open-MemoryPeakJournal 'Before PSS peak' 'System journal' $pssPeak 'memory PSS peak event'
+    $null = Wait-Until 'journal Back restores the live comparison budget' {
+        (Find-Element 'Memory budget exceeded') -and (Find-Element 'Current recording')
+    }
+
     Click-ProcessView 'Swap Before and After memory histories'
     $null = Wait-Until 'swapping the live comparison reverses the charts and rechecks the draft' {
         (Find-Element "Before RSS history${dot}Peak 8.0 MiB") -and (Find-Element "After RSS history${dot}Peak 6.0 MiB") -and
             (Find-Element 'Memory budgets passed')
     }
+    Open-MemoryPeakJournal 'After RSS peak' 'Kernel journal' $rssPeak 'memory RSS peak event'
+    $null = Wait-Until 'journal Back preserves the swapped order and budget' {
+        (Find-Element "Before RSS history${dot}Peak 8.0 MiB") -and (Find-Element 'Memory budgets passed')
+    }
+    $journalCalls = @(Read-LiveLogTrace $journalTrace)
+    $interactiveChannel = [IO.File]::ReadAllText((Join-Path $fixture 'pty-trace')).Trim()
+    if ($journalCalls.Count -ne 2 -or ($journalCalls | Where-Object { $_.StartsWith("$interactiveChannel ") })) {
+        throw 'Memory peak journals did not use two tool channels beside the original SSH shell'
+    }
+    [IO.File]::Delete($journalMode)
 
     $archive = Join-Path $State 'live memory history comparison.json'
     Click-ProcessView ('Save reopenable memory history comparison' + [char]0x2026)
@@ -242,6 +294,9 @@ function Test-MemoryHistoryBudgets([string]$Archive, [uint64]$WindowId) {
         param([string]$Name, [string]$InputValue)
         $field = Wait-Until "the '$Name' budget field" { Find-Element $Name $editType }
         $field.GetCurrentPattern($value).SetValue($InputValue)
+    }
+    if (Find-Element ('Journal around memory peak' + [char]0x2026) $button) {
+        throw 'The offline memory comparison offered a journal without a matching active SSH pane'
     }
     Expand-ProcessView 'Memory budgets'
     & $setField $peak '0'

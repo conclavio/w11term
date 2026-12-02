@@ -77,7 +77,7 @@ pub struct Series {
 pub(super) struct Point {
     pub(super) seconds: u64,
     #[serde(serialize_with = "stamp")]
-    sampled_at: DateTime<FixedOffset>,
+    pub(super) sampled_at: DateTime<FixedOffset>,
     pub(super) bytes: u64,
 }
 
@@ -98,6 +98,12 @@ impl History {
 }
 
 impl<'a> Summary<'a> {
+    /// Peak timestamps for RSS, PSS, and private swap, in chart order.
+    pub fn peak_sample_times(&self) -> [Option<DateTime<FixedOffset>>; 3] {
+        [&self.resident, &self.proportional, &self.private_swap]
+            .map(|series| series.peak.map(|point| point.sampled_at))
+    }
+
     fn new(history: &'a History) -> Self {
         let first = history.first_reading();
         let (host, user, port) = first.endpoint();

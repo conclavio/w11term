@@ -25,7 +25,8 @@ pub(super) enum Source {
 
 pub struct Pair {
     pub(super) source: Source,
-    comparison: Comparison,
+    pub(super) comparison: Comparison,
+    pub(super) log_visit: Arc<()>,
     groups_expanded: bool,
     budgets: budgets::Draft,
 }
@@ -59,6 +60,7 @@ impl Pair {
         Self {
             source,
             comparison,
+            log_visit: Arc::new(()),
             groups_expanded: false,
             budgets: budgets::Draft::default(),
         }
@@ -88,6 +90,7 @@ impl Pair {
                     Source::Archive(_) => {}
                 }
                 self.comparison.swap();
+                self.log_visit = Arc::new(());
                 true
             }
             Action::ExpandGroups(expanded) => {

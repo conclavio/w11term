@@ -134,7 +134,7 @@ impl ViewState {
             return state.view(export_idle, ctx);
         }
         if let Self::ProcessMemory(state) = self {
-            return state.view(export_idle, ctx);
+            return state.view(export_idle, session, ctx);
         }
         if let Self::ProcessStorageHistory(state) = self {
             return state.view(export_idle, session, ctx);

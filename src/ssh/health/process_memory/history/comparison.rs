@@ -7,7 +7,7 @@ use crate::{
     ssh::health::process_memory::comparison::{CgroupPath, Delta},
 };
 use anyhow::{Context, Result};
-use chrono::Local;
+use chrono::{DateTime, FixedOffset, Local};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -143,6 +143,18 @@ impl Comparison {
 
     pub fn histories(&self) -> [&History; 2] {
         self.archive.histories.each_ref()
+    }
+
+    /// Peak timestamps for RSS, PSS, and private swap on each displayed side.
+    pub fn peak_sample_times(&self) -> [[Option<DateTime<FixedOffset>>; 3]; 2] {
+        [
+            self.metrics
+                .each_ref()
+                .map(|metric| metric.series.peak.before.map(|point| point.sampled_at)),
+            self.metrics
+                .each_ref()
+                .map(|metric| metric.series.peak.after.map(|point| point.sampled_at)),
+        ]
     }
 
     pub fn swap(&mut self) {

@@ -61,7 +61,9 @@ impl TerminalApp {
                     && let history_comparison::Source::Recording { return_to, .. } = &pair.source
                 {
                     *visit = return_to.visit.clone();
-                    *loaded = Loaded::History(return_to.review.clone());
+                    let mut review = return_to.review.clone();
+                    review.log_visit = Arc::new(());
+                    *loaded = Loaded::History(review);
                 }
             }
         }

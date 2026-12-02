@@ -5,6 +5,7 @@ use w11term::diagnostic_history::Kind as DiagnosticKind;
 mod compare;
 mod history;
 mod history_comparison;
+mod peak_logs;
 mod recording_baseline;
 
 const TITLE: &str = "Saved SSH process memory";
@@ -137,6 +138,7 @@ impl State {
     pub(in crate::app::health) fn view(
         &self,
         export_idle: bool,
+        session: Option<&Session>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let mut actions = None;
@@ -220,6 +222,15 @@ impl State {
                     pair.view(visit, export_idle, ctx)
                 }
             },
+        };
+        let body = if let Some(journal) = session
+            .and_then(|session| self.journal_peaks(session))
+            .and_then(|(visit, peaks)| {
+                saved_logs::peak_button(peak_logs::MENU, visit, peaks, export_idle, ctx)
+            }) {
+            StackPanel::new().spacing(6.0).children((journal, body))
+        } else {
+            body
         };
         Grid::new()
             .rows([GridLength::Auto, GridLength::STAR])

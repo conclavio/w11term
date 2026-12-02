@@ -1,6 +1,6 @@
 use super::*;
 use chrono::{DateTime, FixedOffset};
-use w11term::ssh::health::LogRange;
+use w11term::ssh::health::{HostJournal, LogRange};
 
 const HALF_WINDOW_SECONDS: i64 = 150;
 
@@ -28,7 +28,137 @@ pub(super) fn range_around(time: DateTime<FixedOffset>) -> Option<LogRange> {
     LogRange::new(from, before).ok()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Peak {
+    pub(super) label: &'static str,
+    pub(super) source: Connection,
+    pub(super) range: LogRange,
+}
+
+pub struct PeakRequest {
+    visit: Arc<()>,
+    peak: Peak,
+    scope: HostJournal,
+}
+
+pub(super) fn peak_button(
+    title: &'static str,
+    visit: &Arc<()>,
+    peaks: Vec<Peak>,
+    enabled: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> Option<View> {
+    (!peaks.is_empty()).then(|| {
+        View::component::<PeakMenu>(PeakInput {
+            title,
+            visit: visit.clone(),
+            peaks,
+            enabled,
+            sender: ctx.sender(),
+        })
+    })
+}
+
+#[derive(Clone)]
+struct PeakInput {
+    title: &'static str,
+    visit: Arc<()>,
+    peaks: Vec<Peak>,
+    enabled: bool,
+    sender: LocalSender<Message>,
+}
+
+impl PartialEq for PeakInput {
+    fn eq(&self, other: &Self) -> bool {
+        self.title == other.title
+            && Arc::ptr_eq(&self.visit, &other.visit)
+            && self.peaks == other.peaks
+            && self.enabled == other.enabled
+    }
+}
+
+struct PeakMenu;
+
+impl Component for PeakMenu {
+    type Input = PeakInput;
+    type Message = ();
+
+    fn create(_: &PeakInput, _: &ComponentContext<Self>) -> Self {
+        Self
+    }
+
+    fn view(&self, input: &PeakInput, _: &mut ViewContext<Self>) -> View {
+        let choices: Vec<_> = input
+            .peaks
+            .iter()
+            .flat_map(|&peak| {
+                HostJournal::OPTIONS
+                    .map(|scope| (format!("{} · {}", peak.label, scope.label()), peak, scope))
+            })
+            .collect();
+        let items = choices
+            .iter()
+            .map(|(label, _, _)| MenuItem::item(label.clone(), label.clone()));
+        let items: Vec<_> = items.collect();
+        let visit = input.visit.clone();
+        let select = input.sender.callback(move |label: String| {
+            let Some((_, peak, scope)) = choices.iter().find(|(choice, _, _)| *choice == label)
+            else {
+                return Message::ControlIdle;
+            };
+            Message::Health(Action::SavedPeakJournal(PeakRequest {
+                visit: visit.clone(),
+                peak: *peak,
+                scope: *scope,
+            }))
+        });
+        Button::new()
+            .automation_name(input.title)
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .style(ButtonStyle::Subtle)
+            .is_enabled(input.enabled)
+            .content(input.title)
+            .menu(Menu::new(items, select))
+    }
+}
+
 impl TerminalApp {
+    pub(super) fn open_saved_peak_journal(&mut self, request: PeakRequest) {
+        if !self.health.open || self.export.pending.is_some() {
+            return;
+        }
+        let (Some(state), Some(session)) = (&self.health.saved, self.triage_session()) else {
+            return;
+        };
+        let (peaks, back) = match state {
+            saved::ViewState::ProcessMemory(state) => {
+                (state.journal_peaks(session), "Back to memory history")
+            }
+            saved::ViewState::ProcessStorageHistory(state) => {
+                (state.journal_peaks(session), "Back to storage history")
+            }
+            _ => return,
+        };
+        let Some((visit, peaks)) = peaks else { return };
+        if !Arc::ptr_eq(visit, &request.visit) || !peaks.contains(&request.peak) {
+            return;
+        }
+        let Some(link) = session.ssh_connection_at(request.peak.source.generation) else {
+            return;
+        };
+        let (host, user, port, _) = link.verified_endpoint();
+        let endpoint = diagnostics::ssh_endpoint(
+            &diagnostics::safe_text(user),
+            &diagnostics::safe_text(host),
+            port,
+        );
+        self.open_saved_health_logs(
+            request.peak.source,
+            endpoint,
+            LogDestination::Host(request.scope).browser(request.peak.range, back, None),
+        );
+    }
+
     pub(super) fn open_saved_health_logs(
         &mut self,
         source: Connection,
@@ -53,6 +183,7 @@ impl TerminalApp {
                 *visit = Arc::new(());
             }
             saved::ViewState::HistoryComparison(state) => state.renew_log_visit(),
+            saved::ViewState::ProcessMemory(state) => state.renew_log_visit(),
             saved::ViewState::ProcessStorageHistory(state) => state.renew_log_visit(),
             _ => {}
         }
