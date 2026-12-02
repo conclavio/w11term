@@ -36,6 +36,7 @@ pub enum Action {
     Save,
     SaveAs,
     OpenCode,
+    RecoverCode,
     ReviewCode,
     UploadCode,
     UseCodeInEditor,
@@ -148,6 +149,20 @@ impl Editor {
         self.status = error;
         self.saving = false;
         self.input.take();
+    }
+
+    fn recovery(&self, session: &Session, original: &str) -> Result<vscode::Recovery> {
+        let connection = session
+            .ssh_connection_at(self.generation)
+            .context("The SSH connection changed. Reopen the remote file to continue.")?;
+        let path = entry_path(&self.parent, &self.name)?;
+        vscode::Recovery::new(
+            &w11term::keys::data_dir()?,
+            &BookmarkPeer::from_connection(&connection),
+            &path,
+            &self.name,
+            original,
+        )
     }
 
     pub(super) fn dialog(
@@ -267,7 +282,13 @@ impl Editor {
         if matches!(self.mode, Mode::Edit) && self.original.is_some() {
             fields.push(KeyedView::new(
                 "vscode",
-                button("Open in VS Code", writable, Action::OpenCode),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .children([
+                        button("Open in VS Code", writable, Action::OpenCode),
+                        button("Recover VS Code copy…", writable, Action::RecoverCode),
+                    ]),
             ));
         }
         let controls = match &self.mode {
@@ -497,6 +518,7 @@ impl FileDrawer {
             | Action::Create
             | Action::UploadCode
             | Action::OpenCode
+            | Action::RecoverCode
             | Action::ReviewCode => {}
         }
         None
@@ -507,6 +529,7 @@ impl FileDrawer {
         pane: u64,
         serial: u64,
         action: Action,
+        session: &Session,
         context: &ComponentContext<TerminalApp>,
     ) {
         let Some(editor) = self.editor.as_mut().filter(|editor| {
@@ -517,28 +540,51 @@ impl FileDrawer {
         }) else {
             return;
         };
-        let request = match action {
-            Action::OpenCode
-                if matches!(editor.mode, Mode::Edit | Mode::External)
-                    && editor.original.is_some()
-                    && (editor.working_copy.is_some() || editor.generation == self.generation) =>
-            {
-                let previous = editor.working_copy.clone();
-                let name = editor.name.clone();
-                let text = editor.draft.contents();
-                Box::new(move || vscode::open(previous, &name, &text).map(vscode::Update::Opened))
-                    as Box<dyn FnOnce() -> Result<vscode::Update> + Send>
-            }
-            Action::ReviewCode if matches!(editor.mode, Mode::External) => {
-                let (Some(path), Some(original)) =
-                    (editor.working_copy.clone(), editor.original.clone())
-                else {
+        let Some(original) = editor.original.as_deref() else {
+            return;
+        };
+        let request: Box<dyn FnOnce() -> Result<vscode::Update> + Send> = match action {
+            Action::OpenCode if matches!(editor.mode, Mode::External) => {
+                let Some(path) = editor.working_copy.clone() else {
                     return;
                 };
+                Box::new(move || vscode::reopen(path).map(vscode::Update::Opened))
+            }
+            Action::OpenCode
+                if matches!(editor.mode, Mode::Edit) && editor.generation == self.generation =>
+            {
+                let recovery = editor.recovery(session, original);
+                let text = editor.draft.contents();
+                Box::new(move || recovery?.open(&text).map(vscode::Update::Opened))
+            }
+            Action::RecoverCode
+                if matches!(editor.mode, Mode::Edit) && editor.generation == self.generation =>
+            {
+                if editor.draft.contents() != original {
+                    editor.status =
+                        "Save or discard the current editor changes before recovering a copy."
+                            .into();
+                    return;
+                }
+                let recovery = editor.recovery(session, original);
+                let owner = crate::input::window()
+                    .map(|window| window.0 as usize)
+                    .context("Window is not ready");
+                let original = original.to_owned();
+                Box::new(move || recovery?.pick(owner?, &original))
+            }
+            Action::ReviewCode if matches!(editor.mode, Mode::External) => {
+                let Some(copy) = editor.working_copy.clone() else {
+                    return;
+                };
+                let original = original.to_owned();
                 let base = editor.draft.clone();
                 Box::new(move || {
-                    vscode::Review::read(&path, base, &original)
-                        .map(|review| vscode::Update::Reviewed(Arc::new(review)))
+                    let review = vscode::Review::read(&copy, base, &original)?;
+                    Ok(vscode::Update::Reviewed {
+                        copy,
+                        review: Arc::new(review),
+                    })
                 })
             }
             _ => return,
@@ -546,10 +592,10 @@ impl FileDrawer {
         let ticket = Arc::new(());
         let id = editor.id;
         editor.work_pending = Some(ticket.clone());
-        editor.status = if matches!(action, Action::ReviewCode) {
-            "Reviewing saved changes…"
-        } else {
-            "Opening the local working copy…"
+        editor.status = match action {
+            Action::RecoverCode => "Choosing a local working copy…",
+            Action::ReviewCode => "Reviewing saved changes…",
+            _ => "Opening the local working copy…",
         }
         .into();
         editor.input.take();
@@ -595,10 +641,16 @@ impl FileDrawer {
                 editor.mode = Mode::External;
                 editor.status.clear();
             }
-            Ok(vscode::Update::Reviewed(review)) => {
-                editor.mode = Mode::Review(review);
+            Ok(vscode::Update::Reviewed { copy, review }) => {
+                editor.working_copy = Some(copy);
+                editor.mode = if editor.open {
+                    Mode::Review(review)
+                } else {
+                    Mode::External
+                };
                 editor.status.clear();
             }
+            Ok(vscode::Update::Cancelled) => editor.status.clear(),
             Err(error) => editor.status = error,
         }
     }

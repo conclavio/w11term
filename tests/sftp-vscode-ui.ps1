@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 
 $trace = Join-Path $State 'code-trace'
 $env:W11TERM_TEST_CODE_TRACE = $trace
@@ -31,16 +32,35 @@ function Editor-Status {
     if ($item) { $item.Current.Name }
 }
 
-$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
-try {
-    $window = Wait-InputWindow
+function Start-EditorFixture([string]$Log) {
+    Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State $Log)
+}
+
+function Open-EditorDrawer {
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $pane = (Control @('list')).sessions[0].id
     $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15','src/trace.rs')
     Run-Palette 'Open files here'
+}
+
+function Open-RemoteEditor {
     Click-Work $name
     Invoke-SftpEntryAction ('Preview text' + [char]0x2026)
     Click-Work 'Edit'
+}
+
+function Recover-WorkingCopy([string]$Path) {
+    Click-Work ('Recover VS Code copy' + [char]0x2026)
+    $picker = Wait-OwnedDialog 'Recover VS Code working copy'
+    Enter-OpenDialogPath $picker $Path
+    $null = Wait-Until 'choose the saved local working copy' { [FixtureDialog]::ClickButton($picker, 1) }
+}
+
+$app = Start-EditorFixture 'gui.log'
+try {
+    $window = Wait-InputWindow
+    Open-EditorDrawer
+    Open-RemoteEditor
     Click-Work 'Open in VS Code'
     $copy = Wait-Until 'the VS Code launcher received a local working file' {
         if (Test-Path -LiteralPath $trace) {
@@ -55,7 +75,33 @@ try {
     Click-Work 'Resume draft'
     [IO.File]::WriteAllText($copy, "#!/bin/sh`nreviewed command`nlast`n", $utf8)
     Click-Work 'Review saved changes'
-    $null = Wait-Until 'review shows the old and new line' {
+    $null = Wait-Until 'the same-process review shows the old and new lines' {
+        (Text-In 'VS Code text differences' 'old command') -and (Text-In 'VS Code text differences' 'reviewed command')
+    }
+
+    Close-FixtureApp $app
+    $app = $null
+    [IO.File]::WriteAllText($remote, "competing edit before recovery`n", $utf8)
+    $app = Start-EditorFixture 'gui-restarted.log'
+    $window = Wait-InputWindow
+    Open-EditorDrawer
+    Open-RemoteEditor
+    Recover-WorkingCopy $copy
+    $null = Wait-Until 'the restarted editor refuses recovery against changed remote text' {
+        (Editor-Status) -like '*remote file changed since this copy was created*' -and
+            !(Find-Element 'Upload reviewed changes' $button)
+    }
+    if ([IO.File]::ReadAllText($remote) -cne "competing edit before recovery`n" -or
+        [IO.File]::ReadAllText($copy) -cne "#!/bin/sh`nreviewed command`nlast`n") {
+        throw 'Rejected recovery modified the remote file or working copy'
+    }
+
+    Click-Work ('Discard draft' + [char]0x2026)
+    Click-Work 'Discard draft'
+    [IO.File]::WriteAllBytes($remote, $original)
+    Open-RemoteEditor
+    Recover-WorkingCopy $copy
+    $null = Wait-Until 'recovery after restart shows the original and saved changes' {
         (Text-In 'VS Code text differences' 'old command') -and (Text-In 'VS Code text differences' 'reviewed command')
     }
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $original64) {
@@ -81,5 +127,5 @@ try {
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {
-    Close-FixtureApp $app
+    if ($app) { Close-FixtureApp $app }
 }

@@ -8854,9 +8854,9 @@ async fn native_ssh_systemd_controls_require_review_and_report_remote_outcomes()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "exercises the VS Code working copy and reviewed SSH upload in the native editor"]
-async fn native_sftp_vscode_uploads_only_the_reviewed_snapshot_and_checks_conflicts() {
-    let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {
+#[ignore = "exercises VS Code working-copy recovery and reviewed SSH upload in the native editor"]
+async fn native_sftp_vscode_recovers_working_copy_and_uploads_only_the_reviewed_snapshot() {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_connections(false, 2).await else {
         unreachable!()
     };
     fs::write(remote.path().join("posix-rename-version"), "1").unwrap();
@@ -8880,6 +8880,6 @@ async fn native_sftp_vscode_uploads_only_the_reviewed_snapshot_and_checks_confli
         fs::read(copy).unwrap(),
         b"#!/bin/sh\nlater unscreened edit\nlast\n"
     );
-    assert_eq!(channels.load(Ordering::Relaxed), 2);
+    assert_eq!(channels.load(Ordering::Relaxed), 4);
     server.abort();
 }

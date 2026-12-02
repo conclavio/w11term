@@ -23,6 +23,7 @@ pub(super) enum Purpose {
     UploadFolder,
     CompareLocalFile,
     CompareLocalFolder,
+    RecoverEditorCopy(PathBuf),
     SshConfig(PathBuf),
     DotfilesBundle(PathBuf),
     DotfileFragment(PathBuf),
@@ -341,6 +342,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::UploadFolder
                 | Purpose::CompareLocalFile
                 | Purpose::CompareLocalFolder
+                | Purpose::RecoverEditorCopy(_)
                 | Purpose::OpenRecording
                 | Purpose::OpenDiagnostic { .. }
                 | Purpose::OpenLogTimelineSources(_)
@@ -968,6 +970,12 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 #[cfg(feature = "ui-smoke")]
                 fixture_picker_folder(&dialog, "W11TERM_SFTP_PICKER_SMOKE_DIR")?;
+                None
+            }
+            Purpose::RecoverEditorCopy(directory) => {
+                dialog.SetTitle(w!("Recover VS Code working copy"))?;
+                options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                local_folder(&dialog, &directory);
                 None
             }
             Purpose::SshConfig(current) => {

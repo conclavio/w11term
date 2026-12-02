@@ -4099,10 +4099,12 @@ impl TerminalApp {
                 TextEditor(
                     _,
                     serial,
-                    action @ (editor::Action::OpenCode | editor::Action::ReviewCode),
+                    action @ (editor::Action::OpenCode
+                    | editor::Action::RecoverCode
+                    | editor::Action::ReviewCode),
                 ) => {
                     if may_open_dialog {
-                        files.start_editor_work(pane, serial, action, context);
+                        files.start_editor_work(pane, serial, action, session, context);
                     }
                 }
                 TextEditor(_, serial, action) => {
