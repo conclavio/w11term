@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 use w11term::ssh::health::{
     Target,
     process_io::{IoSnapshot, StorageSample},
-    process_memory::{CgroupMemory, MemoryValue, ProcessMemory},
+    process_memory::{CgroupMemory, MemoryValue, ParentCoverage, ProcessMemory},
     process_threads::ThreadSnapshot,
 };
 
@@ -53,6 +53,7 @@ pub enum Action {
     Back(Arc<()>),
     Refresh(Arc<()>),
     ExpandMemoryCgroup(Arc<()>, bool),
+    ExpandMemoryParents(Arc<()>, bool),
     Filter(Arc<()>, String),
     Page(Arc<()>, usize),
     WatchStorage(Arc<()>, bool),
@@ -89,6 +90,7 @@ pub(super) struct Browser {
     query: String,
     page: usize,
     cgroup_expanded: bool,
+    parents_expanded: bool,
     watch: watch::State,
 }
 
@@ -235,13 +237,31 @@ impl Browser {
                             .map(|(label, value)| (label, bytes(value))),
                         "Proportional memory unavailable",
                     ));
+                    let parent_visit = self.visit.clone();
+                    let cgroup = counters.cgroup.as_deref();
+                    let parents =
+                        cgroup
+                            .filter(|_| self.cgroup_expanded)
+                            .map_or_else(View::empty, |group| {
+                                cgroup_parents(
+                                    group,
+                                    self.parents_expanded,
+                                    ctx.callback(move |expanded| {
+                                        dispatch(Action::ExpandMemoryParents(
+                                            parent_visit.clone(),
+                                            expanded,
+                                        ))
+                                    }),
+                                )
+                            });
                     let visit = self.visit.clone();
                     views.push(memory_cgroup(
-                        counters.cgroup.as_deref(),
+                        cgroup,
                         self.cgroup_expanded,
                         ctx.callback(move |expanded| {
                             dispatch(Action::ExpandMemoryCgroup(visit.clone(), expanded))
                         }),
+                        parents,
                     ));
                 }
                 Details::Threads(threads) => views.extend(self.thread_rows(threads, ctx)),
@@ -256,14 +276,15 @@ fn memory_cgroup(
     cgroup: Option<&CgroupMemory>,
     expanded: bool,
     on_change: Callback<bool>,
+    parents: View,
 ) -> KeyedView {
     const TITLE: &str = "Cgroup v2 memory";
     let Some(cgroup) = cgroup else {
         return KeyedView::new("cgroup", caption("Cgroup v2 memory unavailable"));
     };
-    let path = diagnostics::safe_text(&String::from_utf8_lossy(&cgroup.path));
+    let path = cgroup_path(&cgroup.path);
     let body = if expanded {
-        memory_cgroup_rows(cgroup)
+        memory_cgroup_rows(cgroup, parents)
     } else {
         View::empty()
     };
@@ -281,16 +302,81 @@ fn memory_cgroup(
     )
 }
 
-fn memory_cgroup_rows(cgroup: &CgroupMemory) -> View {
+fn cgroup_path(raw: &[u8]) -> String {
+    diagnostics::safe_text(&String::from_utf8_lossy(raw))
+}
+
+fn memory_value((label, value): (&'static str, MemoryValue)) -> (&'static str, String) {
+    let value = match value {
+        MemoryValue::Bytes(size) => bytes(size),
+        MemoryValue::Unlimited => "Unlimited".into(),
+    };
+    (label, value)
+}
+
+fn cgroup_parents(cgroup: &CgroupMemory, expanded: bool, on_change: Callback<bool>) -> View {
+    const TITLE: &str = "Parent cgroup limits";
+    let Some(coverage) = cgroup.parent_coverage() else {
+        return View::empty();
+    };
+    let status = match coverage {
+        ParentCoverage::MountRoot if cgroup.parents().next().is_none() => {
+            "No parent groups visible on this mount"
+        }
+        ParentCoverage::MountRoot => "Read through the visible mount root",
+        ParentCoverage::Partial => "Parent scan incomplete",
+    };
+    let header = cgroup.tightest_parent_hard_limit().map_or_else(
+        || caption(TITLE).into(),
+        |(path, limit)| {
+            detail(
+                TITLE,
+                &format!(
+                    "Tightest visible parent cap {} · {}",
+                    bytes(limit),
+                    cgroup_path(path)
+                ),
+            )
+        },
+    );
+    let content = if expanded {
+        let rows = cgroup.parents().enumerate().map(|(index, (path, parent))| {
+            let mut counters = parent.sizes().map(memory_value).peekable();
+            let reading = if counters.peek().is_none() {
+                caption("Parent memory counters unavailable").into()
+            } else {
+                StackPanel::new().keyed_children(
+                    counters.map(|(label, value)| KeyedView::new(label, detail(label, &value))),
+                )
+            };
+            KeyedView::new(
+                index.to_string(),
+                StackPanel::new()
+                    .spacing(3.0)
+                    .children((caption(&cgroup_path(path)), reading)),
+            )
+        });
+        StackPanel::new().spacing(6.0).keyed_children(
+            std::iter::once(KeyedView::new("coverage", caption(status))).chain(rows),
+        )
+    } else {
+        View::empty()
+    };
+    Expander::new()
+        .automation_name(TITLE)
+        .horizontal_alignment(HorizontalAlignment::Stretch)
+        .is_expanded(expanded)
+        .on_is_expanded_changed(on_change)
+        .slots([
+            SlotView::new(ExpanderSlot::Header, header),
+            SlotView::new(ExpanderSlot::Content, content),
+        ])
+}
+
+fn memory_cgroup_rows(cgroup: &CgroupMemory, parents: View) -> View {
     let rows = section(
         "Group memory and swap",
-        cgroup.sizes().map(|(label, value)| {
-            let value = match value {
-                MemoryValue::Bytes(size) => bytes(size),
-                MemoryValue::Unlimited => "Unlimited".into(),
-            };
-            (label, value)
-        }),
+        cgroup.sizes().map(memory_value),
         "Group memory and swap counters unavailable",
     );
     let events = section(
@@ -300,7 +386,11 @@ fn memory_cgroup_rows(cgroup: &CgroupMemory) -> View {
             .map(|(label, value)| (label, value.to_string())),
         "Local memory events unavailable",
     );
-    StackPanel::new().keyed_children(rows.into_iter().chain(events))
+    StackPanel::new().keyed_children(
+        rows.into_iter()
+            .chain(std::iter::once(KeyedView::new("parents", parents)))
+            .chain(events),
+    )
 }
 
 fn section(
@@ -343,6 +433,7 @@ impl TerminalApp {
                     query: String::new(),
                     page: 0,
                     cgroup_expanded: false,
+                    parents_expanded: false,
                     watch: watch::State::default(),
                 });
                 self.load_process_inspection(ctx);
@@ -365,6 +456,11 @@ impl TerminalApp {
                 if Arc::ptr_eq(&inspection.visit, &visit) =>
             {
                 inspection.cgroup_expanded = expanded;
+            }
+            Action::ExpandMemoryParents(visit, expanded)
+                if Arc::ptr_eq(&inspection.visit, &visit) =>
+            {
+                inspection.parents_expanded = expanded;
             }
             Action::Filter(visit, query)
                 if Arc::ptr_eq(&inspection.visit, &visit) && inspection.query != query =>

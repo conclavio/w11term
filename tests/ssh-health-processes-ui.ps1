@@ -304,6 +304,23 @@ try {
             (Find-Element 'Local memory events') -and (Find-Element 'OOM events') -and
             (Find-Element '3') -and (Find-Element 'Processes killed by OOM')
     }
+    $parentScroll = @{ scroll = $null }
+    $null = Wait-Until 'the parent limit control is in view' {
+        $parent = Get-NativeExpanderElement 'Parent cgroup limits'
+        if ($parent -and $parent.Current.IsOffscreen) {
+            Move-NativeControlIntoView $parent $parentScroll
+        } elseif ($parent) {
+            $parent
+        }
+    }
+    Set-NativeExpansion 'Parent cgroup limits' $true
+    $null = Wait-Until 'the inherited cap is visible when the selected group has an unlimited hard limit' {
+        (Find-Element "Tightest visible parent cap 32.0 MiB${dot}/system.slice") -and
+            (Find-Element 'Read through the visible mount root') -and
+            (Find-Element '/system.slice') -and (Find-Element '22.0 MiB') -and
+            (Find-Element '32.0 MiB') -and (Find-Element 'Group swap hard limit')
+    }
+    Set-NativeExpansion 'Parent cgroup limits' $false
     Set-NativeExpansion 'Cgroup v2 memory' $false
     [IO.File]::WriteAllText($memoryMode, 'resident')
     Click-ProcessView 'Refresh process memory'
@@ -311,6 +328,7 @@ try {
         (Find-Element '8.0 MiB') -and (Find-Element 'Proportional memory unavailable') -and
             (Find-Element 'Cgroup v2 memory unavailable') -and
             !(Find-Element 'Proportional resident (PSS)') -and
+            !(Get-NativeExpanderElement 'Parent cgroup limits') -and
             !(Find-Element '/system.slice/test-worker.service')
     }
     [IO.File]::WriteAllText($memoryMode, 'changed')

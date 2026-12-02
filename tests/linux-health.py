@@ -378,6 +378,13 @@ stat() {
     fi
     printf '%s\\n' "$FIXTURE_FILESYSTEM"
 }
+cgroup_mount_id() {
+    case "$PWD" in
+        */broad|*/broad/*) printf '%s\\n' "$FIXTURE_WIDE_MOUNT" ;;
+        */worker*) printf '%s\\n' 32 ;;
+        *) printf '%s\\n' "$FIXTURE_PARENT_MOUNT" ;;
+    esac
+}
 """ + (ssh / "health-process-memory.sh").read_bytes()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -406,14 +413,24 @@ stat() {
                 "memory.events": "oom_kill 99\n",
             }.items():
                 (leaf / filename).write_bytes(content.encode("ascii"))
+            (leaf.parent / "memory.max").write_bytes(b"3145728\n")
+            (leaf.parent / "memory.current").write_bytes(b"2097152\n")
+            (root / "memory.max").write_bytes(b"1\n")
 
-            def sample(group, pids=b"42\n", filesystem="63677270", moved=False, started="123"):
+            def sample(
+                group, pids=b"42\n", filesystem="63677270", moved=False, started="123",
+                parent_mount="32", wide_mount="31",
+            ):
                 (process / "cgroup").write_bytes(b"0::" + group + b"\n")
                 (leaf / "cgroup.procs").write_bytes(pids)
                 return subprocess.run(
                     ["/bin/sh", "-s", "--", "42", started],
                     input=probe, cwd=root, capture_output=True, timeout=7,
-                    env=dict(os.environ, FIXTURE_FILESYSTEM=filesystem, FIXTURE_GROUP_MOVED="yes" if moved else "no"),
+                    env=dict(
+                        os.environ, FIXTURE_FILESYSTEM=filesystem, FIXTURE_PARENT_MOUNT=parent_mount,
+                        FIXTURE_WIDE_MOUNT=wide_mount,
+                        FIXTURE_GROUP_MOVED="yes" if moved else "no",
+                    ),
                 )
 
             group = f"/unit/{name}".encode("ascii")
@@ -427,7 +444,31 @@ stat() {
                 b"cgroup.memory.max": b"4194304", b"cgroup.memory.swap.current": b"0",
                 b"cgroup.event.high": b"4", b"cgroup.event.max": b"0",
                 b"cgroup.event.oom": b"2", b"cgroup.event.oom_kill": b"0",
+                b"cgroup.parent": b"1", b"cgroup.parent.memory.current": b"2097152",
+                b"cgroup.parent.memory.max": b"3145728", b"cgroup.parents": b"mount-root",
             })
+            stopped = sample(group, parent_mount="77")
+            self.assertEqual(stopped.returncode, 0, stopped.stderr)
+            self.assertIn(b"cgroup.memory.current\t1048576", stopped.stdout.splitlines())
+            self.assertIn(b"cgroup.parents\tpartial", stopped.stdout.splitlines())
+            self.assertNotIn(b"cgroup.parent\t1", stopped.stdout.splitlines())
+            shutil.copytree(leaf.parent, root / "broad/unit")
+            (root / "broad/memory.max").write_bytes(b"5242880\n")
+            wide = sample(group)
+            self.assertEqual(wide.returncode, 0, wide.stderr)
+            self.assertEqual(
+                [line for line in wide.stdout.splitlines() if line.startswith(b"cgroup.parent")],
+                [
+                    b"cgroup.parent\t1", b"cgroup.parent.memory.current\t2097152",
+                    b"cgroup.parent.memory.max\t3145728", b"cgroup.parent\t2",
+                    b"cgroup.parent.memory.max\t5242880", b"cgroup.parents\tmount-root",
+                ],
+            )
+            overlaid = sample(group, wide_mount="88")
+            self.assertEqual(overlaid.returncode, 0, overlaid.stderr)
+            self.assertIn(b"cgroup.parent\t1", overlaid.stdout.splitlines())
+            self.assertNotIn(b"cgroup.parent\t2", overlaid.stdout.splitlines())
+            shutil.rmtree(root / "broad")
             for rejected in [
                 sample(b"/../unit/" + name.encode("ascii")), sample(group, pids=b"420\n"),
                 sample(group, filesystem="ef53"), sample(group, moved=True),
@@ -438,6 +479,20 @@ stat() {
             reused = sample(group, started="124")
             self.assertNotEqual(reused.returncode, 0)
             self.assertEqual(reused.stdout, b"")
+
+    def test_cgroup_mount_reader_uses_the_pinned_directory_descriptor(self):
+        script = (ROOT / "src/ssh/health-process-cgroup.sh").read_bytes()
+        descriptor = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            info = Path(f"/proc/self/fdinfo/{descriptor}").read_bytes().splitlines()
+            expected, = (line.split()[1] for line in info if line.startswith(b"mnt_id:"))
+            result = subprocess.run(
+                ["/bin/sh", "-s"], input=script + b"\ncgroup_mount_id\n", cwd=ROOT,
+                capture_output=True, timeout=5, check=True,
+            )
+            self.assertEqual(result.stdout.strip(), expected)
+        finally:
+            os.close(descriptor)
 
     def test_process_rows_preserve_identity_and_sanitize_the_linux_comm_field(self):
         comm_path = Path("/proc/self/comm")

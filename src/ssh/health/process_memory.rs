@@ -11,7 +11,7 @@ const PROBE: &str = concat!(
 );
 
 mod cgroup;
-pub use cgroup::{CgroupMemory, MemoryValue};
+pub use cgroup::{CgroupMemory, MemoryValue, ParentCoverage};
 const RESIDENT: [(&str, &str); 6] = [
     ("VmRSS", "Resident (RSS)"),
     ("RssAnon", "Anonymous RSS"),
@@ -72,7 +72,7 @@ impl Target {
             "SSH process memory",
             command,
             Duration::from_secs(7),
-            8 * 1024,
+            32 * 1024,
             cancel,
         )?;
         parse(&output)
@@ -122,6 +122,9 @@ fn parse(raw: &[u8]) -> Result<ProcessMemory> {
             slot.replace(bytes).is_none(),
             "Duplicate process memory counter"
         );
+    }
+    if let Some(group) = &memory.cgroup {
+        group.validate()?;
     }
     Ok(memory)
 }
@@ -194,6 +197,54 @@ mod tests {
                 parse(format!("w11term-health-process-memory-v1\n{invalid}\nend\n").as_bytes())
                     .is_err()
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reads_parent_limits_in_path_order_and_reports_partial_coverage() -> Result<()> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+
+        let path = STANDARD.encode(b"/system.slice/parent scope/worker");
+        let header = format!("w11term-health-process-memory-v1\ncgroup.path\t{path}\n");
+        let result = parse(
+            format!(
+                "{header}cgroup.parent\t1\ncgroup.parent.memory.max\tmax\n\
+            cgroup.parent.memory.current\t1234\ncgroup.parent\t2\n\
+            cgroup.parent.memory.max\t0\ncgroup.parents\tpartial\nend\n"
+            )
+            .as_bytes(),
+        )?;
+        let group = result.cgroup.unwrap();
+        assert_eq!(group.parent_coverage(), Some(ParentCoverage::Partial));
+        assert_eq!(
+            group.tightest_parent_hard_limit(),
+            Some((b"/system.slice".as_slice(), 0))
+        );
+        let parents: Vec<_> = group.parents().collect();
+        assert_eq!(
+            parents.iter().map(|(path, _)| *path).collect::<Vec<_>>(),
+            [
+                b"/system.slice/parent scope".as_slice(),
+                b"/system.slice".as_slice()
+            ]
+        );
+        assert_eq!(
+            parents[0].1.sizes().collect::<Vec<_>>(),
+            [
+                ("Group memory used", MemoryValue::Bytes(1234)),
+                ("Group memory hard limit", MemoryValue::Unlimited),
+            ]
+        );
+
+        for invalid in [
+            "cgroup.parent\t2\ncgroup.parents\tpartial",
+            "cgroup.parent\t1",
+            "cgroup.parent.memory.current\t1\ncgroup.parents\tmount-root",
+            "cgroup.parents\tmount-root\ncgroup.parent\t1",
+            "cgroup.parent\t1\ncgroup.parent\t2\ncgroup.parent\t3\ncgroup.parent\t4\ncgroup.parents\tmount-root",
+        ] {
+            assert!(parse(format!("{header}{invalid}\nend\n").as_bytes()).is_err());
         }
         Ok(())
     }

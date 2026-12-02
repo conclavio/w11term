@@ -18,17 +18,40 @@ const EVENTS: [(&str, &str); 5] = [
     ("oom_group_kill", "Group OOM kills"),
 ];
 
+const MAX_PARENTS: usize = 32;
+type MemorySizes = [Option<MemoryValue>; SIZES.len()];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoryValue {
     Bytes(u64),
     Unlimited,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParentCoverage {
+    MountRoot,
+    Partial,
+}
+
+#[derive(Debug)]
+pub struct ParentMemory {
+    path_len: usize,
+    sizes: MemorySizes,
+}
+
+impl ParentMemory {
+    pub fn sizes(&self) -> impl Iterator<Item = (&'static str, MemoryValue)> + '_ {
+        size_rows(&self.sizes)
+    }
+}
+
 #[derive(Debug)]
 pub struct CgroupMemory {
     pub path: Vec<u8>,
-    sizes: [Option<MemoryValue>; SIZES.len()],
+    sizes: MemorySizes,
     events: [Option<u64>; EVENTS.len()],
+    parents: Vec<ParentMemory>,
+    parent_coverage: Option<ParentCoverage>,
 }
 
 impl CgroupMemory {
@@ -40,20 +63,45 @@ impl CgroupMemory {
             path.starts_with(b"/")
                 && path.len() <= 4096
                 && !path.contains(&0)
-                && !path
-                    .split(|&byte| byte == b'/')
-                    .any(|part| matches!(part, b"." | b"..")),
+                && (path.len() == 1
+                    || !path[1..]
+                        .split(|&byte| byte == b'/')
+                        .any(|part| matches!(part, b"" | b"." | b".."))),
             "Invalid memory cgroup path"
         );
         Ok(Self {
             path,
             sizes: [None; SIZES.len()],
             events: [None; EVENTS.len()],
+            parents: Vec::new(),
+            parent_coverage: None,
         })
     }
 
     pub(super) fn record(&mut self, field: &str, value: &str) -> Result<()> {
-        if let Some(event) = field.strip_prefix("event.") {
+        if field == "parent" {
+            self.add_parent(value)?;
+        } else if field == "parents" {
+            ensure!(
+                self.parent_coverage.is_none(),
+                "Duplicate cgroup parent coverage"
+            );
+            self.parent_coverage = Some(match value {
+                "mount-root" => ParentCoverage::MountRoot,
+                "partial" => ParentCoverage::Partial,
+                _ => anyhow::bail!("Invalid cgroup parent coverage"),
+            });
+        } else if let Some(field) = field.strip_prefix("parent.") {
+            ensure!(
+                self.parent_coverage.is_none(),
+                "Cgroup parent counters follow coverage"
+            );
+            let parent = self
+                .parents
+                .last_mut()
+                .context("Missing cgroup parent row")?;
+            record_size(&mut parent.sizes, field, value)?;
+        } else if let Some(event) = field.strip_prefix("event.") {
             let index = EVENTS
                 .iter()
                 .position(|(name, _)| *name == event)
@@ -64,31 +112,93 @@ impl CgroupMemory {
                 "Duplicate memory cgroup event"
             );
         } else {
-            let index = SIZES
-                .iter()
-                .position(|(name, _, _)| *name == field)
-                .context("Unknown memory cgroup size")?;
-            let size = if value == "max" && SIZES[index].2 {
-                MemoryValue::Unlimited
-            } else {
-                MemoryValue::Bytes(value.parse().context("Invalid memory cgroup size")?)
-            };
-            ensure!(
-                self.sizes[index].replace(size).is_none(),
-                "Duplicate memory cgroup size"
-            );
+            record_size(&mut self.sizes, field, value)?;
         }
         Ok(())
     }
 
-    pub fn sizes(&self) -> impl Iterator<Item = (&'static str, MemoryValue)> + '_ {
-        SIZES
+    fn add_parent(&mut self, depth: &str) -> Result<()> {
+        ensure!(
+            self.parent_coverage.is_none()
+                && self.parents.len() < MAX_PARENTS
+                && depth.parse::<usize>().ok() == Some(self.parents.len() + 1),
+            "Invalid cgroup parent depth"
+        );
+        let previous_len = self
+            .parents
+            .last()
+            .map_or(self.path.len(), |parent| parent.path_len);
+        ensure!(previous_len > 1, "Cgroup parent extends above root");
+        let separator = self.path[..previous_len]
             .iter()
-            .zip(self.sizes)
-            .filter_map(|((_, label, _), value)| Some((*label, value?)))
+            .rposition(|&byte| byte == b'/')
+            .context("Invalid cgroup parent path")?;
+        self.parents.push(ParentMemory {
+            path_len: separator.max(1),
+            sizes: [None; SIZES.len()],
+        });
+        Ok(())
+    }
+
+    pub(super) fn validate(&self) -> Result<()> {
+        ensure!(
+            self.parents.is_empty() || self.parent_coverage.is_some(),
+            "Missing cgroup parent coverage"
+        );
+        Ok(())
+    }
+
+    pub fn parent_coverage(&self) -> Option<ParentCoverage> {
+        self.parent_coverage
+    }
+
+    pub fn parents(&self) -> impl Iterator<Item = (&[u8], &ParentMemory)> {
+        self.parents
+            .iter()
+            .map(|parent| (&self.path[..parent.path_len], parent))
+    }
+
+    pub fn tightest_parent_hard_limit(&self) -> Option<(&[u8], u64)> {
+        let index = SIZES
+            .iter()
+            .position(|(name, _, _)| *name == "memory.max")?;
+        self.parents()
+            .filter_map(|(path, parent)| match parent.sizes[index]? {
+                MemoryValue::Bytes(limit) => Some((path, limit)),
+                MemoryValue::Unlimited => None,
+            })
+            .min_by_key(|(_, limit)| *limit)
+    }
+
+    pub fn sizes(&self) -> impl Iterator<Item = (&'static str, MemoryValue)> + '_ {
+        size_rows(&self.sizes)
     }
 
     pub fn events(&self) -> impl Iterator<Item = (&'static str, u64)> + '_ {
         super::counters(&EVENTS, &self.events)
     }
+}
+
+fn size_rows(values: &MemorySizes) -> impl Iterator<Item = (&'static str, MemoryValue)> + '_ {
+    SIZES
+        .iter()
+        .zip(values)
+        .filter_map(|((_, label, _), value)| Some((*label, (*value)?)))
+}
+
+fn record_size(sizes: &mut MemorySizes, field: &str, value: &str) -> Result<()> {
+    let index = SIZES
+        .iter()
+        .position(|(name, _, _)| *name == field)
+        .context("Unknown memory cgroup size")?;
+    let size = if value == "max" && SIZES[index].2 {
+        MemoryValue::Unlimited
+    } else {
+        MemoryValue::Bytes(value.parse().context("Invalid memory cgroup size")?)
+    };
+    ensure!(
+        sizes[index].replace(size).is_none(),
+        "Duplicate memory cgroup size"
+    );
+    Ok(())
 }
