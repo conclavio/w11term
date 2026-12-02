@@ -99,6 +99,11 @@ impl Target {
         self.generation
     }
 
+    pub(crate) fn endpoint(&self) -> (&str, &str, u16) {
+        let (host, user, port, _) = self.link.verified_endpoint();
+        (host, user, port)
+    }
+
     /// Cancel if the pane retires this session or the sidebar drops its sender.
     pub fn sample_blocking(
         self,

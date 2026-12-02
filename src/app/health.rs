@@ -85,6 +85,7 @@ pub enum Action {
         Result<Option<Box<resource_history::saved_view::Loaded>>, String>,
     ),
     SavedHistoryExpanded(Arc<()>, usize, bool),
+    OpenOomBundleJournal(Arc<()>),
     SavedHistoryInterval(Arc<()>, usize),
     SavedIntervalLogs(resource_history::saved_view::LogRequest),
     SavedLogLoaded(
@@ -94,6 +95,10 @@ pub enum Action {
     ToggleSavedHistoryBaseline(Arc<()>),
     SavedHistoryChangesOnly(Arc<()>, bool),
     ExportSavedHistoryIntervals(Arc<()>),
+    SavedHistoryOomBudget(
+        Arc<()>,
+        resource_history::saved_view::oom_budget::BudgetAction,
+    ),
     HistoryComparison(history_comparison::Action),
     LogComparison(log_comparison::Action),
     LogTimeline(log_timeline::Action),
@@ -818,6 +823,7 @@ impl TerminalApp {
             Action::SavedHistoryExpanded(visit, section, open) => {
                 self.expand_saved_health_history(&visit, section, open)
             }
+            Action::OpenOomBundleJournal(visit) => self.inspect_oom_bundle_journal(&visit, ctx),
             Action::SavedHistoryInterval(visit, interval) => {
                 self.select_saved_health_interval(&visit, interval)
             }
@@ -831,6 +837,9 @@ impl TerminalApp {
             }
             Action::ExportSavedHistoryIntervals(visit) => {
                 self.export_saved_health_intervals(&visit, ctx)
+            }
+            Action::SavedHistoryOomBudget(visit, action) => {
+                self.saved_history_oom_budget(&visit, action, ctx)
             }
             Action::HistoryComparison(action) => self.health_history_comparison_action(action, ctx),
             Action::LogComparison(action) => self.health_log_comparison_action(action, ctx),

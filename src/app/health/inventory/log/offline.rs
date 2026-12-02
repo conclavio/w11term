@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::health::resource_history::saved_view::State as SavedHistoryState;
 use crate::app::health::{log_comparison, log_timeline};
 use chrono::{DateTime, Local, Utc};
 use std::{fs::File, num::NonZeroUsize, path::PathBuf};
@@ -114,6 +115,7 @@ pub(in crate::app::health) struct State {
 enum Origin {
     Comparison(Box<log_comparison::Browser>),
     Timeline(Box<log_timeline::Browser>),
+    OomBundle(Box<SavedHistoryState>),
 }
 
 enum Phase {
@@ -186,6 +188,7 @@ impl State {
                 match origin {
                     Origin::Comparison(_) => "Return to SSH log comparison",
                     Origin::Timeline(_) => "Return to SSH log timeline",
+                    Origin::OomBundle(_) => "Return to SSH OOM evidence",
                 },
                 ctx.callback(move |_| {
                     Message::Health(crate::app::health::Action::ReturnFromSavedLog(
@@ -329,6 +332,39 @@ impl TerminalApp {
         );
     }
 
+    pub(in crate::app::health) fn inspect_oom_bundle_journal(
+        &mut self,
+        visit: &Arc<()>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(saved::ViewState::History(SavedHistoryState::Ready {
+            visit: current,
+            loaded,
+            ..
+        })) = &self.health.saved
+        else {
+            return;
+        };
+        if !Arc::ptr_eq(current, visit) || self.export.pending.is_some() {
+            return;
+        }
+        let Some((source_path, journal)) = loaded.bundle_log() else {
+            return;
+        };
+        let Some(saved::ViewState::History(state)) = self.health.saved.take() else {
+            return;
+        };
+        self.load_saved_health_log(
+            Some(Origin::OomBundle(Box::new(state))),
+            move |cancel| {
+                let mut loaded = Loaded::open(journal.path(), None, cancel)?;
+                loaded.path = source_path;
+                Ok(loaded)
+            },
+            ctx,
+        );
+    }
+
     fn load_saved_health_log(
         &mut self,
         origin: Option<Origin>,
@@ -375,6 +411,12 @@ impl TerminalApp {
                 }
                 Origin::Timeline(browser) => {
                     saved::ViewState::LogTimeline(log_timeline::State::Ready(browser))
+                }
+                Origin::OomBundle(mut history) => {
+                    if let SavedHistoryState::Ready { visit, .. } = history.as_mut() {
+                        *visit = Arc::new(());
+                    }
+                    saved::ViewState::History(*history)
                 }
             });
         }

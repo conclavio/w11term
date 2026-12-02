@@ -58,6 +58,7 @@ fn artifact(paths: Vec<PathBuf>) -> Result<Artifact> {
                 Some("folded" | "collapsed") => Kind::CpuProfile,
                 Some("json") => health::saved_artifact_kind(path).unwrap_or(Kind::TriageReport),
                 Some("w11triage") => Kind::TriageComparisonBundle,
+                Some("w11oom") => Kind::HealthOomEvidence,
                 Some("pcap" | "pcapng" | "cap") => Kind::PacketCapture,
                 Some("strace") => Kind::SyscallTrace,
                 Some("w11log") => Kind::HealthLogComparison,

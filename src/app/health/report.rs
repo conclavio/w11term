@@ -5,6 +5,7 @@ use std::{
     num::NonZeroU64,
     path::PathBuf,
 };
+use w11term::control::HealthRecordingResult;
 pub(super) use w11term::ssh::health::Report;
 use w11term::ssh::{
     ConnectionShare,
@@ -16,7 +17,7 @@ const SAVE_HISTORY: &str = "Save SSH Health history…";
 const COMPARE: &str = "Compare with saved SSH Health snapshot…";
 const NO_HISTORY: &str = "Open SSH Health on the requested pane and wait for a sample";
 
-struct HistoryReport {
+pub(super) struct HistoryReport {
     host: String,
     user: String,
     port: u16,
@@ -96,8 +97,11 @@ impl RecordedHistory {
         &self,
         source: flame_graph::Connection,
         output_file: Option<PathBuf>,
+        frozen_history: Option<&[u8]>,
     ) -> anyhow::Result<Value> {
-        let mut receipt = self.report.control_result(source, output_file)?;
+        let mut receipt = self
+            .report
+            .control_result(source, output_file, frozen_history)?;
         receipt["successful_samples"] = json!(self.successful_samples);
         receipt["missed_samples"] = json!(self.missed_samples);
         Ok(receipt)
@@ -109,7 +113,7 @@ impl HistoryReport {
         (&self.host, &self.user, self.port)
     }
 
-    fn write(&self, file: impl Write) -> io::Result<()> {
+    pub(super) fn write(&self, file: impl Write) -> io::Result<()> {
         self.history
             .write_report(self.endpoint(), self.timestamp, self.stale, file)
     }
@@ -118,6 +122,7 @@ impl HistoryReport {
         &self,
         source: flame_graph::Connection,
         output_file: Option<PathBuf>,
+        frozen_history: Option<&[u8]>,
     ) -> anyhow::Result<Value> {
         let mut receipt = json!({
             "pane": source.pane,
@@ -126,7 +131,10 @@ impl HistoryReport {
             "stale": self.stale
         });
         if let Some(path) = output_file {
-            w11term::transcript::save_with(&path, false, |file| self.write(file))?;
+            w11term::transcript::save_with(&path, false, |file| match frozen_history {
+                Some(bytes) => file.write_all(bytes),
+                None => self.write(file),
+            })?;
             receipt["history_path"] = json!(path);
         } else {
             receipt["history"] =
@@ -274,7 +282,7 @@ impl TerminalApp {
             move |cancel| {
                 if !cancel.is_cancelled() && !reply.is_closed() {
                     let result = report
-                        .control_result(source, output_file)
+                        .control_result(source, output_file, None)
                         .map_err(|error| format!("{error:#}"));
                     let _ = reply.send(result);
                 }
@@ -289,7 +297,8 @@ impl TerminalApp {
         source: flame_graph::Connection,
         recording: Recording,
         output_file: Option<PathBuf>,
-        reply: oneshot::Sender<Result<Value, String>>,
+        freeze_history: bool,
+        reply: oneshot::Sender<Result<HealthRecordingResult, String>>,
         ctx: &ComponentContext<Self>,
     ) {
         if reply.is_closed() {
@@ -297,13 +306,25 @@ impl TerminalApp {
         }
         ctx.spawn_background_with_rejection(
             move |cancel| {
-                let result = || -> anyhow::Result<Value> {
+                let result = || -> anyhow::Result<HealthRecordingResult> {
                     let report = RecordedHistory::new(recording)?;
+                    let frozen_history = if freeze_history {
+                        let mut bytes = Vec::new();
+                        report.write(&mut bytes)?;
+                        Some(bytes)
+                    } else {
+                        None
+                    };
                     anyhow::ensure!(
                         !cancel.is_cancelled() && !reply.is_closed(),
                         "SSH Health recording was canceled"
                     );
-                    report.control_result(source, output_file)
+                    let receipt =
+                        report.control_result(source, output_file, frozen_history.as_deref())?;
+                    Ok(HealthRecordingResult {
+                        receipt,
+                        frozen_history,
+                    })
                 }();
                 let _ = reply.send(result.map_err(|error| format!("{error:#}")));
                 Message::ControlIdle
@@ -312,7 +333,10 @@ impl TerminalApp {
         );
     }
 
-    fn freeze_health_history(&self, source: flame_graph::Connection) -> Option<HistoryReport> {
+    pub(super) fn freeze_health_history(
+        &self,
+        source: flame_graph::Connection,
+    ) -> Option<HistoryReport> {
         let (reading, link) = self.health_report_source(source)?;
         let (host, user, port, _) = link.verified_endpoint();
         Some(HistoryReport {

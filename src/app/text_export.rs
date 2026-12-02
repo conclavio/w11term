@@ -103,6 +103,7 @@ pub enum Subject {
     SshLogComparisonArchive,
     SshLogTimeline,
     SshLogTimelineBundle,
+    SshOomEvidence,
     SshHealthSnapshot,
     SshProcessStorageHistory(u32),
     SshProcessStorageComparison,
@@ -115,6 +116,7 @@ pub enum Subject {
     SshHealthHistory,
     SshHealthComparison,
     SshHealthIntervalComparison,
+    SshHealthOomBudget,
     SshHealthComparisonArchive,
     SshHealthHistoryComparisonArchive,
     SshHealthHistoryComparisonMarkdown,
@@ -172,6 +174,7 @@ impl Subject {
             Self::SshLogComparisonArchive => "SSH log comparison file".into(),
             Self::SshLogTimeline => "SSH log timeline".into(),
             Self::SshLogTimelineBundle => "portable SSH log timeline".into(),
+            Self::SshOomEvidence => "SSH OOM evidence bundle".into(),
             Self::SshHealthSnapshot => "SSH Health snapshot".into(),
             Self::SshProcessStorageHistory(_) => "SSH process storage I/O history".into(),
             Self::SshProcessStorageComparison => "SSH process storage I/O comparison".into(),
@@ -186,6 +189,7 @@ impl Subject {
             Self::SshHealthHistory => "SSH Health history".into(),
             Self::SshHealthComparison => "SSH Health comparison".into(),
             Self::SshHealthIntervalComparison => "SSH Health interval comparison".into(),
+            Self::SshHealthOomBudget => "SSH Health OOM budget report".into(),
             Self::SshHealthComparisonArchive => "SSH Health comparison file".into(),
             Self::SshHealthHistoryComparisonArchive => "SSH Health history comparison".into(),
             Self::SshHealthHistoryComparisonMarkdown => {
@@ -281,6 +285,7 @@ impl Subject {
             Self::SshLogComparisonArchive => file_picker::Purpose::SshLogComparisonArchive,
             Self::SshLogTimeline => file_picker::Purpose::SshLogTimeline,
             Self::SshLogTimelineBundle => file_picker::Purpose::SshLogTimelineBundle,
+            Self::SshOomEvidence => file_picker::Purpose::SshOomEvidence,
             Self::SshHealthSnapshot => file_picker::Purpose::SshHealthSnapshot,
             Self::SshProcessStorageHistory(pid) => file_picker::Purpose::SshProcessStorageHistory(
                 format!("ssh-process-storage-{pid}.json"),
@@ -295,6 +300,7 @@ impl Subject {
             Self::SshHealthHistory => file_picker::Purpose::SshHealthHistory,
             Self::SshHealthComparison => file_picker::Purpose::SshHealthComparison,
             Self::SshHealthIntervalComparison => file_picker::Purpose::SshHealthIntervalComparison,
+            Self::SshHealthOomBudget => file_picker::Purpose::SshHealthOomBudget,
             Self::SshHealthComparisonArchive => file_picker::Purpose::SshHealthComparisonArchive,
             Self::SshHealthHistoryComparisonArchive => {
                 file_picker::Purpose::SshHealthHistoryComparisonArchive
@@ -449,6 +455,7 @@ impl TerminalApp {
                     } => Some(Kind::HealthLog),
                     Subject::SshLogComparisonArchive => Some(Kind::HealthLogComparison),
                     Subject::SshLogTimeline => Some(Kind::HealthLogTimeline),
+                    Subject::SshOomEvidence => Some(Kind::HealthOomEvidence),
                     Subject::TriageComparisonBundle => Some(Kind::TriageComparisonBundle),
                     _ => None,
                 };

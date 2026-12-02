@@ -1,11 +1,51 @@
 use super::*;
 use chrono::{DateTime, FixedOffset};
-use w11term::ssh::health::{HostJournal, JournalBootId, OomIncrease};
+use std::{fs::File, io};
+use w11term::ssh::health::{
+    HostJournal, JournalBootId, LogRange, OomIncrease,
+    saved::history::{ComparisonArchive, Side, oom_bundle},
+};
 
 #[derive(Clone)]
 pub struct Request {
     source: Connection,
     increase: OomIncrease,
+}
+
+#[derive(Clone)]
+pub(super) enum EvidenceHistory {
+    File(Arc<[u8]>),
+    Recording(Arc<report::RecordedHistory>),
+    Live(Arc<report::HistoryReport>),
+    Comparison(Arc<ComparisonArchive>, Side),
+}
+
+#[derive(Clone)]
+pub(super) struct Evidence {
+    pub(super) history: EvidenceHistory,
+    pub(super) age: u64,
+    pub(super) boot: JournalBootId,
+    pub(super) range: LogRange,
+}
+
+impl Evidence {
+    pub(super) fn write(&self, file: &mut File, journal: &mut File) -> io::Result<()> {
+        let mut generated = Vec::new();
+        let bytes = match &self.history {
+            EvidenceHistory::File(bytes) => bytes,
+            EvidenceHistory::Comparison(archive, side) => archive.history_bytes(*side),
+            EvidenceHistory::Recording(recording) => {
+                recording.write(&mut generated)?;
+                &generated
+            }
+            EvidenceHistory::Live(history) => {
+                history.write(&mut generated)?;
+                &generated
+            }
+        };
+        oom_bundle::write(file, bytes, journal, self.age)
+            .map_err(|error| io::Error::other(format!("{error:#}")))
+    }
 }
 
 pub(super) fn observe(
@@ -100,11 +140,28 @@ impl TerminalApp {
             .and_then(|reading| reading.snapshot.boot_id.as_deref())
             .and_then(JournalBootId::from_kernel_id);
         if let (Some(range), Some(boot)) = (increase.range(), boot) {
-            self.open_health_inventory(LogDestination::Host(HostJournal::Kernel).browser(
-                range,
-                "Back to SSH Health",
-                Some(boot),
-            ));
+            let evidence = self
+                .health
+                .reading
+                .as_ref()
+                .and_then(|reading| reading.history.oom_age(increase))
+                .and_then(|age| {
+                    let source = flame_graph::Connection {
+                        pane: source.pane,
+                        generation: source.generation,
+                    };
+                    let history = self.freeze_health_history(source)?;
+                    Some(Evidence {
+                        history: EvidenceHistory::Live(Arc::new(history)),
+                        age,
+                        boot: boot.clone(),
+                        range,
+                    })
+                });
+            let browser = LogDestination::Host(HostJournal::Kernel)
+                .browser(range, "Back to SSH Health", Some(boot))
+                .with_oom_evidence(evidence);
+            self.open_health_inventory(browser);
         }
     }
 }

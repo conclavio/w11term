@@ -53,6 +53,17 @@ impl Comparison {
             if let Some(boot_id) = history.boot_id.as_deref() {
                 writeln!(output, "  - Linux boot {}", markdown_literal(boot_id))?;
             }
+            let oom = &self.oom[index];
+            writeln!(output, "  - {}", oom.count_label())?;
+            if let Some(increase) = oom.last_increase {
+                writeln!(
+                    output,
+                    "  - Last recorded OOM increase {} · From {} · Observed {}",
+                    increase.kills,
+                    format_sample_time(increase.from),
+                    format_sample_time(increase.observed_at),
+                )?;
+            }
         }
         if let Some(notice) = self.resource_scope_notice() {
             writeln!(output, "- {notice}")?;

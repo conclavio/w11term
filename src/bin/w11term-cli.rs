@@ -54,6 +54,7 @@ struct Invocation {
 enum SuccessCheck {
     Command,
     SshGroup,
+    OomEvidence,
 }
 
 impl Invocation {
@@ -166,6 +167,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 return Ok(Invocation::new(pid, diagnostics::parse(args)?));
             }
             log_capture::VERB
+            | log_capture::OOM_VERB
             | log_capture::SERVICE_RUNS_VERB
             | log_capture::COMPARE_SERVICE_RUNS_VERB
                 if verb.is_none() =>
@@ -179,6 +181,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 );
                 let request = match arg.as_str() {
                     log_capture::VERB => log_capture::parse(args, pane)?,
+                    log_capture::OOM_VERB => log_capture::parse_oom(args, pane)?,
                     _ => log_capture::parse_service_runs(&arg, args, pane)?,
                 };
                 return Ok(Invocation::new(pid, request));
@@ -393,7 +396,7 @@ async fn main() -> ExitCode {
             "w11term-cli [--pid PID] ssh-health-history --pane ID [--connection-generation N] [--output-file PATH]"
         );
         println!(
-            "w11term-cli [--pid PID] ssh-health-record --pane ID --seconds SECONDS [--connection-generation N] [--output-file PATH]"
+            "w11term-cli [--pid PID] ssh-health-record --pane ID --seconds SECONDS [--connection-generation N] [--output-file PATH] [--oom-evidence-file PATH]"
         );
         println!(
             "w11term-cli [--pid PID] ssh-descriptor-record --pane ID --connection-generation N --process-pid PID --process-start-ticks N --seconds SECONDS [--output-file PATH]"
@@ -415,9 +418,12 @@ async fn main() -> ExitCode {
         println!("{}", log_capture::SERVICE_RUNS_HELP);
         println!("{}", log_capture::COMPARE_SERVICE_RUNS_HELP);
         println!("{}", log_capture::HELP);
+        println!("{}", log_capture::OOM_HELP);
         println!("{}", health::CHECK_HELP);
         println!("{}", health::CHECK_HISTORY_HELP);
         println!("{}", health::oom::HELP);
+        println!("{}", health::oom_bundle::PACK_HELP);
+        println!("{}", health::oom_bundle::UNPACK_HELP);
         println!("{}", health::descriptor::HELP);
         println!("{}", health::process_storage_history::HELP);
         println!("{}", triage::COMPARE_HELP);
@@ -491,6 +497,10 @@ async fn main() -> ExitCode {
     }
     if args == ["open-diagnostic", "--help"] || args == ["open-diagnostic", "-h"] {
         println!("{}", diagnostics::HELP);
+        return ExitCode::SUCCESS;
+    }
+    if args == [log_capture::OOM_VERB, "--help"] || args == [log_capture::OOM_VERB, "-h"] {
+        println!("{}", log_capture::OOM_HELP);
         return ExitCode::SUCCESS;
     }
     if args == [command_reference::OPEN_VERB, "--help"]
@@ -575,6 +585,12 @@ fn cli_exit_code(reply: &Reply, success_check: Option<SuccessCheck>) -> ExitCode
             ExitCode::SUCCESS
         } else {
             ExitCode::from(2)
+        };
+    }
+    if success_check == SuccessCheck::OomEvidence {
+        return match result["oom_evidence"]["status"].as_str() {
+            Some("saved" | "no-recorded-increase") => ExitCode::SUCCESS,
+            _ => ExitCode::FAILURE,
         };
     }
     let Some(run) = result.get("run") else {

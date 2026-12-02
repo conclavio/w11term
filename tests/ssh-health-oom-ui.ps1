@@ -3,6 +3,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $samplePath = Join-Path $fixture 'health-sample'
@@ -10,6 +12,8 @@ $boot = '9bad41f7-3825-4cc5-b7e9-28eba53a1615'
 $journal = 'Kernel journal for last OOM increase'
 $recording = $null
 $dot = ' ' + [char]0xb7 + ' '
+$edit = [System.Windows.Automation.ControlType]::Edit
+$saveBudget = 'Save OOM budget report' + [char]0x2026
 
 function Set-Sample([string]$BootId, [int]$Uptime, [int]$Kills) {
     $records = @(
@@ -41,6 +45,16 @@ function Click-OomControl([string]$Name) {
         if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll }
         else { $item }
     })
+}
+
+function Save-OomEvidence([string]$Name) {
+    $path = Join-Path $State $Name
+    Click-OomControl ('Save OOM evidence bundle' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save OOM evidence bundle'
+    Enter-OpenDialogPath $dialog $path
+    $null = Wait-Until 'save the OOM evidence path' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the verified bundle is published' { [IO.File]::Exists($path) }
+    $path
 }
 
 Set-Sample $boot 100 7
@@ -94,6 +108,12 @@ try {
         (Find-Element 'Back to SSH Health' $button) -and
             (Read-DisplayedHealthLog $window) -like '*Out of memory: Killed process 891*'
     }
+    $liveBundle = Save-OomEvidence 'live incident.w11oom'
+    $live = & $Cli unpack-ssh-oom-evidence $liveBundle --output-dir (Join-Path $State 'live evidence') | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$live.ok -or $live.result.evidence.oom_increase.kills -ne 2 -or
+        [IO.File]::ReadAllText($live.result.journal_file) -notlike '*Out of memory: Killed process 891*') {
+        throw 'The GUI did not save the displayed live incident'
+    }
     $bytes = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(([string][char]13 + [char]10) + 'ssh-alive-during-oom-report'))
     $null = Control @('send-text','--pane',"$pane",'--no-paste','--base64',$bytes)
     Wait-Text $pane 'ssh-alive-during-oom-report'
@@ -114,16 +134,29 @@ try {
     $sampled = Join-Path $fixture 'oom-record-sampled'
     [IO.File]::WriteAllText((Join-Path $fixture 'health-mode'), 'oom-record')
     $timed = Join-Path $State 'oom-timed.json'
+    $autoBundle = Join-Path $State 'recorded incident.w11oom'
     $recordingArgs = @('--pid',"$($app.Id)",'ssh-health-record','--pane',"$pane",
-        '--connection-generation',"$generation",'--seconds','5','--output-file',('"' + $timed + '"'))
+        '--connection-generation',"$generation",'--seconds','5','--output-file',('"' + $timed + '"'),
+        '--oom-evidence-file',('"' + $autoBundle + '"'))
     $recordingOutput = Join-Path $State 'recording.json'
     $recording = Start-Process -FilePath $Cli -ArgumentList $recordingArgs -WindowStyle Hidden -PassThru -RedirectStandardOutput $recordingOutput
+    # Keep the original process handle so Windows reports the exit code after it stops.
+    $null = $recording.Handle
     $null = Wait-Until 'the recording captured its first count' { Test-Path -LiteralPath $sampled }
     Set-Sample $boot 105 18
     if (!$recording.WaitForExit(20000)) { throw 'The timed recording did not return' }
     $recordingReply = Get-Content -Raw -LiteralPath $recordingOutput | ConvertFrom-Json
-    if (!$recordingReply.ok -or $recordingReply.result.successful_samples -ne 2 -or ![IO.File]::Exists($timed)) {
+    if ($recording.ExitCode -ne 0 -or !$recordingReply.ok -or $recordingReply.result.successful_samples -ne 2 -or
+        ![IO.File]::Exists($timed) -or $recordingReply.result.oom_evidence.status -cne 'saved' -or
+        $recordingReply.result.oom_evidence.path -cne $autoBundle -or $recordingReply.result.oom_evidence.oom_increase.kills -ne 6) {
         throw "Timed OOM recording failed: $($recordingReply | ConvertTo-Json -Compress)"
+    }
+    $automatic = & $Cli unpack-ssh-oom-evidence $autoBundle --output-dir (Join-Path $State 'automatic evidence') | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$automatic.ok -or $automatic.result.evidence.seconds_before_latest_interval -ne 0 -or
+        [IO.File]::ReadAllText($automatic.result.journal_file) -notlike '*Out of memory: Killed process 891*' -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($automatic.result.history_file)) -cne
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($timed))) {
+        throw 'The timed command did not bundle the captured journal and exact saved history'
     }
     $timedReport = Get-Content -Raw -LiteralPath $timed | ConvertFrom-Json
     $timedIncreases = @($timedReport.buckets | Where-Object oom_increase)
@@ -134,6 +167,13 @@ try {
     if ($LASTEXITCODE -ne 0 -or $check.outcome -cne 'passed' -or $check.observed_kills -ne 6 -or
         $check.first_sample.oom_kills_since_boot -ne 12 -or $check.last_sample.oom_kills_since_boot -ne 18) {
         throw "Unexpected recorded OOM budget: $($check | ConvertTo-Json -Depth 6 -Compress)"
+    }
+    $quietBundle = Join-Path $State 'quiet evidence.w11oom'
+    $quiet = Control @('ssh-health-record','--pane',"$pane",'--connection-generation',"$generation",
+        '--seconds','5','--oom-evidence-file',$quietBundle)
+    if ($quiet.oom_evidence.status -cne 'no-recorded-increase' -or $quiet.successful_samples -ne 2 -or
+        !$quiet.history -or [IO.File]::Exists($quietBundle)) {
+        throw "A quiet recording did not retain its history without a bundle: $($quiet | ConvertTo-Json -Compress)"
     }
 
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
@@ -148,8 +188,226 @@ try {
         (Find-Element 'Back to interval' $button) -and
             (Read-DisplayedHealthLog $window) -like '*Out of memory: Killed process 891*'
     }
+    $heldHistory = Join-Path $State 'held history.json'
+    [IO.File]::Move($timed, $heldHistory)
+    try {
+        $guiBundle = Save-OomEvidence 'saved incident.w11oom'
+        $savedEvidence = & $Cli unpack-ssh-oom-evidence $guiBundle --output-dir (Join-Path $State 'saved evidence') | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or !$savedEvidence.ok -or $savedEvidence.result.evidence.oom_increase.kills -ne 6 -or
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($savedEvidence.result.history_file)) -cne
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($heldHistory))) {
+            throw 'The bundle did not preserve the already loaded history'
+        }
+    } finally {
+        [IO.File]::Move($heldHistory, $timed)
+    }
     Click-OomControl 'Back to interval'
     $null = Wait-Until 'return restores the OOM interval' { Find-Element ('Observed kernel OOM kills' + $dot + '6') }
+    Set-NativeExpansion 'Inspect interval' $false
+    Set-NativeExpansion 'OOM kill budget' $true
+    $null = Wait-Until 'the default zero-kill budget shows the six recorded kills' {
+        (Find-Element 'OOM budget exceeded') -and (Find-Element "Observed OOM kills 6${dot}Limit 0")
+    }
+    $limit = Wait-Until 'the budget is editable' { Find-Element 'Maximum OOM kills' $edit }
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $limit.GetCurrentPattern($value).SetValue('-1')
+    $null = Wait-Until 'an invalid limit disables export' {
+        (Find-Element 'Enter a nonnegative whole number of OOM kills.') -and !(Find-Element $saveBudget $button)
+    }
+    $limit.GetCurrentPattern($value).SetValue('6')
+    $null = Wait-Until 'the exact inclusive limit passes' {
+        (Find-Element 'OOM budget passed') -and (Find-Element "Observed OOM kills 6${dot}Limit 6")
+    }
+    Click-OomControl $saveBudget
+    $dialog = Wait-OwnedDialog 'Save OOM budget report'
+    $guiBudget = Join-Path $State 'gui-oom-budget.json'
+    $cliBudget = Join-Path $State 'cli-oom-budget.json'
+    Enter-OpenDialogPath $dialog $guiBudget
+    $null = Wait-Until 'confirm the OOM budget file path' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the saved report appears' { [IO.File]::Exists($guiBudget) }
+    $null = & $Cli check-ssh-health-oom $timed --max-kills 6 --output-file $cliBudget
+    if ($LASTEXITCODE -ne 0 -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($guiBudget)) -cne
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($cliBudget))) {
+        throw 'The sidebar report differs from the CLI budget report'
+    }
+
+    # Older histories can carry an incident even when neither raw counter was retained.
+    $legacy = Join-Path $State 'oom-without-counters.json'
+    $timedReport.buckets | ForEach-Object { $_.PSObject.Properties.Remove('oom_kills_since_boot') }
+    [IO.File]::WriteAllText($legacy, ($timedReport | ConvertTo-Json -Depth 12))
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',$legacy)
+    Set-NativeExpansion 'OOM kill budget' $true
+    $null = Wait-Until 'an older history displays the missing counter and offers an inconclusive report' {
+        (Find-Element 'OOM budget inconclusive') -and (Find-Element 'The first or last sample has no OOM counter.') -and
+            (Find-Element $saveBudget $button)
+    }
+
+    # The other capture has a recorded increase, but the active SSH pane cannot match its port.
+    $other = Join-Path $State 'oom-other-port.json'
+    $timedReport.endpoint.port = if ($timedReport.endpoint.port -eq 22) { 2222 } else { 22 }
+    [IO.File]::WriteAllText($other, ($timedReport | ConvertTo-Json -Depth 12))
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history',
+        '--file',$other,'--compare-with',$timed)
+    Set-NativeExpansion 'Compare OOM kills' $true
+    $count = 'Kernel OOM kills during retained samples 6'
+    $unavailable = 'Kernel OOM count unavailable' + $dot + 'The first or last sample has no OOM counter.'
+    $beforeJournal = 'Kernel journal for Before OOM'
+    $afterJournal = 'Kernel journal for After OOM'
+    $null = Wait-Until 'each side reports its own count and only the active SSH match offers a journal' {
+        (Find-Element ('Before' + $dot + $unavailable)) -and (Find-Element ('After' + $dot + $count)) -and
+            !(Find-Element $beforeJournal $button) -and (Find-Element $afterJournal $button)
+    }
+    Click-OomControl 'Swap Before and After histories'
+    $null = Wait-Until 'swapping also swaps the count and journal action' {
+        (Find-Element ('Before' + $dot + $count)) -and (Find-Element ('After' + $dot + $unavailable)) -and
+            (Find-Element $beforeJournal $button) -and !(Find-Element $afterJournal $button)
+    }
+    Click-OomControl $beforeJournal
+    $increase = $timedIncreases[0].oom_increase
+    $start = [DateTimeOffset]::Parse($increase.from).ToUnixTimeSeconds()
+    $end = [DateTimeOffset]::Parse($increase.observed_at).ToUnixTimeSeconds() + 1
+    $dateFormat = 'yyyy-MM-dd HH:mm:ss zzz'
+    $from = [DateTimeOffset]::FromUnixTimeSeconds($start).ToLocalTime().ToString($dateFormat)
+    $to = [DateTimeOffset]::FromUnixTimeSeconds($end).ToLocalTime().ToString($dateFormat)
+    $null = Wait-Until 'the selected side opens the exact saved sample window on its boot' {
+        (Find-Element ('Kernel journal' + $dot + 'historical range')) -and
+            (Find-Element ("From $from" + $dot + "Before $to")) -and
+            (Read-DisplayedHealthLog $window) -like '*Out of memory: Killed process 891*'
+    }
+    $comparedBundle = Save-OomEvidence 'compared incident.w11oom'
+    $compared = & $Cli unpack-ssh-oom-evidence $comparedBundle --output-dir (Join-Path $State 'compared evidence') | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$compared.ok -or $compared.result.evidence.oom_increase.kills -ne 6 -or
+        $compared.result.evidence.seconds_before_latest_interval -ne 0) {
+        throw 'The GUI did not export the selected side of the swapped comparison'
+    }
+    Click-OomControl 'Back to history comparison'
+    $null = Wait-Until 'return restores expanded evidence in the swapped order' {
+        (Find-Element ('Before' + $dot + $count)) -and (Find-Element $beforeJournal $button)
+    }
+
+    $multiple = Join-Path $State 'oom-two-increases.json'
+    $two = Get-Content -Raw -LiteralPath $timed | ConvertFrom-Json
+    $first = $two.buckets[-2].last_sampled_at
+    $older = @{
+        kills = 2
+        from = [DateTimeOffset]::Parse($first).AddSeconds(-1).ToString('o')
+        observed_at = $first
+    }
+    $two.buckets[-2] | Add-Member -NotePropertyName oom_increase -NotePropertyValue $older
+    [IO.File]::WriteAllText($multiple, ($two | ConvertTo-Json -Depth 12))
+    $captured = Join-Path $State 'oom-kernel.txt'
+    $captureArgs = @('ssh-health-oom-log','--pane',"$pane",'--connection-generation',"$generation")
+    $receipt = Control ($captureArgs + @('--history',$multiple,'--output-file',$captured))
+    $snapshot = [IO.File]::ReadAllLines($captured)
+    if ($receipt.seconds_before_latest_interval -ne 0 -or $receipt.oom_increase.kills -ne 6 -or
+        $receipt.source -cne 'Kernel journal' -or $receipt.snapshot_path -cne $captured -or
+        $snapshot -cnotcontains ('Journal boot' + $dot + $boot.Replace('-', '')) -or
+        -not ($snapshot -like '*Out of memory: Killed process 891*')) {
+        throw "The latest CLI capture lost the range, boot, or journal evidence: $($receipt | ConvertTo-Json -Compress)"
+    }
+    $olderPath = Join-Path $State 'oom-older.txt'
+    $receipt = Control ($captureArgs + @('--history',$multiple,'--seconds-before-latest','5',
+        '--original-timestamps','--output-file',$olderPath))
+    if ($receipt.seconds_before_latest_interval -ne 5 -or $receipt.oom_increase.kills -ne 2 -or
+        [IO.File]::ReadAllLines($olderPath) -cnotcontains 'Original log timestamps') {
+        throw "The CLI did not select the older recorded interval: $($receipt | ConvertTo-Json -Compress)"
+    }
+    $bundle = Join-Path $State 'older incident.w11oom'
+    $packed = & $Cli pack-ssh-oom-evidence $multiple $olderPath --seconds-before-latest 5 --output-file $bundle | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$packed.ok -or $packed.result.evidence.oom_increase.kills -ne 2) {
+        throw "The captured journal could not be bundled: $($packed | ConvertTo-Json -Compress)"
+    }
+    $restoredPath = Join-Path $State 'restored incident'
+    $restored = & $Cli unpack-ssh-oom-evidence $bundle --output-dir $restoredPath | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$restored.ok -or $restored.result.evidence.seconds_before_latest_interval -ne 5 -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($restored.result.history_file)) -cne
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($multiple)) -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($restored.result.journal_file)) -cne
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($olderPath))) {
+        throw 'The OOM incident bundle did not restore both captured files and the selected bucket'
+    }
+    $rejected = Join-Path $State 'must-not-write.txt'
+    foreach ($case in @(
+        @{ File = $other; Age = '0'; Error = '*does not match the history endpoint*' },
+        @{ File = $multiple; Age = '10'; Error = '*has no recorded OOM increase*' },
+        @{ File = $multiple; Age = '1'; Error = '*in 5-second steps*' }
+    )) {
+        $failure = & $Cli --pid $app.Id @captureArgs --history $case.File --seconds-before-latest $case.Age --output-file $rejected | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 1 -or $failure.ok -or $failure.error -notlike $case.Error -or [IO.File]::Exists($rejected)) {
+            throw "The invalid capture was accepted: $($failure | ConvertTo-Json -Compress)"
+        }
+    }
+
+    [IO.File]::Delete($sampled)
+    [IO.File]::WriteAllText((Join-Path $fixture 'oom-journal-boot'), '9bad41f738254cc5b7e928eba53a1699')
+    Set-Sample $boot 200 18
+    $preserved = Join-Path $State 'preserved history.json'
+    $failedBundle = Join-Path $State 'unavailable journal.w11oom'
+    $failedOutput = Join-Path $State 'failed-evidence.json'
+    $failedArgs = @('--pid',"$($app.Id)",'ssh-health-record','--pane',"$pane",
+        '--connection-generation',"$generation",'--seconds','5','--output-file',('"' + $preserved + '"'),
+        '--oom-evidence-file',('"' + $failedBundle + '"'))
+    $recording = Start-Process -FilePath $Cli -ArgumentList $failedArgs -WindowStyle Hidden -PassThru -RedirectStandardOutput $failedOutput
+    $null = $recording.Handle
+    $null = Wait-Until 'the failure-path recording captured its first count' { Test-Path -LiteralPath $sampled }
+    Set-Sample $boot 205 19
+    if (!$recording.WaitForExit(20000)) { throw 'The failed journal capture did not return' }
+    $partial = Get-Content -Raw -LiteralPath $failedOutput | ConvertFrom-Json
+    if ($recording.ExitCode -ne 1 -or !$partial.ok -or $partial.result.oom_evidence.status -cne 'failed' -or
+        !$partial.result.oom_evidence.error -or $partial.result.history_path -cne $preserved -or
+        ![IO.File]::Exists($preserved) -or [IO.File]::Exists($failedBundle)) {
+        throw "A journal failure did not preserve the completed history: $($partial | ConvertTo-Json -Compress)"
+    }
+
+    Close-FixtureApp $app
+    $app = $null
+    [IO.File]::Delete($multiple)
+    [IO.File]::Delete($olderPath)
+    $app = Start-Process -FilePath $Gui -ArgumentList @('--open-health-oom-evidence',('"' + $bundle + '"')) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'offline-oom.log')
+    $window = Wait-InputWindow
+    $null = Wait-Until 'the offline bundle opens at its selected older interval' {
+        (Find-Element 'SSH OOM evidence') -and (Find-Element ('Observed kernel OOM kills' + $dot + '2')) -and
+            (Find-Element 'Open bundled kernel journal' $button)
+    }
+    $null = Wait-Until 'the offline window control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening the bundle created a terminal session' }
+    Click-OomControl 'Open bundled kernel journal'
+    $null = Wait-Until 'the kernel journal opens without its original file or an SSH connection' {
+        (Find-Element 'Saved SSH log snapshot') -and (Find-Element 'Return to SSH OOM evidence' $button) -and
+            (Read-DisplayedHealthLog $window) -like '*Out of memory: Killed process 891*'
+    }
+    $find = Wait-Until 'the bundled journal can be searched' { Find-Element 'Find in ssh log snapshot' $edit }
+    $find.GetCurrentPattern($value).SetValue('Killed process 891')
+    Click-OomControl 'Find'
+    $null = Wait-Until 'the journal search finds the incident' { Find-Element ('Match 1 of 1' + $dot + 'line 1') }
+    Click-OomControl 'Return to SSH OOM evidence'
+    $null = Wait-Until 'return restores the bundled interval and journal action' {
+        (Find-Element ('Observed kernel OOM kills' + $dot + '2')) -and (Find-Element 'Open bundled kernel journal' $button)
+    }
+
+    Click-OomControl 'Return to diagnostics overview'
+    Click-OomControl ('Open saved diagnostic' + [char]0x2026)
+    $picker = Wait-OwnedDialog 'Open saved diagnostic'
+    Enter-OpenDialogPath $picker $bundle
+    $null = Wait-Until 'open the picked OOM bundle' { [FixtureDialog]::ClickButton($picker, 1) }
+    $null = Wait-Until 'the diagnostic picker opens the bundled incident' {
+        (Find-Element 'SSH OOM evidence') -and (Find-Element ('Observed kernel OOM kills' + $dot + '2'))
+    }
+
+    $corrupt = Join-Path $State 'corrupt incident.w11oom'
+    $bytes = [IO.File]::ReadAllBytes($bundle)
+    $bytes[-1] = $bytes[-1] -bxor 1
+    [IO.File]::WriteAllBytes($corrupt, $bytes)
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $failure = & $Cli --pid $app.Id open-diagnostic --window $windowId --kind health-oom-evidence --file $corrupt | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $failure.ok -or $failure.error -notlike '*checksum does not match*') {
+        throw "Diagnostics accepted corrupt OOM evidence: $($failure | ConvertTo-Json -Compress)"
+    }
+    $null = Wait-Until 'a corrupt bundle cannot open a journal' {
+        (Find-Element 'The bundled kernel journal checksum does not match') -and
+            !(Find-Element 'Open bundled kernel journal' $button)
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Visible text: $((Get-NativeTextLabels) -join ' | ')"
 } finally {

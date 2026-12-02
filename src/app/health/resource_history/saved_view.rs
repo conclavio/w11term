@@ -6,16 +6,24 @@ use crate::app::health::{recording, report::RecordedHistory, saved_logs};
 use std::path::PathBuf;
 use w11term::{
     diagnostic_history::Kind,
-    ssh::health::saved::{display, history::TIMED_RECORDING_NAME},
+    sftp::TransferCancel,
+    ssh::health::saved::{
+        display,
+        history::{TIMED_RECORDING_NAME, oom, oom_bundle},
+        read_history,
+    },
 };
 
 mod interval;
 mod logs;
+pub(in crate::app::health) mod oom_budget;
 mod peaks;
 pub(in crate::app::health) use logs::Request as LogRequest;
 
 const TITLE: &str = "Saved SSH Health history";
 const RECORDING_TITLE: &str = "SSH Health recording";
+const BUNDLE_TITLE: &str = "SSH OOM evidence";
+const BUNDLE_JOURNAL: &str = "Open bundled kernel journal";
 const SECTIONS: [&str; 6] = [
     "Inspect interval",
     "CPU",
@@ -32,17 +40,60 @@ pub struct Loaded {
     links: Arc<[network::InterfaceId]>,
     disks: Arc<[disk::Device]>,
     peaks: Arc<[peaks::Jump]>,
+    oom: oom::Evidence,
+    bundled_journal: Option<Arc<oom_bundle::Journal>>,
+    original: Option<Arc<[u8]>>,
 }
 
 enum Source {
     File(PathBuf),
     Recording(Arc<RecordedHistory>),
+    Bundle(PathBuf),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app::health) enum SourceKind {
+    File,
+    Recording,
+    Bundle,
+}
+
+impl Source {
+    fn kind(&self) -> SourceKind {
+        match self {
+            Self::File(_) => SourceKind::File,
+            Self::Recording(_) => SourceKind::Recording,
+            Self::Bundle(_) => SourceKind::Bundle,
+        }
+    }
+}
+
+impl SourceKind {
+    fn title(self) -> &'static str {
+        match self {
+            Self::File => TITLE,
+            Self::Recording => RECORDING_TITLE,
+            Self::Bundle => BUNDLE_TITLE,
+        }
+    }
 }
 
 impl Loaded {
-    fn open(source: Source) -> anyhow::Result<Box<Self>> {
+    fn open(source: Source, cancel: &TransferCancel) -> anyhow::Result<Box<Self>> {
+        let mut bundled_journal = None;
+        let mut original = None;
         let doc = match &source {
-            Source::File(path) => Opened::open(path)?,
+            Source::File(path) => {
+                let bytes = read_history(path)?;
+                let doc = Opened::parse(&bytes)?;
+                original = Some(Arc::from(bytes));
+                doc
+            }
+            Source::Bundle(path) => {
+                let (history, journal) = oom_bundle::inspect(path, cancel)?;
+                bundled_journal = Some(Arc::new(journal));
+                Opened::from_history(history)
+            }
             Source::Recording(report) => {
                 let (window, sampled_at, stale) = report.chart();
                 Opened {
@@ -58,6 +109,17 @@ impl Loaded {
         let links = unique(slots.clone().flat_map(|slot| slot.network.keys()));
         let disks = unique(slots.flat_map(|slot| slot.block.keys()));
         let peaks = peaks::catalog(&doc.window);
+        let oom = oom::Evidence::new(
+            doc.endpoint.label(),
+            doc.window.boot_id.as_deref(),
+            doc.stale,
+            doc.window.measured.iter().filter_map(|slot| {
+                Some(oom::Sample {
+                    sampled_at: slot.last_sampled_at?,
+                    oom_kills_since_boot: slot.oom_kills_since_boot,
+                })
+            }),
+        );
         Ok(Box::new(Self {
             source,
             doc,
@@ -65,13 +127,32 @@ impl Loaded {
             links,
             disks,
             peaks,
+            oom,
+            bundled_journal,
+            original,
         }))
     }
 
     pub(in crate::app::health) fn recording(&self) -> Option<&Arc<RecordedHistory>> {
         match &self.source {
             Source::Recording(report) => Some(report),
-            Source::File(_) => None,
+            Source::File(_) | Source::Bundle(_) => None,
+        }
+    }
+
+    pub(in crate::app::health) fn bundle_log(&self) -> Option<(PathBuf, Arc<oom_bundle::Journal>)> {
+        let Source::Bundle(path) = &self.source else {
+            return None;
+        };
+        Some((path.clone(), self.bundled_journal.clone()?))
+    }
+
+    fn evidence_history(&self) -> Option<super::super::oom::EvidenceHistory> {
+        use super::super::oom::EvidenceHistory;
+        match &self.source {
+            Source::File(_) => self.original.clone().map(EvidenceHistory::File),
+            Source::Recording(recording) => Some(EvidenceHistory::Recording(recording.clone())),
+            Source::Bundle(_) => None,
         }
     }
 
@@ -80,8 +161,8 @@ impl Loaded {
         visit: &Arc<()>,
         expanded: &[bool; SECTIONS.len()],
         inspection: Inspection,
-        export_idle: bool,
-        connection: Option<Connection>,
+        oom_budget: &oom_budget::Draft,
+        (export_idle, connection): (bool, Option<Connection>),
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let time = self
@@ -95,7 +176,7 @@ impl Loaded {
             "Last sampled"
         };
         let (source, coverage) = match &self.source {
-            Source::File(path) => (
+            Source::File(path) | Source::Bundle(path) => (
                 display(&path.to_string_lossy()),
                 format!(
                     "{} of {SLOTS} sampled intervals · {} seconds each",
@@ -149,9 +230,14 @@ impl Loaded {
                             ]),
                     )
                 });
-        StackPanel::new()
-            .spacing(5.0)
-            .keyed_children(info.into_iter().chain(sections))
+        StackPanel::new().spacing(5.0).keyed_children(
+            info.into_iter()
+                .chain([KeyedView::new(
+                    "oom-budget",
+                    oom_budget.view(&self.oom, visit, export_idle, ctx),
+                )])
+                .chain(sections),
+        )
     }
 
     fn section(&self, section: usize) -> View {
@@ -227,29 +313,39 @@ pub(in crate::app::health) struct Inspection {
 }
 
 pub(in crate::app::health) enum State {
-    Loading {
-        visit: Arc<()>,
-        recording: bool,
-    },
+    Loading(Pending),
     Ready {
         visit: Arc<()>,
         loaded: Box<Loaded>,
         expanded: [bool; SECTIONS.len()],
         inspection: Inspection,
+        oom_budget: oom_budget::Draft,
         baseline_picker: Option<Arc<()>>,
         baseline_error: Option<String>,
     },
     Failed {
         visit: Arc<()>,
-        recording: bool,
+        kind: SourceKind,
         error: String,
     },
+}
+
+pub(in crate::app::health) struct Pending {
+    visit: Arc<()>,
+    kind: SourceKind,
+    cancel: TransferCancel,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
 }
 
 impl State {
     pub(in crate::app::health) fn pending(&self) -> Option<Arc<()>> {
         match self {
-            Self::Loading { visit, .. } => Some(visit.clone()),
+            Self::Loading(pending) => Some(pending.visit.clone()),
             Self::Ready {
                 baseline_picker, ..
             } => baseline_picker.clone(),
@@ -259,25 +355,24 @@ impl State {
 
     pub(in crate::app::health) fn recording_visit(&self) -> Option<&Arc<()>> {
         match self {
-            Self::Loading {
+            Self::Loading(pending) if pending.kind == SourceKind::Recording => Some(&pending.visit),
+            Self::Failed {
                 visit,
-                recording: true,
-            }
-            | Self::Failed {
-                visit,
-                recording: true,
+                kind: SourceKind::Recording,
                 ..
             } => Some(visit),
-            Self::Ready { visit, loaded, .. } if loaded.recording().is_some() => Some(visit),
+            Self::Ready { visit, loaded, .. } if loaded.source.kind() == SourceKind::Recording => {
+                Some(visit)
+            }
             _ => None,
         }
     }
 
     pub(in crate::app::health) fn title(&self) -> &'static str {
-        if self.recording_visit().is_some() {
-            RECORDING_TITLE
-        } else {
-            TITLE
+        match self {
+            Self::Loading(pending) => pending.kind.title(),
+            Self::Ready { loaded, .. } => loaded.source.kind().title(),
+            Self::Failed { kind, .. } => kind.title(),
         }
     }
 
@@ -289,15 +384,17 @@ impl State {
     ) -> View {
         let mut action = None;
         let content = match self {
-            Self::Loading {
-                recording: true, ..
-            } => caption("Opening SSH Health recording…").into(),
-            Self::Loading { .. } => caption("Opening saved SSH Health history…").into(),
+            Self::Loading(pending) => match pending.kind {
+                SourceKind::Recording => caption("Opening SSH Health recording…").into(),
+                SourceKind::File => caption("Opening saved SSH Health history…").into(),
+                SourceKind::Bundle => caption("Verifying SSH OOM evidence…").into(),
+            },
             Self::Ready {
                 visit,
                 loaded,
                 expanded,
                 inspection,
+                oom_budget,
                 baseline_picker,
                 baseline_error,
             } => {
@@ -305,7 +402,14 @@ impl State {
                 let source = session.filter(|_| enabled).and_then(|session| {
                     saved_logs::connection(session, loaded.doc.endpoint.parts())
                 });
-                let body = loaded.view(visit, expanded, *inspection, enabled, source, ctx);
+                let body = loaded.view(
+                    visit,
+                    expanded,
+                    *inspection,
+                    oom_budget,
+                    (enabled, source),
+                    ctx,
+                );
                 if loaded.recording().is_some() {
                     let compare = visit.clone();
                     let save = visit.clone();
@@ -337,6 +441,16 @@ impl State {
                                 ),
                             )),
                     );
+                } else if loaded.bundled_journal.is_some() {
+                    let visit = visit.clone();
+                    action = Some(saved::comparison_button(
+                        BUNDLE_JOURNAL,
+                        "\u{e7c3}",
+                        enabled,
+                        ctx.callback(move |_| {
+                            Message::Health(Action::OpenOomBundleJournal(visit.clone()))
+                        }),
+                    ));
                 }
                 StackPanel::new().spacing(5.0).keyed_children(
                     baseline_error
@@ -356,10 +470,10 @@ impl State {
                 }),
             )
         });
-        let close = if back.is_some() {
-            "Close SSH Health recording"
-        } else {
-            "Close saved SSH Health history"
+        let close = match self.title() {
+            RECORDING_TITLE => "Close SSH Health recording",
+            BUNDLE_TITLE => "Close SSH OOM evidence",
+            _ => "Close saved SSH Health history",
         };
         Grid::new()
             .rows([GridLength::Auto, GridLength::STAR])
@@ -402,23 +516,36 @@ impl TerminalApp {
         self.load_health_history(Source::Recording(report), ctx);
     }
 
+    pub(in crate::app) fn open_oom_evidence(
+        &mut self,
+        path: PathBuf,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.close_health();
+        self.command_reference.close();
+        self.set_diagnostics_drawer(None);
+        self.load_health_history(Source::Bundle(path), ctx);
+    }
+
     fn load_health_history(&mut self, source: Source, ctx: &ComponentContext<Self>) {
         let ticket = Arc::new(());
+        let cancel = TransferCancel::default();
         self.health.open = true;
-        self.health.saved = Some(saved::ViewState::History(State::Loading {
+        self.health.saved = Some(saved::ViewState::History(State::Loading(Pending {
             visit: ticket.clone(),
-            recording: matches!(source, Source::Recording(_)),
-        }));
+            kind: source.kind(),
+            cancel: cancel.clone(),
+        })));
         let rejected = Message::Health(Action::SavedHistoryLoaded(
             ticket.clone(),
             Err("SSH Health history worker unavailable".into()),
         ));
         ctx.spawn_background_with_rejection(
             move |scope| {
-                let result = if scope.is_cancelled() {
+                let result = if scope.is_cancelled() || cancel.is_cancelled() {
                     Ok(None)
                 } else {
-                    Loaded::open(source)
+                    Loaded::open(source, &cancel)
                         .map(Some)
                         .map_err(|error| format!("{error:#}"))
                 };
@@ -435,46 +562,56 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         self.diagnostic_control.finish(&ticket, &result);
-        let Some(saved::ViewState::History(State::Loading { visit, recording })) =
-            &self.health.saved
-        else {
+        let Some(saved::ViewState::History(State::Loading(pending))) = &self.health.saved else {
             return;
         };
-        if !Arc::ptr_eq(visit, &ticket) {
+        if !Arc::ptr_eq(&pending.visit, &ticket) {
             return;
         }
-        let recording = *recording;
+        let kind = pending.kind;
         let state = match result {
             Ok(Some(loaded)) => {
-                if let Source::File(path) = &loaded.source {
-                    self.remember_diagnostic(Kind::HealthHistory, [path.clone()], ctx);
+                match &loaded.source {
+                    Source::File(path) => {
+                        self.remember_diagnostic(Kind::HealthHistory, [path.clone()], ctx)
+                    }
+                    Source::Bundle(path) => {
+                        self.remember_diagnostic(Kind::HealthOomEvidence, [path.clone()], ctx)
+                    }
+                    Source::Recording(_) => {}
                 }
+                let mut expanded = [false; SECTIONS.len()];
+                let selected = loaded
+                    .bundled_journal
+                    .as_ref()
+                    .map_or(SLOTS - 1, |journal| {
+                        expanded[0] = true;
+                        SLOTS
+                            - 1
+                            - (journal.seconds_before_latest_interval / POLL.as_secs()) as usize
+                    });
                 State::Ready {
                     visit: ticket,
                     loaded,
-                    expanded: [false; SECTIONS.len()],
+                    expanded,
                     inspection: Inspection {
-                        selected: SLOTS - 1,
+                        selected,
                         baseline: None,
                         changes_only: false,
                     },
+                    oom_budget: oom_budget::Draft::default(),
                     baseline_picker: None,
                     baseline_error: None,
                 }
             }
             Ok(None) => State::Failed {
                 visit: ticket,
-                recording,
-                error: if recording {
-                    "Opening SSH Health recording was canceled."
-                } else {
-                    "Opening saved SSH Health history was canceled."
-                }
-                .into(),
+                kind,
+                error: format!("Opening {} was canceled.", kind.title()),
             },
             Err(error) => State::Failed {
                 visit: ticket,
-                recording,
+                kind,
                 error,
             },
         };

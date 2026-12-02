@@ -2416,6 +2416,29 @@ The direct request uses `verb: "ssh-health-history"` with `pane`, optional `conn
 
 Both retained and timed histories can include a bucket’s optional `oom_increase` object. Its `kills` count sums the increases observed in that bucket. The `from` and `observed_at` timestamps delimit the sampled window and keep their Windows offsets. A window can span missed probes. An absent object means the bucket has no recorded increase. Use **Inspect interval** to see the evidence offline or open its kernel journal from a matching SSH pane.
 
+#### Capture the kernel journal for a saved OOM increase
+
+Run `w11term-cli ssh-health-oom-log --pane ID --history history.json --output-file kernel.txt` with an authenticated SSH pane for the recorded host, account, and port. The command selects the most recent recorded increase, queries the exact saved probe window on its Linux boot, and saves a normal SSH log snapshot. Open it in Diagnostics or share it alongside the Health history. The SSH shell and window focus stay available while the tool channel works.
+
+Use `--seconds-before-latest N` to select a specific saved bucket. The interval age is one of 0, 5, …, 115 seconds. Use `--connection-generation N` to require a specific authenticated connection, or add `--original-timestamps` to keep the server's timestamps. The JSON reply includes the snapshot path, chosen bucket age, and original `oom_increase` evidence. A missing increase or endpoint mismatch fails before opening the journal channel.
+
+The direct request uses `verb: "ssh-health-oom-log"` with `pane`, absolute `history_file` and `output_file` paths, and optional `seconds_before_latest_interval`, `connection_generation`, and `original_timestamps`.
+
+#### Share a recorded OOM incident
+
+In the kernel journal opened from a recorded OOM increase, choose **Save OOM evidence bundle…**. The journal must show the incident's exact boot and time window with all severities. The export uses the displayed journal and the history already loaded in Health. A live incident can be saved while its evidence is still retained in the Health history.
+
+```powershell
+w11term-cli pack-ssh-oom-evidence health.json kernel.txt --output-file incident.w11oom
+w11term-cli unpack-ssh-oom-evidence incident.w11oom --output-dir 'restored incident'
+```
+
+Both commands work offline. Pack the snapshot from `ssh-health-oom-log` with the same Health history. When capturing an older bucket, pass the same `--seconds-before-latest N` while packing. The journal must match the endpoint, Linux boot, and exact probe window, with all severities and with no dropped or shortened lines in the snapshot header.
+
+The bundle keeps the two original files and a SHA-256 checksum for each. In Diagnostics, choose **Open saved diagnostic…** and select the `.w11oom` file. Diagnostics verifies the bundle and opens its recorded OOM interval. Use **Open bundled kernel journal** to search the saved journal offline, then **Return to SSH OOM evidence** to return to the interval. Use `w11term --open-health-oom-evidence PATH` to open the same view at startup.
+
+Unpacking restores `health.json` and `kernel.txt` to a new directory. The JSON receipt includes their paths and the selected OOM evidence. The pack and unpack commands require new destinations.
+
 ### Record SSH Health for a fixed duration
 
 The SSH Health sidebar offers **Record SSH Health history** beside the sample time. Choose a duration and keep working in the terminal while the original SSH pane records in the background. Return to the sidebar to save the completed history or cancel a recording in progress.
@@ -2428,7 +2451,11 @@ Run `w11term-cli ssh-health-record --pane ID --seconds SECONDS [--connection-gen
 
 The reply contains the same history and Windows-offset timestamps as the retained report, plus `successful_samples` and `missed_samples`. With `--output-file`, the CLI saves a new history file and returns `history_path`. Reopen it from Diagnostics or with `w11term --open-health-history PATH`. An unsuccessful first probe or a disconnected or replaced SSH connection ends the request with an error. Later probe failures leave gaps between successful samples, and a missed final sample marks the last retained reading stale. Closing the CLI during collection cancels the recording.
 
-The direct request uses `verb: "ssh-health-record"` with `pane`, `seconds`, optional `connection_generation`, and optional absolute `output_file`.
+Add `--oom-evidence-file incident.w11oom` to include OOM evidence in the same run. After saving or preparing the Health history, w11term uses the original SSH connection to capture the latest recorded increase’s kernel journal and write the bundle. If you also save the history to disk, the bundle contains those same bytes. The two destinations must be separate new files.
+
+The reply’s `oom_evidence.status` is `saved`, `no-recorded-increase`, or `failed`. A saved result includes the bundle path and selected increase. A recording with no observed increase keeps its history and creates no bundle. If the journal or bundle write fails after recording, the response retains the history or its path, includes an error under `oom_evidence`, and the CLI exits 1.
+
+The direct request uses `verb: "ssh-health-record"` with `pane`, `seconds`, optional `connection_generation`, and optional absolute `output_file` and `oom_evidence_file`.
 
 ### Compare saved SSH Health histories
 
@@ -2437,6 +2464,10 @@ Run `w11term-cli compare-ssh-health-history (BEFORE AFTER | ARCHIVE) [--format j
 The versioned `w11term-ssh-health-history-comparison` JSON gives each input's endpoint, sample times, stale flag and measured intervals. `missing_intervals_within_span` counts gaps between the first and last recorded intervals. Each metric reports its peak, the most recent interval that reached it, and how many intervals measured it. Dates and offsets use the Windows time zone. Whole percentages use `percent`, pressure uses `basis_points` with 100 basis points per percentage point, and transfer rates use `bytes_per_second`. `delta` is After minus Before as a signed decimal string in the same scale, or `null` when either reading is missing.
 
 Host-wide peaks can be compared across endpoints and boots. Per-core, interface, and device readings pair when the SSH endpoint and resource identity match. If the captures identify different Linux boots, the resource rows stay separate even when those identifiers match. Rows scoped to one endpoint or boot carry a `source` of `before` or `after` and a null delta. Interfaces use their raw name and index, and block devices use their raw name, number, and device sequence.
+
+Expand **Compare OOM kills** to see the kernel OOM count over each history’s own retained sample window. Each count uses its own boot ID and cumulative counter readings. Missing or stale evidence leaves that side’s count unavailable, and a recorded increase can still be shown with its original probe window. With a matching active SSH pane, open that increase’s kernel journal on the capture’s recorded boot. Returning from the journal restores the comparison and its displayed order.
+
+The JSON includes an `oom` summary under both `before` and `after`, with `observed_kills`, a reason when the count is unavailable, the sample span in milliseconds when a window exists, and `last_increase` when recorded. Markdown includes the count or reason and the last increase’s times. These summaries describe the captures and are included with **Changes only**.
 
 The Windows comparison view offers **Journal around Before peak** and **Journal around After peak** for the selected measurement when the peak is available and the active SSH pane matches its recorded host, account, and port. Choose **System journal** or **Kernel journal** to open a five-minute window around the recorded peak on that SSH connection. Captures with a Linux boot ID limit the query to that boot. **Back to history comparison**, changing panes, or losing the connection restores the comparison, including the displayed order and disk timing budget inputs.
 
@@ -2475,6 +2506,8 @@ A disk check needs the same SSH endpoint, the same Linux `boot_id`, and one iden
 The optional `disk` object contains `device_number`, the Before and After boot IDs and identity lists, and `checks`. Each disk check identifies its metric and unit and reports the maximum and observed increases and peak evidence. Wait units are `microseconds` and queue units are `thousandths_of_request`. The top-level `checks` array and its `basis_points` unit remain the host metrics. The exit status reflects all requested checks.
 
 ### Check OOM kills in a saved SSH Health history
+
+In Diagnostics, open an SSH Health history, or choose **Inspect SSH Health recording** after a timed capture. Expand **OOM kill budget** to see the first and last retained sample times and the count. **Maximum OOM kills** starts at zero for each newly opened history. The check updates as you edit it, and explains when the evidence is inconclusive. Choose **Save OOM budget report…** for the same versioned JSON used by the CLI.
 
 Run `w11term-cli check-ssh-health-oom HISTORY --max-kills N` against a saved Health history or the JSON from `ssh-health-record`. The limit is inclusive. Use zero to require a capture with no OOM kills. The CLI reads the file locally and returns a versioned JSON report on stdout. Use `--output-file PATH` to save it to a new file.
 

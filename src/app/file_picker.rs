@@ -73,6 +73,7 @@ pub(super) enum Purpose {
     SshLogComparisonArchive,
     SshLogTimeline,
     SshLogTimelineBundle,
+    SshOomEvidence,
     SshHealthSnapshot,
     SshProcessHandles(String),
     SshProcessStorageHistory(String),
@@ -82,6 +83,7 @@ pub(super) enum Purpose {
     SshHealthHistory,
     SshHealthComparison,
     SshHealthIntervalComparison,
+    SshHealthOomBudget,
     SshHealthComparisonArchive,
     SshHealthHistoryComparisonArchive,
     SshHealthHistoryComparisonMarkdown,
@@ -393,15 +395,15 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 Purpose::SyscallComparison | Purpose::TriageComparison | Purpose::PacketComparison
             );
         #[cfg(feature = "ui-smoke")]
-        let health_fixture_picker = matches!(
-            &purpose,
+        let fixture_start_folder = match &purpose {
+            Purpose::RestoreLogTimelineBundle(_) => Some("W11TERM_TIMELINE_RESTORE_SMOKE_DIR"),
             Purpose::OpenDiagnostic { .. }
-                | Purpose::OpenLogTimelineSources(_)
-                | Purpose::RelinkLogTimelineSource(_)
-                | Purpose::RestoreLogTimelineBundle(_)
-                | Purpose::OpenHealthHistoryBaseline
-                | Purpose::OpenProcessStorageBaseline
-        );
+            | Purpose::OpenLogTimelineSources(_)
+            | Purpose::RelinkLogTimelineSource(_)
+            | Purpose::OpenHealthHistoryBaseline
+            | Purpose::OpenProcessStorageBaseline => Some("W11TERM_HEALTH_PICKER_SMOKE_DIR"),
+            _ => None,
+        };
         let cookie = match purpose {
             Purpose::OpenSyscallComparisonSettings(trace_path) => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
@@ -475,6 +477,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                                 pszSpec: w!("*.json"),
                             }),
                         ),
+                        Kind::HealthOomEvidence => (w!("Choose SSH OOM evidence bundle"), None),
                         Kind::HealthLog | Kind::HealthLogComparison | Kind::HealthLogTimeline => {
                             (w!("Choose after SSH log snapshot"), None)
                         }
@@ -1187,6 +1190,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshLogComparisonArchive
             | Purpose::SshLogTimeline
             | Purpose::SshLogTimelineBundle
+            | Purpose::SshOomEvidence
             | Purpose::SshHealthSnapshot
             | Purpose::SshProcessHandles(_)
             | Purpose::SshProcessStorageHistory(_)
@@ -1196,6 +1200,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshHealthHistory
             | Purpose::SshHealthComparison
             | Purpose::SshHealthIntervalComparison
+            | Purpose::SshHealthOomBudget
             | Purpose::SshHealthComparisonArchive
             | Purpose::SshHealthHistoryComparisonArchive
             | Purpose::SshHealthHistoryComparisonMarkdown
@@ -1270,6 +1275,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         "ssh-log-timeline.w11timelinebundle",
                         w!("w11timelinebundle"),
                     ),
+                    Purpose::SshOomEvidence => (
+                        w!("Save OOM evidence bundle"),
+                        "ssh-oom-evidence.w11oom",
+                        w!("w11oom"),
+                    ),
                     Purpose::SshLogTimeline => (
                         w!("Save SSH log timeline"),
                         "ssh-log-timeline.w11timeline",
@@ -1329,6 +1339,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         w!("Export SSH Health interval comparison as Markdown"),
                         "ssh-health-interval-comparison.md",
                         w!("md"),
+                    ),
+                    Purpose::SshHealthOomBudget => (
+                        w!("Save OOM budget report"),
+                        "ssh-health-oom-budget.json",
+                        w!("json"),
                     ),
                     Purpose::SshHealthComparisonArchive => (
                         w!("Save SSH Health comparison"),
@@ -1448,6 +1463,14 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         pszSpec: w!("*.w11log"),
                     }])?;
                 }
+                if matches!(purpose, Purpose::SshOomEvidence) {
+                    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                    dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                        pszName: w!("SSH OOM evidence (*.w11oom)"),
+                        pszSpec: w!("*.w11oom"),
+                    }])?;
+                    options |= FOS_STRICTFILETYPES;
+                }
                 if matches!(purpose, Purpose::TriageComparisonBundle) {
                     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                     dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
@@ -1490,6 +1513,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             | Purpose::TriageComparisonBundle
                             | Purpose::SshLogTimeline
                             | Purpose::SshLogTimelineBundle
+                            | Purpose::SshOomEvidence
                     )
                 {
                     options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
@@ -1510,8 +1534,8 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             local_folder(&dialog, &folder);
         }
         #[cfg(feature = "ui-smoke")]
-        if health_fixture_picker {
-            fixture_picker_folder(&dialog, "W11TERM_HEALTH_PICKER_SMOKE_DIR")?;
+        if let Some(variable) = fixture_start_folder {
+            fixture_picker_folder(&dialog, variable)?;
         }
         let shown = dialog.Show(Some(HWND(owner as *mut _)));
         if let Some(cookie) = cookie {

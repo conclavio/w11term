@@ -7579,9 +7579,17 @@ async fn native_ssh_health_oom_increase_opens_its_kernel_journal() {
     let shell = fs::read_to_string(root.join("pty-trace")).unwrap();
     assert_eq!(shell.lines().count(), 1);
     let trace = fs::read_to_string(root.join("log-history-trace")).unwrap();
-    assert_eq!(trace.lines().count(), 2);
-    for line in trace.lines() {
-        let (channel, query) = line.split_once(' ').unwrap();
+    let requests: Vec<_> = trace
+        .lines()
+        .map(|line| line.split_once(' ').unwrap())
+        .collect();
+    assert_eq!(requests.len(), 7, "{trace}");
+    // Automatic capture, saved interval, comparison, and default CLI capture use the same window.
+    assert_eq!(requests[1].1, requests[2].1);
+    assert_eq!(requests[2].1, requests[3].1);
+    assert_eq!(requests[3].1, requests[4].1);
+    assert_ne!(requests[4].1, requests[5].1);
+    for (channel, query) in requests {
         assert_ne!(channel, shell.trim());
         assert!(query.ends_with(&format!(
             " --system --boot={PREVIOUS_JOURNAL_BOOT} -- _TRANSPORT=kernel"

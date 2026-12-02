@@ -13,6 +13,9 @@ $env:W11TERM_TEST_TIMELINE_BUNDLE_PAUSE = $bundlePause
 $journal = Join-Path $State 'journal.txt'
 $source = Join-Path $State 'application.txt'
 $report = Join-Path $State 'incident.w11timeline'
+$restoreParent = Join-Path $State 'native timeline imports'
+$null = [IO.Directory]::CreateDirectory($restoreParent)
+$env:W11TERM_TIMELINE_RESTORE_SMOKE_DIR = $restoreParent
 $dash = [char]0x2013
 $dot = [char]0xb7
 
@@ -317,11 +320,8 @@ try {
     $null = Wait-Until 'saved context remains available after moving the source' {
         (Read-NativeDocumentText (Find-Element 'Timeline source context')) -like '*untimestamped source context*application failure*retry detail*'
     }
-    $restoreParent = Join-Path $State 'native timeline imports'
-    $null = [IO.Directory]::CreateDirectory($restoreParent)
     function Choose-TimelineRestoreFolder {
         $folderPicker = Wait-OwnedDialog 'Choose a folder for the SSH log timeline'
-        Select-DialogItem $folderPicker 'native timeline imports'
         $null = Wait-Until 'restore under the chosen folder' { [FixtureDialog]::ClickButton($folderPicker, 1) }
     }
 

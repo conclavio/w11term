@@ -39,7 +39,7 @@ impl Report {
         before.1?;
         let after = loaded.doc.window.intervals().nth(inspection.selected)?;
         let (source, stale_notice) = match &loaded.source {
-            Source::File(path) => (
+            Source::File(path) | Source::Bundle(path) => (
                 display(&path.file_name()?.to_string_lossy()),
                 "Source history was stale when saved",
             ),

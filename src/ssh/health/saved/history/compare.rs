@@ -1,4 +1,4 @@
-use super::{ComparisonArchive, DeviceId, Endpoint, InterfaceId, Reading, SavedHistory};
+use super::{ComparisonArchive, DeviceId, Endpoint, InterfaceId, Reading, SavedHistory, oom};
 use crate::diagnostic_text::bytes;
 use crate::ssh::health::{BlockIoTiming, BlockIoUsage, HISTORY_INTERVAL, HISTORY_SLOTS};
 use anyhow::Result;
@@ -25,6 +25,7 @@ pub const RESOURCE_GROUPS: [&str; 5] = ["CPU", "Memory", "Pressure stalls", "Net
 pub struct Comparison {
     before: SavedHistory,
     after: SavedHistory,
+    oom: [oom::Summary; 2],
     archive: Arc<ComparisonArchive>,
 }
 
@@ -250,6 +251,13 @@ struct Coverage<'a> {
 }
 
 #[derive(Serialize)]
+struct ComparedCoverage<'a> {
+    #[serde(flatten)]
+    sample: Coverage<'a>,
+    oom: &'a oom::Summary,
+}
+
+#[derive(Serialize)]
 struct Document<'a> {
     kind: &'static str,
     schema_version: u8,
@@ -260,8 +268,8 @@ struct Document<'a> {
     before_boot_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     after_boot_id: Option<&'a str>,
-    before: Coverage<'a>,
-    after: Coverage<'a>,
+    before: ComparedCoverage<'a>,
+    after: ComparedCoverage<'a>,
     measurements: Vec<Row<'a>>,
 }
 
@@ -280,9 +288,11 @@ impl Comparison {
 
     fn from_archive(archive: ComparisonArchive) -> Result<Self> {
         let [before, after] = archive.histories()?;
+        let oom = [&before, &after].map(oom::Summary::from_history);
         Ok(Self {
             before,
             after,
+            oom,
             archive: Arc::new(archive),
         })
     }
@@ -295,6 +305,13 @@ impl Comparison {
         match side {
             Side::Before => &self.before,
             Side::After => &self.after,
+        }
+    }
+
+    pub fn oom(&self, side: Side) -> &oom::Summary {
+        match side {
+            Side::Before => &self.oom[0],
+            Side::After => &self.oom[1],
         }
     }
 
@@ -431,8 +448,14 @@ impl Comparison {
             same_boot: self.same_boot(),
             before_boot_id: self.before.boot_id.as_deref(),
             after_boot_id: self.after.boot_id.as_deref(),
-            before: self.before.coverage(),
-            after: self.after.coverage(),
+            before: ComparedCoverage {
+                sample: self.before.coverage(),
+                oom: self.oom(Side::Before),
+            },
+            after: ComparedCoverage {
+                sample: self.after.coverage(),
+                oom: self.oom(Side::After),
+            },
             measurements,
         };
         let mut output = BufWriter::new(output);

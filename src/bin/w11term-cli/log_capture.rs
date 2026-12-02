@@ -10,6 +10,12 @@ use w11term::{
 };
 
 pub(super) const VERB: &str = "ssh-health-log";
+pub(super) const OOM_VERB: &str = "ssh-health-oom-log";
+pub(super) const OOM_HELP: &str = concat!(
+    "w11term-cli [--pid PID] ssh-health-oom-log --pane ID --history PATH --output-file PATH ",
+    "[--connection-generation N] [--seconds-before-latest N] [--original-timestamps]\n",
+    "Capture the kernel journal for the most recent recorded OOM increase or a selected history bucket."
+);
 pub(super) const SERVICE_RUNS_VERB: &str = "ssh-health-service-runs";
 pub(super) const SERVICE_RUNS_HELP: &str = "w11term-cli [--pid PID] ssh-health-service-runs --pane ID --service UNIT [--connection-generation N]";
 pub(super) const COMPARE_SERVICE_RUNS_VERB: &str = "compare-ssh-service-runs";
@@ -163,6 +169,60 @@ pub(super) fn parse_service_runs(
 fn parse_severity(value: String) -> Result<JournalSeverity> {
     serde_json::from_value(value.into())
         .context("--severity requires all, notice, warning, error, or critical")
+}
+
+pub(super) fn parse_oom(
+    args: impl Iterator<Item = String>,
+    mut pane: Option<u64>,
+) -> Result<Request> {
+    let mut args = args.peekable();
+    let mut seen = HashSet::new();
+    let mut generation = None;
+    let mut history_file = None;
+    let mut output_file = None;
+    let mut interval_age = None;
+    let mut original_timestamps = false;
+    while let Some(flag) = args.next() {
+        ensure!(seen.insert(flag.clone()), "Specify {flag} only once");
+        let mut value = || {
+            args.next_if(|value| !value.starts_with("--") && !value.is_empty())
+                .with_context(|| format!("{flag} requires a value"))
+        };
+        match flag.as_str() {
+            "--pane" => {
+                ensure!(pane.is_none(), "Specify --pane only once");
+                pane = Some(value()?.parse().context("Invalid --pane ID")?);
+            }
+            "--connection-generation" => {
+                generation = Some(
+                    value()?
+                        .parse()
+                        .context("--connection-generation requires a positive integer")?,
+                );
+            }
+            "--history" => history_file = Some(path::absolute(value()?)?),
+            "--output-file" => output_file = Some(path::absolute(value()?)?),
+            "--seconds-before-latest" => {
+                interval_age = Some(
+                    value()?
+                        .parse()
+                        .context("--seconds-before-latest requires a nonnegative integer")?,
+                );
+            }
+            "--original-timestamps" => original_timestamps = true,
+            _ => bail!("Unknown option {flag} for {OOM_VERB}"),
+        }
+    }
+    Ok(Request::SshHealthOomLog {
+        pane: pane
+            .filter(|&pane| pane != 0)
+            .context("Provide a positive --pane ID")?,
+        connection_generation: generation,
+        history_file: history_file.context("Specify --history PATH for the SSH Health history")?,
+        seconds_before_latest_interval: interval_age,
+        original_timestamps,
+        output_file: output_file.context("Specify --output-file for the SSH log snapshot")?,
+    })
 }
 
 pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -> Result<Request> {
@@ -572,6 +632,62 @@ mod tests {
         assert_eq!(value["connection_generation"], 5);
         assert_eq!(value["command_id"], 37);
         assert!(value["options"].get("range").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn oom_log_requests_select_a_saved_history_and_optional_bucket() -> Result<()> {
+        let base = [
+            "--history",
+            "health record.json",
+            "--output-file",
+            "kernel.txt",
+        ];
+        let parse = |extra: &[&str]| {
+            parse_oom(
+                base.into_iter()
+                    .chain(extra.iter().copied())
+                    .map(str::to_owned),
+                Some(7),
+            )
+        };
+        let request = serde_json::to_value(parse(&[])?)?;
+        assert_eq!(request["verb"], "ssh-health-oom-log");
+        assert_eq!(request["pane"], 7);
+        assert!(
+            request["history_file"]
+                .as_str()
+                .unwrap()
+                .ends_with("health record.json")
+        );
+        assert!(
+            request["output_file"]
+                .as_str()
+                .unwrap()
+                .ends_with("kernel.txt")
+        );
+        assert!(request.get("seconds_before_latest_interval").is_none());
+        let selected = serde_json::to_value(parse(&[
+            "--seconds-before-latest",
+            "0",
+            "--connection-generation",
+            "8",
+            "--original-timestamps",
+        ])?)?;
+        assert_eq!(selected["seconds_before_latest_interval"], 0);
+        assert_eq!(selected["connection_generation"], 8);
+        assert_eq!(selected["original_timestamps"], true);
+        for invalid in [
+            &["--history", "second.json"][..],
+            &["--seconds-before-latest"],
+            &["--seconds-before-latest", "-5"],
+            &["--seconds-before-latest", "0.5"],
+            &["--connection-generation", "0"],
+            &["--pane", "4"],
+            &["--boot", "previous"],
+        ] {
+            assert!(parse(invalid).is_err(), "{invalid:?}");
+        }
         Ok(())
     }
 }

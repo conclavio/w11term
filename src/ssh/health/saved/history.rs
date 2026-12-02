@@ -15,6 +15,7 @@ use std::{collections::BTreeMap, num::NonZeroU64, path::Path, sync::Arc};
 mod archive;
 mod compare;
 pub mod oom;
+pub mod oom_bundle;
 pub(super) use archive::{ARCHIVE_FILE_LIMIT, ARCHIVE_KIND};
 pub use archive::{ComparisonArchive, TIMED_RECORDING_NAME};
 pub use compare::{

@@ -6835,11 +6835,13 @@ impl Component for TerminalApp {
                 generation,
                 recording,
                 output_file,
+                freeze_history,
                 reply,
             }) => self.control_ssh_health_recording(
                 flame_graph::Connection { pane, generation },
                 recording,
                 output_file,
+                freeze_history,
                 reply,
                 context,
             ),

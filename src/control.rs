@@ -89,6 +89,17 @@ pub enum Request {
         options: crate::ssh::health::log_snapshot::capture::Options,
         output_file: PathBuf,
     },
+    SshHealthOomLog {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<std::num::NonZeroU64>,
+        history_file: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seconds_before_latest_interval: Option<u64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        original_timestamps: bool,
+        output_file: PathBuf,
+    },
     SshHealthServiceRuns {
         pane: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -128,6 +139,8 @@ pub enum Request {
         connection_generation: Option<std::num::NonZeroU64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_file: Option<PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        oom_evidence_file: Option<PathBuf>,
     },
     SshDescriptorRecord {
         pane: u64,
@@ -704,7 +717,8 @@ pub enum UiRequest {
         generation: u64,
         recording: crate::ssh::health::Recording,
         output_file: Option<PathBuf>,
-        reply: oneshot::Sender<Result<Value, String>>,
+        freeze_history: bool,
+        reply: oneshot::Sender<Result<HealthRecordingResult, String>>,
     },
     ListSftpTransfers {
         pane: Option<u64>,
@@ -915,7 +929,6 @@ impl UiRequest {
             | Self::OpenCommandReference { reply, .. }
             | Self::OpenDiagnostic { reply, .. }
             | Self::SshHealthHistory { reply, .. }
-            | Self::SshHealthRecording { reply, .. }
             | Self::TabAppearance { reply, .. }
             | Self::OpenWorkspace { reply, .. }
             | Self::OpenWorkspaceWindow { reply, .. }
@@ -926,6 +939,10 @@ impl UiRequest {
             | Self::SshGroupQueue { reply, .. }
             | Self::InterruptSshGroupCommand { reply, .. } => reply,
             Self::ListSftpTransfers { reply, .. } => {
+                let _ = reply.send(Err(message.into()));
+                return;
+            }
+            Self::SshHealthRecording { reply, .. } => {
                 let _ = reply.send(Err(message.into()));
                 return;
             }
@@ -968,6 +985,9 @@ impl UiRequest {
     }
 
     fn pane_reply_closed(&self) -> bool {
+        if let Self::SshHealthRecording { reply, .. } = self {
+            return reply.is_closed();
+        }
         matches!(self,
             Self::Resize { reply, .. }
             | Self::ClosePane { reply, .. }
@@ -977,13 +997,18 @@ impl UiRequest {
             | Self::SelectPaneView { reply, .. }
             | Self::GetTabLayout { reply, .. }
             | Self::SshHealthHistory { reply, .. }
-            | Self::SshHealthRecording { reply, .. }
             | Self::RenamePane { reply, .. }
             | Self::ResizeSplit { reply, .. }
             | Self::CancelSftpTransfer { reply, .. }
             if reply.is_closed()
         )
     }
+}
+
+#[derive(Debug)]
+pub struct HealthRecordingResult {
+    pub receipt: Value,
+    pub frozen_history: Option<Vec<u8>>,
 }
 
 #[derive(Debug)]
@@ -1680,6 +1705,24 @@ impl Registry {
                 )
                 .await
             }
+            Request::SshHealthOomLog {
+                pane,
+                connection_generation,
+                history_file,
+                seconds_before_latest_interval,
+                original_timestamps,
+                output_file,
+            } => {
+                self.ssh_health_oom_log(
+                    pane,
+                    connection_generation,
+                    history_file,
+                    seconds_before_latest_interval,
+                    original_timestamps,
+                    output_file,
+                )
+                .await
+            }
             Request::SshHealthServiceRuns {
                 pane,
                 connection_generation,
@@ -1731,9 +1774,16 @@ impl Registry {
                 connection_generation,
                 seconds,
                 output_file,
+                oom_evidence_file,
             } => {
-                self.ssh_health_record(pane, connection_generation, seconds, output_file)
-                    .await
+                self.ssh_health_record(
+                    pane,
+                    connection_generation,
+                    seconds,
+                    output_file,
+                    oom_evidence_file,
+                )
+                .await
             }
             Request::SshDescriptorRecord {
                 pane,
@@ -2861,6 +2911,7 @@ async fn serve(
                     Request::SshHealthSnapshot { .. }
                         | Request::SshHealthHistory { .. }
                         | Request::SshHealthLog { .. }
+                        | Request::SshHealthOomLog { .. }
                         | Request::SshHealthServiceRuns { .. }
                         | Request::CompareSshServiceRuns { .. }
                         | Request::SshHealthRecord { .. }
@@ -3251,7 +3302,9 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
             Request::SshHealthSnapshot { .. }
             | Request::SshHealthHistory { .. }
             | Request::SshHealthServiceRuns { .. } => TIMEOUT.as_secs() + 20,
-            Request::SshHealthLog { .. } => TIMEOUT.as_secs() + 55,
+            Request::SshHealthLog { .. } | Request::SshHealthOomLog { .. } => {
+                TIMEOUT.as_secs() + 55
+            }
             Request::CompareSshServiceRuns {
                 before_range: Some(_),
                 ..
@@ -3265,6 +3318,11 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
                 ..
             } => 180,
             Request::CompareSshServiceRuns { .. } => TIMEOUT.as_secs() + 35,
+            Request::SshHealthRecord {
+                seconds,
+                oom_evidence_file: Some(_),
+                ..
+            } => (*seconds).min(crate::ssh::health::RECORD_MAX_SECONDS) + TIMEOUT.as_secs() + 85,
             Request::SshHealthRecord { seconds, .. }
             | Request::SshDescriptorRecord { seconds, .. }
             | Request::SshProcessStorageRecord { seconds, .. } => {

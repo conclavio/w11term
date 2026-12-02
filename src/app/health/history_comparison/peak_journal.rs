@@ -264,7 +264,7 @@ impl TerminalApp {
         Ok([capture(before)?, capture(after)?])
     }
 
-    fn cancel_peak_service_discovery(&mut self) {
+    pub(super) fn cancel_peak_service_discovery(&mut self) {
         if let Some(saved::ViewState::HistoryComparison(State::Ready(browser))) =
             &mut self.health.saved
         {

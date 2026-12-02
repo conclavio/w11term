@@ -228,6 +228,11 @@ try {
             (Find-Element '2 of 2 samples collected') -and (Find-Element 'Inspect interval')
     }
     if (Find-OwnedDialog 'Save SSH Health history') { throw 'Inspecting a recording opened a save dialog' }
+    Set-NativeExpansion 'OOM kill budget' $true
+    $null = Wait-Until 'the in-memory recording shows its OOM counter coverage' {
+        Find-Element 'OOM budget inconclusive'
+    }
+    Set-NativeExpansion 'OOM kill budget' $false
     Set-NativeExpansion 'Memory' $true
     $null = Wait-Until 'the recording shows its RAM peak' {
         Find-Element ("RAM used history" + $dot + "Peak 25%")

@@ -1048,6 +1048,10 @@ Choose **Save SSH Health history…** beside **Last sampled** to export the last
 
 Rolling and timed Health histories preserve observed kernel OOM increases. In **Inspect interval**, select a bucket marked with OOM kills or use **Jump to last OOM increase**. The saved count and sample window are available offline. From a matching connected SSH pane, use **Kernel journal for this OOM increase** to open that window on the recorded boot.
 
+Use `w11term-cli ssh-health-oom-log --pane ID --history history.json --output-file kernel.txt` to save the recorded kernel window from a matching connected pane. [Capture the kernel journal for a saved OOM increase](CONTROL.md#capture-the-kernel-journal-for-a-saved-oom-increase)
+
+Choose **Save OOM evidence bundle…** from the incident's kernel journal, or use `pack-ssh-oom-evidence` offline. Open the resulting `.w11oom` file in Diagnostics to see the recorded interval and browse its kernel journal. [Share a recorded OOM incident](CONTROL.md#share-a-recorded-oom-incident)
+
 Use `w11term-cli ssh-health-history --pane ID` to collect the same retained report in a script. Add `--output-file PATH` to save it as a new file. [SSH Health control commands](CONTROL.md#save-retained-ssh-health-history)
 
 Choose **Record SSH Health history** beside **Last sampled**, then pick a duration of 5, 15, 30, 60, or 115 seconds. The recording takes a sample every five seconds from the SSH pane you started on. You can keep typing, switch panes, or close the sidebar. Return to SSH Health to see progress or choose **Save SSH Health recording…** when the recording is ready. **Cancel SSH Health recording** stops collection, and **Dismiss SSH Health recording** clears the result. Losing the original SSH connection ends the recording.
@@ -1058,13 +1062,17 @@ From the recording viewer, choose **Compare with saved SSH Health history…** t
 
 Use `w11term-cli ssh-health-record --pane ID --seconds 30 --output-file health.json` to record from a script. [Timed SSH Health recordings](CONTROL.md#record-ssh-health-for-a-fixed-duration)
 
+Add `--oom-evidence-file incident.w11oom` to save the latest recorded OOM increase and its kernel journal in the same run. [Timed SSH Health recordings](CONTROL.md#record-ssh-health-for-a-fixed-duration)
+
 Use `w11term-cli compare-ssh-health-history before.json after.json --changes-only` to compare peak readings and sample coverage across two saved histories. The offline JSON report includes the Windows time and offset of each peak. Add `--format markdown` for a shareable report. [Compare saved SSH Health histories](CONTROL.md#compare-saved-ssh-health-histories)
+
+Expand **Compare OOM kills** to see each capture’s count and sample window. The latest recorded increase can open its kernel journal on a matching SSH pane. The JSON and Markdown reports include both sides’ OOM evidence. [Compare saved SSH Health histories](CONTROL.md#compare-saved-ssh-health-histories)
 
 When the captures show different Linux boots, the comparison keeps core, interface, and disk readings on their original sides. Host-wide CPU, RAM, and pressure still show their changes. [Comparison scope](CONTROL.md#compare-saved-ssh-health-histories)
 
 Use `w11term-cli check-ssh-health-history before.json after.json --max-cpu-peak-increase-pp 5` to enforce a peak regression budget in a script. Checks can also cover RAM and I/O stalls. [Check saved SSH Health history budgets](CONTROL.md#check-saved-ssh-health-history-budgets)
 
-Use `w11term-cli check-ssh-health-oom history.json --max-kills 0` to check for Linux OOM kills during a retained or timed SSH Health history. [Check OOM kills in a saved SSH Health history](CONTROL.md#check-oom-kills-in-a-saved-ssh-health-history)
+Expand **OOM kill budget** in a saved SSH Health history or completed recording to check its Linux OOM count against a limit. Save the check as JSON or run it offline with `w11term-cli check-ssh-health-oom history.json --max-kills 0`. [Check OOM kills in a saved SSH Health history](CONTROL.md#check-oom-kills-in-a-saved-ssh-health-history)
 
 Add `--disk 259:0 --max-disk-read-wait-increase-ms 2.5` to check one disk's peak read wait. Write wait and average queue depth have separate limits. Both histories need matching SSH endpoint, Linux boot ID, and device identity. [Disk timing budgets](CONTROL.md#check-saved-disk-timing-budgets)
 

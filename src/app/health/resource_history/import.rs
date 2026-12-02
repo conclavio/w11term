@@ -1,6 +1,5 @@
 use super::*;
 use anyhow::Result;
-use std::path::Path;
 use w11term::ssh::health::saved::history::SavedHistory;
 
 pub(super) struct Opened {
@@ -39,16 +38,11 @@ impl Endpoint {
 }
 
 impl Opened {
-    pub(super) fn open(path: &Path) -> Result<Self> {
-        Ok(Self::from_history(SavedHistory::open(path)?))
-    }
-
-    #[cfg(test)]
     pub(super) fn parse(bytes: &[u8]) -> Result<Self> {
         Ok(Self::from_history(SavedHistory::parse(bytes)?))
     }
 
-    fn from_history(history: SavedHistory) -> Self {
+    pub(super) fn from_history(history: SavedHistory) -> Self {
         let endpoint = Endpoint::new(history.endpoint_parts());
         let measured = history
             .measured

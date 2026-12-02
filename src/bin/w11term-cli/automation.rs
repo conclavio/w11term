@@ -49,6 +49,7 @@ pub(super) fn parse(
     let mut processes = false;
     let mut process_io = false;
     let mut recording_seconds = None;
+    let mut oom_evidence_file = None;
     let mut process_pid = None;
     let mut process_start_ticks = None;
     let mut exit_token = None;
@@ -420,6 +421,19 @@ pub(super) fn parse(
                     .context("--seconds requires an integer duration")?;
                 w11term::ssh::health::validate_record_duration(seconds)?;
                 recording_seconds = Some(seconds);
+            }
+            "--oom-evidence-file" if verb == "ssh-health-record" => {
+                ensure!(
+                    oom_evidence_file.is_none(),
+                    "specify --oom-evidence-file only once"
+                );
+                let path = value(&mut args)?;
+                ensure!(
+                    !path.is_empty() && !path.starts_with("--"),
+                    "--oom-evidence-file requires a destination path"
+                );
+                oom_evidence_file = Some(std::path::absolute(path)?);
+                success_check = Some(SuccessCheck::OomEvidence);
             }
             "--process-pid" if process_recording => {
                 ensure!(process_pid.is_none(), "specify --process-pid only once");
@@ -937,6 +951,7 @@ pub(super) fn parse(
                 .transpose()
                 .context("--connection-generation requires a positive integer")?,
             output_file: output_file.map(|file| file.path),
+            oom_evidence_file,
         },
         "ssh-descriptor-record" | "ssh-process-storage-record" => {
             let pane = pane
@@ -1503,8 +1518,13 @@ mod tests {
         );
         assert!(matches!(
             invoke(&["--pane", "7", "--seconds", "5", "--connection-generation", "2", "--output-file", "history.json"]).unwrap(),
-            Request::SshHealthRecord { pane: 7, seconds: 5, connection_generation: Some(generation), output_file: Some(path) }
+            Request::SshHealthRecord { pane: 7, seconds: 5, connection_generation: Some(generation), output_file: Some(path), oom_evidence_file: None }
                 if generation.get() == 2 && path.is_absolute()
+        ));
+        assert!(matches!(
+            invoke(&["--pane", "7", "--seconds", "5", "--oom-evidence-file", "incident.w11oom"]).unwrap(),
+            Request::SshHealthRecord { oom_evidence_file: Some(path), output_file: None, .. }
+                if path.is_absolute() && path.ends_with("incident.w11oom")
         ));
         for args in [
             &["--pane", "7"][..],
@@ -1522,6 +1542,25 @@ mod tests {
                 "0",
             ],
             &["--pane", "7", "--seconds", "5", "--processes"],
+            &["--pane", "7", "--seconds", "5", "--oom-evidence-file"],
+            &[
+                "--pane",
+                "7",
+                "--seconds",
+                "5",
+                "--oom-evidence-file",
+                "--output-file",
+            ],
+            &[
+                "--pane",
+                "7",
+                "--seconds",
+                "5",
+                "--oom-evidence-file",
+                "one",
+                "--oom-evidence-file",
+                "two",
+            ],
         ] {
             assert!(invoke(args).is_err(), "{args:?}");
         }
