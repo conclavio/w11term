@@ -106,6 +106,7 @@ pub enum Subject {
     SshOomEvidence,
     SshHealthSnapshot,
     SshProcessMemory(u32),
+    SshProcessMemoryComparison,
     SshProcessStorageHistory(u32),
     SshProcessStorageComparison,
     SshProcessStorageBudget,
@@ -179,6 +180,7 @@ impl Subject {
             Self::SshOomEvidence => "SSH OOM evidence bundle".into(),
             Self::SshHealthSnapshot => "SSH Health snapshot".into(),
             Self::SshProcessMemory(_) => "SSH process memory report".into(),
+            Self::SshProcessMemoryComparison => "SSH process memory comparison".into(),
             Self::SshProcessStorageHistory(_) => "SSH process storage I/O history".into(),
             Self::SshProcessStorageComparison => "SSH process storage I/O comparison".into(),
             Self::SshProcessStorageBudget => "SSH process storage I/O budget report".into(),
@@ -294,6 +296,7 @@ impl Subject {
             Self::SshProcessMemory(pid) => {
                 file_picker::Purpose::SshProcessMemory(format!("ssh-process-memory-{pid}.json"))
             }
+            Self::SshProcessMemoryComparison => file_picker::Purpose::SshProcessMemoryComparison,
             Self::SshProcessStorageHistory(pid) => file_picker::Purpose::SshProcessStorageHistory(
                 format!("ssh-process-storage-{pid}.json"),
             ),
@@ -447,6 +450,9 @@ impl TerminalApp {
                 let artifact = match subject {
                     Subject::SshHealthSnapshot => Some(Kind::HealthSnapshot),
                     Subject::SshProcessMemory(_) => Some(Kind::HealthProcessMemory),
+                    Subject::SshProcessMemoryComparison => {
+                        Some(Kind::HealthProcessMemoryComparison)
+                    }
                     Subject::SshProcessStorageHistory(_) => Some(Kind::HealthProcessStorageHistory),
                     Subject::SshProcessStorageComparison => {
                         Some(Kind::HealthProcessStorageComparison)

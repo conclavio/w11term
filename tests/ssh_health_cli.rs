@@ -74,6 +74,92 @@ fn memory_check<'a>(report: &'a Value, metric: &str) -> &'a Value {
 }
 
 #[test]
+fn process_memory_archive_keeps_both_readings_after_the_sources_move() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let before = memory_report(
+        "2026-11-01T01:55:00.123-07:00",
+        concat!(
+            "VmRSS\t1024\nPss\t0\ncgroup.path\tL2dyb3VwL3//\n",
+            "cgroup.memory.current\t100\ncgroup.memory.max\tmax",
+        ),
+    );
+    let after = memory_report(
+        "2026-11-01T01:02:00.500123456-08:00",
+        concat!(
+            "VmRSS\t2048\ncgroup.path\tL2dyb3VwL3//\n",
+            "cgroup.memory.current\t101\ncgroup.memory.max\tmax",
+        ),
+    );
+    fs::write(dir.join("before.json"), before.to_string()).unwrap();
+    fs::write(dir.join("after.json"), after.to_string()).unwrap();
+    let compare = |args: &[&str]| run(dir, "compare-ssh-process-memory", args);
+    let expected = compare(&["before.json", "after.json"]);
+    assert!(expected.status.success(), "{expected:?}");
+    let budget = check_process_memory(dir, &["--max-rss-increase-bytes", "1048575"]);
+    assert_eq!(budget.status.code(), Some(2), "{budget:?}");
+
+    for flags in [
+        &["before.json", "after.json", "--archive", "--changes-only"][..],
+        &[
+            "before.json",
+            "after.json",
+            "--archive",
+            "--format",
+            "markdown",
+        ],
+    ] {
+        let result = compare(flags);
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+    }
+    let packed = compare(&[
+        "before.json",
+        "after.json",
+        "--archive",
+        "--output-file",
+        "memory comparison.json",
+    ]);
+    assert!(packed.status.success(), "{packed:?}");
+    let archive_path = dir.join("memory comparison.json");
+    let archive: Value = serde_json::from_slice(&fs::read(&archive_path).unwrap()).unwrap();
+    assert_eq!(
+        archive["kind"],
+        "w11term-ssh-process-memory-comparison-archive"
+    );
+    assert_eq!(archive["schema_version"], 1);
+    assert_eq!(archive["before"]["name"], "before.json");
+    assert_eq!(archive["after"]["name"], "after.json");
+    assert_eq!(archive["before"]["report"], before);
+    assert_eq!(archive["after"]["report"], after);
+
+    fs::rename(dir.join("before.json"), dir.join("before.moved")).unwrap();
+    fs::rename(dir.join("after.json"), dir.join("after.moved")).unwrap();
+    let restored = compare(&["memory comparison.json"]);
+    assert!(restored.status.success(), "{restored:?}");
+    assert_eq!(restored.stdout, expected.stdout);
+    let rechecked = run(
+        dir,
+        "check-ssh-process-memory",
+        &[
+            "memory comparison.json",
+            "--max-rss-increase-bytes",
+            "1048575",
+        ],
+    );
+    assert_eq!(rechecked.status.code(), Some(2), "{rechecked:?}");
+    assert_eq!(rechecked.stdout, budget.stdout);
+    let markdown = compare(&[
+        "memory comparison.json",
+        "--format",
+        "markdown",
+        "--changes-only",
+    ]);
+    assert!(markdown.status.success(), "{markdown:?}");
+    let text = String::from_utf8(markdown.stdout).unwrap();
+    assert!(text.contains("Change ` +1.0 MiB `") && !text.contains("Group memory hard limit"));
+}
+
+#[test]
 fn process_memory_budgets_use_exact_bytes_and_hundredths_of_a_percentage_point() {
     let directory = tempfile::tempdir().unwrap();
     let dir = directory.path();

@@ -750,6 +750,31 @@ try {
         (Find-Element "Before 8.0 MiB${dot}After 4.0 MiB${dot}Change ${minus}4.0 MiB") -and
             (Find-Element "Before Unavailable${dot}After 1.5 MiB") -and !(Find-Element 'Private anonymous swap')
     }
+    [IO.File]::Move($memoryPath, "$memoryPath.moved")
+    [IO.File]::Move($afterMemoryPath, "$afterMemoryPath.moved")
+    Click-ProcessView ('Save reopenable process memory comparison' + [char]0x2026)
+    $archiveDialog = Wait-OwnedDialog 'Save SSH process memory comparison'
+    $memoryArchive = Join-Path $State 'archived-memory.json'
+    $null = Wait-Until 'enter the memory comparison archive filename' {
+        [FixtureDialog]::SetCommonDialogFilename($archiveDialog, $memoryArchive) -or
+            [FixtureDialog]::SetFilename($archiveDialog, $memoryArchive, 'ssh-process-memory-comparison.json')
+    }
+    $null = Wait-Until 'save the process memory comparison archive' { [FixtureDialog]::ClickButton($archiveDialog, 1) }
+    $null = Wait-Until 'memory comparison archive was committed' { [IO.File]::Exists($memoryArchive) }
+    $archive = [IO.File]::ReadAllText($memoryArchive) | ConvertFrom-Json
+    if ($archive.kind -cne 'w11term-ssh-process-memory-comparison-archive' -or
+        $archive.before.name -cne 'process-memory-after.json' -or $archive.after.name -cne 'process-memory.json') {
+        throw 'The memory archive did not keep the loaded reports in the swapped order'
+    }
+    $restored = Control @('open-diagnostic','--window',"$windowId",'--kind','health-process-memory-comparison',
+        '--file',$memoryArchive)
+    if (!$restored.comparison) { throw 'The memory archive was not opened as a comparison' }
+    $null = Wait-Until 'the archive reopens the two original readings after both files move' {
+        (Find-Element 'SSH process memory comparison') -and
+            (Find-Element 'process-memory-after.json') -and (Find-Element 'process-memory.json') -and
+            (Find-Element "Before 8.0 MiB${dot}After 4.0 MiB${dot}Change ${minus}4.0 MiB") -and
+            (Find-Element 'Private anonymous swap')
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Visible text: $((Get-NativeTextLabels) -join ' | ')"
 } finally {

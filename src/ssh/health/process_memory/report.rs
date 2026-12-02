@@ -25,7 +25,7 @@ struct Process {
 }
 
 #[derive(Deserialize, Serialize)]
-struct FileReport<T> {
+pub(super) struct FileReport<T> {
     kind: T,
     schema_version: u32,
     endpoint: Endpoint,
@@ -35,6 +35,7 @@ struct FileReport<T> {
     reading: T,
 }
 
+#[derive(Clone)]
 pub struct Report {
     endpoint: Endpoint,
     process: Process,
@@ -76,23 +77,27 @@ impl Report {
     }
 
     pub fn write(&self, mut out: impl Write) -> Result<()> {
-        self.endpoint.validate()?;
         let timestamp = self
             .sampled_at
             .to_rfc3339_opts(SecondsFormat::Millis, false);
-        let file = FileReport {
-            kind: KIND,
-            schema_version: VERSION,
-            endpoint: self.endpoint.clone(),
-            process: self.process,
-            sampled_at: timestamp.as_str(),
-            stale: self.stale,
-            reading: self.memory.probe_output.as_ref(),
-        };
+        let file = self.file_report(&timestamp)?;
         let data = serde_json::to_vec_pretty(&file)?;
         ensure!(data.len() as u64 <= MAX_BYTES, "{TOO_LARGE}");
         out.write_all(&data)
             .context("Writing the SSH process memory report")
+    }
+
+    pub(super) fn file_report<'a>(&'a self, timestamp: &'a str) -> Result<FileReport<&'a str>> {
+        self.endpoint.validate()?;
+        Ok(FileReport {
+            kind: KIND,
+            schema_version: VERSION,
+            endpoint: self.endpoint.clone(),
+            process: self.process,
+            sampled_at: timestamp,
+            stale: self.stale,
+            reading: self.memory.probe_output.as_ref(),
+        })
     }
 
     pub fn open(path: &Path) -> Result<Self> {
@@ -102,6 +107,10 @@ impl Report {
     fn parse(data: &[u8]) -> Result<Self> {
         let file: FileReport<String> =
             serde_json::from_slice(data).context("Reading the SSH process memory report")?;
+        Self::from_file_report(file)
+    }
+
+    pub(super) fn from_file_report(file: FileReport<String>) -> Result<Self> {
         ensure!(
             file.kind == KIND,
             "Choose a saved SSH process memory report"

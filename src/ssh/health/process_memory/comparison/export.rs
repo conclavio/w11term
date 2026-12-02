@@ -6,12 +6,11 @@ use serde::Serialize;
 use std::{
     io::{self, Write},
     num::NonZeroU32,
-    path::Path,
 };
 
 #[derive(Serialize)]
 pub(super) struct Sample<'a> {
-    name: String,
+    name: &'a str,
     endpoint: Endpoint<'a>,
     process: Process,
     sampled_at: String,
@@ -19,11 +18,11 @@ pub(super) struct Sample<'a> {
 }
 
 impl<'a> Sample<'a> {
-    pub(super) fn new(path: &Path, reading: &'a MemoryReport) -> Self {
+    pub(super) fn new(name: &'a str, reading: &'a MemoryReport) -> Self {
         let (host, user, port) = reading.endpoint();
         let (pid, start_time_ticks) = reading.identity();
         Self {
-            name: source_name(path),
+            name,
             endpoint: Endpoint { host, user, port },
             process: Process {
                 pid,
@@ -68,13 +67,9 @@ struct OutputSection<'a> {
 }
 
 impl Comparison {
-    pub fn write_json(
-        &self,
-        paths: [&Path; 2],
-        mut output: impl Write,
-        changes_only: bool,
-    ) -> io::Result<()> {
-        let [before, after] = [0, 1].map(|index| Sample::new(paths[index], &self.sides[index]));
+    pub fn write_json(&self, mut output: impl Write, changes_only: bool) -> io::Result<()> {
+        let names = self.names();
+        let [before, after] = [0, 1].map(|index| Sample::new(names[index], &self.sides()[index]));
         let report = Report {
             kind: "w11term-ssh-process-memory-comparison",
             schema_version: 1,
@@ -88,12 +83,7 @@ impl Comparison {
         output.flush()
     }
 
-    pub fn write_markdown(
-        &self,
-        paths: [&Path; 2],
-        mut output: impl Write,
-        changes_only: bool,
-    ) -> io::Result<()> {
+    pub fn write_markdown(&self, mut output: impl Write, changes_only: bool) -> io::Result<()> {
         writeln!(output, "# SSH process memory comparison\n")?;
         if self.different_process() {
             writeln!(
@@ -101,7 +91,11 @@ impl Comparison {
                 "Different recorded SSH endpoints or process identities.\n"
             )?;
         }
-        for ((side, path), report) in ["Before", "After"].into_iter().zip(paths).zip(&self.sides) {
+        for ((side, name), report) in ["Before", "After"]
+            .into_iter()
+            .zip(self.names())
+            .zip(self.sides())
+        {
             let (host, user, port) = report.endpoint();
             let endpoint = safe_text(&ssh_endpoint(user, host, port));
             let (pid, start) = report.identity();
@@ -111,11 +105,7 @@ impl Comparison {
                 .format("%Y-%m-%d %H:%M:%S %:z");
             let stale = if report.stale { " (stale)" } else { "" };
             writeln!(output, "## {side}\n")?;
-            writeln!(
-                output,
-                "- Report {}",
-                literal(&safe_text(&source_name(path)))
-            )?;
+            writeln!(output, "- Report {}", literal(&safe_text(name)))?;
             writeln!(output, "- SSH endpoint {}", literal(&endpoint))?;
             writeln!(output, "- PID {pid} · Start tick {start}")?;
             writeln!(output, "- Sampled {sampled}{stale}\n")?;
@@ -160,11 +150,4 @@ impl Comparison {
                 (!rows.is_empty()).then_some(OutputSection { id, title, rows })
             })
     }
-}
-
-fn source_name(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy()
-        .into_owned()
 }

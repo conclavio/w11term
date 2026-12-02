@@ -2,14 +2,17 @@ use super::{CgroupMemory, PROPORTIONAL, RESIDENT, measured, report::Report};
 use anyhow::{Context, Result};
 use std::{collections::BTreeMap, path::Path};
 
+mod archive;
 pub mod budget;
 mod export;
 mod values;
+pub use archive::Archive;
+pub(crate) use archive::{KIND as ARCHIVE_KIND, MAX_BYTES as ARCHIVE_MAX_BYTES};
 pub use values::Row;
 use values::{CgroupPath, Delta, Observation, bytes_row, size_row, total_row};
 
 pub struct Comparison {
-    pub sides: [Report; 2],
+    archive: Archive,
     pub sections: Vec<Section>,
 }
 
@@ -21,24 +24,44 @@ pub struct Section {
 
 impl Comparison {
     pub fn open([before, after]: [&Path; 2]) -> Result<Self> {
-        Ok(Self::new([
-            Report::open(before).context("Opening Before process memory report")?,
-            Report::open(after).context("Opening After process memory report")?,
-        ]))
+        Ok(Self::new(Archive {
+            names: [before, after].map(archive::source_name),
+            reports: [
+                Report::open(before).context("Opening Before process memory report")?,
+                Report::open(after).context("Opening After process memory report")?,
+            ],
+        }))
     }
 
-    fn new(sides: [Report; 2]) -> Self {
-        let sections = sections(&sides);
-        Self { sides, sections }
+    pub fn open_archive(path: &Path) -> Result<Self> {
+        Archive::open(path).map(Self::new)
+    }
+
+    pub fn archive(&self) -> &Archive {
+        &self.archive
+    }
+
+    pub fn names(&self) -> [&str; 2] {
+        self.archive.names.each_ref().map(String::as_str)
+    }
+
+    pub fn sides(&self) -> &[Report; 2] {
+        &self.archive.reports
+    }
+
+    fn new(archive: Archive) -> Self {
+        let sections = sections(&archive.reports);
+        Self { archive, sections }
     }
 
     pub fn swap(&mut self) {
-        self.sides.swap(0, 1);
-        self.sections = sections(&self.sides);
+        self.archive.names.swap(0, 1);
+        self.archive.reports.swap(0, 1);
+        self.sections = sections(self.sides());
     }
 
     pub fn different_process(&self) -> bool {
-        let [before, after] = &self.sides;
+        let [before, after] = self.sides();
         before.endpoint() != after.endpoint() || before.identity() != after.identity()
     }
 }
@@ -238,6 +261,13 @@ mod tests {
             .unwrap()
     }
 
+    fn comparison(reports: [Report; 2]) -> Comparison {
+        Comparison::new(Archive {
+            names: ["before.json".into(), "after.json".into()],
+            reports,
+        })
+    }
+
     #[test]
     fn compares_gauges_keeps_coverage_and_reverses_the_delta_on_swap() -> Result<()> {
         let before = sample(
@@ -260,7 +290,7 @@ mod tests {
                 "cgroup.parent\t1\ncgroup.parent.memory.max\t2097152\ncgroup.parents\tmount-root",
             ),
         )?;
-        let mut comparison = Comparison::new([before, after]);
+        let mut comparison = comparison([before, after]);
         assert!(!comparison.different_process());
         assert_eq!(
             find(&comparison, "Resident (RSS)")
@@ -316,8 +346,7 @@ mod tests {
         let before = "VmRSS\t1024\ncgroup.path\tL2E=\ncgroup.memory.current\t1048576";
         for (endpoint, path) in [("test", "L2I="), ("other", "L2E=")] {
             let after = format!("VmRSS\t2048\ncgroup.path\t{path}\ncgroup.memory.current\t2097152");
-            let comparison =
-                Comparison::new([sample("test", 7, before)?, sample(endpoint, 9, &after)?]);
+            let comparison = comparison([sample("test", 7, before)?, sample(endpoint, 9, &after)?]);
             assert!(comparison.different_process());
             assert_eq!(
                 find(&comparison, "Resident (RSS)")

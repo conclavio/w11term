@@ -7,35 +7,54 @@ use w11term::ssh::health::process_memory::comparison::{
 };
 
 pub(crate) const VERB: &str = "compare-ssh-process-memory";
-pub(crate) const HELP: &str = "w11term-cli compare-ssh-process-memory BEFORE AFTER [--format json|markdown] [--changes-only] [--output-file PATH]";
+pub(crate) const HELP: &str = "w11term-cli compare-ssh-process-memory (BEFORE AFTER | ARCHIVE) [--format json|markdown] [--changes-only | --archive] [--output-file PATH]";
 pub(crate) const CHECK_VERB: &str = "check-ssh-process-memory";
 pub(crate) const CHECK_HELP: &str = concat!(
-    "w11term-cli check-ssh-process-memory BEFORE AFTER [--max-rss-increase-bytes N] ",
+    "w11term-cli check-ssh-process-memory (BEFORE AFTER | ARCHIVE) [--max-rss-increase-bytes N] ",
     "[--max-pss-increase-bytes N] [--max-cgroup-memory-increase-bytes N] ",
     "[--max-cgroup-swap-increase-bytes N] [--max-cgroup-full-increase-pp N] [--output-file PATH]\n",
     "Specify at least one limit. The cgroup pressure limit applies to the 10-second full stall average.\n",
     "Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
 );
 
-fn inputs(args: &[String]) -> Result<([&Path; 2], &[String])> {
-    let [before, after, flags @ ..] = args else {
-        bail!("Provide Before and After SSH process memory reports");
-    };
-    ensure!(
-        [before, after]
-            .into_iter()
-            .all(|path| !path.is_empty() && !path.starts_with("--")),
-        "Provide Before and After SSH process memory reports"
-    );
-    Ok(([Path::new(before), Path::new(after)], flags))
+enum Input<'a> {
+    Files([&'a Path; 2]),
+    Archive(&'a Path),
+}
+
+impl Input<'_> {
+    fn open(self) -> Result<Comparison> {
+        match self {
+            Self::Files(paths) => Comparison::open(paths),
+            Self::Archive(path) => Comparison::open_archive(path),
+        }
+    }
+}
+
+fn inputs(args: &[String]) -> Result<(Input<'_>, &[String])> {
+    let (before, rest) = args
+        .split_first()
+        .filter(|(path, _)| !path.is_empty() && !path.starts_with("--"))
+        .context("Provide Before and After SSH process memory reports or a comparison archive")?;
+    match rest {
+        [after, flags @ ..] if !after.starts_with("--") => {
+            ensure!(
+                !after.is_empty(),
+                "Provide an After SSH process memory report"
+            );
+            Ok((Input::Files([Path::new(before), Path::new(after)]), flags))
+        }
+        _ => Ok((Input::Archive(Path::new(before)), rest)),
+    }
 }
 
 pub(crate) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<()> {
-    let (paths, flags) = inputs(args)?;
+    let (input, flags) = inputs(args)?;
     let mut flags = flags.iter().peekable();
     let mut format = None;
     let mut output_file = None;
     let mut changes_only = false;
+    let mut archive = false;
     while let Some(flag) = flags.next() {
         let target = match flag.as_str() {
             "--format" => &mut format,
@@ -43,6 +62,11 @@ pub(crate) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
             "--changes-only" => {
                 ensure!(!changes_only, "specify {flag} only once");
                 changes_only = true;
+                continue;
+            }
+            "--archive" => {
+                ensure!(!archive, "specify {flag} only once");
+                archive = true;
                 continue;
             }
             _ => bail!("unknown option {flag} for {VERB}"),
@@ -60,18 +84,25 @@ pub(crate) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
         Some("markdown") => true,
         Some(_) => bail!("--format requires json or markdown"),
     };
-    let comparison = Comparison::open(paths)?;
+    ensure!(
+        !archive || !changes_only,
+        "Choose --archive or --changes-only"
+    );
+    ensure!(!archive || !markdown, "--archive requires JSON output");
+    let comparison = input.open()?;
     offline::write_report(stdout, output_file, |output| {
-        if markdown {
-            comparison.write_markdown(paths, output, changes_only)
+        if archive {
+            comparison.archive().write(output)
+        } else if markdown {
+            comparison.write_markdown(output, changes_only)
         } else {
-            comparison.write_json(paths, output, changes_only)
+            comparison.write_json(output, changes_only)
         }
     })
 }
 
 pub(crate) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
-    let (paths, flags) = inputs(args)?;
+    let (input, flags) = inputs(args)?;
     let mut flags = flags.iter().peekable();
     let mut budgets = Vec::<Budget>::new();
     let mut output_file = None;
@@ -110,8 +141,8 @@ pub(crate) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<Exi
         !budgets.is_empty(),
         "Specify at least one process memory increase limit"
     );
-    let comparison = Comparison::open(paths)?;
-    let report = comparison.check(paths, &budgets)?;
+    let comparison = input.open()?;
+    let report = comparison.check(&budgets)?;
     offline::write_report(stdout, output_file, |output| report.write(output))?;
     Ok(check_exit_code(report.outcome))
 }

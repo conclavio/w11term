@@ -6,10 +6,7 @@ use super::{
 use crate::ssh::health::saved::Outcome;
 use anyhow::{Result, ensure};
 use serde::Serialize;
-use std::{
-    io::{self, Write},
-    path::Path,
-};
+use std::io::{self, Write};
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -148,12 +145,12 @@ impl Check {
 }
 
 impl Comparison {
-    pub fn check(&self, paths: [&Path; 2], budgets: &[Budget]) -> Result<BudgetReport<'_>> {
+    pub fn check(&self, budgets: &[Budget]) -> Result<BudgetReport<'_>> {
         ensure!(
             !budgets.is_empty(),
             "Specify at least one process memory increase limit"
         );
-        let stale = self.sides.iter().any(|sample| sample.stale);
+        let stale = self.sides().iter().any(|sample| sample.stale);
         let checks: Vec<_> = budgets
             .iter()
             .map(|budget| Check::new(self, budget, stale))
@@ -165,8 +162,9 @@ impl Comparison {
                 _ => Outcome::Passed,
             }
         });
-        let [before, after] = [0, 1].map(|index| Sample::new(paths[index], &self.sides[index]));
-        let [before_cgroup_path, after_cgroup_path] = self.sides.each_ref().map(|sample| {
+        let names = self.names();
+        let [before, after] = [0, 1].map(|index| Sample::new(names[index], &self.sides()[index]));
+        let [before_cgroup_path, after_cgroup_path] = self.sides().each_ref().map(|sample| {
             sample
                 .memory
                 .cgroup

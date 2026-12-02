@@ -8,7 +8,7 @@ use w11term::{
 
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] open-diagnostic --window ID ",
-    "--kind cpu-profile|triage-report|triage-comparison-bundle|health-snapshot|health-comparison|health-history|health-oom-evidence|health-history-comparison|health-process-handles|health-process-memory|health-process-storage-history|health-process-storage-comparison|health-log|health-log-comparison|health-log-timeline|syscall-trace|packet-capture ",
+    "--kind cpu-profile|triage-report|triage-comparison-bundle|health-snapshot|health-comparison|health-history|health-oom-evidence|health-history-comparison|health-process-handles|health-process-memory|health-process-memory-comparison|health-process-storage-history|health-process-storage-comparison|health-log|health-log-comparison|health-log-timeline|syscall-trace|packet-capture ",
     "--file PATH [--file PATH ...] [--compare-with PATH ...]\n",
     "Syscall capture reports: [--working-report PATH] [--failing-report PATH]\n",
     "CPU or packet capture reports: [--before-report PATH] [--after-report PATH]\n",
@@ -78,6 +78,7 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
                     "health-history-comparison" => Kind::HealthHistoryComparison,
                     "health-process-handles" => Kind::HealthProcessHandles,
                     "health-process-memory" => Kind::HealthProcessMemory,
+                    "health-process-memory-comparison" => Kind::HealthProcessMemoryComparison,
                     "health-process-storage-history" => Kind::HealthProcessStorageHistory,
                     "health-process-storage-comparison" => Kind::HealthProcessStorageComparison,
                     "health-log" => Kind::HealthLog,
@@ -86,7 +87,7 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
                     "syscall-trace" => Kind::SyscallTrace,
                     "packet-capture" => Kind::PacketCapture,
                     _ => bail!(
-                        "Choose --kind cpu-profile, triage-report, triage-comparison-bundle, health-snapshot, health-comparison, health-history, health-oom-evidence, health-history-comparison, health-process-handles, health-process-memory, health-process-storage-history, health-process-storage-comparison, health-log, health-log-comparison, health-log-timeline, syscall-trace or packet-capture"
+                        "Choose --kind cpu-profile, triage-report, triage-comparison-bundle, health-snapshot, health-comparison, health-history, health-oom-evidence, health-history-comparison, health-process-handles, health-process-memory, health-process-memory-comparison, health-process-storage-history, health-process-storage-comparison, health-log, health-log-comparison, health-log-timeline, syscall-trace or packet-capture"
                     ),
                 });
             }

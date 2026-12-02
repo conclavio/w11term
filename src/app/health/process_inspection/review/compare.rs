@@ -1,9 +1,10 @@
 use super::*;
-use std::collections::BTreeSet;
-use w11term::ssh::health::process_memory::comparison::{Comparison, Row};
+use std::{borrow::Cow, collections::BTreeSet};
+use w11term::ssh::health::process_memory::comparison::{Archive, Comparison, Row};
 
 pub(super) const TITLE: &str = "SSH process memory comparison";
 const SWAP: &str = "Swap Before and After memory reports";
+const SAVE: &str = "Save reopenable process memory comparison…";
 const CHANGES_ONLY: &str = "Changes only";
 
 pub enum Action {
@@ -12,16 +13,24 @@ pub enum Action {
     Swap,
 }
 
+pub(super) enum Source {
+    Files([PathBuf; 2]),
+    Archive(PathBuf),
+}
+
 pub struct Pair {
-    pub(super) paths: [PathBuf; 2],
+    pub(super) source: Source,
     comparison: Comparison,
     expanded: BTreeSet<&'static str>,
     changes_only: bool,
 }
 
 impl Pair {
-    pub(super) fn open(paths: [PathBuf; 2]) -> anyhow::Result<Self> {
-        let comparison = Comparison::open(paths.each_ref().map(PathBuf::as_path))?;
+    pub(super) fn open(source: Source) -> anyhow::Result<Self> {
+        let comparison = match &source {
+            Source::Files(paths) => Comparison::open(paths.each_ref().map(PathBuf::as_path)),
+            Source::Archive(path) => Comparison::open_archive(path),
+        }?;
         let expanded = comparison
             .sections
             .first()
@@ -29,15 +38,22 @@ impl Pair {
             .into_iter()
             .collect();
         Ok(Self {
-            paths,
+            source,
             comparison,
             expanded,
             changes_only: false,
         })
     }
 
-    pub(super) fn sides(&self) -> [Vec<PathBuf>; 2] {
-        self.paths.each_ref().map(|path| vec![path.clone()])
+    pub(super) fn sides(&self) -> Option<[Vec<PathBuf>; 2]> {
+        match &self.source {
+            Source::Files(paths) => Some(paths.each_ref().map(|path| vec![path.clone()])),
+            Source::Archive(_) => None,
+        }
+    }
+
+    pub(super) fn archive(&self) -> &Archive {
+        self.comparison.archive()
     }
 
     pub(super) fn update(&mut self, action: Action) -> bool {
@@ -50,7 +66,9 @@ impl Pair {
             }
             Action::ChangesOnly(value) => self.changes_only = value,
             Action::Swap => {
-                self.paths.swap(0, 1);
+                if let Source::Files(paths) = &mut self.source {
+                    paths.swap(0, 1);
+                }
                 self.comparison.swap();
                 return true;
             }
@@ -58,31 +76,64 @@ impl Pair {
         false
     }
 
-    pub(super) fn swap_button(&self, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
-        let visit = visit.clone();
-        saved::comparison_button(
-            SWAP,
-            "\u{e8ab}",
-            true,
-            ctx.callback(move |_| dispatch(super::Action::Compare(visit.clone(), Action::Swap))),
-        )
+    pub(super) fn actions(
+        &self,
+        visit: &Arc<()>,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let swap_visit = visit.clone();
+        let save_visit = visit.clone();
+        StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .children((
+                saved::comparison_button(
+                    SWAP,
+                    "\u{e8ab}",
+                    true,
+                    ctx.callback(move |_| {
+                        dispatch(super::Action::Compare(swap_visit.clone(), Action::Swap))
+                    }),
+                ),
+                saved::comparison_button(
+                    SAVE,
+                    "\u{e74e}",
+                    export_idle,
+                    ctx.callback(move |_| {
+                        dispatch(super::Action::SaveComparison(save_visit.clone()))
+                    }),
+                ),
+            ))
     }
 
     pub(super) fn view(&self, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
         let change_visit = visit.clone();
+        let sources = match &self.source {
+            Source::Files(paths) => paths.each_ref().map(|path| path.to_string_lossy()),
+            Source::Archive(_) => self.comparison.names().map(Cow::Borrowed),
+        };
         let mut rows: Vec<_> = ["Before", "After"]
             .into_iter()
-            .zip(self.paths.iter().zip(&self.comparison.sides))
-            .map(|(label, (path, report))| {
+            .zip(sources.into_iter().zip(self.comparison.sides()))
+            .map(|(label, (source, report))| {
                 KeyedView::new(
                     label,
                     StackPanel::new().spacing(3.0).keyed_children(
                         std::iter::once(KeyedView::new("side", caption(label)))
-                            .chain(metadata(path, report)),
+                            .chain(metadata(&source, report)),
                     ),
                 )
             })
             .collect();
+        if let Source::Archive(path) = &self.source {
+            rows.insert(
+                0,
+                KeyedView::new(
+                    "archive",
+                    caption(&diagnostics::safe_text(&path.to_string_lossy())),
+                ),
+            );
+        }
         if self.comparison.different_process() {
             rows.push(KeyedView::new(
                 "different-process",

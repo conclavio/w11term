@@ -77,6 +77,7 @@ pub(super) enum Purpose {
     SshHealthSnapshot,
     SshProcessHandles(String),
     SshProcessMemory(String),
+    SshProcessMemoryComparison,
     SshProcessStorageHistory(String),
     SshProcessStorageComparison,
     SshProcessStorageBudget,
@@ -500,6 +501,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             w!("Choose after SSH process memory report"),
                             Some(COMDLG_FILTERSPEC {
                                 pszName: w!("SSH process memory reports"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
+                        Kind::HealthProcessMemoryComparison => (
+                            w!("Choose SSH process memory comparison"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("SSH process memory comparisons"),
                                 pszSpec: w!("*.json"),
                             }),
                         ),
@@ -1209,6 +1217,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshHealthSnapshot
             | Purpose::SshProcessHandles(_)
             | Purpose::SshProcessMemory(_)
+            | Purpose::SshProcessMemoryComparison
             | Purpose::SshProcessStorageHistory(_)
             | Purpose::SshProcessStorageComparison
             | Purpose::SshProcessStorageBudget
@@ -1325,6 +1334,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::SshProcessMemory(suggestion) => (
                         w!("Save SSH process memory report"),
                         suggestion.as_str(),
+                        w!("json"),
+                    ),
+                    Purpose::SshProcessMemoryComparison => (
+                        w!("Save SSH process memory comparison"),
+                        "ssh-process-memory-comparison.json",
                         w!("json"),
                     ),
                     Purpose::SshProcessStorageHistory(suggestion) => (
