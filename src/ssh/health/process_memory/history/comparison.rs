@@ -16,6 +16,7 @@ use std::{
 };
 
 mod archive;
+pub mod budget;
 pub use archive::Archive;
 pub(crate) use archive::{KIND as ARCHIVE_KIND, MAX_BYTES as ARCHIVE_MAX_BYTES};
 

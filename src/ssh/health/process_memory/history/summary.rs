@@ -17,8 +17,8 @@ use std::{
 pub struct Summary<'a> {
     kind: &'static str,
     schema_version: u8,
-    endpoint: Endpoint<'a>,
-    process: Process,
+    pub(super) endpoint: Endpoint<'a>,
+    pub(super) process: Process,
     bucket_seconds: u64,
     recording_seconds: u64,
     pub buckets: Vec<Option<Sample>>,
@@ -28,15 +28,15 @@ pub struct Summary<'a> {
     pub cgroups: Vec<GroupSeries>,
 }
 
-#[derive(Serialize)]
-struct Endpoint<'a> {
+#[derive(Clone, Copy, Serialize)]
+pub(super) struct Endpoint<'a> {
     host: &'a str,
     user: &'a str,
     port: u16,
 }
 
-#[derive(Serialize)]
-struct Process {
+#[derive(Clone, Copy, Serialize)]
+pub(super) struct Process {
     pid: NonZeroU32,
     start_time_ticks: u64,
 }
@@ -75,7 +75,7 @@ pub struct Series {
 
 #[derive(Clone, Copy, Serialize)]
 pub(super) struct Point {
-    seconds: u64,
+    pub(super) seconds: u64,
     #[serde(serialize_with = "stamp")]
     sampled_at: DateTime<FixedOffset>,
     pub(super) bytes: u64,

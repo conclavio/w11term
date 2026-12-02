@@ -1085,6 +1085,16 @@ try {
         throw 'The control reply did not recognize the history comparison archive'
     }
     $null = Wait-Until 'opening the archive restores its saved order' { Find-Element $swappedPeak }
+    $budget = & $Cli check-ssh-process-memory-histories $historyArchive --max-rss-last-increase-bytes 2097151 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or $budget.outcome -cne 'exceeded' -or
+        $budget.checks[0].observed_increase_bytes -ne 2097152 -or $budget.checks[0].after.sample.seconds -ne 10) {
+        throw 'The budget check did not detect ending RSS growth in the portable comparison'
+    }
+    $partialPeak = & $Cli check-ssh-process-memory-histories $historyArchive --max-rss-peak-increase-bytes 0 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $partialPeak.outcome -cne 'inconclusive' -or
+        $partialPeak.checks[0].reason -cne 'insufficient-peak-samples') {
+        throw 'The budget check treated a partial peak as fully measured'
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Visible text: $((Get-NativeTextLabels) -join ' | ')"
 } finally {
