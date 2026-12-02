@@ -596,15 +596,17 @@ fn percent_chart(name: &str, points: [Option<u8>; SLOTS], font_size: f64) -> Opt
 
 pub(super) fn chart(
     name: &str,
-    points: [Option<u64>; SLOTS],
+    points: impl AsRef<[Option<u64>]>,
     scale: u64,
     font_size: f64,
     format_value: impl Fn(u64) -> String,
 ) -> Option<View> {
+    let points = points.as_ref();
     let peak = format_value(points.iter().copied().flatten().max()?);
     let label = format!("{name} history · Peak {peak}");
     let plot: String = points
-        .into_iter()
+        .iter()
+        .copied()
         .map(|point| match point {
             None => '·',
             Some(0) => '_',
@@ -614,7 +616,10 @@ pub(super) fn chart(
             }
         })
         .collect();
-    let observed = points.iter().position(Option::is_some).unwrap_or(SLOTS);
+    let observed = points
+        .iter()
+        .position(Option::is_some)
+        .unwrap_or(points.len());
     let samples: Vec<_> = points[observed..]
         .iter()
         .map(|point| point.map_or_else(|| "–".into(), &format_value))

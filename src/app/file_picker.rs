@@ -504,6 +504,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                                 pszSpec: w!("*.json"),
                             }),
                         ),
+                        Kind::HealthProcessMemoryHistory => (
+                            w!("Choose SSH process memory history"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("SSH process memory histories"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
                         Kind::HealthProcessMemoryComparison => (
                             w!("Choose SSH process memory comparison"),
                             Some(COMDLG_FILTERSPEC {

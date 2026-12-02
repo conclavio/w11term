@@ -3,12 +3,15 @@ use std::path::PathBuf;
 use w11term::diagnostic_history::Kind as DiagnosticKind;
 
 mod compare;
+mod history;
 
 const TITLE: &str = "Saved SSH process memory";
 
 pub enum Action {
     Loaded(Arc<()>, Result<Option<Box<Loaded>>, String>),
     Expand(Arc<()>, MemorySection, bool),
+    ExpandGroups(Arc<()>, bool),
+    SelectSample(Arc<()>, usize),
     Compare(Arc<()>, compare::Action),
     SaveComparison(Arc<()>),
 }
@@ -20,14 +23,24 @@ pub enum Loaded {
         expanded: [bool; 3],
     },
     Pair(Box<compare::Pair>),
+    History(history::Review),
 }
 
 enum Source {
     Single(PathBuf),
     Pair(compare::Source),
+    History(PathBuf),
 }
 
 impl Source {
+    fn title(&self) -> &'static str {
+        match self {
+            Self::Single(_) => TITLE,
+            Self::Pair(_) => compare::TITLE,
+            Self::History(_) => history::TITLE,
+        }
+    }
+
     fn open(self) -> anyhow::Result<Loaded> {
         match self {
             Self::Single(path) => MemoryReport::open(&path).map(|report| Loaded::Single {
@@ -36,6 +49,7 @@ impl Source {
                 expanded: [false; 3],
             }),
             Self::Pair(paths) => compare::Pair::open(paths).map(Box::new).map(Loaded::Pair),
+            Self::History(path) => history::Review::open(path).map(Loaded::History),
         }
     }
 }
@@ -45,9 +59,18 @@ fn dispatch(action: Action) -> Message {
 }
 
 pub(in crate::app::health) enum State {
-    Loading { ticket: Arc<()>, comparison: bool },
-    Ready { visit: Arc<()>, loaded: Box<Loaded> },
-    Failed { error: String, comparison: bool },
+    Loading {
+        ticket: Arc<()>,
+        title: &'static str,
+    },
+    Ready {
+        visit: Arc<()>,
+        loaded: Box<Loaded>,
+    },
+    Failed {
+        error: String,
+        title: &'static str,
+    },
 }
 
 impl State {
@@ -59,11 +82,14 @@ impl State {
     }
 
     pub(in crate::app::health) fn title(&self) -> &'static str {
-        let comparison = match self {
-            Self::Loading { comparison, .. } | Self::Failed { comparison, .. } => *comparison,
-            Self::Ready { loaded, .. } => matches!(loaded.as_ref(), Loaded::Pair(_)),
-        };
-        if comparison { compare::TITLE } else { TITLE }
+        match self {
+            Self::Loading { title, .. } | Self::Failed { title, .. } => title,
+            Self::Ready { loaded, .. } => match loaded.as_ref() {
+                Loaded::Single { .. } => TITLE,
+                Loaded::Pair(_) => compare::TITLE,
+                Loaded::History(_) => history::TITLE,
+            },
+        }
     }
 
     pub(in crate::app::health) fn view(
@@ -94,6 +120,7 @@ impl State {
                     actions = Some(pair.actions(visit, export_idle, ctx));
                     pair.view(visit, ctx)
                 }
+                Loaded::History(history) => history.view(visit, ctx),
             },
         };
         Grid::new()
@@ -117,19 +144,23 @@ impl State {
     }
 }
 
-fn metadata(source: &str, report: &MemoryReport) -> Vec<KeyedView> {
+fn identity_rows(source: &str, report: &MemoryReport) -> Vec<KeyedView> {
     let (host, user, port) = report.endpoint();
     let endpoint = diagnostics::ssh_endpoint(user, host, port);
     let (pid, start) = report.identity();
-    let mut rows = vec![
+    vec![
         KeyedView::new("endpoint", caption(&diagnostics::safe_text(&endpoint))),
         KeyedView::new("path", caption(&diagnostics::safe_text(source))),
         KeyedView::new(
             "identity",
             caption(&format!("PID {pid} · Start tick {start}")),
         ),
-        sample_time(report.sampled_at),
-    ];
+    ]
+}
+
+fn metadata(source: &str, report: &MemoryReport) -> Vec<KeyedView> {
+    let mut rows = identity_rows(source, report);
+    rows.push(sample_time(report.sampled_at));
     if report.stale {
         rows.push(KeyedView::new(
             "stale",
@@ -146,6 +177,14 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         self.begin_saved_process_memory(Source::Single(path), ctx);
+    }
+
+    pub(in crate::app) fn open_saved_process_memory_history(
+        &mut self,
+        path: PathBuf,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.begin_saved_process_memory(Source::History(path), ctx);
     }
 
     pub(in crate::app) fn compare_saved_process_memory(
@@ -176,7 +215,7 @@ impl TerminalApp {
         self.health.open = true;
         self.health.saved = Some(saved::ViewState::ProcessMemory(State::Loading {
             ticket: ticket.clone(),
-            comparison: matches!(source, Source::Pair(_)),
+            title: source.title(),
         }));
         let rejected = dispatch(Action::Loaded(
             ticket.clone(),
@@ -223,6 +262,21 @@ impl TerminalApp {
                 if Arc::ptr_eq(active, &visit) =>
             {
                 expanded[section as usize] = value
+            }
+            (Action::Expand(visit, section, value), Loaded::History(history))
+                if Arc::ptr_eq(active, &visit) =>
+            {
+                history.expanded[section as usize] = value;
+            }
+            (Action::ExpandGroups(visit, value), Loaded::History(history))
+                if Arc::ptr_eq(active, &visit) =>
+            {
+                history.groups_expanded = value;
+            }
+            (Action::SelectSample(visit, index), Loaded::History(history))
+                if Arc::ptr_eq(active, &visit) =>
+            {
+                history.select(index);
             }
             (Action::Compare(visit, action), Loaded::Pair(pair)) if Arc::ptr_eq(active, &visit) => {
                 if pair.update(action)
@@ -274,7 +328,7 @@ impl TerminalApp {
         self.diagnostic_control.finish(&ticket, &result);
         let Some(saved::ViewState::ProcessMemory(State::Loading {
             ticket: pending,
-            comparison,
+            title,
         })) = &self.health.saved
         else {
             return;
@@ -283,7 +337,7 @@ impl TerminalApp {
             return;
         }
 
-        let comparison = *comparison;
+        let title = *title;
         let kind = DiagnosticKind::HealthProcessMemory;
         let state = match result {
             Ok(Some(loaded)) => {
@@ -291,6 +345,11 @@ impl TerminalApp {
                     Loaded::Single { path, .. } => {
                         self.remember_diagnostic(kind, [path.clone()], ctx)
                     }
+                    Loaded::History(history) => self.remember_diagnostic(
+                        DiagnosticKind::HealthProcessMemoryHistory,
+                        [history.path.clone()],
+                        ctx,
+                    ),
                     Loaded::Pair(pair) => match &pair.source {
                         compare::Source::Files(paths) => {
                             for path in paths {
@@ -316,9 +375,9 @@ impl TerminalApp {
             }
             Ok(None) => State::Failed {
                 error: "Opening saved SSH process memory was canceled.".into(),
-                comparison,
+                title,
             },
-            Err(error) => State::Failed { error, comparison },
+            Err(error) => State::Failed { error, title },
         };
         self.health.saved = Some(saved::ViewState::ProcessMemory(state));
     }

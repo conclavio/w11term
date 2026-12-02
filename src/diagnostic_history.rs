@@ -32,6 +32,7 @@ pub enum Kind {
     HealthHistoryComparison,
     HealthProcessHandles,
     HealthProcessMemory,
+    HealthProcessMemoryHistory,
     HealthProcessMemoryComparison,
     HealthProcessStorageHistory,
     HealthProcessStorageComparison,
@@ -47,6 +48,7 @@ impl Kind {
             Self::TriageComparisonBundle
                 | Self::HealthComparison
                 | Self::HealthHistoryComparison
+                | Self::HealthProcessMemoryHistory
                 | Self::HealthProcessMemoryComparison
                 | Self::HealthProcessStorageComparison
                 | Self::HealthLogComparison

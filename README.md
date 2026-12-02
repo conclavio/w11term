@@ -968,6 +968,8 @@ Scripts can capture the same report from an authenticated SSH pane with `w11term
 
 Use `w11term-cli ssh-process-memory-record` with the same process identity and `--seconds 30 --output-file memory-history.json` to record every five seconds on the SSH tool channel. Run `w11term-cli summarize-ssh-process-memory-history memory-history.json --format markdown` to see first, peak, and last RSS, PSS, private swap, and usage by cgroup path. The summary shows gaps and offers JSON for scripts.
 
+Open a recording via **Diagnostics overview → Open saved diagnostic…**, Recent diagnostics, or `w11term --open-health-process-memory-history PATH`. The charts show RSS, PSS, and private swap. The viewer opens at the peak RSS sample and lets you inspect other samples, see gaps, and expand the usage summaries for each recorded cgroup path. Sample times use the viewing machine’s Windows time zone.
+
 In **Diagnostics overview**, choose **Compare saved diagnostics…** and select two process memory reports. Expand a group of counters for the Before and After values. **Changes only** hides unchanged rows, and **Swap Before and After memory reports** reverses the comparison. Both samples show their own endpoint, PID, start tick, and time, so you can compare across a restart. Cgroup byte and pressure deltas require matching endpoints and group paths. Local event and reclaim counters are shown as recorded totals.
 
 Run `w11term-cli compare-ssh-process-memory BEFORE AFTER` for the same comparison in JSON. Use `--format markdown` for a readable report or `--changes-only` to skip unchanged counters.

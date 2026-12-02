@@ -14,18 +14,18 @@ use std::{
 };
 
 #[derive(Serialize)]
-struct Summary<'a> {
+pub struct Summary<'a> {
     kind: &'static str,
     schema_version: u8,
     endpoint: Endpoint<'a>,
     process: Process,
     bucket_seconds: u64,
     recording_seconds: u64,
-    buckets: Vec<Option<Sample>>,
-    resident: Series,
-    proportional: Series,
-    private_swap: Series,
-    cgroups: Vec<GroupSeries>,
+    pub buckets: Vec<Option<Sample>>,
+    pub resident: Series,
+    pub proportional: Series,
+    pub private_swap: Series,
+    pub cgroups: Vec<GroupSeries>,
 }
 
 #[derive(Serialize)]
@@ -42,12 +42,12 @@ struct Process {
 }
 
 #[derive(Serialize)]
-struct Sample {
+pub struct Sample {
     #[serde(serialize_with = "stamp")]
     sampled_at: DateTime<FixedOffset>,
-    rss_bytes: Option<u64>,
-    pss_bytes: Option<u64>,
-    private_swap_bytes: Option<u64>,
+    pub rss_bytes: Option<u64>,
+    pub pss_bytes: Option<u64>,
+    pub private_swap_bytes: Option<u64>,
     cgroup: Option<GroupSample>,
 }
 
@@ -59,14 +59,14 @@ struct GroupSample {
 }
 
 #[derive(Serialize)]
-struct GroupSeries {
+pub struct GroupSeries {
     path: CgroupPath,
-    memory: Series,
-    swap: Series,
+    pub memory: Series,
+    pub swap: Series,
 }
 
 #[derive(Default, Serialize)]
-struct Series {
+pub struct Series {
     measured_buckets: usize,
     first: Option<Point>,
     peak: Option<Point>,
@@ -82,25 +82,24 @@ struct Point {
 }
 
 impl History {
+    pub fn summary(&self) -> Summary<'_> {
+        Summary::new(self)
+    }
+
     pub fn write_summary_json(&self, mut output: impl Write) -> io::Result<()> {
-        serde_json::to_writer_pretty(&mut output, &Summary::new(self))?;
+        serde_json::to_writer_pretty(&mut output, &self.summary())?;
         writeln!(output)?;
         output.flush()
     }
 
     pub fn write_summary_markdown(&self, output: impl Write) -> io::Result<()> {
-        Summary::new(self).write_markdown(output)
+        self.summary().write_markdown(output)
     }
 }
 
 impl<'a> Summary<'a> {
     fn new(history: &'a History) -> Self {
-        let first = history
-            .buckets
-            .iter()
-            .flatten()
-            .next()
-            .expect("validated memory history");
+        let first = history.first_reading();
         let (host, user, port) = first.endpoint();
         let (pid, start_time_ticks) = first.identity();
         let mut resident = Series::default();
@@ -224,6 +223,12 @@ impl<'a> Summary<'a> {
     }
 }
 
+impl GroupSeries {
+    pub fn path_label(&self) -> &str {
+        &self.path.text
+    }
+}
+
 impl Sample {
     fn new(report: &Report) -> Self {
         let memory = &report.memory;
@@ -265,6 +270,11 @@ impl GroupSample {
 }
 
 impl Series {
+    pub fn peak_bucket(&self) -> Option<usize> {
+        self.peak
+            .map(|point| (point.seconds / HISTORY_INTERVAL.as_secs()) as usize)
+    }
+
     fn observe(&mut self, seconds: u64, sampled_at: DateTime<FixedOffset>, value: Option<u64>) {
         let Some(bytes) = value else { return };
         let point = Point {
@@ -280,7 +290,7 @@ impl Series {
         self.last = Some(point);
     }
 
-    fn display(&self) -> String {
+    pub fn display(&self) -> String {
         let show = |point: Option<Point>| {
             point.map_or_else(
                 || "Unavailable".into(),

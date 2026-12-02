@@ -1799,6 +1799,8 @@ Use `w11term-cli ssh-process-memory-record` with the same arguments plus `--seco
 
 Run `w11term-cli summarize-ssh-process-memory-history FILE [--format json|markdown] [--output-file PATH]` offline. The summary reports the first, peak, and last measured values with scheduled offsets and counts of available readings. Group memory and swap are summarized separately for each exact cgroup path. JSON preserves the offsets in the capture, and Markdown displays the sample times in the viewing machine’s Windows time zone.
 
+Open the same recording in the GUI with `open-diagnostic --window ID --kind health-process-memory-history --file FILE` or launch `w11term --open-health-process-memory-history FILE`. The control reply has `comparison: false`. The viewer shows coverage, first, peak, and last values, and the original counters for a selected sample.
+
 Add `--compare-with AFTER` to either command to compare two reports with `REPORT` as Before. A successful control reply includes `comparison: true`. Process bytes can be compared across different recorded identities. A cgroup delta requires the same recorded endpoint and the same cgroup or parent path. Unavailable readings and unlimited settings keep their own labels. Local memory events and reclaim counts remain cumulative totals.
 
 Run `w11term-cli compare-ssh-process-memory (BEFORE AFTER | ARCHIVE) [--format json|markdown] [--changes-only] [--output-file PATH]` to compare the reports offline. JSON is the default. `--changes-only` hides unchanged rows in either format. `--output-file` writes a new file and returns its path. Markdown uses the viewing machine’s Windows time zone. JSON keeps the original sample offsets.

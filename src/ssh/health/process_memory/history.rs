@@ -10,10 +10,10 @@ use std::{
     path::Path,
 };
 
-mod summary;
+pub mod summary;
 
-const KIND: &str = "w11term-ssh-process-memory-history";
-const MAX_BYTES: u64 = HISTORY_SLOTS as u64 * (report::MAX_BYTES + 1024);
+pub(crate) const KIND: &str = "w11term-ssh-process-memory-history";
+pub(crate) const MAX_BYTES: u64 = HISTORY_SLOTS as u64 * (report::MAX_BYTES + 1024);
 const TOO_LARGE: &str = "SSH process memory history exceeds its file size limit";
 const VERSION: u32 = 1;
 
@@ -32,6 +32,22 @@ struct FileHistory<T> {
 }
 
 impl History {
+    pub fn recording_seconds(&self) -> u64 {
+        self.recording_seconds
+    }
+
+    pub fn buckets(&self) -> &[Option<Report>] {
+        &self.buckets
+    }
+
+    pub fn first_reading(&self) -> &Report {
+        self.buckets
+            .iter()
+            .flatten()
+            .next()
+            .expect("validated memory history")
+    }
+
     pub(super) fn new(recording_seconds: u64, buckets: Vec<Option<Report>>) -> Result<Self> {
         validate_record_duration(recording_seconds)?;
         let slots = recording_seconds / HISTORY_INTERVAL.as_secs() + 1;

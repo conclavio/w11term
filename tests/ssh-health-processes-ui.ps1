@@ -878,6 +878,57 @@ try {
             (Find-Element "Before 8.0 MiB${dot}After 4.0 MiB${dot}Change ${minus}4.0 MiB") -and
             (Find-Element 'Private anonymous swap')
     }
+
+    $recordedMemory = Join-Path $State 'process memory history.json'
+    $gapHistory = Join-Path $State 'process memory with gap.json'
+    $history = [IO.File]::ReadAllText($recordedMemory) | ConvertFrom-Json
+    $firstSample = $history.buckets[0]
+    $lastSample = $history.buckets[1]
+    $firstSample.sampled_at = '2026-11-01T01:59:58.123-07:00'
+    $lastSample.sampled_at = '2026-11-01T01:00:08.250-08:00'
+    $history.recording_seconds = 10
+    $history.buckets = @($firstSample, $null, $lastSample)
+    [IO.File]::WriteAllText($gapHistory, ($history | ConvertTo-Json -Depth 8))
+    $firstLocal = [DateTimeOffset]::Parse($firstSample.sampled_at).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz')
+    $lastLocal = [DateTimeOffset]::Parse($lastSample.sampled_at).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz')
+
+    Click-ProcessView 'Return to diagnostics overview'
+    Click-ProcessView ('Open saved diagnostic' + [char]0x2026)
+    $openHistory = Wait-OwnedDialog 'Open saved diagnostic'
+    Enter-OpenDialogPath $openHistory $gapHistory
+    $null = Wait-Until 'submit the saved process memory history' { [FixtureDialog]::ClickButton($openHistory, 1) }
+    $null = Wait-Until 'offline history opens at the RSS peak with local time and coverage' {
+        (Find-Element 'Saved SSH process memory history') -and
+            (Find-Element "10 s${dot}2 of 3 samples${dot}Every 5 s") -and
+            (Find-Element "RSS history${dot}Peak 8.0 MiB") -and (Find-Element "Sampled${dot}$lastLocal") -and
+            (Find-Element '8.0 MiB') -and !(Find-Element 'Refresh process memory' $button)
+    }
+    Select-NativeComboItem 'Process memory history sample' "+5 s${dot}No reading" -Close
+    $null = Wait-Until 'selecting a gap clears the previous sample counters' {
+        (Find-Element 'No reading was recorded for this sample.') -and !(Find-Element '8.0 MiB')
+    }
+    Select-NativeComboItem 'Process memory history sample' "+0 s${dot}RSS 4.0 MiB" -Close
+    $null = Wait-Until 'the initial sample retains its time and proportional memory' {
+        (Find-Element "Sampled${dot}$firstLocal") -and (Find-Element '1.5 MiB')
+    }
+    Expand-ProcessView 'Cgroup usage by path'
+    $null = Wait-Until 'group summary measures memory and preserves zero swap' {
+        (Find-Element '/system.slice/test-worker.service') -and
+            (Find-Element "Swap${dot}1 measured${dot}First 0 B at +0 s${dot}Peak 0 B at +0 s${dot}Last 0 B at +0 s")
+    }
+
+    Click-ProcessView 'Return to diagnostics overview'
+    Click-ProcessView 'Reopen process memory with gap.json'
+    $null = Wait-Until 'the memory recording reopens from Recent diagnostics' {
+        (Find-Element 'Saved SSH process memory history') -and (Find-Element "Sampled${dot}$lastLocal")
+    }
+    $receipt = Control @('open-diagnostic','--window',"$windowId",'--kind','health-process-memory-history','--file',$recordedMemory)
+    if ($receipt.kind -cne 'health-process-memory-history' -or $receipt.comparison -ne $false) {
+        throw 'The control receipt did not identify a standalone memory history'
+    }
+    $null = Wait-Until 'the control request opens the original recording offline' {
+        (Find-Element "5 s${dot}2 of 2 samples${dot}Every 5 s") -and (Find-Element '8.0 MiB')
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Visible text: $((Get-NativeTextLabels) -join ' | ')"
 } finally {
