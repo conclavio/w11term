@@ -140,6 +140,8 @@ try {
         '--oom-evidence-file',('"' + $autoBundle + '"'))
     $recordingOutput = Join-Path $State 'recording.json'
     $recording = Start-Process -FilePath $Cli -ArgumentList $recordingArgs -WindowStyle Hidden -PassThru -RedirectStandardOutput $recordingOutput
+    # Keep the original process handle so Windows reports the exit code after it stops.
+    $null = $recording.Handle
     $null = Wait-Until 'the recording captured its first count' { Test-Path -LiteralPath $sampled }
     Set-Sample $boot 105 18
     if (!$recording.WaitForExit(20000)) { throw 'The timed recording did not return' }
@@ -347,6 +349,7 @@ try {
         '--connection-generation',"$generation",'--seconds','5','--output-file',('"' + $preserved + '"'),
         '--oom-evidence-file',('"' + $failedBundle + '"'))
     $recording = Start-Process -FilePath $Cli -ArgumentList $failedArgs -WindowStyle Hidden -PassThru -RedirectStandardOutput $failedOutput
+    $null = $recording.Handle
     $null = Wait-Until 'the failure-path recording captured its first count' { Test-Path -LiteralPath $sampled }
     Set-Sample $boot 205 19
     if (!$recording.WaitForExit(20000)) { throw 'The failed journal capture did not return' }
