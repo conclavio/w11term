@@ -1,0 +1,271 @@
+use super::*;
+use vscode::recent::{self, Files};
+
+#[derive(Clone)]
+pub enum Action {
+    Show,
+    Close(Arc<()>),
+    Listed(Arc<()>, Result<Arc<Files>, String>),
+    Open(Arc<()>, String),
+}
+
+pub(super) struct Panel {
+    ticket: Arc<()>,
+    files: Option<Result<Arc<Files>, String>>,
+    opening: bool,
+    status: String,
+}
+
+pub(super) struct Open {
+    ticket: Arc<()>,
+    generation: u64,
+    path: String,
+}
+
+impl Panel {
+    pub(super) fn dialog(
+        &self,
+        pane: u64,
+        generation: u64,
+        context: &ViewContext<TerminalApp>,
+    ) -> View {
+        let message =
+            move |action| Message::Files(FileAction::RecentCopies(pane, generation, action));
+        let mut rows = Vec::new();
+        match &self.files {
+            None => rows.push(KeyedView::new(
+                "loading",
+                TextBlock::new().text("Finding saved copies…"),
+            )),
+            Some(Err(error)) => rows.push(KeyedView::new(
+                "error",
+                TextBlock::new()
+                    .text(error)
+                    .text_wrapping(TextWrapping::Wrap),
+            )),
+            Some(Ok(files)) => {
+                if files.paths.is_empty() {
+                    rows.push(KeyedView::new(
+                        "empty",
+                        TextBlock::new().text("No saved copies for this SSH connection."),
+                    ));
+                }
+                rows.extend(files.paths.iter().map(|(path, time)| {
+                    let path = path.clone();
+                    let ticket = self.ticket.clone();
+                    let label = format!("Open saved copies for {path}");
+                    let mut details = vec![KeyedView::new(
+                        "path",
+                        TextBlock::new()
+                            .text(&path)
+                            .text_wrapping(TextWrapping::Wrap),
+                    )];
+                    if let Some(time) = time {
+                        details.push(KeyedView::new(
+                            "modified",
+                            TextBlock::new().font_size(12.0).text(
+                                chrono::DateTime::<chrono::Local>::from(*time)
+                                    .format("%Y-%m-%d %H:%M %:z")
+                                    .to_string(),
+                            ),
+                        ));
+                    }
+                    KeyedView::new(
+                        label.as_str(),
+                        Button::new()
+                            .automation_name(&label)
+                            .horizontal_alignment(HorizontalAlignment::Stretch)
+                            .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                            .is_enabled(!self.opening)
+                            .on_click(context.callback(move |_| {
+                                message(Action::Open(ticket.clone(), path.clone()))
+                            }))
+                            .content(StackPanel::new().spacing(2.0).keyed_children(details)),
+                    )
+                }));
+                if files.limited {
+                    rows.push(KeyedView::new(
+                        "limit",
+                        TextBlock::new()
+                            .text("Use Recover VS Code copy from the file editor for other copies.")
+                            .text_wrapping(TextWrapping::Wrap),
+                    ));
+                }
+            }
+        }
+        let mut content = Vec::new();
+        if !self.status.is_empty() {
+            content.push(KeyedView::new(
+                "status",
+                TextBlock::new()
+                    .text(&self.status)
+                    .text_wrapping(TextWrapping::Wrap),
+            ));
+        }
+        content.push(KeyedView::new(
+            "paths",
+            ScrollViewer::new()
+                .max_height(330.0)
+                .content(StackPanel::new().spacing(4.0).keyed_children(rows)),
+        ));
+        let ticket = self.ticket.clone();
+        ContentDialog::new()
+            .title("Files with saved VS Code copies")
+            .close_button_text("Close saved copies")
+            .is_open(true)
+            .on_closed(context.callback(move |_| message(Action::Close(ticket.clone()))))
+            .content(
+                StackPanel::new()
+                    .min_width(300.0)
+                    .spacing(6.0)
+                    .keyed_children(content),
+            )
+    }
+}
+
+impl FileDrawer {
+    pub(super) fn can_browse_recent_copies(&self) -> bool {
+        self.open && self.generation != 0 && self.editor.is_none() && !self.busy()
+    }
+
+    pub(super) fn recent_copies_action(
+        &mut self,
+        pane: u64,
+        action: Action,
+        session: &Session,
+        context: &ComponentContext<TerminalApp>,
+    ) -> Result<()> {
+        match action {
+            Action::Show if self.can_browse_recent_copies() => {
+                let generation = self.generation;
+                let connection = session
+                    .ssh_connection_at(generation)
+                    .context("The SSH connection changed")?;
+                let peer = BookmarkPeer::from_connection(&connection);
+                self.end_filter_edit();
+                let ticket = Arc::new(());
+                self.recent_copies = Some(Panel {
+                    ticket: ticket.clone(),
+                    files: None,
+                    opening: false,
+                    status: String::new(),
+                });
+                let rejected = Message::Files(FileAction::RecentCopies(
+                    pane,
+                    generation,
+                    Action::Listed(
+                        ticket.clone(),
+                        Err("The working-copy reader is unavailable".into()),
+                    ),
+                ));
+                context.spawn_background_with_rejection(
+                    move |_| {
+                        let files = w11term::keys::data_dir()
+                            .and_then(|data| recent::list(&data, &peer))
+                            .map(Arc::new)
+                            .map_err(|error| format!("{error:#}"));
+                        Message::Files(FileAction::RecentCopies(
+                            pane,
+                            generation,
+                            Action::Listed(ticket, files),
+                        ))
+                    },
+                    rejected,
+                );
+            }
+            Action::Show => {}
+            Action::Close(ticket) => {
+                if self
+                    .recent_copies
+                    .as_ref()
+                    .is_some_and(|panel| Arc::ptr_eq(&panel.ticket, &ticket))
+                {
+                    self.recent_copies = None;
+                }
+            }
+            Action::Listed(ticket, result) => {
+                if let Some(panel) = self
+                    .recent_copies
+                    .as_mut()
+                    .filter(|panel| Arc::ptr_eq(&panel.ticket, &ticket))
+                {
+                    panel.files = Some(result);
+                }
+            }
+            Action::Open(ticket, path) => {
+                let Some(panel) = self
+                    .recent_copies
+                    .as_mut()
+                    .filter(|panel| Arc::ptr_eq(&panel.ticket, &ticket) && !panel.opening)
+                else {
+                    return Ok(());
+                };
+                if self.pending.is_some()
+                    || self.parsing
+                    || self.editor.is_some()
+                    || !panel
+                        .files
+                        .as_ref()
+                        .and_then(|result| result.as_ref().ok())
+                        .is_some_and(|files| files.paths.iter().any(|(saved, _)| saved == &path))
+                {
+                    return Ok(());
+                }
+                panel.opening = true;
+                panel.status = "Reading the current remote file…".into();
+                let request = Open {
+                    ticket,
+                    path: path.clone(),
+                    generation: self.generation,
+                };
+                if let Err(error) = self.job(
+                    pane,
+                    session,
+                    Operation::PreviewText { path },
+                    Step::OpenRecentCopy(request),
+                    context,
+                ) && let Some(panel) = &mut self.recent_copies
+                {
+                    panel.opening = false;
+                    panel.status = format!("{error:#}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish_recent_copy(
+        &mut self,
+        pane: u64,
+        session: &Session,
+        request: Open,
+        result: Result<Value, String>,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        let Some(panel) = self.recent_copies.as_mut().filter(|panel| {
+            self.generation == request.generation && Arc::ptr_eq(&panel.ticket, &request.ticket)
+        }) else {
+            return;
+        };
+        if let (Ok(reply), Some((parent, name))) =
+            (&result, recent::split_remote_file(&request.path))
+            && let Some(text) = reply["text"].as_str()
+            && self.editor.is_none()
+        {
+            self.recent_copies = None;
+            self.open_editor(parent.into(), name.into(), Some(text.into()));
+            self.start_editor_work(
+                pane,
+                self.dialog_serial,
+                editor::Action::RecoverCode,
+                session,
+                context,
+            );
+            return;
+        }
+        panel.opening = false;
+        panel.status = result
+            .err()
+            .unwrap_or_else(|| "Could not open the saved file in the editor".into());
+    }
+}

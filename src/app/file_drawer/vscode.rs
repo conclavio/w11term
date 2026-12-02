@@ -11,6 +11,8 @@ use std::{
 };
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
+pub(super) mod recent;
+
 const RECOVERY_VERSION: u8 = 1;
 const RECOVERY_RECORD: &str = "recovery.json";
 const ORIGINAL_FILE: &str = "original.txt";
@@ -150,6 +152,7 @@ pub(super) struct Recovery {
     directory: PathBuf,
     record: RecoveryRecord,
     original: String,
+    index: Option<recent::Registration>,
 }
 
 #[derive(Default)]
@@ -214,11 +217,11 @@ impl Recovery {
         name: &str,
         original: &str,
     ) -> Result<Self> {
-        let target = serde_json::to_vec(&(peer, remote_path))?;
-        let target_sha256 = sha256(&target);
+        let target_sha256 = target_digest(peer, remote_path)?;
         Ok(Self {
             directory: data.join("editor-work").join(&target_sha256),
             original: original.into(),
+            index: recent::Registration::new(data, peer, remote_path)?,
             record: RecoveryRecord {
                 version: RECOVERY_VERSION,
                 target_sha256,
@@ -231,6 +234,11 @@ impl Recovery {
     pub(super) fn open(self, text: &str) -> Result<PathBuf> {
         let (folder, path) = self.create(text)?;
         launch(&path)?;
+        if let Some(index) = &self.index
+            && let Err(error) = index.publish(&self.record.target_sha256, folder.path())
+        {
+            log::warn!("Could not index the VS Code working copy: {error:#}");
+        }
         // VS Code may continue editing the file after w11term closes or uploads.
         let _ = folder.keep();
         Ok(path)
@@ -384,25 +392,31 @@ impl Recovery {
     }
 
     fn registered_record(&self, draft: &Path) -> Result<RecoveryRecord> {
-        ensure!(
-            regular_directory(draft) && regular_directory(&draft.join(WORK_DIRECTORY)),
-            "Choose a VS Code working copy created for this SSH file"
-        );
-        let record = w11term::sftp::local_preview_text(
-            &draft.join(RECOVERY_RECORD),
-            &TransferCancel::default(),
-        )
-        .context("Reading the VS Code recovery record")?;
-        let record: RecoveryRecord =
-            serde_json::from_str(&record).context("Reading the VS Code recovery record")?;
-        ensure!(
-            record.version == RECOVERY_VERSION
-                && record.target_sha256 == self.record.target_sha256
-                && record.filename == self.record.filename,
-            "Choose a VS Code working copy created for this SSH file"
-        );
-        Ok(record)
+        registered_record(draft, &self.record.target_sha256, &self.record.filename)
     }
+}
+
+fn registered_record(draft: &Path, target: &str, filename: &str) -> Result<RecoveryRecord> {
+    ensure!(
+        regular_directory(draft) && regular_directory(&draft.join(WORK_DIRECTORY)),
+        "Choose a VS Code working copy created for this SSH file"
+    );
+    let record =
+        w11term::sftp::local_preview_text(&draft.join(RECOVERY_RECORD), &TransferCancel::default())
+            .context("Reading the VS Code recovery record")?;
+    let record: RecoveryRecord =
+        serde_json::from_str(&record).context("Reading the VS Code recovery record")?;
+    ensure!(
+        record.version == RECOVERY_VERSION
+            && record.target_sha256 == target
+            && record.filename == filename,
+        "Choose a VS Code working copy created for this SSH file"
+    );
+    Ok(record)
+}
+
+fn target_digest(peer: &BookmarkPeer, remote_path: &str) -> Result<String> {
+    Ok(sha256(&serde_json::to_vec(&(peer, remote_path))?))
 }
 
 fn regular_directory(path: &Path) -> bool {

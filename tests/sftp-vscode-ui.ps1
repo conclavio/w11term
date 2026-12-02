@@ -53,6 +53,14 @@ function Open-RemoteEditor {
     Click-Work 'Edit'
 }
 
+function Open-SavedCopies {
+    Invoke-SftpFolderAction ('Saved VS Code copies' + [char]0x2026)
+    Click-Work "Open saved copies for /shell directory/$name"
+    $null = Wait-Until 'opening from the saved list lands in the working-copy selector' {
+        Find-Element 'Saved VS Code copies' ([System.Windows.Automation.ControlType]::ComboBox)
+    }
+}
+
 function Browse-WorkingCopy([string]$Path) {
     Click-Work ('Browse' + [char]0x2026)
     $picker = Wait-OwnedDialog 'Recover VS Code working copy'
@@ -111,8 +119,16 @@ try {
     $app = Start-EditorFixture 'gui-restarted.log'
     $window = Wait-InputWindow
     Open-EditorDrawer
-    Open-RemoteEditor
-    Click-Work ('Recover VS Code copy' + [char]0x2026)
+    Click-Work ('Go to folder' + [char]0x2026)
+    $folderPath = Wait-Until 'the folder navigation dialog accepts a path' {
+        Find-Element 'Remote folder path' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    $folderPath.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('/')
+    Click-Work 'Open'
+    $null = Wait-Until 'the Files drawer is outside the recovered file directory' {
+        (Find-Element 'shell directory/' $button) -and !(Find-Element $name $button)
+    }
+    Open-SavedCopies
     Select-WorkingCopy $copy -Stale
     Click-Work ('Merge copy' + [char]0x2026)
     $null = Wait-Until 'overlapping changes open the resolver for the saved copy' {
@@ -135,6 +151,7 @@ try {
     Click-Work ('Discard draft' + [char]0x2026)
     Click-Work 'Discard draft'
     [IO.File]::WriteAllBytes($remote, $current)
+    Open-EditorDrawer
     Open-RemoteEditor
     Click-Work ('Recover VS Code copy' + [char]0x2026)
     Select-WorkingCopy $other -Stale

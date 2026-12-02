@@ -649,7 +649,7 @@ impl FileDrawer {
         }
     }
 
-    fn open_editor(&mut self, parent: String, name: String, original: Option<String>) {
+    pub(super) fn open_editor(&mut self, parent: String, name: String, original: Option<String>) {
         self.dialog_serial = self.dialog_serial.wrapping_add(1);
         self.editor = Some(Editor {
             id: self.dialog_serial,
