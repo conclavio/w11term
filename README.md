@@ -539,7 +539,9 @@ If you only remember the host, open **Files → More folder actions → Saved VS
 
 If the remote file was removed, renamed, or has become unreadable, choose **Local copies…** beside that file. Pick a saved version by its Windows-local modification time and size to see its changes against the SSH file captured at handoff. The review supports UTF-8 files up to 256 KiB and shows changes to the BOM and line endings.
 
-Choose **Open in VS Code** or **Save as…** from the selected version. Export copies the exact saved bytes to a new Windows file, keeps existing destinations intact, and applies the same Windows security marking as an SFTP download. The local review, open, and export actions work when the original remote file is unavailable. If the saved baseline is missing, export and reopen are still available.
+Choose **Open in VS Code** or **Save as…** from the selected version. Export copies the exact saved bytes to a new Windows file, keeps existing destinations intact, and applies the same Windows security marking as an SFTP download. The local review, open, and export actions work when the original remote file is unavailable.
+
+Choose **Restore to SSH…** to open the reviewed UTF-8 snapshot as a new remote draft in the original directory. Enter a filename, check the draft, and choose **Create file** to write it over the current authenticated connection. You can use the original filename once it is free or supply a different name. When the saved baseline is missing, you can review the full saved text in this editor before creating the file.
 
 Copies made against older remote contents are marked **Remote file changed**. New handoffs keep the original remote text alongside the working copy in the local application data directory. Choose **Merge copy…** to combine separate edits and resolve overlaps inside w11term. Copies without the original text can be merged manually in VS Code using the displayed path. **Upload reviewed changes** checks the remote file again before replacing it.
 

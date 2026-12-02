@@ -29,6 +29,11 @@ pub(in crate::app::file_drawer) struct LocalTarget {
     filename: String,
 }
 
+pub struct LocalReview {
+    pub(in crate::app::file_drawer) text: String,
+    pub(in crate::app::file_drawer) difference: Result<Difference, String>,
+}
+
 impl LocalTarget {
     pub(in crate::app::file_drawer) fn new(
         data: &Path,
@@ -48,11 +53,13 @@ impl LocalTarget {
         catalog(&self.directory, &self.digest, &self.filename, None)
     }
 
-    pub(in crate::app::file_drawer) fn compare(&self, path: &Path) -> Result<Difference> {
+    pub(in crate::app::file_drawer) fn review(&self, path: &Path) -> Result<LocalReview> {
         let (draft, record) = self.validate(path)?;
-        let original = read_original(draft, &record)?;
-        let saved = w11term::sftp::local_preview_text(path, &TransferCancel::default())?;
-        Ok(Difference::compare_files(&original, &saved))
+        let text = w11term::sftp::local_preview_text(path, &TransferCancel::default())?;
+        let difference = read_original(draft, &record)
+            .map(|original| Difference::compare_files(&original, &text))
+            .map_err(|error| format!("{error:#}"));
+        Ok(LocalReview { text, difference })
     }
 
     pub(in crate::app::file_drawer) fn reopen(&self, path: PathBuf) -> Result<()> {
@@ -320,7 +327,9 @@ mod tests {
         let recovery = Recovery::new(data.path(), &peer, remote, "file.txt", original)?;
         let (draft, copy) = recovery.create("same text\nnew line\n")?;
         let target = LocalTarget::new(data.path(), &peer, remote)?;
-        let diff = target.compare(&copy)?;
+        let review = target.review(&copy)?;
+        assert_eq!(review.text, "same text\nnew line\n");
+        let diff = review.difference.expect("working copy comparison");
         assert_eq!(
             diff.changes
                 .iter()
@@ -335,25 +344,30 @@ mod tests {
         );
 
         fs::write(&copy, original)?;
-        assert!(target.compare(&copy)?.changes.is_empty());
+        assert!(
+            target
+                .review(&copy)?
+                .difference
+                .expect("working copy comparison")
+                .changes
+                .is_empty()
+        );
         let baseline = draft.path().join(ORIGINAL_FILE);
         fs::write(&baseline, "different original")?;
+        let altered = target.review(&copy)?;
+        assert_eq!(altered.text, original);
         assert!(
-            target
-                .compare(&copy)
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("does not match")
+            altered
+                .difference
+                .is_err_and(|error| error.contains("does not match"))
         );
         fs::remove_file(baseline)?;
+        let missing = target.review(&copy)?;
+        assert_eq!(missing.text, original);
         assert!(
-            target
-                .compare(&copy)
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("unavailable")
+            missing
+                .difference
+                .is_err_and(|error| error.contains("unavailable"))
         );
         assert!(target.validate(&copy).is_ok());
         assert_eq!(fs::read_to_string(&copy)?, original);

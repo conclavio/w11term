@@ -107,7 +107,8 @@ try {
         $path = [IO.File]::ReadAllText($trace)
         if ($path -cne $copy -and (Test-Path -LiteralPath $path -PathType Leaf)) { $path }
     }
-    [IO.File]::WriteAllText($other, "#!/bin/sh`ndifferent newer edit`nlast`n", $utf8)
+    $newerText = ([char]0xfeff).ToString() + "#!/bin/sh`r`ndifferent newer edit`nlast`r`n"
+    [IO.File]::WriteAllText($other, $newerText, $utf8)
     $now = [DateTime]::UtcNow
     [IO.File]::SetLastWriteTimeUtc($copy, $now.AddDays(-2))
     [IO.File]::SetLastWriteTimeUtc($other, $now.AddDays(-1))
@@ -174,9 +175,50 @@ try {
     if ([IO.File]::Exists($remote) -or [IO.File]::ReadAllText($wire) -cne $wireBefore) {
         throw 'Using a local working copy contacted the remote file'
     }
+
+    $reviewedBytes = [IO.File]::ReadAllBytes($other)
+    $originalDirectory = [IO.Path]::GetDirectoryName($remote)
+    $occupied = Join-Path $originalDirectory 'occupied-restore.sh'
+    $restoredName = 'restored [' + [char]0x96ea + '].sh'
+    $restored = Join-Path $originalDirectory $restoredName
+    [IO.File]::WriteAllText($occupied, 'keep these remote bytes', $utf8)
+    [IO.File]::WriteAllText($other, 'edited locally after review', $utf8)
+    Click-Work ('Restore to SSH' + [char]0x2026)
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $field = Wait-Until 'the new SSH editor opens with the reviewed snapshot' {
+        $text = Find-Element 'File text' ([System.Windows.Automation.ControlType]::Edit)
+        $nameField = Find-Element 'New filename' ([System.Windows.Automation.ControlType]::Edit)
+        if ($text -and $text.Current.IsEnabled -and $nameField) {
+            $draft = $text.GetCurrentPattern($value).Current.Value.Replace("`r`n", "`n").Replace("`r", "`n")
+            if ($draft -ceq "#!/bin/sh`ndifferent newer edit`nlast`n") { $nameField }
+        }
+    }
+    if ([IO.File]::Exists($remote) -or [IO.File]::Exists($restored) -or
+        [IO.File]::ReadAllText($wire) -cne $wireBefore) {
+        throw 'Opening the restore editor wrote to the remote server'
+    }
+    $field.GetCurrentPattern($value).SetValue('occupied-restore.sh')
+    Click-Work 'Create file'
+    $null = Wait-Until 'an occupied remote destination is refused' {
+        (Editor-Status) -like '*entry already exists*'
+    }
+    if ([IO.File]::ReadAllText($occupied) -cne 'keep these remote bytes') {
+        throw 'Restore changed an existing destination'
+    }
+    $field = Find-Element 'New filename' ([System.Windows.Automation.ControlType]::Edit)
+    $field.GetCurrentPattern($value).SetValue($restoredName)
+    Click-Work 'Create file'
+    $null = Wait-Until 'the reviewed draft is created under the new SSH name' {
+        (Find-Element "Created $restoredName") -and [IO.File]::Exists($restored)
+    }
+    if ([IO.File]::Exists($remote) -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($restored)) -cne [Convert]::ToBase64String($reviewedBytes) -or
+        [IO.File]::ReadAllText($other) -cne 'edited locally after review') {
+        throw 'Restore changed a source file or published bytes from after the review'
+    }
+    [IO.File]::WriteAllBytes($other, $reviewedBytes)
     [IO.File]::WriteAllText($remote, "competing edit before recovery`n", $utf8)
-    Click-Work 'Back to local copies'
-    Click-Work 'Back to saved files'
+    Invoke-SftpFolderAction ('Saved VS Code copies' + [char]0x2026)
     Select-SavedFile
     Select-WorkingCopy $copy -Stale
     Click-Work ('Merge copy' + [char]0x2026)

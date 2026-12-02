@@ -1,8 +1,7 @@
 use super::*;
-use crate::app::text_diff::Difference;
 use vscode::{
     Catalog,
-    recent::{self, Files, LocalTarget},
+    recent::{self, Files, LocalReview, LocalTarget},
 };
 
 #[derive(Clone)]
@@ -15,6 +14,7 @@ pub enum Action {
     BackFromLocal(Arc<()>),
     UseLocal(Arc<()>, PathBuf, LocalWork),
     LocalReady(Arc<()>, Result<LocalUpdate, String>),
+    Restore(Arc<()>, Arc<LocalReview>),
 }
 
 #[derive(Clone, Copy)]
@@ -27,7 +27,7 @@ pub enum LocalWork {
 #[derive(Clone)]
 pub enum LocalUpdate {
     Listed(Arc<Catalog>),
-    Reviewed(Arc<Difference>),
+    Reviewed(Arc<LocalReview>),
     Opened,
     Saved(PathBuf),
     Cancelled,
@@ -44,7 +44,7 @@ struct LocalCopies {
 struct LocalSelection {
     path: PathBuf,
     label: String,
-    difference: Option<Arc<Difference>>,
+    review: Option<Arc<LocalReview>>,
 }
 
 pub(super) struct Panel {
@@ -241,6 +241,13 @@ impl LocalCopies {
                 Action::UseLocal(self.ticket.clone(), selected.path.clone(), LocalWork::Open);
             let save =
                 Action::UseLocal(self.ticket.clone(), selected.path.clone(), LocalWork::Save);
+            let restore = selected.review.as_ref().map_or_else(View::empty, |review| {
+                let action = Action::Restore(self.ticket.clone(), review.clone());
+                Button::new()
+                    .is_enabled(!opening)
+                    .on_click(context.callback(move |_| message(action.clone())))
+                    .content("Restore to SSH…")
+            });
             rows.push(KeyedView::new(
                 "version",
                 TextBlock::new().text(&selected.label),
@@ -267,25 +274,29 @@ impl LocalCopies {
                             .is_enabled(!opening)
                             .on_click(context.callback(move |_| message(save.clone())))
                             .content("Save as…"),
+                        restore,
                     )),
             ));
-            if let Some(difference) = &selected.difference {
+            if let Some(review) = &selected.review {
                 rows.push(KeyedView::new(
                     "review-label",
                     TextBlock::new().text("Changes from the original SSH file"),
                 ));
                 rows.push(KeyedView::new(
                     "difference",
-                    if difference.changes.is_empty() {
-                        TextBlock::new()
+                    match &review.difference {
+                        Ok(difference) if difference.changes.is_empty() => TextBlock::new()
                             .text("This copy matches its saved original.")
-                            .into()
-                    } else {
-                        vscode::difference_view(
+                            .into(),
+                        Ok(difference) => vscode::difference_view(
                             difference,
                             "Local working-copy differences",
                             TextWrapping::Wrap,
-                        )
+                        ),
+                        Err(error) => TextBlock::new()
+                            .text(error)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .into(),
                     },
                 ));
             }
@@ -457,7 +468,7 @@ impl FileDrawer {
                         local.selected = Some(LocalSelection {
                             path: copy.clone(),
                             label: entry.label.clone(),
-                            difference: None,
+                            review: None,
                         });
                     }
                     LocalWork::Open | LocalWork::Save
@@ -478,9 +489,9 @@ impl FileDrawer {
                 .into();
                 queue_local(pane, self.generation, ticket, context, move || match work {
                     LocalWork::Review => target
-                        .compare(&copy)
-                        .map(|difference| LocalUpdate::Reviewed(Arc::new(difference)))
-                        .context("Could not compare this saved copy"),
+                        .review(&copy)
+                        .map(|review| LocalUpdate::Reviewed(Arc::new(review)))
+                        .context("Could not read this saved copy"),
                     LocalWork::Open => target.reopen(copy).map(|()| LocalUpdate::Opened),
                     LocalWork::Save => {
                         let owner = owner.context("Window is not ready")?;
@@ -506,9 +517,9 @@ impl FileDrawer {
                         local.catalog = Some(catalog);
                         panel.status.clear();
                     }
-                    Ok(LocalUpdate::Reviewed(difference)) => {
+                    Ok(LocalUpdate::Reviewed(review)) => {
                         if let Some(selected) = &mut local.selected {
-                            selected.difference = Some(difference);
+                            selected.review = Some(review);
                         }
                         panel.status.clear();
                     }
@@ -521,6 +532,35 @@ impl FileDrawer {
                     Ok(LocalUpdate::Cancelled) => panel.status.clear(),
                     Err(error) => panel.status = error,
                 }
+            }
+            Action::Restore(ticket, review) => {
+                let Some(panel) = self.recent_copies.as_mut().filter(|panel| !panel.opening) else {
+                    return Ok(());
+                };
+                let Some(local) = panel.local.as_ref().filter(|local| {
+                    Arc::ptr_eq(&local.ticket, &ticket)
+                        && local
+                            .selected
+                            .as_ref()
+                            .and_then(|selected| selected.review.as_ref())
+                            .is_some_and(|selected| Arc::ptr_eq(selected, &review))
+                }) else {
+                    return Ok(());
+                };
+                if self.pending.is_some()
+                    || self.parsing
+                    || self.editor.is_some()
+                    || session.ssh_connection_at(self.generation).is_none()
+                {
+                    panel.status =
+                        "The SSH editor is unavailable. Reopen the file list to try again.".into();
+                    return Ok(());
+                }
+                let (parent, _) = recent::split_remote_file(&local.remote)
+                    .context("The saved remote path is unavailable")?;
+                let parent = parent.to_owned();
+                self.recent_copies = None;
+                self.open_recovered_editor(parent, &review.text);
             }
             Action::Open(ticket, path) => {
                 let Some(panel) = self
