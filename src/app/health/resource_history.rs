@@ -342,6 +342,11 @@ pub(super) fn from_recording(
 }
 
 impl Window {
+    pub(super) fn oom_age(&self, increase: OomIncrease) -> Option<u64> {
+        self.intervals()
+            .find_map(|(age, slot)| (slot?.oom_increase == Some(increase)).then_some(age))
+    }
+
     fn intervals(&self) -> impl ExactSizeIterator<Item = (u64, Option<&Arc<Slot>>)> {
         let mut measured = self.measured.iter().peekable();
         (0..SLOTS).rev().map(move |distance| {

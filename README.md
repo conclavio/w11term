@@ -1050,7 +1050,7 @@ Rolling and timed Health histories preserve observed kernel OOM increases. In **
 
 Use `w11term-cli ssh-health-oom-log --pane ID --history history.json --output-file kernel.txt` to save the recorded kernel window from a matching connected pane. [Capture the kernel journal for a saved OOM increase](CONTROL.md#capture-the-kernel-journal-for-a-saved-oom-increase)
 
-Use `pack-ssh-oom-evidence` to share the history and its matching journal in a single `.w11oom` bundle. Open the bundle in Diagnostics to see the recorded interval and browse its kernel journal offline. [Share a recorded OOM incident](CONTROL.md#share-a-recorded-oom-incident)
+Choose **Save OOM evidence bundle…** from the incident's kernel journal, or use `pack-ssh-oom-evidence` offline. Open the resulting `.w11oom` file in Diagnostics to see the recorded interval and browse its kernel journal. [Share a recorded OOM incident](CONTROL.md#share-a-recorded-oom-incident)
 
 Use `w11term-cli ssh-health-history --pane ID` to collect the same retained report in a script. Add `--output-file PATH` to save it as a new file. [SSH Health control commands](CONTROL.md#save-retained-ssh-health-history)
 

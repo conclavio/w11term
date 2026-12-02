@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::health::oom::{Evidence, EvidenceHistory};
 use w11term::ssh::health::{
     JournalBootId, LogRange,
     saved::history::{SavedHistory, Side, oom::Summary},
@@ -148,15 +149,23 @@ impl TerminalApp {
             return;
         };
         let endpoint = capture.endpoint_label();
+        let evidence = browser
+            .model
+            .oom(request.side)
+            .last_increase_age
+            .map(|age| Evidence {
+                history: EvidenceHistory::Comparison(browser.model.archive().clone(), request.side),
+                age,
+                boot: boot.clone(),
+                range,
+            });
         self.cancel_peak_service_discovery();
         self.open_saved_health_logs(
             connection,
             endpoint,
-            LogDestination::Host(HostJournal::Kernel).browser(
-                range,
-                "Back to history comparison",
-                Some(boot),
-            ),
+            LogDestination::Host(HostJournal::Kernel)
+                .browser(range, "Back to history comparison", Some(boot))
+                .with_oom_evidence(evidence),
         );
     }
 }

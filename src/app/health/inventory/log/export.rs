@@ -4,6 +4,54 @@ use w11term::ssh::health::log_snapshot::{
     Clock, Header, MAGIC, Scope, context::MatchContext, invocation_source,
 };
 
+const SAVE_OOM_EVIDENCE: &str = "Save OOM evidence bundle…";
+
+impl Browser {
+    fn loaded_oom_evidence(&self) -> Option<&oom::Evidence> {
+        let evidence = self.oom_evidence.as_ref()?;
+        let document = self.log.as_ref()?;
+        (!self.pending()
+            && !self.history.editing()
+            && self.action_review.is_none()
+            && self.history.loaded == Some(evidence.range)
+            && self.loaded_filter.boot.as_ref() == Some(&evidence.boot)
+            && self.loaded_filter.severity == JournalSeverity::All
+            && matches!(
+                self.selected,
+                Some((LogSource::Host(HostJournal::Kernel, _), _))
+            )
+            && document.can_search()
+            && document.snapshot.first == 0
+            && !document.snapshot.shortened)
+            .then_some(evidence)
+    }
+
+    pub(in crate::app::health::inventory) fn oom_evidence_button(
+        &self,
+        enabled: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        if self.oom_evidence.is_none() {
+            return View::empty();
+        }
+        let visit = self.visit.clone();
+        title_tools::button(SAVE_OOM_EVIDENCE)
+            .width(32.0)
+            .height(32.0)
+            .is_enabled(enabled && self.loaded_oom_evidence().is_some())
+            .on_click(
+                ctx.callback(move |_| {
+                    message(super::super::Action::SaveOomEvidence(visit.clone()))
+                }),
+            )
+            .content(
+                FontIcon::new()
+                    .glyph("\u{e7b8}")
+                    .tooltip_with(title_tools::below(SAVE_OOM_EVIDENCE)),
+            )
+    }
+}
+
 impl SaveKind {
     fn subject(self) -> text_export::Subject {
         match self {
@@ -284,6 +332,49 @@ impl Document {
 }
 
 impl TerminalApp {
+    pub(in crate::app::health::inventory) fn save_health_oom_evidence(
+        &mut self,
+        visit: &Arc<()>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.export.pending.is_some()
+            || self.health.saved.is_some()
+            || self.health.connection.is_none()
+        {
+            return;
+        }
+        let Some((browser, endpoint)) = self
+            .health
+            .inventory
+            .as_ref()
+            .zip(self.health.endpoint.as_deref())
+        else {
+            return;
+        };
+        if !Arc::ptr_eq(&browser.visit, visit) {
+            return;
+        }
+        let Some(evidence) = browser.loaded_oom_evidence().cloned() else {
+            return;
+        };
+        let Some(capture) = browser
+            .log
+            .as_ref()
+            .and_then(|log| Capture::live(browser, endpoint, &log.visit(), SaveKind::Snapshot))
+        else {
+            return;
+        };
+        self.begin_text_export(
+            text_export::Subject::SshOomEvidence,
+            move |file| {
+                let mut journal = tempfile::tempfile()?;
+                capture.write(BufWriter::new(&mut journal))?;
+                evidence.write(file, &mut journal)
+            },
+            ctx,
+        );
+    }
+
     pub(in crate::app::health::inventory) fn copy_health_log_entry(&mut self, visit: &Arc<()>) {
         if let Some(saved::ViewState::Log(state)) = &mut self.health.saved {
             state.copy_entry(visit);

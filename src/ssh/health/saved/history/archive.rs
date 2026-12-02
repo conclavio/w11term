@@ -1,4 +1,4 @@
-use super::{SavedHistory, display, read_history};
+use super::{SavedHistory, Side, display, read_history};
 use crate::ssh::health::saved::{HISTORY_BYTES, Marker, read_bounded};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -110,6 +110,14 @@ impl ComparisonArchive {
 
     pub fn names(&self) -> [&str; 2] {
         self.entries.each_ref().map(|entry| entry.name.as_str())
+    }
+
+    pub fn history_bytes(&self, side: Side) -> &[u8] {
+        let index = match side {
+            Side::Before => 0,
+            Side::After => 1,
+        };
+        self.entries[index].history.get().as_bytes()
     }
 
     pub fn write(&self, output: impl Write, swapped: bool) -> io::Result<()> {

@@ -248,6 +248,7 @@ pub enum Action {
     JournalSeverity(Arc<()>, JournalSeverity),
     JournalBoots(Arc<()>, boots::Action),
     History(Arc<()>, history::Action),
+    SaveOomEvidence(Arc<()>),
     Document(Arc<()>, log::Action),
     Finished(Arc<()>, Result<Data, String>),
 }
@@ -436,6 +437,7 @@ pub(super) struct Browser {
     list_loaded: bool,
     error: Option<String>,
     action_review: Option<Arc<inventory_control::Review>>,
+    oom_evidence: Option<oom::Evidence>,
     refresh_state: bool,
 }
 
@@ -556,6 +558,7 @@ impl Browser {
             list_loaded: false,
             error: None,
             action_review: None,
+            oom_evidence: None,
             refresh_state: false,
         }
     }
@@ -567,6 +570,11 @@ impl Browser {
             process: Some((pid, started)),
             ..Self::new(Kind::Systemd)
         }
+    }
+
+    pub(super) fn with_oom_evidence(mut self, evidence: Option<oom::Evidence>) -> Self {
+        self.oom_evidence = evidence;
+        self
     }
 
     pub(super) fn is_process_service(&self) -> bool {
@@ -1012,9 +1020,15 @@ impl Browser {
                         history::range_caption(range),
                     ));
                 }
-                let save = self.log.as_ref().map_or_else(View::empty, |log| {
-                    log.save_button(log::SaveKind::Snapshot, can_save, ctx)
-                });
+                let save = StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(4.0)
+                    .children((
+                        self.log.as_ref().map_or_else(View::empty, |log| {
+                            log.save_button(log::SaveKind::Snapshot, can_save, ctx)
+                        }),
+                        self.oom_evidence_button(can_save, ctx),
+                    ));
                 body.push(KeyedView::new(
                     "log-history",
                     self.history.view(&self.visit, !self.pending(), save, ctx),
@@ -1349,6 +1363,10 @@ impl TerminalApp {
             self.save_health_log(visit, *kind, ctx);
             return;
         }
+        if let Action::SaveOomEvidence(visit) = &action {
+            self.save_health_oom_evidence(visit, ctx);
+            return;
+        }
         if let Action::Document(visit, log::Action::CopyEntry) = &action {
             self.copy_health_log_entry(visit);
             return;
@@ -1645,6 +1663,7 @@ impl TerminalApp {
                     log.update(&visit, action, ctx);
                 }
             }
+            Action::SaveOomEvidence(_) => (),
             Action::Finished(ticket, result) => {
                 let Some(pending) = browser
                     .pending

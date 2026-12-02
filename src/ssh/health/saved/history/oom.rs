@@ -147,18 +147,22 @@ pub struct Summary {
         skip_serializing_if = "Option::is_none"
     )]
     pub last_increase: Option<OomIncrease>,
+    #[serde(skip)]
+    pub last_increase_age: Option<u64>,
 }
 
 impl Summary {
     pub(super) fn from_history(history: &SavedHistory) -> Self {
         let evidence = Evidence::from_history(history);
+        let latest = latest_increase(history);
         Self {
             observed_kills: evidence.counted.ok(),
             reason: evidence.counted.err(),
             sample_span_milliseconds: evidence
                 .span()
                 .map(|[first, last]| (last - first).num_milliseconds()),
-            last_increase: latest_increase(history).map(|(_, increase)| increase),
+            last_increase: latest.map(|(_, increase)| increase),
+            last_increase_age: latest.map(|(age, _)| age),
         }
     }
 

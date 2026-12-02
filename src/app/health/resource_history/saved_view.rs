@@ -10,6 +10,7 @@ use w11term::{
     ssh::health::saved::{
         display,
         history::{TIMED_RECORDING_NAME, oom, oom_bundle},
+        read_history,
     },
 };
 
@@ -41,6 +42,7 @@ pub struct Loaded {
     peaks: Arc<[peaks::Jump]>,
     oom: oom::Evidence,
     bundled_journal: Option<Arc<oom_bundle::Journal>>,
+    original: Option<Arc<[u8]>>,
 }
 
 enum Source {
@@ -79,8 +81,14 @@ impl SourceKind {
 impl Loaded {
     fn open(source: Source, cancel: &TransferCancel) -> anyhow::Result<Box<Self>> {
         let mut bundled_journal = None;
+        let mut original = None;
         let doc = match &source {
-            Source::File(path) => Opened::open(path)?,
+            Source::File(path) => {
+                let bytes = read_history(path)?;
+                let doc = Opened::parse(&bytes)?;
+                original = Some(Arc::from(bytes));
+                doc
+            }
             Source::Bundle(path) => {
                 let (history, journal) = oom_bundle::inspect(path, cancel)?;
                 bundled_journal = Some(Arc::new(journal));
@@ -121,6 +129,7 @@ impl Loaded {
             peaks,
             oom,
             bundled_journal,
+            original,
         }))
     }
 
@@ -136,6 +145,15 @@ impl Loaded {
             return None;
         };
         Some((path.clone(), self.bundled_journal.clone()?))
+    }
+
+    fn evidence_history(&self) -> Option<super::super::oom::EvidenceHistory> {
+        use super::super::oom::EvidenceHistory;
+        match &self.source {
+            Source::File(_) => self.original.clone().map(EvidenceHistory::File),
+            Source::Recording(recording) => Some(EvidenceHistory::Recording(recording.clone())),
+            Source::Bundle(_) => None,
+        }
     }
 
     fn view(

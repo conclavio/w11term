@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::health::LogDestination;
+use crate::app::health::{LogDestination, oom::Evidence};
 use w11term::ssh::health::{HostJournal, JournalBootId};
 
 const MENU: &str = "Logs around sample…";
@@ -150,10 +150,26 @@ impl TerminalApp {
             Destination::OomIncrease => return,
         };
         let Some(range) = range else { return };
+        let evidence = match request.destination {
+            Destination::OomIncrease => {
+                loaded
+                    .evidence_history()
+                    .zip(boot.clone())
+                    .map(|(history, boot)| Evidence {
+                        history,
+                        age: (SLOTS - 1 - request.interval) as u64 * POLL.as_secs(),
+                        boot,
+                        range,
+                    })
+            }
+            Destination::AroundSample(_) => None,
+        };
         self.open_saved_health_logs(
             request.source,
             loaded.doc.endpoint.label(),
-            destination.interval_browser(range, boot),
+            destination
+                .interval_browser(range, boot)
+                .with_oom_evidence(evidence),
         );
     }
 }

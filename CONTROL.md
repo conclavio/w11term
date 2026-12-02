@@ -2426,6 +2426,8 @@ The direct request uses `verb: "ssh-health-oom-log"` with `pane`, absolute `hist
 
 #### Share a recorded OOM incident
 
+In the kernel journal opened from a recorded OOM increase, choose **Save OOM evidence bundle…**. The journal must show the incident's exact boot and time window with all severities. The export uses the displayed journal and the history already loaded in Health. A live incident can be saved while its evidence is still retained in the Health history.
+
 ```powershell
 w11term-cli pack-ssh-oom-evidence health.json kernel.txt --output-file incident.w11oom
 w11term-cli unpack-ssh-oom-evidence incident.w11oom --output-dir 'restored incident'

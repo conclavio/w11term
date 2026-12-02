@@ -16,7 +16,7 @@ const SAVE_HISTORY: &str = "Save SSH Health history…";
 const COMPARE: &str = "Compare with saved SSH Health snapshot…";
 const NO_HISTORY: &str = "Open SSH Health on the requested pane and wait for a sample";
 
-struct HistoryReport {
+pub(super) struct HistoryReport {
     host: String,
     user: String,
     port: u16,
@@ -109,7 +109,7 @@ impl HistoryReport {
         (&self.host, &self.user, self.port)
     }
 
-    fn write(&self, file: impl Write) -> io::Result<()> {
+    pub(super) fn write(&self, file: impl Write) -> io::Result<()> {
         self.history
             .write_report(self.endpoint(), self.timestamp, self.stale, file)
     }
@@ -312,7 +312,10 @@ impl TerminalApp {
         );
     }
 
-    fn freeze_health_history(&self, source: flame_graph::Connection) -> Option<HistoryReport> {
+    pub(super) fn freeze_health_history(
+        &self,
+        source: flame_graph::Connection,
+    ) -> Option<HistoryReport> {
         let (reading, link) = self.health_report_source(source)?;
         let (host, user, port, _) = link.verified_endpoint();
         Some(HistoryReport {

@@ -147,28 +147,70 @@ pub fn pack(
     );
     let history_bytes =
         read_history(history_path).context("Reading the original Health history")?;
-    let history = SavedHistory::parse(&history_bytes)?;
-    let (mut journal, header) = open_snapshot_file(journal_path)?;
+    let mut journal = open_read_only(journal_path).context("Opening the SSH log snapshot")?;
+    let (manifest, evidence) = prepare(&history_bytes, &mut journal, interval_age)?;
+    transcript::save_with(destination, false, |file| {
+        write_bundle(file, &history_bytes, &mut journal, &manifest)
+    })?;
+    Ok(evidence)
+}
+
+/// Writes an already captured journal and frozen history to a caller's staged export.
+pub fn write(
+    output: impl Write,
+    history_bytes: &[u8],
+    journal: &mut File,
+    interval_age: u64,
+) -> Result<()> {
+    let (manifest, _) = prepare(history_bytes, journal, Some(interval_age))?;
+    write_bundle(output, history_bytes, journal, &manifest)?;
+    Ok(())
+}
+
+fn prepare(
+    history_bytes: &[u8],
+    journal: &mut File,
+    interval_age: Option<u64>,
+) -> Result<(Manifest, Evidence)> {
+    ensure!(
+        history_bytes.len() as u64 <= HISTORY_BYTES,
+        "SSH Health history exceeds 17 MiB"
+    );
+    let history = SavedHistory::parse(history_bytes)?;
+    let metadata = journal.metadata()?;
+    ensure!(metadata.is_file(), "Choose a regular SSH log snapshot file");
+    ensure!(
+        metadata.len() <= MAX_JOURNAL_BYTES,
+        "The SSH log snapshot exceeds its byte limit"
+    );
+    journal.rewind()?;
+    let header = Header::read(&mut BufReader::new(&mut *journal))?;
     let evidence = validate_evidence(&history, &header, interval_age)?;
+    journal.rewind()?;
     let manifest = Manifest {
         schema_version: VERSION,
         history_bytes: history_bytes.len() as u64,
-        journal_bytes: journal.metadata()?.len(),
+        journal_bytes: metadata.len(),
         seconds_before_latest_interval: evidence.seconds_before_latest_interval,
     };
-    journal.rewind()?;
-    transcript::save_with(destination, false, |file| {
-        let mut output = BufWriter::new(file);
-        output.write_all(MAGIC)?;
-        serde_json::to_writer(&mut output, &manifest).map_err(io::Error::other)?;
-        output.write_all(b"\n")?;
-        output.write_all(&history_bytes)?;
-        output.write_all(&Sha256::digest(&history_bytes))?;
-        let digest = copy_and_hash(&mut journal, &mut output, manifest.journal_bytes, None)?;
-        output.write_all(&digest)?;
-        output.flush()
-    })?;
-    Ok(evidence)
+    Ok((manifest, evidence))
+}
+
+fn write_bundle(
+    output: impl Write,
+    history_bytes: &[u8],
+    journal: &mut File,
+    manifest: &Manifest,
+) -> io::Result<()> {
+    let mut output = BufWriter::new(output);
+    output.write_all(MAGIC)?;
+    serde_json::to_writer(&mut output, manifest).map_err(io::Error::other)?;
+    output.write_all(b"\n")?;
+    output.write_all(history_bytes)?;
+    output.write_all(&Sha256::digest(history_bytes))?;
+    let digest = copy_and_hash(journal, &mut output, manifest.journal_bytes, None)?;
+    output.write_all(&digest)?;
+    output.flush()
 }
 
 /// Restores verified copies in a new directory on the destination volume.

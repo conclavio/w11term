@@ -73,6 +73,7 @@ pub(super) enum Purpose {
     SshLogComparisonArchive,
     SshLogTimeline,
     SshLogTimelineBundle,
+    SshOomEvidence,
     SshHealthSnapshot,
     SshProcessHandles(String),
     SshProcessStorageHistory(String),
@@ -1189,6 +1190,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshLogComparisonArchive
             | Purpose::SshLogTimeline
             | Purpose::SshLogTimelineBundle
+            | Purpose::SshOomEvidence
             | Purpose::SshHealthSnapshot
             | Purpose::SshProcessHandles(_)
             | Purpose::SshProcessStorageHistory(_)
@@ -1272,6 +1274,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         w!("Save portable SSH log timeline"),
                         "ssh-log-timeline.w11timelinebundle",
                         w!("w11timelinebundle"),
+                    ),
+                    Purpose::SshOomEvidence => (
+                        w!("Save OOM evidence bundle"),
+                        "ssh-oom-evidence.w11oom",
+                        w!("w11oom"),
                     ),
                     Purpose::SshLogTimeline => (
                         w!("Save SSH log timeline"),
@@ -1456,6 +1463,14 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         pszSpec: w!("*.w11log"),
                     }])?;
                 }
+                if matches!(purpose, Purpose::SshOomEvidence) {
+                    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                    dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                        pszName: w!("SSH OOM evidence (*.w11oom)"),
+                        pszSpec: w!("*.w11oom"),
+                    }])?;
+                    options |= FOS_STRICTFILETYPES;
+                }
                 if matches!(purpose, Purpose::TriageComparisonBundle) {
                     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                     dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
@@ -1498,6 +1513,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             | Purpose::TriageComparisonBundle
                             | Purpose::SshLogTimeline
                             | Purpose::SshLogTimelineBundle
+                            | Purpose::SshOomEvidence
                     )
                 {
                     options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;

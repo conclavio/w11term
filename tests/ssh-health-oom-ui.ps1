@@ -47,6 +47,16 @@ function Click-OomControl([string]$Name) {
     })
 }
 
+function Save-OomEvidence([string]$Name) {
+    $path = Join-Path $State $Name
+    Click-OomControl ('Save OOM evidence bundle' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save OOM evidence bundle'
+    Enter-OpenDialogPath $dialog $path
+    $null = Wait-Until 'save the OOM evidence path' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the verified bundle is published' { [IO.File]::Exists($path) }
+    $path
+}
+
 Set-Sample $boot 100 7
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),
     '--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -97,6 +107,12 @@ try {
     $null = Wait-Until 'the kernel journal shows the OOM evidence' {
         (Find-Element 'Back to SSH Health' $button) -and
             (Read-DisplayedHealthLog $window) -like '*Out of memory: Killed process 891*'
+    }
+    $liveBundle = Save-OomEvidence 'live incident.w11oom'
+    $live = & $Cli unpack-ssh-oom-evidence $liveBundle --output-dir (Join-Path $State 'live evidence') | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$live.ok -or $live.result.evidence.oom_increase.kills -ne 2 -or
+        [IO.File]::ReadAllText($live.result.journal_file) -notlike '*Out of memory: Killed process 891*') {
+        throw 'The GUI did not save the displayed live incident'
     }
     $bytes = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(([string][char]13 + [char]10) + 'ssh-alive-during-oom-report'))
     $null = Control @('send-text','--pane',"$pane",'--no-paste','--base64',$bytes)
@@ -151,6 +167,19 @@ try {
     $null = Wait-Until 'the reopened recording opens the captured boot window' {
         (Find-Element 'Back to interval' $button) -and
             (Read-DisplayedHealthLog $window) -like '*Out of memory: Killed process 891*'
+    }
+    $heldHistory = Join-Path $State 'held history.json'
+    [IO.File]::Move($timed, $heldHistory)
+    try {
+        $guiBundle = Save-OomEvidence 'saved incident.w11oom'
+        $savedEvidence = & $Cli unpack-ssh-oom-evidence $guiBundle --output-dir (Join-Path $State 'saved evidence') | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or !$savedEvidence.ok -or $savedEvidence.result.evidence.oom_increase.kills -ne 6 -or
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($savedEvidence.result.history_file)) -cne
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($heldHistory))) {
+            throw 'The bundle did not preserve the already loaded history'
+        }
+    } finally {
+        [IO.File]::Move($heldHistory, $timed)
     }
     Click-OomControl 'Back to interval'
     $null = Wait-Until 'return restores the OOM interval' { Find-Element ('Observed kernel OOM kills' + $dot + '6') }
@@ -225,6 +254,12 @@ try {
         (Find-Element ('Kernel journal' + $dot + 'historical range')) -and
             (Find-Element ("From $from" + $dot + "Before $to")) -and
             (Read-DisplayedHealthLog $window) -like '*Out of memory: Killed process 891*'
+    }
+    $comparedBundle = Save-OomEvidence 'compared incident.w11oom'
+    $compared = & $Cli unpack-ssh-oom-evidence $comparedBundle --output-dir (Join-Path $State 'compared evidence') | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$compared.ok -or $compared.result.evidence.oom_increase.kills -ne 6 -or
+        $compared.result.evidence.seconds_before_latest_interval -ne 0) {
+        throw 'The GUI did not export the selected side of the swapped comparison'
     }
     Click-OomControl 'Back to history comparison'
     $null = Wait-Until 'return restores expanded evidence in the swapped order' {
