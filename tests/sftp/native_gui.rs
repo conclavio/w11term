@@ -8888,7 +8888,10 @@ async fn native_sftp_vscode_recovers_working_copy_and_uploads_only_the_reviewed_
     let other = fs::read_to_string(state.path().join("code-trace")).unwrap();
     let reviewed = b"\xef\xbb\xbf#!/bin/sh\r\ndifferent newer edit\nlast\r\n";
     assert_eq!(fs::read(other).unwrap(), reviewed);
-    assert_eq!(fs::read(parent.join("restored [雪].sh")).unwrap(), reviewed);
+    assert_eq!(
+        fs::read(remote.path().join("recovery destination/restored [雪].sh")).unwrap(),
+        reviewed
+    );
     assert_eq!(channels.load(Ordering::Relaxed), 4);
     server.abort();
 }

@@ -8985,7 +8985,7 @@ impl Component for TerminalApp {
                 context,
             )
         {
-            views.push(KeyedView::new("sftp-name-editor", dialog));
+            views.push(KeyedView::new(tab.files.entry_dialog_key(), dialog));
         }
         if let Some(id) = self.tabs.active_id()
             && let Some(AppTab {

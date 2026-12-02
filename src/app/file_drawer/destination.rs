@@ -344,6 +344,40 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn restore_destination_is_independent_of_the_original_directory() -> Result<()> {
+        let mut files = FileDrawer {
+            open: true,
+            directory: Some("/drawer".into()),
+            ..FileDrawer::default()
+        };
+        let review = Arc::new(vscode::recent::LocalReview {
+            text: "reviewed copy\n".into(),
+            difference: Err("The original directory is gone".into()),
+        });
+        files.show_entry_dialog(
+            files.directory.clone(),
+            EditAction::RestoreCopy(review.clone()),
+        );
+        let entry = files.dialog.as_mut().unwrap();
+        let serial = entry.serial;
+        entry.name = "/old/location".into();
+        assert_eq!(entry.destination()?, "/old/location");
+        entry.name = "recovery folder/".into();
+        assert_eq!(entry.destination()?, "/drawer/recovery folder");
+        entry.name = "bad\\path".into();
+        assert!(entry.destination().is_err());
+        entry.name = "/".into();
+        let (entry, path) = files
+            .finish_edit(serial, ContentDialogResult::Primary)?
+            .unwrap();
+        assert_eq!(path, "/");
+        assert!(
+            matches!(entry.action, EditAction::RestoreCopy(copy) if Arc::ptr_eq(&copy, &review))
+        );
+        Ok(())
+    }
+
+    #[test]
     fn destination_replies_are_bound_to_the_current_dialog_and_request() {
         let mut files = FileDrawer::default();
         files.show_entry_dialog(

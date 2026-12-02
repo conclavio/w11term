@@ -466,6 +466,7 @@ struct EntryDialog {
 
 enum EditAction {
     GoToFolder { revision: u64 },
+    RestoreCopy(Arc<vscode::recent::LocalReview>),
     Create,
     Rename(ListedEntry),
     RenameSearch(u64, FilenameMatch),
@@ -481,7 +482,8 @@ impl EditAction {
     fn uses_folder_picker(&self) -> bool {
         matches!(
             self,
-            Self::Move(..)
+            Self::RestoreCopy(_)
+                | Self::Move(..)
                 | Self::FolderBatch(FolderBatchKind::Move | FolderBatchKind::Copy, ..)
                 | Self::Copy(_, CopyFileMode::ToFolder)
         )
@@ -490,6 +492,7 @@ impl EditAction {
     fn original(&self) -> Option<&ListedEntry> {
         match self {
             Self::GoToFolder { .. }
+            | Self::RestoreCopy(_)
             | Self::Create
             | Self::VerifyDownload(_)
             | Self::RenameSearch(..)
@@ -536,6 +539,15 @@ impl EntryDialog {
             Ok(())
         };
         match &self.action {
+            EditAction::RestoreCopy(_) => {
+                ensure!(
+                    folder.starts_with('/')
+                        && !folder.contains('\\')
+                        && !folder.chars().any(char::is_control),
+                    "Choose an absolute remote folder without backslashes or control characters"
+                );
+                Ok(())
+            }
             EditAction::Move(target, kind) => check(target.parent(), target.name(), *kind),
             EditAction::Copy(target, CopyFileMode::ToFolder) => {
                 check(target.parent(), target.name(), Some(EntryKind::File))
@@ -579,7 +591,8 @@ impl EntryDialog {
                 entry_path(parent()?, &self.name)
             }
             EditAction::FolderBatch(FolderBatchKind::Delete, ..) => Ok(String::new()),
-            EditAction::Move(..)
+            EditAction::RestoreCopy(_)
+            | EditAction::Move(..)
             | EditAction::FolderBatch(..)
             | EditAction::Copy(_, CopyFileMode::ToFolder) => {
                 ensure!(
@@ -588,11 +601,10 @@ impl EntryDialog {
                         && !self.name.chars().any(char::is_control),
                     "Enter a remote folder path without backslashes or control characters"
                 );
-                let source = parent()?;
                 let folder = if self.name.starts_with('/') {
                     self.name.clone()
                 } else {
-                    format!("{}/{}", source.trim_end_matches('/'), self.name)
+                    format!("{}/{}", parent()?.trim_end_matches('/'), self.name)
                 };
                 let trimmed = folder.trim_end_matches('/');
                 let folder = if trimmed.is_empty() { "/" } else { trimmed };
@@ -1296,6 +1308,19 @@ impl FileDrawer {
             || self.editor.as_ref().is_some_and(editor::Editor::is_open)
     }
 
+    pub(super) fn entry_dialog_key(&self) -> &'static str {
+        if self
+            .dialog
+            .as_ref()
+            .is_some_and(|dialog| matches!(dialog.action, EditAction::RestoreCopy(_)))
+        {
+            // The primary button closes the chooser before the editor opens.
+            "sftp-restore-destination"
+        } else {
+            "sftp-name-editor"
+        }
+    }
+
     pub(super) fn cancel_entry_dialog(&mut self) {
         self.recent_copies = None;
         self.cancel_folder_report();
@@ -1855,6 +1880,11 @@ impl FileDrawer {
         }
         let (title, label, confirm) = match dialog.action {
             EditAction::GoToFolder { .. } => ("Go to folder", "Remote folder path", "Open"),
+            EditAction::RestoreCopy(_) => (
+                "Restore saved copy",
+                "Destination folder",
+                "Open restore draft",
+            ),
             EditAction::Rename(_) | EditAction::RenameSearch(..) => {
                 ("Rename entry", "New name", "Rename")
             }
@@ -1993,15 +2023,14 @@ impl FileDrawer {
                     }))
                     .content("Browse folders…"),
             ));
-            fields.push(KeyedView::new(
-                "destination-relative",
-                TextBlock::new()
-                    .text(format!(
-                        "Relative paths start in {}.",
-                        dialog.parent.as_deref().unwrap_or("/")
-                    ))
-                    .text_wrapping(TextWrapping::Wrap),
-            ));
+            if let Some(parent) = &dialog.parent {
+                fields.push(KeyedView::new(
+                    "destination-relative",
+                    TextBlock::new()
+                        .text(format!("Relative paths start in {parent}."))
+                        .text_wrapping(TextWrapping::Wrap),
+                ));
+            }
         }
         if let EditAction::VerifyDownload(target) = &dialog.action {
             fields.insert(
@@ -4442,6 +4471,15 @@ impl TerminalApp {
                                     None,
                                     context,
                                 );
+                            }
+                            EditAction::RestoreCopy(review) => {
+                                ensure!(
+                                    files.editor.is_none()
+                                        && session.ssh_connection_at(files.generation).is_some(),
+                                    "The SSH editor is unavailable. Open the saved copy again."
+                                );
+                                files.open_recovered_editor(path, &review.text);
+                                return Ok(());
                             }
                             EditAction::Delete(target, kind) => {
                                 files.status = format!("Deleting {path}…");

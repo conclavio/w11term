@@ -178,13 +178,34 @@ try {
 
     $reviewedBytes = [IO.File]::ReadAllBytes($other)
     $originalDirectory = [IO.Path]::GetDirectoryName($remote)
-    $occupied = Join-Path $originalDirectory 'occupied-restore.sh'
+    $serverRoot = [IO.Path]::GetDirectoryName($originalDirectory)
+    $movedDirectory = Join-Path $serverRoot 'moved original'
+    [IO.Directory]::Move($originalDirectory, $movedDirectory)
+    $destination = Join-Path $serverRoot 'recovery destination'
+    $null = [IO.Directory]::CreateDirectory($destination)
+    $occupied = Join-Path $destination 'occupied-restore.sh'
     $restoredName = 'restored [' + [char]0x96ea + '].sh'
-    $restored = Join-Path $originalDirectory $restoredName
+    $restored = Join-Path $destination $restoredName
     [IO.File]::WriteAllText($occupied, 'keep these remote bytes', $utf8)
     [IO.File]::WriteAllText($other, 'edited locally after review', $utf8)
     Click-Work ('Restore to SSH' + [char]0x2026)
     $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $null = Wait-Until 'restore initially offers the original directory' {
+        $path = Find-Element 'Destination folder' ([System.Windows.Automation.ControlType]::Edit)
+        $path -and $path.GetCurrentPattern($value).Current.Value -ceq '/shell directory'
+    }
+    Click-Work ('Browse folders' + [char]0x2026)
+    $null = Wait-Until 'the folder picker reports the missing original directory' {
+        Find-Element 'Destination browsing error'
+    }
+    Click-Work 'Server root'
+    Click-Work 'Browse folder recovery destination'
+    Click-Work 'Use this folder'
+    $null = Wait-Until 'the selected folder is the restore destination' {
+        $path = Find-Element 'Destination folder' ([System.Windows.Automation.ControlType]::Edit)
+        $path -and $path.GetCurrentPattern($value).Current.Value -ceq '/recovery destination'
+    }
+    Click-Work 'Open restore draft'
     $field = Wait-Until 'the new SSH editor opens with the reviewed snapshot' {
         $text = Find-Element 'File text' ([System.Windows.Automation.ControlType]::Edit)
         $nameField = Find-Element 'New filename' ([System.Windows.Automation.ControlType]::Edit)
@@ -217,6 +238,7 @@ try {
         throw 'Restore changed a source file or published bytes from after the review'
     }
     [IO.File]::WriteAllBytes($other, $reviewedBytes)
+    [IO.Directory]::Move($movedDirectory, $originalDirectory)
     [IO.File]::WriteAllText($remote, "competing edit before recovery`n", $utf8)
     Invoke-SftpFolderAction ('Saved VS Code copies' + [char]0x2026)
     Select-SavedFile

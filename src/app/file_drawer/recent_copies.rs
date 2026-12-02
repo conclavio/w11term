@@ -560,7 +560,8 @@ impl FileDrawer {
                     .context("The saved remote path is unavailable")?;
                 let parent = parent.to_owned();
                 self.recent_copies = None;
-                self.open_recovered_editor(parent, &review.text);
+                self.show_entry_dialog(self.directory.clone(), EditAction::RestoreCopy(review));
+                self.dialog.as_mut().unwrap().name = parent;
             }
             Action::Open(ticket, path) => {
                 let Some(panel) = self
