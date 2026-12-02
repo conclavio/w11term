@@ -6975,11 +6975,11 @@ async fn native_sftp_editor_saves_explicitly_and_recovers_a_conflicting_draft() 
     drive_mixed_gui("sftp-edit-text-ui.ps1", &ssh, state.path());
     assert_eq!(
         fs::read(&source).unwrap(),
-        "\u{feff}pilot=one\r\nspeed=peer\nlabel=雪".as_bytes()
+        "\u{feff}pilot=two\r\nspeed=next\nlabel=雪".as_bytes()
     );
     assert_eq!(
         fs::read(folder.join("draft 雪.ini")).unwrap(),
-        "\u{feff}pilot=two\r\nspeed=fast\nlabel=雪".as_bytes()
+        "\u{feff}pilot=two\r\nspeed=peer\nlabel=remote".as_bytes()
     );
     assert_eq!(
         fs::read(generated.join("pilot 雪.ini")).unwrap(),
@@ -8854,9 +8854,9 @@ async fn native_ssh_systemd_controls_require_review_and_report_remote_outcomes()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "exercises the VS Code working copy and reviewed SSH upload in the native editor"]
-async fn native_sftp_vscode_uploads_only_the_reviewed_snapshot_and_checks_conflicts() {
-    let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {
+#[ignore = "exercises VS Code working-copy recovery and reviewed SSH upload in the native editor"]
+async fn native_sftp_vscode_recovers_working_copy_and_uploads_only_the_reviewed_snapshot() {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_connections(false, 2).await else {
         unreachable!()
     };
     fs::write(remote.path().join("posix-rename-version"), "1").unwrap();
@@ -8864,7 +8864,9 @@ async fn native_sftp_vscode_uploads_only_the_reviewed_snapshot_and_checks_confli
     fs::create_dir_all(&parent).unwrap();
     let remote_path = parent.join("deploy [雪].sh");
     let original = "\u{feff}#!/bin/sh\r\nold command\nlast\r\n";
-    let expected = "\u{feff}#!/bin/sh\r\nreviewed command\nlast\r\n";
+    let current = "\u{feff}#!/bin/sh\r\nold command\nlatest remote ending\r\n";
+    let refreshed = "\u{feff}#!/bin/sh\r\nold command\nnewer remote ending\r\n";
+    let expected = "\u{feff}#!/bin/sh\r\nreviewed command\nnewer remote ending\r\n";
     fs::write(&remote_path, original).unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(
@@ -8873,13 +8875,20 @@ async fn native_sftp_vscode_uploads_only_the_reviewed_snapshot_and_checks_confli
     )
     .unwrap();
     fs::write(state.path().join("original-copy"), original).unwrap();
+    fs::write(state.path().join("current-copy"), current).unwrap();
+    fs::write(state.path().join("refreshed-copy"), refreshed).unwrap();
     drive_mixed_gui("sftp-vscode-ui.ps1", &ssh, state.path());
     assert_eq!(fs::read(&remote_path).unwrap(), expected.as_bytes());
-    let copy = fs::read_to_string(state.path().join("code-trace")).unwrap();
+    let copy = fs::read_to_string(state.path().join("recovered-copy")).unwrap();
     assert_eq!(
         fs::read(copy).unwrap(),
         b"#!/bin/sh\nlater unscreened edit\nlast\n"
     );
-    assert_eq!(channels.load(Ordering::Relaxed), 2);
+    let other = fs::read_to_string(state.path().join("code-trace")).unwrap();
+    assert_eq!(
+        fs::read(other).unwrap(),
+        b"#!/bin/sh\ndifferent newer edit\nlast\n"
+    );
+    assert_eq!(channels.load(Ordering::Relaxed), 4);
     server.abort();
 }

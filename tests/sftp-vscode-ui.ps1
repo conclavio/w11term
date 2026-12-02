@@ -2,12 +2,17 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 
 $trace = Join-Path $State 'code-trace'
 $env:W11TERM_TEST_CODE_TRACE = $trace
 $remote = [IO.File]::ReadAllText((Join-Path $State 'remote-file'))
 $original = [IO.File]::ReadAllBytes((Join-Path $State 'original-copy'))
 $original64 = [Convert]::ToBase64String($original)
+$current = [IO.File]::ReadAllBytes((Join-Path $State 'current-copy'))
+$current64 = [Convert]::ToBase64String($current)
+$refreshed = [IO.File]::ReadAllBytes((Join-Path $State 'refreshed-copy'))
+$refreshed64 = [Convert]::ToBase64String($refreshed)
 $utf8 = [Text.UTF8Encoding]::new($false)
 $name = 'deploy [' + [char]0x96ea + '].sh'
 
@@ -31,16 +36,55 @@ function Editor-Status {
     if ($item) { $item.Current.Name }
 }
 
-$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
-try {
-    $window = Wait-InputWindow
+function Start-EditorFixture([string]$Log) {
+    Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State $Log)
+}
+
+function Open-EditorDrawer {
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $pane = (Control @('list')).sessions[0].id
     $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15','src/trace.rs')
     Run-Palette 'Open files here'
+}
+
+function Open-RemoteEditor {
     Click-Work $name
     Invoke-SftpEntryAction ('Preview text' + [char]0x2026)
     Click-Work 'Edit'
+}
+
+function Open-SavedCopies {
+    Invoke-SftpFolderAction ('Saved VS Code copies' + [char]0x2026)
+    Click-Work "Open saved copies for /shell directory/$name"
+    $null = Wait-Until 'opening from the saved list lands in the working-copy selector' {
+        Find-Element 'Saved VS Code copies' ([System.Windows.Automation.ControlType]::ComboBox)
+    }
+}
+
+function Browse-WorkingCopy([string]$Path) {
+    Click-Work ('Browse' + [char]0x2026)
+    $picker = Wait-OwnedDialog 'Recover VS Code working copy'
+    Enter-OpenDialogPath $picker $Path
+    $null = Wait-Until 'choose the saved local working copy' { [FixtureDialog]::ClickButton($picker, 1) }
+}
+
+function Select-WorkingCopy([string]$Path, [switch]$Stale) {
+    $modified = [IO.File]::GetLastWriteTime($Path).ToString('yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    $size = (Get-Item -LiteralPath $Path).Length
+    $dot = ' ' + [char]0xb7 + ' '
+    $label = "${modified}${dot}$size B"
+    if ($Stale) { $label += "${dot}Remote file changed" }
+    Select-NativeComboItem 'Saved VS Code copies' $label -Close
+    $null = Wait-Until 'selected copy shows its exact local path' {
+        Text-In 'Saved VS Code copy path' $Path
+    }
+}
+
+$app = Start-EditorFixture 'gui.log'
+try {
+    $window = Wait-InputWindow
+    Open-EditorDrawer
+    Open-RemoteEditor
     Click-Work 'Open in VS Code'
     $copy = Wait-Until 'the VS Code launcher received a local working file' {
         if (Test-Path -LiteralPath $trace) {
@@ -55,31 +99,118 @@ try {
     Click-Work 'Resume draft'
     [IO.File]::WriteAllText($copy, "#!/bin/sh`nreviewed command`nlast`n", $utf8)
     Click-Work 'Review saved changes'
-    $null = Wait-Until 'review shows the old and new line' {
-        (Text-In 'VS Code text differences' 'old command') -and (Text-In 'VS Code text differences' 'reviewed command')
+    $null = Wait-Until 'the same-process review shows the old and new lines' {
+        (Text-In 'Reviewed text differences' 'old command') -and (Text-In 'Reviewed text differences' 'reviewed command')
     }
-    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $original64) {
+    Click-Work 'Use in editor'
+    Click-Work 'Open in VS Code'
+    $other = Wait-Until 'the second VS Code handoff creates a distinct copy' {
+        $path = [IO.File]::ReadAllText($trace)
+        if ($path -cne $copy -and (Test-Path -LiteralPath $path -PathType Leaf)) { $path }
+    }
+    [IO.File]::WriteAllText($other, "#!/bin/sh`ndifferent newer edit`nlast`n", $utf8)
+    $now = [DateTime]::UtcNow
+    [IO.File]::SetLastWriteTimeUtc($copy, $now.AddDays(-2))
+    [IO.File]::SetLastWriteTimeUtc($other, $now.AddDays(-1))
+
+    Close-FixtureApp $app
+    $app = $null
+    [IO.File]::WriteAllText($remote, "competing edit before recovery`n", $utf8)
+    $app = Start-EditorFixture 'gui-restarted.log'
+    $window = Wait-InputWindow
+    Open-EditorDrawer
+    Click-Work ('Go to folder' + [char]0x2026)
+    $folderPath = Wait-Until 'the folder navigation dialog accepts a path' {
+        Find-Element 'Remote folder path' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    $folderPath.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('/')
+    Click-Work 'Open'
+    $null = Wait-Until 'the Files drawer is outside the recovered file directory' {
+        (Find-Element 'shell directory/' $button) -and !(Find-Element $name $button)
+    }
+    Open-SavedCopies
+    Select-WorkingCopy $copy -Stale
+    Click-Work ('Merge copy' + [char]0x2026)
+    $null = Wait-Until 'overlapping changes open the resolver for the saved copy' {
+        (Find-Element 'Use draft' $button) -and !(Find-Element 'Upload reviewed changes' $button)
+    }
+    Click-Work 'Cancel merge'
+    Browse-WorkingCopy $copy
+    Click-Work 'Use remote'
+    Click-Work 'Review resolved changes'
+    $null = Wait-Until 'using the current remote version offers no upload' {
+        $upload = Find-Element 'Upload reviewed changes' $button
+        (Find-Element 'The merge leaves the current remote file unchanged.') -and $upload -and !$upload.Current.IsEnabled
+    }
+    if ([IO.File]::ReadAllText($remote) -cne "competing edit before recovery`n" -or
+        [IO.File]::ReadAllText($copy) -cne "#!/bin/sh`nreviewed command`nlast`n") {
+        throw 'Resolving the working copy modified one of the input files'
+    }
+
+    Click-Work 'Use in editor'
+    Click-Work ('Discard draft' + [char]0x2026)
+    Click-Work 'Discard draft'
+    [IO.File]::WriteAllBytes($remote, $current)
+    Open-EditorDrawer
+    Open-RemoteEditor
+    Click-Work ('Recover VS Code copy' + [char]0x2026)
+    Select-WorkingCopy $other -Stale
+    Select-WorkingCopy $copy -Stale
+    Click-Work ('Merge copy' + [char]0x2026)
+    $null = Wait-Until 'the older selected copy merges its own changes after restart' {
+        (Editor-Status) -like 'Merged changes*' -and
+        (Text-In 'Reviewed text differences' 'old command') -and
+            (Text-In 'Reviewed text differences' 'reviewed command') -and
+            !(Text-In 'Reviewed text differences' 'different newer edit') -and
+            !(Text-In 'Reviewed text differences' 'latest remote ending')
+    }
+    [IO.File]::WriteAllText((Join-Path $State 'recovered-copy'), $copy, $utf8)
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $current64) {
         throw 'Review wrote to the remote before the upload was approved'
     }
 
-    [IO.File]::WriteAllText($remote, "competing remote edit`n", $utf8)
+    Click-Work 'Close editor'
+    Click-Work 'Resume draft'
+    $null = Wait-Until 'resuming a dismissed merge returns to the current remote draft' {
+        (Find-Element ('Recover VS Code copy' + [char]0x2026) $button) -and
+            !(Find-Element 'Review saved changes' $button)
+    }
+    Click-Work ('Recover VS Code copy' + [char]0x2026)
+    Select-WorkingCopy $copy -Stale
+    Click-Work ('Merge copy' + [char]0x2026)
+    $null = Wait-Until 'the selected copy is merged again' {
+        (Editor-Status) -like 'Merged changes*' -and (Text-In 'Reviewed text differences' 'reviewed command')
+    }
+
+    [IO.File]::WriteAllBytes($remote, $refreshed)
     Click-Work 'Upload reviewed changes'
     $null = Wait-Until 'the conflict is shown in the still-open review' {
-        (Editor-Status) -like '*changed*' -and (Text-In 'VS Code text differences' 'reviewed command')
+        (Editor-Status) -like '*changed*' -and (Text-In 'Reviewed text differences' 'reviewed command')
     }
-    if ([IO.File]::ReadAllText($remote) -cne "competing remote edit`n") {
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $refreshed64) {
         throw 'The conflict check overwrote another edit'
     }
 
-    [IO.File]::WriteAllBytes($remote, $original)
     [IO.File]::WriteAllText($copy, "#!/bin/sh`nlater unscreened edit`nlast`n", $utf8)
+    Invoke-Button (Wait-Until 'the refresh action for the open review' {
+        $action = Find-Element ('Refresh and merge' + [char]0x2026)
+        if ($action -and $action.Current.IsEnabled) { $action }
+    })
+    $null = Wait-Until 'the refreshed remote file is reviewed with the frozen draft' {
+        (Editor-Status) -like 'Refreshed the remote file*' -and
+            (Text-In 'Reviewed text differences' 'reviewed command') -and
+            !(Text-In 'Reviewed text differences' 'unscreened')
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $refreshed64) {
+        throw 'Refreshing the review modified the remote file'
+    }
     Click-Work 'Upload reviewed changes'
     $null = Wait-Until 'explicit upload commits the reviewed snapshot' {
         $text = [IO.File]::ReadAllText($remote)
-        $text.Contains('reviewed command') -and !$text.Contains('unscreened')
+        $text.Contains('reviewed command') -and $text.Contains('newer remote ending') -and !$text.Contains('unscreened')
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {
-    Close-FixtureApp $app
+    if ($app) { Close-FixtureApp $app }
 }

@@ -4,6 +4,9 @@ use std::{
     io::{self, Write},
 };
 
+mod merge;
+pub(super) use merge::{MergePlan, Side, plan_file_merge};
+
 const MAX_ALIGNMENT_CELLS: usize = 1_000_000;
 const MAX_CHANGED_LINES: usize = 256;
 const MAX_LINE_BYTES: usize = 2048;

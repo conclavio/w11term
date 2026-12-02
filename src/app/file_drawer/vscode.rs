@@ -1,27 +1,59 @@
 use super::{text_draft::TextDraft, *};
-use crate::app::text_diff::Difference;
-use std::{io::Write, process::Stdio};
+use crate::app::text_diff::{Difference, MergePlan, plan_file_merge};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{ErrorKind, Write},
+    os::windows::fs::MetadataExt,
+    process::Stdio,
+    time::SystemTime,
+};
+use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+pub(super) mod recent;
+
+const RECOVERY_VERSION: u8 = 1;
+const RECOVERY_RECORD: &str = "recovery.json";
+const ORIGINAL_FILE: &str = "original.txt";
+const WORK_DIRECTORY: &str = "work";
+const COPY_SCAN_LIMIT: usize = 1024;
+const COPY_DISPLAY_LIMIT: usize = 64;
 
 pub struct Review {
     pub(super) draft: TextDraft,
     pub(super) changed: bool,
+    pub(super) merged: bool,
     difference: Difference,
 }
 
 impl Review {
-    pub(super) fn read(path: &Path, mut base: TextDraft, original: &str) -> Result<Self> {
-        let saved = w11term::sftp::local_preview_text(path, &TransferCancel::default())?;
-        // VS Code may normalize the displayed EOLs or drop the BOM when it
-        // saves. Apply text changes through the editor's existing format rules.
-        base.edit(saved.strip_prefix('\u{feff}').unwrap_or(&saved));
-        let text = base.contents();
+    pub(super) fn read(path: &Path, base: TextDraft, original: &str) -> Result<Self> {
+        Self::from_draft(read_saved_copy(path, base)?, original, false)
+    }
+
+    #[cfg(test)]
+    pub(super) fn merge(original: &str, current: &str, draft: &str) -> Result<Self> {
+        Self::resolved(
+            current,
+            &plan_file_merge(original, current, draft)?.render(&[])?,
+        )
+    }
+
+    pub(super) fn resolved(current: &str, text: &str) -> Result<Self> {
+        Self::from_draft(TextDraft::new(text), current, true)
+    }
+
+    fn from_draft(draft: TextDraft, original: &str, merged: bool) -> Result<Self> {
+        let text = draft.contents();
         ensure!(
             text.len() <= w11term::sftp::TEXT_PREVIEW_MAX_BYTES,
             "The reviewed text exceeds 256 KiB after preserving its original line endings"
         );
         Ok(Self {
-            draft: base,
+            draft,
             changed: original != text,
+            merged,
             difference: Difference::compare_files(original, &text),
         })
     }
@@ -29,7 +61,11 @@ impl Review {
     pub(super) fn view(&self) -> View {
         if !self.changed {
             return TextBlock::new()
-                .text("The working copy matches the captured remote file.")
+                .text(if self.merged {
+                    "The merge leaves the current remote file unchanged."
+                } else {
+                    "The working copy matches the captured remote file."
+                })
                 .into();
         }
         let mut text = self
@@ -62,17 +98,350 @@ impl Review {
             .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
             .content(
                 TextBlock::new()
-                    .automation_name("VS Code text differences")
+                    .automation_name("Reviewed text differences")
                     .is_text_selection_enabled(true)
                     .text(text),
             )
     }
 }
 
+pub(super) enum MergeCandidate {
+    Ready(Review),
+    Conflicts(MergePlan),
+}
+
+impl MergeCandidate {
+    pub(super) fn prepare(original: &str, current: &str, draft: &str) -> Result<Self> {
+        let plan = plan_file_merge(original, current, draft)?;
+        if plan.conflicts.is_empty() {
+            Ok(Self::Ready(Review::resolved(current, &plan.render(&[])?)?))
+        } else {
+            Ok(Self::Conflicts(plan))
+        }
+    }
+}
+
+fn read_saved_copy(path: &Path, mut base: TextDraft) -> Result<TextDraft> {
+    let saved = w11term::sftp::local_preview_text(path, &TransferCancel::default())?;
+    // VS Code may normalize EOLs or drop the BOM on save. Apply changes using
+    // the format of the remote file from which this copy was made.
+    base.edit(saved.strip_prefix('\u{feff}').unwrap_or(&saved));
+    Ok(base)
+}
+
 #[derive(Clone)]
 pub enum Update {
     Opened(PathBuf),
-    Reviewed(Arc<Review>),
+    Listed(Arc<Catalog>),
+    Reviewed {
+        copy: PathBuf,
+        review: Arc<Review>,
+    },
+    Refreshed {
+        current: String,
+        review: Arc<Review>,
+    },
+    Conflicts {
+        current: String,
+        plan: Arc<MergePlan>,
+    },
+    Cancelled,
+}
+
+pub(super) struct Recovery {
+    directory: PathBuf,
+    record: RecoveryRecord,
+    original: String,
+    index: Option<recent::Registration>,
+}
+
+#[derive(Default)]
+pub struct Catalog {
+    pub(super) copies: Vec<CopyEntry>,
+    pub(super) limited: bool,
+}
+
+pub(super) struct CopyEntry {
+    pub(super) path: PathBuf,
+    pub(super) action: CopyAction,
+    pub(super) label: String,
+    modified: Option<SystemTime>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum CopyAction {
+    Review,
+    Merge,
+    Manual,
+}
+
+impl CopyEntry {
+    fn from_metadata(path: PathBuf, meta: &fs::Metadata, action: CopyAction) -> Self {
+        let modified = meta.modified().ok();
+        let time = modified.map_or_else(
+            || "Modification time unavailable".into(),
+            |time| {
+                chrono::DateTime::<chrono::Local>::from(time)
+                    .format("%Y-%m-%d %H:%M:%S %:z")
+                    .to_string()
+            },
+        );
+        let size = w11term::diagnostic_text::bytes(meta.len());
+        let label = if action == CopyAction::Review {
+            format!("{time} · {size}")
+        } else {
+            format!("{time} · {size} · Remote file changed")
+        };
+        Self {
+            path,
+            action,
+            label,
+            modified,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct RecoveryRecord {
+    version: u8,
+    target_sha256: String,
+    original_sha256: String,
+    filename: String,
+}
+
+impl Recovery {
+    pub(super) fn new(
+        data: &Path,
+        peer: &BookmarkPeer,
+        remote_path: &str,
+        name: &str,
+        original: &str,
+    ) -> Result<Self> {
+        let target_sha256 = target_digest(peer, remote_path)?;
+        Ok(Self {
+            directory: data.join("editor-work").join(&target_sha256),
+            original: original.into(),
+            index: recent::Registration::new(data, peer, remote_path)?,
+            record: RecoveryRecord {
+                version: RECOVERY_VERSION,
+                target_sha256,
+                original_sha256: sha256(original.as_bytes()),
+                filename: working_name(name),
+            },
+        })
+    }
+
+    pub(super) fn open(self, text: &str) -> Result<PathBuf> {
+        let (folder, path) = self.create(text)?;
+        launch(&path)?;
+        if let Some(index) = &self.index
+            && let Err(error) = index.publish(&self.record.target_sha256, folder.path())
+        {
+            log::warn!("Could not index the VS Code working copy: {error:#}");
+        }
+        // VS Code may continue editing the file after w11term closes or uploads.
+        let _ = folder.keep();
+        Ok(path)
+    }
+
+    fn create(&self, text: &str) -> Result<(tempfile::TempDir, PathBuf)> {
+        ensure!(
+            text.len() <= w11term::sftp::TEXT_PREVIEW_MAX_BYTES && !text.contains('\0'),
+            "Open in VS Code supports UTF-8 text up to 256 KiB without NUL bytes"
+        );
+        fs::create_dir_all(&self.directory)
+            .context("Creating the local editor working directory")?;
+        ensure!(
+            regular_directory(&self.directory),
+            "The local editor working directory must be a regular directory"
+        );
+        let prefix = format!(
+            "draft-{}-",
+            chrono::Local::now().format("%Y-%m-%d_%H-%M-%S")
+        );
+        let folder = tempfile::Builder::new()
+            .prefix(&prefix)
+            .tempdir_in(&self.directory)?;
+        let work = folder.path().join(WORK_DIRECTORY);
+        fs::create_dir(&work)?;
+        let path = work.join(&self.record.filename);
+        write_new(&path, text.as_bytes()).context("Saving the initial VS Code copy")?;
+        write_new(&folder.path().join(ORIGINAL_FILE), self.original.as_bytes())
+            .context("Saving the original remote text for VS Code recovery")?;
+        write_new(
+            &folder.path().join(RECOVERY_RECORD),
+            &serde_json::to_vec(&self.record)?,
+        )
+        .context("Saving the VS Code recovery record")?;
+        Ok((folder, path))
+    }
+
+    pub(super) fn pick(self, owner: usize) -> Result<Update> {
+        ensure!(
+            regular_directory(&self.directory),
+            "No recoverable VS Code copies for this SSH file"
+        );
+        let Some(copy) = file_picker::pick(
+            owner,
+            file_picker::Purpose::RecoverEditorCopy(self.directory.clone()),
+        )?
+        else {
+            return Ok(Update::Cancelled);
+        };
+        self.review(copy.path)
+    }
+
+    pub(super) fn review(self, copy: PathBuf) -> Result<Update> {
+        Ok(match self.read(&copy)? {
+            MergeCandidate::Ready(review) => Update::Reviewed {
+                copy,
+                review: Arc::new(review),
+            },
+            MergeCandidate::Conflicts(plan) => Update::Conflicts {
+                current: self.original,
+                plan: Arc::new(plan),
+            },
+        })
+    }
+
+    pub(super) fn catalog(&self) -> Result<Catalog> {
+        let meta = match fs::symlink_metadata(&self.directory) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Catalog::default()),
+            Err(error) => return Err(error).context("Reading the local working-copy directory"),
+        };
+        ensure!(
+            meta.is_dir() && !reparse_point(&meta),
+            "The local editor working directory must be a regular directory"
+        );
+        let mut catalog = Catalog::default();
+        for (index, entry) in fs::read_dir(&self.directory)?.enumerate() {
+            if index == COPY_SCAN_LIMIT {
+                catalog.limited = true;
+                break;
+            }
+            let Ok(entry) = entry else { continue };
+            let draft = entry.path();
+            let Ok(record) = self.registered_record(&draft) else {
+                continue;
+            };
+            let path = draft.join(WORK_DIRECTORY).join(&record.filename);
+            if let Ok(meta) = fs::symlink_metadata(&path)
+                && meta.is_file()
+                && !reparse_point(&meta)
+            {
+                let action = if record.original_sha256 == self.record.original_sha256 {
+                    CopyAction::Review
+                } else if fs::symlink_metadata(draft.join(ORIGINAL_FILE))
+                    .is_ok_and(|meta| meta.is_file() && !reparse_point(&meta))
+                {
+                    CopyAction::Merge
+                } else {
+                    CopyAction::Manual
+                };
+                catalog
+                    .copies
+                    .push(CopyEntry::from_metadata(path, &meta, action));
+            }
+        }
+        catalog.copies.sort_unstable_by(|a, b| {
+            b.modified
+                .cmp(&a.modified)
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        catalog.limited |= catalog.copies.len() > COPY_DISPLAY_LIMIT;
+        catalog.copies.truncate(COPY_DISPLAY_LIMIT);
+        Ok(catalog)
+    }
+
+    fn read(&self, path: &Path) -> Result<MergeCandidate> {
+        let draft = path
+            .parent()
+            .filter(|work| work.ends_with(WORK_DIRECTORY))
+            .and_then(Path::parent)
+            .context("Choose a VS Code working copy created for this SSH file")?;
+        let registered = draft
+            .parent()
+            .and_then(|parent| fs::canonicalize(parent).ok())
+            .zip(fs::canonicalize(&self.directory).ok())
+            .is_some_and(|(parent, directory)| parent == directory);
+        ensure!(
+            registered
+                && path
+                    .file_name()
+                    .is_some_and(|name| name == self.record.filename.as_str()),
+            "Choose a VS Code working copy created for this SSH file"
+        );
+        let record = self.registered_record(draft)?;
+        if record.original_sha256 == self.record.original_sha256 {
+            return Review::read(path, TextDraft::new(&self.original), &self.original)
+                .map(MergeCandidate::Ready);
+        }
+        let base = w11term::sftp::local_preview_text(
+            &draft.join(ORIGINAL_FILE),
+            &TransferCancel::default(),
+        )
+        .context("The original remote text is unavailable for this copy. Open the local copy in VS Code to merge your edits.")?;
+        ensure!(
+            sha256(base.as_bytes()) == record.original_sha256,
+            "The saved original does not match its recovery record. Open the local copy in VS Code to merge your edits."
+        );
+        let saved = read_saved_copy(path, TextDraft::new(&base))?;
+        MergeCandidate::prepare(&base, &self.original, &saved.contents())
+            .context("Open the local copy in VS Code if the edits need a manual merge")
+    }
+
+    fn registered_record(&self, draft: &Path) -> Result<RecoveryRecord> {
+        registered_record(draft, &self.record.target_sha256, &self.record.filename)
+    }
+}
+
+fn registered_record(draft: &Path, target: &str, filename: &str) -> Result<RecoveryRecord> {
+    ensure!(
+        regular_directory(draft) && regular_directory(&draft.join(WORK_DIRECTORY)),
+        "Choose a VS Code working copy created for this SSH file"
+    );
+    let record =
+        w11term::sftp::local_preview_text(&draft.join(RECOVERY_RECORD), &TransferCancel::default())
+            .context("Reading the VS Code recovery record")?;
+    let record: RecoveryRecord =
+        serde_json::from_str(&record).context("Reading the VS Code recovery record")?;
+    ensure!(
+        record.version == RECOVERY_VERSION
+            && record.target_sha256 == target
+            && record.filename == filename,
+        "Choose a VS Code working copy created for this SSH file"
+    );
+    Ok(record)
+}
+
+fn target_digest(peer: &BookmarkPeer, remote_path: &str) -> Result<String> {
+    Ok(sha256(&serde_json::to_vec(&(peer, remote_path))?))
+}
+
+fn regular_directory(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !reparse_point(&meta))
+}
+
+fn reparse_point(meta: &fs::Metadata) -> bool {
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    format!(
+        "{:x}",
+        bytes::Bytes::copy_from_slice(&Sha256::digest(bytes))
+    )
+}
+
+fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
 }
 
 fn working_name(name: &str) -> String {
@@ -93,35 +462,10 @@ fn working_name(name: &str) -> String {
     )
 }
 
-pub(super) fn open(previous: Option<PathBuf>, name: &str, text: &str) -> Result<PathBuf> {
-    if let Some(path) = previous {
-        // Confirm the working file is still a regular, bounded local text
-        // file before opening it again. This rejects reparse points as well.
-        w11term::sftp::local_preview_text(&path, &TransferCancel::default())?;
-        launch(&path)?;
-        return Ok(path);
-    }
-    ensure!(
-        text.len() <= w11term::sftp::TEXT_PREVIEW_MAX_BYTES && !text.contains('\0'),
-        "Open in VS Code supports UTF-8 text up to 256 KiB without NUL bytes"
-    );
-    let base = w11term::keys::data_dir()?.join("editor-work");
-    std::fs::create_dir_all(&base).context("Creating the local editor working directory")?;
-    let folder = tempfile::Builder::new()
-        .prefix("draft-")
-        .tempdir_in(&base)?;
-    let name = working_name(name);
-    let path = folder.path().join(&name);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
-    drop(file);
+pub(super) fn reopen(path: PathBuf) -> Result<PathBuf> {
+    w11term::sftp::local_preview_text(&path, &TransferCancel::default())?;
     launch(&path)?;
-    // VS Code may still be editing this file when w11term closes or uploads.
-    Ok(folder.keep().join(name))
+    Ok(path)
 }
 
 fn launch(path: &Path) -> Result<()> {
@@ -180,6 +524,12 @@ fn code_executable() -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    fn peer(host: &str, user: &str, port: u16, fingerprint: &str) -> Result<BookmarkPeer> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "host": host, "user": user, "port": port, "fingerprint": fingerprint
+        }))?)
+    }
+
     #[test]
     fn reads_a_saved_copy_and_preserves_the_remote_bom_and_mixed_endings() -> Result<()> {
         let original = "\u{feff}keep\r\nold\nlast\r\n";
@@ -193,6 +543,132 @@ mod tests {
         assert_eq!(working_name("quoted name [雪].md"), "quoted name [雪].md");
         std::fs::write(&path, b"not\0text")?;
         assert!(Review::read(&path, TextDraft::new(original), original).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn restores_a_registered_copy_against_the_original_remote_bytes() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let peer = peer("server", "alice", 22, "SHA256:key")?;
+        let original = "\u{feff}keep\r\nold\nlast\r\n";
+        let target = |base: &str| {
+            Recovery::new(
+                data.path(),
+                &peer,
+                "/project/recovery.json",
+                "recovery.json",
+                base,
+            )
+        };
+        let (folder, path) = target(original)?.create("keep\r\nunsaved in editor\nlast\r\n")?;
+        assert_eq!(path.file_name().unwrap(), "recovery.json");
+        assert_eq!(
+            fs::read_to_string(&path)?,
+            "keep\r\nunsaved in editor\nlast\r\n"
+        );
+        fs::write(&path, "keep\nnew\nlast\n")?;
+        let MergeCandidate::Ready(review) = target(original)?.read(&path)? else {
+            panic!("expected a direct review");
+        };
+        assert_eq!(review.draft.contents(), "\u{feff}keep\r\nnew\nlast\r\n");
+        assert!(review.changed);
+        assert!(!review.merged);
+        let competing = original.replace("\r\n", "\n");
+        let MergeCandidate::Ready(merged) = target(&competing)?.read(&path)? else {
+            panic!("expected a clean merge");
+        };
+        assert!(merged.merged);
+        assert_eq!(merged.draft.contents(), "\u{feff}keep\nnew\nlast\n");
+        assert_eq!(fs::read_to_string(&path)?, "keep\nnew\nlast\n");
+        let base = folder.path().join(ORIGINAL_FILE);
+        fs::write(&base, "tampered")?;
+        let error = target(&competing)?.read(&path).err().unwrap();
+        assert!(error.to_string().contains("does not match"));
+        fs::remove_file(base)?;
+        let error = target(&competing)?.read(&path).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("original remote text is unavailable")
+        );
+        assert!(target(original)?.read(&path).is_ok());
+        fs::remove_file(folder.path().join(RECOVERY_RECORD))?;
+        assert!(target(original)?.read(&path).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn scopes_recovery_to_the_registered_endpoint_path_and_filename() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let original_peer = peer("server", "alice", 22, "SHA256:key")?;
+        let original = "old";
+        let root = |peer: &BookmarkPeer, path: &str| {
+            Recovery::new(data.path(), peer, path, "file.txt", original)
+        };
+        let target = root(&original_peer, "/project/file.txt")?;
+        let (_folder, path) = target.create("draft")?;
+        for other in [
+            peer("other", "alice", 22, "SHA256:key")?,
+            peer("server", "bob", 22, "SHA256:key")?,
+            peer("server", "alice", 2222, "SHA256:key")?,
+            peer("server", "alice", 22, "SHA256:changed")?,
+        ] {
+            let other_target = root(&other, "/project/file.txt")?;
+            fs::create_dir_all(&other_target.directory)?;
+            assert!(other_target.read(&path).is_err());
+        }
+        let other_path = root(&original_peer, "/other/file.txt")?;
+        fs::create_dir_all(&other_path.directory)?;
+        assert!(other_path.read(&path).is_err());
+        let wrong_filename = path.with_file_name("other.txt");
+        fs::copy(&path, &wrong_filename)?;
+        assert!(target.read(&wrong_filename).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn lists_registered_copies_by_modification_time_and_marks_changed_baselines() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let peer = peer("server", "alice", 22, "SHA256:key")?;
+        let target = |original: &str| {
+            Recovery::new(
+                data.path(),
+                &peer,
+                "/project/file.txt",
+                "file.txt",
+                original,
+            )
+        };
+        let current = target("current")?;
+        assert!(current.catalog()?.copies.is_empty());
+        let (_older, older) = current.create("older edit")?;
+        let (newer_folder, newer) = target("earlier baseline")?.create("newer edit")?;
+        let earlier = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        for (path, time) in [
+            (&older, earlier),
+            (&newer, earlier + Duration::from_secs(60)),
+        ] {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(path)?
+                .set_modified(time)?;
+        }
+        let (unregistered, _) = current.create("unregistered edit")?;
+        fs::remove_file(unregistered.path().join(RECOVERY_RECORD))?;
+        let (_missing, missing) = current.create("deleted copy")?;
+        fs::remove_file(missing)?;
+
+        let catalog = current.catalog()?;
+        assert!(!catalog.limited);
+        assert_eq!(catalog.copies.len(), 2);
+        assert_eq!(catalog.copies[0].path, newer);
+        assert_eq!(catalog.copies[1].path, older);
+        assert_eq!(catalog.copies[0].action, CopyAction::Merge);
+        assert!(catalog.copies[0].label.ends_with("Remote file changed"));
+        assert_eq!(catalog.copies[1].action, CopyAction::Review);
+        assert!(catalog.copies[1].label.ends_with("10 B"));
+        fs::remove_file(newer_folder.path().join(ORIGINAL_FILE))?;
+        assert_eq!(current.catalog()?.copies[0].action, CopyAction::Manual);
         Ok(())
     }
 }

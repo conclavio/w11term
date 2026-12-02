@@ -35,6 +35,7 @@ mod markdown;
 mod options;
 mod preview;
 mod properties;
+mod recent_copies;
 mod rename_batch;
 mod sort;
 mod text_draft;
@@ -177,6 +178,7 @@ pub enum FileAction {
     UseDotfilePreview(u64, u64, u64),
     Permissions(u64, u64, u64, preview::PermissionsAction),
     StartTextEditor(u64, u64, u64),
+    RecentCopies(u64, u64, recent_copies::Action),
     ResumeTextEditor(u64, u64),
     TextEditor(u64, u64, editor::Action),
     EditorWorkReady(u64, u64, Arc<()>, Result<vscode::Update, String>),
@@ -265,6 +267,7 @@ pub(super) struct FileDrawer {
     folder_report: Option<folder_report::Panel>,
     folder_reference: Option<Arc<FolderInventory>>,
     editor: Option<editor::Editor>,
+    recent_copies: Option<recent_copies::Panel>,
     dialog_serial: u64,
     options_expanded: bool,
     replace: bool,
@@ -685,6 +688,8 @@ enum Step {
     RenamePreflight(folder_batch::Batch),
     Search(u64, Option<String>),
     SaveText(editor::Save),
+    RefreshText(editor::Refresh),
+    OpenRecentCopy(recent_copies::Open),
     Transfer(TransferFile),
     Change {
         parent: String,
@@ -1287,10 +1292,12 @@ impl FileDrawer {
         self.dialog.is_some()
             || self.preview.is_some()
             || self.folder_report.is_some()
+            || self.recent_copies.is_some()
             || self.editor.as_ref().is_some_and(editor::Editor::is_open)
     }
 
     pub(super) fn cancel_entry_dialog(&mut self) {
+        self.recent_copies = None;
         self.cancel_folder_report();
         if let Some(editor) = self.editor.as_mut().filter(|e| e.is_open()) {
             editor.stash();
@@ -1743,6 +1750,9 @@ impl FileDrawer {
     ) -> Option<View> {
         if let Some(editor) = self.editor.as_ref().filter(|e| e.is_open()) {
             return Some(editor.dialog(pane, self.generation, context));
+        }
+        if let Some(recent) = &self.recent_copies {
+            return Some(recent.dialog(pane, self.generation, context));
         }
         if let Some(preview) = &self.preview {
             return Some(preview.dialog(pane, self, ssh, named_profile, context));
@@ -3074,6 +3084,12 @@ impl FileDrawer {
             (Step::Search(serial, note), reply) => {
                 self.finish_search(serial, reply, note.as_deref())
             }
+            (Step::RefreshText(request), result) => {
+                self.finish_refresh(id, request, result, context);
+            }
+            (Step::OpenRecentCopy(request), result) => {
+                self.finish_recent_copy(id, session, request, result, context);
+            }
             (Step::SaveText(save), result) => {
                 if let Some((parent, name)) = self.finish_save(save, result) {
                     self.reveal = Some(RevealTarget::Existing(name));
@@ -3567,6 +3583,7 @@ impl TerminalApp {
             | UseDotfilePreview(id, ..)
             | Permissions(id, ..)
             | StartTextEditor(id, ..)
+            | RecentCopies(id, ..)
             | ResumeTextEditor(id, ..)
             | TextEditor(id, ..)
             | EditorWorkReady(id, ..)
@@ -3669,6 +3686,7 @@ impl TerminalApp {
                 | Picked(..)
                 | ComparisonReady(..)
                 | EditorWorkReady(..)
+                | RecentCopies(_, _, recent_copies::Action::Listed(..))
                 | Markdown(_, _, _, markdown::Action::Parsed(_))
                 | Log(
                     _,
@@ -4088,6 +4106,17 @@ impl TerminalApp {
                         files.start_editor(serial);
                     }
                 }
+                RecentCopies(_, generation, action)
+                    if generation == files.generation
+                        && (may_open_dialog
+                            || matches!(
+                                action,
+                                recent_copies::Action::Listed(..) | recent_copies::Action::Close(_)
+                            )) =>
+                {
+                    files.recent_copies_action(pane, action, session, context)?;
+                }
+                RecentCopies(..) => {}
                 ResumeTextEditor(_, serial) => {
                     if may_open_dialog {
                         files.resume_editor(serial);
@@ -4096,13 +4125,22 @@ impl TerminalApp {
                 EditorWorkReady(_, id, ticket, result) => {
                     files.finish_editor_work(id, ticket, result)
                 }
+                TextEditor(_, serial, editor::Action::Refresh) => {
+                    if may_open_dialog {
+                        files.refresh_editor(pane, serial, session, context);
+                    }
+                }
                 TextEditor(
                     _,
                     serial,
-                    action @ (editor::Action::OpenCode | editor::Action::ReviewCode),
+                    action @ (editor::Action::OpenCode
+                    | editor::Action::RecoverCode
+                    | editor::Action::BrowseCodeCopy
+                    | editor::Action::ReviewResolved
+                    | editor::Action::ReviewCode),
                 ) => {
                     if may_open_dialog {
-                        files.start_editor_work(pane, serial, action, context);
+                        files.start_editor_work(pane, serial, action, session, context);
                     }
                 }
                 TextEditor(_, serial, action) => {

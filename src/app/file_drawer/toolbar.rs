@@ -273,6 +273,12 @@ impl FileDrawer {
                 writable,
                 CopyPath(pane, generation, revision, None),
             ),
+            item(
+                "saved-working-copies",
+                "Saved VS Code copies…",
+                self.can_browse_recent_copies(),
+                RecentCopies(pane, generation, recent_copies::Action::Show),
+            ),
             MenuItem::separator("browse-end"),
             item(
                 "new-folder",
