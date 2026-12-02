@@ -1345,7 +1345,7 @@ impl TerminalApp {
         self.health.history.interrupt();
         self.health.disk = None;
         self.health.device_mounts = None;
-        if !browser.is_process_service() {
+        if self.health.log_inspection.is_none() && !browser.is_process_service() {
             self.health.processes = None;
         }
         self.health.inventory = Some(browser);

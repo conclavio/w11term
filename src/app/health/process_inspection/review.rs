@@ -1,12 +1,20 @@
 use super::*;
 use std::path::PathBuf;
 use w11term::diagnostic_history::Kind as DiagnosticKind;
+use w11term::ssh::health::process_memory::history::comparison::Comparison as HistoryComparison;
 
 mod compare;
 mod history;
 mod history_comparison;
+mod peak_logs;
+mod recording_baseline;
 
 const TITLE: &str = "Saved SSH process memory";
+
+pub enum ComparisonExport {
+    Archive,
+    Markdown,
+}
 
 pub enum Action {
     Loaded(Arc<()>, Result<Option<Box<Loaded>>, String>),
@@ -15,7 +23,8 @@ pub enum Action {
     SelectSample(Arc<()>, usize),
     Compare(Arc<()>, compare::Action),
     CompareHistories(Arc<()>, history_comparison::Action),
-    SaveComparison(Arc<()>),
+    RecordingBaseline(recording_baseline::Action),
+    SaveComparison(Arc<()>, ComparisonExport),
     SaveHistoryBudget(Arc<()>),
 }
 
@@ -34,7 +43,8 @@ enum Source {
     Single(PathBuf),
     Pair(compare::Source),
     History(PathBuf),
-    HistoryPair(history_comparison::Source),
+    HistoryPair([PathBuf; 2]),
+    HistoryArchive(PathBuf),
 }
 
 impl Source {
@@ -43,7 +53,7 @@ impl Source {
             Self::Single(_) => TITLE,
             Self::Pair(_) => compare::TITLE,
             Self::History(_) => history::TITLE,
-            Self::HistoryPair(_) => history_comparison::TITLE,
+            Self::HistoryPair(_) | Self::HistoryArchive(_) => history_comparison::TITLE,
         }
     }
 
@@ -56,7 +66,10 @@ impl Source {
             }),
             Self::Pair(paths) => compare::Pair::open(paths).map(Box::new).map(Loaded::Pair),
             Self::History(path) => history::Review::open(path).map(Loaded::History),
-            Self::HistoryPair(source) => history_comparison::Pair::open(source)
+            Self::HistoryPair(paths) => history_comparison::Pair::open(paths)
+                .map(Box::new)
+                .map(Loaded::HistoryPair),
+            Self::HistoryArchive(path) => history_comparison::Pair::open_archive(path)
                 .map(Box::new)
                 .map(Loaded::HistoryPair),
         }
@@ -94,12 +107,19 @@ impl State {
     }
 
     pub(in crate::app::health) fn recording_visit(&self) -> Option<&Arc<()>> {
-        match self {
-            Self::Ready { visit, loaded } if matches!(loaded.as_ref(), Loaded::History(history) if history.path.is_none()) => {
-                Some(visit)
-            }
-            _ => None,
+        self.recording_review().map(|(visit, _)| visit)
+    }
+
+    fn recording_review(&self) -> Option<(&Arc<()>, &history::Review)> {
+        let Self::Ready { visit, loaded } = self else {
+            return None;
+        };
+        if let Loaded::History(history) = loaded.as_ref()
+            && history.path.is_none()
+        {
+            return Some((visit, history));
         }
+        None
     }
 
     pub(in crate::app::health) fn pending(&self) -> Option<Arc<()>> {
@@ -124,17 +144,38 @@ impl State {
     pub(in crate::app::health) fn view(
         &self,
         export_idle: bool,
+        session: Option<&Session>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let mut actions = None;
-        let back = self.recording_visit().map(|visit| {
+        let mut back = self.recording_review().map(|(visit, history)| {
+            let choose = visit.clone();
             let save = visit.clone();
-            actions = Some(saved::comparison_button(
-                recording::MEMORY_SAVE,
-                "\u{e74e}",
-                export_idle,
-                ctx.callback(move |_| recording::message(recording::Action::Save(save.clone()))),
-            ));
+            let enabled = export_idle && history.baseline.idle();
+            actions = Some(
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .children((
+                        saved::comparison_button(
+                            recording_baseline::CHOOSE,
+                            "\u{e8ab}",
+                            enabled,
+                            ctx.callback(move |_| {
+                                recording_baseline::message(recording_baseline::Action::Choose(
+                                    choose.clone(),
+                                ))
+                            }),
+                        ),
+                        saved::comparison_button(
+                            recording::MEMORY_SAVE,
+                            "\u{e74e}",
+                            enabled,
+                            ctx.callback(move |_| {
+                                recording::message(recording::Action::Save(save.clone()))
+                            }),
+                        ),
+                    )),
+            );
             let visit = visit.clone();
             (
                 "Return to SSH Health",
@@ -173,9 +214,29 @@ impl State {
                 Loaded::History(history) => history.view(visit, ctx),
                 Loaded::HistoryPair(pair) => {
                     actions = Some(pair.actions(visit, export_idle, ctx));
+                    if matches!(pair.source, history_comparison::Source::Recording { .. }) {
+                        let visit = visit.clone();
+                        back = Some((
+                            "Return to process memory recording",
+                            ctx.callback(move |_| {
+                                recording_baseline::message(recording_baseline::Action::Back(
+                                    visit.clone(),
+                                ))
+                            }),
+                        ));
+                    }
                     pair.view(visit, export_idle, ctx)
                 }
             },
+        };
+        let body = if let Some(journal) = session
+            .and_then(|session| self.journal_peaks(session))
+            .and_then(|(visit, peaks)| {
+                saved_logs::peak_button(peak_logs::MENU, visit, peaks, export_idle, ctx)
+            }) {
+            StackPanel::new().spacing(6.0).children((journal, body))
+        } else {
+            body
         };
         Grid::new()
             .rows([GridLength::Auto, GridLength::STAR])
@@ -261,10 +322,7 @@ impl TerminalApp {
         if self.health.snapshot_ticket().is_some() {
             return false;
         }
-        self.begin_saved_process_memory(
-            Source::HistoryPair(history_comparison::Source::Files(paths)),
-            ctx,
-        );
+        self.begin_saved_process_memory(Source::HistoryPair(paths), ctx);
         true
     }
 
@@ -273,10 +331,7 @@ impl TerminalApp {
         path: PathBuf,
         ctx: &ComponentContext<Self>,
     ) {
-        self.begin_saved_process_memory(
-            Source::HistoryPair(history_comparison::Source::Archive(path)),
-            ctx,
-        );
+        self.begin_saved_process_memory(Source::HistoryArchive(path), ctx);
     }
 
     pub(in crate::app) fn open_archived_process_memory_comparison(
@@ -326,12 +381,16 @@ impl TerminalApp {
             self.process_memory_review_loaded(ticket, result, ctx);
             return;
         }
-        if let Action::SaveComparison(visit) = action {
-            self.save_process_memory_comparison(&visit, ctx);
+        if let Action::SaveComparison(visit, format) = action {
+            self.save_process_memory_comparison(&visit, format, ctx);
             return;
         }
         if let Action::SaveHistoryBudget(visit) = action {
             self.save_memory_history_budget(&visit, ctx);
+            return;
+        }
+        if let Action::RecordingBaseline(action) = action {
+            self.memory_recording_baseline_action(action, ctx);
             return;
         }
         let Some(saved::ViewState::ProcessMemory(State::Ready {
@@ -390,7 +449,12 @@ impl TerminalApp {
         }
     }
 
-    fn save_process_memory_comparison(&mut self, visit: &Arc<()>, ctx: &ComponentContext<Self>) {
+    fn save_process_memory_comparison(
+        &mut self,
+        visit: &Arc<()>,
+        format: ComparisonExport,
+        ctx: &ComponentContext<Self>,
+    ) {
         let Some(saved::ViewState::ProcessMemory(State::Ready {
             visit: active,
             loaded,
@@ -401,8 +465,8 @@ impl TerminalApp {
         if !Arc::ptr_eq(active, visit) || self.export.pending.is_some() {
             return;
         }
-        match loaded.as_ref() {
-            Loaded::Pair(pair) => {
+        match (loaded.as_ref(), format) {
+            (Loaded::Pair(pair), ComparisonExport::Archive) => {
                 let archive = pair.archive().clone();
                 self.begin_text_export(
                     text_export::Subject::SshProcessMemoryComparison,
@@ -410,13 +474,20 @@ impl TerminalApp {
                     ctx,
                 );
             }
-            Loaded::HistoryPair(pair) => {
+            (Loaded::HistoryPair(pair), format) => {
                 let archive = pair.archive().clone();
-                self.begin_text_export(
-                    text_export::Subject::SshProcessMemoryHistoryComparison,
-                    move |file| archive.write(file),
-                    ctx,
-                );
+                match format {
+                    ComparisonExport::Archive => self.begin_text_export(
+                        text_export::Subject::SshProcessMemoryHistoryComparison,
+                        move |file| archive.write(file),
+                        ctx,
+                    ),
+                    ComparisonExport::Markdown => self.begin_text_export(
+                        text_export::Subject::SshProcessMemoryHistoryComparisonMarkdown,
+                        move |file| HistoryComparison::from_archive(archive).write_markdown(file),
+                        ctx,
+                    ),
+                }
             }
             _ => {}
         }
@@ -511,6 +582,7 @@ impl TerminalApp {
                             [path.clone()],
                             ctx,
                         ),
+                        history_comparison::Source::Recording { .. } => {}
                     },
                     Loaded::Pair(pair) => match &pair.source {
                         compare::Source::Files(paths) => {

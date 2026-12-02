@@ -254,9 +254,11 @@ fn process_memory_history_comparison_preserves_coverage_and_exact_group_scope() 
     assert_eq!(group("L2f/")["memory"]["peak"]["delta"], Value::Null);
     let markdown = compare(&["before.json", "after.json", "--format", "markdown"]);
     assert!(markdown.status.success(), "{markdown:?}");
+    let markdown = String::from_utf8(markdown.stdout).unwrap();
+    assert!(markdown.contains("- **Before** ` before.json `"));
+    assert!(markdown.contains("- **After** ` after.json `"));
     assert!(
-        String::from_utf8(markdown.stdout)
-            .unwrap()
+        markdown
             .contains("Peak** · Before 4.0 MiB at +5 s · After 3.0 MiB at +10 s · Change −1.0 MiB")
     );
 

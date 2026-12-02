@@ -71,6 +71,7 @@ pub enum Action {
     ToggleNetworkHistory(flame_graph::Connection, network::InterfaceId),
     ToggleDiskHistory(flame_graph::Connection, disk::Device),
     OpenOomJournal(oom::Request),
+    SavedPeakJournal(saved_logs::PeakRequest),
     SaveSnapshot(flame_graph::Connection),
     SaveHistory(flame_graph::Connection),
     Recording(recording::Action),
@@ -794,6 +795,7 @@ impl TerminalApp {
                 self.process_inspection_action(action, ctx);
             }
             Action::SavedProcessMemory(action) => self.process_memory_review_action(action, ctx),
+            Action::SavedPeakJournal(request) => self.open_saved_peak_journal(request),
             Action::SavedProcessStorageLoaded(ticket, result) => {
                 self.saved_process_storage_history_loaded(ticket, result, ctx);
             }
@@ -907,21 +909,24 @@ impl TerminalApp {
         if self.health.saved.is_some() {
             return;
         }
-        if self
-            .health
-            .handles
-            .as_ref()
-            .is_some_and(|handles| !handles.matches_live(&self.health))
-        {
-            self.health.handles = None;
-        }
-        if self
-            .health
-            .process_inspection
-            .as_ref()
-            .is_some_and(|memory| !memory.matches_live(&self.health))
-        {
-            self.health.process_inspection = None;
+        // A saved journal temporarily replaces the browser that owns the live inspector.
+        if self.health.log_inspection.is_none() {
+            if self
+                .health
+                .handles
+                .as_ref()
+                .is_some_and(|handles| !handles.matches_live(&self.health))
+            {
+                self.health.handles = None;
+            }
+            if self
+                .health
+                .process_inspection
+                .as_ref()
+                .is_some_and(|memory| !memory.matches_live(&self.health))
+            {
+                self.health.process_inspection = None;
+            }
         }
         if let Some(logs) = self.health.command_logs {
             if self.health_log_session().is_some() {
@@ -1031,8 +1036,12 @@ impl TerminalApp {
         let inventory = health.inventory.as_ref();
         let processes = health.processes.as_ref();
         let inspection = processes.and_then(process_list::Browser::inspection);
-        let handles = health.handles.as_ref();
-        let process_tool = health.process_inspection.as_ref();
+        let reviewing_journal = health.log_inspection.is_some();
+        let handles = health.handles.as_ref().filter(|_| !reviewing_journal);
+        let process_tool = health
+            .process_inspection
+            .as_ref()
+            .filter(|_| !reviewing_journal);
         let (title, refresh) = if handles.is_some() {
             (process_handles::TITLE, process_handles::REFRESH)
         } else if let Some(tool) = process_tool {
@@ -1055,7 +1064,9 @@ impl TerminalApp {
             .unwrap_or("Select a connected Linux SSH pane");
         let mut body = Vec::new();
         let can_export = self.export.pending.is_none();
-        body.extend(health.recording.status(can_export, ctx));
+        if !reviewing_journal {
+            body.extend(health.recording.status(can_export, ctx));
+        }
         if let Some(status) = health.inventory_control.status() {
             body.push(KeyedView::new("control-outcome", caption(&status)));
         }

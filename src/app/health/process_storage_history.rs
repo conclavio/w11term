@@ -24,6 +24,7 @@ const RECORDING_TITLE: &str = "Process storage I/O recording";
 const BASELINE: &str = "Compare with saved process storage history…";
 const SAVE_COMPARISON: &str = "Save reopenable process storage comparison…";
 const RECORDING_NAME: &str = "Timed recording";
+const PEAK_LOGS: &str = "Journal around storage peak…";
 
 enum Location {
     File(PathBuf),
@@ -124,7 +125,6 @@ pub enum HistoryAction {
     Back(Arc<()>),
     SaveComparison(Arc<()>),
     SaveBudgetReport(Arc<()>, Arc<BudgetReport>),
-    PeakLogs(peak_logs::Request),
 }
 
 #[derive(Clone)]
@@ -247,9 +247,11 @@ impl State {
                 recording,
             } => comparison::view(visit, baseline, &recording.report, None, export_idle, ctx),
         };
-        let body = if let Some(journal) =
-            session.and_then(|session| peak_logs::button(self, session, export_idle, ctx))
-        {
+        let body = if let Some(journal) = session
+            .and_then(|session| self.journal_peaks(session))
+            .and_then(|(visit, peaks)| {
+                saved_logs::peak_button(PEAK_LOGS, visit, peaks, export_idle, ctx)
+            }) {
             StackPanel::new().spacing(6.0).children((journal, body))
         } else {
             body
@@ -560,7 +562,6 @@ impl TerminalApp {
                     );
                 }
             }
-            HistoryAction::PeakLogs(request) => self.open_process_storage_peak_logs(request),
         }
     }
 

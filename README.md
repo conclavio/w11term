@@ -966,6 +966,8 @@ Choose **Save process memory report…** in the Memory header to keep the displa
 
 Use **Record process memory** in the same header to sample every five seconds for 5, 15, 30, 60, or 115 seconds. The status shows progress and lets you cancel. You can keep using the SSH shell during the capture. When it finishes, choose **Inspect process memory recording** to see the peak and original readings, or **Save process memory recording…** to keep the history for later.
 
+While inspecting a completed recording, choose **Compare with saved process memory history…** to use a saved recording as Before and the current recording as After. You can check budgets, swap the histories, save a comparison that embeds both recordings, or return to the sample you were inspecting.
+
 Scripts can capture the same report from an authenticated SSH pane with `w11term-cli ssh-process-memory-snapshot` and the connection generation, PID, and Linux start ticks from `ssh-health-snapshot --processes`.
 
 Use `w11term-cli ssh-process-memory-record` with the same process identity and `--seconds 30 --output-file memory-history.json` to record every five seconds on the SSH tool channel. Run `w11term-cli summarize-ssh-process-memory-history memory-history.json --format markdown` to see first, peak, and last RSS, PSS, private swap, and usage by cgroup path. The summary shows gaps and offers JSON for scripts.
@@ -976,9 +978,13 @@ Use **Compare saved diagnostics…** to compare two memory recordings offline. T
 
 Choose **Save reopenable memory history comparison…** to put both recordings in one file in the displayed order. Reopen it from Diagnostics, Recent files, or `w11term --open-health-process-memory-history-comparison PATH`. The original recordings can move independently.
 
+Choose **Export memory history comparison as Markdown…** to share the displayed Before and After order, source names, sample coverage, and memory and cgroup changes. The export includes collapsed sections and can also be made from a reopened archive.
+
 Use `w11term-cli check-ssh-process-memory-histories BEFORE AFTER --max-rss-peak-increase-bytes 16777216 --max-rss-last-increase-bytes 4194304` to enforce separate limits for peak and ending RSS. You can also set limits for PSS and private swap. The command accepts comparison archives and reports insufficient coverage as inconclusive.
 
 Expand **Memory budgets** in Diagnostics to enter those limits beside the comparison. The result updates as you edit or swap the recordings. **Save memory budget report…** exports the same JSON as the CLI.
+
+Choose **Journal around memory peak…** on a memory recording or comparison to see the system or kernel journal around an RSS, PSS, or private swap peak. The menu offers peaks from recordings that match the active SSH pane. **Back to memory history** restores the selected sample or comparison and its budget inputs.
 
 In **Diagnostics overview**, choose **Compare saved diagnostics…** and select two process memory reports. Expand a group of counters for the Before and After values. **Changes only** hides unchanged rows, and **Swap Before and After memory reports** reverses the comparison. Both samples show their own endpoint, PID, start tick, and time, so you can compare across a restart. Cgroup byte and pressure deltas require matching endpoints and group paths. Local event and reclaim counters are shown as recorded totals.
 

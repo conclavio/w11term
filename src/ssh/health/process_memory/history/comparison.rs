@@ -7,7 +7,7 @@ use crate::{
     ssh::health::process_memory::comparison::{CgroupPath, Delta},
 };
 use anyhow::{Context, Result};
-use chrono::Local;
+use chrono::{DateTime, FixedOffset, Local};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -74,7 +74,7 @@ pub struct Change {
 
 impl Comparison {
     pub fn open([before, after]: [&Path; 2]) -> Result<Self> {
-        Ok(Self::new(Archive {
+        Ok(Self::from_archive(Archive {
             names: [before, after].map(archive::source_name),
             histories: [
                 History::open(before).context("Opening Before process memory history")?,
@@ -84,7 +84,15 @@ impl Comparison {
     }
 
     pub fn open_archive(path: &Path) -> Result<Self> {
-        Archive::open(path).map(Self::new)
+        Archive::open(path).map(Self::from_archive)
+    }
+
+    pub fn against_recording(before: &Path, recording: &History) -> Result<Self> {
+        let baseline = History::open(before).context("Opening Before process memory history")?;
+        Ok(Self::from_archive(Archive {
+            names: [archive::source_name(before), "Current recording".to_owned()],
+            histories: [baseline, recording.clone()],
+        }))
     }
 
     pub fn archive(&self) -> &Archive {
@@ -95,7 +103,7 @@ impl Comparison {
         self.archive.names.each_ref().map(String::as_str)
     }
 
-    fn new(archive: Archive) -> Self {
+    pub fn from_archive(archive: Archive) -> Self {
         let [before, after] = archive.histories.each_ref().map(History::first_reading);
         let same_endpoint = before.endpoint() == after.endpoint();
         let same_recorded_identity = same_endpoint && before.identity() == after.identity();
@@ -137,6 +145,18 @@ impl Comparison {
         self.archive.histories.each_ref()
     }
 
+    /// Peak timestamps for RSS, PSS, and private swap on each displayed side.
+    pub fn peak_sample_times(&self) -> [[Option<DateTime<FixedOffset>>; 3]; 2] {
+        [
+            self.metrics
+                .each_ref()
+                .map(|metric| metric.series.peak.before.map(|point| point.sampled_at)),
+            self.metrics
+                .each_ref()
+                .map(|metric| metric.series.peak.after.map(|point| point.sampled_at)),
+        ]
+    }
+
     pub fn swap(&mut self) {
         self.archive.histories.swap(0, 1);
         self.archive.names.swap(0, 1);
@@ -176,18 +196,23 @@ impl Comparison {
 
     pub fn write_markdown(&self, mut output: impl Write) -> io::Result<()> {
         writeln!(output, "# SSH process memory history comparison\n")?;
-        for (side, history) in ["Before", "After"].into_iter().zip(self.histories()) {
+        for ((side, name), history) in ["Before", "After"]
+            .into_iter()
+            .zip(self.names())
+            .zip(self.histories())
+        {
             let first = history.first_reading();
             let (host, user, port) = first.endpoint();
             let (pid, tick) = first.identity();
             let endpoint = markdown_literal(&safe_text(&ssh_endpoint(user, host, port)));
+            let name = markdown_literal(&safe_text(name));
             let time = first
                 .sampled_at
                 .with_timezone(&Local)
                 .format("%Y-%m-%d %H:%M:%S %:z");
             writeln!(
                 output,
-                "- **{side}** {endpoint} · PID {pid} · Start tick {tick} · First reading {time} · {}",
+                "- **{side}** {name} · {endpoint} · PID {pid} · Start tick {tick} · First reading {time} · {}",
                 history.coverage_label()
             )?;
         }

@@ -79,6 +79,7 @@ pub(super) enum Purpose {
     SshProcessMemory(String),
     SshProcessMemoryHistory(String),
     SshProcessMemoryHistoryComparison,
+    SshProcessMemoryHistoryComparisonMarkdown,
     SshProcessMemoryHistoryBudget,
     SshProcessMemoryComparison,
     SshProcessStorageHistory(String),
@@ -95,6 +96,7 @@ pub(super) enum Purpose {
     SshHealthHistoryComparisonMarkdown,
     OpenHealthBaseline,
     OpenHealthHistoryBaseline,
+    OpenProcessMemoryBaseline,
     OpenProcessStorageBaseline,
     GroupJsonReport(String),
     GroupRunComparison(String),
@@ -346,6 +348,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::RestoreLogTimelineBundle(_)
                 | Purpose::OpenHealthBaseline
                 | Purpose::OpenHealthHistoryBaseline
+                | Purpose::OpenProcessMemoryBaseline
                 | Purpose::OpenProcessStorageBaseline
                 | Purpose::OpenTriageReport(_)
                 | Purpose::VerifyRawPerfData(_)
@@ -407,6 +410,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::OpenLogTimelineSources(_)
             | Purpose::RelinkLogTimelineSource(_)
             | Purpose::OpenHealthHistoryBaseline
+            | Purpose::OpenProcessMemoryBaseline
             | Purpose::OpenProcessStorageBaseline => Some("W11TERM_HEALTH_PICKER_SMOKE_DIR"),
             _ => None,
         };
@@ -596,12 +600,17 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             }
             Purpose::OpenHealthBaseline
             | Purpose::OpenHealthHistoryBaseline
+            | Purpose::OpenProcessMemoryBaseline
             | Purpose::OpenProcessStorageBaseline => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                 let (title, name) = match purpose {
                     Purpose::OpenHealthHistoryBaseline => (
                         w!("Choose baseline SSH Health history"),
                         w!("SSH Health histories"),
+                    ),
+                    Purpose::OpenProcessMemoryBaseline => (
+                        w!("Choose baseline SSH process memory history"),
+                        w!("SSH process memory histories"),
                     ),
                     Purpose::OpenProcessStorageBaseline => (
                         w!("Choose baseline process storage I/O history"),
@@ -1236,6 +1245,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshProcessMemory(_)
             | Purpose::SshProcessMemoryHistory(_)
             | Purpose::SshProcessMemoryHistoryComparison
+            | Purpose::SshProcessMemoryHistoryComparisonMarkdown
             | Purpose::SshProcessMemoryHistoryBudget
             | Purpose::SshProcessMemoryComparison
             | Purpose::SshProcessStorageHistory(_)
@@ -1365,6 +1375,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         w!("Save SSH process memory history comparison"),
                         "ssh-process-memory-history-comparison.json",
                         w!("json"),
+                    ),
+                    Purpose::SshProcessMemoryHistoryComparisonMarkdown => (
+                        w!("Export SSH process memory history comparison as Markdown"),
+                        "ssh-process-memory-history-comparison.md",
+                        w!("md"),
                     ),
                     Purpose::SshProcessMemoryHistoryBudget => (
                         w!("Save SSH process memory budget report"),
@@ -1506,6 +1521,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         | Purpose::SshHealthComparison
                         | Purpose::SshHealthIntervalComparison
                         | Purpose::SshHealthHistoryComparisonMarkdown
+                        | Purpose::SshProcessMemoryHistoryComparisonMarkdown
                 ) {
                     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                     dialog.SetFileTypes(&[COMDLG_FILTERSPEC {

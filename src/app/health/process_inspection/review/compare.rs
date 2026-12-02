@@ -100,7 +100,10 @@ impl Pair {
                     "\u{e74e}",
                     export_idle,
                     ctx.callback(move |_| {
-                        dispatch(super::Action::SaveComparison(save_visit.clone()))
+                        dispatch(super::Action::SaveComparison(
+                            save_visit.clone(),
+                            ComparisonExport::Archive,
+                        ))
                     }),
                 ),
             ))
