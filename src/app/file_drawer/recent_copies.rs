@@ -139,6 +139,7 @@ impl Panel {
             content.push(KeyedView::new(
                 "status",
                 TextBlock::new()
+                    .automation_id("sftp-saved-copy-status")
                     .text(&self.status)
                     .text_wrapping(TextWrapping::Wrap),
             ));

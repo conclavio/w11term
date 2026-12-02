@@ -251,14 +251,37 @@ try {
     $exportDialog = Wait-OwnedDialog 'Save local editor copy'
     Enter-OpenDialogPath $exportDialog $exported
     $null = Wait-Until 'cancel the local export' { [FixtureDialog]::ClickButton($exportDialog, 2) }
+    $null = Wait-Until 'the cancelled export releases the save action' {
+        $action = Find-Element $save $button
+        !(Find-OwnedDialog 'Save local editor copy') -and $action -and $action.Current.IsEnabled
+    }
     if ([IO.File]::Exists($exported)) { throw 'Cancelling created a destination file' }
     Click-Work $save
     $exportDialog = Wait-OwnedDialog 'Save local editor copy'
     $null = Wait-Until 'enter the new path using the local working filename as the suggestion' {
-        [FixtureDialog]::SetFilename($exportDialog, $exported, $name)
+        [FixtureDialog]::SetCommonDialogFilename($exportDialog, $exported) -or
+            [FixtureDialog]::SetFilename($exportDialog, $exported, $name)
     }
     $null = Wait-Until 'confirm the local export' { [FixtureDialog]::ClickButton($exportDialog, 1) }
-    $null = Wait-Until 'the export is saved' { Find-Element "Saved local copy to $exported" }
+    $statusId = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'sftp-saved-copy-status')
+    $observed = @{ Status = '(missing)' }
+    $savedPrefix = 'Saved local copy to '
+    try {
+        $null = Wait-Until 'the exported file is saved and reported' {
+            $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+            $status = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $statusId)
+            if (!$status) { return }
+            $observed.Status = $status.Current.Name
+            # The Shell may expand a short path or normalize its casing.
+            $observed.Status.StartsWith($savedPrefix, [StringComparison]::Ordinal) -and
+                [FixtureDialog]::SameFile($exported, $observed.Status.Substring($savedPrefix.Length))
+        }
+    } catch {
+        $exists = [IO.File]::Exists($exported)
+        $visible = [FixtureDialog]::DescribeWindows($app.Id)
+        throw "$_ Destination [$exported] exists [$exists]. Last status [$($observed.Status)]. Windows [$visible]."
+    }
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($exported)) -cne
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($copy))) {
         throw 'The exported copy differs from the selected saved version'
