@@ -15,6 +15,9 @@ $refreshed = [IO.File]::ReadAllBytes((Join-Path $State 'refreshed-copy'))
 $refreshed64 = [Convert]::ToBase64String($refreshed)
 $utf8 = [Text.UTF8Encoding]::new($false)
 $name = 'deploy [' + [char]0x96ea + '].sh'
+$notes = 'notes.txt'
+$listItem = [System.Windows.Automation.ControlType]::ListItem
+$selectionItem = [System.Windows.Automation.SelectionItemPattern]::Pattern
 
 function Click-Work([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
@@ -51,14 +54,27 @@ function Open-EditorDrawer {
     Run-Palette 'Open files here'
 }
 
-function Open-RemoteEditor {
-    Click-Work $name
+function Open-RemoteEditor([string]$FileName = $name) {
+    Click-Work $FileName
     Invoke-SftpEntryAction ('Preview text' + [char]0x2026)
     Click-Work 'Edit'
 }
 
+function Choose-SavedPath([string]$FileName) {
+    $item = Wait-Until 'the saved path is in the list' {
+        Find-Element "/shell directory/$FileName" $listItem
+    }
+    $item.GetCurrentPattern($selectionItem).Select()
+}
+
+function Open-LocalCopies {
+    Choose-SavedPath $name
+    Click-Work ('Local copies' + [char]0x2026)
+}
+
 function Select-SavedFile {
-    Click-Work "Open saved copies for /shell directory/$name"
+    Choose-SavedPath $name
+    Click-Work ('Open remote file' + [char]0x2026)
     $null = Wait-Until 'opening from the saved list lands in the working-copy selector' {
         Find-Element 'Saved VS Code copies' ([System.Windows.Automation.ControlType]::ComboBox)
     }
@@ -87,12 +103,23 @@ $app = Start-EditorFixture 'gui.log'
 try {
     $window = Wait-InputWindow
     Open-EditorDrawer
+    Open-RemoteEditor $notes
+    Click-Work 'Open in VS Code'
+    $notesCopy = Wait-Until 'the second remote path has its own saved copy' {
+        if (Test-Path -LiteralPath $trace) {
+            $path = [IO.File]::ReadAllText($trace)
+            if ([IO.Path]::GetFileName($path) -ceq $notes -and [IO.File]::Exists($path)) { $path }
+        }
+    }
+    Click-Work 'Back to editor'
+    Click-Work ('Discard draft' + [char]0x2026)
+    Click-Work 'Discard draft'
     Open-RemoteEditor
     Click-Work 'Open in VS Code'
     $copy = Wait-Until 'the VS Code launcher received a local working file' {
         if (Test-Path -LiteralPath $trace) {
             $path = [IO.File]::ReadAllText($trace)
-            if (Test-Path -LiteralPath $path -PathType Leaf) { $path }
+            if ($path -cne $notesCopy -and (Test-Path -LiteralPath $path -PathType Leaf)) { $path }
         }
     }
     if (![IO.Path]::GetFileName($copy).Equals($name) -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($copy)) -cne $original64) {
@@ -116,6 +143,7 @@ try {
     $now = [DateTime]::UtcNow
     [IO.File]::SetLastWriteTimeUtc($copy, $now.AddDays(-2))
     [IO.File]::SetLastWriteTimeUtc($other, $now.AddDays(-1))
+    [IO.File]::SetLastWriteTimeUtc($notesCopy, $now.AddDays(-3))
 
     Close-FixtureApp $app
     $app = $null
@@ -130,9 +158,46 @@ try {
         $item = Find-Element 'Filter saved file paths' ([System.Windows.Automation.ControlType]::Edit)
         if ($item -and $item.Current.HasKeyboardFocus) { $item }
     }
-    $paletteFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('^/shell dply')
-    $null = Wait-Until 'the saved copy is available before listing a remote directory' {
-        Find-Element "Browse local copies of /shell directory/$name" $button
+    $paletteFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('^/shell')
+    $null = Wait-Until 'both saved paths are available before listing a remote directory' {
+        (Find-Element "/shell directory/$name" $listItem) -and (Find-Element "/shell directory/$notes" $listItem)
+    }
+    Press-Key 9
+    $null = Wait-Until 'Tab takes focus to the most recent saved path' {
+        $item = Find-Element "/shell directory/$name" $listItem
+        $item -and $item.Current.HasKeyboardFocus
+    }
+    Press-Key 0x28
+    $null = Wait-Until 'the down arrow selects the second saved path' {
+        $item = Find-Element "/shell directory/$notes" $listItem
+        $item -and $item.GetCurrentPattern($selectionItem).Current.IsSelected
+    }
+    Press-Key 9
+    $null = Wait-Until 'Tab moves from the list to Local copies' {
+        $action = Find-Element ('Local copies' + [char]0x2026) $button
+        $action -and $action.Current.HasKeyboardFocus
+    }
+    $focusedWindow = Wait-Until 'the native action has a focused keyboard window' {
+        $target = [FixtureMessages]::FocusedWindow($window, $app.Id)
+        if ($target -ne [IntPtr]::Zero) { $target }
+    }
+    if (![FixtureMessages]::PostKey($focusedWindow, 0x100, 13) -or
+        ![FixtureMessages]::PostKey($focusedWindow, 0x101, 13)) {
+        throw 'Could not send Enter to the focused action'
+    }
+    try {
+        $null = Wait-Until 'Enter opens local copies for the keyboard-selected path' {
+            Find-Element "Review local copy $notesCopy" $button
+        }
+    } catch {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $visible = @($root.FindAll(
+            [System.Windows.Automation.TreeScope]::Descendants,
+            [System.Windows.Automation.Condition]::TrueCondition
+        ) | ForEach-Object { $_.Current.Name } | Where-Object {
+            $_ -match 'saved|Local copies|review|shell directory'
+        })
+        throw "$_ Saved-copy controls: $($visible -join ' | ')"
     }
     if ([IO.File]::ReadAllText($listingTrace) -cne $beforePalette) {
         throw 'Opening saved copies from the palette listed a remote directory'
@@ -163,16 +228,16 @@ try {
     $filter.GetCurrentPattern($filterValue).SetValue('^/missing')
     $null = Wait-Until 'a filter with no matches hides the saved file' {
         (Find-Element 'No matching saved files.') -and
-            !(Find-Element "Browse local copies of /shell directory/$name" $button)
+            !(Find-Element "/shell directory/$name" $listItem)
     }
     $filter.GetCurrentPattern($filterValue).SetValue('^/shell dply')
-    Click-Work "Browse local copies of /shell directory/$name"
+    Open-LocalCopies
     Click-Work 'Back to saved files'
     $null = Wait-Until 'returning to the file list keeps the filter' {
         $restoredFilter = Find-Element 'Filter saved file paths' ([System.Windows.Automation.ControlType]::Edit)
         $restoredFilter -and $restoredFilter.GetCurrentPattern($filterValue).Current.Value -ceq '^/shell dply'
     }
-    Click-Work "Browse local copies of /shell directory/$name"
+    Open-LocalCopies
     Click-Work "Review local copy $copy"
     $dot = [char]0xb7
     $null = Wait-Until 'the selected version is compared against its saved original' {

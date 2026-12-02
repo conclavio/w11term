@@ -535,7 +535,7 @@ From **Edit**, choose **Open in VS Code** to open a local working copy of an exi
 
 To resume after closing w11term, reopen the same remote file in **Edit** and choose **Recover VS Code copy…**. Pick from the registered copies for that file, ordered by modification time in the Windows time zone. Selecting a copy shows its local path. Choose **Review copy** when the authenticated SSH destination, remote path, and original remote bytes match.
 
-If you only remember the host, open **Files → More folder actions → Saved VS Code copies…**. The list groups new handoffs by remote file for the current authenticated SSH destination and shows the most recently modified copies first. Select a file to read its current contents and go straight to the copy selector. Earlier handoffs without an index entry are still available from **Recover VS Code copy…** on the remote file.
+If you only remember the host, open **Files → More folder actions → Saved VS Code copies…**. The list groups new handoffs by remote file for the current authenticated SSH destination and shows the most recently modified copies first. From the filter, press **Tab** to reach the paths and use **Up** and **Down** to select one. Tab to **Local copies…** or **Open remote file…** and press **Enter** to review its local versions or open the current remote text. Earlier handoffs without an index entry are still available from **Recover VS Code copy…** on the remote file.
 
 Use **Filter saved file paths** to search the loaded index, including entries beyond the first 64 results. For example, `^/etc dply !archive` finds saved files whose names match `dply` under `/etc` and excludes archive paths. Returning from **Local copies…** keeps the filter.
 

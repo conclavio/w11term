@@ -11,6 +11,7 @@ pub enum Action {
     Close(Arc<()>),
     Listed(Arc<()>, Result<Arc<Files>, String>),
     Filter(Arc<()>, String),
+    SelectFile(Arc<()>, String, Option<usize>),
     Open(Arc<()>, String),
     BrowseLocal(Arc<()>, String),
     BackFromLocal(Arc<()>),
@@ -54,6 +55,7 @@ pub(super) struct Panel {
     files: Option<Result<Arc<Files>, String>>,
     query: String,
     hits: SearchHits,
+    selected_file: Option<usize>,
     opening: bool,
     status: String,
     local: Option<LocalCopies>,
@@ -141,11 +143,14 @@ impl Panel {
                     .text_wrapping(TextWrapping::Wrap),
             ));
         }
+        let paths = StackPanel::new().spacing(6.0).keyed_children(rows);
         content.push(KeyedView::new(
             "paths",
-            ScrollViewer::new()
-                .max_height(330.0)
-                .content(StackPanel::new().spacing(4.0).keyed_children(rows)),
+            if self.local.is_some() {
+                ScrollViewer::new().max_height(330.0).content(paths)
+            } else {
+                paths
+            },
         ));
         let ticket = self.ticket.clone();
         ContentDialog::new()
@@ -190,60 +195,67 @@ impl Panel {
                         TextBlock::new().text("No matching saved files."),
                     ));
                 }
-                rows.extend(self.hits.indices.iter().map(|&index| {
-                    let (path, time) = &files.paths[index];
-                    let browse = Action::BrowseLocal(self.ticket.clone(), path.clone());
-                    let path = path.clone();
+                if !self.hits.indices.is_empty() {
                     let ticket = self.ticket.clone();
-                    let label = format!("Open saved copies for {path}");
-                    let local_label = format!("Browse local copies of {path}");
-                    let mut details = vec![KeyedView::new(
-                        "path",
-                        TextBlock::new()
-                            .text(&path)
-                            .text_wrapping(TextWrapping::Wrap),
-                    )];
-                    if let Some(time) = time {
-                        details.push(KeyedView::new(
-                            "modified",
-                            TextBlock::new().font_size(12.0).text(
-                                chrono::DateTime::<chrono::Local>::from(*time)
-                                    .format("%Y-%m-%d %H:%M %:z")
-                                    .to_string(),
+                    let query = self.query.clone();
+                    rows.push(KeyedView::new(
+                        format!("file-list-{}", self.query),
+                        ListView::new()
+                            .automation_name("Saved file paths")
+                            .selection_mode(ListViewSelectionMode::Single)
+                            .max_height(250.0)
+                            .selected_index(self.selected_file)
+                            .on_selection_changed(context.callback(move |index| {
+                                message(Action::SelectFile(ticket.clone(), query.clone(), index))
+                            }))
+                            .collection_slot(
+                                ListViewSlot::Items,
+                                self.hits.indices.iter().map(|&index| {
+                                    let (path, time) = &files.paths[index];
+                                    let details = StackPanel::new().spacing(2.0).children((
+                                        TextBlock::new()
+                                            .text(path)
+                                            .text_wrapping(TextWrapping::Wrap),
+                                        time.map_or_else(View::empty, |time| {
+                                            TextBlock::new()
+                                                .font_size(12.0)
+                                                .text(
+                                                    chrono::DateTime::<chrono::Local>::from(time)
+                                                        .format("%Y-%m-%d %H:%M %:z")
+                                                        .to_string(),
+                                                )
+                                                .into()
+                                        }),
+                                    ));
+                                    KeyedView::new(
+                                        path.as_str(),
+                                        ListViewItem::new().automation_name(path).content(details),
+                                    )
+                                }),
                             ),
-                        ));
-                    }
-                    KeyedView::new(
-                        label.as_str(),
-                        Grid::new()
-                            .columns([GridLength::STAR, GridLength::Auto])
+                    ));
+                    let button = |label: &str, action: fn(Arc<()>, String) -> Action| {
+                        let action = self
+                            .selected_path(files)
+                            .map(|path| action(self.ticket.clone(), path.to_owned()));
+                        Button::new()
+                            .is_enabled(action.is_some() && !self.opening)
+                            .on_click(context.callback(move |_| {
+                                action.clone().map_or(Message::ControlIdle, message)
+                            }))
+                            .content(label)
+                    };
+                    rows.push(KeyedView::new(
+                        "file-actions",
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(6.0)
                             .children((
-                                Button::new()
-                                    .automation_name(&label)
-                                    .horizontal_alignment(HorizontalAlignment::Stretch)
-                                    .horizontal_content_alignment(HorizontalAlignment::Stretch)
-                                    .is_enabled(!self.opening)
-                                    .on_click(context.callback(move |_| {
-                                        message(Action::Open(ticket.clone(), path.clone()))
-                                    }))
-                                    .content(
-                                        StackPanel::new().spacing(2.0).keyed_children(details),
-                                    ),
-                                Border::new()
-                                    .grid_column(1)
-                                    .padding(Thickness::new(6.0, 0.0, 0.0, 0.0))
-                                    .content(
-                                        Button::new()
-                                            .automation_name(&local_label)
-                                            .is_enabled(!self.opening)
-                                            .on_click(
-                                                context.callback(move |_| message(browse.clone())),
-                                            )
-                                            .content("Local copies…"),
-                                    ),
+                                button("Local copies…", Action::BrowseLocal),
+                                button("Open remote file…", Action::Open),
                             )),
-                    )
-                }));
+                    ));
+                }
                 if self.hits.total > self.hits.indices.len() {
                     rows.push(KeyedView::new(
                         "visible-count",
@@ -268,6 +280,16 @@ impl Panel {
         }
     }
 
+    fn selected_path<'a>(&self, files: &'a Files) -> Option<&'a str> {
+        let index = *self.hits.indices.get(self.selected_file?)?;
+        Some(&files.paths[index].0)
+    }
+
+    fn set_hits(&mut self, hits: SearchHits) {
+        self.selected_file = (!hits.indices.is_empty()).then_some(0);
+        self.hits = hits;
+    }
+
     fn can_open_file(&self, ticket: &Arc<()>, path: &str) -> bool {
         Arc::ptr_eq(&self.ticket, ticket)
             && !self.opening
@@ -276,12 +298,8 @@ impl Panel {
                 .files
                 .as_ref()
                 .and_then(|result| result.as_ref().ok())
-                .is_some_and(|files| {
-                    self.hits
-                        .indices
-                        .iter()
-                        .any(|&index| files.paths[index].0 == path)
-                })
+                .and_then(|files| self.selected_path(files))
+                == Some(path)
     }
 }
 
@@ -443,6 +461,7 @@ impl FileDrawer {
                     files: None,
                     query: String::new(),
                     hits: SearchHits::default(),
+                    selected_file: None,
                     opening: false,
                     status: String::new(),
                     local: None,
@@ -486,10 +505,10 @@ impl FileDrawer {
                     .as_mut()
                     .filter(|panel| Arc::ptr_eq(&panel.ticket, &ticket))
                 {
-                    panel.hits = result.as_ref().map_or_else(
+                    panel.set_hits(result.as_ref().map_or_else(
                         |_| SearchHits::default(),
                         |files| search_paths(files, &panel.query),
-                    );
+                    ));
                     panel.files = Some(result);
                 }
             }
@@ -501,10 +520,24 @@ impl FileDrawer {
                         && panel.query != query
                 }) {
                     if let Some(Ok(files)) = &panel.files {
-                        panel.hits = search_paths(files, &query);
+                        panel.set_hits(search_paths(files, &query));
                     }
                     panel.query = query;
                     panel.status.clear();
+                }
+            }
+            Action::SelectFile(ticket, query, index) => {
+                if let Some(panel) = self.recent_copies.as_mut().filter(|panel| {
+                    Arc::ptr_eq(&panel.ticket, &ticket)
+                        && panel.local.is_none()
+                        && panel.query == query
+                        && panel.selected_file != index
+                        && index.is_none_or(|index| index < panel.hits.indices.len())
+                }) {
+                    panel.selected_file = index;
+                    if !panel.opening {
+                        panel.status.clear();
+                    }
                 }
             }
             Action::BrowseLocal(ticket, path) => {

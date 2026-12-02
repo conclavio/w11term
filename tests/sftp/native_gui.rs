@@ -8864,6 +8864,7 @@ async fn native_sftp_vscode_recovers_working_copy_and_uploads_only_the_reviewed_
     fs::write(remote.path().join("listing-trace"), "").unwrap();
     let parent = remote.path().join("shell directory");
     fs::create_dir_all(&parent).unwrap();
+    fs::write(parent.join("notes.txt"), "another saved file\n").unwrap();
     let remote_path = parent.join("deploy [雪].sh");
     let original = "\u{feff}#!/bin/sh\r\nold command\nlast\r\n";
     let current = "\u{feff}#!/bin/sh\r\nold command\nlatest remote ending\r\n";
