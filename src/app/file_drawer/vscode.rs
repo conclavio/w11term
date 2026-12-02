@@ -68,41 +68,44 @@ impl Review {
                 })
                 .into();
         }
-        let mut text = self
-            .difference
-            .changes
-            .iter()
-            .map(|change| {
-                format!(
-                    "{} line {} · {}",
-                    change.edit.verb(),
-                    change.line,
-                    change.text
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        if self.difference.unaligned {
-            text.push_str(
-                "\nThe changed sections are too large to align. Lines are shown by file.",
-            );
-        }
-        if self.difference.limited {
-            text.push_str(
-                "\nAdditional changed lines are omitted. Use the editor to inspect the full draft.",
-            );
-        }
         ScrollViewer::new()
             .max_height(300.0)
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
             .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
-            .content(
-                TextBlock::new()
-                    .automation_name("Reviewed text differences")
-                    .is_text_selection_enabled(true)
-                    .text(text),
-            )
+            .content(difference_view(
+                &self.difference,
+                "Reviewed text differences",
+                TextWrapping::NoWrap,
+            ))
     }
+}
+
+pub(super) fn difference_view(difference: &Difference, name: &str, wrapping: TextWrapping) -> View {
+    let mut text = difference
+        .changes
+        .iter()
+        .map(|change| {
+            format!(
+                "{} line {} · {}",
+                change.edit.verb(),
+                change.line,
+                change.text
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if difference.unaligned {
+        text.push_str("\nThe changed sections are too large to align. Lines are shown by file.");
+    }
+    if difference.limited {
+        text.push_str("\nAdditional changed lines are omitted.");
+    }
+    TextBlock::new()
+        .automation_name(name)
+        .is_text_selection_enabled(true)
+        .text_wrapping(wrapping)
+        .text(text)
+        .into()
 }
 
 pub(super) enum MergeCandidate {
@@ -337,15 +340,7 @@ impl Recovery {
             return Review::read(path, TextDraft::new(&self.original), &self.original)
                 .map(MergeCandidate::Ready);
         }
-        let base = w11term::sftp::local_preview_text(
-            &draft.join(ORIGINAL_FILE),
-            &TransferCancel::default(),
-        )
-        .context("The original remote text is unavailable for this copy. Open the local copy in VS Code to merge your edits.")?;
-        ensure!(
-            sha256(base.as_bytes()) == record.original_sha256,
-            "The saved original does not match its recovery record. Open the local copy in VS Code to merge your edits."
-        );
+        let base = read_original(draft, &record)?;
         let saved = read_saved_copy(path, TextDraft::new(&base))?;
         MergeCandidate::prepare(&base, &self.original, &saved.contents())
             .context("Open the local copy in VS Code if the edits need a manual merge")
@@ -354,6 +349,17 @@ impl Recovery {
     fn registered_record(&self, draft: &Path) -> Result<RecoveryRecord> {
         registered_record(draft, &self.record.target_sha256, &self.record.filename)
     }
+}
+
+fn read_original(draft: &Path, record: &RecoveryRecord) -> Result<String> {
+    let original =
+        w11term::sftp::local_preview_text(&draft.join(ORIGINAL_FILE), &TransferCancel::default())
+            .context("The original remote text is unavailable for this copy")?;
+    ensure!(
+        sha256(original.as_bytes()) == record.original_sha256,
+        "The saved original does not match its recovery record"
+    );
+    Ok(original)
 }
 
 fn catalog(

@@ -48,6 +48,13 @@ impl LocalTarget {
         catalog(&self.directory, &self.digest, &self.filename, None)
     }
 
+    pub(in crate::app::file_drawer) fn compare(&self, path: &Path) -> Result<Difference> {
+        let (draft, record) = self.validate(path)?;
+        let original = read_original(draft, &record)?;
+        let saved = w11term::sftp::local_preview_text(path, &TransferCancel::default())?;
+        Ok(Difference::compare_files(&original, &saved))
+    }
+
     pub(in crate::app::file_drawer) fn reopen(&self, path: PathBuf) -> Result<()> {
         self.validate(&path)?;
         super::reopen(path)?;
@@ -72,7 +79,7 @@ impl LocalTarget {
         Ok(Some(selection.path))
     }
 
-    fn validate(&self, path: &Path) -> Result<()> {
+    fn validate<'a>(&self, path: &'a Path) -> Result<(&'a Path, RecoveryRecord)> {
         let draft = path
             .parent()
             .filter(|work| work.ends_with(WORK_DIRECTORY))
@@ -86,8 +93,10 @@ impl LocalTarget {
                     .is_some_and(|name| name == self.filename.as_str()),
             "Choose a registered copy for this SSH file"
         );
-        registered_record(draft, &self.digest, &self.filename)?;
-        Ok(())
+        Ok((
+            draft,
+            registered_record(draft, &self.digest, &self.filename)?,
+        ))
     }
 }
 
@@ -299,6 +308,55 @@ mod tests {
         fs::remove_file(draft.path().join(RECOVERY_RECORD))?;
         assert!(target.validate(&copy).is_err());
         assert!(target.catalog()?.copies.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn local_review_checks_the_original_and_compares_the_saved_bytes() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let peer = peer(22, "SHA256:host")?;
+        let remote = "/file.txt";
+        let original = "\u{feff}same text\r\nold line\r\n";
+        let recovery = Recovery::new(data.path(), &peer, remote, "file.txt", original)?;
+        let (draft, copy) = recovery.create("same text\nnew line\n")?;
+        let target = LocalTarget::new(data.path(), &peer, remote)?;
+        let diff = target.compare(&copy)?;
+        assert_eq!(
+            diff.changes
+                .iter()
+                .map(|change| change.text.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "[UTF-8 BOM] same text [CRLF]",
+                "old line [CRLF]",
+                "same text [LF]",
+                "new line [LF]",
+            ]
+        );
+
+        fs::write(&copy, original)?;
+        assert!(target.compare(&copy)?.changes.is_empty());
+        let baseline = draft.path().join(ORIGINAL_FILE);
+        fs::write(&baseline, "different original")?;
+        assert!(
+            target
+                .compare(&copy)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("does not match")
+        );
+        fs::remove_file(baseline)?;
+        assert!(
+            target
+                .compare(&copy)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("unavailable")
+        );
+        assert!(target.validate(&copy).is_ok());
+        assert_eq!(fs::read_to_string(&copy)?, original);
         Ok(())
     }
 

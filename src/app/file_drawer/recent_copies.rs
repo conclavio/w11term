@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::text_diff::Difference;
 use vscode::{
     Catalog,
     recent::{self, Files, LocalTarget},
@@ -11,13 +12,14 @@ pub enum Action {
     Listed(Arc<()>, Result<Arc<Files>, String>),
     Open(Arc<()>, String),
     BrowseLocal(Arc<()>, String),
-    BackToFiles(Arc<()>),
+    BackFromLocal(Arc<()>),
     UseLocal(Arc<()>, PathBuf, LocalWork),
     LocalReady(Arc<()>, Result<LocalUpdate, String>),
 }
 
 #[derive(Clone, Copy)]
 pub enum LocalWork {
+    Review,
     Open,
     Save,
 }
@@ -25,6 +27,7 @@ pub enum LocalWork {
 #[derive(Clone)]
 pub enum LocalUpdate {
     Listed(Arc<Catalog>),
+    Reviewed(Arc<Difference>),
     Opened,
     Saved(PathBuf),
     Cancelled,
@@ -35,6 +38,13 @@ struct LocalCopies {
     remote: String,
     target: Arc<LocalTarget>,
     catalog: Option<Arc<Catalog>>,
+    selected: Option<LocalSelection>,
+}
+
+struct LocalSelection {
+    path: PathBuf,
+    label: String,
+    difference: Option<Arc<Difference>>,
 }
 
 pub(super) struct Panel {
@@ -204,15 +214,20 @@ impl LocalCopies {
         context: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let ticket = self.ticket.clone();
+        let back = if self.selected.is_some() {
+            "Back to local copies"
+        } else {
+            "Back to saved files"
+        };
         let mut rows = vec![
             KeyedView::new(
                 "back",
                 Button::new()
                     .is_enabled(!opening)
                     .on_click(
-                        context.callback(move |_| message(Action::BackToFiles(ticket.clone()))),
+                        context.callback(move |_| message(Action::BackFromLocal(ticket.clone()))),
                     )
-                    .content("Back to saved files"),
+                    .content(back),
             ),
             KeyedView::new(
                 "remote-path",
@@ -221,6 +236,61 @@ impl LocalCopies {
                     .text_wrapping(TextWrapping::Wrap),
             ),
         ];
+        if let Some(selected) = &self.selected {
+            let open =
+                Action::UseLocal(self.ticket.clone(), selected.path.clone(), LocalWork::Open);
+            let save =
+                Action::UseLocal(self.ticket.clone(), selected.path.clone(), LocalWork::Save);
+            rows.push(KeyedView::new(
+                "version",
+                TextBlock::new().text(&selected.label),
+            ));
+            rows.push(KeyedView::new(
+                "local-options",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .children((
+                        Button::new()
+                            .automation_name(format!(
+                                "Open local copy {} in VS Code",
+                                selected.path.display()
+                            ))
+                            .is_enabled(!opening)
+                            .on_click(context.callback(move |_| message(open.clone())))
+                            .content("Open in VS Code"),
+                        Button::new()
+                            .automation_name(format!(
+                                "Save local copy {} as",
+                                selected.path.display()
+                            ))
+                            .is_enabled(!opening)
+                            .on_click(context.callback(move |_| message(save.clone())))
+                            .content("Save as…"),
+                    )),
+            ));
+            if let Some(difference) = &selected.difference {
+                rows.push(KeyedView::new(
+                    "review-label",
+                    TextBlock::new().text("Changes from the original SSH file"),
+                ));
+                rows.push(KeyedView::new(
+                    "difference",
+                    if difference.changes.is_empty() {
+                        TextBlock::new()
+                            .text("This copy matches its saved original.")
+                            .into()
+                    } else {
+                        vscode::difference_view(
+                            difference,
+                            "Local working-copy differences",
+                            TextWrapping::Wrap,
+                        )
+                    },
+                ));
+            }
+            return rows;
+        }
         if let Some(catalog) = &self.catalog {
             if catalog.copies.is_empty() {
                 rows.push(KeyedView::new(
@@ -229,34 +299,17 @@ impl LocalCopies {
                 ));
             }
             for copy in &catalog.copies {
-                let open =
-                    Action::UseLocal(self.ticket.clone(), copy.path.clone(), LocalWork::Open);
-                let save =
-                    Action::UseLocal(self.ticket.clone(), copy.path.clone(), LocalWork::Save);
-                let name = format!("Open local copy {} in VS Code", copy.path.display());
-                let save_name = format!("Save local copy {} as", copy.path.display());
+                let review =
+                    Action::UseLocal(self.ticket.clone(), copy.path.clone(), LocalWork::Review);
+                let name = format!("Review local copy {}", copy.path.display());
                 rows.push(KeyedView::new(
                     name.as_str(),
-                    Grid::new()
-                        .columns([GridLength::STAR, GridLength::Auto])
-                        .children((
-                            Button::new()
-                                .automation_name(&name)
-                                .horizontal_alignment(HorizontalAlignment::Stretch)
-                                .is_enabled(!opening)
-                                .on_click(context.callback(move |_| message(open.clone())))
-                                .content(format!("{} · Open in VS Code", copy.label)),
-                            Border::new()
-                                .grid_column(1)
-                                .padding(Thickness::new(6.0, 0.0, 0.0, 0.0))
-                                .content(
-                                    Button::new()
-                                        .automation_name(&save_name)
-                                        .is_enabled(!opening)
-                                        .on_click(context.callback(move |_| message(save.clone())))
-                                        .content("Save as…"),
-                                ),
-                        )),
+                    Button::new()
+                        .automation_name(&name)
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .is_enabled(!opening)
+                        .on_click(context.callback(move |_| message(review.clone())))
+                        .content(copy.label.clone()),
                 ));
             }
             if catalog.limited {
@@ -362,6 +415,7 @@ impl FileDrawer {
                     remote: path,
                     target: target.clone(),
                     catalog: None,
+                    selected: None,
                 });
                 queue_local(pane, generation, ticket, context, move || {
                     target
@@ -369,15 +423,16 @@ impl FileDrawer {
                         .map(|catalog| LocalUpdate::Listed(Arc::new(catalog)))
                 });
             }
-            Action::BackToFiles(ticket) => {
-                if let Some(panel) = self.recent_copies.as_mut().filter(|panel| {
-                    !panel.opening
-                        && panel
-                            .local
-                            .as_ref()
-                            .is_some_and(|local| Arc::ptr_eq(&local.ticket, &ticket))
-                }) {
-                    panel.local = None;
+            Action::BackFromLocal(ticket) => {
+                if let Some(panel) = self.recent_copies.as_mut().filter(|panel| !panel.opening)
+                    && let Some(local) = panel
+                        .local
+                        .as_mut()
+                        .filter(|local| Arc::ptr_eq(&local.ticket, &ticket))
+                {
+                    if local.selected.take().is_none() {
+                        panel.local = None;
+                    }
                     panel.status.clear();
                 }
             }
@@ -385,23 +440,47 @@ impl FileDrawer {
                 let Some(panel) = self.recent_copies.as_mut().filter(|panel| !panel.opening) else {
                     return Ok(());
                 };
-                let Some(local) = panel.local.as_ref().filter(|local| {
-                    Arc::ptr_eq(&local.ticket, &ticket)
-                        && local.catalog.as_ref().is_some_and(|catalog| {
-                            catalog.copies.iter().any(|entry| entry.path == copy)
-                        })
-                }) else {
+                let Some(local) = panel
+                    .local
+                    .as_mut()
+                    .filter(|local| Arc::ptr_eq(&local.ticket, &ticket))
+                else {
                     return Ok(());
                 };
+                match work {
+                    LocalWork::Review if local.selected.is_none() => {
+                        let Some(entry) = local.catalog.as_ref().and_then(|catalog| {
+                            catalog.copies.iter().find(|entry| entry.path == copy)
+                        }) else {
+                            return Ok(());
+                        };
+                        local.selected = Some(LocalSelection {
+                            path: copy.clone(),
+                            label: entry.label.clone(),
+                            difference: None,
+                        });
+                    }
+                    LocalWork::Open | LocalWork::Save
+                        if local
+                            .selected
+                            .as_ref()
+                            .is_some_and(|selected| selected.path == copy) => {}
+                    _ => return Ok(()),
+                }
                 let target = local.target.clone();
                 let owner = crate::input::window().map(|window| window.0 as usize);
                 panel.opening = true;
                 panel.status = match work {
+                    LocalWork::Review => "Comparing the saved version…",
                     LocalWork::Open => "Opening the local copy…",
                     LocalWork::Save => "Saving the local copy…",
                 }
                 .into();
                 queue_local(pane, self.generation, ticket, context, move || match work {
+                    LocalWork::Review => target
+                        .compare(&copy)
+                        .map(|difference| LocalUpdate::Reviewed(Arc::new(difference)))
+                        .context("Could not compare this saved copy"),
                     LocalWork::Open => target.reopen(copy).map(|()| LocalUpdate::Opened),
                     LocalWork::Save => {
                         let owner = owner.context("Window is not ready")?;
@@ -425,6 +504,12 @@ impl FileDrawer {
                 match result {
                     Ok(LocalUpdate::Listed(catalog)) => {
                         local.catalog = Some(catalog);
+                        panel.status.clear();
+                    }
+                    Ok(LocalUpdate::Reviewed(difference)) => {
+                        if let Some(selected) = &mut local.selected {
+                            selected.difference = Some(difference);
+                        }
                         panel.status.clear();
                     }
                     Ok(LocalUpdate::Opened) => {

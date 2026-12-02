@@ -537,9 +537,9 @@ To resume after closing w11term, reopen the same remote file in **Edit** and cho
 
 If you only remember the host, open **Files → More folder actions → Saved VS Code copies…**. The list groups new handoffs by remote file for the current authenticated SSH destination and shows the most recently modified copies first. Select a file to read its current contents and go straight to the copy selector. Earlier handoffs without an index entry are still available from **Recover VS Code copy…** on the remote file.
 
-If the remote file was removed, renamed, or has become unreadable, choose **Local copies…** beside that file. Pick a saved version by its Windows-local modification time and size to reopen it in VS Code. This uses the registered Windows working file and does not send an SFTP request.
+If the remote file was removed, renamed, or has become unreadable, choose **Local copies…** beside that file. Pick a saved version by its Windows-local modification time and size to see its changes against the SSH file captured at handoff. The review supports UTF-8 files up to 256 KiB and shows changes to the BOM and line endings.
 
-Choose **Save as…** beside a local version to export its exact saved bytes to a new Windows file. You can then open it in any editor. Export works without VS Code, leaves existing destination files in place, and keeps the same Windows security marking as an SFTP download.
+Choose **Open in VS Code** or **Save as…** from the selected version. Export copies the exact saved bytes to a new Windows file, keeps existing destinations intact, and applies the same Windows security marking as an SFTP download. The local review, open, and export actions work when the original remote file is unavailable. If the saved baseline is missing, export and reopen are still available.
 
 Copies made against older remote contents are marked **Remote file changed**. New handoffs keep the original remote text alongside the working copy in the local application data directory. Choose **Merge copy…** to combine separate edits and resolve overlaps inside w11term. Copies without the original text can be merged manually in VS Code using the displayed path. **Upload reviewed changes** checks the remote file again before replacing it.
 

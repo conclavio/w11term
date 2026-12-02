@@ -132,6 +132,13 @@ try {
     [IO.File]::Delete($remote)
     Invoke-SftpFolderAction ('Saved VS Code copies' + [char]0x2026)
     Click-Work "Browse local copies of /shell directory/$name"
+    Click-Work "Review local copy $copy"
+    $dot = [char]0xb7
+    $null = Wait-Until 'the selected version is compared against its saved original' {
+        (Text-In 'Local working-copy differences' "Removed line 2 $dot old command") -and
+            (Text-In 'Local working-copy differences' "Added line 2 $dot reviewed command") -and
+            !(Text-In 'Local working-copy differences' 'different newer edit')
+    }
     $exported = Join-Path $State 'recovered copy.sh'
     $save = "Save local copy $copy as"
     Click-Work $save
@@ -154,6 +161,12 @@ try {
     $null = Wait-Until 'the original local copy reopens even though the remote file is absent' {
         [IO.File]::ReadAllText($trace) -ceq $copy
     }
+    Click-Work 'Back to local copies'
+    Click-Work "Review local copy $other"
+    $null = Wait-Until 'switching versions refreshes the comparison' {
+        (Text-In 'Local working-copy differences' "Added line 2 $dot different newer edit") -and
+            !(Text-In 'Local working-copy differences' "Added line 2 $dot reviewed command")
+    }
     Click-Work "Open local copy $other in VS Code"
     $null = Wait-Until 'the next local copy reopens independently' {
         [IO.File]::ReadAllText($trace) -ceq $other
@@ -162,6 +175,7 @@ try {
         throw 'Using a local working copy contacted the remote file'
     }
     [IO.File]::WriteAllText($remote, "competing edit before recovery`n", $utf8)
+    Click-Work 'Back to local copies'
     Click-Work 'Back to saved files'
     Select-SavedFile
     Select-WorkingCopy $copy -Stale
