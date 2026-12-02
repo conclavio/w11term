@@ -299,4 +299,38 @@ mod tests {
         assert_eq!(group.parent_coverage(), Some(ParentCoverage::Partial));
         Ok(())
     }
+
+    #[test]
+    fn keeps_cgroup_memory_bytes_and_reclaim_counts_separate() -> Result<()> {
+        let memory = parse(
+            concat!(
+                "w11term-health-process-memory-v1\nVmRSS\t4\ncgroup.path\tL3dvcmtlcg==\n",
+                "cgroup.stat.pgmajfault\t0\ncgroup.stat.shmem\t2048\ncgroup.stat.file\t8192\n",
+                "cgroup.stat.kernel\t4096\ncgroup.stat.anon\t42\ncgroup.stat.anon\t999\n",
+                "cgroup.stat.sock\t18446744073709551616\ncgroup.stat.future_counter\t500\n",
+                "cgroup.stat.slab_reclaimable\t1024\ncgroup.stat.pgsteal\t12\nend\n",
+            )
+            .as_bytes(),
+        )?;
+        assert_eq!(
+            memory.resident().collect::<Vec<_>>(),
+            [("Resident (RSS)", 4096)]
+        );
+        let group = memory.cgroup.unwrap();
+        assert_eq!(
+            group.memory_breakdown().collect::<Vec<_>>(),
+            [
+                ("Anonymous memory", 42),
+                ("File cache including shared memory", 8192),
+                ("Kernel memory", 4096),
+                ("Shared memory and tmpfs", 2048),
+                ("Reclaimable slab", 1024),
+            ]
+        );
+        assert_eq!(
+            group.reclaim_counters().collect::<Vec<_>>(),
+            [("Major page faults", 0), ("Pages reclaimed", 12)]
+        );
+        Ok(())
+    }
 }

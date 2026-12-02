@@ -94,6 +94,17 @@ read_cgroup_pressure() {
     ' memory.pressure 2>/dev/null
 }
 
+read_cgroup_memory_stat() {
+    [ -f memory.stat ] || return 0
+    awk '
+        NR > 128 { exit }
+        NF == 2 && $1 ~ /^[a-z][a-z0-9_]*$/ && length($1) <= 48 &&
+            $2 ~ /^[0-9]+$/ && length($2) <= 20 && !seen[$1]++ {
+            printf "cgroup.stat.%s\t%s\n", $1, $2
+        }
+    ' memory.stat 2>/dev/null
+}
+
 read_cgroup_parents() (
     parent=$group
     depth=0
@@ -126,6 +137,7 @@ read_cgroup_on_mount() (
     sizes=$(read_cgroup_sizes cgroup current peak high max swap.current swap.max)
     events=$(read_cgroup_events) || events=
     pressure=$(read_cgroup_pressure) || pressure=
+    memory_stat=$(read_cgroup_memory_stat) || memory_stat=
     parents=$(printf 'cgroup.parents\tpartial')
     if [ "$actual_mount" = "$mount_id" ]; then
         parents=$(read_cgroup_parents 2>/dev/null)
@@ -135,7 +147,7 @@ read_cgroup_on_mount() (
     [ "$current_group" = "$group" ] && in_cgroup || exit 1
     encoded=$(printf '%s' "$group" | base64 2>/dev/null | tr -d '\n') || exit 1
     [ -n "$encoded" ] || exit 1
-    printf 'cgroup.path\t%s\n%s\n%s\n%s\n%s\n' "$encoded" "$sizes" "$events" "$pressure" "$parents"
+    printf 'cgroup.path\t%s\n%s\n%s\n%s\n%s\n%s\n' "$encoded" "$sizes" "$events" "$pressure" "$memory_stat" "$parents"
 )
 
 collect_cgroup_memory() (

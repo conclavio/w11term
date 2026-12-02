@@ -411,6 +411,10 @@ cgroup_mount_id() {
                 "memory.swap.current": "0\n",
                 "memory.events.local": "high 4\nmax 0\noom 2\noom_kill 0\nfuture_field 42\n",
                 "memory.events": "oom_kill 99\n",
+                "memory.stat": (
+                    "pgmajfault 0\nfile 4194304\nanon 7340032\nshmem 2097152\npgsteal 17\n"
+                    "anon 123\nfuture_value 42\nfile_dirty malformed\n"
+                ),
                 "memory.pressure": (
                     "some avg10=3.00 avg60=2.50 avg300=1.00 total=5000\n"
                     "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
@@ -420,6 +424,7 @@ cgroup_mount_id() {
             (leaf.parent / "memory.max").write_bytes(b"3145728\n")
             (leaf.parent / "memory.current").write_bytes(b"2097152\n")
             (leaf.parent / "memory.pressure").write_bytes(b"some avg10=99.00 avg60=0 avg300=0 total=99\n")
+            (leaf.parent / "memory.stat").write_bytes(b"anon 999\n")
             (root / "memory.max").write_bytes(b"1\n")
 
             def sample(
@@ -451,6 +456,9 @@ cgroup_mount_id() {
                 b"cgroup.event.oom": b"2", b"cgroup.event.oom_kill": b"0",
                 b"cgroup.pressure.some": b"avg10=3.00 avg60=2.50 avg300=1.00 total=5000",
                 b"cgroup.pressure.full": b"avg10=0.00 avg60=0.00 avg300=0.00 total=0",
+                b"cgroup.stat.pgmajfault": b"0", b"cgroup.stat.file": b"4194304",
+                b"cgroup.stat.anon": b"7340032", b"cgroup.stat.shmem": b"2097152",
+                b"cgroup.stat.pgsteal": b"17", b"cgroup.stat.future_value": b"42",
                 b"cgroup.parent": b"1", b"cgroup.parent.memory.current": b"2097152",
                 b"cgroup.parent.memory.max": b"3145728", b"cgroup.parents": b"mount-root",
             })

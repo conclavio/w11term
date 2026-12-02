@@ -28,6 +28,19 @@ function Click-ProcessView([string]$Name) {
     })
 }
 
+function Expand-ProcessView([string]$Name) {
+    $scroll = @{ scroll = $null }
+    $null = Wait-Until "'$Name' is in view" {
+        $item = Get-NativeExpanderElement $Name
+        if ($item -and $item.Current.IsOffscreen) {
+            Move-NativeControlIntoView $item $scroll
+        } elseif ($item) {
+            $item
+        }
+    }
+    Set-NativeExpansion $Name $true
+}
+
 function Filter-Processes([string]$Query) {
     $null = Wait-Until "process filter accepts '$Query'" {
         $field = Find-Element 'Filter processes' $editType
@@ -286,16 +299,7 @@ try {
     $null = Wait-Until 'the process memory reading identifies the cgroup' {
         Find-Element '/system.slice/test-worker.service'
     }
-    $cgroupScroll = @{ scroll = $null }
-    $null = Wait-Until 'the group memory control is in view' {
-        $group = Get-NativeExpanderElement 'Cgroup v2 memory'
-        if ($group -and $group.Current.IsOffscreen) {
-            Move-NativeControlIntoView $group $cgroupScroll
-        } elseif ($group) {
-            $group
-        }
-    }
-    Set-NativeExpansion 'Cgroup v2 memory' $true
+    Expand-ProcessView 'Cgroup v2 memory'
     $null = Wait-Until 'the selected process shows group usage, configured limits and local OOM counters' {
         (Find-Element '/system.slice/test-worker.service') -and
             (Find-Element 'Group memory used') -and (Find-Element '15.0 MiB') -and
@@ -313,16 +317,18 @@ try {
             (Find-Element "10 s 1.25%${dot}1 min 0.50%${dot}5 min 0.10%") -and
             (Find-Element "10 s 0.00%${dot}1 min 0.00%${dot}5 min 0.00%")
     }
-    $parentScroll = @{ scroll = $null }
-    $null = Wait-Until 'the parent limit control is in view' {
-        $parent = Get-NativeExpanderElement 'Parent cgroup limits'
-        if ($parent -and $parent.Current.IsOffscreen) {
-            Move-NativeControlIntoView $parent $parentScroll
-        } elseif ($parent) {
-            $parent
-        }
+    Expand-ProcessView 'Group memory breakdown'
+    $null = Wait-Until 'the group breakdown displays byte counters separately from reclaim event counts' {
+        (Find-Element 'Anonymous memory') -and (Find-Element '7.0 MiB') -and
+            (Find-Element 'File cache including shared memory') -and (Find-Element '5.0 MiB') -and
+            (Find-Element 'Kernel memory') -and (Find-Element '3.0 MiB') -and
+            (Find-Element 'Shared memory and tmpfs') -and (Find-Element '2.0 MiB') -and
+            (Find-Element 'Cumulative reclaim and fault counts') -and
+            (Find-Element 'Major page faults') -and (Find-Element '0') -and
+            (Find-Element 'Pages reclaimed') -and (Find-Element '17')
     }
-    Set-NativeExpansion 'Parent cgroup limits' $true
+    Set-NativeExpansion 'Group memory breakdown' $false
+    Expand-ProcessView 'Parent cgroup limits'
     $null = Wait-Until 'the inherited cap is visible when the selected group has an unlimited hard limit' {
         (Find-Element "Tightest visible parent cap 32.0 MiB${dot}/system.slice") -and
             (Find-Element 'Read through the visible mount root') -and

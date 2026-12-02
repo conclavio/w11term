@@ -2,6 +2,9 @@ use crate::ssh::health::ResourceStalls;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 
+mod stat;
+use stat::MemoryStat;
+
 const SIZES: [(&str, &str, bool); 6] = [
     ("memory.current", "Group memory used", false),
     ("memory.peak", "Group peak memory", false),
@@ -67,6 +70,7 @@ pub struct CgroupMemory {
     parents: Vec<ParentMemory>,
     parent_coverage: Option<ParentCoverage>,
     pub pressure: ResourceStalls,
+    stat: MemoryStat,
 }
 
 impl CgroupMemory {
@@ -91,6 +95,7 @@ impl CgroupMemory {
             parents: Vec::new(),
             parent_coverage: None,
             pressure: ResourceStalls::default(),
+            stat: MemoryStat::default(),
         })
     }
 
@@ -119,6 +124,8 @@ impl CgroupMemory {
             record_size(&mut parent.sizes, field, value)?;
         } else if let Some(scope) = field.strip_prefix("pressure.") {
             self.pressure.record(scope, value.split_ascii_whitespace());
+        } else if let Some(field) = field.strip_prefix("stat.") {
+            self.stat.record(field, value);
         } else if let Some(event) = field.strip_prefix("event.") {
             let index = EVENTS
                 .iter()
@@ -212,6 +219,14 @@ impl CgroupMemory {
 
     pub fn events(&self) -> impl Iterator<Item = (&'static str, u64)> + '_ {
         super::counters(&EVENTS, &self.events)
+    }
+
+    pub fn memory_breakdown(&self) -> impl Iterator<Item = (&'static str, u64)> + '_ {
+        self.stat.breakdown()
+    }
+
+    pub fn reclaim_counters(&self) -> impl Iterator<Item = (&'static str, u64)> + '_ {
+        self.stat.reclaim()
     }
 }
 
