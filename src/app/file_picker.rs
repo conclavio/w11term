@@ -497,7 +497,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             }),
                         ),
                         Kind::HealthProcessMemory => (
-                            w!("Choose SSH process memory report"),
+                            w!("Choose after SSH process memory report"),
                             Some(COMDLG_FILTERSPEC {
                                 pszName: w!("SSH process memory reports"),
                                 pszSpec: w!("*.json"),

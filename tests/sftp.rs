@@ -1271,7 +1271,7 @@ impl server::Handler for Peer {
                         "cgroup.parents\tmount-root\nend\n",
                     )
                 } else {
-                    "w11term-health-process-memory-v1\nVmRSS\t8192\nRssAnon\t4096\nend\n"
+                    "w11term-health-process-memory-v1\nVmRSS\t8192\nRssAnon\t4096\nVmSwap\t0\nend\n"
                 };
                 s.data(c, response.as_bytes().to_vec())?;
                 s.exit_status_request(c, 0)?;

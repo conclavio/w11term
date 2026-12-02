@@ -12,6 +12,7 @@ const PROBE: &str = concat!(
 const MAX_PROBE_BYTES: usize = 32 * 1024;
 
 mod cgroup;
+pub mod comparison;
 pub mod report;
 pub use cgroup::{CgroupMemory, LimitMargin, MemoryValue, ParentCoverage};
 const RESIDENT: [(&str, &str); 6] = [

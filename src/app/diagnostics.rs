@@ -928,6 +928,7 @@ impl TerminalApp {
             | Kind::HealthHistory
             | Kind::HealthOomEvidence
             | Kind::HealthProcessHandles
+            | Kind::HealthProcessMemory
             | Kind::HealthProcessStorageHistory
             | Kind::HealthLog => {
                 self.compare_saved_diagnostics(&before.artifact, &after.artifact, ctx);
@@ -936,7 +937,6 @@ impl TerminalApp {
             Kind::TriageComparisonBundle
             | Kind::HealthComparison
             | Kind::HealthHistoryComparison
-            | Kind::HealthProcessMemory
             | Kind::HealthProcessStorageComparison
             | Kind::HealthLogComparison
             | Kind::HealthLogTimeline => {
@@ -1117,6 +1117,9 @@ impl TerminalApp {
             }
             (Kind::HealthProcessHandles, [before], [after]) => {
                 self.compare_saved_health_handles([before.clone(), after.clone()], ctx)
+            }
+            (Kind::HealthProcessMemory, [before], [after]) => {
+                self.compare_saved_process_memory([before.clone(), after.clone()], ctx)
             }
             (Kind::HealthProcessStorageHistory, [before], [after]) => {
                 self.compare_saved_process_storage_histories([before.clone(), after.clone()], ctx)

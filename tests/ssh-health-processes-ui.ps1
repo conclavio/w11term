@@ -68,6 +68,18 @@ function Save-HandleReport([string]$Kind, [string]$Name = "$Kind.json", [switch]
     [IO.File]::ReadAllText($path) | ConvertFrom-Json
 }
 
+function Save-MemoryReport([string]$Path, [scriptblock]$WhileOpen = {}) {
+    Click-ProcessView ('Save process memory report' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save SSH process memory report'
+    & $WhileOpen
+    $null = Wait-Until 'enter the process memory report filename' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $Path) -or
+            [FixtureDialog]::SetFilename($dialog, $Path, 'ssh-process-memory-42.json')
+    }
+    $null = Wait-Until 'save the process memory report' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'process memory report was committed' { [IO.File]::Exists($Path) }
+}
+
 function Assert-WindowsSampleTime([string]$Timestamp) {
     if ($Timestamp -cnotmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2}$') {
         throw "Expected a timestamp with an explicit Windows offset, got $Timestamp"
@@ -338,15 +350,9 @@ try {
     Set-NativeExpansion 'Parent cgroup limits' $false
     Set-NativeExpansion 'Cgroup v2 memory' $false
     $memoryPath = Join-Path $State 'process-memory.json'
-    Click-ProcessView ('Save process memory report' + [char]0x2026)
-    $memoryDialog = Wait-OwnedDialog 'Save SSH process memory report'
-    [IO.File]::WriteAllText($memoryMode, 'resident')
-    $null = Wait-Until 'enter the process memory report filename' {
-        [FixtureDialog]::SetCommonDialogFilename($memoryDialog, $memoryPath) -or
-            [FixtureDialog]::SetFilename($memoryDialog, $memoryPath, 'ssh-process-memory-42.json')
+    Save-MemoryReport $memoryPath {
+        [IO.File]::WriteAllText($memoryMode, 'resident')
     }
-    $null = Wait-Until 'save the process memory report' { [FixtureDialog]::ClickButton($memoryDialog, 1) }
-    $null = Wait-Until 'process memory report was committed' { [IO.File]::Exists($memoryPath) }
     $memoryReport = [IO.File]::ReadAllText($memoryPath) | ConvertFrom-Json
     Assert-WindowsSampleTime $memoryReport.sampled_at
     $memoryTime = [DateTimeOffset]::Parse($memoryReport.sampled_at).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz')
@@ -363,6 +369,8 @@ try {
             !(Get-NativeExpanderElement 'Parent cgroup limits') -and
             !(Find-Element '/system.slice/test-worker.service')
     }
+    $afterMemoryPath = Join-Path $State 'process-memory-after.json'
+    Save-MemoryReport $afterMemoryPath
     [IO.File]::WriteAllText($memoryMode, 'changed')
     Click-ProcessView 'Refresh process memory'
     $null = Wait-Until 'a reused PID leaves the previous memory reading visible' {
@@ -718,6 +726,29 @@ try {
         (Find-Element 'Unlimited') -and (Find-Element '7.0 MiB') -and (Find-Element 'Major page faults') -and
             (Find-Element "10 s 0.00%${dot}1 min 0.00%${dot}5 min 0.00%") -and
             (Find-Element "Tightest visible parent cap 32.0 MiB${dot}/system.slice")
+    }
+    $pair = Control @('open-diagnostic','--window',"$windowId",'--kind','health-process-memory',
+        '--file',$memoryPath,'--compare-with',$afterMemoryPath)
+    if (!$pair.comparison) { throw 'The memory pair was not opened as a comparison' }
+    $null = Wait-Until 'the offline pair shows RSS growth and keeps a measured zero' {
+        (Find-Element 'SSH process memory comparison') -and
+            (Find-Element "Before 4.0 MiB${dot}After 8.0 MiB${dot}Change +4.0 MiB") -and
+            (Find-Element 'Private anonymous swap') -and
+            (Find-Element "Before 0 B${dot}After 0 B${dot}Change 0 B")
+    }
+    Expand-ProcessView 'Proportional and private memory'
+    $null = Wait-Until 'missing proportional memory shows as unavailable' {
+        Find-Element "Before 1.5 MiB${dot}After Unavailable"
+    }
+    (Wait-CheckBox 'Changes only' Off).Toggle()
+    $null = Wait-Until 'changes only drops unchanged zero and retains changed coverage' {
+        !(Find-Element 'Private anonymous swap') -and (Find-Element "Before 1.5 MiB${dot}After Unavailable")
+    }
+    Click-ProcessView 'Swap Before and After memory reports'
+    $minus = [char]0x2212
+    $null = Wait-Until 'swapping preserves the filter and reverses RSS growth and coverage' {
+        (Find-Element "Before 8.0 MiB${dot}After 4.0 MiB${dot}Change ${minus}4.0 MiB") -and
+            (Find-Element "Before Unavailable${dot}After 1.5 MiB") -and !(Find-Element 'Private anonymous swap')
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Visible text: $((Get-NativeTextLabels) -join ' | ')"
