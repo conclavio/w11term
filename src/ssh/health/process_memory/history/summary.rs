@@ -60,25 +60,25 @@ struct GroupSample {
 
 #[derive(Serialize)]
 pub struct GroupSeries {
-    path: CgroupPath,
+    pub(super) path: CgroupPath,
     pub memory: Series,
     pub swap: Series,
 }
 
 #[derive(Default, Serialize)]
 pub struct Series {
-    measured_buckets: usize,
-    first: Option<Point>,
-    peak: Option<Point>,
-    last: Option<Point>,
+    pub(super) measured_buckets: usize,
+    pub(super) first: Option<Point>,
+    pub(super) peak: Option<Point>,
+    pub(super) last: Option<Point>,
 }
 
 #[derive(Clone, Copy, Serialize)]
-struct Point {
+pub(super) struct Point {
     seconds: u64,
     #[serde(serialize_with = "stamp")]
     sampled_at: DateTime<FixedOffset>,
-    bytes: u64,
+    pub(super) bytes: u64,
 }
 
 impl History {
@@ -295,18 +295,21 @@ impl Series {
     }
 
     pub fn display(&self) -> String {
-        let show = |point: Option<Point>| {
-            point.map_or_else(
-                || "Unavailable".into(),
-                |point| format!("{} at +{} s", bytes(point.bytes), point.seconds),
-            )
-        };
         format!(
             "{} measured · First {} · Peak {} · Last {}",
             self.measured_buckets,
-            show(self.first),
-            show(self.peak),
-            show(self.last)
+            Point::display(self.first),
+            Point::display(self.peak),
+            Point::display(self.last)
+        )
+    }
+}
+
+impl Point {
+    pub(super) fn display(point: Option<Self>) -> String {
+        point.map_or_else(
+            || "Unavailable".into(),
+            |point| format!("{} at +{} s", bytes(point.bytes), point.seconds),
         )
     }
 }

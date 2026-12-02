@@ -10,6 +10,7 @@ use std::{
     path::Path,
 };
 
+pub mod comparison;
 pub mod summary;
 
 pub(crate) const KIND: &str = "w11term-ssh-process-memory-history";
@@ -38,6 +39,16 @@ impl History {
 
     pub fn buckets(&self) -> &[Option<Report>] {
         &self.buckets
+    }
+
+    pub fn coverage_label(&self) -> String {
+        format!(
+            "{} s · {} of {} samples · Every {} s",
+            self.recording_seconds,
+            self.buckets.iter().flatten().count(),
+            self.buckets.len(),
+            HISTORY_INTERVAL.as_secs()
+        )
     }
 
     pub fn first_reading(&self) -> &Report {

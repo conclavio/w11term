@@ -168,6 +168,10 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             health::process_memory::SUMMARY_HELP,
             health::process_memory::summarize_history,
         ),
+        health::process_memory::HISTORY_COMPARE_VERB => (
+            health::process_memory::HISTORY_COMPARE_HELP,
+            health::process_memory::compare_histories,
+        ),
         health::oom_bundle::PACK_VERB => (health::oom_bundle::PACK_HELP, health::oom_bundle::pack),
         health::oom_bundle::UNPACK_VERB => {
             (health::oom_bundle::UNPACK_HELP, health::oom_bundle::unpack)

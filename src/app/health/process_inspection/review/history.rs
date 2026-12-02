@@ -63,16 +63,9 @@ impl Review {
             .map_or("Current recording".into(), |path| path.to_string_lossy());
         let mut rows = identity_rows(&source, self.history.first_reading());
         let summary = self.history.summary();
-        let reading_count = summary.buckets.iter().flatten().count();
         rows.push(KeyedView::new(
             "coverage",
-            caption(&format!(
-                "{} s · {} of {} samples · Every {} s",
-                self.history.recording_seconds(),
-                reading_count,
-                summary.buckets.len(),
-                HISTORY_INTERVAL.as_secs()
-            )),
+            caption(&self.history.coverage_label()),
         ));
         let values = |read: fn(&Sample) -> Option<u64>| -> Vec<Option<u64>> {
             summary

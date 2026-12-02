@@ -4,6 +4,7 @@ use w11term::diagnostic_history::Kind as DiagnosticKind;
 
 mod compare;
 mod history;
+mod history_comparison;
 
 const TITLE: &str = "Saved SSH process memory";
 
@@ -13,6 +14,7 @@ pub enum Action {
     ExpandGroups(Arc<()>, bool),
     SelectSample(Arc<()>, usize),
     Compare(Arc<()>, compare::Action),
+    CompareHistories(Arc<()>, history_comparison::Action),
     SaveComparison(Arc<()>),
 }
 
@@ -24,12 +26,14 @@ pub enum Loaded {
     },
     Pair(Box<compare::Pair>),
     History(history::Review),
+    HistoryPair(Box<history_comparison::Pair>),
 }
 
 enum Source {
     Single(PathBuf),
     Pair(compare::Source),
     History(PathBuf),
+    HistoryPair([PathBuf; 2]),
 }
 
 impl Source {
@@ -38,6 +42,7 @@ impl Source {
             Self::Single(_) => TITLE,
             Self::Pair(_) => compare::TITLE,
             Self::History(_) => history::TITLE,
+            Self::HistoryPair(_) => history_comparison::TITLE,
         }
     }
 
@@ -50,6 +55,9 @@ impl Source {
             }),
             Self::Pair(paths) => compare::Pair::open(paths).map(Box::new).map(Loaded::Pair),
             Self::History(path) => history::Review::open(path).map(Loaded::History),
+            Self::HistoryPair(paths) => history_comparison::Pair::open(paths)
+                .map(Box::new)
+                .map(Loaded::HistoryPair),
         }
     }
 }
@@ -107,6 +115,7 @@ impl State {
                 Loaded::Single { .. } => TITLE,
                 Loaded::Pair(_) => compare::TITLE,
                 Loaded::History(history) => history.title(),
+                Loaded::HistoryPair(_) => history_comparison::TITLE,
             },
         }
     }
@@ -161,6 +170,10 @@ impl State {
                     pair.view(visit, ctx)
                 }
                 Loaded::History(history) => history.view(visit, ctx),
+                Loaded::HistoryPair(pair) => {
+                    actions = Some(pair.swap_button(visit, ctx));
+                    pair.view(visit, ctx)
+                }
             },
         };
         Grid::new()
@@ -236,6 +249,18 @@ impl TerminalApp {
             return false;
         }
         self.begin_saved_process_memory(Source::Pair(compare::Source::Files(paths)), ctx);
+        true
+    }
+
+    pub(in crate::app) fn compare_process_memory_histories(
+        &mut self,
+        paths: [PathBuf; 2],
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        if self.health.snapshot_ticket().is_some() {
+            return false;
+        }
+        self.begin_saved_process_memory(Source::HistoryPair(paths), ctx);
         true
     }
 
@@ -329,6 +354,18 @@ impl TerminalApp {
                     );
                 }
             }
+            (Action::CompareHistories(visit, action), Loaded::HistoryPair(pair))
+                if Arc::ptr_eq(active, &visit) =>
+            {
+                if pair.update(action) {
+                    let sides = pair.paths.each_ref().map(|path| vec![path.clone()]);
+                    self.remember_diagnostic_comparison(
+                        DiagnosticKind::HealthProcessMemoryHistory,
+                        sides,
+                        ctx,
+                    );
+                }
+            }
             _ => {}
         }
     }
@@ -362,8 +399,10 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         if let Ok(Some(loaded)) = &result {
-            self.diagnostic_control
-                .set_comparison(&ticket, matches!(loaded.as_ref(), Loaded::Pair(_)));
+            self.diagnostic_control.set_comparison(
+                &ticket,
+                matches!(loaded.as_ref(), Loaded::Pair(_) | Loaded::HistoryPair(_)),
+            );
         }
         self.diagnostic_control.finish(&ticket, &result);
         let Some(saved::ViewState::ProcessMemory(State::Loading {
@@ -393,6 +432,17 @@ impl TerminalApp {
                                 ctx,
                             );
                         }
+                    }
+                    Loaded::HistoryPair(pair) => {
+                        let kind = DiagnosticKind::HealthProcessMemoryHistory;
+                        for path in &pair.paths {
+                            self.remember_diagnostic(kind, [path.clone()], ctx);
+                        }
+                        self.remember_diagnostic_comparison(
+                            kind,
+                            pair.paths.each_ref().map(|path| vec![path.clone()]),
+                            ctx,
+                        );
                     }
                     Loaded::Pair(pair) => match &pair.source {
                         compare::Source::Files(paths) => {

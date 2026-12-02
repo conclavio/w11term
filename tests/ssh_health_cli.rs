@@ -44,6 +44,16 @@ fn memory_report(sampled_at: &str, fields: &str) -> Value {
     })
 }
 
+fn memory_history(recording_seconds: u64, buckets: &[Value]) -> Value {
+    json!({
+        "kind": "w11term-ssh-process-memory-history",
+        "schema_version": 1,
+        "recording_seconds": recording_seconds,
+        "bucket_seconds": 5,
+        "buckets": buckets,
+    })
+}
+
 fn memory_row<'a>(report: &'a Value, section: &str, metric: &str) -> &'a Value {
     let rows = &report["sections"]
         .as_array()
@@ -89,13 +99,7 @@ fn process_memory_history_distinguishes_peaks_gaps_and_group_changes() {
         "2026-11-01T01:00:13.250-08:00",
         "VmRSS\t2048\ncgroup.path\tL2I=\ncgroup.memory.current\t200",
     );
-    let history = json!({
-        "kind": "w11term-ssh-process-memory-history",
-        "schema_version": 1,
-        "recording_seconds": 15,
-        "bucket_seconds": 5,
-        "buckets": [first, peak, Value::Null, last],
-    });
+    let history = memory_history(15, &[first.clone(), peak.clone(), Value::Null, last]);
     let summarize = |args: &[&str]| run(dir, "summarize-ssh-process-memory-history", args);
     let path = dir.join("history.json");
     fs::write(&path, history.to_string()).unwrap();
@@ -145,6 +149,151 @@ fn process_memory_history_distinguishes_peaks_gaps_and_group_changes() {
         let output = summarize(&["history.json"]);
         assert_eq!(output.status.code(), Some(1), "{pointer}: {output:?}");
     }
+}
+
+#[test]
+fn process_memory_history_comparison_preserves_coverage_and_exact_group_scope() {
+    use w11term::ssh::health::process_memory::history::comparison::Comparison;
+
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let before = memory_history(
+        15,
+        &[
+            memory_report(
+                "2026-11-01T01:59:58.123-07:00",
+                "VmRSS\t1024\nPss\t0\ncgroup.path\tL2E=\ncgroup.memory.current\t100\ncgroup.memory.swap.current\t0",
+            ),
+            memory_report(
+                "2026-11-01T01:00:03.250-08:00",
+                "VmRSS\t4096\nPss\t2048\ncgroup.path\tL2E=\ncgroup.memory.current\t300",
+            ),
+            Value::Null,
+            memory_report(
+                "2026-11-01T01:00:13.250-08:00",
+                "VmRSS\t2048\ncgroup.path\tL2f/\ncgroup.memory.current\t200",
+            ),
+        ],
+    );
+    let mut after = memory_history(
+        10,
+        &[
+            memory_report(
+                "2026-11-02T01:00:00.125-08:00",
+                "VmRSS\t2048\ncgroup.path\tL2E=\ncgroup.memory.current\t120\ncgroup.memory.swap.current\t0",
+            ),
+            Value::Null,
+            memory_report(
+                "2026-11-02T01:00:10.125-08:00",
+                "VmRSS\t3072\ncgroup.path\tL2f+\ncgroup.memory.current\t500",
+            ),
+        ],
+    );
+    for report in after["buckets"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .filter(|report| !report.is_null())
+    {
+        report["process"]["start_time_ticks"] = json!(918);
+    }
+    let before_path = dir.join("before.json");
+    let after_path = dir.join("after.json");
+    fs::write(&before_path, before.to_string()).unwrap();
+    fs::write(&after_path, after.to_string()).unwrap();
+    let compare = |args: &[&str]| run(dir, "compare-ssh-process-memory-histories", args);
+    let parse = |result: Output| {
+        assert!(result.status.success(), "{result:?}");
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    let report = parse(compare(&["before.json", "after.json"]));
+    assert_eq!(
+        report["kind"],
+        "w11term-ssh-process-memory-history-comparison"
+    );
+    assert_eq!(report["same_endpoint"], true);
+    assert_eq!(report["same_recorded_identity"], false);
+    assert_eq!(report["before"]["buckets"][2], Value::Null);
+    assert_eq!(report["after"]["recording_seconds"], 10);
+    let rss = &report["metrics"][0]["series"];
+    assert_eq!(rss["measured_buckets"], json!([3, 2]));
+    assert_eq!(
+        rss["peak"]["before"]["sampled_at"],
+        "2026-11-01T01:00:03.250-08:00"
+    );
+    assert_eq!(rss["peak"]["after"]["seconds"], 10);
+    assert_eq!(
+        rss["peak"]["delta"],
+        json!({"unit": "bytes", "negative": true, "magnitude": 1048576})
+    );
+    assert_eq!(
+        rss["last"]["delta"],
+        json!({"unit": "bytes", "negative": false, "magnitude": 1048576})
+    );
+    assert_eq!(
+        report["metrics"][1]["series"]["first"]["before"]["bytes"],
+        0
+    );
+    assert_eq!(
+        report["metrics"][1]["series"]["first"]["delta"],
+        Value::Null
+    );
+    let groups = report["cgroups"].as_array().unwrap();
+    let group = |key: &str| {
+        groups
+            .iter()
+            .find(|group| group["path"]["base64"] == key)
+            .unwrap()
+    };
+    assert_eq!(groups.len(), 3);
+    assert_eq!(group("L2E=")["present"], json!([true, true]));
+    assert_eq!(group("L2E=")["swap"]["peak"]["delta"]["magnitude"], 0);
+    assert_eq!(group("L2f/")["path"]["text"], group("L2f+")["path"]["text"]);
+    assert_eq!(group("L2f/")["present"], json!([true, false]));
+    assert_eq!(group("L2f+")["present"], json!([false, true]));
+    assert_eq!(group("L2f/")["memory"]["peak"]["delta"], Value::Null);
+    let markdown = compare(&["before.json", "after.json", "--format", "markdown"]);
+    assert!(markdown.status.success(), "{markdown:?}");
+    assert!(
+        String::from_utf8(markdown.stdout)
+            .unwrap()
+            .contains("Peak** · Before 4.0 MiB at +5 s · After 3.0 MiB at +10 s · Change −1.0 MiB")
+    );
+
+    for report in after["buckets"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .filter(|report| !report.is_null())
+    {
+        report["endpoint"]["host"] = json!("another.test");
+    }
+    fs::write(&after_path, after.to_string()).unwrap();
+    let report = parse(compare(&["before.json", "after.json"]));
+    assert_eq!(report["same_endpoint"], false);
+    let equal_path: Vec<_> = report["cgroups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|group| group["path"]["base64"] == "L2E=")
+        .collect();
+    assert_eq!(equal_path.len(), 2);
+    assert_eq!(equal_path[0]["present"], json!([true, false]));
+    assert_eq!(equal_path[1]["present"], json!([false, true]));
+    assert!(
+        equal_path
+            .iter()
+            .all(|group| group["memory"]["peak"]["delta"].is_null())
+    );
+
+    let mut swapped = Comparison::open([&before_path, &after_path]).unwrap();
+    swapped.swap();
+    let mut json = Vec::new();
+    swapped.write_json(&mut json).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&json).unwrap(),
+        parse(compare(&["after.json", "before.json"]))
+    );
 }
 
 #[test]

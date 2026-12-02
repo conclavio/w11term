@@ -6,7 +6,7 @@ use w11term::ssh::health::process_memory::{
         Comparison,
         budget::{Budget, Metric},
     },
-    history::History,
+    history::{History, comparison::Comparison as HistoryComparison},
 };
 
 pub(crate) const VERB: &str = "compare-ssh-process-memory";
@@ -14,6 +14,8 @@ pub(crate) const HELP: &str = "w11term-cli compare-ssh-process-memory (BEFORE AF
 pub(crate) const CHECK_VERB: &str = "check-ssh-process-memory";
 pub(crate) const SUMMARY_VERB: &str = "summarize-ssh-process-memory-history";
 pub(crate) const SUMMARY_HELP: &str = "w11term-cli summarize-ssh-process-memory-history FILE [--format json|markdown] [--output-file PATH]";
+pub(crate) const HISTORY_COMPARE_VERB: &str = "compare-ssh-process-memory-histories";
+pub(crate) const HISTORY_COMPARE_HELP: &str = "w11term-cli compare-ssh-process-memory-histories BEFORE AFTER [--format json|markdown] [--output-file PATH]";
 pub(crate) const CHECK_HELP: &str = concat!(
     "w11term-cli check-ssh-process-memory (BEFORE AFTER | ARCHIVE) [--max-rss-increase-bytes N] ",
     "[--max-pss-increase-bytes N] [--max-cgroup-memory-increase-bytes N] ",
@@ -157,6 +159,39 @@ pub(crate) fn summarize_history(args: &[String], stdout: &mut dyn Write) -> Resu
         .split_first()
         .filter(|(path, _)| !path.is_empty() && !path.starts_with("--"))
         .context("Provide a saved SSH process memory history")?;
+    let (markdown, output_file) = history_output(flags, SUMMARY_VERB)?;
+    let history = History::open(Path::new(path))?;
+    offline::write_report(stdout, output_file, |output| {
+        if markdown {
+            history.write_summary_markdown(output)
+        } else {
+            history.write_summary_json(output)
+        }
+    })
+}
+
+pub(crate) fn compare_histories(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let [before, after, flags @ ..] = args else {
+        bail!("Provide Before and After SSH process memory histories");
+    };
+    ensure!(
+        [before, after]
+            .into_iter()
+            .all(|path| !path.is_empty() && !path.starts_with("--")),
+        "Provide Before and After SSH process memory histories"
+    );
+    let (markdown, output_file) = history_output(flags, HISTORY_COMPARE_VERB)?;
+    let comparison = HistoryComparison::open([before, after].map(Path::new))?;
+    offline::write_report(stdout, output_file, |output| {
+        if markdown {
+            comparison.write_markdown(output)
+        } else {
+            comparison.write_json(output)
+        }
+    })
+}
+
+fn history_output<'a>(flags: &'a [String], verb: &str) -> Result<(bool, Option<&'a str>)> {
     let mut flags = flags.iter().peekable();
     let mut format = None;
     let mut output_file = None;
@@ -164,7 +199,7 @@ pub(crate) fn summarize_history(args: &[String], stdout: &mut dyn Write) -> Resu
         let target = match flag.as_str() {
             "--format" => &mut format,
             "--output-file" => &mut output_file,
-            _ => bail!("unknown option {flag} for {SUMMARY_VERB}"),
+            _ => bail!("unknown option {flag} for {verb}"),
         };
         ensure!(target.is_none(), "specify {flag} only once");
         *target = Some(
@@ -179,12 +214,5 @@ pub(crate) fn summarize_history(args: &[String], stdout: &mut dyn Write) -> Resu
         Some("markdown") => true,
         Some(_) => bail!("--format requires json or markdown"),
     };
-    let history = History::open(Path::new(path))?;
-    offline::write_report(stdout, output_file, |output| {
-        if markdown {
-            history.write_summary_markdown(output)
-        } else {
-            history.write_summary_json(output)
-        }
-    })
+    Ok((markdown, output_file))
 }

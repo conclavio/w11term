@@ -1004,6 +1004,53 @@ try {
     $null = Wait-Until 'the GUI recording reopens offline from Recent files' {
         (Find-Element 'Saved SSH process memory history') -and (Find-Element "RSS history${dot}Peak 8.0 MiB")
     }
+
+    $afterHistoryPath = Join-Path $State 'process memory comparison after.json'
+    $afterHistory = [IO.File]::ReadAllText($uiMemoryHistory) | ConvertFrom-Json
+    $afterReading = $afterHistory.buckets[0].reading.Replace("VmRSS`t4096", "VmRSS`t9216")
+    $afterHistory.buckets[0].reading = $afterReading.Replace("cgroup.memory.current`t15728640", "cgroup.memory.current`t17825792")
+    $afterHistory.buckets[1].reading = $afterHistory.buckets[1].reading.Replace("VmRSS`t8192", "VmRSS`t6144")
+    [IO.File]::WriteAllText($afterHistoryPath, ($afterHistory | ConvertTo-Json -Depth 8))
+    Click-ProcessView 'Return to diagnostics overview'
+    Invoke-NativeMenuAction 'More diagnostic file actions' ('Compare saved diagnostics' + [char]0x2026)
+    foreach ($source in @(@{Title='Choose baseline diagnostic'; File=$gapHistory},
+                          @{Title='Choose after SSH process memory history'; File=$afterHistoryPath})) {
+        $historyPicker = Wait-OwnedDialog $source.Title
+        Enter-OpenDialogPath $historyPicker $source.File
+        $null = Wait-Until "submit $($source.Title)" { [FixtureDialog]::ClickButton($historyPicker, 1) }
+    }
+    $null = Wait-Until 'the paired histories distinguish higher peak RSS from lower ending RSS' {
+        (Find-Element 'SSH process memory history comparison') -and
+            (Find-Element "10 s${dot}2 of 3 samples${dot}Every 5 s") -and
+            (Find-Element "5 s${dot}2 of 2 samples${dot}Every 5 s") -and
+            (Find-Element "Before RSS history${dot}Peak 8.0 MiB") -and
+            (Find-Element "After RSS history${dot}Peak 9.0 MiB") -and
+            (Find-Element "Before 8.0 MiB at +10 s${dot}After 9.0 MiB at +0 s${dot}Change +1.0 MiB") -and
+            (Find-Element "Before 8.0 MiB at +10 s${dot}After 6.0 MiB at +5 s${dot}Change ${minus}2.0 MiB")
+    }
+    Expand-ProcessView 'Compare cgroup usage by path'
+    $null = Wait-Until 'matching groups show the measured change in usage' {
+        (Find-Element '/system.slice/test-worker.service') -and
+            (Find-Element "Before 15.0 MiB at +0 s${dot}After 17.0 MiB at +0 s${dot}Change +2.0 MiB")
+    }
+    Click-ProcessView 'Swap Before and After memory histories'
+    $swappedPeak = "Before 9.0 MiB at +0 s${dot}After 8.0 MiB at +10 s${dot}Change ${minus}1.0 MiB"
+    $null = Wait-Until 'swapping reverses the comparison and keeps the group section open' {
+        (Find-Element $swappedPeak) -and
+            (Find-Element "Before 17.0 MiB at +0 s${dot}After 15.0 MiB at +0 s${dot}Change ${minus}2.0 MiB")
+    }
+    Click-ProcessView 'Return to diagnostics overview'
+    $arrow = [char]0x2192
+    Click-ProcessView "Reopen comparison SSH process memory histories${dot}process memory comparison after.json $arrow process memory with gap.json"
+    $null = Wait-Until 'Recent comparisons remembers the swapped history order' { Find-Element $swappedPeak }
+    $historyPair = Control @('open-diagnostic','--window',"$windowId",'--kind','health-process-memory-history',
+        '--file',$gapHistory,'--compare-with',$afterHistoryPath)
+    if ($historyPair.kind -cne 'health-process-memory-history' -or !$historyPair.comparison) {
+        throw 'The control receipt did not identify the history comparison'
+    }
+    $null = Wait-Until 'the control request compares the histories in supplied order' {
+        (Find-Element "Before RSS history${dot}Peak 8.0 MiB") -and (Find-Element "After RSS history${dot}Peak 9.0 MiB")
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Visible text: $((Get-NativeTextLabels) -join ' | ')"
 } finally {

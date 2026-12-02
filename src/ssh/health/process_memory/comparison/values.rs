@@ -55,7 +55,7 @@ impl Row {
 #[derive(Clone, PartialEq, Serialize)]
 pub(in crate::ssh::health::process_memory) struct CgroupPath {
     pub(in crate::ssh::health::process_memory) text: String,
-    base64: String,
+    pub(in crate::ssh::health::process_memory) base64: String,
 }
 
 impl CgroupPath {
@@ -145,13 +145,16 @@ impl Observation {
 
 #[derive(Serialize)]
 #[serde(tag = "unit", rename_all = "kebab-case")]
-pub(super) enum Delta {
+pub(in crate::ssh::health::process_memory) enum Delta {
     Bytes { negative: bool, magnitude: u64 },
     PercentagePoints { value: f64 },
 }
 
 impl Delta {
-    fn bytes(values: [Option<u64>; 2], comparable: bool) -> Option<Self> {
+    pub(in crate::ssh::health::process_memory) fn bytes(
+        values: [Option<u64>; 2],
+        comparable: bool,
+    ) -> Option<Self> {
         match values {
             [Some(before), Some(after)] if comparable => Some(Self::Bytes {
                 negative: after < before,
@@ -170,7 +173,7 @@ impl Delta {
         }
     }
 
-    fn display(&self) -> String {
+    pub(in crate::ssh::health::process_memory) fn display(&self) -> String {
         match *self {
             Self::Bytes {
                 negative,
