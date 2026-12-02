@@ -3,7 +3,6 @@ use std::{collections::BTreeMap, ffi::OsStr};
 
 const VERSION: u8 = 1;
 const MAX_RECORDS: usize = 1024;
-const MAX_FILES: usize = 64;
 
 #[derive(Serialize, Deserialize)]
 struct Record {
@@ -20,7 +19,7 @@ pub(super) struct Registration {
 #[derive(Default)]
 pub struct Files {
     pub paths: Vec<(String, Option<SystemTime>)>,
-    pub limited: bool,
+    pub scan_limited: bool,
 }
 
 pub(in crate::app::file_drawer) struct LocalTarget {
@@ -155,10 +154,10 @@ pub(in crate::app::file_drawer) fn list(data: &Path, peer: &BookmarkPeer) -> Res
         "Invalid working-copy index directory"
     );
     let mut paths = BTreeMap::new();
-    let mut limited = false;
+    let mut scan_limited = false;
     for (index, entry) in fs::read_dir(directory)?.enumerate() {
         if index == MAX_RECORDS {
-            limited = true;
+            scan_limited = true;
             break;
         }
         let Ok(entry) = entry else { continue };
@@ -169,9 +168,10 @@ pub(in crate::app::file_drawer) fn list(data: &Path, peer: &BookmarkPeer) -> Res
     }
     let mut paths: Vec<_> = paths.into_iter().collect();
     paths.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    limited |= paths.len() > MAX_FILES;
-    paths.truncate(MAX_FILES);
-    Ok(Files { paths, limited })
+    Ok(Files {
+        paths,
+        scan_limited,
+    })
 }
 
 fn indexed_file(
@@ -287,7 +287,20 @@ mod tests {
                 (target.into(), Some(start))
             ]
         );
-        assert!(!files.limited);
+        assert!(!files.scan_limited);
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_registered_paths_past_the_default_visible_limit() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let peer = peer(22, "SHA256:host")?;
+        let drafts = (0..65)
+            .map(|index| save(data.path(), &peer, &format!("/work/{index}.txt")))
+            .collect::<Result<Vec<_>>>()?;
+        let files = list(data.path(), &peer)?;
+        assert_eq!(files.paths.len(), drafts.len());
+        assert!(!files.scan_limited);
         Ok(())
     }
 

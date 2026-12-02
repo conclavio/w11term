@@ -1,4 +1,5 @@
 use super::*;
+use command_palette::query::Query;
 use vscode::{
     Catalog,
     recent::{self, Files, LocalReview, LocalTarget},
@@ -9,6 +10,7 @@ pub enum Action {
     Show,
     Close(Arc<()>),
     Listed(Arc<()>, Result<Arc<Files>, String>),
+    Filter(Arc<()>, String),
     Open(Arc<()>, String),
     BrowseLocal(Arc<()>, String),
     BackFromLocal(Arc<()>),
@@ -50,9 +52,48 @@ struct LocalSelection {
 pub(super) struct Panel {
     ticket: Arc<()>,
     files: Option<Result<Arc<Files>, String>>,
+    query: String,
+    hits: SearchHits,
     opening: bool,
     status: String,
     local: Option<LocalCopies>,
+}
+
+const MAX_VISIBLE_FILES: usize = 64;
+
+#[derive(Default)]
+struct SearchHits {
+    indices: Vec<usize>,
+    total: usize,
+}
+
+fn search_paths(files: &Files, query: &str) -> SearchHits {
+    let pattern = Query::names_and_details(query);
+    if pattern.is_empty() {
+        return SearchHits {
+            indices: (0..files.paths.len().min(MAX_VISIBLE_FILES)).collect(),
+            total: files.paths.len(),
+        };
+    }
+    let mut ranked: Vec<_> = files
+        .paths
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (path, _))| {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            let rank = pattern.rank(name, &name.to_lowercase(), &path.to_lowercase())?;
+            Some((rank, index))
+        })
+        .collect();
+    ranked.sort_unstable();
+    SearchHits {
+        total: ranked.len(),
+        indices: ranked
+            .into_iter()
+            .take(MAX_VISIBLE_FILES)
+            .map(|(_, index)| index)
+            .collect(),
+    }
 }
 
 pub(super) struct Open {
@@ -77,6 +118,26 @@ impl Panel {
             self.file_rows(&mut rows, message, context);
         }
         let mut content = Vec::new();
+        if self.local.is_none()
+            && self
+                .files
+                .as_ref()
+                .is_some_and(|files| files.as_ref().is_ok_and(|files| !files.paths.is_empty()))
+        {
+            let ticket = self.ticket.clone();
+            content.push(KeyedView::new(
+                "filter",
+                TextBox::new()
+                    .automation_name("Filter saved file paths")
+                    .placeholder_text("Filter saved file paths")
+                    .is_enabled(!self.opening)
+                    .on_text_changed(
+                        context
+                            .callback(move |query| message(Action::Filter(ticket.clone(), query))),
+                    )
+                    .text(&self.query),
+            ));
+        }
         if !self.status.is_empty() {
             content.push(KeyedView::new(
                 "status",
@@ -128,8 +189,14 @@ impl Panel {
                         "empty",
                         TextBlock::new().text("No saved copies for this SSH connection."),
                     ));
+                } else if self.hits.total == 0 {
+                    rows.push(KeyedView::new(
+                        "no-matches",
+                        TextBlock::new().text("No matching saved files."),
+                    ));
                 }
-                rows.extend(files.paths.iter().map(|(path, time)| {
+                rows.extend(self.hits.indices.iter().map(|&index| {
+                    let (path, time) = &files.paths[index];
                     let browse = Action::BrowseLocal(self.ticket.clone(), path.clone());
                     let path = path.clone();
                     let ticket = self.ticket.clone();
@@ -182,11 +249,23 @@ impl Panel {
                             )),
                     )
                 }));
-                if files.limited {
+                if self.hits.total > self.hits.indices.len() {
+                    rows.push(KeyedView::new(
+                        "visible-count",
+                        TextBlock::new()
+                            .text(format!(
+                                "Showing {} of {} paths. Refine the filter to see more.",
+                                self.hits.indices.len(),
+                                self.hits.total
+                            ))
+                            .text_wrapping(TextWrapping::Wrap),
+                    ));
+                }
+                if files.scan_limited {
                     rows.push(KeyedView::new(
                         "limit",
                         TextBlock::new()
-                            .text("Use Recover VS Code copy from the file editor for other copies.")
+                            .text("The saved-copy scan reached its limit. For additional copies, use Recover VS Code copy from the file editor.")
                             .text_wrapping(TextWrapping::Wrap),
                     ));
                 }
@@ -202,7 +281,12 @@ impl Panel {
                 .files
                 .as_ref()
                 .and_then(|result| result.as_ref().ok())
-                .is_some_and(|files| files.paths.iter().any(|(saved, _)| saved == path))
+                .is_some_and(|files| {
+                    self.hits
+                        .indices
+                        .iter()
+                        .any(|&index| files.paths[index].0 == path)
+                })
     }
 }
 
@@ -358,6 +442,8 @@ impl FileDrawer {
                 self.recent_copies = Some(Panel {
                     ticket: ticket.clone(),
                     files: None,
+                    query: String::new(),
+                    hits: SearchHits::default(),
                     opening: false,
                     status: String::new(),
                     local: None,
@@ -401,7 +487,24 @@ impl FileDrawer {
                     .as_mut()
                     .filter(|panel| Arc::ptr_eq(&panel.ticket, &ticket))
                 {
+                    panel.hits = result.as_ref().map_or_else(
+                        |_| SearchHits::default(),
+                        |files| search_paths(files, &panel.query),
+                    );
                     panel.files = Some(result);
+                }
+            }
+            Action::Filter(ticket, query) => {
+                if let Some(panel) = self.recent_copies.as_mut().filter(|panel| {
+                    Arc::ptr_eq(&panel.ticket, &ticket)
+                        && panel.local.is_none()
+                        && !panel.opening
+                        && panel.query != query
+                }) && let Some(Ok(files)) = &panel.files
+                {
+                    panel.hits = search_paths(files, &query);
+                    panel.query = query;
+                    panel.status.clear();
                 }
             }
             Action::BrowseLocal(ticket, path) => {
@@ -655,4 +758,32 @@ fn queue_local(
         move |_| result(ticket, work().map_err(|error| format!("{error:#}"))),
         rejected,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_searches_past_the_first_page_and_preserves_remote_spelling() {
+        let mut files = Files {
+            paths: (0..70)
+                .map(|index| (format!("/var/current/report-{index}.txt"), None))
+                .collect(),
+            scan_limited: false,
+        };
+        let original = "/etc/production/deploy [雪].sh";
+        files.paths.push(("/etc/archive/deploy.sh".into(), None));
+        files.paths.push((original.into(), None));
+
+        let default = search_paths(&files, "");
+        assert_eq!(default.total, 72);
+        assert_eq!(default.indices, (0..MAX_VISIBLE_FILES).collect::<Vec<_>>());
+
+        let matches = search_paths(&files, "^/etc dply !archive");
+        assert_eq!(matches.total, 1);
+        assert_eq!(files.paths[matches.indices[0]].0, original);
+        assert_eq!(search_paths(&files, "雪").indices, matches.indices);
+        assert_eq!(search_paths(&files, "^/tmp").total, 0);
+    }
 }

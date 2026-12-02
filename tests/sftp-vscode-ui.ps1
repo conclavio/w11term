@@ -132,6 +132,22 @@ try {
     $wireBefore = [IO.File]::ReadAllText($wire)
     [IO.File]::Delete($remote)
     Invoke-SftpFolderAction ('Saved VS Code copies' + [char]0x2026)
+    $filterValue = [System.Windows.Automation.ValuePattern]::Pattern
+    $filter = Wait-Until 'saved paths can be filtered' {
+        Find-Element 'Filter saved file paths' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    $filter.GetCurrentPattern($filterValue).SetValue('^/missing')
+    $null = Wait-Until 'a filter with no matches hides the saved file' {
+        (Find-Element 'No matching saved files.') -and
+            !(Find-Element "Browse local copies of /shell directory/$name" $button)
+    }
+    $filter.GetCurrentPattern($filterValue).SetValue('^/shell dply')
+    Click-Work "Browse local copies of /shell directory/$name"
+    Click-Work 'Back to saved files'
+    $null = Wait-Until 'returning to the file list keeps the filter' {
+        $restoredFilter = Find-Element 'Filter saved file paths' ([System.Windows.Automation.ControlType]::Edit)
+        $restoredFilter -and $restoredFilter.GetCurrentPattern($filterValue).Current.Value -ceq '^/shell dply'
+    }
     Click-Work "Browse local copies of /shell directory/$name"
     Click-Work "Review local copy $copy"
     $dot = [char]0xb7
