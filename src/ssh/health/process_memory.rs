@@ -13,6 +13,8 @@ const MAX_PROBE_BYTES: usize = 32 * 1024;
 
 mod cgroup;
 pub mod comparison;
+pub mod history;
+mod record;
 pub mod report;
 pub use cgroup::{CgroupMemory, LimitMargin, MemoryValue, ParentCoverage};
 type Field = (&'static str, &'static str);

@@ -74,6 +74,80 @@ fn memory_check<'a>(report: &'a Value, metric: &str) -> &'a Value {
 }
 
 #[test]
+fn process_memory_history_distinguishes_peaks_gaps_and_group_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let first = memory_report(
+        "2026-11-01T01:59:58.123-07:00",
+        "VmRSS\t1024\nPss\t0\ncgroup.path\tL2E=\ncgroup.memory.current\t100\ncgroup.memory.swap.current\t0",
+    );
+    let peak = memory_report(
+        "2026-11-01T01:00:03.250-08:00",
+        "VmRSS\t4096\nPss\t2048\ncgroup.path\tL2E=\ncgroup.memory.current\t300",
+    );
+    let last = memory_report(
+        "2026-11-01T01:00:13.250-08:00",
+        "VmRSS\t2048\ncgroup.path\tL2I=\ncgroup.memory.current\t200",
+    );
+    let history = json!({
+        "kind": "w11term-ssh-process-memory-history",
+        "schema_version": 1,
+        "recording_seconds": 15,
+        "bucket_seconds": 5,
+        "buckets": [first, peak, Value::Null, last],
+    });
+    let summarize = |args: &[&str]| run(dir, "summarize-ssh-process-memory-history", args);
+    let path = dir.join("history.json");
+    fs::write(&path, history.to_string()).unwrap();
+    let output = summarize(&["history.json"]);
+    assert!(output.status.success(), "{output:?}");
+    let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(summary["buckets"][2], Value::Null);
+    assert_eq!(summary["resident"]["measured_buckets"], 3);
+    assert_eq!(summary["resident"]["first"]["bytes"], 1048576);
+    assert_eq!(summary["resident"]["peak"]["bytes"], 4194304);
+    assert_eq!(summary["resident"]["peak"]["seconds"], 5);
+    assert_eq!(
+        summary["resident"]["peak"]["sampled_at"],
+        peak["sampled_at"]
+    );
+    assert_eq!(
+        summary["resident"]["first"]["sampled_at"],
+        first["sampled_at"]
+    );
+    assert_eq!(summary["resident"]["last"]["bytes"], 2097152);
+    assert_eq!(summary["resident"]["last"]["seconds"], 15);
+    assert_eq!(summary["proportional"]["first"]["bytes"], 0);
+    assert_eq!(summary["proportional"]["measured_buckets"], 2);
+    assert_eq!(summary["buckets"][3]["pss_bytes"], Value::Null);
+    assert_eq!(summary["cgroups"][0]["path"]["base64"], "L2E=");
+    assert_eq!(summary["cgroups"][0]["memory"]["peak"]["bytes"], 300);
+    assert_eq!(summary["cgroups"][0]["swap"]["last"]["bytes"], 0);
+    assert_eq!(summary["cgroups"][1]["path"]["text"], "/b");
+    assert_eq!(summary["cgroups"][1]["memory"]["first"]["seconds"], 15);
+    assert_eq!(summary["cgroups"][1]["swap"]["peak"], Value::Null);
+
+    let markdown = summarize(&["history.json", "--format", "markdown"]);
+    assert!(markdown.status.success(), "{markdown:?}");
+    let text = String::from_utf8(markdown.stdout).unwrap();
+    assert!(text.contains("Peak 4.0 MiB at +5 s") && text.contains("+10 s · No reading"));
+
+    for (pointer, replacement) in [
+        ("/recording_seconds", json!(16)),
+        ("/recording_seconds", json!(5)),
+        ("/buckets/3/process/start_time_ticks", json!(918)),
+        ("/buckets/3/endpoint/host", json!("another.test")),
+        ("/buckets/3/stale", json!(true)),
+    ] {
+        let mut invalid = history.clone();
+        *invalid.pointer_mut(pointer).unwrap() = replacement;
+        fs::write(&path, invalid.to_string()).unwrap();
+        let output = summarize(&["history.json"]);
+        assert_eq!(output.status.code(), Some(1), "{pointer}: {output:?}");
+    }
+}
+
+#[test]
 fn process_memory_archive_keeps_both_readings_after_the_sources_move() {
     let directory = tempfile::tempdir().unwrap();
     let dir = directory.path();

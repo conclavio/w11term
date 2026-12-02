@@ -53,13 +53,13 @@ impl Row {
 }
 
 #[derive(Clone, PartialEq, Serialize)]
-pub(super) struct CgroupPath {
-    text: String,
+pub(in crate::ssh::health::process_memory) struct CgroupPath {
+    pub(in crate::ssh::health::process_memory) text: String,
     base64: String,
 }
 
 impl CgroupPath {
-    pub(super) fn new(path: &[u8]) -> Self {
+    pub(in crate::ssh::health::process_memory) fn new(path: &[u8]) -> Self {
         Self {
             text: safe_text(&String::from_utf8_lossy(path)),
             base64: STANDARD.encode(path),

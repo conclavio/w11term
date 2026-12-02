@@ -137,6 +137,54 @@ function Test-ControlMemorySnapshots([uint64]$RemotePane, [uint64]$Generation, [
         $budget.checks[0].observed_increase -ne 4194304) {
         throw 'The two captured files did not produce the expected offline RSS budget result'
     }
+    $trace = Join-Path $fixture 'process-memory-trace'
+    $historyPath = Join-Path $State 'process memory history.json'
+    [IO.File]::WriteAllText($trace, '')
+    [IO.File]::WriteAllText($mode, 'full')
+    $start = [Diagnostics.ProcessStartInfo]::new($Cli)
+    $start.Arguments = @(
+        '--pid', "$($app.Id)", 'ssh-process-memory-record', '--pane', "$RemotePane",
+        '--connection-generation', "$Generation", '--process-pid', '42', '--process-start-ticks', '7',
+        '--seconds', '5', '--output-file', ('"' + $historyPath + '"')
+    ) -join ' '
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $record = [Diagnostics.Process]::Start($start)
+    try {
+        $stdout = $record.StandardOutput.ReadToEndAsync()
+        $stderr = $record.StandardError.ReadToEndAsync()
+        $null = Wait-Until 'first process memory sample' {
+            [IO.File]::ReadAllText($trace).Contains('full')
+        }
+        [IO.File]::WriteAllText($mode, 'resident')
+        $busy = & $Cli --pid $app.Id ssh-health-record --pane $RemotePane --seconds 5 | ConvertFrom-Json
+        if ($LASTEXITCODE -eq 0 -or $busy.ok -or $busy.error -notmatch 'already recording') {
+            throw 'Another Health recording started during the memory capture'
+        }
+        $null = Wait-Until 'process memory recording finishes' {
+            $record.HasExited -and $stdout.IsCompleted -and $stderr.IsCompleted
+        }
+        $reply = $stdout.GetAwaiter().GetResult() | ConvertFrom-Json
+        if ($record.ExitCode -ne 0 -or !$reply.ok -or $reply.result.pane -ne $RemotePane -or
+            $reply.result.connection_generation -ne $Generation -or
+            ![FixtureDialog]::SameFile($reply.result.report_path, $historyPath)) {
+            throw "Unexpected process memory recording receipt (exit $($record.ExitCode)): $($stdout.GetAwaiter().GetResult()) $($stderr.GetAwaiter().GetResult())"
+        }
+    } finally {
+        if (!$record.HasExited) { $record.Kill(); $record.WaitForExit() }
+        $record.Dispose()
+    }
+    $history = [IO.File]::ReadAllText($historyPath) | ConvertFrom-Json
+    $summary = & $Cli summarize-ssh-process-memory-history $historyPath | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $history.recording_seconds -ne 5 -or $history.buckets.Count -ne 2 -or
+        $summary.kind -cne 'w11term-ssh-process-memory-history-summary' -or
+        $summary.resident.measured_buckets -ne 2 -or $summary.resident.first.bytes -ne 4194304 -or
+        $summary.resident.last.bytes -ne 8388608 -or $summary.resident.peak.seconds -ne 5 -or
+        $null -ne $summary.buckets[1].cgroup) {
+        throw 'The process memory recording did not preserve both readings and the changed RSS'
+    }
     if (!(Sessions | Where-Object id -eq $ActivePane).active -or
         !(Find-Element 'Select a connected Linux SSH pane') -or
         (Control @('get-text','--pane',"$RemotePane")).text -cne $text) {

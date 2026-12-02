@@ -164,6 +164,10 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             health::process_memory::HELP,
             health::process_memory::compare_files,
         ),
+        health::process_memory::SUMMARY_VERB => (
+            health::process_memory::SUMMARY_HELP,
+            health::process_memory::summarize_history,
+        ),
         health::oom_bundle::PACK_VERB => (health::oom_bundle::PACK_HELP, health::oom_bundle::pack),
         health::oom_bundle::UNPACK_VERB => {
             (health::oom_bundle::UNPACK_HELP, health::oom_bundle::unpack)

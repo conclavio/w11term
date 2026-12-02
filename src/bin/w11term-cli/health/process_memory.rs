@@ -1,14 +1,19 @@
 use super::{check_exit_code, offline};
 use anyhow::{Context, Result, bail, ensure};
 use std::{io::Write, path::Path, process::ExitCode};
-use w11term::ssh::health::process_memory::comparison::{
-    Comparison,
-    budget::{Budget, Metric},
+use w11term::ssh::health::process_memory::{
+    comparison::{
+        Comparison,
+        budget::{Budget, Metric},
+    },
+    history::History,
 };
 
 pub(crate) const VERB: &str = "compare-ssh-process-memory";
 pub(crate) const HELP: &str = "w11term-cli compare-ssh-process-memory (BEFORE AFTER | ARCHIVE) [--format json|markdown] [--changes-only | --archive] [--output-file PATH]";
 pub(crate) const CHECK_VERB: &str = "check-ssh-process-memory";
+pub(crate) const SUMMARY_VERB: &str = "summarize-ssh-process-memory-history";
+pub(crate) const SUMMARY_HELP: &str = "w11term-cli summarize-ssh-process-memory-history FILE [--format json|markdown] [--output-file PATH]";
 pub(crate) const CHECK_HELP: &str = concat!(
     "w11term-cli check-ssh-process-memory (BEFORE AFTER | ARCHIVE) [--max-rss-increase-bytes N] ",
     "[--max-pss-increase-bytes N] [--max-cgroup-memory-increase-bytes N] ",
@@ -145,4 +150,41 @@ pub(crate) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<Exi
     let report = comparison.check(&budgets)?;
     offline::write_report(stdout, output_file, |output| report.write(output))?;
     Ok(check_exit_code(report.outcome))
+}
+
+pub(crate) fn summarize_history(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let (path, flags) = args
+        .split_first()
+        .filter(|(path, _)| !path.is_empty() && !path.starts_with("--"))
+        .context("Provide a saved SSH process memory history")?;
+    let mut flags = flags.iter().peekable();
+    let mut format = None;
+    let mut output_file = None;
+    while let Some(flag) = flags.next() {
+        let target = match flag.as_str() {
+            "--format" => &mut format,
+            "--output-file" => &mut output_file,
+            _ => bail!("unknown option {flag} for {SUMMARY_VERB}"),
+        };
+        ensure!(target.is_none(), "specify {flag} only once");
+        *target = Some(
+            flags
+                .next_if(|value| !value.is_empty() && !value.starts_with("--"))
+                .with_context(|| format!("{flag} requires a value"))?
+                .as_str(),
+        );
+    }
+    let markdown = match format {
+        None | Some("json") => false,
+        Some("markdown") => true,
+        Some(_) => bail!("--format requires json or markdown"),
+    };
+    let history = History::open(Path::new(path))?;
+    offline::write_report(stdout, output_file, |output| {
+        if markdown {
+            history.write_summary_markdown(output)
+        } else {
+            history.write_summary_json(output)
+        }
+    })
 }

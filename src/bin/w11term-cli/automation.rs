@@ -23,7 +23,10 @@ pub(super) fn parse(
     );
     let command_detail = matches!(verb, "get-command" | "wait-command");
     let running_output = matches!(verb, "get-running-output" | "wait-running-output");
-    let process_recording = matches!(verb, "ssh-descriptor-record" | "ssh-process-storage-record");
+    let process_recording = matches!(
+        verb,
+        "ssh-descriptor-record" | "ssh-process-storage-record" | "ssh-process-memory-record"
+    );
     let process_diagnostic = process_recording || verb == "ssh-process-memory-snapshot";
     let mut cols = None;
     let mut rows = None;
@@ -954,7 +957,10 @@ pub(super) fn parse(
             output_file: output_file.map(|file| file.path),
             oom_evidence_file,
         },
-        "ssh-descriptor-record" | "ssh-process-storage-record" | "ssh-process-memory-snapshot" => {
+        "ssh-descriptor-record"
+        | "ssh-process-storage-record"
+        | "ssh-process-memory-snapshot"
+        | "ssh-process-memory-record" => {
             let pane = pane
                 .filter(|pane| *pane > 0)
                 .context("provide a positive --pane ID")?;
@@ -977,6 +983,14 @@ pub(super) fn parse(
                     output_file,
                 },
                 "ssh-descriptor-record" => Request::SshDescriptorRecord {
+                    pane,
+                    seconds: seconds()?,
+                    connection_generation,
+                    process_pid,
+                    process_start_ticks,
+                    output_file,
+                },
+                "ssh-process-memory-record" => Request::SshProcessMemoryRecord {
                     pane,
                     seconds: seconds()?,
                     connection_generation,
@@ -1591,7 +1605,11 @@ mod tests {
             "--process-start-ticks",
             "9000",
         ];
-        for verb in ["ssh-descriptor-record", "ssh-process-storage-record"] {
+        for verb in [
+            "ssh-descriptor-record",
+            "ssh-process-storage-record",
+            "ssh-process-memory-record",
+        ] {
             assert_eq!(
                 serde_json::to_value(invoke(verb, &args).unwrap()).unwrap(),
                 serde_json::json!({
