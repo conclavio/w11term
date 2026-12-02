@@ -321,7 +321,7 @@ try {
     $null = [IO.Directory]::CreateDirectory($restoreParent)
     function Choose-TimelineRestoreFolder {
         $folderPicker = Wait-OwnedDialog 'Choose a folder for the SSH log timeline'
-        Select-DialogItem $folderPicker 'native timeline imports'
+        Select-DialogItem $folderPicker 'native timeline imports' -IncludeOffscreen
         $null = Wait-Until 'restore under the chosen folder' { [FixtureDialog]::ClickButton($folderPicker, 1) }
     }
 
