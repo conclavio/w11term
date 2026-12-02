@@ -37,6 +37,18 @@ function Find-Reading([string]$Name, [string]$Value) {
     $index -ge 0 -and $index + 1 -lt $labels.Count -and $labels[$index + 1] -ceq $Value
 }
 
+function Test-DisplayedBundle([string]$Expected) {
+    # The file picker can return a different spelling of the same Windows path.
+    $suffix = '\' + [IO.Path]::GetFileName($Expected)
+    foreach ($label in Get-NativeTextLabels) {
+        if ($label.EndsWith($suffix, [StringComparison]::OrdinalIgnoreCase) -and
+            [FixtureDialog]::SameFile($Expected, $label)) {
+            return $true
+        }
+    }
+    return $false
+}
+
 function Click-OomControl([string]$Name) {
     $scroll = @{ scroll = $null }
     Invoke-Button (Wait-Until "enabled '$Name'" {
@@ -428,15 +440,19 @@ try {
             (Find-Element ('After first dump' + $dot + 'Memory usage 48.0 MiB / 48.0 MiB' + $dot + 'Kernel failcnt 15'))
     }
     Click-OomControl 'Open After OOM journal line 1'
-    $null = Wait-Until 'the After reading opens the correct bundled journal' {
-        (Find-Element 'Opened at line 1') -and (Find-Element $autoBundle) -and
-            (Read-DisplayedHealthLog $window) -like '*memory: usage 49152kB, limit 49152kB, failcnt 15*'
+    $null = Wait-Until 'the After link opens the correct bundle at line 1' {
+        (Find-Element 'Opened at line 1') -and (Test-DisplayedBundle $autoBundle)
+    }
+    $null = Wait-Until 'the After journal contains the original cgroup reading' {
+        (Read-DisplayedHealthLog $window) -like '*memory: usage 49152kB, limit 49152kB, failcnt 15*'
     }
     Click-OomControl 'Return to SSH OOM evidence comparison'
     Click-OomControl 'Open Before OOM journal line 5'
-    $null = Wait-Until 'the Before group opens its own original line' {
-        (Find-Element 'Opened at line 5') -and (Find-Element $bundle) -and
-            (Read-DisplayedHealthLog $window) -like '*Killed process 891*'
+    $null = Wait-Until 'the Before link opens the correct bundle at line 5' {
+        (Find-Element 'Opened at line 5') -and (Test-DisplayedBundle $bundle)
+    }
+    $null = Wait-Until 'the Before journal contains the original victim record' {
+        (Read-DisplayedHealthLog $window) -like '*Killed process 891*'
     }
     Click-OomControl 'Return to SSH OOM evidence comparison'
     Click-OomControl 'Swap Before and After OOM evidence'
@@ -446,7 +462,7 @@ try {
     }
     Click-OomControl 'Open Before OOM journal line 5'
     $null = Wait-Until 'the swapped Before link follows the correct journal' {
-        (Find-Element 'Opened at line 5') -and (Find-Element $autoBundle)
+        (Find-Element 'Opened at line 5') -and (Test-DisplayedBundle $autoBundle)
     }
     Click-OomControl 'Return to SSH OOM evidence comparison'
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
