@@ -53,22 +53,17 @@ pub(super) fn scan_complete(storage: &ProcessStorage, partial: bool) -> bool {
     !partial && storage.baseline_partial == Some(false)
 }
 
-pub(super) struct RateEvidence {
-    pub(super) value: u64,
-    pub(super) lower_bound: bool,
-}
-
 pub(super) fn rate_evidence(
     processes: &Processes,
     name: &str,
     direction: StorageDirection,
-) -> Option<RateEvidence> {
+) -> Option<MeasuredValue> {
     let (rows, storage, partial) = sample(processes)?;
     let mut group = Group::default();
     for entry in rows.entries.iter().filter(|entry| entry.name == name) {
         group.add(entry);
     }
-    Some(RateEvidence {
+    Some(MeasuredValue {
         value: group.rate(direction)?,
         lower_bound: !scan_complete(storage, partial) || !group.fully_measured(),
     })

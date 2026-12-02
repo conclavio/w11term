@@ -1048,6 +1048,8 @@ Saving a snapshot while the **Storage I/O** sort is active also captures its pro
 
 Use `check-ssh-health` with `--max-process-read-increase-bps` or `--max-process-write-increase-bps` to enforce an allowed rate increase for a named process group using two saved snapshots or a comparison archive. [SSH Health checks](CONTROL.md#check-saved-ssh-health-snapshot-budgets)
 
+Open **Process major page faults** in a saved snapshot to rank measured PIDs. In a comparison, the section groups by exact process name and shows the measured coverage on both sides. Use `--max-process-major-fault-increase-per-second 'worker=0.625'` to check a group from the CLI. [SSH Health checks](CONTROL.md#check-saved-ssh-health-snapshot-budgets)
+
 Choose **Save SSH Health history…** beside **Last sampled** to export the last two minutes of chart data as JSON. The `w11term-ssh-health-history` report includes the verified SSH endpoint, a stale flag, and 24 five-second buckets ordered oldest to newest. Each bucket identifies its age relative to the latest interval. Sampled buckets include the last accepted timestamp with its Windows offset and the chart peaks for CPU, RAM, swap, pressure, network, and block I/O. A bucket with no sample has `null` peaks. The report freezes when the Save dialog opens.
 
 Rolling and timed Health histories preserve observed kernel OOM increases. In **Inspect interval**, select a bucket marked with OOM kills or use **Jump to last OOM increase**. The saved count and sample window are available offline. From a matching connected SSH pane, use **Kernel journal for this OOM increase** to open that window on the recorded boot.

@@ -827,6 +827,16 @@ try {
     $before.previous_sampled_at = '2026-01-15T07:29:00+00:00'
     $snapshot.sampled_at = '2026-07-15T06:30:00+00:00'
     $snapshot.previous_sampled_at = '2026-07-15T06:29:00+00:00'
+    $before.memory | Add-Member -Force -NotePropertyName activity -NotePropertyValue @{swap_in_millipages_per_second = 0}
+    $snapshot.memory | Add-Member -Force -NotePropertyName activity -NotePropertyValue @{swap_in_millipages_per_second = 450}
+    $before.processes = @{
+        state = 'complete'; cpu_baseline_partial = $false
+        entries = @(@{pid = 42; name = 'compile worker'; resident_bytes = 0; major_millifaults_per_second = 125})
+    }
+    $snapshot.processes = @{
+        state = 'complete'; cpu_baseline_partial = $false
+        entries = @(@{pid = 402; name = 'compile worker'; resident_bytes = 0; major_millifaults_per_second = 750})
+    }
     foreach ($source in @(@{Path=$winterFile; Sample=$before}, @{Path=$summerFile; Sample=$snapshot})) {
         [IO.File]::WriteAllText($source.Path, (ConvertTo-Json -InputObject $source.Sample -Depth 16))
     }
@@ -836,6 +846,10 @@ try {
     $opened = Control @('open-diagnostic','--window',"$windowId",'--kind','health-snapshot','--file',$winterFile)
     $null = Wait-Until 'a standalone snapshot converts its on-disk UTC timestamp to local time' {
         Find-Element "Sampled $winter"
+    }
+    Set-NativeExpansion 'Process major page faults' $true
+    $null = Wait-Until 'the saved process rate is shown for its original PID' {
+        (Find-Element 'compile worker (PID 42)') -and (Find-Element '0.125 faults/s')
     }
     $opened = Control @('open-diagnostic','--window',"$windowId",'--kind','health-snapshot','--file',$winterFile,'--compare-with',$summerFile)
     if ($opened.kind -cne 'health-snapshot' -or -not $opened.comparison) { throw 'The control receipt did not identify the comparison' }
@@ -847,6 +861,17 @@ try {
             (Find-Element "Available${dot}Before 6.0 MiB${dot}After 8.0 MiB${dot}Change +2.0 MiB")
     }
     $null = Wait-Until 'the comparison distinguishes a missing network sample' { Find-Element "Before 1 interface${dot}After Unavailable" }
+    Set-NativeExpansion 'Memory' $true
+    $null = Wait-Until 'the host comparison shows the increase from a measured zero' {
+        (Find-Element 'Swap in') -and (Find-Element "Before 0.000 pages/s${dot}After 0.450 pages/s${dot}Change +0.450 pages/s")
+    }
+    Set-NativeExpansion 'Memory' $false
+    Set-NativeExpansion 'Process major page faults' $true
+    $null = Wait-Until 'the comparison groups fault readings across different PIDs' {
+        (Find-Element 'compile worker') -and
+            ((Get-NativeTextLabels) -like '*Before 0.125 faults/s*After 0.750 faults/s*Change +0.625 faults/s*')
+    }
+    Set-NativeExpansion 'Process major page faults' $false
     Set-NativeExpansion 'Network' $true
     $null = Wait-Until 'the comparison retains the last known interface rate' { Find-Element 'eth0' }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Comparing snapshots started a terminal session' }
@@ -931,7 +956,9 @@ try {
         "Available${dot}Before 6.0 MiB${dot}After 8.0 MiB${dot}Change +2.0 MiB",
         "RX${dot}Before 2.0 KiB/s${dot}After Unavailable",
         'Swap total',
-        '## Processes'
+        '## Processes',
+        '## Process major page faults',
+        "Before 0.125 faults/s${dot}After 0.750 faults/s${dot}Change +0.625 faults/s"
     )) {
         if (!$markdown.Contains($line)) { throw "Missing comparison report text '$line'" }
     }

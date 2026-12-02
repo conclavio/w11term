@@ -13,6 +13,7 @@ pub use check::{Budget, Metric, Outcome, Report as CheckReport};
 mod compare;
 pub mod history;
 mod markdown;
+mod process_faults;
 mod process_storage;
 pub use super::process_io::StorageDirection;
 
@@ -175,6 +176,9 @@ enum Processes {
 #[derive(Deserialize)]
 struct ProcessRows {
     entries: Vec<Process>,
+    // The existing field describes the same baseline scan used for major faults.
+    #[serde(rename = "cpu_baseline_partial")]
+    baseline_partial: Option<bool>,
     storage_io: Option<ProcessStorage>,
 }
 
@@ -209,6 +213,12 @@ struct Process {
     cpu_tenths_percent: Option<u64>,
     major_millifaults_per_second: Option<u64>,
     storage_io: Option<ProcessStorageRates>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MeasuredValue {
+    value: u64,
+    lower_bound: bool,
 }
 
 pub struct Document {
@@ -390,6 +400,7 @@ impl Snapshot {
             self.network(),
             self.processes(),
         ];
+        sections.extend(process_faults::section(&self.processes));
         sections.extend(process_storage::section(&self.processes));
         Ok(Document {
             header: self.header()?,
@@ -613,14 +624,9 @@ impl Snapshot {
                     || "CPU unavailable".into(),
                     |usage| format!("{}.{}% CPU", usage / 10, usage % 10),
                 );
-                let mut summary = format!("{cpu} · {} resident", bytes(process.resident_bytes));
-                if let Some(rate) = process.major_millifaults_per_second {
-                    let faults = super::memory_activity::Metric::MajorFaults.format(rate);
-                    summary.push_str(&format!(" · {faults} (major)"));
-                }
                 (
                     format!("{} (PID {})", display(&process.name), process.pid),
-                    summary,
+                    format!("{cpu} · {} resident", bytes(process.resident_bytes)),
                 )
             }),
         )

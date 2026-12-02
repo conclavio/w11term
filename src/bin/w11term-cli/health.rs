@@ -24,7 +24,8 @@ pub(super) const CHECK_VERB: &str = "check-ssh-health";
 pub(super) const CHECK_HELP: &str = concat!(
     "w11term-cli check-ssh-health (BEFORE AFTER | COMPARISON) [--max-cpu-increase-pp N] ",
     "[--max-memory-drop-mib N] [--max-io-full-increase-pp N] ",
-    "[--max-process-read-increase-bps NAME=N] [--max-process-write-increase-bps NAME=N] [--output-file PATH]\n",
+    "[--max-process-read-increase-bps NAME=N] [--max-process-write-increase-bps NAME=N] ",
+    "[--max-process-major-fault-increase-per-second NAME=N] [--output-file PATH]\n",
     "Specify at least one limit. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
 );
 pub(super) const CHECK_HISTORY_VERB: &str = "check-ssh-health-history";
@@ -124,21 +125,38 @@ pub(super) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<Exi
             "--max-process-write-increase-bps" => Some(StorageDirection::Write),
             _ => None,
         };
-        if let Some(direction) = direction {
+        if direction.is_some() || flag == "--max-process-major-fault-increase-per-second" {
+            let format = if direction.is_some() {
+                "NAME=BYTES"
+            } else {
+                "NAME=RATE"
+            };
             let value = flags
                 .next()
-                .with_context(|| format!("{flag} requires NAME=BYTES"))?;
+                .with_context(|| format!("{flag} requires {format}"))?;
             let (name, maximum) = value
                 .rsplit_once('=')
                 .filter(|(name, _)| !name.is_empty())
-                .with_context(|| format!("{flag} requires NAME=BYTES"))?;
-            let metric = Metric::ProcessStorageIncrease {
-                name: name.into(),
-                direction,
+                .with_context(|| format!("{flag} requires {format}"))?;
+            let (metric, maximum) = if let Some(direction) = direction {
+                let rate = maximum
+                    .parse::<u64>()
+                    .with_context(|| format!("{flag} requires a nonnegative integer byte rate"))?;
+                (
+                    Metric::ProcessStorageIncrease {
+                        name: name.into(),
+                        direction,
+                    },
+                    rate,
+                )
+            } else {
+                let rate = history::parse_thousandths(maximum)
+                    .with_context(|| format!("Invalid {flag}"))?;
+                (
+                    Metric::ProcessMajorFaultIncrease { name: name.into() },
+                    rate,
+                )
             };
-            let maximum = maximum
-                .parse::<u64>()
-                .with_context(|| format!("{flag} requires a nonnegative integer byte rate"))?;
             ensure!(
                 budgets.iter().all(|budget| budget.metric != metric),
                 "specify {flag} only once for each process"

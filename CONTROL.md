@@ -2042,11 +2042,15 @@ Add `--compare-with AFTER` to either command to compare two saved SSH logs offli
 
 Use `w11term-cli compare-ssh-health BEFORE AFTER` to compare saved snapshots from the command line. One self-contained comparison file is also accepted as input. The default output is Markdown. Add `--changes-only` to keep just changed readings and coverage changes, or use `--format json` to create a self-contained file for the viewer. Use `--output-file PATH` to save to a new file.
 
+The **Memory** section compares saved host swap-in, swap-out, and major page fault rates. **Process major page faults** ranks the measured process groups by the largest rate seen on either side. A group combines the processes with that exact name, with coverage shown for each snapshot. A partial rate is labeled **At least** and the comparison gives a delta only when both scans and matching groups are complete. In a single snapshot, the section ranks measured PIDs.
+
 #### Check saved SSH Health snapshot budgets
 
 Run `w11term-cli check-ssh-health BEFORE AFTER` with one or more of `--max-cpu-increase-pp N`, `--max-memory-drop-mib N`, and `--max-io-full-increase-pp N` to enforce regression budgets. A single self-contained comparison file also works. CPU checks aggregate utilization. Memory checks the loss of available memory. I/O checks the increase in the 10-second full-stall average. Percentage-point limits accept up to two decimals. Memory limits use whole MiB.
 
 For process storage I/O, collect both snapshots with `ssh-health-snapshot --process-io` or save them while the **Storage I/O** sort is active. Use `--max-process-read-increase-bps 'worker name=1048576'` or `--max-process-write-increase-bps 'worker name=524288'`. Each limit uses whole bytes per second and sums all processes whose name exactly matches, including case. Repeat a flag for another process. A lower After rate counts as zero increase.
+
+For major page faults, collect process readings with `ssh-health-snapshot --processes` or save a live snapshot while SSH Health is sampling processes. Use `--max-process-major-fault-increase-per-second 'worker name=0.625'` to check the group’s fault rate increase. The inclusive limit takes up to three decimal places. The JSON report expresses it in millifaults per second.
 
 For a process budget to pass, both reports need complete scans of the processes visible to the SSH account and a measured rate for every matching process. An absent group, missing interval, or partial Before reading leaves the budget inconclusive. A partial After rate can prove an exceedance when its measured increase already exceeds the limit. Process checks include the exact name in `process`. When applicable, `before_lower_bound` or `after_lower_bound` marks a reported group sum as a lower bound and `minimum_observed` gives the increase established by a complete Before reading and a partial After reading.
 
