@@ -2513,6 +2513,14 @@ Each checked metric needs at least two measured intervals in both histories. Use
 
 The command exits **0** when all checks pass, **2** when a qualified increase exceeds a limit, and **1** when the result is inconclusive or an error occurs. A qualified failure still returns **2** if another metric is inconclusive. The versioned JSON report includes the basis-point limits and increases, peak intervals and local timestamps, sample counts, and reasons for inconclusive measurements. Use `--output-file PATH` to save the report to a new file, including a report that records a failed or inconclusive budget.
 
+#### Check saved memory activity budgets
+
+In an SSH Health history comparison, choose **Memory** and expand **Memory activity budgets**. Enter limits for peak swap in, swap out, or major page fault rates. The panel shows both peaks and their measured interval counts. Swapping Before and After recalculates the result with the same limits. **Save memory activity budget report…** exports the check as JSON.
+
+Use `--max-swap-in-increase-pages-per-second N`, `--max-swap-out-increase-pages-per-second N`, or `--max-major-fault-increase-per-second N` with two histories or a comparison archive. These are inclusive limits on the rise in the observed peak. Limits accept nonnegative decimals with up to three fractional digits. A lower After peak counts as zero increase. A measured zero counts toward `--min-samples`, and a missing rate does not. Compare similar workloads and capture windows, especially when using histories from different machines.
+
+The optional `memory_activity_checks` array reports each limit, observed increase, and peak in `millipages_per_second` for swap and `millifaults_per_second` for major faults. The same exit status rules apply when combining them with other limits.
+
 #### Check saved disk timing budgets
 
 In an SSH Health history comparison, choose **Disk I/O**, select a device measurement, and expand **Disk timing budgets**. Enter one or more limits to see the measured peaks, sample counts, and result. Swapping Before and After recalculates the result using the same limits. Selecting another device starts a fresh draft. Choose **Save disk timing budget report…** to export the displayed check as JSON.

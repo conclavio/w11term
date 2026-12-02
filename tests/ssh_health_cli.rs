@@ -1341,6 +1341,115 @@ fn handles_sparse_and_stale_history_without_passing_an_unqualified_budget() {
 }
 
 #[test]
+fn checks_memory_activity_budgets_with_exact_units_and_metric_coverage() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let times = ["2026-11-01T08:59:45Z", "2026-11-01T08:59:50Z"];
+    let capture = |rates: [(u64, Option<u64>, u64); 2]| {
+        let peaks = rates.map(|(swap_in, swap_out, faults)| {
+            let mut sample = history_peaks(20, 0, 1);
+            sample["memory"]["activity"] = json!({
+                "swap_in_millipages_per_second": swap_in,
+                "swap_out_millipages_per_second": swap_out,
+                "major_millifaults_per_second": faults,
+            });
+            sample
+        });
+        history(22, times, peaks)
+    };
+    let before = capture([(125, Some(0), 0), (100, Some(0), 100)]);
+    let mut after = capture([(500, Some(0), 820), (400, None, 500)]);
+    write(&dir.join("before.json"), &before);
+    write(&dir.join("after.json"), &after);
+    let inputs = ["before.json", "after.json"];
+    let swap_in = "--max-swap-in-increase-pages-per-second";
+    let swap_out = "--max-swap-out-increase-pages-per-second";
+    let faults = "--max-major-fault-increase-per-second";
+    let evaluate = |inputs: &[&str], flags: &[&str], exit| {
+        let result = check_history(dir, &[inputs, flags].concat());
+        assert_eq!(
+            result.status.code(),
+            Some(exit),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    let limits = [swap_in, "0.375", swap_out, "0", faults, "0.720"];
+    let sparse = evaluate(&inputs, &limits, 1);
+    assert_eq!(
+        sparse["memory_activity_checks"][1]["reason"],
+        "insufficient-samples"
+    );
+    assert_eq!(sparse["memory_activity_checks"][1]["after"]["value"], 0);
+    assert_eq!(
+        sparse["memory_activity_checks"][1]["after"]["measured_intervals"],
+        1
+    );
+
+    let measured = [
+        &limits[..],
+        &["--min-samples", "1", "--max-cpu-peak-increase-pp", "0"],
+    ]
+    .concat();
+    let passed = evaluate(&inputs, &measured, 0);
+    let checks = &passed["memory_activity_checks"];
+    assert_eq!(checks[0]["metric"], "swap-in");
+    assert_eq!(checks[0]["unit"], "millipages_per_second");
+    assert_eq!(checks[0]["observed_increase"], 375);
+    assert_eq!(checks[0]["maximum_increase"], 375);
+    assert_eq!(checks[1]["outcome"], "passed");
+    assert_eq!(checks[2]["metric"], "major-page-faults");
+    assert_eq!(checks[2]["unit"], "millifaults_per_second");
+    assert_eq!(checks[2]["observed_increase"], 720);
+    assert_eq!(
+        checks[2]["after"]["sampled_at"],
+        DateTime::parse_from_rfc3339(times[0])
+            .unwrap()
+            .with_timezone(&Local)
+            .to_rfc3339()
+    );
+    assert_eq!(passed["checks"][0]["observed_increase_basis_points"], 0);
+
+    assert!(
+        compare_history(
+            dir,
+            &[
+                "before.json",
+                "after.json",
+                "--archive",
+                "--output-file",
+                "pair.json"
+            ]
+        )
+        .status
+        .success()
+    );
+    let failed = evaluate(&["pair.json"], &[swap_out, "0", faults, "0.719"], 2);
+    assert_eq!(
+        failed["memory_activity_checks"][0]["outcome"],
+        "inconclusive"
+    );
+    assert_eq!(failed["memory_activity_checks"][1]["outcome"], "exceeded");
+    let reverse = evaluate(&["after.json", "before.json"], &[faults, "0"], 0);
+    assert_eq!(reverse["memory_activity_checks"][0]["observed_increase"], 0);
+
+    for bucket in [22, 23] {
+        after["buckets"][bucket]["peaks"]["memory"]
+            .as_object_mut()
+            .unwrap()
+            .remove("activity");
+    }
+    write(&dir.join("after.json"), &after);
+    let legacy = evaluate(&inputs, &[swap_in, "0"], 1);
+    assert_eq!(
+        legacy["memory_activity_checks"][0]["reason"],
+        "missing-peak"
+    );
+    assert!(legacy["memory_activity_checks"][0]["observed_increase"].is_null());
+}
+
+#[test]
 fn rejects_invalid_history_budget_arguments() {
     let directory = tempfile::tempdir().unwrap();
     let check = |flags: &[&str]| {
@@ -1351,6 +1460,10 @@ fn rejects_invalid_history_budget_arguments() {
     };
     assert!(check(&[]).contains("at least one"));
     assert!(check(&["--max-cpu-peak-increase-pp", "0.001"]).contains("two decimal places"));
+    let faults = "--max-major-fault-increase-per-second";
+    assert!(check(&[faults, "0.0001"]).contains("up to three decimal places"));
+    assert!(check(&[faults, "1", faults, "2"]).contains("only once"));
+    assert!(check(&[faults, "18446744073709552"]).contains("Limit is too large"));
     assert!(check(&["--min-samples", "0"]).contains("from 1 to 24"));
     assert!(check(&["--min-samples", "25"]).contains("from 1 to 24"));
     assert!(check(&["--max-disk-queue-increase", "1"]).contains("require --disk"));

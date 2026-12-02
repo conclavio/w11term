@@ -109,6 +109,7 @@ pub enum Subject {
     SshProcessStorageComparison,
     SshProcessStorageBudget,
     SshDiskTimingBudget,
+    SshMemoryActivityBudget,
     SshProcessHandles {
         pid: u32,
         comparison: bool,
@@ -180,6 +181,7 @@ impl Subject {
             Self::SshProcessStorageComparison => "SSH process storage I/O comparison".into(),
             Self::SshProcessStorageBudget => "SSH process storage I/O budget report".into(),
             Self::SshDiskTimingBudget => "SSH disk timing budget report".into(),
+            Self::SshMemoryActivityBudget => "SSH memory activity budget report".into(),
             Self::SshProcessHandles { comparison, .. } => if comparison {
                 "open-handle comparison"
             } else {
@@ -293,6 +295,7 @@ impl Subject {
             Self::SshProcessStorageComparison => file_picker::Purpose::SshProcessStorageComparison,
             Self::SshProcessStorageBudget => file_picker::Purpose::SshProcessStorageBudget,
             Self::SshDiskTimingBudget => file_picker::Purpose::SshDiskTimingBudget,
+            Self::SshMemoryActivityBudget => file_picker::Purpose::SshMemoryActivityBudget,
             Self::SshProcessHandles { pid, comparison } => {
                 let kind = if comparison { "comparison" } else { "snapshot" };
                 file_picker::Purpose::SshProcessHandles(format!("ssh-handles-{kind}-{pid}.json"))

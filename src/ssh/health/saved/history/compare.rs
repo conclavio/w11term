@@ -18,8 +18,9 @@ use std::{
 mod check;
 mod markdown;
 pub use check::{
-    CheckReport, DEFAULT_MIN_SAMPLES, DiskBudgets, DiskCheck, DiskPeakBudget, DiskPeakMetric,
-    PeakBudget, PeakMetric, parse_disk_limit,
+    Budgets, CheckReport, DEFAULT_MIN_SAMPLES, DiskBudgets, DiskCheck, DiskPeakBudget,
+    DiskPeakMetric, MeasurementCheck, MemoryCheck, MemoryPeakBudget, PeakBudget, PeakMetric,
+    parse_disk_limit, parse_thousandths,
 };
 
 pub const RESOURCE_GROUPS: [&str; 5] = ["CPU", "Memory", "Pressure stalls", "Network", "Disk I/O"];
