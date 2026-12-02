@@ -24,6 +24,7 @@ pub(super) fn parse(
     let command_detail = matches!(verb, "get-command" | "wait-command");
     let running_output = matches!(verb, "get-running-output" | "wait-running-output");
     let process_recording = matches!(verb, "ssh-descriptor-record" | "ssh-process-storage-record");
+    let process_diagnostic = process_recording || verb == "ssh-process-memory-snapshot";
     let mut cols = None;
     let mut rows = None;
     let mut profile = None;
@@ -435,7 +436,7 @@ pub(super) fn parse(
                 oom_evidence_file = Some(std::path::absolute(path)?);
                 success_check = Some(SuccessCheck::OomEvidence);
             }
-            "--process-pid" if process_recording => {
+            "--process-pid" if process_diagnostic => {
                 ensure!(process_pid.is_none(), "specify --process-pid only once");
                 process_pid = Some(
                     value(&mut args)?
@@ -443,7 +444,7 @@ pub(super) fn parse(
                         .context("--process-pid requires a positive Linux PID")?,
                 );
             }
-            "--process-start-ticks" if process_recording => {
+            "--process-start-ticks" if process_diagnostic => {
                 ensure!(
                     process_start_ticks.is_none(),
                     "specify --process-start-ticks only once"
@@ -454,7 +455,7 @@ pub(super) fn parse(
             }
             "--output-file"
                 if command_detail
-                    || process_recording
+                    || process_diagnostic
                     || matches!(
                         verb,
                         "linux-triage"
@@ -510,7 +511,7 @@ pub(super) fn parse(
                 connection_generation = Some(value(&mut args)?.parse()?)
             }
             "--connection-generation"
-                if process_recording
+                if process_diagnostic
                     || matches!(
                         verb,
                         "disconnect-ssh-shell"
@@ -953,11 +954,10 @@ pub(super) fn parse(
             output_file: output_file.map(|file| file.path),
             oom_evidence_file,
         },
-        "ssh-descriptor-record" | "ssh-process-storage-record" => {
+        "ssh-descriptor-record" | "ssh-process-storage-record" | "ssh-process-memory-snapshot" => {
             let pane = pane
                 .filter(|pane| *pane > 0)
                 .context("provide a positive --pane ID")?;
-            let seconds = recording_seconds.context("--seconds is required")?;
             let connection_generation = std::num::NonZeroU64::try_from(
                 connection_generation
                     .context("provide --connection-generation from ssh-health-snapshot")?,
@@ -967,24 +967,31 @@ pub(super) fn parse(
             let process_start_ticks =
                 process_start_ticks.context("--process-start-ticks is required")?;
             let output_file = output_file.map(|file| file.path);
-            if verb == "ssh-descriptor-record" {
-                Request::SshDescriptorRecord {
+            let seconds = || recording_seconds.context("--seconds is required");
+            match verb {
+                "ssh-process-memory-snapshot" => Request::SshProcessMemorySnapshot {
                     pane,
-                    seconds,
                     connection_generation,
                     process_pid,
                     process_start_ticks,
                     output_file,
-                }
-            } else {
-                Request::SshProcessStorageRecord {
+                },
+                "ssh-descriptor-record" => Request::SshDescriptorRecord {
                     pane,
-                    seconds,
+                    seconds: seconds()?,
                     connection_generation,
                     process_pid,
                     process_start_ticks,
                     output_file,
-                }
+                },
+                _ => Request::SshProcessStorageRecord {
+                    pane,
+                    seconds: seconds()?,
+                    connection_generation,
+                    process_pid,
+                    process_start_ticks,
+                    output_file,
+                },
             }
         }
         "preview-linux-triage" => Request::LinuxTriage {
@@ -1599,6 +1606,55 @@ mod tests {
                 assert!(invoke(verb, &invalid).is_err(), "{invalid:?}");
             }
         }
+    }
+
+    #[test]
+    fn process_memory_snapshot_requires_a_pane_connection_and_process_identity() {
+        const VERB: &str = "ssh-process-memory-snapshot";
+        let invoke = |args: &[&str]| {
+            parse(VERB, args.iter().map(|arg| arg.to_string()), None, None)
+                .map(|invocation| invocation.request)
+        };
+        let args = [
+            "--pane",
+            "7",
+            "--connection-generation",
+            "4",
+            "--process-pid",
+            "42",
+            "--process-start-ticks",
+            "9",
+        ];
+        let expected = serde_json::json!({
+            "verb": VERB, "pane": 7, "connection_generation": 4,
+            "process_pid": 42, "process_start_ticks": 9
+        });
+        assert_eq!(
+            serde_json::to_value(invoke(&args).unwrap()).unwrap(),
+            expected
+        );
+        let from_wire: Request = serde_json::from_value(expected.clone()).unwrap();
+        assert_eq!(serde_json::to_value(from_wire).unwrap(), expected);
+
+        for index in [1, 3, 5] {
+            let mut invalid = args;
+            invalid[index] = "0";
+            assert!(invoke(&invalid).is_err());
+        }
+        assert!(invoke(&args[..6]).is_err());
+        for extra in [
+            &["--seconds", "5"][..],
+            &["--connection-generation", "4"],
+            &["--process-pid", "42"],
+            &["--output-file"],
+            &["--overwrite"],
+        ] {
+            assert!(invoke(&[&args[..], extra].concat()).is_err(), "{extra:?}");
+        }
+        assert!(matches!(
+            invoke(&[&args[..], &["--output-file", "memory report.json"]].concat()).unwrap(),
+            Request::SshProcessMemorySnapshot { output_file: Some(path), .. } if path.is_absolute()
+        ));
     }
 
     #[test]

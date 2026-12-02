@@ -160,6 +160,14 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_file: Option<PathBuf>,
     },
+    SshProcessMemorySnapshot {
+        pane: u64,
+        process_pid: std::num::NonZeroU32,
+        process_start_ticks: u64,
+        connection_generation: std::num::NonZeroU64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_file: Option<PathBuf>,
+    },
     LinuxTriage {
         pane: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1819,6 +1827,21 @@ impl Registry {
                 )
                 .await
             }
+            Request::SshProcessMemorySnapshot {
+                pane,
+                process_pid,
+                process_start_ticks,
+                connection_generation,
+                output_file,
+            } => {
+                self.ssh_process_memory_snapshot(
+                    pane,
+                    connection_generation,
+                    (process_pid, process_start_ticks),
+                    output_file,
+                )
+                .await
+            }
             Request::LinuxTriage {
                 pane,
                 connection_generation,
@@ -2917,6 +2940,7 @@ async fn serve(
                         | Request::SshHealthRecord { .. }
                         | Request::SshDescriptorRecord { .. }
                         | Request::SshProcessStorageRecord { .. }
+                        | Request::SshProcessMemorySnapshot { .. }
                         | Request::WaitForText { .. }
                         | Request::WaitCommand { .. }
                         | Request::WaitCommandCapture { .. }
@@ -3300,6 +3324,7 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
         Duration::from_secs(match request {
             Request::OpenDiagnostic { .. } => DIAGNOSTIC_OPEN_TIMEOUT.as_secs() + 5,
             Request::SshHealthSnapshot { .. }
+            | Request::SshProcessMemorySnapshot { .. }
             | Request::SshHealthHistory { .. }
             | Request::SshHealthServiceRuns { .. } => TIMEOUT.as_secs() + 20,
             Request::SshHealthLog { .. } | Request::SshHealthOomLog { .. } => {

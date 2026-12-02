@@ -90,6 +90,60 @@ function Assert-WindowsSampleTime([string]$Timestamp) {
     }
 }
 
+function Test-ControlMemorySnapshots([uint64]$RemotePane, [uint64]$Generation, [uint64]$ActivePane) {
+    $mode = Join-Path $fixture 'process-memory-mode'
+    $beforePath = Join-Path $State 'control-memory-before.json'
+    $afterPath = Join-Path $State 'control-memory-after.json'
+    $invalidPath = Join-Path $State 'rejected-process-memory.json'
+    $process = @('ssh-process-memory-snapshot','--pane',"$RemotePane",'--process-pid','42','--process-start-ticks','7')
+    $request = $process + @('--connection-generation',"$Generation")
+    $text = (Control @('get-text','--pane',"$RemotePane")).text
+    [IO.File]::WriteAllText($mode, 'full')
+    $receipt = Control ($request + @('--output-file',$beforePath))
+    if ($receipt.pane -ne $RemotePane -or $receipt.connection_generation -ne $Generation -or
+        ![FixtureDialog]::SameFile($receipt.report_path, $beforePath)) {
+        throw 'The process memory capture receipt did not identify its source or output'
+    }
+    $data = [IO.File]::ReadAllText($beforePath)
+    $report = $data | ConvertFrom-Json
+    $inline = Control $request
+    Assert-WindowsSampleTime $report.sampled_at
+    Assert-WindowsSampleTime $inline.report.sampled_at
+    if ($report.kind -cne 'w11term-ssh-process-memory' -or $report.schema_version -ne 1 -or
+        $report.process.pid -ne 42 -or $report.process.start_time_ticks -ne 7 -or $report.stale -or
+        !$report.reading.Contains('cgroup.memory.max' + [char]9 + 'max') -or
+        $inline.report.kind -cne $report.kind -or $inline.report.reading -cne $report.reading) {
+        throw 'Inline and saved capture did not preserve the process memory reading'
+    }
+    $collision = & $Cli --pid $app.Id @request --output-file $beforePath | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $collision.ok -or $collision.error -notmatch 'destination already exists' -or
+        [IO.File]::ReadAllText($beforePath) -cne $data) {
+        throw 'The capture overwrote an existing memory report'
+    }
+    $wrong = & $Cli --pid $app.Id @process --connection-generation ($Generation + 1) --output-file $invalidPath | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $wrong.ok -or [IO.File]::Exists($invalidPath)) {
+        throw 'The memory capture accepted a replacement connection generation'
+    }
+    [IO.File]::WriteAllText($mode, 'changed')
+    $reused = & $Cli --pid $app.Id @request --output-file $invalidPath | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $reused.ok -or $reused.error -notmatch 'different process' -or
+        [IO.File]::Exists($invalidPath)) {
+        throw 'The memory capture accepted a reused process identity'
+    }
+    [IO.File]::WriteAllText($mode, 'resident')
+    $null = Control ($request + @('--output-file',$afterPath))
+    $budget = & $Cli check-ssh-process-memory $beforePath $afterPath --max-rss-increase-bytes 4194303 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or $budget.outcome -cne 'exceeded' -or
+        $budget.checks[0].observed_increase -ne 4194304) {
+        throw 'The two captured files did not produce the expected offline RSS budget result'
+    }
+    if (!(Sessions | Where-Object id -eq $ActivePane).active -or
+        !(Find-Element 'Select a connected Linux SSH pane') -or
+        (Control @('get-text','--pane',"$RemotePane")).text -cne $text) {
+        throw 'The background capture changed the active pane, Health view, or interactive shell text'
+    }
+}
+
 function Assert-DescriptorHistory($History, [int]$Count) {
     if ($History.bucket_seconds -ne 5 -or $History.boot_id -cne $bootId -or
         $History.buckets.Count -ne 24 -or $History.buckets[-1].usage.count -ne $Count -or
@@ -250,6 +304,7 @@ try {
             (Find-Element 'Select a connected Linux SSH pane') -and
             !(Find-Element 'Filter processes') -and !(Find-Element 'replacement process')
     }
+    Test-ControlMemorySnapshots $remote $generation $local
 
     $null = Control @('focus-pane','--pane',"$remote")
     Wait-Focus $remote

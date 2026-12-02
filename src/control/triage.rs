@@ -629,6 +629,39 @@ impl Registry {
         Ok(receipt)
     }
 
+    pub(super) async fn ssh_process_memory_snapshot(
+        &self,
+        pane: u64,
+        generation: NonZeroU64,
+        (pid, started): (NonZeroU32, u64),
+        output_file: Option<PathBuf>,
+    ) -> Result<Value> {
+        if let Some(path) = &output_file {
+            diagnostic_destination(path, "SSH process memory report")?;
+        }
+        let target = self.ssh_health_target(pane, Some(generation)).await?;
+        let report = target.collect_process_memory_report(pid, started).await?;
+        let mut receipt = json!({
+            "pane": pane,
+            "connection_generation": target.connection_generation(),
+        });
+        if let Some(path) = output_file {
+            let path = tokio::task::spawn_blocking(move || -> Result<_> {
+                crate::transcript::save_with(&path, false, |file| {
+                    report.write(file).map_err(std::io::Error::other)
+                })?;
+                Ok(path)
+            })
+            .await??;
+            receipt["report_path"] = json!(path);
+        } else {
+            let mut data = Vec::new();
+            report.write(&mut data)?;
+            receipt["report"] = serde_json::from_slice(&data)?;
+        }
+        Ok(receipt)
+    }
+
     async fn ssh_health_target(
         &self,
         pane: u64,

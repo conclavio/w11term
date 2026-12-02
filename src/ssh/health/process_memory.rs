@@ -1,6 +1,6 @@
 use super::{Target, triage};
-use anyhow::{Context, Result, ensure};
-use std::{num::NonZeroU32, time::Duration};
+use anyhow::{Context, Result, bail, ensure};
+use std::{num::NonZeroU32, sync::Arc, time::Duration};
 use tokio::sync::oneshot;
 
 const PROBE: &str = concat!(
@@ -73,19 +73,46 @@ impl Target {
         self,
         pid: NonZeroU32,
         start_ticks: u64,
-        cancel: oneshot::Receiver<()>,
+        mut cancel: oneshot::Receiver<()>,
     ) -> Result<ProcessMemory> {
+        crate::ssh::NETWORK.block_on(async {
+            tokio::select! {
+                biased;
+                _ = &mut cancel => bail!("SSH process memory was canceled"),
+                result = self.process_memory(pid, start_ticks) => result,
+            }
+        })
+    }
+
+    pub(crate) async fn collect_process_memory_report(
+        &self,
+        pid: NonZeroU32,
+        start_ticks: u64,
+    ) -> Result<report::Report> {
+        let memory = self.process_memory(pid, start_ticks).await?;
+        Ok(report::Report::new(
+            self.endpoint(),
+            (pid, start_ticks),
+            chrono::Local::now().fixed_offset(),
+            false,
+            Arc::new(memory),
+        ))
+    }
+
+    async fn process_memory(&self, pid: NonZeroU32, start_ticks: u64) -> Result<ProcessMemory> {
         let command = format!(
             "/bin/sh -c {} w11term-health-process-memory {pid} {start_ticks}",
             triage::quote(PROBE),
         );
-        let output = self.read_blocking(
-            "SSH process memory",
-            command,
-            Duration::from_secs(7),
-            MAX_PROBE_BYTES,
-            cancel,
-        )?;
+        let output = self
+            .read_on_connection(
+                "SSH process memory",
+                command,
+                Duration::from_secs(7),
+                MAX_PROBE_BYTES,
+                false,
+            )
+            .await?;
         parse(&output)
     }
 }
