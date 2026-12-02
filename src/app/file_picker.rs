@@ -82,6 +82,7 @@ pub(super) enum Purpose {
     SshHealthHistory,
     SshHealthComparison,
     SshHealthIntervalComparison,
+    SshHealthOomBudget,
     SshHealthComparisonArchive,
     SshHealthHistoryComparisonArchive,
     SshHealthHistoryComparisonMarkdown,
@@ -1196,6 +1197,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshHealthHistory
             | Purpose::SshHealthComparison
             | Purpose::SshHealthIntervalComparison
+            | Purpose::SshHealthOomBudget
             | Purpose::SshHealthComparisonArchive
             | Purpose::SshHealthHistoryComparisonArchive
             | Purpose::SshHealthHistoryComparisonMarkdown
@@ -1329,6 +1331,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         w!("Export SSH Health interval comparison as Markdown"),
                         "ssh-health-interval-comparison.md",
                         w!("md"),
+                    ),
+                    Purpose::SshHealthOomBudget => (
+                        w!("Save OOM budget report"),
+                        "ssh-health-oom-budget.json",
+                        w!("json"),
                     ),
                     Purpose::SshHealthComparisonArchive => (
                         w!("Save SSH Health comparison"),

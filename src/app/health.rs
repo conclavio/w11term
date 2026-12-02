@@ -94,6 +94,10 @@ pub enum Action {
     ToggleSavedHistoryBaseline(Arc<()>),
     SavedHistoryChangesOnly(Arc<()>, bool),
     ExportSavedHistoryIntervals(Arc<()>),
+    SavedHistoryOomBudget(
+        Arc<()>,
+        resource_history::saved_view::oom_budget::BudgetAction,
+    ),
     HistoryComparison(history_comparison::Action),
     LogComparison(log_comparison::Action),
     LogTimeline(log_timeline::Action),
@@ -831,6 +835,9 @@ impl TerminalApp {
             }
             Action::ExportSavedHistoryIntervals(visit) => {
                 self.export_saved_health_intervals(&visit, ctx)
+            }
+            Action::SavedHistoryOomBudget(visit, action) => {
+                self.saved_history_oom_budget(&visit, action, ctx)
             }
             Action::HistoryComparison(action) => self.health_history_comparison_action(action, ctx),
             Action::LogComparison(action) => self.health_log_comparison_action(action, ctx),

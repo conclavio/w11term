@@ -1064,7 +1064,7 @@ When the captures show different Linux boots, the comparison keeps core, interfa
 
 Use `w11term-cli check-ssh-health-history before.json after.json --max-cpu-peak-increase-pp 5` to enforce a peak regression budget in a script. Checks can also cover RAM and I/O stalls. [Check saved SSH Health history budgets](CONTROL.md#check-saved-ssh-health-history-budgets)
 
-Use `w11term-cli check-ssh-health-oom history.json --max-kills 0` to check for Linux OOM kills during a retained or timed SSH Health history. [Check OOM kills in a saved SSH Health history](CONTROL.md#check-oom-kills-in-a-saved-ssh-health-history)
+Expand **OOM kill budget** in a saved SSH Health history or completed recording to check its Linux OOM count against a limit. Save the check as JSON or run it offline with `w11term-cli check-ssh-health-oom history.json --max-kills 0`. [Check OOM kills in a saved SSH Health history](CONTROL.md#check-oom-kills-in-a-saved-ssh-health-history)
 
 Add `--disk 259:0 --max-disk-read-wait-increase-ms 2.5` to check one disk's peak read wait. Write wait and average queue depth have separate limits. Both histories need matching SSH endpoint, Linux boot ID, and device identity. [Disk timing budgets](CONTROL.md#check-saved-disk-timing-budgets)
 

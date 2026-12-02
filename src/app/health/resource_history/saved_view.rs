@@ -6,11 +6,15 @@ use crate::app::health::{recording, report::RecordedHistory, saved_logs};
 use std::path::PathBuf;
 use w11term::{
     diagnostic_history::Kind,
-    ssh::health::saved::{display, history::TIMED_RECORDING_NAME},
+    ssh::health::saved::{
+        display,
+        history::{TIMED_RECORDING_NAME, oom},
+    },
 };
 
 mod interval;
 mod logs;
+pub(in crate::app::health) mod oom_budget;
 mod peaks;
 pub(in crate::app::health) use logs::Request as LogRequest;
 
@@ -32,6 +36,7 @@ pub struct Loaded {
     links: Arc<[network::InterfaceId]>,
     disks: Arc<[disk::Device]>,
     peaks: Arc<[peaks::Jump]>,
+    oom: oom::Evidence,
 }
 
 enum Source {
@@ -58,6 +63,17 @@ impl Loaded {
         let links = unique(slots.clone().flat_map(|slot| slot.network.keys()));
         let disks = unique(slots.flat_map(|slot| slot.block.keys()));
         let peaks = peaks::catalog(&doc.window);
+        let oom = oom::Evidence::new(
+            doc.endpoint.label(),
+            doc.window.boot_id.as_deref(),
+            doc.stale,
+            doc.window.measured.iter().filter_map(|slot| {
+                Some(oom::Sample {
+                    sampled_at: slot.last_sampled_at?,
+                    oom_kills_since_boot: slot.oom_kills_since_boot,
+                })
+            }),
+        );
         Ok(Box::new(Self {
             source,
             doc,
@@ -65,6 +81,7 @@ impl Loaded {
             links,
             disks,
             peaks,
+            oom,
         }))
     }
 
@@ -80,8 +97,8 @@ impl Loaded {
         visit: &Arc<()>,
         expanded: &[bool; SECTIONS.len()],
         inspection: Inspection,
-        export_idle: bool,
-        connection: Option<Connection>,
+        oom_budget: &oom_budget::Draft,
+        (export_idle, connection): (bool, Option<Connection>),
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let time = self
@@ -149,9 +166,14 @@ impl Loaded {
                             ]),
                     )
                 });
-        StackPanel::new()
-            .spacing(5.0)
-            .keyed_children(info.into_iter().chain(sections))
+        StackPanel::new().spacing(5.0).keyed_children(
+            info.into_iter()
+                .chain([KeyedView::new(
+                    "oom-budget",
+                    oom_budget.view(&self.oom, visit, export_idle, ctx),
+                )])
+                .chain(sections),
+        )
     }
 
     fn section(&self, section: usize) -> View {
@@ -236,6 +258,7 @@ pub(in crate::app::health) enum State {
         loaded: Box<Loaded>,
         expanded: [bool; SECTIONS.len()],
         inspection: Inspection,
+        oom_budget: oom_budget::Draft,
         baseline_picker: Option<Arc<()>>,
         baseline_error: Option<String>,
     },
@@ -298,6 +321,7 @@ impl State {
                 loaded,
                 expanded,
                 inspection,
+                oom_budget,
                 baseline_picker,
                 baseline_error,
             } => {
@@ -305,7 +329,14 @@ impl State {
                 let source = session.filter(|_| enabled).and_then(|session| {
                     saved_logs::connection(session, loaded.doc.endpoint.parts())
                 });
-                let body = loaded.view(visit, expanded, *inspection, enabled, source, ctx);
+                let body = loaded.view(
+                    visit,
+                    expanded,
+                    *inspection,
+                    oom_budget,
+                    (enabled, source),
+                    ctx,
+                );
                 if loaded.recording().is_some() {
                     let compare = visit.clone();
                     let save = visit.clone();
@@ -458,6 +489,7 @@ impl TerminalApp {
                         baseline: None,
                         changes_only: false,
                     },
+                    oom_budget: oom_budget::Draft::default(),
                     baseline_picker: None,
                     baseline_error: None,
                 }

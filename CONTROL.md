@@ -2476,6 +2476,8 @@ The optional `disk` object contains `device_number`, the Before and After boot I
 
 ### Check OOM kills in a saved SSH Health history
 
+In Diagnostics, open an SSH Health history, or choose **Inspect SSH Health recording** after a timed capture. Expand **OOM kill budget** to see the first and last retained sample times and the count. **Maximum OOM kills** starts at zero for each newly opened history. The check updates as you edit it, and explains when the evidence is inconclusive. Choose **Save OOM budget report…** for the same versioned JSON used by the CLI.
+
 Run `w11term-cli check-ssh-health-oom HISTORY --max-kills N` against a saved Health history or the JSON from `ssh-health-record`. The limit is inclusive. Use zero to require a capture with no OOM kills. The CLI reads the file locally and returns a versioned JSON report on stdout. Use `--output-file PATH` to save it to a new file.
 
 The count is the difference between the first and last retained samples' cumulative Linux OOM counters. The report includes both times with their Windows local offsets. A gap between samples is covered when both endpoints are readable on the same known boot and the available counters are nondecreasing. The count covers the reported time span, beginning at the first retained sample.

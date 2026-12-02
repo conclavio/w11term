@@ -3,6 +3,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $samplePath = Join-Path $fixture 'health-sample'
@@ -10,6 +12,8 @@ $boot = '9bad41f7-3825-4cc5-b7e9-28eba53a1615'
 $journal = 'Kernel journal for last OOM increase'
 $recording = $null
 $dot = ' ' + [char]0xb7 + ' '
+$edit = [System.Windows.Automation.ControlType]::Edit
+$saveBudget = 'Save OOM budget report' + [char]0x2026
 
 function Set-Sample([string]$BootId, [int]$Uptime, [int]$Kills) {
     $records = @(
@@ -150,6 +154,45 @@ try {
     }
     Click-OomControl 'Back to interval'
     $null = Wait-Until 'return restores the OOM interval' { Find-Element ('Observed kernel OOM kills' + $dot + '6') }
+    Set-NativeExpansion 'Inspect interval' $false
+    Set-NativeExpansion 'OOM kill budget' $true
+    $null = Wait-Until 'the default zero-kill budget shows the six recorded kills' {
+        (Find-Element 'OOM budget exceeded') -and (Find-Element "Observed OOM kills 6${dot}Limit 0")
+    }
+    $limit = Wait-Until 'the budget is editable' { Find-Element 'Maximum OOM kills' $edit }
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $limit.GetCurrentPattern($value).SetValue('-1')
+    $null = Wait-Until 'an invalid limit disables export' {
+        (Find-Element 'Enter a nonnegative whole number of OOM kills.') -and !(Find-Element $saveBudget $button)
+    }
+    $limit.GetCurrentPattern($value).SetValue('6')
+    $null = Wait-Until 'the exact inclusive limit passes' {
+        (Find-Element 'OOM budget passed') -and (Find-Element "Observed OOM kills 6${dot}Limit 6")
+    }
+    Click-OomControl $saveBudget
+    $dialog = Wait-OwnedDialog 'Save OOM budget report'
+    $guiBudget = Join-Path $State 'gui-oom-budget.json'
+    $cliBudget = Join-Path $State 'cli-oom-budget.json'
+    Enter-OpenDialogPath $dialog $guiBudget
+    $null = Wait-Until 'confirm the OOM budget file path' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the saved report appears' { [IO.File]::Exists($guiBudget) }
+    $null = & $Cli check-ssh-health-oom $timed --max-kills 6 --output-file $cliBudget
+    if ($LASTEXITCODE -ne 0 -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($guiBudget)) -cne
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($cliBudget))) {
+        throw 'The sidebar report differs from the CLI budget report'
+    }
+
+    # Older histories can carry an incident even when neither raw counter was retained.
+    $legacy = Join-Path $State 'oom-without-counters.json'
+    $timedReport.buckets | ForEach-Object { $_.PSObject.Properties.Remove('oom_kills_since_boot') }
+    [IO.File]::WriteAllText($legacy, ($timedReport | ConvertTo-Json -Depth 12))
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',$legacy)
+    Set-NativeExpansion 'OOM kill budget' $true
+    $null = Wait-Until 'an older history displays the missing counter and offers an inconclusive report' {
+        (Find-Element 'OOM budget inconclusive') -and (Find-Element 'The first or last sample has no OOM counter.') -and
+            (Find-Element $saveBudget $button)
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Visible text: $((Get-NativeTextLabels) -join ' | ')"
 } finally {
