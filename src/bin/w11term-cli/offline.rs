@@ -114,6 +114,13 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             health::process_storage_history::check_files,
         ));
     }
+    if verb == health::process_memory::CHECK_VERB {
+        return Some(run_command(
+            args,
+            health::process_memory::CHECK_HELP,
+            health::process_memory::check_files,
+        ));
+    }
     let (help, command): (&str, OfflineCommand) = match verb.as_str() {
         command_reference::VERB => (command_reference::HELP, command_reference::lookup),
         dotfiles::VERB => (dotfiles::HELP, dotfiles::save),
@@ -153,6 +160,14 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         triage::SAVE_SETTINGS_VERB => (triage::SAVE_SETTINGS_HELP, triage::save_settings),
         health::COMPARE_VERB => (health::COMPARE_HELP, health::compare_files),
         health::COMPARE_HISTORY_VERB => (health::COMPARE_HISTORY_HELP, health::compare_histories),
+        health::process_memory::VERB => (
+            health::process_memory::HELP,
+            health::process_memory::compare_files,
+        ),
+        health::process_memory::SUMMARY_VERB => (
+            health::process_memory::SUMMARY_HELP,
+            health::process_memory::summarize_history,
+        ),
         health::oom_bundle::PACK_VERB => (health::oom_bundle::PACK_HELP, health::oom_bundle::pack),
         health::oom_bundle::UNPACK_VERB => {
             (health::oom_bundle::UNPACK_HELP, health::oom_bundle::unpack)

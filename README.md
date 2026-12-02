@@ -962,6 +962,20 @@ Expand **Parent cgroup limits** to see each visible parent’s usage and configu
 
 Expand **Group memory breakdown** to see the selected group’s anonymous, file, and kernel memory in bytes, along with cumulative reclaim and page fault counts. The file cache total includes shared memory and tmpfs. Linux also reports details such as page tables and reclaimable slab within kernel memory. [Linux cgroup memory statistics](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory)
 
+Choose **Save process memory report…** in the Memory header to keep the displayed reading, including its SSH endpoint, PID, Linux start tick, and any cgroup observations. A report saved after a failed refresh marks the previous reading as stale. Reopen it offline from **Diagnostics overview → Open saved diagnostic…**, Recent diagnostics, or `w11term --open-health-process-memory PATH`. The viewer shows the sample time in the viewing machine’s Windows time zone.
+
+Scripts can capture the same report from an authenticated SSH pane with `w11term-cli ssh-process-memory-snapshot` and the connection generation, PID, and Linux start ticks from `ssh-health-snapshot --processes`.
+
+Use `w11term-cli ssh-process-memory-record` with the same process identity and `--seconds 30 --output-file memory-history.json` to record every five seconds on the SSH tool channel. Run `w11term-cli summarize-ssh-process-memory-history memory-history.json --format markdown` to see first, peak, and last RSS, PSS, private swap, and usage by cgroup path. The summary shows gaps and offers JSON for scripts.
+
+In **Diagnostics overview**, choose **Compare saved diagnostics…** and select two process memory reports. Expand a group of counters for the Before and After values. **Changes only** hides unchanged rows, and **Swap Before and After memory reports** reverses the comparison. Both samples show their own endpoint, PID, start tick, and time, so you can compare across a restart. Cgroup byte and pressure deltas require matching endpoints and group paths. Local event and reclaim counters are shown as recorded totals.
+
+Run `w11term-cli compare-ssh-process-memory BEFORE AFTER` for the same comparison in JSON. Use `--format markdown` for a readable report or `--changes-only` to skip unchanged counters.
+
+Use `w11term-cli check-ssh-process-memory BEFORE AFTER --max-rss-increase-bytes 16777216` to allow up to 16 MiB of RSS growth in a script. The command also accepts limits for PSS, cgroup memory and swap, and cgroup memory pressure.
+
+Choose **Save reopenable process memory comparison…** to keep both reports in one file in the displayed order. Reopen it in Diagnostics or pass it to the CLI comparison and budget commands after the source files move.
+
 Choose **Inspect process threads** to rank up to 256 sampled threads by CPU usage. Two reads about a second apart measure each thread’s CPU use, where 100% represents one logical CPU. Each row shows the thread name, TID, state and last CPU when available. New or reused TIDs show CPU as unavailable. Filter by name or exact TID and use **Refresh process threads** to measure another interval. The view marks partial scans and keeps the previous reading on failure. [Linux thread files](https://man7.org/linux/man-pages/man5/proc_pid_task.5.html) · [Linux thread counters](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html)
 
 Choose **Inspect process I/O** to see storage reads, accounted writes, cancelled writeback, bytes transferred by read and write calls, and call counts. Each row pairs the kernel’s cumulative count with a rate measured over roughly one second. Linux accounts storage writes when pages are dirtied and includes I/O from children the process has waited for. The view leaves rates unavailable when a counter is new or has decreased. **Refresh process I/O** measures a new interval and keeps the previous reading if the probe fails. [Linux I/O accounting](https://docs.kernel.org/filesystems/proc.html#proc-pid-io-display-the-io-accounting-fields) · [Process I/O counters](https://man7.org/linux/man-pages/man5/proc_pid_io.5.html)

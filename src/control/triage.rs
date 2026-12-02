@@ -61,6 +61,28 @@ async fn save_ssh_health_log(
     .context("Collecting the SSH log snapshot")?
 }
 
+async fn process_memory_receipt(
+    pane: u64,
+    generation: u64,
+    output_file: Option<PathBuf>,
+    write: impl FnOnce(&mut dyn Write) -> std::io::Result<()> + Send + 'static,
+) -> Result<Value> {
+    let mut receipt = json!({ "pane": pane, "connection_generation": generation });
+    if let Some(path) = output_file {
+        let path = tokio::task::spawn_blocking(move || -> Result<_> {
+            crate::transcript::save_with(&path, false, |file| write(file))?;
+            Ok(path)
+        })
+        .await??;
+        receipt["report_path"] = json!(path);
+    } else {
+        let mut data = Vec::new();
+        write(&mut data)?;
+        receipt["report"] = serde_json::from_slice(&data)?;
+    }
+    Ok(receipt)
+}
+
 fn oom_log_options(
     history: &SavedHistory,
     increase: OomIncrease,
@@ -627,6 +649,52 @@ impl Registry {
             receipt["report"] = serde_json::to_value(report)?;
         }
         Ok(receipt)
+    }
+
+    pub(super) async fn ssh_process_memory_snapshot(
+        &self,
+        pane: u64,
+        generation: NonZeroU64,
+        (pid, started): (NonZeroU32, u64),
+        output_file: Option<PathBuf>,
+    ) -> Result<Value> {
+        if let Some(path) = &output_file {
+            diagnostic_destination(path, "SSH process memory report")?;
+        }
+        let target = self.ssh_health_target(pane, Some(generation)).await?;
+        let report = target.collect_process_memory_report(pid, started).await?;
+        process_memory_receipt(
+            pane,
+            target.connection_generation(),
+            output_file,
+            move |output| report.write(output).map_err(std::io::Error::other),
+        )
+        .await
+    }
+
+    pub(super) async fn ssh_process_memory_record(
+        &self,
+        pane: u64,
+        generation: NonZeroU64,
+        (pid, started): (NonZeroU32, u64),
+        seconds: u64,
+        output_file: Option<PathBuf>,
+    ) -> Result<Value> {
+        validate_record_duration(seconds)?;
+        if let Some(path) = &output_file {
+            diagnostic_destination(path, "SSH process memory history")?;
+        }
+        let target = self.ssh_health_target(pane, Some(generation)).await?;
+        let history = target
+            .record_process_memory_history(pid, started, seconds)
+            .await?;
+        process_memory_receipt(
+            pane,
+            target.connection_generation(),
+            output_file,
+            move |output| history.write(output),
+        )
+        .await
     }
 
     async fn ssh_health_target(

@@ -1,6 +1,6 @@
 use super::{Target, triage};
-use anyhow::{Context, Result, ensure};
-use std::{num::NonZeroU32, time::Duration};
+use anyhow::{Context, Result, bail, ensure};
+use std::{num::NonZeroU32, sync::Arc, time::Duration};
 use tokio::sync::oneshot;
 
 const PROBE: &str = concat!(
@@ -9,10 +9,16 @@ const PROBE: &str = concat!(
     include_str!("../health-process-cgroup.sh"),
     include_str!("../health-process-memory.sh"),
 );
+const MAX_PROBE_BYTES: usize = 32 * 1024;
 
 mod cgroup;
+pub mod comparison;
+pub mod history;
+mod record;
+pub mod report;
 pub use cgroup::{CgroupMemory, LimitMargin, MemoryValue, ParentCoverage};
-const RESIDENT: [(&str, &str); 6] = [
+type Field = (&'static str, &'static str);
+const RESIDENT: [Field; 6] = [
     ("VmRSS", "Resident (RSS)"),
     ("RssAnon", "Anonymous RSS"),
     ("RssFile", "File-backed RSS"),
@@ -20,7 +26,7 @@ const RESIDENT: [(&str, &str); 6] = [
     ("VmHWM", "Peak RSS"),
     ("VmSwap", "Private anonymous swap"),
 ];
-const PROPORTIONAL: [(&str, &str); 7] = [
+const PROPORTIONAL: [Field; 7] = [
     ("Pss", "Proportional resident (PSS)"),
     ("Pss_Anon", "Anonymous PSS"),
     ("Pss_File", "File-backed PSS"),
@@ -30,11 +36,11 @@ const PROPORTIONAL: [(&str, &str); 7] = [
     ("SwapPss", "Proportional swap"),
 ];
 
-#[derive(Default)]
 pub struct ProcessMemory {
     resident: [Option<u64>; RESIDENT.len()],
     rollup: [Option<u64>; PROPORTIONAL.len()],
     pub cgroup: Option<Box<CgroupMemory>>,
+    probe_output: Box<str>,
 }
 
 impl ProcessMemory {
@@ -48,13 +54,20 @@ impl ProcessMemory {
 }
 
 fn counters<'a>(
-    fields: &'a [(&'static str, &'static str)],
+    fields: &'a [Field],
     values: &'a [Option<u64>],
 ) -> impl Iterator<Item = (&'static str, u64)> + 'a {
+    measured(fields, values).map(|((_, label), value)| (label, value))
+}
+
+fn measured<'a>(
+    fields: &'a [Field],
+    values: &'a [Option<u64>],
+) -> impl Iterator<Item = (Field, u64)> + 'a {
     fields
         .iter()
         .zip(values)
-        .filter_map(|((_, label), value)| Some((*label, (*value)?)))
+        .filter_map(|(&field, &value)| Some((field, value?)))
 }
 
 impl Target {
@@ -62,29 +75,66 @@ impl Target {
         self,
         pid: NonZeroU32,
         start_ticks: u64,
-        cancel: oneshot::Receiver<()>,
+        mut cancel: oneshot::Receiver<()>,
     ) -> Result<ProcessMemory> {
+        crate::ssh::NETWORK.block_on(async {
+            tokio::select! {
+                biased;
+                _ = &mut cancel => bail!("SSH process memory was canceled"),
+                result = self.process_memory(pid, start_ticks) => result,
+            }
+        })
+    }
+
+    pub(crate) async fn collect_process_memory_report(
+        &self,
+        pid: NonZeroU32,
+        start_ticks: u64,
+    ) -> Result<report::Report> {
+        let memory = self.process_memory(pid, start_ticks).await?;
+        Ok(report::Report::new(
+            self.endpoint(),
+            (pid, start_ticks),
+            chrono::Local::now().fixed_offset(),
+            false,
+            Arc::new(memory),
+        ))
+    }
+
+    async fn process_memory(&self, pid: NonZeroU32, start_ticks: u64) -> Result<ProcessMemory> {
         let command = format!(
             "/bin/sh -c {} w11term-health-process-memory {pid} {start_ticks}",
             triage::quote(PROBE),
         );
-        let output = self.read_blocking(
-            "SSH process memory",
-            command,
-            Duration::from_secs(7),
-            32 * 1024,
-            cancel,
-        )?;
+        let output = self
+            .read_on_connection(
+                "SSH process memory",
+                command,
+                Duration::from_secs(7),
+                MAX_PROBE_BYTES,
+                false,
+            )
+            .await?;
         parse(&output)
     }
 }
 
 fn parse(raw: &[u8]) -> Result<ProcessMemory> {
-    let body = std::str::from_utf8(raw)?
+    ensure!(
+        raw.len() <= MAX_PROBE_BYTES,
+        "Process memory reading exceeds 32 KiB"
+    );
+    let output = std::str::from_utf8(raw)?;
+    let body = output
         .strip_prefix("w11term-health-process-memory-v1\n")
         .and_then(|body| body.strip_suffix("\nend\n"))
         .context("Invalid process memory response")?;
-    let mut memory = ProcessMemory::default();
+    let mut memory = ProcessMemory {
+        resident: [None; RESIDENT.len()],
+        rollup: [None; PROPORTIONAL.len()],
+        cgroup: None,
+        probe_output: output.into(),
+    };
     for line in body.lines().filter(|line| !line.is_empty()) {
         let (field, value) = line
             .split_once('\t')

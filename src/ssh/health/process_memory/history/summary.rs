@@ -1,0 +1,306 @@
+use super::{HISTORY_INTERVAL, History, Report};
+use crate::{
+    diagnostic_text::{bytes, markdown_literal as literal, safe_text, ssh_endpoint},
+    ssh::health::process_memory::{
+        CgroupMemory, MemoryValue, PROPORTIONAL, RESIDENT, comparison::CgroupPath, measured,
+    },
+};
+use chrono::{DateTime, FixedOffset, Local, SecondsFormat};
+use serde::{Serialize, Serializer};
+use std::{
+    collections::BTreeMap,
+    io::{self, Write},
+    num::NonZeroU32,
+};
+
+#[derive(Serialize)]
+struct Summary<'a> {
+    kind: &'static str,
+    schema_version: u8,
+    endpoint: Endpoint<'a>,
+    process: Process,
+    bucket_seconds: u64,
+    recording_seconds: u64,
+    buckets: Vec<Option<Sample>>,
+    resident: Series,
+    proportional: Series,
+    private_swap: Series,
+    cgroups: Vec<GroupSeries>,
+}
+
+#[derive(Serialize)]
+struct Endpoint<'a> {
+    host: &'a str,
+    user: &'a str,
+    port: u16,
+}
+
+#[derive(Serialize)]
+struct Process {
+    pid: NonZeroU32,
+    start_time_ticks: u64,
+}
+
+#[derive(Serialize)]
+struct Sample {
+    #[serde(serialize_with = "stamp")]
+    sampled_at: DateTime<FixedOffset>,
+    rss_bytes: Option<u64>,
+    pss_bytes: Option<u64>,
+    private_swap_bytes: Option<u64>,
+    cgroup: Option<GroupSample>,
+}
+
+#[derive(Serialize)]
+struct GroupSample {
+    path: CgroupPath,
+    memory_bytes: Option<u64>,
+    swap_bytes: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct GroupSeries {
+    path: CgroupPath,
+    memory: Series,
+    swap: Series,
+}
+
+#[derive(Default, Serialize)]
+struct Series {
+    measured_buckets: usize,
+    first: Option<Point>,
+    peak: Option<Point>,
+    last: Option<Point>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct Point {
+    seconds: u64,
+    #[serde(serialize_with = "stamp")]
+    sampled_at: DateTime<FixedOffset>,
+    bytes: u64,
+}
+
+impl History {
+    pub fn write_summary_json(&self, mut output: impl Write) -> io::Result<()> {
+        serde_json::to_writer_pretty(&mut output, &Summary::new(self))?;
+        writeln!(output)?;
+        output.flush()
+    }
+
+    pub fn write_summary_markdown(&self, output: impl Write) -> io::Result<()> {
+        Summary::new(self).write_markdown(output)
+    }
+}
+
+impl<'a> Summary<'a> {
+    fn new(history: &'a History) -> Self {
+        let first = history
+            .buckets
+            .iter()
+            .flatten()
+            .next()
+            .expect("validated memory history");
+        let (host, user, port) = first.endpoint();
+        let (pid, start_time_ticks) = first.identity();
+        let mut resident = Series::default();
+        let mut proportional = Series::default();
+        let mut private_swap = Series::default();
+        let mut cgroups = BTreeMap::new();
+        let buckets = history
+            .buckets
+            .iter()
+            .enumerate()
+            .map(|(index, reading)| {
+                let reading = reading.as_ref()?;
+                let sample = Sample::new(reading);
+                let seconds = index as u64 * HISTORY_INTERVAL.as_secs();
+                let time = sample.sampled_at;
+                resident.observe(seconds, time, sample.rss_bytes);
+                proportional.observe(seconds, time, sample.pss_bytes);
+                private_swap.observe(seconds, time, sample.private_swap_bytes);
+                if let Some((group, scope)) =
+                    sample.cgroup.as_ref().zip(reading.memory.cgroup.as_deref())
+                {
+                    let series =
+                        cgroups
+                            .entry(scope.path.as_slice())
+                            .or_insert_with(|| GroupSeries {
+                                path: group.path.clone(),
+                                memory: Series::default(),
+                                swap: Series::default(),
+                            });
+                    series.memory.observe(seconds, time, group.memory_bytes);
+                    series.swap.observe(seconds, time, group.swap_bytes);
+                }
+                Some(sample)
+            })
+            .collect();
+        Self {
+            kind: "w11term-ssh-process-memory-history-summary",
+            schema_version: 1,
+            endpoint: Endpoint { host, user, port },
+            process: Process {
+                pid,
+                start_time_ticks,
+            },
+            bucket_seconds: HISTORY_INTERVAL.as_secs(),
+            recording_seconds: history.recording_seconds,
+            buckets,
+            resident,
+            proportional,
+            private_swap,
+            cgroups: cgroups.into_values().collect(),
+        }
+    }
+
+    fn write_markdown(&self, mut output: impl Write) -> io::Result<()> {
+        let endpoint = ssh_endpoint(self.endpoint.user, self.endpoint.host, self.endpoint.port);
+        writeln!(output, "# SSH process memory history\n")?;
+        writeln!(output, "- SSH endpoint {}", literal(&safe_text(&endpoint)))?;
+        writeln!(
+            output,
+            "- PID {} · Start tick {}",
+            self.process.pid, self.process.start_time_ticks
+        )?;
+        writeln!(
+            output,
+            "- Recorded {} s in {} scheduled buckets\n",
+            self.recording_seconds,
+            self.buckets.len()
+        )?;
+        writeln!(output, "## First, peak, and last measured values\n")?;
+        for (label, series) in [
+            ("RSS", &self.resident),
+            ("PSS", &self.proportional),
+            ("Private swap", &self.private_swap),
+        ] {
+            writeln!(output, "- {label} · {}", series.display())?;
+        }
+        for group in &self.cgroups {
+            writeln!(
+                output,
+                "- Cgroup {} memory · {}",
+                literal(&group.path.text),
+                group.memory.display()
+            )?;
+            writeln!(
+                output,
+                "- Cgroup {} swap · {}",
+                literal(&group.path.text),
+                group.swap.display()
+            )?;
+        }
+        writeln!(output, "\n## Samples\n")?;
+        for (index, sample) in self.buckets.iter().enumerate() {
+            let seconds = index as u64 * self.bucket_seconds;
+            let Some(sample) = sample else {
+                writeln!(output, "- +{seconds} s · No reading")?;
+                continue;
+            };
+            let time = sample
+                .sampled_at
+                .with_timezone(&Local)
+                .format("%Y-%m-%d %H:%M:%S %:z");
+            write!(
+                output,
+                "- +{seconds} s · {time} · RSS {} · PSS {} · Private swap {}",
+                reading(sample.rss_bytes),
+                reading(sample.pss_bytes),
+                reading(sample.private_swap_bytes)
+            )?;
+            if let Some(group) = &sample.cgroup {
+                write!(
+                    output,
+                    " · Cgroup {} memory {} · Swap {}",
+                    literal(&group.path.text),
+                    reading(group.memory_bytes),
+                    reading(group.swap_bytes)
+                )?;
+            }
+            writeln!(output)?;
+        }
+        output.flush()
+    }
+}
+
+impl Sample {
+    fn new(report: &Report) -> Self {
+        let memory = &report.memory;
+        let resident = |field| {
+            measured(&RESIDENT, &memory.resident)
+                .find_map(|((name, _), value)| (name == field).then_some(value))
+        };
+        Self {
+            sampled_at: report.sampled_at,
+            rss_bytes: resident("VmRSS"),
+            pss_bytes: measured(&PROPORTIONAL, &memory.rollup)
+                .find_map(|((name, _), value)| (name == "Pss").then_some(value)),
+            private_swap_bytes: resident("VmSwap"),
+            cgroup: memory.cgroup.as_deref().map(GroupSample::new),
+        }
+    }
+}
+
+impl GroupSample {
+    fn new(group: &CgroupMemory) -> Self {
+        let mut memory_bytes = None;
+        let mut swap_bytes = None;
+        for ((field, _), value) in group.size_fields() {
+            let MemoryValue::Bytes(value) = value else {
+                continue;
+            };
+            match field {
+                "memory.current" => memory_bytes = Some(value),
+                "memory.swap.current" => swap_bytes = Some(value),
+                _ => {}
+            }
+        }
+        Self {
+            path: CgroupPath::new(&group.path),
+            memory_bytes,
+            swap_bytes,
+        }
+    }
+}
+
+impl Series {
+    fn observe(&mut self, seconds: u64, sampled_at: DateTime<FixedOffset>, value: Option<u64>) {
+        let Some(bytes) = value else { return };
+        let point = Point {
+            seconds,
+            sampled_at,
+            bytes,
+        };
+        self.measured_buckets += 1;
+        self.first.get_or_insert(point);
+        if self.peak.is_none_or(|peak| point.bytes > peak.bytes) {
+            self.peak = Some(point);
+        }
+        self.last = Some(point);
+    }
+
+    fn display(&self) -> String {
+        let show = |point: Option<Point>| {
+            point.map_or_else(
+                || "Unavailable".into(),
+                |point| format!("{} at +{} s", bytes(point.bytes), point.seconds),
+            )
+        };
+        format!(
+            "{} measured · First {} · Peak {} · Last {}",
+            self.measured_buckets,
+            show(self.first),
+            show(self.peak),
+            show(self.last)
+        )
+    }
+}
+
+fn stamp<S: Serializer>(time: &DateTime<FixedOffset>, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&time.to_rfc3339_opts(SecondsFormat::AutoSi, false))
+}
+
+fn reading(value: Option<u64>) -> String {
+    value.map_or_else(|| "Unavailable".into(), bytes)
+}

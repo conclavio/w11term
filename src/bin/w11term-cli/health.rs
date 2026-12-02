@@ -13,6 +13,8 @@ pub(super) mod descriptor;
 pub(super) mod oom;
 #[path = "health/oom_bundle.rs"]
 pub(super) mod oom_bundle;
+#[path = "health/process_memory.rs"]
+pub(super) mod process_memory;
 #[path = "health/process_storage_history.rs"]
 pub(super) mod process_storage_history;
 

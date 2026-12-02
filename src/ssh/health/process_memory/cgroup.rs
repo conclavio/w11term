@@ -1,6 +1,8 @@
+use super::Field;
 use crate::ssh::health::ResourceStalls;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::Serialize;
 
 mod stat;
 use stat::MemoryStat;
@@ -14,7 +16,7 @@ const SIZES: [(&str, &str, bool); 6] = [
     ("memory.swap.max", "Group swap hard limit", true),
 ];
 
-const EVENTS: [(&str, &str); 5] = [
+const EVENTS: [Field; 5] = [
     ("high", "High threshold events"),
     ("max", "Hard limit events"),
     ("oom", "OOM events"),
@@ -37,7 +39,8 @@ pub enum MemoryValue {
     Unlimited,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ParentCoverage {
     MountRoot,
     Partial,
@@ -58,7 +61,11 @@ pub struct LimitMargin<'a> {
 
 impl ParentMemory {
     pub fn sizes(&self) -> impl Iterator<Item = (&'static str, MemoryValue)> + '_ {
-        size_rows(&self.sizes)
+        self.size_fields().map(|((_, label), value)| (label, value))
+    }
+
+    pub(super) fn size_fields(&self) -> impl Iterator<Item = (Field, MemoryValue)> + '_ {
+        size_fields(&self.sizes)
     }
 }
 
@@ -194,10 +201,19 @@ impl CgroupMemory {
     }
 
     pub fn sizes(&self) -> impl Iterator<Item = (&'static str, MemoryValue)> + '_ {
-        size_rows(&self.sizes)
+        self.size_fields().map(|((_, label), value)| (label, value))
+    }
+
+    pub(super) fn size_fields(&self) -> impl Iterator<Item = (Field, MemoryValue)> + '_ {
+        size_fields(&self.sizes)
     }
 
     pub fn limit_margins(&self) -> impl Iterator<Item = (&'static str, LimitMargin<'_>)> + '_ {
+        self.margin_fields()
+            .map(|((_, label), value)| (label, value))
+    }
+
+    pub(super) fn margin_fields(&self) -> impl Iterator<Item = (Field, LimitMargin<'_>)> + '_ {
         MARGINS.into_iter().filter_map(|(label, usage, limit)| {
             let usage_index = size_index(usage)?;
             let limit_index = size_index(limit)?;
@@ -213,28 +229,43 @@ impl CgroupMemory {
                     },
                 )
                 .min_by_key(|reading| i128::from(reading.limit) - i128::from(reading.usage))?;
-            Some((label, closest))
+            Some(((limit, label), closest))
         })
     }
 
     pub fn events(&self) -> impl Iterator<Item = (&'static str, u64)> + '_ {
-        super::counters(&EVENTS, &self.events)
+        self.event_fields()
+            .map(|((_, label), value)| (label, value))
+    }
+
+    pub(super) fn event_fields(&self) -> impl Iterator<Item = (Field, u64)> + '_ {
+        super::measured(&EVENTS, &self.events)
     }
 
     pub fn memory_breakdown(&self) -> impl Iterator<Item = (&'static str, u64)> + '_ {
+        self.breakdown_fields()
+            .map(|((_, label), value)| (label, value))
+    }
+
+    pub(super) fn breakdown_fields(&self) -> impl Iterator<Item = (Field, u64)> + '_ {
         self.stat.breakdown()
     }
 
     pub fn reclaim_counters(&self) -> impl Iterator<Item = (&'static str, u64)> + '_ {
+        self.reclaim_fields()
+            .map(|((_, label), value)| (label, value))
+    }
+
+    pub(super) fn reclaim_fields(&self) -> impl Iterator<Item = (Field, u64)> + '_ {
         self.stat.reclaim()
     }
 }
 
-fn size_rows(values: &MemorySizes) -> impl Iterator<Item = (&'static str, MemoryValue)> + '_ {
+fn size_fields(values: &MemorySizes) -> impl Iterator<Item = (Field, MemoryValue)> + '_ {
     SIZES
         .iter()
         .zip(values)
-        .filter_map(|((_, label, _), value)| Some((*label, (*value)?)))
+        .filter_map(|(&(name, label, _), &value)| Some(((name, label), value?)))
 }
 
 fn record_size(sizes: &mut MemorySizes, field: &str, value: &str) -> Result<()> {

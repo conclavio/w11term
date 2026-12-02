@@ -31,6 +31,8 @@ pub enum Kind {
     HealthLogTimeline,
     HealthHistoryComparison,
     HealthProcessHandles,
+    HealthProcessMemory,
+    HealthProcessMemoryComparison,
     HealthProcessStorageHistory,
     HealthProcessStorageComparison,
     CpuProfile,
@@ -45,6 +47,7 @@ impl Kind {
             Self::TriageComparisonBundle
                 | Self::HealthComparison
                 | Self::HealthHistoryComparison
+                | Self::HealthProcessMemoryComparison
                 | Self::HealthProcessStorageComparison
                 | Self::HealthLogComparison
                 | Self::HealthLogTimeline

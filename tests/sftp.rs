@@ -1250,6 +1250,13 @@ impl server::Handler for Peer {
             && command.ends_with(b" w11term-health-process-memory 42 7")
             && let Ok(mode) = fs::read_to_string(self.root.join("process-memory-mode"))
         {
+            writeln!(
+                fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(self.root.join("process-memory-trace"))?,
+                "{mode}"
+            )?;
             s.channel_success(c)?;
             if mode == "changed" {
                 s.extended_data(c, 1, b"This PID now belongs to a different process. Select a current process in SSH Health.\n".to_vec())?;
@@ -1271,7 +1278,7 @@ impl server::Handler for Peer {
                         "cgroup.parents\tmount-root\nend\n",
                     )
                 } else {
-                    "w11term-health-process-memory-v1\nVmRSS\t8192\nRssAnon\t4096\nend\n"
+                    "w11term-health-process-memory-v1\nVmRSS\t8192\nRssAnon\t4096\nVmSwap\t0\nend\n"
                 };
                 s.data(c, response.as_bytes().to_vec())?;
                 s.exit_status_request(c, 0)?;

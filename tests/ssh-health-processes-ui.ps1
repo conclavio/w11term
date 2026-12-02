@@ -68,6 +68,18 @@ function Save-HandleReport([string]$Kind, [string]$Name = "$Kind.json", [switch]
     [IO.File]::ReadAllText($path) | ConvertFrom-Json
 }
 
+function Save-MemoryReport([string]$Path, [scriptblock]$WhileOpen = {}) {
+    Click-ProcessView ('Save process memory report' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save SSH process memory report'
+    & $WhileOpen
+    $null = Wait-Until 'enter the process memory report filename' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $Path) -or
+            [FixtureDialog]::SetFilename($dialog, $Path, 'ssh-process-memory-42.json')
+    }
+    $null = Wait-Until 'save the process memory report' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'process memory report was committed' { [IO.File]::Exists($Path) }
+}
+
 function Assert-WindowsSampleTime([string]$Timestamp) {
     if ($Timestamp -cnotmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2}$') {
         throw "Expected a timestamp with an explicit Windows offset, got $Timestamp"
@@ -75,6 +87,108 @@ function Assert-WindowsSampleTime([string]$Timestamp) {
     $sample = [DateTimeOffset]::Parse($Timestamp, [Globalization.CultureInfo]::InvariantCulture)
     if ($sample.Offset -ne [TimeZoneInfo]::Local.GetUtcOffset($sample.UtcDateTime)) {
         throw "Unexpected Windows offset in $Timestamp"
+    }
+}
+
+function Test-ControlMemorySnapshots([uint64]$RemotePane, [uint64]$Generation, [uint64]$ActivePane) {
+    $mode = Join-Path $fixture 'process-memory-mode'
+    $beforePath = Join-Path $State 'control-memory-before.json'
+    $afterPath = Join-Path $State 'control-memory-after.json'
+    $invalidPath = Join-Path $State 'rejected-process-memory.json'
+    $process = @('ssh-process-memory-snapshot','--pane',"$RemotePane",'--process-pid','42','--process-start-ticks','7')
+    $request = $process + @('--connection-generation',"$Generation")
+    $text = (Control @('get-text','--pane',"$RemotePane")).text
+    [IO.File]::WriteAllText($mode, 'full')
+    $receipt = Control ($request + @('--output-file',$beforePath))
+    if ($receipt.pane -ne $RemotePane -or $receipt.connection_generation -ne $Generation -or
+        ![FixtureDialog]::SameFile($receipt.report_path, $beforePath)) {
+        throw 'The process memory capture receipt did not identify its source or output'
+    }
+    $data = [IO.File]::ReadAllText($beforePath)
+    $report = $data | ConvertFrom-Json
+    $inline = Control $request
+    Assert-WindowsSampleTime $report.sampled_at
+    Assert-WindowsSampleTime $inline.report.sampled_at
+    if ($report.kind -cne 'w11term-ssh-process-memory' -or $report.schema_version -ne 1 -or
+        $report.process.pid -ne 42 -or $report.process.start_time_ticks -ne 7 -or $report.stale -or
+        !$report.reading.Contains('cgroup.memory.max' + [char]9 + 'max') -or
+        $inline.report.kind -cne $report.kind -or $inline.report.reading -cne $report.reading) {
+        throw 'Inline and saved capture did not preserve the process memory reading'
+    }
+    $collision = & $Cli --pid $app.Id @request --output-file $beforePath | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $collision.ok -or $collision.error -notmatch 'destination already exists' -or
+        [IO.File]::ReadAllText($beforePath) -cne $data) {
+        throw 'The capture overwrote an existing memory report'
+    }
+    $wrong = & $Cli --pid $app.Id @process --connection-generation ($Generation + 1) --output-file $invalidPath | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $wrong.ok -or [IO.File]::Exists($invalidPath)) {
+        throw 'The memory capture accepted a replacement connection generation'
+    }
+    [IO.File]::WriteAllText($mode, 'changed')
+    $reused = & $Cli --pid $app.Id @request --output-file $invalidPath | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $reused.ok -or $reused.error -notmatch 'different process' -or
+        [IO.File]::Exists($invalidPath)) {
+        throw 'The memory capture accepted a reused process identity'
+    }
+    [IO.File]::WriteAllText($mode, 'resident')
+    $null = Control ($request + @('--output-file',$afterPath))
+    $budget = & $Cli check-ssh-process-memory $beforePath $afterPath --max-rss-increase-bytes 4194303 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or $budget.outcome -cne 'exceeded' -or
+        $budget.checks[0].observed_increase -ne 4194304) {
+        throw 'The two captured files did not produce the expected offline RSS budget result'
+    }
+    $trace = Join-Path $fixture 'process-memory-trace'
+    $historyPath = Join-Path $State 'process memory history.json'
+    [IO.File]::WriteAllText($trace, '')
+    [IO.File]::WriteAllText($mode, 'full')
+    $start = [Diagnostics.ProcessStartInfo]::new($Cli)
+    $start.Arguments = @(
+        '--pid', "$($app.Id)", 'ssh-process-memory-record', '--pane', "$RemotePane",
+        '--connection-generation', "$Generation", '--process-pid', '42', '--process-start-ticks', '7',
+        '--seconds', '5', '--output-file', ('"' + $historyPath + '"')
+    ) -join ' '
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $record = [Diagnostics.Process]::Start($start)
+    try {
+        $stdout = $record.StandardOutput.ReadToEndAsync()
+        $stderr = $record.StandardError.ReadToEndAsync()
+        $null = Wait-Until 'first process memory sample' {
+            [IO.File]::ReadAllText($trace).Contains('full')
+        }
+        [IO.File]::WriteAllText($mode, 'resident')
+        $busy = & $Cli --pid $app.Id ssh-health-record --pane $RemotePane --seconds 5 | ConvertFrom-Json
+        if ($LASTEXITCODE -eq 0 -or $busy.ok -or $busy.error -notmatch 'already recording') {
+            throw 'Another Health recording started during the memory capture'
+        }
+        $null = Wait-Until 'process memory recording finishes' {
+            $record.HasExited -and $stdout.IsCompleted -and $stderr.IsCompleted
+        }
+        $reply = $stdout.GetAwaiter().GetResult() | ConvertFrom-Json
+        if ($record.ExitCode -ne 0 -or !$reply.ok -or $reply.result.pane -ne $RemotePane -or
+            $reply.result.connection_generation -ne $Generation -or
+            ![FixtureDialog]::SameFile($reply.result.report_path, $historyPath)) {
+            throw "Unexpected process memory recording receipt (exit $($record.ExitCode)): $($stdout.GetAwaiter().GetResult()) $($stderr.GetAwaiter().GetResult())"
+        }
+    } finally {
+        if (!$record.HasExited) { $record.Kill(); $record.WaitForExit() }
+        $record.Dispose()
+    }
+    $history = [IO.File]::ReadAllText($historyPath) | ConvertFrom-Json
+    $summary = & $Cli summarize-ssh-process-memory-history $historyPath | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $history.recording_seconds -ne 5 -or $history.buckets.Count -ne 2 -or
+        $summary.kind -cne 'w11term-ssh-process-memory-history-summary' -or
+        $summary.resident.measured_buckets -ne 2 -or $summary.resident.first.bytes -ne 4194304 -or
+        $summary.resident.last.bytes -ne 8388608 -or $summary.resident.peak.seconds -ne 5 -or
+        $null -ne $summary.buckets[1].cgroup) {
+        throw 'The process memory recording did not preserve both readings and the changed RSS'
+    }
+    if (!(Sessions | Where-Object id -eq $ActivePane).active -or
+        !(Find-Element 'Select a connected Linux SSH pane') -or
+        (Control @('get-text','--pane',"$RemotePane")).text -cne $text) {
+        throw 'The background capture changed the active pane, Health view, or interactive shell text'
     }
 }
 
@@ -238,6 +352,7 @@ try {
             (Find-Element 'Select a connected Linux SSH pane') -and
             !(Find-Element 'Filter processes') -and !(Find-Element 'replacement process')
     }
+    Test-ControlMemorySnapshots $remote $generation $local
 
     $null = Control @('focus-pane','--pane',"$remote")
     Wait-Focus $remote
@@ -337,7 +452,18 @@ try {
     }
     Set-NativeExpansion 'Parent cgroup limits' $false
     Set-NativeExpansion 'Cgroup v2 memory' $false
-    [IO.File]::WriteAllText($memoryMode, 'resident')
+    $memoryPath = Join-Path $State 'process-memory.json'
+    Save-MemoryReport $memoryPath {
+        [IO.File]::WriteAllText($memoryMode, 'resident')
+    }
+    $memoryReport = [IO.File]::ReadAllText($memoryPath) | ConvertFrom-Json
+    Assert-WindowsSampleTime $memoryReport.sampled_at
+    $memoryTime = [DateTimeOffset]::Parse($memoryReport.sampled_at).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz')
+    if ($memoryReport.kind -cne 'w11term-ssh-process-memory' -or $memoryReport.schema_version -ne 1 -or
+        $memoryReport.process.pid -ne 42 -or $memoryReport.process.start_time_ticks -ne 7 -or
+        $memoryReport.stale -or !(Find-Element "Sampled${dot}$memoryTime")) {
+        throw 'The memory report did not keep the visible process identity and sample time'
+    }
     Click-ProcessView 'Refresh process memory'
     $null = Wait-Until 'resident counters remain usable when the proportional rollup is unavailable' {
         (Find-Element '8.0 MiB') -and (Find-Element 'Proportional memory unavailable') -and
@@ -346,6 +472,8 @@ try {
             !(Get-NativeExpanderElement 'Parent cgroup limits') -and
             !(Find-Element '/system.slice/test-worker.service')
     }
+    $afterMemoryPath = Join-Path $State 'process-memory-after.json'
+    Save-MemoryReport $afterMemoryPath
     [IO.File]::WriteAllText($memoryMode, 'changed')
     Click-ProcessView 'Refresh process memory'
     $null = Wait-Until 'a reused PID leaves the previous memory reading visible' {
@@ -685,6 +813,70 @@ try {
             (Find-Element "FD 11${dot}Removed") -and
             (Find-Element "Before descriptor count history${dot}Peak 9") -and
             (Find-Element "After descriptor count history${dot}Peak 7")
+    }
+
+    $openedMemory = Control @('open-diagnostic','--window',"$windowId",'--kind','health-process-memory','--file',$memoryPath)
+    if ($openedMemory.comparison) { throw 'The memory report was opened as a comparison' }
+    $null = Wait-Until 'saved process memory reopens offline with the original sample and counters' {
+        (Find-Element 'Saved SSH process memory') -and (Find-Element "PID 42${dot}Start tick 7") -and
+            (Find-Element "Sampled${dot}$memoryTime") -and (Find-Element '4.0 MiB') -and
+            (Find-Element '1.5 MiB') -and !(Find-Element '8.0 MiB') -and
+            !(Find-Element 'Refresh process memory' $button)
+    }
+    Expand-ProcessView 'Cgroup v2 memory'
+    Expand-ProcessView 'Group memory breakdown'
+    $null = Wait-Until 'saved memory retains unlimited, zero, group pressure, parent limits and reclaim' {
+        (Find-Element 'Unlimited') -and (Find-Element '7.0 MiB') -and (Find-Element 'Major page faults') -and
+            (Find-Element "10 s 0.00%${dot}1 min 0.00%${dot}5 min 0.00%") -and
+            (Find-Element "Tightest visible parent cap 32.0 MiB${dot}/system.slice")
+    }
+    $pair = Control @('open-diagnostic','--window',"$windowId",'--kind','health-process-memory',
+        '--file',$memoryPath,'--compare-with',$afterMemoryPath)
+    if (!$pair.comparison) { throw 'The memory pair was not opened as a comparison' }
+    $null = Wait-Until 'the offline pair shows RSS growth and keeps a measured zero' {
+        (Find-Element 'SSH process memory comparison') -and
+            (Find-Element "Before 4.0 MiB${dot}After 8.0 MiB${dot}Change +4.0 MiB") -and
+            (Find-Element 'Private anonymous swap') -and
+            (Find-Element "Before 0 B${dot}After 0 B${dot}Change 0 B")
+    }
+    Expand-ProcessView 'Proportional and private memory'
+    $null = Wait-Until 'missing proportional memory shows as unavailable' {
+        Find-Element "Before 1.5 MiB${dot}After Unavailable"
+    }
+    (Wait-CheckBox 'Changes only' Off).Toggle()
+    $null = Wait-Until 'changes only drops unchanged zero and retains changed coverage' {
+        !(Find-Element 'Private anonymous swap') -and (Find-Element "Before 1.5 MiB${dot}After Unavailable")
+    }
+    Click-ProcessView 'Swap Before and After memory reports'
+    $minus = [char]0x2212
+    $null = Wait-Until 'swapping preserves the filter and reverses RSS growth and coverage' {
+        (Find-Element "Before 8.0 MiB${dot}After 4.0 MiB${dot}Change ${minus}4.0 MiB") -and
+            (Find-Element "Before Unavailable${dot}After 1.5 MiB") -and !(Find-Element 'Private anonymous swap')
+    }
+    [IO.File]::Move($memoryPath, "$memoryPath.moved")
+    [IO.File]::Move($afterMemoryPath, "$afterMemoryPath.moved")
+    Click-ProcessView ('Save reopenable process memory comparison' + [char]0x2026)
+    $archiveDialog = Wait-OwnedDialog 'Save SSH process memory comparison'
+    $memoryArchive = Join-Path $State 'archived-memory.json'
+    $null = Wait-Until 'enter the memory comparison archive filename' {
+        [FixtureDialog]::SetCommonDialogFilename($archiveDialog, $memoryArchive) -or
+            [FixtureDialog]::SetFilename($archiveDialog, $memoryArchive, 'ssh-process-memory-comparison.json')
+    }
+    $null = Wait-Until 'save the process memory comparison archive' { [FixtureDialog]::ClickButton($archiveDialog, 1) }
+    $null = Wait-Until 'memory comparison archive was committed' { [IO.File]::Exists($memoryArchive) }
+    $archive = [IO.File]::ReadAllText($memoryArchive) | ConvertFrom-Json
+    if ($archive.kind -cne 'w11term-ssh-process-memory-comparison-archive' -or
+        $archive.before.name -cne 'process-memory-after.json' -or $archive.after.name -cne 'process-memory.json') {
+        throw 'The memory archive did not keep the loaded reports in the swapped order'
+    }
+    $restored = Control @('open-diagnostic','--window',"$windowId",'--kind','health-process-memory-comparison',
+        '--file',$memoryArchive)
+    if (!$restored.comparison) { throw 'The memory archive was not opened as a comparison' }
+    $null = Wait-Until 'the archive reopens the two original readings after both files move' {
+        (Find-Element 'SSH process memory comparison') -and
+            (Find-Element 'process-memory-after.json') -and (Find-Element 'process-memory.json') -and
+            (Find-Element "Before 8.0 MiB${dot}After 4.0 MiB${dot}Change ${minus}4.0 MiB") -and
+            (Find-Element 'Private anonymous swap')
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Visible text: $((Get-NativeTextLabels) -join ' | ')"

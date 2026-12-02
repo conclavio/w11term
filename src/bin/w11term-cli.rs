@@ -122,6 +122,8 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
             | "ssh-health-record"
             | "ssh-descriptor-record"
             | "ssh-process-storage-record"
+            | "ssh-process-memory-snapshot"
+            | "ssh-process-memory-record"
             | "preview-linux-triage"
             | "linux-triage"
             | "playback"
@@ -404,8 +406,16 @@ async fn main() -> ExitCode {
         println!(
             "w11term-cli [--pid PID] ssh-process-storage-record --pane ID --connection-generation N --process-pid PID --process-start-ticks N --seconds SECONDS [--output-file PATH]"
         );
+        println!(
+            "w11term-cli [--pid PID] ssh-process-memory-snapshot --pane ID --connection-generation N --process-pid PID --process-start-ticks N [--output-file PATH]"
+        );
+        println!(
+            "w11term-cli [--pid PID] ssh-process-memory-record --pane ID --connection-generation N --process-pid PID --process-start-ticks N --seconds SECONDS [--output-file PATH]"
+        );
         println!("{}", health::COMPARE_HELP);
         println!("{}", health::COMPARE_HISTORY_HELP);
+        println!("{}", health::process_memory::HELP);
+        println!("{}", health::process_memory::SUMMARY_HELP);
         println!("{}", logs::HELP);
         println!("{}", logs::CHECK_HELP);
         println!("{}", logs::UNPACK_HELP);
@@ -421,6 +431,7 @@ async fn main() -> ExitCode {
         println!("{}", log_capture::OOM_HELP);
         println!("{}", health::CHECK_HELP);
         println!("{}", health::CHECK_HISTORY_HELP);
+        println!("{}", health::process_memory::CHECK_HELP);
         println!("{}", health::oom::HELP);
         println!("{}", health::oom_bundle::PACK_HELP);
         println!("{}", health::oom_bundle::UNPACK_HELP);
