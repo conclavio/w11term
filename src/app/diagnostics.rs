@@ -483,6 +483,8 @@ fn artifact_kind(artifact: &Artifact) -> &'static str {
         Kind::HealthHistoryComparison => "SSH Health history comparison",
         Kind::HealthProcessHandles => "SSH process handles",
         Kind::HealthProcessMemory => "SSH process memory report",
+        Kind::HealthProcessMemoryHistory => "SSH process memory history",
+        Kind::HealthProcessMemoryHistoryComparison => "SSH process memory history comparison",
         Kind::HealthProcessMemoryComparison => "SSH process memory comparison",
         Kind::HealthProcessStorageHistory => "SSH process storage I/O history",
         Kind::HealthProcessStorageComparison => "SSH process storage I/O comparison",
@@ -681,6 +683,8 @@ impl TerminalApp {
             | Kind::HealthHistoryComparison
             | Kind::HealthProcessHandles
             | Kind::HealthProcessMemory
+            | Kind::HealthProcessMemoryHistory
+            | Kind::HealthProcessMemoryHistoryComparison
             | Kind::HealthProcessMemoryComparison
             | Kind::HealthProcessStorageHistory
             | Kind::HealthProcessStorageComparison => self.health.snapshot_ticket(),
@@ -931,6 +935,7 @@ impl TerminalApp {
             | Kind::HealthOomEvidence
             | Kind::HealthProcessHandles
             | Kind::HealthProcessMemory
+            | Kind::HealthProcessMemoryHistory
             | Kind::HealthProcessStorageHistory
             | Kind::HealthLog => {
                 self.compare_saved_diagnostics(&before.artifact, &after.artifact, ctx);
@@ -940,6 +945,7 @@ impl TerminalApp {
             | Kind::HealthComparison
             | Kind::HealthHistoryComparison
             | Kind::HealthProcessMemoryComparison
+            | Kind::HealthProcessMemoryHistoryComparison
             | Kind::HealthProcessStorageComparison
             | Kind::HealthLogComparison
             | Kind::HealthLogTimeline => {
@@ -1025,6 +1031,12 @@ impl TerminalApp {
             }
             (Kind::HealthProcessMemory, [path]) => {
                 self.open_saved_process_memory(path.clone(), ctx)
+            }
+            (Kind::HealthProcessMemoryHistory, [path]) => {
+                self.open_saved_process_memory_history(path.clone(), ctx)
+            }
+            (Kind::HealthProcessMemoryHistoryComparison, [path]) => {
+                self.open_archived_process_memory_history_comparison(path.clone(), ctx)
             }
             (Kind::HealthProcessMemoryComparison, [path]) => {
                 self.open_archived_process_memory_comparison(path.clone(), ctx)
@@ -1126,6 +1138,9 @@ impl TerminalApp {
             }
             (Kind::HealthProcessMemory, [before], [after]) => {
                 self.compare_saved_process_memory([before.clone(), after.clone()], ctx)
+            }
+            (Kind::HealthProcessMemoryHistory, [before], [after]) => {
+                self.compare_process_memory_histories([before.clone(), after.clone()], ctx)
             }
             (Kind::HealthProcessStorageHistory, [before], [after]) => {
                 self.compare_saved_process_storage_histories([before.clone(), after.clone()], ctx)
@@ -1377,6 +1392,10 @@ impl TerminalApp {
                 Kind::HealthHistoryComparison => "SSH Health history comparisons",
                 Kind::HealthProcessHandles => "SSH process handle reports",
                 Kind::HealthProcessMemory => "SSH process memory reports",
+                Kind::HealthProcessMemoryHistory => "SSH process memory histories",
+                Kind::HealthProcessMemoryHistoryComparison => {
+                    "SSH process memory history comparisons"
+                }
                 Kind::HealthProcessMemoryComparison => "SSH process memory comparisons",
                 Kind::HealthProcessStorageHistory => "SSH process storage I/O histories",
                 Kind::HealthProcessStorageComparison => "SSH process storage I/O comparisons",

@@ -73,7 +73,7 @@ impl Archive {
             validate_name(name)?;
             Ok(Entry {
                 name,
-                report: self.reports[index].file_report(&timestamps[index])?,
+                report: self.reports[index].file_report(timestamps[index].as_str())?,
             })
         };
         let file = FileArchive {

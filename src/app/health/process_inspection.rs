@@ -167,11 +167,15 @@ impl Browser {
 
     pub(super) fn recording_target(
         &self,
+        metric: recording::ProcessMetric,
         visit: &Arc<()>,
         panel: &Panel,
     ) -> Option<(Connection, NonZeroU32, u64)> {
-        (matches!(self.kind, Kind::Io)
-            && Arc::ptr_eq(visit, &self.visit)
+        (matches!(
+            (self.kind, metric),
+            (Kind::Io, recording::ProcessMetric::Storage)
+                | (Kind::Memory, recording::ProcessMetric::Memory)
+        ) && Arc::ptr_eq(visit, &self.visit)
             && self.matches_live(panel))
         .then_some((self.source, self.identity.0, self.identity.1))
     }
@@ -184,20 +188,32 @@ impl Browser {
     ) -> View {
         match self.kind {
             Kind::Io => {
-                let record = recording.process_button(&self.visit, ctx);
+                let record =
+                    recording.process_button(recording::ProcessMetric::Storage, &self.visit, ctx);
                 self.watch.buttons(&self.visit, record, export_idle, ctx)
             }
-            Kind::Memory if self.reading.is_some() => {
+            Kind::Memory => {
+                let record =
+                    recording.process_button(recording::ProcessMetric::Memory, &self.visit, ctx);
                 let visit = self.visit.clone();
-                title_tools::button(SAVE_MEMORY)
+                let save = if self.reading.is_some() {
+                    title_tools::button(SAVE_MEMORY)
+                        .is_enabled(export_idle)
+                        .on_click(
+                            ctx.callback(move |_| dispatch(Action::SaveMemory(visit.clone()))),
+                        )
+                        .content(
+                            FontIcon::new()
+                                .glyph("\u{e74e}")
+                                .tooltip_with(title_tools::below(SAVE_MEMORY)),
+                        )
+                } else {
+                    View::empty()
+                };
+                StackPanel::new()
                     .grid_column(1)
-                    .is_enabled(export_idle)
-                    .on_click(ctx.callback(move |_| dispatch(Action::SaveMemory(visit.clone()))))
-                    .content(
-                        FontIcon::new()
-                            .glyph("\u{e74e}")
-                            .tooltip_with(title_tools::below(SAVE_MEMORY)),
-                    )
+                    .orientation(Orientation::Horizontal)
+                    .children((record, save))
             }
             _ => View::empty(),
         }

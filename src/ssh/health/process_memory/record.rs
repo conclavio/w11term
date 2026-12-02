@@ -2,9 +2,28 @@ use super::{Target, history::History};
 use crate::ssh::health::{HISTORY_INTERVAL, validate_record_duration};
 use anyhow::{Context, Result, bail, ensure};
 use std::num::NonZeroU32;
-use tokio::time::{self, Instant};
+use tokio::{
+    sync::oneshot,
+    time::{self, Instant},
+};
 
 impl Target {
+    pub fn record_process_memory_blocking(
+        self,
+        pid: NonZeroU32,
+        start_ticks: u64,
+        seconds: u64,
+        mut cancel: oneshot::Receiver<()>,
+    ) -> Result<History> {
+        crate::ssh::NETWORK.block_on(async {
+            tokio::select! {
+                biased;
+                _ = &mut cancel => bail!("Process memory recording canceled"),
+                result = self.record_process_memory_history(pid, start_ticks, seconds) => result,
+            }
+        })
+    }
+
     pub(crate) async fn record_process_memory_history(
         &self,
         pid: NonZeroU32,

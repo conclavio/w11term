@@ -44,6 +44,16 @@ fn memory_report(sampled_at: &str, fields: &str) -> Value {
     })
 }
 
+fn memory_history(recording_seconds: u64, buckets: &[Value]) -> Value {
+    json!({
+        "kind": "w11term-ssh-process-memory-history",
+        "schema_version": 1,
+        "recording_seconds": recording_seconds,
+        "bucket_seconds": 5,
+        "buckets": buckets,
+    })
+}
+
 fn memory_row<'a>(report: &'a Value, section: &str, metric: &str) -> &'a Value {
     let rows = &report["sections"]
         .as_array()
@@ -89,13 +99,7 @@ fn process_memory_history_distinguishes_peaks_gaps_and_group_changes() {
         "2026-11-01T01:00:13.250-08:00",
         "VmRSS\t2048\ncgroup.path\tL2I=\ncgroup.memory.current\t200",
     );
-    let history = json!({
-        "kind": "w11term-ssh-process-memory-history",
-        "schema_version": 1,
-        "recording_seconds": 15,
-        "bucket_seconds": 5,
-        "buckets": [first, peak, Value::Null, last],
-    });
+    let history = memory_history(15, &[first.clone(), peak.clone(), Value::Null, last]);
     let summarize = |args: &[&str]| run(dir, "summarize-ssh-process-memory-history", args);
     let path = dir.join("history.json");
     fs::write(&path, history.to_string()).unwrap();
@@ -145,6 +149,462 @@ fn process_memory_history_distinguishes_peaks_gaps_and_group_changes() {
         let output = summarize(&["history.json"]);
         assert_eq!(output.status.code(), Some(1), "{pointer}: {output:?}");
     }
+}
+
+#[test]
+fn process_memory_history_comparison_preserves_coverage_and_exact_group_scope() {
+    use w11term::ssh::health::process_memory::history::comparison::Comparison;
+
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let before = memory_history(
+        15,
+        &[
+            memory_report(
+                "2026-11-01T01:59:58.123-07:00",
+                "VmRSS\t1024\nPss\t0\ncgroup.path\tL2E=\ncgroup.memory.current\t100\ncgroup.memory.swap.current\t0",
+            ),
+            memory_report(
+                "2026-11-01T01:00:03.250-08:00",
+                "VmRSS\t4096\nPss\t2048\ncgroup.path\tL2E=\ncgroup.memory.current\t300",
+            ),
+            Value::Null,
+            memory_report(
+                "2026-11-01T01:00:13.250-08:00",
+                "VmRSS\t2048\ncgroup.path\tL2f/\ncgroup.memory.current\t200",
+            ),
+        ],
+    );
+    let mut after = memory_history(
+        10,
+        &[
+            memory_report(
+                "2026-11-02T01:00:00.125-08:00",
+                "VmRSS\t2048\ncgroup.path\tL2E=\ncgroup.memory.current\t120\ncgroup.memory.swap.current\t0",
+            ),
+            Value::Null,
+            memory_report(
+                "2026-11-02T01:00:10.125-08:00",
+                "VmRSS\t3072\ncgroup.path\tL2f+\ncgroup.memory.current\t500",
+            ),
+        ],
+    );
+    for report in after["buckets"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .filter(|report| !report.is_null())
+    {
+        report["process"]["start_time_ticks"] = json!(918);
+    }
+    let before_path = dir.join("before.json");
+    let after_path = dir.join("after.json");
+    fs::write(&before_path, before.to_string()).unwrap();
+    fs::write(&after_path, after.to_string()).unwrap();
+    let compare = |args: &[&str]| run(dir, "compare-ssh-process-memory-histories", args);
+    let parse = |result: Output| {
+        assert!(result.status.success(), "{result:?}");
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    let report = parse(compare(&["before.json", "after.json"]));
+    assert_eq!(
+        report["kind"],
+        "w11term-ssh-process-memory-history-comparison"
+    );
+    assert_eq!(report["same_endpoint"], true);
+    assert_eq!(report["same_recorded_identity"], false);
+    assert_eq!(report["before"]["buckets"][2], Value::Null);
+    assert_eq!(report["after"]["recording_seconds"], 10);
+    let rss = &report["metrics"][0]["series"];
+    assert_eq!(rss["measured_buckets"], json!([3, 2]));
+    assert_eq!(
+        rss["peak"]["before"]["sampled_at"],
+        "2026-11-01T01:00:03.250-08:00"
+    );
+    assert_eq!(rss["peak"]["after"]["seconds"], 10);
+    assert_eq!(
+        rss["peak"]["delta"],
+        json!({"unit": "bytes", "negative": true, "magnitude": 1048576})
+    );
+    assert_eq!(
+        rss["last"]["delta"],
+        json!({"unit": "bytes", "negative": false, "magnitude": 1048576})
+    );
+    assert_eq!(
+        report["metrics"][1]["series"]["first"]["before"]["bytes"],
+        0
+    );
+    assert_eq!(
+        report["metrics"][1]["series"]["first"]["delta"],
+        Value::Null
+    );
+    let groups = report["cgroups"].as_array().unwrap();
+    let group = |key: &str| {
+        groups
+            .iter()
+            .find(|group| group["path"]["base64"] == key)
+            .unwrap()
+    };
+    assert_eq!(groups.len(), 3);
+    assert_eq!(group("L2E=")["present"], json!([true, true]));
+    assert_eq!(group("L2E=")["swap"]["peak"]["delta"]["magnitude"], 0);
+    assert_eq!(group("L2f/")["path"]["text"], group("L2f+")["path"]["text"]);
+    assert_eq!(group("L2f/")["present"], json!([true, false]));
+    assert_eq!(group("L2f+")["present"], json!([false, true]));
+    assert_eq!(group("L2f/")["memory"]["peak"]["delta"], Value::Null);
+    let markdown = compare(&["before.json", "after.json", "--format", "markdown"]);
+    assert!(markdown.status.success(), "{markdown:?}");
+    assert!(
+        String::from_utf8(markdown.stdout)
+            .unwrap()
+            .contains("Peak** · Before 4.0 MiB at +5 s · After 3.0 MiB at +10 s · Change −1.0 MiB")
+    );
+
+    for report in after["buckets"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .filter(|report| !report.is_null())
+    {
+        report["endpoint"]["host"] = json!("another.test");
+    }
+    fs::write(&after_path, after.to_string()).unwrap();
+    let report = parse(compare(&["before.json", "after.json"]));
+    assert_eq!(report["same_endpoint"], false);
+    let equal_path: Vec<_> = report["cgroups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|group| group["path"]["base64"] == "L2E=")
+        .collect();
+    assert_eq!(equal_path.len(), 2);
+    assert_eq!(equal_path[0]["present"], json!([true, false]));
+    assert_eq!(equal_path[1]["present"], json!([false, true]));
+    assert!(
+        equal_path
+            .iter()
+            .all(|group| group["memory"]["peak"]["delta"].is_null())
+    );
+
+    let mut swapped = Comparison::open([&before_path, &after_path]).unwrap();
+    swapped.swap();
+    let mut json = Vec::new();
+    swapped.write_json(&mut json).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&json).unwrap(),
+        parse(compare(&["after.json", "before.json"]))
+    );
+}
+
+#[test]
+fn process_memory_history_budgets_track_the_peak_and_final_sample_independently() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let before = memory_history(
+        10,
+        &[
+            memory_report(
+                "2026-11-01T01:59:58.123-07:00",
+                "VmRSS\t2048\nPss\t512\nVmSwap\t0",
+            ),
+            memory_report(
+                "2026-11-01T01:00:03.250-08:00",
+                "VmRSS\t4096\nPss\t2048\nVmSwap\t16",
+            ),
+            memory_report(
+                "2026-11-01T01:00:08.250-08:00",
+                "VmRSS\t3072\nPss\t1024\nVmSwap\t0",
+            ),
+        ],
+    );
+    let peak = memory_report(
+        "2026-11-02T01:00:00.125-08:00",
+        "VmRSS\t6144\nPss\t2048\nVmSwap\t0",
+    );
+    let ending = memory_report(
+        "2026-11-02T01:00:05.125-08:00",
+        "VmRSS\t2048\nPss\t1536\nVmSwap\t32",
+    );
+    let after_path = dir.join("after.json");
+    fs::write(dir.join("before.json"), before.to_string()).unwrap();
+    fs::write(
+        &after_path,
+        memory_history(5, &[peak.clone(), ending.clone()]).to_string(),
+    )
+    .unwrap();
+    let check = |flags: &[&str], expected_code| {
+        let mut args = vec!["before.json", "after.json"];
+        args.extend_from_slice(flags);
+        let output = run(dir, "check-ssh-process-memory-histories", &args);
+        assert_eq!(output.status.code(), Some(expected_code), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let all = check(
+        &[
+            "--max-rss-peak-increase-bytes",
+            "2097152",
+            "--max-rss-last-increase-bytes",
+            "0",
+            "--max-pss-peak-increase-bytes",
+            "0",
+            "--max-pss-last-increase-bytes",
+            "524288",
+            "--max-private-swap-peak-increase-bytes",
+            "16384",
+            "--max-private-swap-last-increase-bytes",
+            "32768",
+        ],
+        0,
+    );
+    assert_eq!(all["kind"], "w11term-ssh-process-memory-history-check");
+    assert_eq!(all["schema_version"], 1);
+    assert_eq!(all["outcome"], "passed");
+    assert_eq!(all["min_peak_samples"], Value::Null);
+    assert_eq!(all["before"]["scheduled_buckets"], 3);
+    assert_eq!(all["after"]["scheduled_buckets"], 2);
+    assert_eq!(all["checks"][0]["before"]["required_buckets"], 3);
+    assert_eq!(all["checks"][0]["after"]["required_buckets"], 2);
+    assert_eq!(all["checks"][0]["before"]["sample"]["seconds"], 5);
+    assert_eq!(
+        all["checks"][0]["before"]["sample"]["sampled_at"],
+        "2026-11-01T01:00:03.250-08:00"
+    );
+    assert_eq!(all["checks"][0]["observed_increase_bytes"], 2097152);
+    assert_eq!(all["checks"][1]["observed_increase_bytes"], 0);
+    assert_eq!(all["checks"][1]["before"]["sample"]["seconds"], 10);
+    assert_eq!(all["checks"][4]["metric"], "private-swap");
+    assert_eq!(all["checks"][4]["observed_increase_bytes"], 16384);
+    assert_eq!(all["checks"][5]["before"]["sample"]["bytes"], 0);
+    assert_eq!(all["checks"][5]["observed_increase_bytes"], 32768);
+
+    let partial = memory_history(10, &[peak.clone(), Value::Null, ending]);
+    fs::write(&after_path, partial.to_string()).unwrap();
+    let thresholds = [
+        "--max-rss-peak-increase-bytes",
+        "2097151",
+        "--max-rss-last-increase-bytes",
+        "0",
+    ];
+    let inconclusive = check(&thresholds, 1);
+    assert_eq!(inconclusive["outcome"], "inconclusive");
+    assert_eq!(
+        inconclusive["checks"][0]["reason"],
+        "insufficient-peak-samples"
+    );
+    assert_eq!(inconclusive["checks"][0]["after"]["measured_buckets"], 2);
+    assert_eq!(
+        inconclusive["checks"][0]["observed_increase_bytes"],
+        2097152
+    );
+    assert_eq!(inconclusive["checks"][1]["outcome"], "passed");
+    assert_eq!(inconclusive["checks"][1]["after"]["sample"]["seconds"], 10);
+
+    let mut options = thresholds.to_vec();
+    options.extend(["--min-peak-samples", "2"]);
+    let exceeded = check(&options, 2);
+    assert_eq!(exceeded["outcome"], "exceeded");
+    assert_eq!(exceeded["min_peak_samples"], 2);
+    assert_eq!(exceeded["checks"][0]["after"]["required_buckets"], 2);
+    assert_eq!(exceeded["checks"][0]["outcome"], "exceeded");
+
+    let absent_final = memory_history(
+        5,
+        &[
+            peak.clone(),
+            memory_report("2026-11-02T01:00:05.125-08:00", "VmRSS\t2048"),
+        ],
+    );
+    fs::write(&after_path, absent_final.to_string()).unwrap();
+    let absent_counter = check(&["--max-pss-last-increase-bytes", "0"], 1);
+    assert_eq!(absent_counter["checks"][0]["after"]["measured_buckets"], 1);
+    assert_eq!(absent_counter["checks"][0]["after"]["sample"], Value::Null);
+    assert_eq!(
+        absent_counter["checks"][0]["reason"],
+        "missing-final-sample"
+    );
+
+    fs::write(
+        &after_path,
+        memory_history(5, &[peak, Value::Null]).to_string(),
+    )
+    .unwrap();
+    *options.last_mut().unwrap() = "1";
+    let mixed = check(&options, 2);
+    assert_eq!(mixed["checks"][0]["outcome"], "exceeded");
+    assert_eq!(mixed["checks"][1]["reason"], "missing-final-sample");
+    assert_eq!(mixed["checks"][1]["observed_increase_bytes"], Value::Null);
+    for flags in [
+        &[][..],
+        &["--max-rss-peak-increase-bytes", "-1"][..],
+        &[
+            "--max-rss-peak-increase-bytes",
+            "0",
+            "--max-rss-peak-increase-bytes",
+            "0",
+        ][..],
+        &[
+            "--max-rss-peak-increase-bytes",
+            "0",
+            "--min-peak-samples",
+            "25",
+        ][..],
+    ] {
+        let mut args = vec!["before.json", "after.json"];
+        args.extend_from_slice(flags);
+        let invalid = run(dir, "check-ssh-process-memory-histories", &args);
+        assert_eq!(invalid.status.code(), Some(1), "{invalid:?}");
+        assert!(invalid.stdout.is_empty());
+    }
+}
+
+#[test]
+fn process_memory_history_archive_reopens_without_the_original_files() {
+    use w11term::{diagnostic_history::Kind, ssh::health::saved::artifact_kind};
+
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    fs::create_dir(dir.join("sources")).unwrap();
+    let before = memory_history(
+        10,
+        &[
+            memory_report(
+                "2026-11-01T01:59:58.123456789-07:00",
+                "VmRSS\t1024\nPss\t0\ncgroup.path\tL3dvcmtlcg==\ncgroup.memory.current\t100",
+            ),
+            Value::Null,
+            memory_report("2026-11-01T01:00:08.500-08:00", "VmRSS\t4096"),
+        ],
+    );
+    let after = memory_history(
+        5,
+        &[
+            memory_report("2026-11-02T01:30:08.500-08:00", "VmRSS\t2048"),
+            memory_report("2026-11-02T01:30:13.500-08:00", "VmRSS\t4096"),
+        ],
+    );
+    let before_file = "sources/quiet baseline.json";
+    let after_file = "sources/after.json";
+    fs::write(dir.join(before_file), before.to_string()).unwrap();
+    fs::write(dir.join(after_file), after.to_string()).unwrap();
+    let compare = |args: &[&str]| run(dir, "compare-ssh-process-memory-histories", args);
+    let expected = compare(&[before_file, after_file]);
+    assert!(expected.status.success(), "{expected:?}");
+    let expected_markdown = compare(&[before_file, after_file, "--format", "markdown"]);
+    assert!(expected_markdown.status.success(), "{expected_markdown:?}");
+    let expected_check = run(
+        dir,
+        "check-ssh-process-memory-histories",
+        &[
+            before_file,
+            after_file,
+            "--max-rss-last-increase-bytes",
+            "0",
+        ],
+    );
+    assert!(expected_check.status.success(), "{expected_check:?}");
+    let conflict = compare(&[before_file, after_file, "--archive", "--format", "markdown"]);
+    assert_eq!(conflict.status.code(), Some(1), "{conflict:?}");
+    let archive_file = "portable memory comparison.json";
+    let packed = compare(&[
+        before_file,
+        after_file,
+        "--archive",
+        "--output-file",
+        archive_file,
+    ]);
+    assert!(packed.status.success(), "{packed:?}");
+    let path = dir.join(archive_file);
+    let bundle: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        artifact_kind(&path),
+        Some(Kind::HealthProcessMemoryHistoryComparison)
+    );
+    assert_eq!(bundle["schema_version"], 1);
+    assert_eq!(bundle["before"]["name"], "quiet baseline.json");
+    assert_eq!(bundle["after"]["name"], "after.json");
+    assert_eq!(bundle["before"]["history"], before);
+    assert_eq!(bundle["after"]["history"], after);
+
+    fs::rename(dir.join("sources"), dir.join("relocated")).unwrap();
+    let reopened = compare(&[archive_file]);
+    assert!(reopened.status.success(), "{reopened:?}");
+    assert_eq!(reopened.stdout, expected.stdout);
+    let reopened_markdown = compare(&[archive_file, "--format", "markdown"]);
+    assert!(reopened_markdown.status.success(), "{reopened_markdown:?}");
+    assert_eq!(reopened_markdown.stdout, expected_markdown.stdout);
+    let checked = run(
+        dir,
+        "check-ssh-process-memory-histories",
+        &[
+            archive_file,
+            "--max-rss-last-increase-bytes",
+            "0",
+            "--output-file",
+            "budget.json",
+        ],
+    );
+    assert!(checked.status.success(), "{checked:?}");
+    assert_eq!(
+        fs::read(dir.join("budget.json")).unwrap(),
+        expected_check.stdout
+    );
+    let mut external = bundle.clone();
+    external["before"]["name"] = json!(r"C:\private\quiet baseline.json");
+    fs::write(&path, external.to_string()).unwrap();
+    let repacked = compare(&[archive_file, "--archive"]);
+    assert!(repacked.status.success(), "{repacked:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&repacked.stdout).unwrap(),
+        bundle
+    );
+
+    for (pointer, invalid, error) in [
+        (
+            "/schema_version",
+            json!(2),
+            "Unsupported SSH process memory history comparison archive format",
+        ),
+        (
+            "/after/history/bucket_seconds",
+            json!(6),
+            "embedded After memory history",
+        ),
+        (
+            "/before/history/buckets/2/process/start_time_ticks",
+            json!(777),
+            "mixed process identities",
+        ),
+        (
+            "/after/history/buckets/0/stale",
+            json!(true),
+            "stale readings",
+        ),
+        (
+            "/before/name",
+            json!("x".repeat(4097)),
+            "Invalid memory history name",
+        ),
+    ] {
+        let mut malformed = bundle.clone();
+        *malformed.pointer_mut(pointer).unwrap() = invalid;
+        fs::write(&path, malformed.to_string()).unwrap();
+        let rejected = compare(&[archive_file]);
+        assert_eq!(rejected.status.code(), Some(1), "{pointer}: {rejected:?}");
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains(error),
+            "{pointer}: {rejected:?}"
+        );
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(7 * 1024 * 1024)
+        .unwrap();
+    assert_eq!(artifact_kind(&path), None);
+    let oversized = compare(&[archive_file]);
+    assert_eq!(oversized.status.code(), Some(1), "{oversized:?}");
+    assert!(String::from_utf8_lossy(&oversized.stderr).contains("exceeds its file size limit"));
 }
 
 #[test]

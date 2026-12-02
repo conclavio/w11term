@@ -77,6 +77,9 @@ pub(super) enum Purpose {
     SshHealthSnapshot,
     SshProcessHandles(String),
     SshProcessMemory(String),
+    SshProcessMemoryHistory(String),
+    SshProcessMemoryHistoryComparison,
+    SshProcessMemoryHistoryBudget,
     SshProcessMemoryComparison,
     SshProcessStorageHistory(String),
     SshProcessStorageComparison,
@@ -501,6 +504,20 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             w!("Choose after SSH process memory report"),
                             Some(COMDLG_FILTERSPEC {
                                 pszName: w!("SSH process memory reports"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
+                        Kind::HealthProcessMemoryHistory => (
+                            w!("Choose after SSH process memory history"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("SSH process memory histories"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
+                        Kind::HealthProcessMemoryHistoryComparison => (
+                            w!("Choose SSH process memory history comparison"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("SSH process memory history comparisons"),
                                 pszSpec: w!("*.json"),
                             }),
                         ),
@@ -1217,6 +1234,9 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshHealthSnapshot
             | Purpose::SshProcessHandles(_)
             | Purpose::SshProcessMemory(_)
+            | Purpose::SshProcessMemoryHistory(_)
+            | Purpose::SshProcessMemoryHistoryComparison
+            | Purpose::SshProcessMemoryHistoryBudget
             | Purpose::SshProcessMemoryComparison
             | Purpose::SshProcessStorageHistory(_)
             | Purpose::SshProcessStorageComparison
@@ -1334,6 +1354,21 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::SshProcessMemory(suggestion) => (
                         w!("Save SSH process memory report"),
                         suggestion.as_str(),
+                        w!("json"),
+                    ),
+                    Purpose::SshProcessMemoryHistory(suggestion) => (
+                        w!("Save SSH process memory history"),
+                        suggestion.as_str(),
+                        w!("json"),
+                    ),
+                    Purpose::SshProcessMemoryHistoryComparison => (
+                        w!("Save SSH process memory history comparison"),
+                        "ssh-process-memory-history-comparison.json",
+                        w!("json"),
+                    ),
+                    Purpose::SshProcessMemoryHistoryBudget => (
+                        w!("Save SSH process memory budget report"),
+                        "ssh-process-memory-history-budget.json",
                         w!("json"),
                     ),
                     Purpose::SshProcessMemoryComparison => (

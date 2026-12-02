@@ -14,40 +14,40 @@ use std::{
 };
 
 #[derive(Serialize)]
-struct Summary<'a> {
+pub struct Summary<'a> {
     kind: &'static str,
     schema_version: u8,
-    endpoint: Endpoint<'a>,
-    process: Process,
+    pub(super) endpoint: Endpoint<'a>,
+    pub(super) process: Process,
     bucket_seconds: u64,
     recording_seconds: u64,
-    buckets: Vec<Option<Sample>>,
-    resident: Series,
-    proportional: Series,
-    private_swap: Series,
-    cgroups: Vec<GroupSeries>,
+    pub buckets: Vec<Option<Sample>>,
+    pub resident: Series,
+    pub proportional: Series,
+    pub private_swap: Series,
+    pub cgroups: Vec<GroupSeries>,
 }
 
-#[derive(Serialize)]
-struct Endpoint<'a> {
+#[derive(Clone, Copy, Serialize)]
+pub(super) struct Endpoint<'a> {
     host: &'a str,
     user: &'a str,
     port: u16,
 }
 
-#[derive(Serialize)]
-struct Process {
+#[derive(Clone, Copy, Serialize)]
+pub(super) struct Process {
     pid: NonZeroU32,
     start_time_ticks: u64,
 }
 
 #[derive(Serialize)]
-struct Sample {
+pub struct Sample {
     #[serde(serialize_with = "stamp")]
     sampled_at: DateTime<FixedOffset>,
-    rss_bytes: Option<u64>,
-    pss_bytes: Option<u64>,
-    private_swap_bytes: Option<u64>,
+    pub rss_bytes: Option<u64>,
+    pub pss_bytes: Option<u64>,
+    pub private_swap_bytes: Option<u64>,
     cgroup: Option<GroupSample>,
 }
 
@@ -59,48 +59,47 @@ struct GroupSample {
 }
 
 #[derive(Serialize)]
-struct GroupSeries {
-    path: CgroupPath,
-    memory: Series,
-    swap: Series,
+pub struct GroupSeries {
+    pub(super) path: CgroupPath,
+    pub memory: Series,
+    pub swap: Series,
 }
 
 #[derive(Default, Serialize)]
-struct Series {
-    measured_buckets: usize,
-    first: Option<Point>,
-    peak: Option<Point>,
-    last: Option<Point>,
+pub struct Series {
+    pub(super) measured_buckets: usize,
+    pub(super) first: Option<Point>,
+    pub(super) peak: Option<Point>,
+    pub(super) last: Option<Point>,
 }
 
 #[derive(Clone, Copy, Serialize)]
-struct Point {
-    seconds: u64,
+pub(super) struct Point {
+    pub(super) seconds: u64,
     #[serde(serialize_with = "stamp")]
     sampled_at: DateTime<FixedOffset>,
-    bytes: u64,
+    pub(super) bytes: u64,
 }
 
 impl History {
+    pub fn summary(&self) -> Summary<'_> {
+        Summary::new(self)
+    }
+
     pub fn write_summary_json(&self, mut output: impl Write) -> io::Result<()> {
-        serde_json::to_writer_pretty(&mut output, &Summary::new(self))?;
+        serde_json::to_writer_pretty(&mut output, &self.summary())?;
         writeln!(output)?;
         output.flush()
     }
 
     pub fn write_summary_markdown(&self, output: impl Write) -> io::Result<()> {
-        Summary::new(self).write_markdown(output)
+        self.summary().write_markdown(output)
     }
 }
 
 impl<'a> Summary<'a> {
     fn new(history: &'a History) -> Self {
-        let first = history
-            .buckets
-            .iter()
-            .flatten()
-            .next()
-            .expect("validated memory history");
+        let first = history.first_reading();
         let (host, user, port) = first.endpoint();
         let (pid, start_time_ticks) = first.identity();
         let mut resident = Series::default();
@@ -224,6 +223,12 @@ impl<'a> Summary<'a> {
     }
 }
 
+impl GroupSeries {
+    pub fn path_label(&self) -> &str {
+        &self.path.text
+    }
+}
+
 impl Sample {
     fn new(report: &Report) -> Self {
         let memory = &report.memory;
@@ -265,6 +270,15 @@ impl GroupSample {
 }
 
 impl Series {
+    pub fn peak_bytes(&self) -> Option<u64> {
+        self.peak.map(|point| point.bytes)
+    }
+
+    pub fn peak_bucket(&self) -> Option<usize> {
+        self.peak
+            .map(|point| (point.seconds / HISTORY_INTERVAL.as_secs()) as usize)
+    }
+
     fn observe(&mut self, seconds: u64, sampled_at: DateTime<FixedOffset>, value: Option<u64>) {
         let Some(bytes) = value else { return };
         let point = Point {
@@ -280,19 +294,22 @@ impl Series {
         self.last = Some(point);
     }
 
-    fn display(&self) -> String {
-        let show = |point: Option<Point>| {
-            point.map_or_else(
-                || "Unavailable".into(),
-                |point| format!("{} at +{} s", bytes(point.bytes), point.seconds),
-            )
-        };
+    pub fn display(&self) -> String {
         format!(
             "{} measured · First {} · Peak {} · Last {}",
             self.measured_buckets,
-            show(self.first),
-            show(self.peak),
-            show(self.last)
+            Point::display(self.first),
+            Point::display(self.peak),
+            Point::display(self.last)
+        )
+    }
+}
+
+impl Point {
+    pub(super) fn display(point: Option<Self>) -> String {
+        point.map_or_else(
+            || "Unavailable".into(),
+            |point| format!("{} at +{} s", bytes(point.bytes), point.seconds),
         )
     }
 }

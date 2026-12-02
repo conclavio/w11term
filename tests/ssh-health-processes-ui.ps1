@@ -80,6 +80,152 @@ function Save-MemoryReport([string]$Path, [scriptblock]$WhileOpen = {}) {
     $null = Wait-Until 'process memory report was committed' { [IO.File]::Exists($Path) }
 }
 
+function Test-LiveMemoryRecording([uint64]$Pane, [string]$Path) {
+    $record = 'Record process memory'
+    $save = 'Save process memory recording' + [char]0x2026
+    $mode = Join-Path $fixture 'process-memory-mode'
+    $trace = Join-Path $fixture 'process-memory-trace'
+    [IO.File]::WriteAllText($mode, 'changed')
+    Invoke-Button (Get-NativeMenuAction $record 'Record for 5 seconds' -VisibleItem)
+    $null = Wait-Until 'the live recorder rejects a reused PID before exposing a result' {
+        (Get-NativeTextLabels | Where-Object { $_.Contains('belongs to a different process') }) -and
+            !(Find-Element $save $button)
+    }
+    [IO.File]::WriteAllText($mode, 'full')
+    [IO.File]::WriteAllText($trace, '')
+    Invoke-Button (Get-NativeMenuAction $record 'Record for 115 seconds' -VisibleItem)
+    $null = Wait-Until 'the live memory recording has started' {
+        (Find-Element 'Process memory recording progress' ([System.Windows.Automation.ControlType]::ProgressBar)) -and
+            ((Get-Content -LiteralPath $trace -ErrorAction SilentlyContinue) -contains 'full')
+    }
+    Click-ProcessView 'Cancel process memory recording'
+    $null = Wait-Until 'a canceled memory recording has no result to save' {
+        (Find-Element 'Process memory recording canceled') -and !(Find-Element $save $button)
+    }
+
+    [IO.File]::WriteAllText($trace, '')
+    Invoke-Button (Get-NativeMenuAction $record 'Record for 5 seconds' -VisibleItem)
+    $null = Wait-Until 'the first memory reading uses the selected process' {
+        (Get-Content -LiteralPath $trace -ErrorAction SilentlyContinue) -contains 'full'
+    }
+    [IO.File]::WriteAllText($mode, 'resident')
+    $marker = 'source-shell-live-during-memory-recording'
+    $null = Control @('send-text','--pane',"$Pane",'--no-paste',$marker)
+    $null = Control @('wait-for-text','--pane',"$Pane",'--timeout','3',$marker)
+    $null = Wait-Until 'the live memory recording reports both readings and the peak' {
+        (Find-Element 'Process memory recording ready') -and (Find-Element "2 of 2 samples${dot}Peak RSS 8.0 MiB")
+    }
+    if (Find-OwnedDialog 'Save SSH process memory history') {
+        throw 'Finishing the recording opened a save dialog automatically'
+    }
+    Click-ProcessView 'Inspect process memory recording'
+    $null = Wait-Until 'the completed history opens at its peak with the original process identity' {
+        (Find-Element 'Process memory recording') -and (Find-Element 'Current recording') -and
+            (Find-Element "PID 42${dot}Start tick 7") -and (Find-Element "RSS history${dot}Peak 8.0 MiB")
+    }
+    Select-NativeComboItem 'Process memory history sample' "+0 s${dot}RSS 4.0 MiB" -Close
+    $null = Wait-Until 'the first live recording sample retains its proportional reading' { Find-Element '1.5 MiB' }
+    Click-ProcessView $save
+    $dialog = Wait-OwnedDialog 'Save SSH process memory history'
+    $null = Wait-Until 'enter the process memory recording filename' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $Path) -or
+            [FixtureDialog]::SetFilename($dialog, $Path, 'ssh-process-memory-history-42.json')
+    }
+    $null = Wait-Until 'save the process memory recording' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the process memory recording was committed' { [IO.File]::Exists($Path) }
+    $catalogPath = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
+    $null = Wait-Until 'saving registers the process memory recording in Recent files' {
+        try {
+            $catalog = [IO.File]::ReadAllText($catalogPath) | ConvertFrom-Json
+            $catalog.entries | Where-Object {
+                $_.kind -ceq 'health-process-memory-history' -and
+                    $_.paths.Count -eq 1 -and [FixtureDialog]::SameFile($Path, $_.paths[0])
+            }
+        } catch [IO.IOException] {
+            # The background catalog writer may be replacing the file.
+        }
+    }
+    $summary = & $Cli summarize-ssh-process-memory-history $Path | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $summary.process.pid -ne 42 -or $summary.process.start_time_ticks -ne 7 -or
+        $summary.resident.first.bytes -ne 4194304 -or $summary.resident.peak.bytes -ne 8388608 -or
+        $summary.resident.peak.seconds -ne 5 -or $summary.proportional.measured_buckets -ne 1) {
+        throw 'The saved GUI recording did not round-trip through the offline CLI'
+    }
+
+    Click-ProcessView 'Return to SSH Health'
+    $null = Wait-Until 'returning to Health restores the live memory inspector' {
+        (Find-Element 'Refresh process memory' $button) -and (Find-Element 'Process memory recording ready')
+    }
+    Click-ProcessView 'Dismiss process memory recording'
+    [IO.File]::WriteAllText($mode, 'full')
+}
+
+function Test-MemoryHistoryBudgets([string]$Archive, [uint64]$WindowId) {
+    $peak = 'Max RSS peak increase (bytes)'
+    $ending = 'Max RSS ending increase (bytes)'
+    $swap = 'Max Private swap ending increase (bytes)'
+    $minimum = 'Minimum peak samples per recording'
+    $save = 'Save memory budget report' + [char]0x2026
+    $setField = {
+        param([string]$Name, [string]$InputValue)
+        $field = Wait-Until "the '$Name' budget field" { Find-Element $Name $editType }
+        $field.GetCurrentPattern($value).SetValue($InputValue)
+    }
+    Expand-ProcessView 'Memory budgets'
+    & $setField $peak '0'
+    & $setField $ending '2097152'
+    & $setField $swap '0'
+    $null = Wait-Until 'default peak coverage is strict while ending checks pass' {
+        (Find-Element 'Memory budget check inconclusive') -and (Find-Element "RSS peak${dot}Inconclusive") -and
+            (Find-Element "RSS ending${dot}Passed") -and (Find-Element "Private swap ending${dot}Passed") -and
+            (Find-Element "Before 2 measured / 2 required${dot}After 2 measured / 3 required")
+    }
+    & $setField $minimum '2'
+    $null = Wait-Until 'an explicit sample count allows the peak and ending checks to pass' {
+        (Find-Element 'Memory budgets passed') -and (Find-Element "RSS peak${dot}Passed")
+    }
+    & $setField $ending '2097151'
+    $null = Wait-Until 'an ending increase one byte above the limit is a regression' {
+        (Find-Element 'Memory budget exceeded') -and (Find-Element "RSS ending${dot}Exceeded") -and
+            (Find-Element "Increase 2097152 B${dot}Limit 2097151 B")
+    }
+
+    $guiBudget = Join-Path $State 'gui memory budget.json'
+    $cliBudget = Join-Path $State 'cli memory budget.json'
+    Click-ProcessView $save
+    $budgetDialog = Wait-OwnedDialog 'Save SSH process memory budget report'
+    $null = Wait-Until 'choose the memory budget report path' {
+        [FixtureDialog]::SetCommonDialogFilename($budgetDialog, $guiBudget) -or
+            [FixtureDialog]::SetFilename($budgetDialog, $guiBudget, 'ssh-process-memory-history-budget.json')
+    }
+    $null = Wait-Until 'save the memory budget report' { [FixtureDialog]::ClickButton($budgetDialog, 1) }
+    $null = Wait-Until 'the memory budget report was written' { [IO.File]::Exists($guiBudget) }
+    $checkArgs = @('check-ssh-process-memory-histories', $Archive, '--max-rss-peak-increase-bytes', '0',
+        '--max-rss-last-increase-bytes', '2097151', '--max-private-swap-last-increase-bytes', '0',
+        '--min-peak-samples', '2', '--output-file', $cliBudget)
+    $null = & $Cli @checkArgs
+    if ($LASTEXITCODE -ne 2 -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($guiBudget)) -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes($cliBudget))) {
+        throw 'The Diagnostics budget report differs from the CLI result'
+    }
+
+    Click-ProcessView 'Swap Before and After memory histories'
+    $null = Wait-Until 'swapping re-evaluates the same budgets in the new order' {
+        (Find-Element "RSS peak${dot}Exceeded") -and (Find-Element "RSS ending${dot}Passed")
+    }
+    & $setField $minimum '25'
+    $null = Wait-Until 'invalid coverage clears the result and save action' {
+        (Find-Element 'Minimum peak samples must be from 1 to 24.') -and
+            !(Find-Element 'Memory budget exceeded') -and !(Find-Element $save $button)
+    }
+
+    $null = Control @('open-diagnostic','--window',"$WindowId",'--kind','health-process-memory-history-comparison','--file',$Archive)
+    Expand-ProcessView 'Memory budgets'
+    $null = Wait-Until 'reopening the archive starts a fresh budget' {
+        (Find-Element 'Enter one or more byte limits.') -and !(Find-Element $save $button)
+    }
+}
+
 function Assert-WindowsSampleTime([string]$Timestamp) {
     if ($Timestamp -cnotmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2}$') {
         throw "Expected a timestamp with an explicit Windows offset, got $Timestamp"
@@ -452,6 +598,8 @@ try {
     }
     Set-NativeExpansion 'Parent cgroup limits' $false
     Set-NativeExpansion 'Cgroup v2 memory' $false
+    $uiMemoryHistory = Join-Path $State 'GUI process memory recording.json'
+    Test-LiveMemoryRecording $remote $uiMemoryHistory
     $memoryPath = Join-Path $State 'process-memory.json'
     Save-MemoryReport $memoryPath {
         [IO.File]::WriteAllText($memoryMode, 'resident')
@@ -878,6 +1026,153 @@ try {
             (Find-Element "Before 8.0 MiB${dot}After 4.0 MiB${dot}Change ${minus}4.0 MiB") -and
             (Find-Element 'Private anonymous swap')
     }
+
+    $recordedMemory = Join-Path $State 'process memory history.json'
+    $gapHistory = Join-Path $State 'process memory with gap.json'
+    $history = [IO.File]::ReadAllText($recordedMemory) | ConvertFrom-Json
+    $firstSample = $history.buckets[0]
+    $lastSample = $history.buckets[1]
+    $firstSample.sampled_at = '2026-11-01T01:59:58.123-07:00'
+    $lastSample.sampled_at = '2026-11-01T01:00:08.250-08:00'
+    $history.recording_seconds = 10
+    $history.buckets = @($firstSample, $null, $lastSample)
+    [IO.File]::WriteAllText($gapHistory, ($history | ConvertTo-Json -Depth 8))
+    $firstLocal = [DateTimeOffset]::Parse($firstSample.sampled_at).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz')
+    $lastLocal = [DateTimeOffset]::Parse($lastSample.sampled_at).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz')
+
+    Click-ProcessView 'Return to diagnostics overview'
+    Click-ProcessView ('Open saved diagnostic' + [char]0x2026)
+    $openHistory = Wait-OwnedDialog 'Open saved diagnostic'
+    Enter-OpenDialogPath $openHistory $gapHistory
+    $null = Wait-Until 'submit the saved process memory history' { [FixtureDialog]::ClickButton($openHistory, 1) }
+    $null = Wait-Until 'offline history opens at the RSS peak with local time and coverage' {
+        (Find-Element 'Saved SSH process memory history') -and
+            (Find-Element "10 s${dot}2 of 3 samples${dot}Every 5 s") -and
+            (Find-Element "RSS history${dot}Peak 8.0 MiB") -and (Find-Element "Sampled${dot}$lastLocal") -and
+            (Find-Element '8.0 MiB') -and !(Find-Element 'Refresh process memory' $button)
+    }
+    Select-NativeComboItem 'Process memory history sample' "+5 s${dot}No reading" -Close
+    $null = Wait-Until 'selecting a gap clears the previous sample counters' {
+        (Find-Element 'No reading was recorded for this sample.') -and !(Find-Element '8.0 MiB')
+    }
+    Select-NativeComboItem 'Process memory history sample' "+0 s${dot}RSS 4.0 MiB" -Close
+    $null = Wait-Until 'the initial sample retains its time and proportional memory' {
+        (Find-Element "Sampled${dot}$firstLocal") -and (Find-Element '1.5 MiB')
+    }
+    Expand-ProcessView 'Cgroup usage by path'
+    $null = Wait-Until 'group summary measures memory and preserves zero swap' {
+        (Find-Element '/system.slice/test-worker.service') -and
+            (Find-Element "Swap${dot}1 measured${dot}First 0 B at +0 s${dot}Peak 0 B at +0 s${dot}Last 0 B at +0 s")
+    }
+
+    Click-ProcessView 'Return to diagnostics overview'
+    Click-ProcessView 'Reopen process memory with gap.json'
+    $null = Wait-Until 'the memory recording reopens from Recent diagnostics' {
+        (Find-Element 'Saved SSH process memory history') -and (Find-Element "Sampled${dot}$lastLocal")
+    }
+    $receipt = Control @('open-diagnostic','--window',"$windowId",'--kind','health-process-memory-history','--file',$recordedMemory)
+    if ($receipt.kind -cne 'health-process-memory-history' -or $receipt.comparison -ne $false) {
+        throw 'The control receipt did not identify a standalone memory history'
+    }
+    $null = Wait-Until 'the control request opens the original recording offline' {
+        (Find-Element "5 s${dot}2 of 2 samples${dot}Every 5 s") -and (Find-Element '8.0 MiB')
+    }
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-process-memory-history','--file',$uiMemoryHistory)
+    $null = Wait-Until 'the GUI recording reopens offline after subsequent diagnostics' {
+        (Find-Element 'Saved SSH process memory history') -and (Find-Element "RSS history${dot}Peak 8.0 MiB")
+    }
+
+    $afterHistoryPath = Join-Path $State 'process memory comparison after.json'
+    $afterHistory = [IO.File]::ReadAllText($uiMemoryHistory) | ConvertFrom-Json
+    $afterReading = $afterHistory.buckets[0].reading.Replace("VmRSS`t4096", "VmRSS`t9216")
+    $afterHistory.buckets[0].reading = $afterReading.Replace("cgroup.memory.current`t15728640", "cgroup.memory.current`t17825792")
+    $afterHistory.buckets[1].reading = $afterHistory.buckets[1].reading.Replace("VmRSS`t8192", "VmRSS`t6144")
+    [IO.File]::WriteAllText($afterHistoryPath, ($afterHistory | ConvertTo-Json -Depth 8))
+    Click-ProcessView 'Return to diagnostics overview'
+    Invoke-NativeMenuAction 'More diagnostic file actions' ('Compare saved diagnostics' + [char]0x2026)
+    foreach ($source in @(@{Title='Choose baseline diagnostic'; File=$gapHistory},
+                          @{Title='Choose after SSH process memory history'; File=$afterHistoryPath})) {
+        $historyPicker = Wait-OwnedDialog $source.Title
+        Enter-OpenDialogPath $historyPicker $source.File
+        $null = Wait-Until "submit $($source.Title)" { [FixtureDialog]::ClickButton($historyPicker, 1) }
+    }
+    $null = Wait-Until 'the paired histories distinguish higher peak RSS from lower ending RSS' {
+        (Find-Element 'SSH process memory history comparison') -and
+            (Find-Element "10 s${dot}2 of 3 samples${dot}Every 5 s") -and
+            (Find-Element "5 s${dot}2 of 2 samples${dot}Every 5 s") -and
+            (Find-Element "Before RSS history${dot}Peak 8.0 MiB") -and
+            (Find-Element "After RSS history${dot}Peak 9.0 MiB") -and
+            (Find-Element "Before 8.0 MiB at +10 s${dot}After 9.0 MiB at +0 s${dot}Change +1.0 MiB") -and
+            (Find-Element "Before 8.0 MiB at +10 s${dot}After 6.0 MiB at +5 s${dot}Change ${minus}2.0 MiB")
+    }
+    Expand-ProcessView 'Compare cgroup usage by path'
+    $null = Wait-Until 'matching groups show the measured change in usage' {
+        (Find-Element '/system.slice/test-worker.service') -and
+            (Find-Element "Before 15.0 MiB at +0 s${dot}After 17.0 MiB at +0 s${dot}Change +2.0 MiB")
+    }
+    Click-ProcessView 'Swap Before and After memory histories'
+    $swappedPeak = "Before 9.0 MiB at +0 s${dot}After 8.0 MiB at +10 s${dot}Change ${minus}1.0 MiB"
+    $null = Wait-Until 'swapping reverses the comparison and keeps the group section open' {
+        (Find-Element $swappedPeak) -and
+            (Find-Element "Before 17.0 MiB at +0 s${dot}After 15.0 MiB at +0 s${dot}Change ${minus}2.0 MiB")
+    }
+    Click-ProcessView 'Return to diagnostics overview'
+    $arrow = [char]0x2192
+    Click-ProcessView "Reopen comparison SSH process memory histories${dot}process memory comparison after.json $arrow process memory with gap.json"
+    $null = Wait-Until 'Recent comparisons remembers the swapped history order' { Find-Element $swappedPeak }
+    $historyPair = Control @('open-diagnostic','--window',"$windowId",'--kind','health-process-memory-history',
+        '--file',$gapHistory,'--compare-with',$afterHistoryPath)
+    if ($historyPair.kind -cne 'health-process-memory-history' -or !$historyPair.comparison) {
+        throw 'The control receipt did not identify the history comparison'
+    }
+    $null = Wait-Until 'the control request compares the histories in supplied order' {
+        (Find-Element "Before RSS history${dot}Peak 8.0 MiB") -and (Find-Element "After RSS history${dot}Peak 9.0 MiB")
+    }
+    Click-ProcessView 'Swap Before and After memory histories'
+    $null = Wait-Until 'the archive will save the swapped order' { Find-Element $swappedPeak }
+    $historyArchive = Join-Path $State 'portable memory history comparison.json'
+    Click-ProcessView ('Save reopenable memory history comparison' + [char]0x2026)
+    $historyArchiveDialog = Wait-OwnedDialog 'Save SSH process memory history comparison'
+    $null = Wait-Until 'choose the history comparison archive path' {
+        [FixtureDialog]::SetCommonDialogFilename($historyArchiveDialog, $historyArchive) -or
+            [FixtureDialog]::SetFilename($historyArchiveDialog, $historyArchive, 'ssh-process-memory-history-comparison.json')
+    }
+    $null = Wait-Until 'save the history comparison archive' { [FixtureDialog]::ClickButton($historyArchiveDialog, 1) }
+    $null = Wait-Until 'the portable history comparison exists' { [IO.File]::Exists($historyArchive) }
+    $packedHistory = [IO.File]::ReadAllText($historyArchive) | ConvertFrom-Json
+    if ($packedHistory.kind -cne 'w11term-ssh-process-memory-history-comparison-archive' -or
+        $packedHistory.before.name -cne 'process memory comparison after.json' -or
+        $packedHistory.after.name -cne 'process memory with gap.json' -or
+        $null -ne $packedHistory.after.history.buckets[1]) {
+        throw 'The history comparison archive did not keep the displayed order or the sample gap'
+    }
+    foreach ($file in @($gapHistory, $afterHistoryPath)) { [IO.File]::Move($file, "$file.moved") }
+    Click-ProcessView 'Return to diagnostics overview'
+    Click-ProcessView 'Reopen portable memory history comparison.json'
+    $null = Wait-Until 'the archive reopens offline after the recordings move' {
+        (Find-Element $swappedPeak) -and (Find-Element 'process memory with gap.json') -and
+            (Find-Element 'process memory comparison after.json')
+    }
+    Click-ProcessView 'Swap Before and After memory histories'
+    $null = Wait-Until 'the archived histories can still swap' {
+        (Find-Element "Before RSS history${dot}Peak 8.0 MiB") -and (Find-Element "After RSS history${dot}Peak 9.0 MiB")
+    }
+    $archiveReply = Control @('open-diagnostic','--window',"$windowId",'--kind','health-process-memory-history-comparison','--file',$historyArchive)
+    if ($archiveReply.kind -cne 'health-process-memory-history-comparison' -or !$archiveReply.comparison) {
+        throw 'The control reply did not recognize the history comparison archive'
+    }
+    $null = Wait-Until 'opening the archive restores its saved order' { Find-Element $swappedPeak }
+    $budget = & $Cli check-ssh-process-memory-histories $historyArchive --max-rss-last-increase-bytes 2097151 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or $budget.outcome -cne 'exceeded' -or
+        $budget.checks[0].observed_increase_bytes -ne 2097152 -or $budget.checks[0].after.sample.seconds -ne 10) {
+        throw 'The budget check did not detect ending RSS growth in the portable comparison'
+    }
+    $partialPeak = & $Cli check-ssh-process-memory-histories $historyArchive --max-rss-peak-increase-bytes 0 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $partialPeak.outcome -cne 'inconclusive' -or
+        $partialPeak.checks[0].reason -cne 'insufficient-peak-samples') {
+        throw 'The budget check treated a partial peak as fully measured'
+    }
+    Test-MemoryHistoryBudgets $historyArchive $windowId
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Visible text: $((Get-NativeTextLabels) -join ' | ')"
 } finally {

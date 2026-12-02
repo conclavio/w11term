@@ -416,6 +416,7 @@ async fn main() -> ExitCode {
         println!("{}", health::COMPARE_HISTORY_HELP);
         println!("{}", health::process_memory::HELP);
         println!("{}", health::process_memory::SUMMARY_HELP);
+        println!("{}", health::process_memory::HISTORY_COMPARE_HELP);
         println!("{}", logs::HELP);
         println!("{}", logs::CHECK_HELP);
         println!("{}", logs::UNPACK_HELP);
@@ -432,6 +433,7 @@ async fn main() -> ExitCode {
         println!("{}", health::CHECK_HELP);
         println!("{}", health::CHECK_HISTORY_HELP);
         println!("{}", health::process_memory::CHECK_HELP);
+        println!("{}", health::process_memory::HISTORY_CHECK_HELP);
         println!("{}", health::oom::HELP);
         println!("{}", health::oom_bundle::PACK_HELP);
         println!("{}", health::oom_bundle::UNPACK_HELP);

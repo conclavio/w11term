@@ -296,6 +296,16 @@ pub fn artifact_kind(path: &Path) -> Option<Kind> {
         {
             Some(Kind::HealthProcessMemory)
         }
+        Some(super::process_memory::history::KIND)
+            if size <= super::process_memory::history::MAX_BYTES =>
+        {
+            Some(Kind::HealthProcessMemoryHistory)
+        }
+        Some(super::process_memory::history::comparison::ARCHIVE_KIND)
+            if size <= super::process_memory::history::comparison::ARCHIVE_MAX_BYTES =>
+        {
+            Some(Kind::HealthProcessMemoryHistoryComparison)
+        }
         Some(super::process_memory::comparison::ARCHIVE_KIND)
             if size <= super::process_memory::comparison::ARCHIVE_MAX_BYTES =>
         {

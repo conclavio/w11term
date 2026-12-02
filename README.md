@@ -964,9 +964,21 @@ Expand **Group memory breakdown** to see the selected group’s anonymous, file,
 
 Choose **Save process memory report…** in the Memory header to keep the displayed reading, including its SSH endpoint, PID, Linux start tick, and any cgroup observations. A report saved after a failed refresh marks the previous reading as stale. Reopen it offline from **Diagnostics overview → Open saved diagnostic…**, Recent diagnostics, or `w11term --open-health-process-memory PATH`. The viewer shows the sample time in the viewing machine’s Windows time zone.
 
+Use **Record process memory** in the same header to sample every five seconds for 5, 15, 30, 60, or 115 seconds. The status shows progress and lets you cancel. You can keep using the SSH shell during the capture. When it finishes, choose **Inspect process memory recording** to see the peak and original readings, or **Save process memory recording…** to keep the history for later.
+
 Scripts can capture the same report from an authenticated SSH pane with `w11term-cli ssh-process-memory-snapshot` and the connection generation, PID, and Linux start ticks from `ssh-health-snapshot --processes`.
 
 Use `w11term-cli ssh-process-memory-record` with the same process identity and `--seconds 30 --output-file memory-history.json` to record every five seconds on the SSH tool channel. Run `w11term-cli summarize-ssh-process-memory-history memory-history.json --format markdown` to see first, peak, and last RSS, PSS, private swap, and usage by cgroup path. The summary shows gaps and offers JSON for scripts.
+
+Open a recording via **Diagnostics overview → Open saved diagnostic…**, Recent diagnostics, or `w11term --open-health-process-memory-history PATH`. The charts show RSS, PSS, and private swap. The viewer opens at the peak RSS sample and lets you inspect other samples, see gaps, and expand the usage summaries for each recorded cgroup path. Sample times use the viewing machine’s Windows time zone.
+
+Use **Compare saved diagnostics…** to compare two memory recordings offline. The charts align by elapsed time and share a scale for each metric. The comparison shows first, peak, and last values, their changes, and how many samples contributed on each side. Cgroup changes require the same SSH endpoint and exact group path. For automation, use `w11term-cli compare-ssh-process-memory-histories BEFORE AFTER` with JSON or `--format markdown`.
+
+Choose **Save reopenable memory history comparison…** to put both recordings in one file in the displayed order. Reopen it from Diagnostics, Recent files, or `w11term --open-health-process-memory-history-comparison PATH`. The original recordings can move independently.
+
+Use `w11term-cli check-ssh-process-memory-histories BEFORE AFTER --max-rss-peak-increase-bytes 16777216 --max-rss-last-increase-bytes 4194304` to enforce separate limits for peak and ending RSS. You can also set limits for PSS and private swap. The command accepts comparison archives and reports insufficient coverage as inconclusive.
+
+Expand **Memory budgets** in Diagnostics to enter those limits beside the comparison. The result updates as you edit or swap the recordings. **Save memory budget report…** exports the same JSON as the CLI.
 
 In **Diagnostics overview**, choose **Compare saved diagnostics…** and select two process memory reports. Expand a group of counters for the Before and After values. **Changes only** hides unchanged rows, and **Swap Before and After memory reports** reverses the comparison. Both samples show their own endpoint, PID, start tick, and time, so you can compare across a restart. Cgroup byte and pressure deltas require matching endpoints and group paths. Local event and reclaim counters are shown as recorded totals.
 

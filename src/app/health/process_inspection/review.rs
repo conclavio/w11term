@@ -3,14 +3,20 @@ use std::path::PathBuf;
 use w11term::diagnostic_history::Kind as DiagnosticKind;
 
 mod compare;
+mod history;
+mod history_comparison;
 
 const TITLE: &str = "Saved SSH process memory";
 
 pub enum Action {
     Loaded(Arc<()>, Result<Option<Box<Loaded>>, String>),
     Expand(Arc<()>, MemorySection, bool),
+    ExpandGroups(Arc<()>, bool),
+    SelectSample(Arc<()>, usize),
     Compare(Arc<()>, compare::Action),
+    CompareHistories(Arc<()>, history_comparison::Action),
     SaveComparison(Arc<()>),
+    SaveHistoryBudget(Arc<()>),
 }
 
 pub enum Loaded {
@@ -20,14 +26,27 @@ pub enum Loaded {
         expanded: [bool; 3],
     },
     Pair(Box<compare::Pair>),
+    History(history::Review),
+    HistoryPair(Box<history_comparison::Pair>),
 }
 
 enum Source {
     Single(PathBuf),
     Pair(compare::Source),
+    History(PathBuf),
+    HistoryPair(history_comparison::Source),
 }
 
 impl Source {
+    fn title(&self) -> &'static str {
+        match self {
+            Self::Single(_) => TITLE,
+            Self::Pair(_) => compare::TITLE,
+            Self::History(_) => history::TITLE,
+            Self::HistoryPair(_) => history_comparison::TITLE,
+        }
+    }
+
     fn open(self) -> anyhow::Result<Loaded> {
         match self {
             Self::Single(path) => MemoryReport::open(&path).map(|report| Loaded::Single {
@@ -36,6 +55,10 @@ impl Source {
                 expanded: [false; 3],
             }),
             Self::Pair(paths) => compare::Pair::open(paths).map(Box::new).map(Loaded::Pair),
+            Self::History(path) => history::Review::open(path).map(Loaded::History),
+            Self::HistoryPair(source) => history_comparison::Pair::open(source)
+                .map(Box::new)
+                .map(Loaded::HistoryPair),
         }
     }
 }
@@ -45,12 +68,40 @@ fn dispatch(action: Action) -> Message {
 }
 
 pub(in crate::app::health) enum State {
-    Loading { ticket: Arc<()>, comparison: bool },
-    Ready { visit: Arc<()>, loaded: Box<Loaded> },
-    Failed { error: String, comparison: bool },
+    Loading {
+        ticket: Arc<()>,
+        title: &'static str,
+    },
+    Ready {
+        visit: Arc<()>,
+        loaded: Box<Loaded>,
+    },
+    Failed {
+        error: String,
+        title: &'static str,
+    },
 }
 
 impl State {
+    pub(in crate::app::health) fn recording(
+        visit: Arc<()>,
+        history: Arc<w11term::ssh::health::process_memory::history::History>,
+    ) -> Self {
+        Self::Ready {
+            visit,
+            loaded: Box::new(Loaded::History(history::Review::new(history, None))),
+        }
+    }
+
+    pub(in crate::app::health) fn recording_visit(&self) -> Option<&Arc<()>> {
+        match self {
+            Self::Ready { visit, loaded } if matches!(loaded.as_ref(), Loaded::History(history) if history.path.is_none()) => {
+                Some(visit)
+            }
+            _ => None,
+        }
+    }
+
     pub(in crate::app::health) fn pending(&self) -> Option<Arc<()>> {
         match self {
             Self::Loading { ticket, .. } => Some(ticket.clone()),
@@ -59,11 +110,15 @@ impl State {
     }
 
     pub(in crate::app::health) fn title(&self) -> &'static str {
-        let comparison = match self {
-            Self::Loading { comparison, .. } | Self::Failed { comparison, .. } => *comparison,
-            Self::Ready { loaded, .. } => matches!(loaded.as_ref(), Loaded::Pair(_)),
-        };
-        if comparison { compare::TITLE } else { TITLE }
+        match self {
+            Self::Loading { title, .. } | Self::Failed { title, .. } => title,
+            Self::Ready { loaded, .. } => match loaded.as_ref() {
+                Loaded::Single { .. } => TITLE,
+                Loaded::Pair(_) => compare::TITLE,
+                Loaded::History(history) => history.title(),
+                Loaded::HistoryPair(_) => history_comparison::TITLE,
+            },
+        }
     }
 
     pub(in crate::app::health) fn view(
@@ -72,6 +127,27 @@ impl State {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let mut actions = None;
+        let back = self.recording_visit().map(|visit| {
+            let save = visit.clone();
+            actions = Some(saved::comparison_button(
+                recording::MEMORY_SAVE,
+                "\u{e74e}",
+                export_idle,
+                ctx.callback(move |_| recording::message(recording::Action::Save(save.clone()))),
+            ));
+            let visit = visit.clone();
+            (
+                "Return to SSH Health",
+                ctx.callback(move |_| {
+                    recording::message(recording::Action::ReturnFromInspection(visit.clone()))
+                }),
+            )
+        });
+        let close = if back.is_some() {
+            "Close process memory recording"
+        } else {
+            "Close saved SSH process memory"
+        };
         let body = match self {
             Self::Loading { .. } => caption("Opening saved SSH process memory…").into(),
             Self::Failed { error, .. } => caption(&diagnostics::safe_text(error)).into(),
@@ -94,6 +170,11 @@ impl State {
                     actions = Some(pair.actions(visit, export_idle, ctx));
                     pair.view(visit, ctx)
                 }
+                Loaded::History(history) => history.view(visit, ctx),
+                Loaded::HistoryPair(pair) => {
+                    actions = Some(pair.actions(visit, export_idle, ctx));
+                    pair.view(visit, export_idle, ctx)
+                }
             },
         };
         Grid::new()
@@ -103,10 +184,10 @@ impl State {
                     .margin(10.0)
                     .content(diagnostics::header_with_action(
                         self.title(),
-                        "Close saved SSH process memory",
+                        close,
                         ctx.callback(|_| Message::Health(super::super::Action::Close)),
                         actions,
-                        None,
+                        back,
                         ctx,
                     )),
                 Border::new()
@@ -117,19 +198,23 @@ impl State {
     }
 }
 
-fn metadata(source: &str, report: &MemoryReport) -> Vec<KeyedView> {
+fn identity_rows(source: &str, report: &MemoryReport) -> Vec<KeyedView> {
     let (host, user, port) = report.endpoint();
     let endpoint = diagnostics::ssh_endpoint(user, host, port);
     let (pid, start) = report.identity();
-    let mut rows = vec![
+    vec![
         KeyedView::new("endpoint", caption(&diagnostics::safe_text(&endpoint))),
         KeyedView::new("path", caption(&diagnostics::safe_text(source))),
         KeyedView::new(
             "identity",
             caption(&format!("PID {pid} · Start tick {start}")),
         ),
-        sample_time(report.sampled_at),
-    ];
+    ]
+}
+
+fn metadata(source: &str, report: &MemoryReport) -> Vec<KeyedView> {
+    let mut rows = identity_rows(source, report);
+    rows.push(sample_time(report.sampled_at));
     if report.stale {
         rows.push(KeyedView::new(
             "stale",
@@ -148,6 +233,14 @@ impl TerminalApp {
         self.begin_saved_process_memory(Source::Single(path), ctx);
     }
 
+    pub(in crate::app) fn open_saved_process_memory_history(
+        &mut self,
+        path: PathBuf,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.begin_saved_process_memory(Source::History(path), ctx);
+    }
+
     pub(in crate::app) fn compare_saved_process_memory(
         &mut self,
         paths: [PathBuf; 2],
@@ -158,6 +251,32 @@ impl TerminalApp {
         }
         self.begin_saved_process_memory(Source::Pair(compare::Source::Files(paths)), ctx);
         true
+    }
+
+    pub(in crate::app) fn compare_process_memory_histories(
+        &mut self,
+        paths: [PathBuf; 2],
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        if self.health.snapshot_ticket().is_some() {
+            return false;
+        }
+        self.begin_saved_process_memory(
+            Source::HistoryPair(history_comparison::Source::Files(paths)),
+            ctx,
+        );
+        true
+    }
+
+    pub(in crate::app) fn open_archived_process_memory_history_comparison(
+        &mut self,
+        path: PathBuf,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.begin_saved_process_memory(
+            Source::HistoryPair(history_comparison::Source::Archive(path)),
+            ctx,
+        );
     }
 
     pub(in crate::app) fn open_archived_process_memory_comparison(
@@ -176,7 +295,7 @@ impl TerminalApp {
         self.health.open = true;
         self.health.saved = Some(saved::ViewState::ProcessMemory(State::Loading {
             ticket: ticket.clone(),
-            comparison: matches!(source, Source::Pair(_)),
+            title: source.title(),
         }));
         let rejected = dispatch(Action::Loaded(
             ticket.clone(),
@@ -211,6 +330,10 @@ impl TerminalApp {
             self.save_process_memory_comparison(&visit, ctx);
             return;
         }
+        if let Action::SaveHistoryBudget(visit) = action {
+            self.save_memory_history_budget(&visit, ctx);
+            return;
+        }
         let Some(saved::ViewState::ProcessMemory(State::Ready {
             visit: active,
             loaded,
@@ -224,12 +347,40 @@ impl TerminalApp {
             {
                 expanded[section as usize] = value
             }
+            (Action::Expand(visit, section, value), Loaded::History(history))
+                if Arc::ptr_eq(active, &visit) =>
+            {
+                history.expanded[section as usize] = value;
+            }
+            (Action::ExpandGroups(visit, value), Loaded::History(history))
+                if Arc::ptr_eq(active, &visit) =>
+            {
+                history.groups_expanded = value;
+            }
+            (Action::SelectSample(visit, index), Loaded::History(history))
+                if Arc::ptr_eq(active, &visit) =>
+            {
+                history.select(index);
+            }
             (Action::Compare(visit, action), Loaded::Pair(pair)) if Arc::ptr_eq(active, &visit) => {
                 if pair.update(action)
                     && let Some(sides) = pair.sides()
                 {
                     self.remember_diagnostic_comparison(
                         DiagnosticKind::HealthProcessMemory,
+                        sides,
+                        ctx,
+                    );
+                }
+            }
+            (Action::CompareHistories(visit, action), Loaded::HistoryPair(pair))
+                if Arc::ptr_eq(active, &visit) =>
+            {
+                if pair.update(action)
+                    && let Some(sides) = pair.sides()
+                {
+                    self.remember_diagnostic_comparison(
+                        DiagnosticKind::HealthProcessMemoryHistory,
                         sides,
                         ctx,
                     );
@@ -247,16 +398,57 @@ impl TerminalApp {
         else {
             return;
         };
-        let Loaded::Pair(pair) = loaded.as_ref() else {
+        if !Arc::ptr_eq(active, visit) || self.export.pending.is_some() {
+            return;
+        }
+        match loaded.as_ref() {
+            Loaded::Pair(pair) => {
+                let archive = pair.archive().clone();
+                self.begin_text_export(
+                    text_export::Subject::SshProcessMemoryComparison,
+                    move |file| archive.write(file),
+                    ctx,
+                );
+            }
+            Loaded::HistoryPair(pair) => {
+                let archive = pair.archive().clone();
+                self.begin_text_export(
+                    text_export::Subject::SshProcessMemoryHistoryComparison,
+                    move |file| archive.write(file),
+                    ctx,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn save_memory_history_budget(&mut self, visit: &Arc<()>, ctx: &ComponentContext<Self>) {
+        let Some(saved::ViewState::ProcessMemory(State::Ready {
+            visit: active,
+            loaded,
+        })) = &self.health.saved
+        else {
             return;
         };
         if !Arc::ptr_eq(active, visit) || self.export.pending.is_some() {
             return;
         }
-        let archive = pair.archive().clone();
+        let Loaded::HistoryPair(pair) = loaded.as_ref() else {
+            return;
+        };
+        let Ok(Some(report)) = pair.budget_report() else {
+            return;
+        };
+        let mut data = Vec::new();
+        if let Err(error) = report.write(&mut data) {
+            self.export.status = Some(format!(
+                "Could not prepare the memory budget report. {error}"
+            ));
+            return;
+        }
         self.begin_text_export(
-            text_export::Subject::SshProcessMemoryComparison,
-            move |file| archive.write(file),
+            text_export::Subject::SshProcessMemoryHistoryBudget,
+            move |file| std::io::Write::write_all(file, &data),
             ctx,
         );
     }
@@ -268,13 +460,15 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         if let Ok(Some(loaded)) = &result {
-            self.diagnostic_control
-                .set_comparison(&ticket, matches!(loaded.as_ref(), Loaded::Pair(_)));
+            self.diagnostic_control.set_comparison(
+                &ticket,
+                matches!(loaded.as_ref(), Loaded::Pair(_) | Loaded::HistoryPair(_)),
+            );
         }
         self.diagnostic_control.finish(&ticket, &result);
         let Some(saved::ViewState::ProcessMemory(State::Loading {
             ticket: pending,
-            comparison,
+            title,
         })) = &self.health.saved
         else {
             return;
@@ -283,7 +477,7 @@ impl TerminalApp {
             return;
         }
 
-        let comparison = *comparison;
+        let title = *title;
         let kind = DiagnosticKind::HealthProcessMemory;
         let state = match result {
             Ok(Some(loaded)) => {
@@ -291,6 +485,33 @@ impl TerminalApp {
                     Loaded::Single { path, .. } => {
                         self.remember_diagnostic(kind, [path.clone()], ctx)
                     }
+                    Loaded::History(history) => {
+                        if let Some(path) = &history.path {
+                            self.remember_diagnostic(
+                                DiagnosticKind::HealthProcessMemoryHistory,
+                                [path.clone()],
+                                ctx,
+                            );
+                        }
+                    }
+                    Loaded::HistoryPair(pair) => match &pair.source {
+                        history_comparison::Source::Files(paths) => {
+                            let kind = DiagnosticKind::HealthProcessMemoryHistory;
+                            for path in paths {
+                                self.remember_diagnostic(kind, [path.clone()], ctx);
+                            }
+                            self.remember_diagnostic_comparison(
+                                kind,
+                                paths.each_ref().map(|path| vec![path.clone()]),
+                                ctx,
+                            );
+                        }
+                        history_comparison::Source::Archive(path) => self.remember_diagnostic(
+                            DiagnosticKind::HealthProcessMemoryHistoryComparison,
+                            [path.clone()],
+                            ctx,
+                        ),
+                    },
                     Loaded::Pair(pair) => match &pair.source {
                         compare::Source::Files(paths) => {
                             for path in paths {
@@ -316,9 +537,9 @@ impl TerminalApp {
             }
             Ok(None) => State::Failed {
                 error: "Opening saved SSH process memory was canceled.".into(),
-                comparison,
+                title,
             },
-            Err(error) => State::Failed { error, comparison },
+            Err(error) => State::Failed { error, title },
         };
         self.health.saved = Some(saved::ViewState::ProcessMemory(state));
     }

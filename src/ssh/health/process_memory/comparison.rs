@@ -8,9 +8,9 @@ mod export;
 mod values;
 pub use archive::Archive;
 pub(crate) use archive::{KIND as ARCHIVE_KIND, MAX_BYTES as ARCHIVE_MAX_BYTES};
-pub(super) use values::CgroupPath;
 pub use values::Row;
-use values::{Delta, Observation, bytes_row, size_row, total_row};
+pub(super) use values::{CgroupPath, Delta};
+use values::{Observation, bytes_row, size_row, total_row};
 
 pub struct Comparison {
     archive: Archive,
