@@ -1,4 +1,4 @@
-use super::{text_draft::TextDraft, *};
+use super::{text_draft::TextDraft, vscode::CopyAction, *};
 use std::cell::OnceCell;
 
 pub(super) struct Editor {
@@ -275,11 +275,15 @@ impl Editor {
                                     .text_wrapping(TextWrapping::Wrap)
                                     .text(copy.path.to_string_lossy()),
                             ));
-                            if !copy.matches_original {
+                            if copy.action != CopyAction::Review {
                                 content.push(KeyedView::new(
                                     "changed",
                                     TextBlock::new()
-                                        .text("Open the local copy in VS Code to merge your edits.")
+                                        .text(if copy.action == CopyAction::Merge {
+                                            "Merge separate edits and review the result before uploading."
+                                        } else {
+                                            "Open the local copy in VS Code to merge your edits."
+                                        })
                                         .text_wrapping(TextWrapping::Wrap),
                                 ));
                             }
@@ -380,11 +384,19 @@ impl Editor {
             ],
             Mode::Recovery { catalog, selected } => {
                 let can_read = available && self.generation == generation;
-                let can_review = selected
+                let action = selected
                     .and_then(|index| catalog.copies.get(index))
-                    .is_some_and(|copy| copy.matches_original);
+                    .map(|copy| copy.action);
                 vec![
-                    button("Review copy", can_read && can_review, Action::ReviewCode),
+                    button(
+                        if action == Some(CopyAction::Merge) {
+                            "Merge copy…"
+                        } else {
+                            "Review copy"
+                        },
+                        can_read && matches!(action, Some(CopyAction::Review | CopyAction::Merge)),
+                        Action::ReviewCode,
+                    ),
                     button("Browse…", can_read, Action::BrowseCodeCopy),
                     button("Back to editor", available, Action::Back),
                 ]
@@ -582,11 +594,18 @@ impl FileDrawer {
                     editor.status.clear();
                 }
             }
-            Action::Back if matches!(editor.mode, Mode::Review(_)) => {
+            Action::Back
+                if matches!(editor.mode, Mode::Review(_)) && editor.working_copy.is_some() =>
+            {
                 editor.mode = Mode::External;
                 editor.status.clear();
             }
-            Action::Back if matches!(editor.mode, Mode::External | Mode::Recovery { .. }) => {
+            Action::Back
+                if matches!(
+                    editor.mode,
+                    Mode::External | Mode::Recovery { .. } | Mode::Review(_)
+                ) =>
+            {
                 editor.return_to_edit();
             }
             Action::Back => editor.mode = Mode::Edit,
@@ -684,8 +703,7 @@ impl FileDrawer {
                 let owner = crate::input::window()
                     .map(|window| window.0 as usize)
                     .context("Window is not ready");
-                let original = original.to_owned();
-                Box::new(move || recovery?.pick(owner?, &original))
+                Box::new(move || recovery?.pick(owner?))
             }
             Action::ReviewCode if matches!(editor.mode, Mode::External) => {
                 let Some(copy) = editor.working_copy.clone() else {
@@ -712,14 +730,13 @@ impl FileDrawer {
                 let Some(copy) = catalog
                     .copies
                     .get(*index)
-                    .filter(|copy| copy.matches_original)
+                    .filter(|copy| copy.action != CopyAction::Manual)
                 else {
                     return;
                 };
                 let path = copy.path.clone();
                 let recovery = editor.recovery(session, original);
-                let original = original.to_owned();
-                Box::new(move || recovery?.review(path, &original))
+                Box::new(move || recovery?.review(path))
             }
             _ => return,
         };
@@ -786,13 +803,18 @@ impl FileDrawer {
                 editor.status.clear();
             }
             Ok(vscode::Update::Reviewed { copy, review }) => {
-                editor.working_copy = Some(copy);
-                editor.mode = if editor.open {
-                    Mode::Review(review)
-                } else {
-                    Mode::External
-                };
                 editor.status.clear();
+                // The saved copy still belongs to its earlier baseline.
+                // A merged review must not reopen it as a current draft.
+                editor.working_copy = (!review.merged).then_some(copy);
+                if editor.open {
+                    if review.merged && review.changed {
+                        editor.status = "Merged changes against the current remote file.".into();
+                    }
+                    editor.mode = Mode::Review(review);
+                } else if editor.working_copy.is_some() {
+                    editor.mode = Mode::External;
+                }
             }
             Ok(vscode::Update::Cancelled) => editor.status.clear(),
             Err(error) => editor.status = error,

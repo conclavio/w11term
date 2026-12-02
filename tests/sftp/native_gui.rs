@@ -8864,7 +8864,8 @@ async fn native_sftp_vscode_recovers_working_copy_and_uploads_only_the_reviewed_
     fs::create_dir_all(&parent).unwrap();
     let remote_path = parent.join("deploy [雪].sh");
     let original = "\u{feff}#!/bin/sh\r\nold command\nlast\r\n";
-    let expected = "\u{feff}#!/bin/sh\r\nreviewed command\nlast\r\n";
+    let current = "\u{feff}#!/bin/sh\r\nold command\nlatest remote ending\r\n";
+    let expected = "\u{feff}#!/bin/sh\r\nreviewed command\nlatest remote ending\r\n";
     fs::write(&remote_path, original).unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(
@@ -8873,6 +8874,7 @@ async fn native_sftp_vscode_recovers_working_copy_and_uploads_only_the_reviewed_
     )
     .unwrap();
     fs::write(state.path().join("original-copy"), original).unwrap();
+    fs::write(state.path().join("current-copy"), current).unwrap();
     drive_mixed_gui("sftp-vscode-ui.ps1", &ssh, state.path());
     assert_eq!(fs::read(&remote_path).unwrap(), expected.as_bytes());
     let copy = fs::read_to_string(state.path().join("recovered-copy")).unwrap();

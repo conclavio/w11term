@@ -1,5 +1,5 @@
 use super::{text_draft::TextDraft, *};
-use crate::app::text_diff::Difference;
+use crate::app::text_diff::{Difference, merge_file};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -13,6 +13,7 @@ use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 const RECOVERY_VERSION: u8 = 1;
 const RECOVERY_RECORD: &str = "recovery.json";
+const ORIGINAL_FILE: &str = "original.txt";
 const WORK_DIRECTORY: &str = "work";
 const COPY_SCAN_LIMIT: usize = 1024;
 const COPY_DISPLAY_LIMIT: usize = 64;
@@ -20,23 +21,25 @@ const COPY_DISPLAY_LIMIT: usize = 64;
 pub struct Review {
     pub(super) draft: TextDraft,
     pub(super) changed: bool,
+    pub(super) merged: bool,
     difference: Difference,
 }
 
 impl Review {
-    pub(super) fn read(path: &Path, mut base: TextDraft, original: &str) -> Result<Self> {
-        let saved = w11term::sftp::local_preview_text(path, &TransferCancel::default())?;
-        // VS Code may normalize the displayed EOLs or drop the BOM when it
-        // saves. Apply text changes through the editor's existing format rules.
-        base.edit(saved.strip_prefix('\u{feff}').unwrap_or(&saved));
-        let text = base.contents();
+    pub(super) fn read(path: &Path, base: TextDraft, original: &str) -> Result<Self> {
+        Self::from_draft(read_saved_copy(path, base)?, original, false)
+    }
+
+    fn from_draft(draft: TextDraft, original: &str, merged: bool) -> Result<Self> {
+        let text = draft.contents();
         ensure!(
             text.len() <= w11term::sftp::TEXT_PREVIEW_MAX_BYTES,
             "The reviewed text exceeds 256 KiB after preserving its original line endings"
         );
         Ok(Self {
-            draft: base,
+            draft,
             changed: original != text,
+            merged,
             difference: Difference::compare_files(original, &text),
         })
     }
@@ -44,7 +47,11 @@ impl Review {
     pub(super) fn view(&self) -> View {
         if !self.changed {
             return TextBlock::new()
-                .text("The working copy matches the captured remote file.")
+                .text(if self.merged {
+                    "The merge leaves the current remote file unchanged."
+                } else {
+                    "The working copy matches the captured remote file."
+                })
                 .into();
         }
         let mut text = self
@@ -84,6 +91,14 @@ impl Review {
     }
 }
 
+fn read_saved_copy(path: &Path, mut base: TextDraft) -> Result<TextDraft> {
+    let saved = w11term::sftp::local_preview_text(path, &TransferCancel::default())?;
+    // VS Code may normalize EOLs or drop the BOM on save. Apply changes using
+    // the format of the remote file from which this copy was made.
+    base.edit(saved.strip_prefix('\u{feff}').unwrap_or(&saved));
+    Ok(base)
+}
+
 #[derive(Clone)]
 pub enum Update {
     Opened(PathBuf),
@@ -95,6 +110,7 @@ pub enum Update {
 pub(super) struct Recovery {
     directory: PathBuf,
     record: RecoveryRecord,
+    original: String,
 }
 
 #[derive(Default)]
@@ -105,13 +121,20 @@ pub struct Catalog {
 
 pub(super) struct CopyEntry {
     pub(super) path: PathBuf,
-    pub(super) matches_original: bool,
+    pub(super) action: CopyAction,
     pub(super) label: String,
     modified: Option<SystemTime>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum CopyAction {
+    Review,
+    Merge,
+    Manual,
+}
+
 impl CopyEntry {
-    fn from_metadata(path: PathBuf, meta: &fs::Metadata, matches_original: bool) -> Self {
+    fn from_metadata(path: PathBuf, meta: &fs::Metadata, action: CopyAction) -> Self {
         let modified = meta.modified().ok();
         let time = modified.map_or_else(
             || "Modification time unavailable".into(),
@@ -122,14 +145,14 @@ impl CopyEntry {
             },
         );
         let size = w11term::diagnostic_text::bytes(meta.len());
-        let label = if matches_original {
+        let label = if action == CopyAction::Review {
             format!("{time} · {size}")
         } else {
             format!("{time} · {size} · Remote file changed")
         };
         Self {
             path,
-            matches_original,
+            action,
             label,
             modified,
         }
@@ -156,6 +179,7 @@ impl Recovery {
         let target_sha256 = sha256(&target);
         Ok(Self {
             directory: data.join("editor-work").join(&target_sha256),
+            original: original.into(),
             record: RecoveryRecord {
                 version: RECOVERY_VERSION,
                 target_sha256,
@@ -195,6 +219,8 @@ impl Recovery {
         fs::create_dir(&work)?;
         let path = work.join(&self.record.filename);
         write_new(&path, text.as_bytes()).context("Saving the initial VS Code copy")?;
+        write_new(&folder.path().join(ORIGINAL_FILE), self.original.as_bytes())
+            .context("Saving the original remote text for VS Code recovery")?;
         write_new(
             &folder.path().join(RECOVERY_RECORD),
             &serde_json::to_vec(&self.record)?,
@@ -203,7 +229,7 @@ impl Recovery {
         Ok((folder, path))
     }
 
-    pub(super) fn pick(self, owner: usize, original: &str) -> Result<Update> {
+    pub(super) fn pick(self, owner: usize) -> Result<Update> {
         ensure!(
             regular_directory(&self.directory),
             "No recoverable VS Code copies for this SSH file"
@@ -215,11 +241,11 @@ impl Recovery {
         else {
             return Ok(Update::Cancelled);
         };
-        self.review(copy.path, original)
+        self.review(copy.path)
     }
 
-    pub(super) fn review(self, copy: PathBuf, original: &str) -> Result<Update> {
-        let review = self.read(&copy, original)?;
+    pub(super) fn review(self, copy: PathBuf) -> Result<Update> {
+        let review = self.read(&copy)?;
         Ok(Update::Reviewed {
             copy,
             review: Arc::new(review),
@@ -252,10 +278,18 @@ impl Recovery {
                 && meta.is_file()
                 && !reparse_point(&meta)
             {
-                let matches_original = record.original_sha256 == self.record.original_sha256;
+                let action = if record.original_sha256 == self.record.original_sha256 {
+                    CopyAction::Review
+                } else if fs::symlink_metadata(draft.join(ORIGINAL_FILE))
+                    .is_ok_and(|meta| meta.is_file() && !reparse_point(&meta))
+                {
+                    CopyAction::Merge
+                } else {
+                    CopyAction::Manual
+                };
                 catalog
                     .copies
-                    .push(CopyEntry::from_metadata(path, &meta, matches_original));
+                    .push(CopyEntry::from_metadata(path, &meta, action));
             }
         }
         catalog.copies.sort_unstable_by(|a, b| {
@@ -268,7 +302,7 @@ impl Recovery {
         Ok(catalog)
     }
 
-    fn read(&self, path: &Path, original: &str) -> Result<Review> {
+    fn read(&self, path: &Path) -> Result<Review> {
         let draft = path
             .parent()
             .filter(|work| work.ends_with(WORK_DIRECTORY))
@@ -287,11 +321,21 @@ impl Recovery {
             "Choose a VS Code working copy created for this SSH file"
         );
         let record = self.registered_record(draft)?;
+        if record.original_sha256 == self.record.original_sha256 {
+            return Review::read(path, TextDraft::new(&self.original), &self.original);
+        }
+        let base = w11term::sftp::local_preview_text(
+            &draft.join(ORIGINAL_FILE),
+            &TransferCancel::default(),
+        )
+        .context("The original remote text is unavailable for this copy. Open the local copy in VS Code to merge your edits.")?;
         ensure!(
-            record.original_sha256 == self.record.original_sha256,
-            "The remote file changed since this copy was created. Open the local copy in VS Code to merge your edits manually."
+            sha256(base.as_bytes()) == record.original_sha256,
+            "The saved original does not match its recovery record. Open the local copy in VS Code to merge your edits."
         );
-        Review::read(path, TextDraft::new(original), original)
+        let saved = read_saved_copy(path, TextDraft::new(&base))?;
+        let merged = merge_file(&base, &self.original, &saved.contents())?;
+        Review::from_draft(TextDraft::new(&merged), &self.original, true)
     }
 
     fn registered_record(&self, draft: &Path) -> Result<RecoveryRecord> {
@@ -464,15 +508,29 @@ mod tests {
             "keep\r\nunsaved in editor\nlast\r\n"
         );
         fs::write(&path, "keep\nnew\nlast\n")?;
-        let review = target(original)?.read(&path, original)?;
+        let review = target(original)?.read(&path)?;
         assert_eq!(review.draft.contents(), "\u{feff}keep\r\nnew\nlast\r\n");
         assert!(review.changed);
+        assert!(!review.merged);
         let competing = original.replace("\r\n", "\n");
-        let error = target(&competing)?.read(&path, &competing).err().unwrap();
-        assert!(error.to_string().contains("remote file changed"));
+        let merged = target(&competing)?.read(&path)?;
+        assert!(merged.merged);
+        assert_eq!(merged.draft.contents(), "\u{feff}keep\nnew\nlast\n");
         assert_eq!(fs::read_to_string(&path)?, "keep\nnew\nlast\n");
+        let base = folder.path().join(ORIGINAL_FILE);
+        fs::write(&base, "tampered")?;
+        let error = target(&competing)?.read(&path).err().unwrap();
+        assert!(error.to_string().contains("does not match"));
+        fs::remove_file(base)?;
+        let error = target(&competing)?.read(&path).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("original remote text is unavailable")
+        );
+        assert!(target(original)?.read(&path).is_ok());
         fs::remove_file(folder.path().join(RECOVERY_RECORD))?;
-        assert!(target(original)?.read(&path, original).is_err());
+        assert!(target(original)?.read(&path).is_err());
         Ok(())
     }
 
@@ -494,14 +552,14 @@ mod tests {
         ] {
             let other_target = root(&other, "/project/file.txt")?;
             fs::create_dir_all(&other_target.directory)?;
-            assert!(other_target.read(&path, original).is_err());
+            assert!(other_target.read(&path).is_err());
         }
         let other_path = root(&original_peer, "/other/file.txt")?;
         fs::create_dir_all(&other_path.directory)?;
-        assert!(other_path.read(&path, original).is_err());
+        assert!(other_path.read(&path).is_err());
         let wrong_filename = path.with_file_name("other.txt");
         fs::copy(&path, &wrong_filename)?;
-        assert!(target.read(&wrong_filename, original).is_err());
+        assert!(target.read(&wrong_filename).is_err());
         Ok(())
     }
 
@@ -521,7 +579,7 @@ mod tests {
         let current = target("current")?;
         assert!(current.catalog()?.copies.is_empty());
         let (_older, older) = current.create("older edit")?;
-        let (_newer, newer) = target("earlier baseline")?.create("newer edit")?;
+        let (newer_folder, newer) = target("earlier baseline")?.create("newer edit")?;
         let earlier = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
         for (path, time) in [
             (&older, earlier),
@@ -542,10 +600,12 @@ mod tests {
         assert_eq!(catalog.copies.len(), 2);
         assert_eq!(catalog.copies[0].path, newer);
         assert_eq!(catalog.copies[1].path, older);
-        assert!(!catalog.copies[0].matches_original);
+        assert_eq!(catalog.copies[0].action, CopyAction::Merge);
         assert!(catalog.copies[0].label.ends_with("Remote file changed"));
-        assert!(catalog.copies[1].matches_original);
+        assert_eq!(catalog.copies[1].action, CopyAction::Review);
         assert!(catalog.copies[1].label.ends_with("10 B"));
+        fs::remove_file(newer_folder.path().join(ORIGINAL_FILE))?;
+        assert_eq!(current.catalog()?.copies[0].action, CopyAction::Manual);
         Ok(())
     }
 }
