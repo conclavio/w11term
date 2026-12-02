@@ -37,7 +37,7 @@ pub struct Victim {
     pub task_cgroup: Option<String>,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
     Kernel,
@@ -45,7 +45,25 @@ pub enum Scope {
     Unspecified,
 }
 
+impl Scope {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Kernel => "Kernel OOM",
+            Self::MemoryCgroup => "Memory cgroup OOM",
+            Self::Unspecified => "OOM scope unreported",
+        }
+    }
+}
+
 pub fn scan(journal: &Journal, cancel: &TransferCancel) -> Result<Summary> {
+    scan_with(journal, cancel, None)
+}
+
+pub(super) fn scan_with(
+    journal: &Journal,
+    cancel: &TransferCancel,
+    mut observe: Option<&mut dyn FnMut(&Victim)>,
+) -> Result<Summary> {
     let mut entries = SnapshotScan::open(&journal.path(), Default::default(), false, cancel)?;
     let mut victims = Vec::new();
     let mut recognized_kill_records = 0;
@@ -60,7 +78,8 @@ pub fn scan(journal: &Journal, cancel: &TransferCancel) -> Result<Summary> {
         };
         if let Some(kill) = Kill::parse(message) {
             recognized_kill_records += 1;
-            if victims.len() < VICTIM_LIMIT {
+            let retain = victims.len() < VICTIM_LIMIT;
+            if retain || observe.is_some() {
                 let timestamp = leading_timestamp(entry.bytes);
                 let context = prior.filter(|(line, context)| {
                     *line == entry.line - 1 && context.matches(&kill, timestamp)
@@ -68,7 +87,7 @@ pub fn scan(journal: &Journal, cancel: &TransferCancel) -> Result<Summary> {
                 let (limit_cgroup, task_cgroup) = context
                     .map(|(_, context)| (context.limit_cgroup, context.task_cgroup))
                     .unwrap_or_default();
-                victims.push(Victim {
+                let victim = Victim {
                     line: NonZeroUsize::new(entry.line).expect("snapshot lines start at one"),
                     timestamp: timestamp.map(|time| time.with_timezone(&Local).to_rfc3339()),
                     pid: kill.pid,
@@ -78,9 +97,15 @@ pub fn scan(journal: &Journal, cancel: &TransferCancel) -> Result<Summary> {
                     rss_bytes: kill.rss_bytes,
                     limit_cgroup,
                     task_cgroup,
-                });
+                };
+                if let Some(observe) = &mut observe {
+                    observe(&victim);
+                }
+                if retain {
+                    victims.push(victim);
+                }
             }
-        } else if victims.len() < VICTIM_LIMIT {
+        } else if victims.len() < VICTIM_LIMIT || observe.is_some() {
             previous = Context::parse(message, entry.bytes).map(|context| (entry.line, context));
         }
     }
@@ -174,7 +199,7 @@ struct Context {
 impl Context {
     fn parse(message: &str, line: &[u8]) -> Option<Self> {
         let fields = message.strip_prefix("oom-kill:constraint=")?;
-        let (constraint, fields) = fields.split_once(',')?;
+        let constraint = fields.split(',').next()?;
         let memory_cgroup = match constraint {
             "CONSTRAINT_MEMCG" => true,
             "CONSTRAINT_NONE" | "CONSTRAINT_CPUSET" | "CONSTRAINT_MEMORY_POLICY" => false,

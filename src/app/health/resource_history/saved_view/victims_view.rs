@@ -1,5 +1,5 @@
 use super::*;
-use w11term::{diagnostic_text::bytes, ssh::health::saved::history::oom_bundle::victims::Scope};
+use w11term::diagnostic_text::bytes;
 
 pub(super) fn view(
     summary: &victims::Summary,
@@ -22,11 +22,7 @@ pub(super) fn view(
             .then(|| format!("Oversized lines skipped · {}", summary.oversized_lines)),
     ];
     let rows = summary.victims.iter().map(|victim| {
-        let scope = match victim.scope {
-            Scope::Kernel => "Kernel OOM",
-            Scope::MemoryCgroup => "Memory cgroup OOM",
-            Scope::Unspecified => "OOM scope unreported",
-        };
+        let scope = victim.scope.label();
         let info = [
             Some(format!("{} · PID {} · {scope}", victim.task, victim.pid)),
             victim

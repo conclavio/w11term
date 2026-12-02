@@ -425,6 +425,7 @@ async fn main() -> ExitCode {
         println!("{}", health::oom_bundle::PACK_HELP);
         println!("{}", health::oom_bundle::UNPACK_HELP);
         println!("{}", health::oom_bundle::SUMMARY_HELP);
+        println!("{}", health::oom_bundle::COMPARE_HELP);
         println!("{}", health::descriptor::HELP);
         println!("{}", health::process_storage_history::HELP);
         println!("{}", triage::COMPARE_HELP);

@@ -13,6 +13,8 @@ pub(crate) const UNPACK_HELP: &str =
     "w11term-cli unpack-ssh-oom-evidence BUNDLE --output-dir NEW_DIRECTORY";
 pub(crate) const SUMMARY_VERB: &str = "summarize-ssh-oom-evidence";
 pub(crate) const SUMMARY_HELP: &str = "w11term-cli summarize-ssh-oom-evidence BUNDLE";
+pub(crate) const COMPARE_VERB: &str = "compare-ssh-oom-evidence";
+pub(crate) const COMPARE_HELP: &str = "w11term-cli compare-ssh-oom-evidence BEFORE AFTER";
 
 fn path_argument(value: &str) -> bool {
     !value.is_empty() && !value.starts_with("--")
@@ -79,4 +81,19 @@ pub(crate) fn summarize(args: &[String], stdout: &mut dyn Write) -> Result<()> {
     ensure!(path_argument(bundle), "{SUMMARY_HELP}");
     let summary = oom_bundle::summarize(Path::new(bundle), &TransferCancel::default())?;
     offline::write_reply(stdout, summary)
+}
+
+pub(crate) fn compare(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let [before, after] = args else {
+        bail!("{COMPARE_HELP}");
+    };
+    ensure!(
+        path_argument(before) && path_argument(after),
+        "{COMPARE_HELP}"
+    );
+    let (report, _journals) = oom_bundle::compare::Comparison::open(
+        [Path::new(before), Path::new(after)],
+        &TransferCancel::default(),
+    )?;
+    offline::write_reply(stdout, report)
 }

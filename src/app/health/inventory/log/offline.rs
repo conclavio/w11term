@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::health::resource_history::saved_view::State as SavedHistoryState;
-use crate::app::health::{log_comparison, log_timeline};
+use crate::app::health::{log_comparison, log_timeline, oom_comparison};
 use chrono::{DateTime, Local, Utc};
 use std::{fs::File, num::NonZeroUsize, path::PathBuf};
 use w11term::{
@@ -11,6 +11,7 @@ use w11term::{
         file::{open_snapshot_file, reopen_snapshot_source},
         text::leading_timestamp,
     },
+    ssh::health::saved::history::oom_bundle::Journal,
 };
 pub(in crate::app::health) const TITLE: &str = "Saved SSH log snapshot";
 
@@ -116,6 +117,7 @@ enum Origin {
     Comparison(Box<log_comparison::Browser>),
     Timeline(Box<log_timeline::Browser>),
     OomBundle(Box<SavedHistoryState>),
+    OomComparison(Box<oom_comparison::Browser>),
 }
 
 enum Phase {
@@ -189,6 +191,7 @@ impl State {
                     Origin::Comparison(_) => "Return to SSH log comparison",
                     Origin::Timeline(_) => "Return to SSH log timeline",
                     Origin::OomBundle(_) => "Return to SSH OOM evidence",
+                    Origin::OomComparison(_) => "Return to SSH OOM evidence comparison",
                 },
                 ctx.callback(move |_| {
                     Message::Health(crate::app::health::Action::ReturnFromSavedLog(
@@ -355,8 +358,34 @@ impl TerminalApp {
         let Some(saved::ViewState::History(state)) = self.health.saved.take() else {
             return;
         };
+        self.open_bundled_kernel_log(
+            Origin::OomBundle(Box::new(state)),
+            (source_path, journal),
+            line,
+            ctx,
+        );
+    }
+
+    pub(in crate::app::health) fn inspect_oom_comparison_journal(
+        &mut self,
+        browser: Box<oom_comparison::Browser>,
+        path: PathBuf,
+        journal: Arc<Journal>,
+        line: Option<NonZeroUsize>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.open_bundled_kernel_log(Origin::OomComparison(browser), (path, journal), line, ctx);
+    }
+
+    fn open_bundled_kernel_log(
+        &mut self,
+        origin: Origin,
+        (source_path, journal): (PathBuf, Arc<Journal>),
+        line: Option<NonZeroUsize>,
+        ctx: &ComponentContext<Self>,
+    ) {
         self.load_saved_health_log(
-            Some(Origin::OomBundle(Box::new(state))),
+            Some(origin),
             move |cancel| {
                 let mut loaded = Loaded::open(journal.path(), line.map(LogLocation::Line), cancel)?;
                 loaded.path = source_path;
@@ -418,6 +447,10 @@ impl TerminalApp {
                         *visit = Arc::new(());
                     }
                     saved::ViewState::History(*history)
+                }
+                Origin::OomComparison(mut browser) => {
+                    browser.renew();
+                    saved::ViewState::OomComparison(oom_comparison::State::Ready(browser))
                 }
             });
         }

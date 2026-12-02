@@ -234,6 +234,113 @@ fn packs_and_restores_only_matching_checked_oom_evidence() {
     assert_eq!(summarized["victims"].as_array().unwrap().len(), 64);
     assert_eq!(summarized["victims"][0]["line"], 2);
     assert!(summarized["victims"][0]["timestamp"].is_null());
+
+    health["buckets"][23]["oom_increase"]["kills"] = json!(4);
+    fs::write(dir.join("after.json"), serde_json::to_vec(&health).unwrap()).unwrap();
+    let after = format!(
+        "{journal_header}\
+         kernel: unrelated message\n\
+         kernel: oom-kill:constraint=CONSTRAINT_MEMCG,oom_memcg=/builders,task_memcg=/builders/compile,task=cc (stage),pid=989,uid=1000\n\
+         kernel: Memory cgroup out of memory: Killed process 989 (cc (stage)) total-vm:8192kB, anon-rss:2048kB, file-rss:0kB, shmem-rss:0kB\n\
+         kernel: oom-kill:constraint=CONSTRAINT_MEMCG,oom_memcg=/test,task_memcg=/test,task=cc (stage),pid=990,uid=1000\n\
+         kernel: Memory cgroup out of memory: Killed process 990 (cc (stage))\n"
+    );
+    fs::write(dir.join("after.txt"), after).unwrap();
+    command(
+        "pack-ssh-oom-evidence",
+        &["after.json", "after.txt", "--output-file", "after.w11oom"],
+        0,
+    );
+    let comparison = command(
+        "compare-ssh-oom-evidence",
+        &["incident.w11oom", "after.w11oom"],
+        0,
+    );
+    let result = &comparison["result"];
+    assert_eq!(result["before"]["evidence"]["oom_increase"]["kills"], 2);
+    assert_eq!(result["after"]["evidence"]["oom_increase"]["kills"], 4);
+    assert_eq!(result["before"]["journal"]["recognized_kill_records"], 3);
+    assert_eq!(result["after"]["journal"]["recognized_kill_records"], 2);
+    assert_eq!(result["groups_complete"], true);
+    let groups = result["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 4);
+    let recurring = groups.last().unwrap(); // Count changes rank before unchanged groups.
+    assert_eq!(recurring["victim"]["task"], "cc (stage)");
+    assert_eq!(recurring["victim"]["limit_cgroup"], "/builders");
+    assert_eq!(
+        recurring["before"],
+        json!({"records": 1, "first_line": 2, "peak_rss_bytes": 528 * 1024})
+    );
+    assert_eq!(
+        recurring["after"],
+        json!({"records": 1, "first_line": 3, "peak_rss_bytes": 2 * 1024 * 1024})
+    );
+    let changed_cgroup = groups
+        .iter()
+        .find(|group| group["victim"]["limit_cgroup"] == "/test")
+        .unwrap();
+    assert_eq!(changed_cgroup["before"]["records"], 0);
+    assert_eq!(changed_cgroup["after"]["first_line"], 5);
+
+    let limited = command(
+        "compare-ssh-oom-evidence",
+        &["large.w11oom", "after.w11oom"],
+        0,
+    );
+    assert_eq!(limited["result"]["groups_complete"], false);
+    assert_eq!(
+        limited["result"]["before"]["journal"]["recognized_kill_records"],
+        66
+    );
+    let repeated_group = limited["result"]["groups"]
+        .as_array()
+        .unwrap()
+        .first()
+        .unwrap();
+    assert_eq!(repeated_group["victim"]["task"], "fixture");
+    assert_eq!(repeated_group["before"]["records"], 66);
+    assert_eq!(limited["result"]["ungrouped_before_records"], 0);
+
+    let mut many = journal_header.clone();
+    for number in 0..257 {
+        use std::fmt::Write as _;
+        writeln!(
+            many,
+            "kernel: Out of memory: Killed process 891 (task{number})"
+        )
+        .unwrap();
+    }
+    many.push_str("kernel: Out of memory: Killed process 892 (task0)\n");
+    fs::write(dir.join("many.txt"), many).unwrap();
+    command(
+        "pack-ssh-oom-evidence",
+        &["after.json", "many.txt", "--output-file", "many.w11oom"],
+        0,
+    );
+    let capped = command(
+        "compare-ssh-oom-evidence",
+        &["many.w11oom", "after.w11oom"],
+        0,
+    );
+    let capped = &capped["result"];
+    assert_eq!(capped["groups_complete"], false);
+    assert_eq!(capped["ungrouped_before_records"], 1);
+    assert_eq!(capped["ungrouped_after_records"], 0);
+    let retained = capped["groups"].as_array().unwrap();
+    assert_eq!(retained.len(), 258);
+    assert_eq!(retained[0]["victim"]["task"], "task0");
+    assert_eq!(retained[0]["before"]["records"], 2);
+    let rejected = command(
+        "compare-ssh-oom-evidence",
+        &["incident.w11oom", "corrupt.w11oom"],
+        1,
+    );
+    assert!(
+        rejected["error"]
+            .as_str()
+            .unwrap()
+            .contains("Opening After OOM evidence")
+    );
 }
 
 #[test]

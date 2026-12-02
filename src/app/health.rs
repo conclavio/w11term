@@ -13,6 +13,7 @@ mod log_comparison;
 mod log_timeline;
 mod network;
 mod oom;
+mod oom_comparison;
 mod pressure;
 mod process_handles;
 mod process_inspection;
@@ -86,6 +87,7 @@ pub enum Action {
     ),
     SavedHistoryExpanded(Arc<()>, usize, bool),
     OpenOomBundleJournal(Arc<()>, Option<std::num::NonZeroUsize>),
+    OomComparison(oom_comparison::Action),
     SavedHistoryInterval(Arc<()>, usize),
     SavedIntervalLogs(resource_history::saved_view::LogRequest),
     SavedLogLoaded(
@@ -826,6 +828,7 @@ impl TerminalApp {
             Action::OpenOomBundleJournal(visit, line) => {
                 self.inspect_oom_bundle_journal(&visit, line, ctx)
             }
+            Action::OomComparison(action) => self.oom_comparison_action(action, ctx),
             Action::SavedHistoryInterval(visit, interval) => {
                 self.select_saved_health_interval(&visit, interval)
             }

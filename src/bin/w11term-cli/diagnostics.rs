@@ -85,7 +85,7 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
                     "syscall-trace" => Kind::SyscallTrace,
                     "packet-capture" => Kind::PacketCapture,
                     _ => bail!(
-                        "Choose --kind cpu-profile, triage-report, triage-comparison-bundle, health-snapshot, health-comparison, health-history, health-history-comparison, health-process-handles, health-process-storage-history, health-process-storage-comparison, health-log, health-log-comparison, health-log-timeline, syscall-trace or packet-capture"
+                        "Choose --kind cpu-profile, triage-report, triage-comparison-bundle, health-snapshot, health-comparison, health-history, health-oom-evidence, health-history-comparison, health-process-handles, health-process-storage-history, health-process-storage-comparison, health-log, health-log-comparison, health-log-timeline, syscall-trace or packet-capture"
                     ),
                 });
             }

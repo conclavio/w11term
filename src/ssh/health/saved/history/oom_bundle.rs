@@ -24,6 +24,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod compare;
 pub mod victims;
 
 const MAGIC: &[u8] = b"w11term SSH OOM evidence\n";
@@ -44,10 +45,10 @@ struct Manifest {
 
 #[derive(Serialize)]
 pub struct Evidence {
-    endpoint: String,
-    boot_id: String,
+    pub endpoint: String,
+    pub boot_id: String,
     seconds_before_latest_interval: u64,
-    oom_increase: SavedOomIncrease,
+    pub oom_increase: SavedOomIncrease,
 }
 
 #[derive(Serialize)]
@@ -83,16 +84,25 @@ pub fn inspect(bundle: &Path, cancel: &TransferCancel) -> Result<(SavedHistory, 
 
 #[derive(Serialize)]
 pub struct Summary {
-    evidence: Evidence,
-    journal: victims::Summary,
+    pub evidence: Evidence,
+    pub journal: victims::Summary,
 }
 
 pub fn summarize(bundle: &Path, cancel: &TransferCancel) -> Result<Summary> {
+    inspect_summary(bundle, cancel, None).map(|(summary, _)| summary)
+}
+
+fn inspect_summary(
+    bundle: &Path,
+    cancel: &TransferCancel,
+    observe: Option<&mut dyn FnMut(&victims::Victim)>,
+) -> Result<(Summary, Journal)> {
     let (contents, journal) = open_private(bundle, cancel)?;
-    Ok(Summary {
+    let summary = Summary {
         evidence: contents.evidence,
-        journal: victims::scan(&journal, cancel)?,
-    })
+        journal: victims::scan_with(&journal, cancel, observe)?,
+    };
+    Ok((summary, journal))
 }
 
 fn open_private(bundle: &Path, cancel: &TransferCancel) -> Result<(Contents, Journal)> {

@@ -477,7 +477,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                                 pszSpec: w!("*.json"),
                             }),
                         ),
-                        Kind::HealthOomEvidence => (w!("Choose SSH OOM evidence bundle"), None),
+                        Kind::HealthOomEvidence => (
+                            w!("Choose after SSH OOM evidence bundle"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("SSH OOM evidence bundles"),
+                                pszSpec: w!("*.w11oom"),
+                            }),
+                        ),
                         Kind::HealthLog | Kind::HealthLogComparison | Kind::HealthLogTimeline => {
                             (w!("Choose after SSH log snapshot"), None)
                         }

@@ -404,6 +404,47 @@ try {
         (Find-Element 'SSH OOM evidence') -and (Find-Element ('Observed kernel OOM kills' + $dot + '2'))
     }
 
+    Click-OomControl 'Return to diagnostics overview'
+    Invoke-NativeMenuAction 'More diagnostic file actions' ('Compare saved diagnostics' + [char]0x2026)
+    foreach ($source in @(@{Title='Choose baseline diagnostic'; Path=$bundle},
+                          @{Title='Choose after SSH OOM evidence bundle'; Path=$autoBundle})) {
+        $picker = Wait-OwnedDialog $source.Title
+        Enter-OpenDialogPath $picker $source.Path
+        $null = Wait-Until 'accept the OOM comparison input' { [FixtureDialog]::ClickButton($picker, 1) }
+    }
+    $null = Wait-Until 'the offline comparison groups the victim while keeping both counters' {
+        (Find-Element 'SSH OOM evidence comparison') -and (Find-Element ('Victim groups' + $dot + '1')) -and
+            (Find-Element ('Before observed kernel OOM kills' + $dot + '2')) -and
+            (Find-Element ('After observed kernel OOM kills' + $dot + '6')) -and
+            (Find-Element ('Before 1' + $dot + 'Peak RSS 1.0 MiB' + $dot + 'After 1' + $dot + 'Peak RSS 1.0 MiB'))
+    }
+    Click-OomControl 'Open Before OOM journal line 2'
+    $null = Wait-Until 'the Before group opens its own original line' {
+        (Find-Element 'Opened at line 2') -and (Find-Element $bundle) -and
+            (Read-DisplayedHealthLog $window) -like '*Killed process 891*'
+    }
+    Click-OomControl 'Return to SSH OOM evidence comparison'
+    Click-OomControl 'Swap Before and After OOM evidence'
+    $null = Wait-Until 'swapping changes the counter and captured bundle shown on each side' {
+        (Find-Element ('Before observed kernel OOM kills' + $dot + '6')) -and
+            (Find-Element ('After observed kernel OOM kills' + $dot + '2'))
+    }
+    Click-OomControl 'Open Before OOM journal line 2'
+    $null = Wait-Until 'the swapped Before link follows the correct journal' {
+        (Find-Element 'Opened at line 2') -and (Find-Element $autoBundle)
+    }
+    Click-OomControl 'Return to SSH OOM evidence comparison'
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $reopened = Control @('open-diagnostic','--window',"$windowId",'--kind','health-oom-evidence',
+        '--file',$bundle,'--compare-with',$autoBundle)
+    if (!$reopened.comparison -or (Control @('list')).sessions.Count -ne 0) {
+        throw 'The control request did not open an offline OOM comparison'
+    }
+    $null = Wait-Until 'the control request restores the original comparison order' {
+        (Find-Element ('Before observed kernel OOM kills' + $dot + '2')) -and
+            (Find-Element ('After observed kernel OOM kills' + $dot + '6'))
+    }
+
     $corrupt = Join-Path $State 'corrupt incident.w11oom'
     $bytes = [IO.File]::ReadAllBytes($bundle)
     $bytes[-1] = $bytes[-1] -bxor 1

@@ -96,9 +96,9 @@ struct Bucket {
 
 #[derive(Deserialize, Serialize)]
 pub struct SavedOomIncrease {
-    kills: NonZeroU64,
-    from: String,
-    observed_at: String,
+    pub kills: NonZeroU64,
+    pub from: String,
+    pub observed_at: String,
 }
 
 impl From<OomIncrease> for SavedOomIncrease {
