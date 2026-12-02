@@ -133,6 +133,18 @@ function Test-LiveMemoryRecording([uint64]$Pane, [string]$Path) {
     }
     $null = Wait-Until 'save the process memory recording' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the process memory recording was committed' { [IO.File]::Exists($Path) }
+    $catalogPath = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
+    $null = Wait-Until 'saving registers the process memory recording in Recent files' {
+        try {
+            $catalog = [IO.File]::ReadAllText($catalogPath) | ConvertFrom-Json
+            $catalog.entries | Where-Object {
+                $_.kind -ceq 'health-process-memory-history' -and
+                    $_.paths.Count -eq 1 -and [FixtureDialog]::SameFile($Path, $_.paths[0])
+            }
+        } catch [IO.IOException] {
+            # The background catalog writer may be replacing the file.
+        }
+    }
     $summary = & $Cli summarize-ssh-process-memory-history $Path | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or $summary.process.pid -ne 42 -or $summary.process.start_time_ticks -ne 7 -or
         $summary.resident.first.bytes -ne 4194304 -or $summary.resident.peak.bytes -ne 8388608 -or
@@ -146,6 +158,72 @@ function Test-LiveMemoryRecording([uint64]$Pane, [string]$Path) {
     }
     Click-ProcessView 'Dismiss process memory recording'
     [IO.File]::WriteAllText($mode, 'full')
+}
+
+function Test-MemoryHistoryBudgets([string]$Archive, [uint64]$WindowId) {
+    $peak = 'Max RSS peak increase (bytes)'
+    $ending = 'Max RSS ending increase (bytes)'
+    $swap = 'Max Private swap ending increase (bytes)'
+    $minimum = 'Minimum peak samples per recording'
+    $save = 'Save memory budget report' + [char]0x2026
+    $setField = {
+        param([string]$Name, [string]$InputValue)
+        $field = Wait-Until "the '$Name' budget field" { Find-Element $Name $editType }
+        $field.GetCurrentPattern($value).SetValue($InputValue)
+    }
+    Expand-ProcessView 'Memory budgets'
+    & $setField $peak '0'
+    & $setField $ending '2097152'
+    & $setField $swap '0'
+    $null = Wait-Until 'default peak coverage is strict while ending checks pass' {
+        (Find-Element 'Memory budget check inconclusive') -and (Find-Element "RSS peak${dot}Inconclusive") -and
+            (Find-Element "RSS ending${dot}Passed") -and (Find-Element "Private swap ending${dot}Passed") -and
+            (Find-Element "Before 2 measured / 2 required${dot}After 2 measured / 3 required")
+    }
+    & $setField $minimum '2'
+    $null = Wait-Until 'an explicit sample count allows the peak and ending checks to pass' {
+        (Find-Element 'Memory budgets passed') -and (Find-Element "RSS peak${dot}Passed")
+    }
+    & $setField $ending '2097151'
+    $null = Wait-Until 'an ending increase one byte above the limit is a regression' {
+        (Find-Element 'Memory budget exceeded') -and (Find-Element "RSS ending${dot}Exceeded") -and
+            (Find-Element "Increase 2097152 B${dot}Limit 2097151 B")
+    }
+
+    $guiBudget = Join-Path $State 'gui memory budget.json'
+    $cliBudget = Join-Path $State 'cli memory budget.json'
+    Click-ProcessView $save
+    $budgetDialog = Wait-OwnedDialog 'Save SSH process memory budget report'
+    $null = Wait-Until 'choose the memory budget report path' {
+        [FixtureDialog]::SetCommonDialogFilename($budgetDialog, $guiBudget) -or
+            [FixtureDialog]::SetFilename($budgetDialog, $guiBudget, 'ssh-process-memory-history-budget.json')
+    }
+    $null = Wait-Until 'save the memory budget report' { [FixtureDialog]::ClickButton($budgetDialog, 1) }
+    $null = Wait-Until 'the memory budget report was written' { [IO.File]::Exists($guiBudget) }
+    $checkArgs = @('check-ssh-process-memory-histories', $Archive, '--max-rss-peak-increase-bytes', '0',
+        '--max-rss-last-increase-bytes', '2097151', '--max-private-swap-last-increase-bytes', '0',
+        '--min-peak-samples', '2', '--output-file', $cliBudget)
+    $null = & $Cli @checkArgs
+    if ($LASTEXITCODE -ne 2 -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($guiBudget)) -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes($cliBudget))) {
+        throw 'The Diagnostics budget report differs from the CLI result'
+    }
+
+    Click-ProcessView 'Swap Before and After memory histories'
+    $null = Wait-Until 'swapping re-evaluates the same budgets in the new order' {
+        (Find-Element "RSS peak${dot}Exceeded") -and (Find-Element "RSS ending${dot}Passed")
+    }
+    & $setField $minimum '25'
+    $null = Wait-Until 'invalid coverage clears the result and save action' {
+        (Find-Element 'Minimum peak samples must be from 1 to 24.') -and
+            !(Find-Element 'Memory budget exceeded') -and !(Find-Element $save $button)
+    }
+
+    $null = Control @('open-diagnostic','--window',"$WindowId",'--kind','health-process-memory-history-comparison','--file',$Archive)
+    Expand-ProcessView 'Memory budgets'
+    $null = Wait-Until 'reopening the archive starts a fresh budget' {
+        (Find-Element 'Enter one or more byte limits.') -and !(Find-Element $save $button)
+    }
 }
 
 function Assert-WindowsSampleTime([string]$Timestamp) {
@@ -999,9 +1077,8 @@ try {
     $null = Wait-Until 'the control request opens the original recording offline' {
         (Find-Element "5 s${dot}2 of 2 samples${dot}Every 5 s") -and (Find-Element '8.0 MiB')
     }
-    Click-ProcessView 'Return to diagnostics overview'
-    Click-ProcessView 'Reopen GUI process memory recording.json'
-    $null = Wait-Until 'the GUI recording reopens offline from Recent files' {
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-process-memory-history','--file',$uiMemoryHistory)
+    $null = Wait-Until 'the GUI recording reopens offline after subsequent diagnostics' {
         (Find-Element 'Saved SSH process memory history') -and (Find-Element "RSS history${dot}Peak 8.0 MiB")
     }
 
@@ -1095,6 +1172,7 @@ try {
         $partialPeak.checks[0].reason -cne 'insufficient-peak-samples') {
         throw 'The budget check treated a partial peak as fully measured'
     }
+    Test-MemoryHistoryBudgets $historyArchive $windowId
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Visible text: $((Get-NativeTextLabels) -join ' | ')"
 } finally {

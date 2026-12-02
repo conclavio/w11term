@@ -62,23 +62,29 @@ struct Source<'a> {
 }
 
 #[derive(Serialize)]
-struct Check {
-    metric: Metric,
-    statistic: Statistic,
-    maximum_increase_bytes: u64,
-    before: Reading,
-    after: Reading,
-    observed_increase_bytes: Option<u64>,
-    outcome: Outcome,
+pub struct Check {
+    pub metric: Metric,
+    pub statistic: Statistic,
+    pub maximum_increase_bytes: u64,
+    pub before: Reading,
+    pub after: Reading,
+    pub observed_increase_bytes: Option<u64>,
+    pub outcome: Outcome,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<Reason>,
 }
 
 #[derive(Serialize)]
-struct Reading {
-    measured_buckets: usize,
-    required_buckets: usize,
+pub struct Reading {
+    pub measured_buckets: usize,
+    pub required_buckets: usize,
     sample: Option<Point>,
+}
+
+impl Reading {
+    pub fn has_sample(&self) -> bool {
+        self.sample.is_some()
+    }
 }
 
 #[derive(Serialize)]
@@ -202,6 +208,10 @@ impl Check {
 }
 
 impl Report<'_> {
+    pub fn checks(&self) -> &[Check] {
+        &self.checks
+    }
+
     pub fn write(&self, mut output: impl Write) -> io::Result<()> {
         serde_json::to_writer_pretty(&mut output, self)?;
         writeln!(output)?;

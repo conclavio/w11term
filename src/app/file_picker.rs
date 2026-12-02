@@ -79,6 +79,7 @@ pub(super) enum Purpose {
     SshProcessMemory(String),
     SshProcessMemoryHistory(String),
     SshProcessMemoryHistoryComparison,
+    SshProcessMemoryHistoryBudget,
     SshProcessMemoryComparison,
     SshProcessStorageHistory(String),
     SshProcessStorageComparison,
@@ -1235,6 +1236,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshProcessMemory(_)
             | Purpose::SshProcessMemoryHistory(_)
             | Purpose::SshProcessMemoryHistoryComparison
+            | Purpose::SshProcessMemoryHistoryBudget
             | Purpose::SshProcessMemoryComparison
             | Purpose::SshProcessStorageHistory(_)
             | Purpose::SshProcessStorageComparison
@@ -1362,6 +1364,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::SshProcessMemoryHistoryComparison => (
                         w!("Save SSH process memory history comparison"),
                         "ssh-process-memory-history-comparison.json",
+                        w!("json"),
+                    ),
+                    Purpose::SshProcessMemoryHistoryBudget => (
+                        w!("Save SSH process memory budget report"),
+                        "ssh-process-memory-history-budget.json",
                         w!("json"),
                     ),
                     Purpose::SshProcessMemoryComparison => (

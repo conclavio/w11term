@@ -1,14 +1,17 @@
 use super::*;
 use std::borrow::Cow;
 use w11term::ssh::health::process_memory::history::comparison::{
-    Archive, Comparison, Metric, SeriesComparison,
+    Archive, Comparison, Metric, SeriesComparison, budget::Report as BudgetReport,
 };
+
+mod budgets;
 
 pub(super) const TITLE: &str = "SSH process memory history comparison";
 
 pub enum Action {
     Swap,
     ExpandGroups(bool),
+    Budget(budgets::Edit),
 }
 
 pub(super) enum Source {
@@ -20,6 +23,7 @@ pub struct Pair {
     pub(super) source: Source,
     comparison: Comparison,
     groups_expanded: bool,
+    budgets: budgets::Draft,
 }
 
 impl Pair {
@@ -32,6 +36,7 @@ impl Pair {
             source,
             comparison,
             groups_expanded: false,
+            budgets: budgets::Draft::default(),
         })
     }
 
@@ -46,6 +51,10 @@ impl Pair {
         self.comparison.archive()
     }
 
+    pub(super) fn budget_report(&self) -> Result<Option<BudgetReport<'_>>, String> {
+        self.budgets.report(&self.comparison)
+    }
+
     pub(super) fn update(&mut self, action: Action) -> bool {
         match action {
             Action::Swap => {
@@ -57,6 +66,10 @@ impl Pair {
             }
             Action::ExpandGroups(expanded) => {
                 self.groups_expanded = expanded;
+                false
+            }
+            Action::Budget(edit) => {
+                self.budgets.update(edit);
                 false
             }
         }
@@ -95,7 +108,12 @@ impl Pair {
             ))
     }
 
-    pub(super) fn view(&self, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn view(
+        &self,
+        visit: &Arc<()>,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let labels = match &self.source {
             Source::Files(paths) => paths.each_ref().map(|path| path.to_string_lossy()),
             Source::Archive(_) => self.comparison.names().map(Cow::Borrowed),
@@ -143,6 +161,10 @@ impl Pair {
         rows.push(KeyedView::new(
             "alignment",
             caption("Charts align by elapsed time from each recording’s start."),
+        ));
+        rows.push(KeyedView::new(
+            "budgets",
+            self.budgets.view(&self.comparison, visit, export_idle, ctx),
         ));
         rows.extend(
             self.comparison

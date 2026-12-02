@@ -108,6 +108,7 @@ pub enum Subject {
     SshProcessMemory(u32),
     SshProcessMemoryHistory(u32),
     SshProcessMemoryHistoryComparison,
+    SshProcessMemoryHistoryBudget,
     SshProcessMemoryComparison,
     SshProcessStorageHistory(u32),
     SshProcessStorageComparison,
@@ -186,6 +187,7 @@ impl Subject {
             Self::SshProcessMemoryHistoryComparison => {
                 "SSH process memory history comparison".into()
             }
+            Self::SshProcessMemoryHistoryBudget => "SSH process memory budget report".into(),
             Self::SshProcessMemoryComparison => "SSH process memory comparison".into(),
             Self::SshProcessStorageHistory(_) => "SSH process storage I/O history".into(),
             Self::SshProcessStorageComparison => "SSH process storage I/O comparison".into(),
@@ -307,6 +309,9 @@ impl Subject {
             ),
             Self::SshProcessMemoryHistoryComparison => {
                 file_picker::Purpose::SshProcessMemoryHistoryComparison
+            }
+            Self::SshProcessMemoryHistoryBudget => {
+                file_picker::Purpose::SshProcessMemoryHistoryBudget
             }
             Self::SshProcessMemoryComparison => file_picker::Purpose::SshProcessMemoryComparison,
             Self::SshProcessStorageHistory(pid) => file_picker::Purpose::SshProcessStorageHistory(

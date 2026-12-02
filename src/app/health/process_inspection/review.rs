@@ -16,6 +16,7 @@ pub enum Action {
     Compare(Arc<()>, compare::Action),
     CompareHistories(Arc<()>, history_comparison::Action),
     SaveComparison(Arc<()>),
+    SaveHistoryBudget(Arc<()>),
 }
 
 pub enum Loaded {
@@ -172,7 +173,7 @@ impl State {
                 Loaded::History(history) => history.view(visit, ctx),
                 Loaded::HistoryPair(pair) => {
                     actions = Some(pair.actions(visit, export_idle, ctx));
-                    pair.view(visit, ctx)
+                    pair.view(visit, export_idle, ctx)
                 }
             },
         };
@@ -329,6 +330,10 @@ impl TerminalApp {
             self.save_process_memory_comparison(&visit, ctx);
             return;
         }
+        if let Action::SaveHistoryBudget(visit) = action {
+            self.save_memory_history_budget(&visit, ctx);
+            return;
+        }
         let Some(saved::ViewState::ProcessMemory(State::Ready {
             visit: active,
             loaded,
@@ -415,6 +420,37 @@ impl TerminalApp {
             }
             _ => {}
         }
+    }
+
+    fn save_memory_history_budget(&mut self, visit: &Arc<()>, ctx: &ComponentContext<Self>) {
+        let Some(saved::ViewState::ProcessMemory(State::Ready {
+            visit: active,
+            loaded,
+        })) = &self.health.saved
+        else {
+            return;
+        };
+        if !Arc::ptr_eq(active, visit) || self.export.pending.is_some() {
+            return;
+        }
+        let Loaded::HistoryPair(pair) = loaded.as_ref() else {
+            return;
+        };
+        let Ok(Some(report)) = pair.budget_report() else {
+            return;
+        };
+        let mut data = Vec::new();
+        if let Err(error) = report.write(&mut data) {
+            self.export.status = Some(format!(
+                "Could not prepare the memory budget report. {error}"
+            ));
+            return;
+        }
+        self.begin_text_export(
+            text_export::Subject::SshProcessMemoryHistoryBudget,
+            move |file| std::io::Write::write_all(file, &data),
+            ctx,
+        );
     }
 
     fn process_memory_review_loaded(
