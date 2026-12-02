@@ -29,7 +29,7 @@ pub fn open_snapshot_file(path: &Path) -> anyhow::Result<(File, Header)> {
     Ok((file, header))
 }
 
-pub(super) fn open_read_only(path: &Path) -> std::io::Result<File> {
+pub(in crate::ssh::health) fn open_read_only(path: &Path) -> std::io::Result<File> {
     // Allow renames while preventing changes to the file being read.
     OpenOptions::new()
         .read(true)

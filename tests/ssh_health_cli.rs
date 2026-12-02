@@ -33,6 +33,133 @@ fn check_history(directory: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
+fn packs_and_restores_only_matching_checked_oom_evidence() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let mut health = history(
+        22,
+        [
+            "2026-11-01T01:59:58.002-07:00",
+            "2026-11-01T01:00:03.250-08:00",
+        ],
+        [history_peaks(1, 0, 1), history_peaks(2, 0, 1)],
+    );
+    let boot = "9bad41f738254cc5b7e928eba53a1616";
+    health["boot_id"] = json!("9bad41f7-3825-4cc5-b7e9-28eba53a1616");
+    health["endpoint"]["host"] = json!("Case.Example");
+    health["buckets"][23]["oom_increase"] = json!({
+        "kills": 2,
+        "from": "2026-11-01T01:59:58.002-07:00",
+        "observed_at": "2026-11-01T01:00:03.250-08:00"
+    });
+    let original_history = serde_json::to_string_pretty(&health).unwrap() + "\n";
+    let journal = format!(
+        "w11term SSH log snapshot\r\nSSH dev@case.example:2222\r\nKernel journal\r\n\
+         Journal boot · {boot}\r\nFrom 2026-11-01T08:59:58+00:00 · Before 2026-11-01T09:00:04+00:00\r\n\
+         Original log timestamps\r\n\r\n2026-11-01T09:00:02+0000 mémoire — process 891\r\n"
+    );
+    fs::write(dir.join("Health history.json"), &original_history).unwrap();
+    fs::write(dir.join("kernel.txt"), &journal).unwrap();
+    let pack_args = [
+        "Health history.json",
+        "kernel.txt",
+        "--output-file",
+        "incident.w11oom",
+    ];
+    let command = |verb, args, expected_code| {
+        let output = run(dir, verb, args);
+        assert_eq!(output.status.code(), Some(expected_code), "{:?}", output);
+        if expected_code == 0 {
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        } else {
+            serde_json::from_slice::<Value>(&output.stderr).unwrap()
+        }
+    };
+    let packed = command("pack-ssh-oom-evidence", &pack_args, 0);
+    let original_bundle = fs::read(dir.join("incident.w11oom")).unwrap();
+    assert_eq!(packed["result"]["evidence"]["oom_increase"]["kills"], 2);
+    assert_eq!(packed["result"]["evidence"]["boot_id"], boot);
+    command("pack-ssh-oom-evidence", &pack_args, 1);
+    assert_eq!(
+        fs::read(dir.join("incident.w11oom")).unwrap(),
+        original_bundle
+    );
+    let restored = command(
+        "unpack-ssh-oom-evidence",
+        &["incident.w11oom", "--output-dir", "restored"],
+        0,
+    );
+    assert_eq!(restored["result"]["evidence"], packed["result"]["evidence"]);
+    assert_eq!(
+        fs::read(dir.join("restored/health.json")).unwrap(),
+        original_history.as_bytes()
+    );
+    assert_eq!(
+        fs::read(dir.join("restored/kernel.txt")).unwrap(),
+        journal.as_bytes()
+    );
+    command(
+        "unpack-ssh-oom-evidence",
+        &["incident.w11oom", "--output-dir", "restored"],
+        1,
+    );
+
+    for (modified, expected) in [
+        (journal.replace("dev@", "Dev@"), "endpoint does not match"),
+        (
+            journal.replace(boot, "9bad41f738254cc5b7e928eba53a1617"),
+            "boot does not match",
+        ),
+        (
+            journal.replace("09:00:04", "09:00:05"),
+            "range does not match",
+        ),
+        (
+            journal.replace("Kernel journal", "System journal"),
+            "Choose a kernel journal",
+        ),
+    ] {
+        fs::write(dir.join("kernel.txt"), modified).unwrap();
+        let reply = command(
+            "pack-ssh-oom-evidence",
+            &[
+                "Health history.json",
+                "kernel.txt",
+                "--output-file",
+                "invalid.w11oom",
+            ],
+            1,
+        );
+        assert!(
+            reply["error"].as_str().unwrap().contains(expected),
+            "{reply}"
+        );
+        assert!(!dir.join("invalid.w11oom").exists());
+    }
+    let mut corrupt = original_bundle.clone();
+    *corrupt.last_mut().unwrap() ^= 1;
+    for (data, expected) in [
+        (&corrupt[..], "kernel journal checksum does not match"),
+        (
+            &original_bundle[..original_bundle.len() - 1],
+            "length does not match",
+        ),
+    ] {
+        fs::write(dir.join("corrupt.w11oom"), data).unwrap();
+        let reply = command(
+            "unpack-ssh-oom-evidence",
+            &["corrupt.w11oom", "--output-dir", "invalid"],
+            1,
+        );
+        assert!(
+            reply["error"].as_str().unwrap().contains(expected),
+            "{reply}"
+        );
+        assert!(!dir.join("invalid").exists());
+    }
+}
+
+#[test]
 fn compares_oom_evidence_per_capture_across_boots_and_archives() {
     let directory = tempfile::tempdir().unwrap();
     let dir = directory.path();

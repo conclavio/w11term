@@ -258,6 +258,20 @@ try {
         [IO.File]::ReadAllLines($olderPath) -cnotcontains 'Original log timestamps') {
         throw "The CLI did not select the older recorded interval: $($receipt | ConvertTo-Json -Compress)"
     }
+    $bundle = Join-Path $State 'older incident.w11oom'
+    $packed = & $Cli pack-ssh-oom-evidence $multiple $olderPath --seconds-before-latest 5 --output-file $bundle | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$packed.ok -or $packed.result.evidence.oom_increase.kills -ne 2) {
+        throw "The captured journal could not be bundled: $($packed | ConvertTo-Json -Compress)"
+    }
+    $restoredPath = Join-Path $State 'restored incident'
+    $restored = & $Cli unpack-ssh-oom-evidence $bundle --output-dir $restoredPath | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$restored.ok -or $restored.result.evidence.seconds_before_latest_interval -ne 5 -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($restored.result.history_file)) -cne
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($multiple)) -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($restored.result.journal_file)) -cne
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($olderPath))) {
+        throw 'The OOM incident bundle did not restore both captured files and the selected bucket'
+    }
     $rejected = Join-Path $State 'must-not-write.txt'
     foreach ($case in @(
         @{ File = $other; Age = '0'; Error = '*does not match the history endpoint*' },

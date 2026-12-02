@@ -2424,6 +2424,17 @@ Use `--seconds-before-latest N` to select a specific saved bucket. The interval 
 
 The direct request uses `verb: "ssh-health-oom-log"` with `pane`, absolute `history_file` and `output_file` paths, and optional `seconds_before_latest_interval`, `connection_generation`, and `original_timestamps`.
 
+#### Share a recorded OOM incident
+
+```powershell
+w11term-cli pack-ssh-oom-evidence health.json kernel.txt --output-file incident.w11oom
+w11term-cli unpack-ssh-oom-evidence incident.w11oom --output-dir 'restored incident'
+```
+
+Both commands work offline. Pack the snapshot from `ssh-health-oom-log` with the same Health history. When capturing an older bucket, pass the same `--seconds-before-latest N` while packing. The journal must match the endpoint, Linux boot, and exact probe window, with all severities and with no dropped or shortened lines in the snapshot header.
+
+The bundle keeps the two original files and a SHA-256 checksum for each. Unpacking checks both files and restores `health.json` and `kernel.txt` to a new directory. The JSON receipt includes their paths and the selected OOM evidence. Open either restored file in Diagnostics. The bundle and restore commands require new destinations.
+
 ### Record SSH Health for a fixed duration
 
 The SSH Health sidebar offers **Record SSH Health history** beside the sample time. Choose a duration and keep working in the terminal while the original SSH pane records in the background. Return to the sidebar to save the completed history or cancel a recording in progress.

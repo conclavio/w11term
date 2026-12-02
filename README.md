@@ -1050,6 +1050,8 @@ Rolling and timed Health histories preserve observed kernel OOM increases. In **
 
 Use `w11term-cli ssh-health-oom-log --pane ID --history history.json --output-file kernel.txt` to save the recorded kernel window from a matching connected pane. [Capture the kernel journal for a saved OOM increase](CONTROL.md#capture-the-kernel-journal-for-a-saved-oom-increase)
 
+Use `pack-ssh-oom-evidence` to share the history and its matching journal in a single `.w11oom` bundle. The recipient can restore and verify both files offline. [Share a recorded OOM incident](CONTROL.md#share-a-recorded-oom-incident)
+
 Use `w11term-cli ssh-health-history --pane ID` to collect the same retained report in a script. Add `--output-file PATH` to save it as a new file. [SSH Health control commands](CONTROL.md#save-retained-ssh-health-history)
 
 Choose **Record SSH Health history** beside **Last sampled**, then pick a duration of 5, 15, 30, 60, or 115 seconds. The recording takes a sample every five seconds from the SSH pane you started on. You can keep typing, switch panes, or close the sidebar. Return to SSH Health to see progress or choose **Save SSH Health recording…** when the recording is ready. **Cancel SSH Health recording** stops collection, and **Dismiss SSH Health recording** clears the result. Losing the original SSH connection ends the recording.
