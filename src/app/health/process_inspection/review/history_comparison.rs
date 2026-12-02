@@ -17,6 +17,10 @@ pub enum Action {
 pub(super) enum Source {
     Files([PathBuf; 2]),
     Archive(PathBuf),
+    Recording {
+        paths: [Option<PathBuf>; 2],
+        return_to: recording_baseline::Recording,
+    },
 }
 
 pub struct Pair {
@@ -27,23 +31,43 @@ pub struct Pair {
 }
 
 impl Pair {
-    pub(super) fn open(source: Source) -> anyhow::Result<Self> {
-        let comparison = match &source {
-            Source::Files(paths) => Comparison::open(paths.each_ref().map(PathBuf::as_path)),
-            Source::Archive(path) => Comparison::open_archive(path),
-        }?;
-        Ok(Self {
+    pub(super) fn open(paths: [PathBuf; 2]) -> anyhow::Result<Self> {
+        let comparison = Comparison::open(paths.each_ref().map(PathBuf::as_path))?;
+        Ok(Self::new(Source::Files(paths), comparison))
+    }
+
+    pub(super) fn open_archive(path: PathBuf) -> anyhow::Result<Self> {
+        let comparison = Comparison::open_archive(&path)?;
+        Ok(Self::new(Source::Archive(path), comparison))
+    }
+
+    pub(super) fn against_recording(
+        baseline: PathBuf,
+        comparison: Comparison,
+        return_to: recording_baseline::Recording,
+    ) -> Self {
+        Self::new(
+            Source::Recording {
+                paths: [Some(baseline), None],
+                return_to,
+            },
+            comparison,
+        )
+    }
+
+    fn new(source: Source, comparison: Comparison) -> Self {
+        Self {
             source,
             comparison,
             groups_expanded: false,
             budgets: budgets::Draft::default(),
-        })
+        }
     }
 
     pub(super) fn sides(&self) -> Option<[Vec<PathBuf>; 2]> {
         match &self.source {
             Source::Files(paths) => Some(paths.each_ref().map(|path| vec![path.clone()])),
-            Source::Archive(_) => None,
+            Source::Archive(_) | Source::Recording { .. } => None,
         }
     }
 
@@ -58,8 +82,10 @@ impl Pair {
     pub(super) fn update(&mut self, action: Action) -> bool {
         match action {
             Action::Swap => {
-                if let Source::Files(paths) = &mut self.source {
-                    paths.swap(0, 1);
+                match &mut self.source {
+                    Source::Files(paths) => paths.swap(0, 1),
+                    Source::Recording { paths, .. } => paths.swap(0, 1),
+                    Source::Archive(_) => {}
                 }
                 self.comparison.swap();
                 true
@@ -117,6 +143,14 @@ impl Pair {
         let labels = match &self.source {
             Source::Files(paths) => paths.each_ref().map(|path| path.to_string_lossy()),
             Source::Archive(_) => self.comparison.names().map(Cow::Borrowed),
+            Source::Recording { paths, .. } => {
+                let names = self.comparison.names();
+                std::array::from_fn(|side| {
+                    paths[side]
+                        .as_ref()
+                        .map_or(Cow::Borrowed(names[side]), |path| path.to_string_lossy())
+                })
+            }
         };
         let mut rows: Vec<_> = ["Before", "After"]
             .into_iter()

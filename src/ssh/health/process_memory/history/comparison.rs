@@ -87,6 +87,14 @@ impl Comparison {
         Archive::open(path).map(Self::new)
     }
 
+    pub fn against_recording(before: &Path, recording: &History) -> Result<Self> {
+        let baseline = History::open(before).context("Opening Before process memory history")?;
+        Ok(Self::new(Archive {
+            names: [archive::source_name(before), "Current recording".to_owned()],
+            histories: [baseline, recording.clone()],
+        }))
+    }
+
     pub fn archive(&self) -> &Archive {
         &self.archive
     }

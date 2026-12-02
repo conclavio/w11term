@@ -11,9 +11,11 @@ pub(super) const TITLE: &str = "Saved SSH process memory history";
 const RECORDING: &str = "Process memory recording";
 const SELECTOR: &str = "Process memory history sample";
 
+#[derive(Clone)]
 pub struct Review {
     pub(super) path: Option<PathBuf>,
-    history: Arc<History>,
+    pub(super) history: Arc<History>,
+    pub(super) baseline: super::recording_baseline::Picker,
     selected: usize,
     pub(super) expanded: [bool; 3],
     pub(super) groups_expanded: bool,
@@ -36,6 +38,7 @@ impl Review {
         Self {
             path,
             history,
+            baseline: super::recording_baseline::Picker::default(),
             selected,
             expanded: [false; 3],
             groups_expanded: false,
@@ -62,6 +65,9 @@ impl Review {
             .as_ref()
             .map_or("Current recording".into(), |path| path.to_string_lossy());
         let mut rows = identity_rows(&source, self.history.first_reading());
+        if let Some(notice) = self.baseline.notice() {
+            rows.insert(0, KeyedView::new("baseline-status", caption(notice)));
+        }
         let summary = self.history.summary();
         rows.push(KeyedView::new(
             "coverage",

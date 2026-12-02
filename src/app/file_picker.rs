@@ -95,6 +95,7 @@ pub(super) enum Purpose {
     SshHealthHistoryComparisonMarkdown,
     OpenHealthBaseline,
     OpenHealthHistoryBaseline,
+    OpenProcessMemoryBaseline,
     OpenProcessStorageBaseline,
     GroupJsonReport(String),
     GroupRunComparison(String),
@@ -346,6 +347,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::RestoreLogTimelineBundle(_)
                 | Purpose::OpenHealthBaseline
                 | Purpose::OpenHealthHistoryBaseline
+                | Purpose::OpenProcessMemoryBaseline
                 | Purpose::OpenProcessStorageBaseline
                 | Purpose::OpenTriageReport(_)
                 | Purpose::VerifyRawPerfData(_)
@@ -407,6 +409,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::OpenLogTimelineSources(_)
             | Purpose::RelinkLogTimelineSource(_)
             | Purpose::OpenHealthHistoryBaseline
+            | Purpose::OpenProcessMemoryBaseline
             | Purpose::OpenProcessStorageBaseline => Some("W11TERM_HEALTH_PICKER_SMOKE_DIR"),
             _ => None,
         };
@@ -596,12 +599,17 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             }
             Purpose::OpenHealthBaseline
             | Purpose::OpenHealthHistoryBaseline
+            | Purpose::OpenProcessMemoryBaseline
             | Purpose::OpenProcessStorageBaseline => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                 let (title, name) = match purpose {
                     Purpose::OpenHealthHistoryBaseline => (
                         w!("Choose baseline SSH Health history"),
                         w!("SSH Health histories"),
+                    ),
+                    Purpose::OpenProcessMemoryBaseline => (
+                        w!("Choose baseline SSH process memory history"),
+                        w!("SSH process memory histories"),
                     ),
                     Purpose::OpenProcessStorageBaseline => (
                         w!("Choose baseline process storage I/O history"),

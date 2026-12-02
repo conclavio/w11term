@@ -80,6 +80,77 @@ function Save-MemoryReport([string]$Path, [scriptblock]$WhileOpen = {}) {
     $null = Wait-Until 'process memory report was committed' { [IO.File]::Exists($Path) }
 }
 
+function Compare-LiveMemoryRecording([string]$RecordingPath) {
+    $compare = 'Compare with saved process memory history' + [char]0x2026
+    $pickerTitle = 'Choose baseline SSH process memory history'
+    $invalid = Join-Path $State 'invalid memory baseline.json'
+    [IO.File]::WriteAllText($invalid, '{}')
+    $baseline = Join-Path $State 'smaller memory baseline.json'
+    $baselineHistory = [IO.File]::ReadAllText((Join-Path $State 'process memory history.json')) | ConvertFrom-Json
+    $baselineHistory.buckets[1].reading = $baselineHistory.buckets[1].reading.Replace("VmRSS`t8192", "VmRSS`t6144")
+    [IO.File]::WriteAllText($baseline, ($baselineHistory | ConvertTo-Json -Depth 8))
+
+    Click-ProcessView $compare
+    $picker = Wait-OwnedDialog $pickerTitle
+    $null = Wait-Until 'cancel choosing a memory baseline' { [FixtureDialog]::ClickButton($picker, 2) }
+    $null = Wait-Until 'cancel returns to the same sample and allows another comparison' {
+        $action = Find-Element $compare $button
+        (Find-Element 'Process memory recording') -and (Find-Element '1.5 MiB') -and
+            $action -and $action.Current.IsEnabled
+    }
+    Click-ProcessView $compare
+    $picker = Wait-OwnedDialog $pickerTitle
+    Enter-OpenDialogPath $picker $invalid
+    $null = Wait-Until 'select an invalid memory baseline' { [FixtureDialog]::ClickButton($picker, 1) }
+    $null = Wait-Until 'an invalid baseline reports an error beside the original sample' {
+        (Find-Element '1.5 MiB') -and (Get-NativeTextLabels | Where-Object { $_.StartsWith('Could not open the memory baseline') })
+    }
+
+    Click-ProcessView $compare
+    $picker = Wait-OwnedDialog $pickerTitle
+    Enter-OpenDialogPath $picker $baseline
+    $null = Wait-Until 'select the saved memory baseline' { [FixtureDialog]::ClickButton($picker, 1) }
+    $null = Wait-Until 'the saved profile is Before and the current recording is After' {
+        (Find-Element 'SSH process memory history comparison') -and (Find-Element 'Current recording') -and
+            (Find-Element "Before RSS history${dot}Peak 6.0 MiB") -and (Find-Element "After RSS history${dot}Peak 8.0 MiB")
+    }
+    if ([IO.File]::Exists($RecordingPath)) { throw 'Comparing the completed recording created a standalone file' }
+    Expand-ProcessView 'Memory budgets'
+    $peak = Wait-Until 'live comparison peak budget' { Find-Element 'Max RSS peak increase (bytes)' $editType }
+    $peak.GetCurrentPattern($value).SetValue('0')
+    $null = Wait-Until 'the live comparison exceeds its zero-growth budget' { Find-Element 'Memory budget exceeded' }
+    Click-ProcessView 'Swap Before and After memory histories'
+    $null = Wait-Until 'swapping the live comparison reverses the charts and rechecks the draft' {
+        (Find-Element "Before RSS history${dot}Peak 8.0 MiB") -and (Find-Element "After RSS history${dot}Peak 6.0 MiB") -and
+            (Find-Element 'Memory budgets passed')
+    }
+
+    $archive = Join-Path $State 'live memory history comparison.json'
+    Click-ProcessView ('Save reopenable memory history comparison' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save SSH process memory history comparison'
+    $null = Wait-Until 'name the live memory comparison archive' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $archive) -or
+            [FixtureDialog]::SetFilename($dialog, $archive, 'ssh-process-memory-history-comparison.json')
+    }
+    $null = Wait-Until 'save the live memory comparison archive' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the live memory comparison archive was written' { [IO.File]::Exists($archive) }
+    $pair = [IO.File]::ReadAllText($archive) | ConvertFrom-Json
+    if ($pair.before.name -cne 'Current recording' -or $pair.after.name -cne 'smaller memory baseline.json') {
+        throw 'The live memory comparison archive did not preserve the displayed order'
+    }
+    [IO.File]::Move($baseline, "$baseline.moved")
+    $budget = & $Cli check-ssh-process-memory-histories $archive --max-rss-peak-increase-bytes 0 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $budget.outcome -cne 'passed' -or
+        $budget.checks[0].before.sample.bytes -ne 8388608 -or $budget.checks[0].after.sample.bytes -ne 6291456) {
+        throw 'The comparison did not keep both histories after the baseline moved'
+    }
+
+    Click-ProcessView 'Return to process memory recording'
+    $null = Wait-Until 'back restores the recording and its selected sample' {
+        (Find-Element 'Process memory recording') -and (Find-Element '1.5 MiB') -and !(Find-Element 'Memory budgets')
+    }
+}
+
 function Test-LiveMemoryRecording([uint64]$Pane, [string]$Path) {
     $record = 'Record process memory'
     $save = 'Save process memory recording' + [char]0x2026
@@ -125,6 +196,7 @@ function Test-LiveMemoryRecording([uint64]$Pane, [string]$Path) {
     }
     Select-NativeComboItem 'Process memory history sample' "+0 s${dot}RSS 4.0 MiB" -Close
     $null = Wait-Until 'the first live recording sample retains its proportional reading' { Find-Element '1.5 MiB' }
+    Compare-LiveMemoryRecording $Path
     Click-ProcessView $save
     $dialog = Wait-OwnedDialog 'Save SSH process memory history'
     $null = Wait-Until 'enter the process memory recording filename' {

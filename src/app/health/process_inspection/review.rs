@@ -5,6 +5,7 @@ use w11term::diagnostic_history::Kind as DiagnosticKind;
 mod compare;
 mod history;
 mod history_comparison;
+mod recording_baseline;
 
 const TITLE: &str = "Saved SSH process memory";
 
@@ -15,6 +16,7 @@ pub enum Action {
     SelectSample(Arc<()>, usize),
     Compare(Arc<()>, compare::Action),
     CompareHistories(Arc<()>, history_comparison::Action),
+    RecordingBaseline(recording_baseline::Action),
     SaveComparison(Arc<()>),
     SaveHistoryBudget(Arc<()>),
 }
@@ -34,7 +36,8 @@ enum Source {
     Single(PathBuf),
     Pair(compare::Source),
     History(PathBuf),
-    HistoryPair(history_comparison::Source),
+    HistoryPair([PathBuf; 2]),
+    HistoryArchive(PathBuf),
 }
 
 impl Source {
@@ -43,7 +46,7 @@ impl Source {
             Self::Single(_) => TITLE,
             Self::Pair(_) => compare::TITLE,
             Self::History(_) => history::TITLE,
-            Self::HistoryPair(_) => history_comparison::TITLE,
+            Self::HistoryPair(_) | Self::HistoryArchive(_) => history_comparison::TITLE,
         }
     }
 
@@ -56,7 +59,10 @@ impl Source {
             }),
             Self::Pair(paths) => compare::Pair::open(paths).map(Box::new).map(Loaded::Pair),
             Self::History(path) => history::Review::open(path).map(Loaded::History),
-            Self::HistoryPair(source) => history_comparison::Pair::open(source)
+            Self::HistoryPair(paths) => history_comparison::Pair::open(paths)
+                .map(Box::new)
+                .map(Loaded::HistoryPair),
+            Self::HistoryArchive(path) => history_comparison::Pair::open_archive(path)
                 .map(Box::new)
                 .map(Loaded::HistoryPair),
         }
@@ -94,12 +100,19 @@ impl State {
     }
 
     pub(in crate::app::health) fn recording_visit(&self) -> Option<&Arc<()>> {
-        match self {
-            Self::Ready { visit, loaded } if matches!(loaded.as_ref(), Loaded::History(history) if history.path.is_none()) => {
-                Some(visit)
-            }
-            _ => None,
+        self.recording_review().map(|(visit, _)| visit)
+    }
+
+    fn recording_review(&self) -> Option<(&Arc<()>, &history::Review)> {
+        let Self::Ready { visit, loaded } = self else {
+            return None;
+        };
+        if let Loaded::History(history) = loaded.as_ref()
+            && history.path.is_none()
+        {
+            return Some((visit, history));
         }
+        None
     }
 
     pub(in crate::app::health) fn pending(&self) -> Option<Arc<()>> {
@@ -127,14 +140,34 @@ impl State {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let mut actions = None;
-        let back = self.recording_visit().map(|visit| {
+        let mut back = self.recording_review().map(|(visit, history)| {
+            let choose = visit.clone();
             let save = visit.clone();
-            actions = Some(saved::comparison_button(
-                recording::MEMORY_SAVE,
-                "\u{e74e}",
-                export_idle,
-                ctx.callback(move |_| recording::message(recording::Action::Save(save.clone()))),
-            ));
+            let enabled = export_idle && history.baseline.idle();
+            actions = Some(
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .children((
+                        saved::comparison_button(
+                            recording_baseline::CHOOSE,
+                            "\u{e8ab}",
+                            enabled,
+                            ctx.callback(move |_| {
+                                recording_baseline::message(recording_baseline::Action::Choose(
+                                    choose.clone(),
+                                ))
+                            }),
+                        ),
+                        saved::comparison_button(
+                            recording::MEMORY_SAVE,
+                            "\u{e74e}",
+                            enabled,
+                            ctx.callback(move |_| {
+                                recording::message(recording::Action::Save(save.clone()))
+                            }),
+                        ),
+                    )),
+            );
             let visit = visit.clone();
             (
                 "Return to SSH Health",
@@ -173,6 +206,17 @@ impl State {
                 Loaded::History(history) => history.view(visit, ctx),
                 Loaded::HistoryPair(pair) => {
                     actions = Some(pair.actions(visit, export_idle, ctx));
+                    if matches!(pair.source, history_comparison::Source::Recording { .. }) {
+                        let visit = visit.clone();
+                        back = Some((
+                            "Return to process memory recording",
+                            ctx.callback(move |_| {
+                                recording_baseline::message(recording_baseline::Action::Back(
+                                    visit.clone(),
+                                ))
+                            }),
+                        ));
+                    }
                     pair.view(visit, export_idle, ctx)
                 }
             },
@@ -261,10 +305,7 @@ impl TerminalApp {
         if self.health.snapshot_ticket().is_some() {
             return false;
         }
-        self.begin_saved_process_memory(
-            Source::HistoryPair(history_comparison::Source::Files(paths)),
-            ctx,
-        );
+        self.begin_saved_process_memory(Source::HistoryPair(paths), ctx);
         true
     }
 
@@ -273,10 +314,7 @@ impl TerminalApp {
         path: PathBuf,
         ctx: &ComponentContext<Self>,
     ) {
-        self.begin_saved_process_memory(
-            Source::HistoryPair(history_comparison::Source::Archive(path)),
-            ctx,
-        );
+        self.begin_saved_process_memory(Source::HistoryArchive(path), ctx);
     }
 
     pub(in crate::app) fn open_archived_process_memory_comparison(
@@ -332,6 +370,10 @@ impl TerminalApp {
         }
         if let Action::SaveHistoryBudget(visit) = action {
             self.save_memory_history_budget(&visit, ctx);
+            return;
+        }
+        if let Action::RecordingBaseline(action) = action {
+            self.memory_recording_baseline_action(action, ctx);
             return;
         }
         let Some(saved::ViewState::ProcessMemory(State::Ready {
@@ -511,6 +553,7 @@ impl TerminalApp {
                             [path.clone()],
                             ctx,
                         ),
+                        history_comparison::Source::Recording { .. } => {}
                     },
                     Loaded::Pair(pair) => match &pair.source {
                         compare::Source::Files(paths) => {
