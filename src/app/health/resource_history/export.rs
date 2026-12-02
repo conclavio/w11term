@@ -133,7 +133,7 @@ fn measurements(slot: &Slot) -> Value {
     let [cpu, memory, memory_full, io, io_full] = slot
         .pressure
         .map(|metric| metric.map(|points| f64::from(points) / 100.0));
-    json!({
+    let mut result = json!({
         "cpu": {"total_percent": slot.total, "logical_cpus": cores},
         "memory": {
             "ram_used_percent": slot.memory.ram,
@@ -149,7 +149,11 @@ fn measurements(slot: &Slot) -> Value {
         },
         "network": {"interfaces": links},
         "block_io": {"devices": devices}
-    })
+    });
+    if slot.memory_activity.available() {
+        result["memory"]["activity"] = json!(slot.memory_activity);
+    }
+    result
 }
 
 fn timestamp(time: DateTime<FixedOffset>) -> String {

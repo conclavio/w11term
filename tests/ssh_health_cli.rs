@@ -53,10 +53,20 @@ fn packs_and_restores_only_matching_checked_oom_evidence() {
         "observed_at": "2026-11-01T01:00:03.250-08:00"
     });
     let original_history = serde_json::to_string_pretty(&health).unwrap() + "\n";
-    let journal = format!(
+    let journal_header = format!(
         "w11term SSH log snapshot\r\nSSH dev@case.example:2222\r\nKernel journal\r\n\
          Journal boot · {boot}\r\nFrom 2026-11-01T08:59:58+00:00 · Before 2026-11-01T09:00:04+00:00\r\n\
-         Original log timestamps\r\n\r\n2026-11-01T09:00:02+0000 mémoire — process 891\r\n"
+         Original log timestamps\r\n\r\n"
+    );
+    let journal = format!(
+        "{journal_header}\
+         2026-11-01T09:00:00+0000 host kernel: oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),oom_memcg=/builders,task_memcg=/builders/compile,task=cc (stage),pid=891,uid=1000\r\n\
+         2026-11-01T09:00:00+0000 host kernel: Memory cgroup out of memory: Killed process 891 (cc (stage)) total-vm:8192kB, anon-rss:512kB, file-rss:16kB, shmem-rss:0kB, UID:1000\r\n\
+         2026-11-01T09:00:01+0000 kernel: oom_reaper: reaped process 891 (cc (stage))\r\n\
+         2026-11-01T09:00:01+0000 kernel: oom-kill:constraint=CONSTRAINT_NONE,global_oom,task_memcg=/wrong,task=mémoire,pid=902,uid=0\r\n\
+         2026-11-01T09:00:03+0000 kernel: Out of memory (oom_kill_allocating_task): Killed process 902 (mémoire)\r\n\
+         2026-11-01T09:00:03+0000 service: Out of memory: Killed process 903 (decoy)\r\n\
+         2026-11-01T09:00:03+0000 kernel: Killed process 904 (legacy) total-vm:256kB, anon-rss:12kB, file-rss:0kB\r\n"
     );
     fs::write(dir.join("Health history.json"), &original_history).unwrap();
     fs::write(dir.join("kernel.txt"), &journal).unwrap();
@@ -79,6 +89,37 @@ fn packs_and_restores_only_matching_checked_oom_evidence() {
     let original_bundle = fs::read(dir.join("incident.w11oom")).unwrap();
     assert_eq!(packed["result"]["evidence"]["oom_increase"]["kills"], 2);
     assert_eq!(packed["result"]["evidence"]["boot_id"], boot);
+    let summary = command("summarize-ssh-oom-evidence", &["incident.w11oom"], 0);
+    assert_eq!(summary["result"]["evidence"], packed["result"]["evidence"]);
+    let journal_summary = &summary["result"]["journal"];
+    assert_eq!(journal_summary["recognized_kill_records"], 3);
+    assert_eq!(journal_summary["omitted_records"], 0);
+    assert_eq!(journal_summary["oversized_lines"], 0);
+    let victims = journal_summary["victims"].as_array().unwrap();
+    assert_eq!(victims.len(), 3);
+    assert_eq!(victims[0]["line"], 2);
+    assert_eq!(victims[0]["scope"], "memory_cgroup");
+    assert_eq!(victims[0]["pid"], 891);
+    assert_eq!(victims[0]["task"], "cc (stage)");
+    assert_eq!(victims[0]["uid"], 1000);
+    assert_eq!(victims[0]["rss_bytes"], 528 * 1024);
+    assert_eq!(victims[0]["limit_cgroup"], "/builders");
+    assert_eq!(victims[0]["task_cgroup"], "/builders/compile");
+    let timestamp =
+        DateTime::parse_from_rfc3339(victims[0]["timestamp"].as_str().unwrap()).unwrap();
+    let source_time = DateTime::parse_from_rfc3339("2026-11-01T09:00:00Z").unwrap();
+    assert_eq!(timestamp, source_time);
+    assert_eq!(
+        *timestamp.offset(),
+        *source_time.with_timezone(&Local).offset()
+    );
+    assert_eq!(victims[1]["line"], 5);
+    assert_eq!(victims[1]["scope"], "kernel");
+    assert_eq!(victims[1]["task"], "mémoire");
+    assert!(victims[1]["task_cgroup"].is_null());
+    assert_eq!(victims[2]["line"], 7);
+    assert_eq!(victims[2]["scope"], "unspecified");
+    assert!(victims[2]["rss_bytes"].is_null());
     let (_, staged) = w11term::ssh::health::saved::history::oom_bundle::inspect(
         &dir.join("incident.w11oom"),
         &w11term::sftp::TransferCancel::default(),
@@ -166,7 +207,158 @@ fn packs_and_restores_only_matching_checked_oom_evidence() {
             "{reply}"
         );
         assert!(!dir.join("invalid").exists());
+        let reply = command("summarize-ssh-oom-evidence", &["corrupt.w11oom"], 1);
+        assert!(reply["error"].as_str().unwrap().contains(expected));
     }
+
+    let bare_kill = "kernel: Out of memory: Killed process 891 (fixture)";
+    let oversized = "x".repeat(w11term::ssh::health::log_snapshot::text::LINE_LIMIT);
+    let repeated = format!("{bare_kill}\n").repeat(66);
+    let large_journal = format!("{journal_header}{bare_kill} {oversized}\n{repeated}");
+    fs::write(dir.join("large.txt"), large_journal).unwrap();
+    command(
+        "pack-ssh-oom-evidence",
+        &[
+            "Health history.json",
+            "large.txt",
+            "--output-file",
+            "large.w11oom",
+        ],
+        0,
+    );
+    let bounded = command("summarize-ssh-oom-evidence", &["large.w11oom"], 0);
+    let summarized = &bounded["result"]["journal"];
+    assert_eq!(summarized["recognized_kill_records"], 66);
+    assert_eq!(summarized["oversized_lines"], 1);
+    assert_eq!(summarized["omitted_records"], 2);
+    assert_eq!(summarized["victims"].as_array().unwrap().len(), 64);
+    assert_eq!(summarized["victims"][0]["line"], 2);
+    assert!(summarized["victims"][0]["timestamp"].is_null());
+
+    health["buckets"][23]["oom_increase"]["kills"] = json!(4);
+    fs::write(dir.join("after.json"), serde_json::to_vec(&health).unwrap()).unwrap();
+    let after = format!(
+        "{journal_header}\
+         kernel: unrelated message\n\
+         kernel: memory: usage 4096kB, limit 4096kB, failcnt 17\n\
+         kernel: memory+swap: usage 8192kB, limit 12288kB, failcnt 4\n\
+         kernel: kmem: usage 8kB, limit 32kB, failcnt 0\n\
+         kernel: Memory cgroup stats for /builders:\n\
+         kernel: Tasks state (memory values in pages):\n\
+         kernel: oom-kill:constraint=CONSTRAINT_MEMCG,oom_memcg=/builders,task_memcg=/builders/compile,task=cc (stage),pid=989,uid=1000\n\
+         kernel: Memory cgroup out of memory: Killed process 989 (cc (stage)) total-vm:8192kB, anon-rss:2048kB, file-rss:0kB, shmem-rss:0kB\n\
+         kernel: memory: usage 4192kB, limit 5192kB, failcnt 18\n\
+         kernel: Memory cgroup stats for /unrelated:\n\
+         kernel: oom-kill:constraint=CONSTRAINT_MEMCG,oom_memcg=/test,task_memcg=/test,task=cc (stage),pid=990,uid=1000\n\
+         kernel: Memory cgroup out of memory: Killed process 990 (cc (stage))\n"
+    );
+    fs::write(dir.join("after.txt"), after).unwrap();
+    command(
+        "pack-ssh-oom-evidence",
+        &["after.json", "after.txt", "--output-file", "after.w11oom"],
+        0,
+    );
+    let comparison = command(
+        "compare-ssh-oom-evidence",
+        &["incident.w11oom", "after.w11oom"],
+        0,
+    );
+    let result = &comparison["result"];
+    assert_eq!(result["before"]["evidence"]["oom_increase"]["kills"], 2);
+    assert_eq!(result["after"]["evidence"]["oom_increase"]["kills"], 4);
+    assert_eq!(result["before"]["journal"]["recognized_kill_records"], 3);
+    assert_eq!(result["after"]["journal"]["recognized_kill_records"], 2);
+    assert_eq!(result["groups_complete"], true);
+    let groups = result["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 4);
+    let recurring = groups.last().unwrap(); // Count changes rank before unchanged groups.
+    assert_eq!(recurring["victim"]["task"], "cc (stage)");
+    assert_eq!(recurring["victim"]["limit_cgroup"], "/builders");
+    assert_eq!(
+        recurring["before"],
+        json!({"records": 1, "first_line": 2, "peak_rss_bytes": 528 * 1024})
+    );
+    assert_eq!(recurring["after"]["records"], 1);
+    assert_eq!(recurring["after"]["first_line"], 8);
+    assert_eq!(recurring["after"]["peak_rss_bytes"], 2 * 1024 * 1024);
+    let limits = json!([
+        {"resource": "memory", "line": 2, "usage_bytes": 4_194_304, "limit_bytes": 4_194_304, "failcnt": 17},
+        {"resource": "memory_and_swap", "line": 3, "usage_bytes": 8_388_608, "limit_bytes": 12_582_912, "failcnt": 4},
+        {"resource": "kernel_memory", "line": 4, "usage_bytes": 8192, "limit_bytes": 32768, "failcnt": 0}
+    ]);
+    assert_eq!(recurring["after"]["cgroup_limits"], limits);
+    let after_summary = command("summarize-ssh-oom-evidence", &["after.w11oom"], 0);
+    assert_eq!(
+        after_summary["result"]["journal"]["victims"][0]["cgroup_limits"],
+        limits
+    );
+    let changed_cgroup = groups
+        .iter()
+        .find(|group| group["victim"]["limit_cgroup"] == "/test")
+        .unwrap();
+    assert_eq!(changed_cgroup["before"]["records"], 0);
+    assert_eq!(changed_cgroup["after"]["first_line"], 12);
+    assert!(changed_cgroup["after"].get("cgroup_limits").is_none());
+
+    let limited = command(
+        "compare-ssh-oom-evidence",
+        &["large.w11oom", "after.w11oom"],
+        0,
+    );
+    assert_eq!(limited["result"]["groups_complete"], false);
+    assert_eq!(
+        limited["result"]["before"]["journal"]["recognized_kill_records"],
+        66
+    );
+    let repeated_group = limited["result"]["groups"]
+        .as_array()
+        .unwrap()
+        .first()
+        .unwrap();
+    assert_eq!(repeated_group["victim"]["task"], "fixture");
+    assert_eq!(repeated_group["before"]["records"], 66);
+    assert_eq!(limited["result"]["ungrouped_before_records"], 0);
+
+    let mut many = journal_header.clone();
+    for number in 0..257 {
+        use std::fmt::Write as _;
+        writeln!(
+            many,
+            "kernel: Out of memory: Killed process 891 (task{number})"
+        )
+        .unwrap();
+    }
+    many.push_str("kernel: Out of memory: Killed process 892 (task0)\n");
+    fs::write(dir.join("many.txt"), many).unwrap();
+    command(
+        "pack-ssh-oom-evidence",
+        &["after.json", "many.txt", "--output-file", "many.w11oom"],
+        0,
+    );
+    let capped = command(
+        "compare-ssh-oom-evidence",
+        &["many.w11oom", "after.w11oom"],
+        0,
+    );
+    let capped = &capped["result"];
+    assert_eq!(capped["groups_complete"], false);
+    assert_eq!(capped["ungrouped_before_records"], 1);
+    assert_eq!(capped["ungrouped_after_records"], 0);
+    let retained = capped["groups"].as_array().unwrap();
+    assert_eq!(retained.len(), 258);
+    assert_eq!(retained[0]["victim"]["task"], "task0");
+    assert_eq!(retained[0]["before"]["records"], 2);
+    let rejected = command(
+        "compare-ssh-oom-evidence",
+        &["incident.w11oom", "corrupt.w11oom"],
+        1,
+    );
+    assert!(
+        rejected["error"]
+            .as_str()
+            .unwrap()
+            .contains("Opening After OOM evidence")
+    );
 }
 
 #[test]
@@ -690,6 +882,14 @@ fn compares_recorded_peaks_coverage_and_exact_device_identities_offline() {
         [history_peaks(60, 0, 8), history_peaks(10, 0, 8)],
     );
     after["buckets"][23]["peaks"]["memory"]["swap_used_percent"] = json!(0);
+    before["buckets"][23]["peaks"]["memory"]["activity"] = json!({
+        "swap_in_millipages_per_second": 190, "major_millifaults_per_second": 1000,
+    });
+    after["buckets"][22]["peaks"]["memory"]["activity"] = json!({
+        "swap_in_millipages_per_second": 0,
+        "swap_out_millipages_per_second": 4000,
+        "major_millifaults_per_second": 0,
+    });
     after["buckets"][23]["peaks"]["pressure"]["io_full_percent"] = json!(2.75);
     after["stale"] = json!(true);
     let add_disk = |capture: &mut Value, bucket, timing| {
@@ -761,6 +961,19 @@ fn compares_recorded_peaks_coverage_and_exact_device_identities_offline() {
     assert!(swap["before"].is_null());
     assert_eq!(swap["after"]["value"], 0);
     assert!(swap["delta"].is_null());
+    let swap_in = metric("swap_in");
+    assert_eq!(swap_in["unit"], "millipages_per_second");
+    assert_eq!(swap_in["before"]["value"], 190);
+    assert_eq!(swap_in["after"]["value"], 0);
+    assert_eq!(swap_in["delta"], "-190");
+    let swap_out = metric("swap_out");
+    assert!(swap_out["before"].is_null());
+    assert_eq!(swap_out["after"]["value"], 4000);
+    assert_eq!(swap_out["after"]["seconds_before_latest_interval"], 5);
+    assert!(swap_out["delta"].is_null());
+    let fault = metric("major_page_faults");
+    assert_eq!(fault["unit"], "millifaults_per_second");
+    assert_eq!(fault["delta"], "-1000");
     assert!(rows.iter().all(|row| row["metric"] != "ram_used"));
     let pressure = metric("io_full_stall");
     assert_eq!(pressure["unit"], "basis_points");
@@ -823,6 +1036,9 @@ fn compares_recorded_peaks_coverage_and_exact_device_identities_offline() {
     assert!(markdown.contains(" before file.json "));
     assert!(markdown.contains("Measured intervals 2 · Gaps 1"));
     assert!(markdown.contains("Stale · Last sampled"));
+    assert!(markdown.contains("0.190 pages/s"));
+    assert!(markdown.contains("4.000 pages/s"));
+    assert!(markdown.contains("1.000 faults/s"));
     let peak_stamp = DateTime::parse_from_rfc3339(after_times[0])
         .unwrap()
         .with_timezone(&Local)

@@ -1,6 +1,6 @@
 use super::*;
 use std::{cmp::Reverse, num::NonZeroU32};
-use w11term::ssh::health::StorageRates;
+use w11term::ssh::health::{StorageRates, memory_activity::Metric};
 
 pub(super) mod details;
 mod tree;
@@ -8,12 +8,13 @@ mod tree;
 pub(super) const TITLE: &str = "Processes";
 pub(super) const REFRESH: &str = "Refresh processes";
 const PAGE: usize = 20;
-const ORDERS: [(Order, &str); 5] = [
+const ORDERS: [(Order, &str); 6] = [
     (Order::Cpu, "CPU usage"),
     (Order::Memory, "Resident memory"),
     (Order::Pid, "PID"),
     (Order::Name, "Name"),
     (Order::Storage, "Storage I/O"),
+    (Order::MajorFaults, "Major page faults"),
 ];
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -22,6 +23,7 @@ pub enum Order {
     Cpu,
     Memory,
     Storage,
+    MajorFaults,
     Pid,
     Name,
 }
@@ -29,6 +31,7 @@ pub enum Order {
 pub enum Action {
     Open,
     OpenStorage(flame_graph::Connection),
+    OpenMajorFaults(flame_graph::Connection),
     Back(Arc<()>),
     Filter(Arc<()>, String),
     Order(Arc<()>, Order),
@@ -49,6 +52,7 @@ pub(super) struct Row {
     cpu: Option<u64>,
     resident: u64,
     storage: Option<StorageRates>,
+    major_millifaults_per_second: Option<u64>,
 }
 
 impl Row {
@@ -56,6 +60,7 @@ impl Row {
         process: &Process,
         cpu: Option<u64>,
         storage: Option<StorageRates>,
+        major_millifaults_per_second: Option<u64>,
     ) -> Self {
         let name = diagnostics::safe_text(&process.name);
         Self {
@@ -67,6 +72,7 @@ impl Row {
             cpu,
             resident: process.resident_bytes,
             storage,
+            major_millifaults_per_second,
         }
     }
 
@@ -81,7 +87,7 @@ impl Row {
         can_profile: bool,
         position: Option<tree::Position>,
         can_toggle: bool,
-        show_storage: bool,
+        order: Order,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let cpu = self.cpu.map_or_else(
@@ -152,7 +158,9 @@ impl Row {
                         .tooltip_with(title_tools::below(label)),
                 );
         let mut grid = table();
-        let row_count = 1 + usize::from(position.is_some()) + usize::from(show_storage);
+        let row_count = 1
+            + usize::from(position.is_some())
+            + usize::from(matches!(order, Order::Storage | Order::MajorFaults));
         if row_count > 1 {
             grid = grid.rows(std::iter::repeat_n(GridLength::Auto, row_count));
         }
@@ -206,25 +214,36 @@ impl Row {
         } else {
             View::empty()
         };
-        let storage = if show_storage {
-            let text = self.storage.map_or_else(
-                || "Storage I/O unavailable".into(),
-                |rates| {
-                    format!(
-                        "Read {}/s · Write {}/s",
-                        bytes(rates.read),
-                        bytes(rates.write)
-                    )
-                },
-            );
+        let extra = match order {
+            Order::Storage => Some((
+                "Storage I/O",
+                self.storage.map_or_else(
+                    || "Storage I/O unavailable".into(),
+                    |rates| {
+                        format!(
+                            "Read {}/s · Write {}/s",
+                            bytes(rates.read),
+                            bytes(rates.write)
+                        )
+                    },
+                ),
+            )),
+            Order::MajorFaults => Some((
+                Metric::MajorFaults.label(),
+                self.major_millifaults_per_second.map_or_else(
+                    || "Major page fault rate unavailable".into(),
+                    |rate| Metric::MajorFaults.format(rate),
+                ),
+            )),
+            _ => None,
+        };
+        let extra = extra.map_or_else(View::empty, |(label, text)| {
             caption(&text)
-                .automation_name(format!("Storage I/O for PID {pid} · {text}"))
+                .automation_name(format!("{label} for PID {pid} · {text}"))
                 .grid_row(metrics_row + 1)
                 .grid_column_span(5)
                 .into()
-        } else {
-            View::empty()
-        };
+        });
         grid.children((
             name,
             parent,
@@ -242,7 +261,7 @@ impl Row {
                 .horizontal_alignment(HorizontalAlignment::Right),
             profile,
             journal,
-            storage,
+            extra,
         ))
     }
 }
@@ -411,6 +430,9 @@ impl Browser {
                 Order::Cpu => Reverse(left.cpu).cmp(&Reverse(right.cpu)),
                 Order::Memory => right.resident.cmp(&left.resident),
                 Order::Storage => right.storage_activity().cmp(&left.storage_activity()),
+                Order::MajorFaults => right
+                    .major_millifaults_per_second
+                    .cmp(&left.major_millifaults_per_second),
                 Order::Pid => left.pid.cmp(&right.pid),
                 Order::Name => left.folded.cmp(&right.folded),
             };
@@ -512,8 +534,7 @@ impl Browser {
         if self.partial {
             body.push(KeyedView::new("partial", caption("Partial process sample")));
         }
-        let show_storage = self.wants_storage();
-        if show_storage {
+        if self.wants_storage() {
             body.push(KeyedView::new(
                 "storage-coverage",
                 caption(&self.storage_coverage()),
@@ -578,7 +599,7 @@ impl Browser {
                     can_profile,
                     position,
                     can_toggle,
-                    show_storage,
+                    self.order,
                     ctx,
                 ),
             )
@@ -643,6 +664,7 @@ mod tests {
             resident,
             cpu,
             storage: None,
+            major_millifaults_per_second: None,
         }
     }
 

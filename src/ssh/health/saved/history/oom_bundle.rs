@@ -24,6 +24,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod cgroup;
+pub mod compare;
+pub mod victims;
+
 const MAGIC: &[u8] = b"w11term SSH OOM evidence\n";
 const VERSION: u8 = 1;
 const HEADER_LIMIT: u64 = 4096;
@@ -42,10 +46,10 @@ struct Manifest {
 
 #[derive(Serialize)]
 pub struct Evidence {
-    endpoint: String,
-    boot_id: String,
+    pub endpoint: String,
+    pub boot_id: String,
     seconds_before_latest_interval: u64,
-    oom_increase: SavedOomIncrease,
+    pub oom_increase: SavedOomIncrease,
 }
 
 #[derive(Serialize)]
@@ -75,15 +79,41 @@ struct Contents {
 }
 
 pub fn inspect(bundle: &Path, cancel: &TransferCancel) -> Result<(SavedHistory, Journal)> {
+    let (contents, journal) = open_private(bundle, cancel)?;
+    Ok((contents.history, journal))
+}
+
+#[derive(Serialize)]
+pub struct Summary {
+    pub evidence: Evidence,
+    pub journal: victims::Summary,
+}
+
+pub fn summarize(bundle: &Path, cancel: &TransferCancel) -> Result<Summary> {
+    inspect_summary(bundle, cancel, None).map(|(summary, _)| summary)
+}
+
+fn inspect_summary(
+    bundle: &Path,
+    cancel: &TransferCancel,
+    observe: Option<&mut dyn FnMut(&victims::Victim)>,
+) -> Result<(Summary, Journal)> {
+    let (contents, journal) = open_private(bundle, cancel)?;
+    let summary = Summary {
+        evidence: contents.evidence,
+        journal: victims::scan_with(&journal, cancel, observe)?,
+    };
+    Ok((summary, journal))
+}
+
+fn open_private(bundle: &Path, cancel: &TransferCancel) -> Result<(Contents, Journal)> {
     let directory = tempfile::Builder::new().prefix(".w11term-oom-").tempdir()?;
     let contents = read_bundle(bundle, directory.path(), Some(cancel))?;
-    Ok((
-        contents.history,
-        Journal {
-            directory,
-            seconds_before_latest_interval: contents.evidence.seconds_before_latest_interval,
-        },
-    ))
+    let journal = Journal {
+        directory,
+        seconds_before_latest_interval: contents.evidence.seconds_before_latest_interval,
+    };
+    Ok((contents, journal))
 }
 
 fn validate_evidence(

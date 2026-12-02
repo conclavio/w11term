@@ -3,7 +3,7 @@ use crate::{
     diagnostic_text::ssh_endpoint,
     ssh::health::{
         BlockIoTiming, BlockIoUsage, HISTORY_INTERVAL, HISTORY_SLOTS, MAX_BLOCK_DEVICES, MAX_CPUS,
-        MAX_INTERFACES, OomIncrease, Snapshot,
+        MAX_INTERFACES, OomIncrease, Snapshot, memory_activity,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -41,6 +41,7 @@ pub struct Reading {
     pub cores: BTreeMap<u32, u8>,
     pub ram: Option<u8>,
     pub swap: Option<u8>,
+    pub memory_activity: memory_activity::Rates,
     pub oom_kills_since_boot: Option<u64>,
     pub oom_increase: Option<OomIncrease>,
     pub pressure: [Option<u16>; 5],
@@ -96,9 +97,9 @@ struct Bucket {
 
 #[derive(Deserialize, Serialize)]
 pub struct SavedOomIncrease {
-    kills: NonZeroU64,
-    from: String,
-    observed_at: String,
+    pub kills: NonZeroU64,
+    pub from: String,
+    pub observed_at: String,
 }
 
 impl From<OomIncrease> for SavedOomIncrease {
@@ -138,6 +139,8 @@ struct Core {
 struct MemoryPeaks {
     ram_used_percent: Option<u8>,
     swap_used_percent: Option<u8>,
+    #[serde(default)]
+    activity: memory_activity::Rates,
 }
 
 #[derive(Deserialize)]
@@ -353,6 +356,7 @@ impl Peaks {
             cores,
             ram: self.memory.ram_used_percent.map(percent).transpose()?,
             swap: self.memory.swap_used_percent.map(percent).transpose()?,
+            memory_activity: self.memory.activity,
             oom_kills_since_boot: None,
             oom_increase: None,
             pressure,

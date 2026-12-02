@@ -13,6 +13,7 @@ mod log_comparison;
 mod log_timeline;
 mod network;
 mod oom;
+mod oom_comparison;
 mod pressure;
 mod process_handles;
 mod process_inspection;
@@ -85,7 +86,8 @@ pub enum Action {
         Result<Option<Box<resource_history::saved_view::Loaded>>, String>,
     ),
     SavedHistoryExpanded(Arc<()>, usize, bool),
-    OpenOomBundleJournal(Arc<()>),
+    OpenOomBundleJournal(Arc<()>, Option<std::num::NonZeroUsize>),
+    OomComparison(oom_comparison::Action),
     SavedHistoryInterval(Arc<()>, usize),
     SavedIntervalLogs(resource_history::saved_view::LogRequest),
     SavedLogLoaded(
@@ -357,6 +359,9 @@ impl Panel {
             Action::OpenStorage(source) if self.resource_is_open(Resource::BlockIo, source) => {
                 self.open_processes(process_list::Order::Storage);
             }
+            Action::OpenMajorFaults(source) if self.resource_is_open(Resource::Memory, source) => {
+                self.open_processes(process_list::Order::MajorFaults);
+            }
             Action::Back(visit)
                 if self.processes.as_ref().is_some_and(|browser| {
                     browser.inspection().is_none() && Arc::ptr_eq(&browser.visit, &visit)
@@ -552,6 +557,7 @@ impl Reading {
                                 process,
                                 cpu,
                                 measurements.storage_rates(process),
+                                measurements.major_millifaults_per_second(process),
                             )
                         })
                         .collect(),
@@ -642,6 +648,25 @@ fn process_ranking(reading: &Reading, cpu: bool) -> View {
 
 fn percent(value: Option<u8>) -> String {
     value.map_or_else(|| "Measuring…".into(), |value| format!("{value}%"))
+}
+
+fn memory_activity_view(reading: &Reading) -> View {
+    let rates = reading
+        .snapshot
+        .memory_activity(reading.previous_snapshot.as_deref());
+    if !rates.available() {
+        return caption("No comparable swap or fault readings").into();
+    }
+    StackPanel::new().keyed_children(
+        w11term::ssh::health::memory_activity::Metric::ALL
+            .into_iter()
+            .map(|metric| {
+                let value = rates
+                    .get(metric)
+                    .map_or_else(|| "—".into(), |value| metric.format(value));
+                KeyedView::new(metric.label(), detail(metric.label(), &value))
+            }),
+    )
 }
 
 fn detail(label: &str, value: &str) -> View {
@@ -823,7 +848,10 @@ impl TerminalApp {
             Action::SavedHistoryExpanded(visit, section, open) => {
                 self.expand_saved_health_history(&visit, section, open)
             }
-            Action::OpenOomBundleJournal(visit) => self.inspect_oom_bundle_journal(&visit, ctx),
+            Action::OpenOomBundleJournal(visit, line) => {
+                self.inspect_oom_bundle_journal(&visit, line, ctx)
+            }
+            Action::OomComparison(action) => self.oom_comparison_action(action, ctx),
             Action::SavedHistoryInterval(visit, interval) => {
                 self.select_saved_health_interval(&visit, interval)
             }
@@ -1329,6 +1357,20 @@ fn health_resources(
                 bytes(memory.total)
             ),
             &|| {
+                let show_faults = health.connection.map_or_else(View::empty, |connection| {
+                    let source = flame_graph::Connection {
+                        pane: connection.pane,
+                        generation: connection.generation,
+                    };
+                    Button::new()
+                        .style(ButtonStyle::Subtle)
+                        .on_click(ctx.callback(move |_| {
+                            Message::Health(Action::Processes(
+                                process_list::Action::OpenMajorFaults(source),
+                            ))
+                        }))
+                        .content("Rank processes by major faults")
+                });
                 StackPanel::new().children((
                     reading.history.memory_overview(),
                     detail("Used (from available)", &bytes(memory.used())),
@@ -1347,6 +1389,8 @@ fn health_resources(
                             bytes(memory.swap_total)
                         ),
                     ),
+                    memory_activity_view(reading),
+                    show_faults,
                     oom::view(reading, health.connection, ctx),
                     process_ranking(reading, false),
                 ))

@@ -3,7 +3,7 @@ use chrono::{DateTime, FixedOffset};
 use std::collections::{BTreeSet, VecDeque};
 use w11term::ssh::health::{
     BlockIoTiming, BlockIoUsage, MAX_BLOCK_DEVICES, MAX_INTERFACES, Memory, OomIncrease,
-    PressureStalls, saved::history::HISTORY_VERSION,
+    PressureStalls, memory_activity, saved::history::HISTORY_VERSION,
 };
 
 const SLOTS: usize = w11term::ssh::health::HISTORY_SLOTS;
@@ -31,6 +31,7 @@ struct Slot {
     total: Option<u8>,
     cores: BTreeMap<u32, u8>,
     memory: MemoryUsage,
+    memory_activity: memory_activity::Rates,
     oom_kills_since_boot: Option<u64>,
     oom_increase: Option<OomIncrease>,
     network: BTreeMap<network::InterfaceId, (u64, u64)>,
@@ -197,6 +198,7 @@ impl History {
                 total,
                 cores: cores.collect(),
                 memory,
+                memory_activity: memory_activity::Rates::default(),
                 oom_kills_since_boot: None,
                 oom_increase: None,
                 network: BTreeMap::new(),
@@ -257,6 +259,8 @@ impl History {
         );
         if let Some(slot) = self.current_slot() {
             slot.last_sampled_at = Some(timestamp);
+            slot.memory_activity
+                .retain_peaks(snapshot.memory_activity(previous));
             slot.oom_kills_since_boot = snapshot.oom_kills;
             if let Some(increase) = oom_increase {
                 slot.oom_increase = match slot.oom_increase {
@@ -397,11 +401,30 @@ impl Window {
         let row = |name, points| {
             percent_chart(name, points, 12.0).map_or_else(View::empty, |plot| chart_row(name, plot))
         };
-        StackPanel::new().spacing(3.0).children((
-            caption("Last 2 minutes · Dots mark missing intervals"),
-            row("RAM used", self.series(|slot| slot.memory.ram)),
-            row("Swap used", self.series(|slot| slot.memory.swap)),
-        ))
+        let activity = memory_activity::Metric::ALL
+            .into_iter()
+            .filter_map(|metric| {
+                let points = self.series(|slot| slot.memory_activity.get(metric));
+                let scale = points.iter().flatten().copied().max()?.max(1);
+                let name = metric.label();
+                let plot = chart(name, points, scale, 12.0, |value| metric.format(value))?;
+                Some(KeyedView::new(name, chart_row(name, plot)))
+            });
+        StackPanel::new().spacing(3.0).keyed_children(
+            [
+                KeyedView::new(
+                    "caption",
+                    caption("Last 2 minutes · Dots mark missing intervals"),
+                ),
+                KeyedView::new("ram", row("RAM used", self.series(|slot| slot.memory.ram))),
+                KeyedView::new(
+                    "swap",
+                    row("Swap used", self.series(|slot| slot.memory.swap)),
+                ),
+            ]
+            .into_iter()
+            .chain(activity),
+        )
     }
 
     fn pressure_series(&self, metric: usize) -> [Option<u16>; SLOTS] {

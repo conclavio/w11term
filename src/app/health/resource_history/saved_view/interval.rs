@@ -231,6 +231,11 @@ fn measurements([before, after]: [Option<&Slot>; 2], changes_only: bool) -> View
         let value = mode.pressure(pair);
         KeyedView::new(name, caption(&format!("{name} · {value}")))
     });
+    let activity = data.activity.into_iter().map(|(metric, pair)| {
+        let name = metric.label();
+        let value = mode.activity(metric, pair);
+        KeyedView::new(name, caption(&format!("{name} · {value}")))
+    });
     let links = rows("Network traffic", data.links, move |(id, pair)| {
         let name = display(&String::from_utf8_lossy(&id.name));
         detail(&link_title(id, &name), &mode.link(*pair))
@@ -243,6 +248,7 @@ fn measurements([before, after]: [Option<&Slot>; 2], changes_only: bool) -> View
         caption(&format!("CPU {id} · {}", mode.percent(*pair))).into()
     });
     let mut readings: Vec<_> = totals
+        .chain(activity)
         .chain(pressure)
         .chain([links, devices, cores].into_iter().flatten())
         .collect();

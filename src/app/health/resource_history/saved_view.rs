@@ -9,7 +9,7 @@ use w11term::{
     sftp::TransferCancel,
     ssh::health::saved::{
         display,
-        history::{TIMED_RECORDING_NAME, oom, oom_bundle},
+        history::{TIMED_RECORDING_NAME, oom, oom_bundle, oom_bundle::victims},
         read_history,
     },
 };
@@ -18,14 +18,17 @@ mod interval;
 mod logs;
 pub(in crate::app::health) mod oom_budget;
 mod peaks;
+mod victims_view;
 pub(in crate::app::health) use logs::Request as LogRequest;
 
 const TITLE: &str = "Saved SSH Health history";
 const RECORDING_TITLE: &str = "SSH Health recording";
 const BUNDLE_TITLE: &str = "SSH OOM evidence";
 const BUNDLE_JOURNAL: &str = "Open bundled kernel journal";
-const SECTIONS: [&str; 6] = [
+const VICTIMS_SECTION: usize = 1;
+const SECTIONS: [&str; 7] = [
     "Inspect interval",
+    "Kernel journal victims",
     "CPU",
     "Memory",
     "Pressure stalls",
@@ -41,8 +44,13 @@ pub struct Loaded {
     disks: Arc<[disk::Device]>,
     peaks: Arc<[peaks::Jump]>,
     oom: oom::Evidence,
-    bundled_journal: Option<Arc<oom_bundle::Journal>>,
+    bundled_journal: Option<BundledJournal>,
     original: Option<Arc<[u8]>>,
+}
+
+struct BundledJournal {
+    file: Arc<oom_bundle::Journal>,
+    summary: victims::Summary,
 }
 
 enum Source {
@@ -91,7 +99,11 @@ impl Loaded {
             }
             Source::Bundle(path) => {
                 let (history, journal) = oom_bundle::inspect(path, cancel)?;
-                bundled_journal = Some(Arc::new(journal));
+                let summary = victims::scan(&journal, cancel)?;
+                bundled_journal = Some(BundledJournal {
+                    file: Arc::new(journal),
+                    summary,
+                });
                 Opened::from_history(history)
             }
             Source::Recording(report) => {
@@ -144,7 +156,7 @@ impl Loaded {
         let Source::Bundle(path) = &self.source else {
             return None;
         };
-        Some((path.clone(), self.bundled_journal.clone()?))
+        Some((path.clone(), self.bundled_journal.as_ref()?.file.clone()))
     }
 
     fn evidence_history(&self) -> Option<super::super::oom::EvidenceHistory> {
@@ -192,44 +204,50 @@ impl Loaded {
             KeyedView::new("sample", caption(&format!("{stamp} {time}"))),
             KeyedView::new("coverage", caption(&coverage)),
         ];
-        let sections =
-            SECTIONS
-                .into_iter()
-                .zip(expanded)
-                .enumerate()
-                .map(|(index, (name, open))| {
-                    let content = match (*open, index) {
-                        (false, _) => View::empty(),
-                        (true, 0) => interval::view(
-                            &self.doc.window,
-                            inspection,
-                            &self.peaks,
-                            export_idle,
-                            (visit, connection),
-                            ctx,
-                        ),
-                        (true, index) => self.section(index - 1),
-                    };
-                    let visit = visit.clone();
-                    KeyedView::new(
-                        name,
-                        Expander::new()
-                            .automation_name(name)
-                            .horizontal_alignment(HorizontalAlignment::Stretch)
-                            .is_expanded(*open)
-                            .on_is_expanded_changed(ctx.callback(move |open| {
-                                Message::Health(Action::SavedHistoryExpanded(
-                                    visit.clone(),
-                                    index,
-                                    open,
-                                ))
-                            }))
-                            .slots([
-                                SlotView::new(ExpanderSlot::Header, caption(name)),
-                                SlotView::new(ExpanderSlot::Content, content),
-                            ]),
-                    )
-                });
+        let sections = SECTIONS
+            .into_iter()
+            .zip(expanded)
+            .enumerate()
+            .filter(|(index, _)| *index != VICTIMS_SECTION || self.bundled_journal.is_some())
+            .map(|(index, (name, open))| {
+                let content = match (*open, index) {
+                    (false, _) => View::empty(),
+                    (true, 0) => interval::view(
+                        &self.doc.window,
+                        inspection,
+                        &self.peaks,
+                        export_idle,
+                        (visit, connection),
+                        ctx,
+                    ),
+                    (true, VICTIMS_SECTION) => self
+                        .bundled_journal
+                        .as_ref()
+                        .map_or_else(View::empty, |journal| {
+                            victims_view::view(&journal.summary, visit, export_idle, ctx)
+                        }),
+                    (true, index) => self.section(index - 2),
+                };
+                let visit = visit.clone();
+                KeyedView::new(
+                    name,
+                    Expander::new()
+                        .automation_name(name)
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .is_expanded(*open)
+                        .on_is_expanded_changed(ctx.callback(move |open| {
+                            Message::Health(Action::SavedHistoryExpanded(
+                                visit.clone(),
+                                index,
+                                open,
+                            ))
+                        }))
+                        .slots([
+                            SlotView::new(ExpanderSlot::Header, caption(name)),
+                            SlotView::new(ExpanderSlot::Content, content),
+                        ]),
+                )
+            });
         StackPanel::new().spacing(5.0).keyed_children(
             info.into_iter()
                 .chain([KeyedView::new(
@@ -448,7 +466,7 @@ impl State {
                         "\u{e7c3}",
                         enabled,
                         ctx.callback(move |_| {
-                            Message::Health(Action::OpenOomBundleJournal(visit.clone()))
+                            Message::Health(Action::OpenOomBundleJournal(visit.clone(), None))
                         }),
                     ));
                 }
@@ -588,7 +606,8 @@ impl TerminalApp {
                         expanded[0] = true;
                         SLOTS
                             - 1
-                            - (journal.seconds_before_latest_interval / POLL.as_secs()) as usize
+                            - (journal.file.seconds_before_latest_interval / POLL.as_secs())
+                                as usize
                     });
                 State::Ready {
                     visit: ticket,

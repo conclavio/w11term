@@ -132,6 +132,7 @@ mod tests {
             cpu: None,
             resident: 0,
             storage: None,
+            major_millifaults_per_second: None,
         }
     }
 

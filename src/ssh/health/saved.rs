@@ -83,6 +83,8 @@ struct Memory {
     swap_free_bytes: u64,
     oom_kills_since_boot: Option<u64>,
     oom_kills_since_previous_sample: Option<u64>,
+    #[serde(default)]
+    activity: super::memory_activity::Rates,
 }
 
 #[derive(Deserialize)]
@@ -205,6 +207,7 @@ struct Process {
     name: String,
     resident_bytes: u64,
     cpu_tenths_percent: Option<u64>,
+    major_millifaults_per_second: Option<u64>,
     storage_io: Option<ProcessStorageRates>,
 }
 
@@ -479,6 +482,14 @@ impl Snapshot {
                     ]
                     .into_iter()
                     .filter_map(|(label, count)| Some((label.into(), count?.to_string()))),
+                )
+                .chain(
+                    super::memory_activity::Metric::ALL
+                        .into_iter()
+                        .filter_map(|metric| {
+                            let value = memory.activity.get(metric)?;
+                            Some((metric.label().into(), metric.format(value)))
+                        }),
                 ),
         )
     }
@@ -602,9 +613,14 @@ impl Snapshot {
                     || "CPU unavailable".into(),
                     |usage| format!("{}.{}% CPU", usage / 10, usage % 10),
                 );
+                let mut summary = format!("{cpu} · {} resident", bytes(process.resident_bytes));
+                if let Some(rate) = process.major_millifaults_per_second {
+                    let faults = super::memory_activity::Metric::MajorFaults.format(rate);
+                    summary.push_str(&format!(" · {faults} (major)"));
+                }
                 (
                     format!("{} (PID {})", display(&process.name), process.pid),
-                    format!("{cpu} · {} resident", bytes(process.resident_bytes)),
+                    summary,
                 )
             }),
         )

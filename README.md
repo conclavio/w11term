@@ -940,6 +940,8 @@ Open **SSH Health** and expand **CPU** to see recent utilization for the whole h
 
 Expand **Memory** to see RAM used and swap used over the same window. RAM used is total RAM minus Linux's estimate of available memory. Each chart uses the capacity reported with that sample. Swap history appears when the host reports configured swap during the window.
 
+**Swap in**, **Swap out**, and **Major page faults** show activity per second from comparable samples on the same Linux boot. Their charts keep peaks in the two-minute history, including brief bursts that have already settled. Saved histories retain the same rates for interval inspection and Before and After comparisons. [Linux virtual memory counters](https://man7.org/linux/man-pages/man5/proc_vmstat.5.html)
+
 **Memory** also shows Linux kernel OOM kills since boot and since the previous comparable sample. **Kernel journal for last OOM increase** opens the recorded boot and sample window on the same SSH connection. The link stays available after a quiet refresh. This uses the Linux kernel counter. [Linux OOM killer](https://github.com/torvalds/linux/blob/master/mm/oom_kill.c)
 
 ## Find Linux processes
@@ -1028,6 +1030,8 @@ Choose **Show history** beside a device to see its last two minutes of busy time
 
 Choose **Rank processes by storage I/O** in Disk I/O, or select **Storage I/O** in the Processes sort menu. The list ranks processes across the host by combined read and accounted write rates and shows the two rates separately. After two comparable samples, the coverage line shows how many processes could be measured and how many counters the SSH account could read. A reused PID, unreadable file, or decreasing counter leaves the rate unavailable. Select any row for process details. Switching to another sort order stops collection of the storage counters. [Linux process I/O accounting](https://docs.kernel.org/filesystems/proc.html#proc-pid-io-display-the-io-accounting-fields)
 
+Choose **Rank processes by major faults** in Memory, or select **Major page faults** in the Processes sort menu. The list ranks PIDs by major page faults per second over the last comparable sample interval. The rate comes from the same process scan as CPU and resident memory and is available in saved snapshots. [Linux process statistics](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html)
+
 Use **Browse mountpoints** beside a device to see filesystems with that device number, including bind mounts. Choose a mountpoint to run the usual bounded directory scan. The scan checks the mount ID and device number on the SSH host before reading the directory. [Linux mount information](https://docs.kernel.org/filesystems/proc.html#proc-pid-mountinfo-information-about-mounts)
 
 ## Resize SSH Health
@@ -1051,6 +1055,12 @@ Rolling and timed Health histories preserve observed kernel OOM increases. In **
 Use `w11term-cli ssh-health-oom-log --pane ID --history history.json --output-file kernel.txt` to save the recorded kernel window from a matching connected pane. [Capture the kernel journal for a saved OOM increase](CONTROL.md#capture-the-kernel-journal-for-a-saved-oom-increase)
 
 Choose **Save OOM evidence bundle…** from the incident's kernel journal, or use `pack-ssh-oom-evidence` offline. Open the resulting `.w11oom` file in Diagnostics to see the recorded interval and browse its kernel journal. [Share a recorded OOM incident](CONTROL.md#share-a-recorded-oom-incident)
+
+Expand **Kernel journal victims** to see which processes the captured journal reports as killed, how much resident memory they used, and their memory cgroups when available. Open a victim's original journal line from its row. Use `w11term-cli summarize-ssh-oom-evidence incident.w11oom` for the same offline summary. [OOM bundle summary](CONTROL.md#share-a-recorded-oom-incident)
+
+Use **Compare saved diagnostics…** to compare two OOM bundles offline. See how often each task and cgroup appears, inspect each capture's separate kill counter and sample window, and jump to the first matching record on either side. The CLI offers the same comparison with `compare-ssh-oom-evidence BEFORE AFTER`. [OOM bundle comparison](CONTROL.md#share-a-recorded-oom-incident)
+
+When the kernel records the limiting cgroup's usage and limits, **Kernel journal victims** shows those readings beside the affected task. The Before and After view shows the first matching dump on each side and links to the exact source lines. [Reported cgroup limits](CONTROL.md#share-a-recorded-oom-incident)
 
 Use `w11term-cli ssh-health-history --pane ID` to collect the same retained report in a script. Add `--output-file PATH` to save it as a new file. [SSH Health control commands](CONTROL.md#save-retained-ssh-health-history)
 

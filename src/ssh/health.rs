@@ -12,6 +12,7 @@ mod follow;
 mod journal_boots;
 mod log_range;
 pub mod log_snapshot;
+pub mod memory_activity;
 mod network;
 mod oom;
 pub use block_io::{
@@ -293,6 +294,8 @@ pub struct Snapshot {
     pub cores: BTreeMap<u32, CpuTicks>,
     pub memory: Memory,
     pub oom_kills: Option<u64>,
+    memory_activity: memory_activity::Counters,
+    uptime: Duration,
     pub pressure: PressureStalls,
     pub network: Option<NetworkSample>,
     pub block_io: Option<BlockIoSample>,
@@ -315,6 +318,21 @@ impl Snapshot {
             return None;
         }
         self.oom_kills?.checked_sub(previous.oom_kills?)
+    }
+
+    pub fn memory_activity(&self, previous: Option<&Self>) -> memory_activity::Rates {
+        let rates = || {
+            let previous = previous?;
+            if self.boot_id.is_none() || self.boot_id != previous.boot_id {
+                return None;
+            }
+            let elapsed = comparable_interval(self.uptime, previous.uptime)?;
+            Some(
+                self.memory_activity
+                    .rates_since(&previous.memory_activity, elapsed),
+            )
+        };
+        rates().unwrap_or_default()
     }
 
     pub fn cpu_usage(&self, previous: Option<&Self>) -> CpuUsage {
@@ -382,13 +400,14 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
         .strip_prefix(b"w11term-health-v1\n")
         .and_then(|raw| raw.strip_suffix(b"\nend\n"))
         .context("Incomplete or unsupported Linux Health reply")?;
-    let mut uptime_seconds = None;
+    let mut uptime = None;
     let mut boot_id = None;
     let mut load = None;
     let mut cpu = None;
     let mut cores = BTreeMap::new();
     let mut meminfo = BTreeMap::new();
     let mut oom_kills = None;
+    let mut memory_activity = memory_activity::Counters::default();
     let mut mounts = BTreeMap::new();
     let mut spaces = BTreeMap::new();
     let mut processes = processes::Decoder::default();
@@ -411,7 +430,8 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
             }
             "uptime" => {
                 let value = fields.next().context("Missing uptime")?;
-                uptime_seconds = Some(value.split('.').next().unwrap_or(value).parse()?);
+                uptime =
+                    Some(Duration::try_from_secs_f64(value.parse()?).context("Invalid uptime")?);
             }
             "load" => {
                 let values = fields
@@ -461,6 +481,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
                     "Invalid OOM kill counter record"
                 );
             }
+            "memory-activity" => memory_activity.record(fields)?,
             "mount" => {
                 let id = fields.next().context("Missing mount ID")?.parse()?;
                 let path = raw_line
@@ -524,14 +545,17 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
         item.space = spaces.remove(item.path.as_bytes());
     }
     mounts.sort_by(|a, b| a.path.cmp(&b.path).then(a.id.cmp(&b.id)));
+    let uptime = uptime.context("Missing uptime")?;
     Ok(Snapshot {
-        uptime_seconds: uptime_seconds.context("Missing uptime")?,
+        uptime_seconds: uptime.as_secs(),
+        uptime,
         boot_id,
         load: load.context("Missing load averages")?,
         cpu: cpu.context("Missing aggregate CPU counters")?,
         cores,
         memory: memory(meminfo)?,
         oom_kills,
+        memory_activity,
         pressure,
         network: network.finish(),
         block_io: block_io.finish(),
@@ -543,6 +567,40 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_activity_preserves_fractional_rates_and_ignores_unusable_counters() {
+        let boot = "9bad41f7-3825-4cc5-b7e9-28eba53a1615";
+        let another = "9bad41f7-3825-4cc5-b7e9-28eba53a1616";
+        let sample = |boot: Option<&str>, uptime: &str, counters: &str| {
+            let boot = boot.map_or_else(String::new, |id| format!("boot-id\t{id}\n"));
+            parse(format!(
+                "w11term-health-v1\n{boot}uptime\t{uptime}\nload\t0\t0\t0\ncpu\tcpu\t1\t0\t0\t100\nmemory\tMemTotal\t8\nmemory\tMemFree\t4\n{counters}end\n"
+            ).as_bytes()).unwrap()
+        };
+        let counters = "memory-activity\tpswpin\t101\nmemory-activity\tpswpout\t220\nmemory-activity\tpgmajfault\t300\n";
+        let before = sample(Some(boot), "100.10", counters);
+        let after = sample(
+            Some(boot),
+            "105.35",
+            "memory-activity\tpswpin\t102\nmemory-activity\tpswpout\t10\nmemory-activity\tpgmajfault\t300\n",
+        );
+        let activity = after.memory_activity(Some(&before));
+        assert_eq!(activity.swap_in_millipages_per_second, Some(190));
+        assert_eq!(activity.swap_out_millipages_per_second, None);
+        assert_eq!(activity.major_millifaults_per_second, Some(0));
+        for skipped in [
+            sample(Some(boot), "100.10", counters),
+            sample(Some(boot), "131.10", counters),
+            sample(Some(boot), "90", counters),
+            sample(Some(boot), "105.35", ""),
+            sample(Some(another), "105.35", counters),
+            sample(None, "105.35", counters),
+        ] {
+            assert!(!skipped.memory_activity(Some(&before)).available());
+        }
+        assert!(!after.memory_activity(None).available());
+    }
 
     #[test]
     fn oom_kills_require_two_counters_on_the_same_known_boot() {

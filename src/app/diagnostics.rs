@@ -924,6 +924,7 @@ impl TerminalApp {
             Kind::TriageReport
             | Kind::HealthSnapshot
             | Kind::HealthHistory
+            | Kind::HealthOomEvidence
             | Kind::HealthProcessHandles
             | Kind::HealthProcessStorageHistory
             | Kind::HealthLog => {
@@ -932,7 +933,6 @@ impl TerminalApp {
             }
             Kind::TriageComparisonBundle
             | Kind::HealthComparison
-            | Kind::HealthOomEvidence
             | Kind::HealthHistoryComparison
             | Kind::HealthProcessStorageComparison
             | Kind::HealthLogComparison
@@ -1105,6 +1105,9 @@ impl TerminalApp {
             }
             (Kind::HealthHistory, [before], [after]) => {
                 self.compare_saved_health_histories([before.clone(), after.clone()], ctx)
+            }
+            (Kind::HealthOomEvidence, [before], [after]) => {
+                self.compare_saved_oom_evidence([before.clone(), after.clone()], ctx)
             }
             (Kind::HealthProcessHandles, [before], [after]) => {
                 self.compare_saved_health_handles([before.clone(), after.clone()], ctx)

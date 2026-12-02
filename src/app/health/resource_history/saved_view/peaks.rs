@@ -29,6 +29,17 @@ pub(super) fn catalog(window: &Window) -> Arc<[Jump]> {
         .flatten(),
     );
     peaks.extend(
+        memory_activity::Metric::ALL
+            .into_iter()
+            .filter_map(|metric| {
+                peak(
+                    window,
+                    |slot| slot.memory_activity.get(metric).map(|value| (value, ())),
+                    |value, ()| format!("{} · {}", metric.label(), metric.format(value)),
+                )
+            }),
+    );
+    peaks.extend(
         pressure::METRICS
             .iter()
             .enumerate()

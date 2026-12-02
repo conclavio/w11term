@@ -117,6 +117,13 @@ impl Report {
         }
         wrote |= section(
             &mut output,
+            "Memory activity",
+            data.activity
+                .into_iter()
+                .map(|(metric, pair)| (metric.label().into(), mode.activity(metric, pair))),
+        )?;
+        wrote |= section(
+            &mut output,
             "Pressure stalls",
             data.pressure
                 .into_iter()

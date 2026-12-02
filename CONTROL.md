@@ -2396,13 +2396,19 @@ Run `w11term-cli ssh-health-snapshot --pane ID [--connection-generation N] [--pr
 
 The reply includes `pane` and `connection_generation`. It includes the versioned `snapshot` object by default. With `--output-file`, it writes the snapshot to a new JSON file and returns `snapshot_path`. The file opens in the SSH Health viewer and uses Windows-local offsets for both sample timestamps. A requested generation must match the pane's current authenticated connection. Closing or replacing that connection interrupts collection.
 
+`memory.activity` contains the available swap-in and swap-out rates in millipages per second and the major page fault rate in millifaults per second. Divide the integer values by 1,000 for the rates shown in the app. For example, 190 means 0.190 pages/s or faults/s, according to the field. The counters are independent, so a reset or missing value can leave one rate unavailable while another remains measured. Each rate requires comparable samples on the same known Linux boot. [Linux virtual memory counters](https://man7.org/linux/man-pages/man5/proc_vmstat.5.html)
+
 The `memory` object includes `oom_kills_since_boot` and `oom_kills_since_previous_sample`. The interval count needs two readings with a known matching boot ID and a nondecreasing counter. Missing or incomparable values are `null`. The Memory panel’s journal link uses the Windows time from the start of the earlier probe to the end of the later probe. The Windows and Linux clocks should agree when matching those times to the journal.
 
 The direct request uses `verb: "ssh-health-snapshot"` with `pane`, optional `connection_generation`, optional booleans `processes` and `process_io` (both default false), and optional absolute `output_file`. When collected, `snapshot.processes.storage_io` includes `readable_processes`, `interval_seconds`, and `baseline_partial`. Each process entry then has a `storage_io` object with `read_bytes_per_second` and `write_bytes_per_second`, or `null` if its rate is unavailable. The interval and baseline coverage are `null` when the samples cannot be compared.
 
+With either process flag, each process entry also includes `major_millifaults_per_second`. Divide by 1,000 for major page faults per second. A rate requires two comparable samples for the same PID and process start time. An unavailable rate is `null`.
+
 ### Save retained SSH Health history
 
 Open **SSH Health** on a connected pane and wait for a sample. Run `w11term-cli ssh-health-history --pane ID [--connection-generation N] [--output-file PATH]` to read the two-minute history already retained by that window. The command uses no additional SSH probes and leaves focus and the sidebar alone. A requested generation must match the pane’s current authenticated connection.
+
+Each retained or timed bucket keeps its highest available swap-in, swap-out, and major fault rate under `peaks.memory.activity`. Compare histories to see each rate's peak, its sample time, and the number of intervals that measured it.
 
 The reply includes `pane`, `connection_generation`, `sampled_at`, and `stale`. It includes the offline viewer’s versioned `history` object by default. With `--output-file`, it saves a new JSON file and returns `history_path`. A stale report contains the last good readings and their original Windows-local offsets. The command fails clearly when the pane has no retained sample or the destination already exists.
 
@@ -2431,13 +2437,25 @@ In the kernel journal opened from a recorded OOM increase, choose **Save OOM evi
 ```powershell
 w11term-cli pack-ssh-oom-evidence health.json kernel.txt --output-file incident.w11oom
 w11term-cli unpack-ssh-oom-evidence incident.w11oom --output-dir 'restored incident'
+w11term-cli summarize-ssh-oom-evidence incident.w11oom
+w11term-cli compare-ssh-oom-evidence before.w11oom after.w11oom
 ```
 
-Both commands work offline. Pack the snapshot from `ssh-health-oom-log` with the same Health history. When capturing an older bucket, pass the same `--seconds-before-latest N` while packing. The journal must match the endpoint, Linux boot, and exact probe window, with all severities and with no dropped or shortened lines in the snapshot header.
+These commands work offline. Pack the snapshot from `ssh-health-oom-log` with the same Health history. When capturing an older bucket, pass the same `--seconds-before-latest N` while packing. The journal must match the endpoint, Linux boot, and exact probe window, with all severities and with no dropped or shortened lines in the snapshot header.
 
 The bundle keeps the two original files and a SHA-256 checksum for each. In Diagnostics, choose **Open saved diagnostic…** and select the `.w11oom` file. Diagnostics verifies the bundle and opens its recorded OOM interval. Use **Open bundled kernel journal** to search the saved journal offline, then **Return to SSH OOM evidence** to return to the interval. Use `w11term --open-health-oom-evidence PATH` to open the same view at startup.
 
 Unpacking restores `health.json` and `kernel.txt` to a new directory. The JSON receipt includes their paths and the selected OOM evidence. The pack and unpack commands require new destinations.
+
+Expand **Kernel journal victims** in Diagnostics to see recognized kill records, including the task, PID, scope, UID and resident memory when reported. Adjacent kernel context for the same task and PID can identify the memory cgroup over its limit and the victim's own cgroup. Use the journal icon beside a victim to jump to its original line. Timestamps use the viewing machine's Windows time zone.
+
+The summary command verifies the bundle before reading it and returns the sampled increase under `evidence` and the recognized records under `journal`. The journal count covers recognizable messages in the captured journal, while the sampled increase comes from the Linux counter. A journal with zero recognized records can still accompany an observed increase. The summary includes the first 64 records in journal order and reports additional recognized records and oversized lines skipped during scanning.
+
+Use **Compare saved diagnostics…** to choose two OOM bundles. The view shows each endpoint, boot, sample window, counter increase and journal count. Groups match the exact task name, scope, and available cgroup paths across the two captures. A PID is specific to its own recorded kill. Each group shows the number of retained records and peak reported RSS on each side, and opens the first matching journal line. Swap Before and After to reverse the view.
+
+The comparison CLI verifies both inputs and returns their separate summaries plus `groups`. It counts all recognized records for up to 256 distinct groups per side and reports ungrouped records separately. The `groups_complete` field is false when any records were left ungrouped or an oversized line was skipped. Groups with missing cgroup paths are distinct from groups with known paths. Use `w11term --open-health-oom-evidence before.w11oom --compare-with after.w11oom` to open the comparison directly.
+
+When the kernel journal includes a named memory-controller dump for the same event and limiting cgroup, the victim also shows recorded memory, swap, combined memory and swap, or kernel-memory usage and limits as available. The kernel's `failcnt` is shown with each reading. Choose its journal icon to open the exact source line. The offline summary includes those readings under `cgroup_limits`, in bytes. Comparisons show the first matched dump per group on each side. [Linux memory-controller dump](https://github.com/torvalds/linux/blob/v6.12/mm/memcontrol.c#L1427)
 
 ### Record SSH Health for a fixed duration
 

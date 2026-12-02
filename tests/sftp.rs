@@ -783,7 +783,12 @@ impl server::Handler for Peer {
                     let _ = handle
                         .data(
                             c,
-                            b"kernel: Out of memory: Killed process 891 (fixture)\n".to_vec(),
+                            b"kernel: memory: usage 49152kB, limit 49152kB, failcnt 15\n\
+                              kernel: swap: usage 0kB, limit 0kB, failcnt 2\n\
+                              kernel: Memory cgroup stats for /system.slice:\n\
+                              kernel: oom-kill:constraint=CONSTRAINT_MEMCG,oom_memcg=/system.slice,task_memcg=/system.slice/fixture.service,task=fixture,pid=891,uid=0\n\
+                              kernel: Memory cgroup out of memory: Killed process 891 (fixture) total-vm:8192kB, anon-rss:1024kB, file-rss:0kB, shmem-rss:0kB, UID:0\n"
+                                .to_vec(),
                         )
                         .await;
                 } else if command_system || command_journal || fixture_window.is_some() {

@@ -476,7 +476,11 @@ impl Browser {
         let scale = match unit {
             Unit::Percent => 100,
             Unit::BasisPoints => peak.max(100),
-            Unit::BytesPerSecond | Unit::Microseconds | Unit::ThousandthsOfRequest => peak.max(1),
+            Unit::BytesPerSecond
+            | Unit::Microseconds
+            | Unit::ThousandthsOfRequest
+            | Unit::MillipagesPerSecond
+            | Unit::MillifaultsPerSecond => peak.max(1),
         };
         let captions = [
             KeyedView::new(

@@ -157,6 +157,14 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         health::oom_bundle::UNPACK_VERB => {
             (health::oom_bundle::UNPACK_HELP, health::oom_bundle::unpack)
         }
+        health::oom_bundle::SUMMARY_VERB => (
+            health::oom_bundle::SUMMARY_HELP,
+            health::oom_bundle::summarize,
+        ),
+        health::oom_bundle::COMPARE_VERB => (
+            health::oom_bundle::COMPARE_HELP,
+            health::oom_bundle::compare,
+        ),
         logs::VERB => (logs::HELP, logs::compare_files),
         logs::UNPACK_VERB => (logs::UNPACK_HELP, logs::unpack),
         logs::search::VERB => (logs::search::HELP, logs::search::run),

@@ -78,7 +78,7 @@ class HealthProbe(unittest.TestCase):
             self.assertTrue(path.startswith(b"/"))
             self.assertGreaterEqual(min(map(int, (size, used, available))), 0)
 
-    def test_oom_counter_is_optional_and_preserves_integer_precision(self):
+    def test_vmstat_counters_are_optional_and_preserve_integer_precision(self):
         with tempfile.TemporaryDirectory(prefix="w11term-vmstat-") as directory:
             fixture = Path(directory) / "vmstat"
             probe = (ROOT / "src/ssh/health-probe.sh").read_bytes().replace(
@@ -86,8 +86,17 @@ class HealthProbe(unittest.TestCase):
             )
             for contents, expected in [
                 (None, []),
-                (b"pgfault 12\noom_kill_invalid 123\n", []),
-                (b"oom_kill 18446744073709551615\n", [b"oom-kill\t18446744073709551615"]),
+                (b"pgfault 12\noom_kill_invalid 123\npswpin 7.5\n", []),
+                (
+                    b"pswpout 0\noom_kill 18446744073709551615\n"
+                    b"pgmajfault 9223372036854775810\npswpin 12\npswpin 27\n",
+                    [
+                        b"memory-activity\tpswpout\t0",
+                        b"oom-kill\t18446744073709551615",
+                        b"memory-activity\tpgmajfault\t9223372036854775810",
+                        b"memory-activity\tpswpin\t12",
+                    ],
+                ),
             ]:
                 if contents is not None:
                     fixture.write_bytes(contents)
@@ -95,7 +104,10 @@ class HealthProbe(unittest.TestCase):
                     ["/bin/sh"], input=probe, capture_output=True, check=True, timeout=7
                 ).stdout.splitlines()
                 self.assertEqual(lines[-1], b"end")
-                self.assertEqual([line for line in lines if line.startswith(b"oom-kill\t")], expected)
+                self.assertEqual(
+                    [line for line in lines if line.startswith((b"oom-kill\t", b"memory-activity\t"))],
+                    expected,
+                )
 
     def test_pressure_files_are_optional(self):
         with tempfile.TemporaryDirectory(prefix="w11term-pressure-") as directory:
@@ -205,7 +217,10 @@ sys.stdin.buffer.read()
             self.assertTrue(any(row.startswith(b"process-io-units\t") for row in rows))
             prefix = f"process-io-linked\t{pid}\t".encode()
             row, = (row for row in rows if row.startswith(prefix))
-            storage = tuple(map(int, row.split(b"\t")[-2:]))
+            read, write, faults = map(int, row.split(b"\t")[-3:])
+            stat_tail = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()
+            self.assertEqual(faults, int(stat_tail[9]))
+            storage = (read, write)
             counters = dict(line.split(b": ") for line in Path(f"/proc/{pid}/io").read_bytes().splitlines())
             self.assertEqual(storage, (int(counters[b"read_bytes"]), int(counters[b"write_bytes"])))
             return storage
@@ -343,6 +358,7 @@ sys.stdin.buffer.read()
     def test_process_rows_preserve_identity_and_sanitize_the_linux_comm_field(self):
         comm_path = Path("/proc/self/comm")
         original = comm_path.read_bytes().removesuffix(b"\n")
+        before = Path("/proc/self/stat").read_bytes().rsplit(b") ", 1)[1].split()
         try:
             comm_path.write_bytes(b"wk) x\tend\nz")
             lines = self.probe("processes")
@@ -361,6 +377,8 @@ sys.stdin.buffer.read()
         self.assertEqual(entry[2], own[1])
         self.assertEqual(entry[3], own[19])
         self.assertEqual(entry[7], b"wk) x?end?z")
+        self.assertLessEqual(int(before[9]), int(entry[8]))
+        self.assertLessEqual(int(entry[8]), int(own[9]))
         self.assertIn(b"process-end\tcomplete", lines)
 
     def test_handle_probe_reads_the_kernel_boot_id_and_accepts_an_unavailable_id(self):

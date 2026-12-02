@@ -204,9 +204,18 @@ try {
     $field = Find-Element 'Filter processes'
     if ($field.GetCurrentPattern($value).Current.Value -cne '42') { throw 'Refresh lost the query' }
 
+    Filter-Processes 'worker'
+    Select-NativeComboItem 'Process order' 'Major page faults' -Close
+    $null = Wait-Until 'major faults rank measured activity ahead of an idle process' {
+        $idle = Find-Element "Major page faults for PID 42${dot}0.000 faults/s"
+        $active = Find-Element "Major page faults for PID 222${dot}4.000 faults/s"
+        $idle -and $active -and $active.Current.BoundingRectangle.Top -lt $idle.Current.BoundingRectangle.Top
+    }
+
     Filter-Processes '444'
     $null = Wait-Until 'a replacement PID gets a new row without an inherited CPU reading' {
         (Find-Element 'replacement process') -and (Find-Element 'CPU for PID 444 unavailable') -and
+            (Find-Element "Major page faults for PID 444${dot}Major page fault rate unavailable") -and
             !(Find-Element 'old process')
     }
 
