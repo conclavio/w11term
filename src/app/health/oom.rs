@@ -48,6 +48,16 @@ impl Evidence {
     }
 }
 
+pub(super) fn limit_label(limit: &oom_bundle::cgroup::Limit) -> String {
+    format!(
+        "{} usage {} / {} · Kernel failcnt {}",
+        limit.resource.label(),
+        bytes(limit.usage_bytes),
+        bytes(limit.limit_bytes),
+        limit.failcnt,
+    )
+}
+
 pub(super) fn observe(
     snapshot: &Snapshot,
     previous: Option<&Reading>,

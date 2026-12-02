@@ -2449,6 +2449,8 @@ Use **Compare saved diagnostics…** to choose two OOM bundles. The view shows e
 
 The comparison CLI verifies both inputs and returns their separate summaries plus `groups`. It counts all recognized records for up to 256 distinct groups per side and reports ungrouped records separately. The `groups_complete` field is false when any records were left ungrouped or an oversized line was skipped. Groups with missing cgroup paths are distinct from groups with known paths. Use `w11term --open-health-oom-evidence before.w11oom --compare-with after.w11oom` to open the comparison directly.
 
+When the kernel journal includes a named memory-controller dump for the same event and limiting cgroup, the victim also shows recorded memory, swap, combined memory and swap, or kernel-memory usage and limits as available. The kernel's `failcnt` is shown with each reading. Choose its journal icon to open the exact source line. The offline summary includes those readings under `cgroup_limits`, in bytes. Comparisons show the first matched dump per group on each side. [Linux memory-controller dump](https://github.com/torvalds/linux/blob/v6.12/mm/memcontrol.c#L1427)
+
 ### Record SSH Health for a fixed duration
 
 The SSH Health sidebar offers **Record SSH Health history** beside the sample time. Choose a duration and keep working in the terminal while the original SSH pane records in the background. Return to the sidebar to save the completed history or cancel a recording in progress.

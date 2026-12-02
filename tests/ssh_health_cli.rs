@@ -240,8 +240,15 @@ fn packs_and_restores_only_matching_checked_oom_evidence() {
     let after = format!(
         "{journal_header}\
          kernel: unrelated message\n\
+         kernel: memory: usage 4096kB, limit 4096kB, failcnt 17\n\
+         kernel: memory+swap: usage 8192kB, limit 12288kB, failcnt 4\n\
+         kernel: kmem: usage 8kB, limit 32kB, failcnt 0\n\
+         kernel: Memory cgroup stats for /builders:\n\
+         kernel: Tasks state (memory values in pages):\n\
          kernel: oom-kill:constraint=CONSTRAINT_MEMCG,oom_memcg=/builders,task_memcg=/builders/compile,task=cc (stage),pid=989,uid=1000\n\
          kernel: Memory cgroup out of memory: Killed process 989 (cc (stage)) total-vm:8192kB, anon-rss:2048kB, file-rss:0kB, shmem-rss:0kB\n\
+         kernel: memory: usage 4192kB, limit 5192kB, failcnt 18\n\
+         kernel: Memory cgroup stats for /unrelated:\n\
          kernel: oom-kill:constraint=CONSTRAINT_MEMCG,oom_memcg=/test,task_memcg=/test,task=cc (stage),pid=990,uid=1000\n\
          kernel: Memory cgroup out of memory: Killed process 990 (cc (stage))\n"
     );
@@ -271,16 +278,27 @@ fn packs_and_restores_only_matching_checked_oom_evidence() {
         recurring["before"],
         json!({"records": 1, "first_line": 2, "peak_rss_bytes": 528 * 1024})
     );
+    assert_eq!(recurring["after"]["records"], 1);
+    assert_eq!(recurring["after"]["first_line"], 8);
+    assert_eq!(recurring["after"]["peak_rss_bytes"], 2 * 1024 * 1024);
+    let limits = json!([
+        {"resource": "memory", "line": 2, "usage_bytes": 4_194_304, "limit_bytes": 4_194_304, "failcnt": 17},
+        {"resource": "memory_and_swap", "line": 3, "usage_bytes": 8_388_608, "limit_bytes": 12_582_912, "failcnt": 4},
+        {"resource": "kernel_memory", "line": 4, "usage_bytes": 8192, "limit_bytes": 32768, "failcnt": 0}
+    ]);
+    assert_eq!(recurring["after"]["cgroup_limits"], limits);
+    let after_summary = command("summarize-ssh-oom-evidence", &["after.w11oom"], 0);
     assert_eq!(
-        recurring["after"],
-        json!({"records": 1, "first_line": 3, "peak_rss_bytes": 2 * 1024 * 1024})
+        after_summary["result"]["journal"]["victims"][0]["cgroup_limits"],
+        limits
     );
     let changed_cgroup = groups
         .iter()
         .find(|group| group["victim"]["limit_cgroup"] == "/test")
         .unwrap();
     assert_eq!(changed_cgroup["before"]["records"], 0);
-    assert_eq!(changed_cgroup["after"]["first_line"], 5);
+    assert_eq!(changed_cgroup["after"]["first_line"], 12);
+    assert!(changed_cgroup["after"].get("cgroup_limits").is_none());
 
     let limited = command(
         "compare-ssh-oom-evidence",

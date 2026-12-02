@@ -24,6 +24,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod cgroup;
 pub mod compare;
 pub mod victims;
 

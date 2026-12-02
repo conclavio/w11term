@@ -40,6 +40,24 @@ pub(super) fn view(
                 .as_ref()
                 .map(|path| format!("Task cgroup {path}")),
         ];
+        let limits = victim.cgroup_limits.iter().map(|limit| {
+            let line = limit.line;
+            let visit = visit.clone();
+            KeyedView::new(
+                format!("limit-{line}"),
+                StackPanel::new().spacing(2.0).children((
+                    caption(&crate::app::health::oom::limit_label(limit)),
+                    saved::comparison_button(
+                        &format!("Open OOM limit journal line {line}"),
+                        "\u{e7c3}",
+                        enabled,
+                        ctx.callback(move |_| {
+                            Message::Health(Action::OpenOomBundleJournal(visit.clone(), Some(line)))
+                        }),
+                    ),
+                )),
+            )
+        });
         let line = victim.line;
         let visit = visit.clone();
         KeyedView::new(
@@ -50,6 +68,7 @@ pub(super) fn view(
                     .filter_map(|(index, text)| {
                         text.map(|text| KeyedView::new(format!("detail-{index}"), caption(&text)))
                     })
+                    .chain(limits)
                     .chain([KeyedView::new(
                         "open-line",
                         saved::comparison_button(

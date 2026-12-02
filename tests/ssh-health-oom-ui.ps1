@@ -375,24 +375,32 @@ try {
     Set-NativeExpansion 'Kernel journal victims' $true
     $null = Wait-Until 'the offline bundle describes the recognized victim separately from the counter' {
         (Find-Element ('Recognized kill records' + $dot + '1')) -and
-            (Find-Element ('fixture' + $dot + 'PID 891' + $dot + 'Kernel OOM')) -and
+            (Find-Element ('fixture' + $dot + 'PID 891' + $dot + 'Memory cgroup OOM')) -and
             (Find-Element 'Task cgroup /system.slice/fixture.service') -and
-            (Find-Element 'RSS 1.0 MiB')
+            (Find-Element 'RSS 1.0 MiB') -and
+            (Find-Element ('Memory usage 48.0 MiB / 48.0 MiB' + $dot + 'Kernel failcnt 15')) -and
+            (Find-Element ('Swap usage 0 B / 0 B' + $dot + 'Kernel failcnt 2'))
     }
-    Click-OomControl 'Open OOM journal line 2'
+    Click-OomControl 'Open OOM limit journal line 1'
+    $null = Wait-Until 'the cgroup reading opens its exact kernel source' {
+        (Find-Element 'Opened at line 1') -and
+            (Read-DisplayedHealthLog $window) -like '*memory: usage 49152kB, limit 49152kB, failcnt 15*'
+    }
+    Click-OomControl 'Return to SSH OOM evidence'
+    Click-OomControl 'Open OOM journal line 5'
     $null = Wait-Until 'the kernel journal opens without its original file or an SSH connection' {
         (Find-Element 'Saved SSH log snapshot') -and (Find-Element 'Return to SSH OOM evidence' $button) -and
-            (Find-Element 'Opened at line 2') -and
+            (Find-Element 'Opened at line 5') -and
             (Read-DisplayedHealthLog $window) -like '*Out of memory: Killed process 891*'
     }
     $find = Wait-Until 'the bundled journal can be searched' { Find-Element 'Find in ssh log snapshot' $edit }
     $find.GetCurrentPattern($value).SetValue('Killed process 891')
     Click-OomControl 'Find'
-    $null = Wait-Until 'the journal search finds the incident' { Find-Element ('Match 1 of 1' + $dot + 'line 2') }
+    $null = Wait-Until 'the journal search finds the incident' { Find-Element ('Match 1 of 1' + $dot + 'line 5') }
     Click-OomControl 'Return to SSH OOM evidence'
     $null = Wait-Until 'return restores the bundled interval and journal action' {
         (Find-Element ('Observed kernel OOM kills' + $dot + '2')) -and
-            (Find-Element 'Open OOM journal line 2' $button) -and (Find-Element 'Open bundled kernel journal' $button)
+            (Find-Element 'Open OOM journal line 5' $button) -and (Find-Element 'Open bundled kernel journal' $button)
     }
 
     Click-OomControl 'Return to diagnostics overview'
@@ -416,11 +424,18 @@ try {
         (Find-Element 'SSH OOM evidence comparison') -and (Find-Element ('Victim groups' + $dot + '1')) -and
             (Find-Element ('Before observed kernel OOM kills' + $dot + '2')) -and
             (Find-Element ('After observed kernel OOM kills' + $dot + '6')) -and
-            (Find-Element ('Before 1' + $dot + 'Peak RSS 1.0 MiB' + $dot + 'After 1' + $dot + 'Peak RSS 1.0 MiB'))
+            (Find-Element ('Before 1' + $dot + 'Peak RSS 1.0 MiB' + $dot + 'After 1' + $dot + 'Peak RSS 1.0 MiB')) -and
+            (Find-Element ('After first dump' + $dot + 'Memory usage 48.0 MiB / 48.0 MiB' + $dot + 'Kernel failcnt 15'))
     }
-    Click-OomControl 'Open Before OOM journal line 2'
+    Click-OomControl 'Open After OOM journal line 1'
+    $null = Wait-Until 'the After reading opens the correct bundled journal' {
+        (Find-Element 'Opened at line 1') -and (Find-Element $autoBundle) -and
+            (Read-DisplayedHealthLog $window) -like '*memory: usage 49152kB, limit 49152kB, failcnt 15*'
+    }
+    Click-OomControl 'Return to SSH OOM evidence comparison'
+    Click-OomControl 'Open Before OOM journal line 5'
     $null = Wait-Until 'the Before group opens its own original line' {
-        (Find-Element 'Opened at line 2') -and (Find-Element $bundle) -and
+        (Find-Element 'Opened at line 5') -and (Find-Element $bundle) -and
             (Read-DisplayedHealthLog $window) -like '*Killed process 891*'
     }
     Click-OomControl 'Return to SSH OOM evidence comparison'
@@ -429,9 +444,9 @@ try {
         (Find-Element ('Before observed kernel OOM kills' + $dot + '6')) -and
             (Find-Element ('After observed kernel OOM kills' + $dot + '2'))
     }
-    Click-OomControl 'Open Before OOM journal line 2'
+    Click-OomControl 'Open Before OOM journal line 5'
     $null = Wait-Until 'the swapped Before link follows the correct journal' {
-        (Find-Element 'Opened at line 2') -and (Find-Element $autoBundle)
+        (Find-Element 'Opened at line 5') -and (Find-Element $autoBundle)
     }
     Click-OomControl 'Return to SSH OOM evidence comparison'
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id

@@ -1,7 +1,9 @@
 //! Compare the recorded counter and recognizable victim records in two verified bundles.
 
 use super::{
-    Journal, Summary, inspect_summary,
+    Journal, Summary,
+    cgroup::Limit,
+    inspect_summary,
     victims::{Scope, Victim},
 };
 use crate::sftp::TransferCancel;
@@ -38,6 +40,8 @@ pub struct Occurrences {
     pub records: usize,
     pub first_line: Option<NonZeroUsize>,
     pub peak_rss_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cgroup_limits: Vec<Limit>,
 }
 
 #[derive(Serialize)]
@@ -73,6 +77,9 @@ impl Grouped {
         group.records += 1;
         group.first_line.get_or_insert(victim.line);
         group.peak_rss_bytes = group.peak_rss_bytes.max(victim.rss_bytes);
+        if group.cgroup_limits.is_empty() {
+            group.cgroup_limits.clone_from(&victim.cgroup_limits);
+        }
     }
 }
 

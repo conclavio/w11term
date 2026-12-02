@@ -270,6 +270,21 @@ impl Browser {
                 .as_ref()
                 .map(|path| format!("Task cgroup {path}")),
         ];
+        let limits = [&group.before, &group.after]
+            .into_iter()
+            .enumerate()
+            .flat_map(|(side, observation)| {
+                observation.cgroup_limits.iter().map(move |limit| {
+                    let name = SIDES[side];
+                    KeyedView::new(
+                        format!("limit-{name}-{}", limit.line),
+                        StackPanel::new().spacing(2.0).children((
+                            caption(&format!("{name} first dump · {}", oom::limit_label(limit))),
+                            self.journal_button(side, Some(limit.line), enabled, ctx),
+                        )),
+                    )
+                })
+            });
         StackPanel::new().spacing(2.0).keyed_children(
             [KeyedView::new("task", caption(&label))]
                 .into_iter()
@@ -284,6 +299,7 @@ impl Browser {
                         counts("After", &group.after)
                     )),
                 )])
+                .chain(limits)
                 .chain(
                     [&group.before, &group.after]
                         .into_iter()

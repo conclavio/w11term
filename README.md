@@ -1056,6 +1056,8 @@ Expand **Kernel journal victims** to see which processes the captured journal re
 
 Use **Compare saved diagnostics…** to compare two OOM bundles offline. See how often each task and cgroup appears, inspect each capture's separate kill counter and sample window, and jump to the first matching record on either side. The CLI offers the same comparison with `compare-ssh-oom-evidence BEFORE AFTER`. [OOM bundle comparison](CONTROL.md#share-a-recorded-oom-incident)
 
+When the kernel records the limiting cgroup's usage and limits, **Kernel journal victims** shows those readings beside the affected task. The Before and After view shows the first matching dump on each side and links to the exact source lines. [Reported cgroup limits](CONTROL.md#share-a-recorded-oom-incident)
+
 Use `w11term-cli ssh-health-history --pane ID` to collect the same retained report in a script. Add `--output-file PATH` to save it as a new file. [SSH Health control commands](CONTROL.md#save-retained-ssh-health-history)
 
 Choose **Record SSH Health history** beside **Last sampled**, then pick a duration of 5, 15, 30, 60, or 115 seconds. The recording takes a sample every five seconds from the SSH pane you started on. You can keep typing, switch panes, or close the sidebar. Return to SSH Health to see progress or choose **Save SSH Health recording…** when the recording is ready. **Cancel SSH Health recording** stops collection, and **Dismiss SSH Health recording** clears the result. Losing the original SSH connection ends the recording.

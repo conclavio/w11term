@@ -1,6 +1,9 @@
 //! Recognize reported kills in the verified bundle's kernel journal.
 
-use super::Journal;
+use super::{
+    Journal,
+    cgroup::{Dump, Limit, journal_path},
+};
 use crate::{
     diagnostic_text::safe_text,
     sftp::TransferCancel,
@@ -35,6 +38,8 @@ pub struct Victim {
     pub rss_bytes: Option<u64>,
     pub limit_cgroup: Option<String>,
     pub task_cgroup: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cgroup_limits: Vec<Limit>,
 }
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -68,15 +73,24 @@ pub(super) fn scan_with(
     let mut victims = Vec::new();
     let mut recognized_kill_records = 0;
     let mut previous: Option<(usize, Context)> = None;
+    let mut pending_dump = Dump::default();
+    let mut last_line = 0;
     while let Some(entry) = entries.next_entry()? {
+        if entry.line - 1 != last_line {
+            pending_dump = Dump::default();
+        }
+        last_line = entry.line;
         let prior = previous.take();
+        let line = NonZeroUsize::new(entry.line).expect("snapshot lines start at one");
         let Some(message) = std::str::from_utf8(entry.bytes)
             .ok()
             .and_then(kernel_message)
         else {
+            pending_dump.observe(None, line, || None);
             continue;
         };
         if let Some(kill) = Kill::parse(message) {
+            let dump = std::mem::take(&mut pending_dump);
             recognized_kill_records += 1;
             let retain = victims.len() < VICTIM_LIMIT;
             if retain || observe.is_some() {
@@ -84,11 +98,17 @@ pub(super) fn scan_with(
                 let context = prior.filter(|(line, context)| {
                     *line == entry.line - 1 && context.matches(&kill, timestamp)
                 });
+                let cgroup_limits = context
+                    .as_ref()
+                    .filter(|(_, context)| context.memory_cgroup)
+                    .and_then(|(_, context)| context.limit_cgroup.as_deref())
+                    .map(|path| dump.finish(path, line, timestamp))
+                    .unwrap_or_default();
                 let (limit_cgroup, task_cgroup) = context
                     .map(|(_, context)| (context.limit_cgroup, context.task_cgroup))
                     .unwrap_or_default();
                 let victim = Victim {
-                    line: NonZeroUsize::new(entry.line).expect("snapshot lines start at one"),
+                    line,
                     timestamp: timestamp.map(|time| time.with_timezone(&Local).to_rfc3339()),
                     pid: kill.pid,
                     task: safe_text(kill.task),
@@ -97,6 +117,7 @@ pub(super) fn scan_with(
                     rss_bytes: kill.rss_bytes,
                     limit_cgroup,
                     task_cgroup,
+                    cgroup_limits,
                 };
                 if let Some(observe) = &mut observe {
                     observe(&victim);
@@ -107,6 +128,7 @@ pub(super) fn scan_with(
             }
         } else if victims.len() < VICTIM_LIMIT || observe.is_some() {
             previous = Context::parse(message, entry.bytes).map(|context| (entry.line, context));
+            pending_dump.observe(Some(message), line, || leading_timestamp(entry.bytes));
         }
     }
     Ok(Summary {
@@ -213,10 +235,12 @@ impl Context {
         }
         let (fields, task_cgroup) = fields
             .split_once(",task_memcg=")
-            .map_or((fields, None), |(before, path)| (before, cgroup_path(path)));
+            .map_or((fields, None), |(before, path)| {
+                (before, journal_path(path))
+            });
         let limit_cgroup = fields
             .split_once(",oom_memcg=")
-            .and_then(|(_, path)| cgroup_path(path));
+            .and_then(|(_, path)| journal_path(path));
         Some(Self {
             timestamp: leading_timestamp(line),
             memory_cgroup,
@@ -241,8 +265,4 @@ impl Context {
             && (kill.scope == Scope::Unspecified
                 || (kill.scope == Scope::MemoryCgroup) == self.memory_cgroup)
     }
-}
-
-fn cgroup_path(path: &str) -> Option<String> {
-    (path.starts_with('/') && path.len() <= 4096).then(|| safe_text(path))
 }
