@@ -685,6 +685,7 @@ enum Step {
     RenamePreflight(folder_batch::Batch),
     Search(u64, Option<String>),
     SaveText(editor::Save),
+    RefreshText(editor::Refresh),
     Transfer(TransferFile),
     Change {
         parent: String,
@@ -3074,6 +3075,9 @@ impl FileDrawer {
             (Step::Search(serial, note), reply) => {
                 self.finish_search(serial, reply, note.as_deref())
             }
+            (Step::RefreshText(request), result) => {
+                self.finish_refresh(id, request, result, context);
+            }
             (Step::SaveText(save), result) => {
                 if let Some((parent, name)) = self.finish_save(save, result) {
                     self.reveal = Some(RevealTarget::Existing(name));
@@ -4095,6 +4099,11 @@ impl TerminalApp {
                 }
                 EditorWorkReady(_, id, ticket, result) => {
                     files.finish_editor_work(id, ticket, result)
+                }
+                TextEditor(_, serial, editor::Action::Refresh) => {
+                    if may_open_dialog {
+                        files.refresh_editor(pane, serial, session, context);
+                    }
                 }
                 TextEditor(
                     _,

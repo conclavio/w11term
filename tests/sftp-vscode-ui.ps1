@@ -11,6 +11,8 @@ $original = [IO.File]::ReadAllBytes((Join-Path $State 'original-copy'))
 $original64 = [Convert]::ToBase64String($original)
 $current = [IO.File]::ReadAllBytes((Join-Path $State 'current-copy'))
 $current64 = [Convert]::ToBase64String($current)
+$refreshed = [IO.File]::ReadAllBytes((Join-Path $State 'refreshed-copy'))
+$refreshed64 = [Convert]::ToBase64String($refreshed)
 $utf8 = [Text.UTF8Encoding]::new($false)
 $name = 'deploy [' + [char]0x96ea + '].sh'
 
@@ -90,7 +92,7 @@ try {
     [IO.File]::WriteAllText($copy, "#!/bin/sh`nreviewed command`nlast`n", $utf8)
     Click-Work 'Review saved changes'
     $null = Wait-Until 'the same-process review shows the old and new lines' {
-        (Text-In 'VS Code text differences' 'old command') -and (Text-In 'VS Code text differences' 'reviewed command')
+        (Text-In 'Reviewed text differences' 'old command') -and (Text-In 'Reviewed text differences' 'reviewed command')
     }
     Click-Work 'Use in editor'
     Click-Work 'Open in VS Code'
@@ -137,10 +139,10 @@ try {
     Click-Work ('Merge copy' + [char]0x2026)
     $null = Wait-Until 'the older selected copy merges its own changes after restart' {
         (Editor-Status) -like 'Merged changes*' -and
-        (Text-In 'VS Code text differences' 'old command') -and
-            (Text-In 'VS Code text differences' 'reviewed command') -and
-            !(Text-In 'VS Code text differences' 'different newer edit') -and
-            !(Text-In 'VS Code text differences' 'latest remote ending')
+        (Text-In 'Reviewed text differences' 'old command') -and
+            (Text-In 'Reviewed text differences' 'reviewed command') -and
+            !(Text-In 'Reviewed text differences' 'different newer edit') -and
+            !(Text-In 'Reviewed text differences' 'latest remote ending')
     }
     [IO.File]::WriteAllText((Join-Path $State 'recovered-copy'), $copy, $utf8)
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $current64) {
@@ -157,24 +159,35 @@ try {
     Select-WorkingCopy $copy -Stale
     Click-Work ('Merge copy' + [char]0x2026)
     $null = Wait-Until 'the selected copy is merged again' {
-        (Editor-Status) -like 'Merged changes*' -and (Text-In 'VS Code text differences' 'reviewed command')
+        (Editor-Status) -like 'Merged changes*' -and (Text-In 'Reviewed text differences' 'reviewed command')
     }
 
-    [IO.File]::WriteAllText($remote, "competing remote edit`n", $utf8)
+    [IO.File]::WriteAllBytes($remote, $refreshed)
     Click-Work 'Upload reviewed changes'
     $null = Wait-Until 'the conflict is shown in the still-open review' {
-        (Editor-Status) -like '*changed*' -and (Text-In 'VS Code text differences' 'reviewed command')
+        (Editor-Status) -like '*changed*' -and (Text-In 'Reviewed text differences' 'reviewed command')
     }
-    if ([IO.File]::ReadAllText($remote) -cne "competing remote edit`n") {
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $refreshed64) {
         throw 'The conflict check overwrote another edit'
     }
 
-    [IO.File]::WriteAllBytes($remote, $current)
     [IO.File]::WriteAllText($copy, "#!/bin/sh`nlater unscreened edit`nlast`n", $utf8)
+    Invoke-Button (Wait-Until 'the refresh action for the open review' {
+        $action = Find-Element ('Refresh and merge' + [char]0x2026)
+        if ($action -and $action.Current.IsEnabled) { $action }
+    })
+    $null = Wait-Until 'the refreshed remote file is reviewed with the frozen draft' {
+        (Editor-Status) -like 'Refreshed the remote file*' -and
+            (Text-In 'Reviewed text differences' 'reviewed command') -and
+            !(Text-In 'Reviewed text differences' 'unscreened')
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $refreshed64) {
+        throw 'Refreshing the review modified the remote file'
+    }
     Click-Work 'Upload reviewed changes'
     $null = Wait-Until 'explicit upload commits the reviewed snapshot' {
         $text = [IO.File]::ReadAllText($remote)
-        $text.Contains('reviewed command') -and $text.Contains('latest remote ending') -and !$text.Contains('unscreened')
+        $text.Contains('reviewed command') -and $text.Contains('newer remote ending') -and !$text.Contains('unscreened')
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

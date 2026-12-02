@@ -6975,7 +6975,7 @@ async fn native_sftp_editor_saves_explicitly_and_recovers_a_conflicting_draft() 
     drive_mixed_gui("sftp-edit-text-ui.ps1", &ssh, state.path());
     assert_eq!(
         fs::read(&source).unwrap(),
-        "\u{feff}pilot=one\r\nspeed=peer\nlabel=雪".as_bytes()
+        "\u{feff}pilot=two\r\nspeed=next\nlabel=雪".as_bytes()
     );
     assert_eq!(
         fs::read(folder.join("draft 雪.ini")).unwrap(),
@@ -8865,7 +8865,8 @@ async fn native_sftp_vscode_recovers_working_copy_and_uploads_only_the_reviewed_
     let remote_path = parent.join("deploy [雪].sh");
     let original = "\u{feff}#!/bin/sh\r\nold command\nlast\r\n";
     let current = "\u{feff}#!/bin/sh\r\nold command\nlatest remote ending\r\n";
-    let expected = "\u{feff}#!/bin/sh\r\nreviewed command\nlatest remote ending\r\n";
+    let refreshed = "\u{feff}#!/bin/sh\r\nold command\nnewer remote ending\r\n";
+    let expected = "\u{feff}#!/bin/sh\r\nreviewed command\nnewer remote ending\r\n";
     fs::write(&remote_path, original).unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(
@@ -8875,6 +8876,7 @@ async fn native_sftp_vscode_recovers_working_copy_and_uploads_only_the_reviewed_
     .unwrap();
     fs::write(state.path().join("original-copy"), original).unwrap();
     fs::write(state.path().join("current-copy"), current).unwrap();
+    fs::write(state.path().join("refreshed-copy"), refreshed).unwrap();
     drive_mixed_gui("sftp-vscode-ui.ps1", &ssh, state.path());
     assert_eq!(fs::read(&remote_path).unwrap(), expected.as_bytes());
     let copy = fs::read_to_string(state.path().join("recovered-copy")).unwrap();

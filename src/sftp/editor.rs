@@ -109,7 +109,7 @@ impl Engine {
     async fn check_original(&self, path: &str, original: &str) -> Result<()> {
         ensure!(
             self.read_preview_text(path, None).await? == original,
-            "The remote file changed since it was opened; save your draft under another name"
+            "The remote file changed since it was opened. Refresh and merge your draft or save it under another name."
         );
         Ok(())
     }

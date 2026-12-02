@@ -44,7 +44,7 @@ pub(in crate::app) fn merge_file(original: &str, remote: &str, saved: &str) -> R
                 && previous
                     .as_ref()
                     .is_none_or(|prior| prior.before != edit.before),
-            "The remote file and saved copy overlap near original line {}. Open the local copy in VS Code to merge your edits.",
+            "The remote file and draft overlap near original line {}",
             edit.before.start + 1
         );
         text.extend(lines[cursor..edit.before.start].iter().copied());
@@ -60,7 +60,7 @@ fn file_edits<'a>(base: &'a str, after: &'a str) -> Result<Vec<FileEdit<'a>>> {
     let sections = ChangedSections::new(base, after, LineFormat::File);
     ensure!(
         !sections.unaligned(),
-        "The changed sections are too large to merge automatically. Open the local copy in VS Code to merge your edits."
+        "The changed sections are too large to merge automatically"
     );
     let mut edits = Vec::new();
     let mut finish = |start: (usize, usize), end: (usize, usize)| {

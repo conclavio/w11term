@@ -52,6 +52,12 @@ function Open-Editor {
     Invoke-SftpEntryAction $preview
     Click 'Edit'
 }
+function Refresh-Editor {
+    Invoke-Button (Wait-Until 'the refresh and merge action' {
+        $action = Find-Element ('Refresh and merge' + [char]0x2026)
+        if ($action -and $action.Current.IsEnabled) { $action }
+    })
+}
 function Replace-Word([string]$Old, [string]$New) {
     $edit = Find-Element 'File text' ([System.Windows.Automation.ControlType]::Edit)
     $edit.SetFocus()
@@ -81,9 +87,14 @@ function Type-Line([string]$Line) {
 $original = "pilot=one`nspeed=slow`nlabel=$snow"
 $saved = $original.Replace('slow','fast')
 $draft = $saved.Replace('one','two')
+$external = $saved.Replace('fast','peer')
+$merged = $external.Replace('peer','next').Replace('one','two')
 $originalBytes = ([char]0xfeff).ToString() + "pilot=one`r`nspeed=slow`nlabel=$snow"
 $savedBytes = $originalBytes.Replace('slow','fast')
 $externalBytes = $savedBytes.Replace('fast','peer')
+$overlapBytes = $externalBytes.Replace('one','peer')
+$latestBytes = $externalBytes.Replace('peer','next')
+$mergedBytes = $latestBytes.Replace('one','two')
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh','--cols','160','--rows','40') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -131,6 +142,18 @@ try {
     }
     $null = Wait-Draft $draft 'save conflict'
     Check-File $file $externalBytes
+
+    [IO.File]::WriteAllBytes($file, [Text.Encoding]::UTF8.GetBytes($overlapBytes))
+    Refresh-Editor
+    $null = Wait-Until 'refresh reports overlapping changes without replacing the open draft' {
+        $status = By-Id 'sftp-editor-status'
+        $status -and $status.Current.Name.Contains('overlap') -and
+            !(Find-Element 'Upload reviewed changes' $button)
+    }
+    $null = Wait-Draft $draft 'overlapping refresh'
+    Check-File $file $overlapBytes
+    [IO.File]::WriteAllBytes($file, [Text.Encoding]::UTF8.GetBytes($externalBytes))
+
     Click $saveAs
     $field = Wait-Until 'new remote filename' { By-Id 'sftp-editor-filename' }
     $field.GetCurrentPattern($getValue).SetValue($copy)
@@ -138,6 +161,24 @@ try {
     $null = Wait-Until 'new file in refreshed listing' { (Find-Element "Created $copy") -and (Find-Element $copy $button) }
     Check-File $file $externalBytes
     Check-File (Join-Path $folder $copy) ($savedBytes.Replace('one','two'))
+
+    Open-Editor
+    $null = Wait-Draft $external 'opening the peer version'
+    Replace-Word 'one' 'two'
+    $null = Wait-Draft ($external.Replace('one','two')) 'editing the peer version'
+    [IO.File]::WriteAllBytes($file, [Text.Encoding]::UTF8.GetBytes($latestBytes))
+    Refresh-Editor
+    $null = Wait-Until 'refresh shows a review for the merged draft' {
+        $status = By-Id 'sftp-editor-status'
+        $status -and $status.Current.Name.StartsWith('Refreshed the remote file') -and
+            (Find-Element 'Reviewed text differences')
+    }
+    Check-File $file $latestBytes
+    Click 'Use in editor'
+    $null = Wait-Draft $merged 'editing the refreshed draft'
+    Click 'Save'
+    $null = Wait-Until 'saving the merged draft' { (Find-Element "Saved $name") -and !(By-Id 'sftp-editor-text') }
+    Check-File $file $mergedBytes
 
     Click ('Find files' + [char]0x2026)
     $search = Wait-Until 'recursive search query' {
@@ -169,7 +210,7 @@ try {
             (Find-Element $searchPreview $button) -and (Find-Element "Saved $name") -and !(By-Id 'sftp-editor-text')
     }
     Check-File $matched $savedBytes
-    Check-File $file $externalBytes
+    Check-File $file $mergedBytes
     Click 'Back to files'
 
     Invoke-SftpFolderAction $newTextFile
@@ -184,7 +225,7 @@ try {
         $status = By-Id 'sftp-editor-status'
         $status -and $status.Current.Name.Contains('already exists')
     }
-    Check-File $file $externalBytes
+    Check-File $file $mergedBytes
     $null = Wait-Draft $newText 'new file collision'
 
     $newName = "new $snow.txt"

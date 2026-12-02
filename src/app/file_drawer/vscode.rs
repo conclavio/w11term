@@ -30,6 +30,11 @@ impl Review {
         Self::from_draft(read_saved_copy(path, base)?, original, false)
     }
 
+    pub(super) fn merge(original: &str, current: &str, draft: &str) -> Result<Self> {
+        let merged = merge_file(original, current, draft)?;
+        Self::from_draft(TextDraft::new(&merged), current, true)
+    }
+
     fn from_draft(draft: TextDraft, original: &str, merged: bool) -> Result<Self> {
         let text = draft.contents();
         ensure!(
@@ -84,7 +89,7 @@ impl Review {
             .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
             .content(
                 TextBlock::new()
-                    .automation_name("VS Code text differences")
+                    .automation_name("Reviewed text differences")
                     .is_text_selection_enabled(true)
                     .text(text),
             )
@@ -103,7 +108,14 @@ fn read_saved_copy(path: &Path, mut base: TextDraft) -> Result<TextDraft> {
 pub enum Update {
     Opened(PathBuf),
     Listed(Arc<Catalog>),
-    Reviewed { copy: PathBuf, review: Arc<Review> },
+    Reviewed {
+        copy: PathBuf,
+        review: Arc<Review>,
+    },
+    Refreshed {
+        current: String,
+        review: Arc<Review>,
+    },
     Cancelled,
 }
 
@@ -334,8 +346,8 @@ impl Recovery {
             "The saved original does not match its recovery record. Open the local copy in VS Code to merge your edits."
         );
         let saved = read_saved_copy(path, TextDraft::new(&base))?;
-        let merged = merge_file(&base, &self.original, &saved.contents())?;
-        Review::from_draft(TextDraft::new(&merged), &self.original, true)
+        Review::merge(&base, &self.original, &saved.contents())
+            .context("Open the local copy in VS Code if the edits need a manual merge")
     }
 
     fn registered_record(&self, draft: &Path) -> Result<RecoveryRecord> {
