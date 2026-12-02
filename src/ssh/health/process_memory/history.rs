@@ -6,6 +6,7 @@ use anyhow::{Context, Result, ensure};
 use chrono::SecondsFormat;
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     io::{self, Write},
     path::Path,
 };
@@ -18,6 +19,7 @@ pub(crate) const MAX_BYTES: u64 = HISTORY_SLOTS as u64 * (report::MAX_BYTES + 10
 const TOO_LARGE: &str = "SSH process memory history exceeds its file size limit";
 const VERSION: u32 = 1;
 
+#[derive(Clone)]
 pub struct History {
     recording_seconds: u64,
     buckets: Vec<Option<Report>>,
@@ -87,6 +89,10 @@ impl History {
         let data = read_bounded(path, MAX_BYTES, TOO_LARGE)?;
         let file: FileHistory<String> =
             serde_json::from_slice(&data).context("Reading the SSH process memory history")?;
+        Self::from_file_history(file)
+    }
+
+    fn from_file_history(file: FileHistory<String>) -> Result<Self> {
         ensure!(
             file.kind == KIND
                 && file.schema_version == VERSION
@@ -113,37 +119,7 @@ impl History {
     }
 
     pub fn write(&self, mut output: impl Write) -> io::Result<()> {
-        let timestamps: Vec<_> = self
-            .buckets
-            .iter()
-            .map(|bucket| {
-                bucket.as_ref().map(|report| {
-                    report
-                        .sampled_at
-                        .to_rfc3339_opts(SecondsFormat::AutoSi, false)
-                })
-            })
-            .collect();
-        let buckets = self
-            .buckets
-            .iter()
-            .zip(&timestamps)
-            .map(|(bucket, timestamp)| {
-                bucket
-                    .as_ref()
-                    .zip(timestamp.as_deref())
-                    .map(|(report, timestamp)| report.file_report(timestamp))
-                    .transpose()
-            })
-            .collect::<Result<Vec<_>>>()
-            .map_err(io::Error::other)?;
-        let file = FileHistory {
-            kind: KIND,
-            schema_version: VERSION,
-            recording_seconds: self.recording_seconds,
-            bucket_seconds: HISTORY_INTERVAL.as_secs(),
-            buckets,
-        };
+        let file = self.file_history().map_err(io::Error::other)?;
         let bytes = serde_json::to_vec_pretty(&file)?;
         if bytes.len() as u64 >= MAX_BYTES {
             return Err(io::Error::other(TOO_LARGE));
@@ -151,5 +127,31 @@ impl History {
         output.write_all(&bytes)?;
         writeln!(output)?;
         output.flush()
+    }
+
+    fn file_history(&self) -> Result<FileHistory<Cow<'_, str>>> {
+        let buckets = self
+            .buckets
+            .iter()
+            .map(|bucket| {
+                bucket
+                    .as_ref()
+                    .map(|report| {
+                        report.file_report(Cow::Owned(
+                            report
+                                .sampled_at
+                                .to_rfc3339_opts(SecondsFormat::AutoSi, false),
+                        ))
+                    })
+                    .transpose()
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(FileHistory {
+            kind: Cow::Borrowed(KIND),
+            schema_version: VERSION,
+            recording_seconds: self.recording_seconds,
+            bucket_seconds: HISTORY_INTERVAL.as_secs(),
+            buckets,
+        })
     }
 }

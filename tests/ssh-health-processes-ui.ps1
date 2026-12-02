@@ -1051,6 +1051,40 @@ try {
     $null = Wait-Until 'the control request compares the histories in supplied order' {
         (Find-Element "Before RSS history${dot}Peak 8.0 MiB") -and (Find-Element "After RSS history${dot}Peak 9.0 MiB")
     }
+    Click-ProcessView 'Swap Before and After memory histories'
+    $null = Wait-Until 'the archive will save the swapped order' { Find-Element $swappedPeak }
+    $historyArchive = Join-Path $State 'portable memory history comparison.json'
+    Click-ProcessView ('Save reopenable memory history comparison' + [char]0x2026)
+    $historyArchiveDialog = Wait-OwnedDialog 'Save SSH process memory history comparison'
+    $null = Wait-Until 'choose the history comparison archive path' {
+        [FixtureDialog]::SetCommonDialogFilename($historyArchiveDialog, $historyArchive) -or
+            [FixtureDialog]::SetFilename($historyArchiveDialog, $historyArchive, 'ssh-process-memory-history-comparison.json')
+    }
+    $null = Wait-Until 'save the history comparison archive' { [FixtureDialog]::ClickButton($historyArchiveDialog, 1) }
+    $null = Wait-Until 'the portable history comparison exists' { [IO.File]::Exists($historyArchive) }
+    $packedHistory = [IO.File]::ReadAllText($historyArchive) | ConvertFrom-Json
+    if ($packedHistory.kind -cne 'w11term-ssh-process-memory-history-comparison-archive' -or
+        $packedHistory.before.name -cne 'process memory comparison after.json' -or
+        $packedHistory.after.name -cne 'process memory with gap.json' -or
+        $null -ne $packedHistory.after.history.buckets[1]) {
+        throw 'The history comparison archive did not keep the displayed order or the sample gap'
+    }
+    foreach ($file in @($gapHistory, $afterHistoryPath)) { [IO.File]::Move($file, "$file.moved") }
+    Click-ProcessView 'Return to diagnostics overview'
+    Click-ProcessView 'Reopen portable memory history comparison.json'
+    $null = Wait-Until 'the archive reopens offline after the recordings move' {
+        (Find-Element $swappedPeak) -and (Find-Element 'process memory with gap.json') -and
+            (Find-Element 'process memory comparison after.json')
+    }
+    Click-ProcessView 'Swap Before and After memory histories'
+    $null = Wait-Until 'the archived histories can still swap' {
+        (Find-Element "Before RSS history${dot}Peak 8.0 MiB") -and (Find-Element "After RSS history${dot}Peak 9.0 MiB")
+    }
+    $archiveReply = Control @('open-diagnostic','--window',"$windowId",'--kind','health-process-memory-history-comparison','--file',$historyArchive)
+    if ($archiveReply.kind -cne 'health-process-memory-history-comparison' -or !$archiveReply.comparison) {
+        throw 'The control reply did not recognize the history comparison archive'
+    }
+    $null = Wait-Until 'opening the archive restores its saved order' { Find-Element $swappedPeak }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Visible text: $((Get-NativeTextLabels) -join ' | ')"
 } finally {

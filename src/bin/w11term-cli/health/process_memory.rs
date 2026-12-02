@@ -15,7 +15,7 @@ pub(crate) const CHECK_VERB: &str = "check-ssh-process-memory";
 pub(crate) const SUMMARY_VERB: &str = "summarize-ssh-process-memory-history";
 pub(crate) const SUMMARY_HELP: &str = "w11term-cli summarize-ssh-process-memory-history FILE [--format json|markdown] [--output-file PATH]";
 pub(crate) const HISTORY_COMPARE_VERB: &str = "compare-ssh-process-memory-histories";
-pub(crate) const HISTORY_COMPARE_HELP: &str = "w11term-cli compare-ssh-process-memory-histories BEFORE AFTER [--format json|markdown] [--output-file PATH]";
+pub(crate) const HISTORY_COMPARE_HELP: &str = "w11term-cli compare-ssh-process-memory-histories (BEFORE AFTER | ARCHIVE) [--format json|markdown | --archive] [--output-file PATH]";
 pub(crate) const CHECK_HELP: &str = concat!(
     "w11term-cli check-ssh-process-memory (BEFORE AFTER | ARCHIVE) [--max-rss-increase-bytes N] ",
     "[--max-pss-increase-bytes N] [--max-cgroup-memory-increase-bytes N] ",
@@ -38,16 +38,22 @@ impl Input<'_> {
     }
 }
 
-fn inputs(args: &[String]) -> Result<(Input<'_>, &[String])> {
+fn inputs<'a>(
+    args: &'a [String],
+    singular: &str,
+    plural: &str,
+) -> Result<(Input<'a>, &'a [String])> {
     let (before, rest) = args
         .split_first()
         .filter(|(path, _)| !path.is_empty() && !path.starts_with("--"))
-        .context("Provide Before and After SSH process memory reports or a comparison archive")?;
+        .with_context(|| {
+            format!("Provide Before and After SSH process memory {plural} or a comparison archive")
+        })?;
     match rest {
         [after, flags @ ..] if !after.starts_with("--") => {
             ensure!(
                 !after.is_empty(),
-                "Provide an After SSH process memory report"
+                "Provide an After SSH process memory {singular}"
             );
             Ok((Input::Files([Path::new(before), Path::new(after)]), flags))
         }
@@ -56,7 +62,7 @@ fn inputs(args: &[String]) -> Result<(Input<'_>, &[String])> {
 }
 
 pub(crate) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<()> {
-    let (input, flags) = inputs(args)?;
+    let (input, flags) = inputs(args, "report", "reports")?;
     let mut flags = flags.iter().peekable();
     let mut format = None;
     let mut output_file = None;
@@ -109,7 +115,7 @@ pub(crate) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
 }
 
 pub(crate) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
-    let (input, flags) = inputs(args)?;
+    let (input, flags) = inputs(args, "report", "reports")?;
     let mut flags = flags.iter().peekable();
     let mut budgets = Vec::<Budget>::new();
     let mut output_file = None;
@@ -159,10 +165,10 @@ pub(crate) fn summarize_history(args: &[String], stdout: &mut dyn Write) -> Resu
         .split_first()
         .filter(|(path, _)| !path.is_empty() && !path.starts_with("--"))
         .context("Provide a saved SSH process memory history")?;
-    let (markdown, output_file) = history_output(flags, SUMMARY_VERB)?;
+    let options = history_output(flags, SUMMARY_VERB)?;
     let history = History::open(Path::new(path))?;
-    offline::write_report(stdout, output_file, |output| {
-        if markdown {
+    offline::write_report(stdout, options.output_file, |output| {
+        if options.markdown {
             history.write_summary_markdown(output)
         } else {
             history.write_summary_json(output)
@@ -171,19 +177,16 @@ pub(crate) fn summarize_history(args: &[String], stdout: &mut dyn Write) -> Resu
 }
 
 pub(crate) fn compare_histories(args: &[String], stdout: &mut dyn Write) -> Result<()> {
-    let [before, after, flags @ ..] = args else {
-        bail!("Provide Before and After SSH process memory histories");
-    };
-    ensure!(
-        [before, after]
-            .into_iter()
-            .all(|path| !path.is_empty() && !path.starts_with("--")),
-        "Provide Before and After SSH process memory histories"
-    );
-    let (markdown, output_file) = history_output(flags, HISTORY_COMPARE_VERB)?;
-    let comparison = HistoryComparison::open([before, after].map(Path::new))?;
-    offline::write_report(stdout, output_file, |output| {
-        if markdown {
+    let (input, flags) = inputs(args, "history", "histories")?;
+    let options = history_output(flags, HISTORY_COMPARE_VERB)?;
+    let comparison = match input {
+        Input::Files(paths) => HistoryComparison::open(paths),
+        Input::Archive(path) => HistoryComparison::open_archive(path),
+    }?;
+    offline::write_report(stdout, options.output_file, |output| {
+        if options.archive {
+            comparison.archive().write(output)
+        } else if options.markdown {
             comparison.write_markdown(output)
         } else {
             comparison.write_json(output)
@@ -191,14 +194,26 @@ pub(crate) fn compare_histories(args: &[String], stdout: &mut dyn Write) -> Resu
     })
 }
 
-fn history_output<'a>(flags: &'a [String], verb: &str) -> Result<(bool, Option<&'a str>)> {
+struct HistoryOutput<'a> {
+    markdown: bool,
+    archive: bool,
+    output_file: Option<&'a str>,
+}
+
+fn history_output<'a>(flags: &'a [String], verb: &str) -> Result<HistoryOutput<'a>> {
     let mut flags = flags.iter().peekable();
     let mut format = None;
     let mut output_file = None;
+    let mut archive = false;
     while let Some(flag) = flags.next() {
         let target = match flag.as_str() {
             "--format" => &mut format,
             "--output-file" => &mut output_file,
+            "--archive" if verb == HISTORY_COMPARE_VERB => {
+                ensure!(!archive, "specify {flag} only once");
+                archive = true;
+                continue;
+            }
             _ => bail!("unknown option {flag} for {verb}"),
         };
         ensure!(target.is_none(), "specify {flag} only once");
@@ -214,5 +229,10 @@ fn history_output<'a>(flags: &'a [String], verb: &str) -> Result<(bool, Option<&
         Some("markdown") => true,
         Some(_) => bail!("--format requires json or markdown"),
     };
-    Ok((markdown, output_file))
+    ensure!(!archive || !markdown, "--archive requires JSON output");
+    Ok(HistoryOutput {
+        markdown,
+        archive,
+        output_file,
+    })
 }

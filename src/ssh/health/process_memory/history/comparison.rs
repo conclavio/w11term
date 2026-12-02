@@ -15,8 +15,12 @@ use std::{
     path::Path,
 };
 
+mod archive;
+pub use archive::Archive;
+pub(crate) use archive::{KIND as ARCHIVE_KIND, MAX_BYTES as ARCHIVE_MAX_BYTES};
+
 pub struct Comparison {
-    histories: [History; 2],
+    archive: Archive,
     same_endpoint: bool,
     pub same_recorded_identity: bool,
     pub metrics: [Metric; 3],
@@ -69,17 +73,32 @@ pub struct Change {
 
 impl Comparison {
     pub fn open([before, after]: [&Path; 2]) -> Result<Self> {
-        Ok(Self::new([
-            History::open(before).context("Opening Before process memory history")?,
-            History::open(after).context("Opening After process memory history")?,
-        ]))
+        Ok(Self::new(Archive {
+            names: [before, after].map(archive::source_name),
+            histories: [
+                History::open(before).context("Opening Before process memory history")?,
+                History::open(after).context("Opening After process memory history")?,
+            ],
+        }))
     }
 
-    fn new(histories: [History; 2]) -> Self {
-        let [before, after] = histories.each_ref().map(History::first_reading);
+    pub fn open_archive(path: &Path) -> Result<Self> {
+        Archive::open(path).map(Self::new)
+    }
+
+    pub fn archive(&self) -> &Archive {
+        &self.archive
+    }
+
+    pub fn names(&self) -> [&str; 2] {
+        self.archive.names.each_ref().map(String::as_str)
+    }
+
+    fn new(archive: Archive) -> Self {
+        let [before, after] = archive.histories.each_ref().map(History::first_reading);
         let same_endpoint = before.endpoint() == after.endpoint();
         let same_recorded_identity = same_endpoint && before.identity() == after.identity();
-        let [before, after] = histories.each_ref().map(History::summary);
+        let [before, after] = archive.histories.each_ref().map(History::summary);
         let metrics = [
             Metric::new(
                 "rss",
@@ -105,7 +124,7 @@ impl Comparison {
         ];
         let cgroups = Group::compare([&before.cgroups, &after.cgroups], same_endpoint);
         Self {
-            histories,
+            archive,
             same_endpoint,
             same_recorded_identity,
             metrics,
@@ -114,11 +133,12 @@ impl Comparison {
     }
 
     pub fn histories(&self) -> [&History; 2] {
-        self.histories.each_ref()
+        self.archive.histories.each_ref()
     }
 
     pub fn swap(&mut self) {
-        self.histories.swap(0, 1);
+        self.archive.histories.swap(0, 1);
+        self.archive.names.swap(0, 1);
         for metric in &mut self.metrics {
             metric.timeline_bytes.swap(0, 1);
             metric.series.swap();
@@ -135,7 +155,7 @@ impl Comparison {
     }
 
     pub fn write_json(&self, mut output: impl Write) -> io::Result<()> {
-        let [before, after] = self.histories.each_ref().map(History::summary);
+        let [before, after] = self.histories().map(History::summary);
         serde_json::to_writer_pretty(
             &mut output,
             &Export {

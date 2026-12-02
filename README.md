@@ -974,6 +974,8 @@ Open a recording via **Diagnostics overview → Open saved diagnostic…**, Rece
 
 Use **Compare saved diagnostics…** to compare two memory recordings offline. The charts align by elapsed time and share a scale for each metric. The comparison shows first, peak, and last values, their changes, and how many samples contributed on each side. Cgroup changes require the same SSH endpoint and exact group path. For automation, use `w11term-cli compare-ssh-process-memory-histories BEFORE AFTER` with JSON or `--format markdown`.
 
+Choose **Save reopenable memory history comparison…** to put both recordings in one file in the displayed order. Reopen it from Diagnostics, Recent files, or `w11term --open-health-process-memory-history-comparison PATH`. The original recordings can move independently.
+
 In **Diagnostics overview**, choose **Compare saved diagnostics…** and select two process memory reports. Expand a group of counters for the Before and After values. **Changes only** hides unchanged rows, and **Swap Before and After memory reports** reverses the comparison. Both samples show their own endpoint, PID, start tick, and time, so you can compare across a restart. Cgroup byte and pressure deltas require matching endpoints and group paths. Local event and reclaim counters are shown as recorded totals.
 
 Run `w11term-cli compare-ssh-process-memory BEFORE AFTER` for the same comparison in JSON. Use `--format markdown` for a readable report or `--changes-only` to skip unchanged counters.

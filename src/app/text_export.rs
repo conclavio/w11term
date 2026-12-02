@@ -107,6 +107,7 @@ pub enum Subject {
     SshHealthSnapshot,
     SshProcessMemory(u32),
     SshProcessMemoryHistory(u32),
+    SshProcessMemoryHistoryComparison,
     SshProcessMemoryComparison,
     SshProcessStorageHistory(u32),
     SshProcessStorageComparison,
@@ -182,6 +183,9 @@ impl Subject {
             Self::SshHealthSnapshot => "SSH Health snapshot".into(),
             Self::SshProcessMemory(_) => "SSH process memory report".into(),
             Self::SshProcessMemoryHistory(_) => "SSH process memory history".into(),
+            Self::SshProcessMemoryHistoryComparison => {
+                "SSH process memory history comparison".into()
+            }
             Self::SshProcessMemoryComparison => "SSH process memory comparison".into(),
             Self::SshProcessStorageHistory(_) => "SSH process storage I/O history".into(),
             Self::SshProcessStorageComparison => "SSH process storage I/O comparison".into(),
@@ -301,6 +305,9 @@ impl Subject {
             Self::SshProcessMemoryHistory(pid) => file_picker::Purpose::SshProcessMemoryHistory(
                 format!("ssh-process-memory-history-{pid}.json"),
             ),
+            Self::SshProcessMemoryHistoryComparison => {
+                file_picker::Purpose::SshProcessMemoryHistoryComparison
+            }
             Self::SshProcessMemoryComparison => file_picker::Purpose::SshProcessMemoryComparison,
             Self::SshProcessStorageHistory(pid) => file_picker::Purpose::SshProcessStorageHistory(
                 format!("ssh-process-storage-{pid}.json"),
@@ -456,6 +463,9 @@ impl TerminalApp {
                     Subject::SshHealthSnapshot => Some(Kind::HealthSnapshot),
                     Subject::SshProcessMemory(_) => Some(Kind::HealthProcessMemory),
                     Subject::SshProcessMemoryHistory(_) => Some(Kind::HealthProcessMemoryHistory),
+                    Subject::SshProcessMemoryHistoryComparison => {
+                        Some(Kind::HealthProcessMemoryHistoryComparison)
+                    }
                     Subject::SshProcessMemoryComparison => {
                         Some(Kind::HealthProcessMemoryComparison)
                     }

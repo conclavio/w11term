@@ -484,6 +484,7 @@ fn artifact_kind(artifact: &Artifact) -> &'static str {
         Kind::HealthProcessHandles => "SSH process handles",
         Kind::HealthProcessMemory => "SSH process memory report",
         Kind::HealthProcessMemoryHistory => "SSH process memory history",
+        Kind::HealthProcessMemoryHistoryComparison => "SSH process memory history comparison",
         Kind::HealthProcessMemoryComparison => "SSH process memory comparison",
         Kind::HealthProcessStorageHistory => "SSH process storage I/O history",
         Kind::HealthProcessStorageComparison => "SSH process storage I/O comparison",
@@ -683,6 +684,7 @@ impl TerminalApp {
             | Kind::HealthProcessHandles
             | Kind::HealthProcessMemory
             | Kind::HealthProcessMemoryHistory
+            | Kind::HealthProcessMemoryHistoryComparison
             | Kind::HealthProcessMemoryComparison
             | Kind::HealthProcessStorageHistory
             | Kind::HealthProcessStorageComparison => self.health.snapshot_ticket(),
@@ -943,6 +945,7 @@ impl TerminalApp {
             | Kind::HealthComparison
             | Kind::HealthHistoryComparison
             | Kind::HealthProcessMemoryComparison
+            | Kind::HealthProcessMemoryHistoryComparison
             | Kind::HealthProcessStorageComparison
             | Kind::HealthLogComparison
             | Kind::HealthLogTimeline => {
@@ -1031,6 +1034,9 @@ impl TerminalApp {
             }
             (Kind::HealthProcessMemoryHistory, [path]) => {
                 self.open_saved_process_memory_history(path.clone(), ctx)
+            }
+            (Kind::HealthProcessMemoryHistoryComparison, [path]) => {
+                self.open_archived_process_memory_history_comparison(path.clone(), ctx)
             }
             (Kind::HealthProcessMemoryComparison, [path]) => {
                 self.open_archived_process_memory_comparison(path.clone(), ctx)
@@ -1387,6 +1393,9 @@ impl TerminalApp {
                 Kind::HealthProcessHandles => "SSH process handle reports",
                 Kind::HealthProcessMemory => "SSH process memory reports",
                 Kind::HealthProcessMemoryHistory => "SSH process memory histories",
+                Kind::HealthProcessMemoryHistoryComparison => {
+                    "SSH process memory history comparisons"
+                }
                 Kind::HealthProcessMemoryComparison => "SSH process memory comparisons",
                 Kind::HealthProcessStorageHistory => "SSH process storage I/O histories",
                 Kind::HealthProcessStorageComparison => "SSH process storage I/O comparisons",

@@ -78,6 +78,7 @@ pub(super) enum Purpose {
     SshProcessHandles(String),
     SshProcessMemory(String),
     SshProcessMemoryHistory(String),
+    SshProcessMemoryHistoryComparison,
     SshProcessMemoryComparison,
     SshProcessStorageHistory(String),
     SshProcessStorageComparison,
@@ -509,6 +510,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             w!("Choose after SSH process memory history"),
                             Some(COMDLG_FILTERSPEC {
                                 pszName: w!("SSH process memory histories"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
+                        Kind::HealthProcessMemoryHistoryComparison => (
+                            w!("Choose SSH process memory history comparison"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("SSH process memory history comparisons"),
                                 pszSpec: w!("*.json"),
                             }),
                         ),
@@ -1226,6 +1234,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshProcessHandles(_)
             | Purpose::SshProcessMemory(_)
             | Purpose::SshProcessMemoryHistory(_)
+            | Purpose::SshProcessMemoryHistoryComparison
             | Purpose::SshProcessMemoryComparison
             | Purpose::SshProcessStorageHistory(_)
             | Purpose::SshProcessStorageComparison
@@ -1348,6 +1357,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::SshProcessMemoryHistory(suggestion) => (
                         w!("Save SSH process memory history"),
                         suggestion.as_str(),
+                        w!("json"),
+                    ),
+                    Purpose::SshProcessMemoryHistoryComparison => (
+                        w!("Save SSH process memory history comparison"),
+                        "ssh-process-memory-history-comparison.json",
                         w!("json"),
                     ),
                     Purpose::SshProcessMemoryComparison => (

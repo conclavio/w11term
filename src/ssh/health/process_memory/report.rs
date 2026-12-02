@@ -80,23 +80,26 @@ impl Report {
         let timestamp = self
             .sampled_at
             .to_rfc3339_opts(SecondsFormat::Millis, false);
-        let file = self.file_report(&timestamp)?;
+        let file = self.file_report(timestamp.as_str())?;
         let data = serde_json::to_vec_pretty(&file)?;
         ensure!(data.len() as u64 <= MAX_BYTES, "{TOO_LARGE}");
         out.write_all(&data)
             .context("Writing the SSH process memory report")
     }
 
-    pub(super) fn file_report<'a>(&'a self, timestamp: &'a str) -> Result<FileReport<&'a str>> {
+    pub(super) fn file_report<'a, Text: From<&'a str>>(
+        &'a self,
+        timestamp: Text,
+    ) -> Result<FileReport<Text>> {
         self.endpoint.validate()?;
         Ok(FileReport {
-            kind: KIND,
+            kind: KIND.into(),
             schema_version: VERSION,
             endpoint: self.endpoint.clone(),
             process: self.process,
             sampled_at: timestamp,
             stale: self.stale,
-            reading: self.memory.probe_output.as_ref(),
+            reading: self.memory.probe_output.as_ref().into(),
         })
     }
 

@@ -297,6 +297,129 @@ fn process_memory_history_comparison_preserves_coverage_and_exact_group_scope() 
 }
 
 #[test]
+fn process_memory_history_archive_reopens_without_the_original_files() {
+    use w11term::{diagnostic_history::Kind, ssh::health::saved::artifact_kind};
+
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    fs::create_dir(dir.join("sources")).unwrap();
+    let before = memory_history(
+        10,
+        &[
+            memory_report(
+                "2026-11-01T01:59:58.123456789-07:00",
+                "VmRSS\t1024\nPss\t0\ncgroup.path\tL3dvcmtlcg==\ncgroup.memory.current\t100",
+            ),
+            Value::Null,
+            memory_report("2026-11-01T01:00:08.500-08:00", "VmRSS\t4096"),
+        ],
+    );
+    let after = memory_history(
+        5,
+        &[
+            memory_report("2026-11-02T01:30:08.500-08:00", "VmRSS\t2048"),
+            memory_report("2026-11-02T01:30:13.500-08:00", "VmRSS\t4096"),
+        ],
+    );
+    let before_file = "sources/quiet baseline.json";
+    let after_file = "sources/after.json";
+    fs::write(dir.join(before_file), before.to_string()).unwrap();
+    fs::write(dir.join(after_file), after.to_string()).unwrap();
+    let compare = |args: &[&str]| run(dir, "compare-ssh-process-memory-histories", args);
+    let expected = compare(&[before_file, after_file]);
+    assert!(expected.status.success(), "{expected:?}");
+    let expected_markdown = compare(&[before_file, after_file, "--format", "markdown"]);
+    assert!(expected_markdown.status.success(), "{expected_markdown:?}");
+    let conflict = compare(&[before_file, after_file, "--archive", "--format", "markdown"]);
+    assert_eq!(conflict.status.code(), Some(1), "{conflict:?}");
+    let archive_file = "portable memory comparison.json";
+    let packed = compare(&[
+        before_file,
+        after_file,
+        "--archive",
+        "--output-file",
+        archive_file,
+    ]);
+    assert!(packed.status.success(), "{packed:?}");
+    let path = dir.join(archive_file);
+    let bundle: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        artifact_kind(&path),
+        Some(Kind::HealthProcessMemoryHistoryComparison)
+    );
+    assert_eq!(bundle["schema_version"], 1);
+    assert_eq!(bundle["before"]["name"], "quiet baseline.json");
+    assert_eq!(bundle["after"]["name"], "after.json");
+    assert_eq!(bundle["before"]["history"], before);
+    assert_eq!(bundle["after"]["history"], after);
+
+    fs::rename(dir.join("sources"), dir.join("relocated")).unwrap();
+    let reopened = compare(&[archive_file]);
+    assert!(reopened.status.success(), "{reopened:?}");
+    assert_eq!(reopened.stdout, expected.stdout);
+    let reopened_markdown = compare(&[archive_file, "--format", "markdown"]);
+    assert!(reopened_markdown.status.success(), "{reopened_markdown:?}");
+    assert_eq!(reopened_markdown.stdout, expected_markdown.stdout);
+    let mut external = bundle.clone();
+    external["before"]["name"] = json!(r"C:\private\quiet baseline.json");
+    fs::write(&path, external.to_string()).unwrap();
+    let repacked = compare(&[archive_file, "--archive"]);
+    assert!(repacked.status.success(), "{repacked:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&repacked.stdout).unwrap(),
+        bundle
+    );
+
+    for (pointer, invalid, error) in [
+        (
+            "/schema_version",
+            json!(2),
+            "Unsupported SSH process memory history comparison archive format",
+        ),
+        (
+            "/after/history/bucket_seconds",
+            json!(6),
+            "embedded After memory history",
+        ),
+        (
+            "/before/history/buckets/2/process/start_time_ticks",
+            json!(777),
+            "mixed process identities",
+        ),
+        (
+            "/after/history/buckets/0/stale",
+            json!(true),
+            "stale readings",
+        ),
+        (
+            "/before/name",
+            json!("x".repeat(4097)),
+            "Invalid memory history name",
+        ),
+    ] {
+        let mut malformed = bundle.clone();
+        *malformed.pointer_mut(pointer).unwrap() = invalid;
+        fs::write(&path, malformed.to_string()).unwrap();
+        let rejected = compare(&[archive_file]);
+        assert_eq!(rejected.status.code(), Some(1), "{pointer}: {rejected:?}");
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains(error),
+            "{pointer}: {rejected:?}"
+        );
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(7 * 1024 * 1024)
+        .unwrap();
+    assert_eq!(artifact_kind(&path), None);
+    let oversized = compare(&[archive_file]);
+    assert_eq!(oversized.status.code(), Some(1), "{oversized:?}");
+    assert!(String::from_utf8_lossy(&oversized.stderr).contains("exceeds its file size limit"));
+}
+
+#[test]
 fn process_memory_archive_keeps_both_readings_after_the_sources_move() {
     let directory = tempfile::tempdir().unwrap();
     let dir = directory.path();

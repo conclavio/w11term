@@ -1,6 +1,7 @@
 use super::*;
+use std::borrow::Cow;
 use w11term::ssh::health::process_memory::history::comparison::{
-    Comparison, Metric, SeriesComparison,
+    Archive, Comparison, Metric, SeriesComparison,
 };
 
 pub(super) const TITLE: &str = "SSH process memory history comparison";
@@ -10,26 +11,47 @@ pub enum Action {
     ExpandGroups(bool),
 }
 
+pub(super) enum Source {
+    Files([PathBuf; 2]),
+    Archive(PathBuf),
+}
+
 pub struct Pair {
-    pub(super) paths: [PathBuf; 2],
+    pub(super) source: Source,
     comparison: Comparison,
     groups_expanded: bool,
 }
 
 impl Pair {
-    pub(super) fn open(paths: [PathBuf; 2]) -> anyhow::Result<Self> {
-        let comparison = Comparison::open(paths.each_ref().map(PathBuf::as_path))?;
+    pub(super) fn open(source: Source) -> anyhow::Result<Self> {
+        let comparison = match &source {
+            Source::Files(paths) => Comparison::open(paths.each_ref().map(PathBuf::as_path)),
+            Source::Archive(path) => Comparison::open_archive(path),
+        }?;
         Ok(Self {
-            paths,
+            source,
             comparison,
             groups_expanded: false,
         })
     }
 
+    pub(super) fn sides(&self) -> Option<[Vec<PathBuf>; 2]> {
+        match &self.source {
+            Source::Files(paths) => Some(paths.each_ref().map(|path| vec![path.clone()])),
+            Source::Archive(_) => None,
+        }
+    }
+
+    pub(super) fn archive(&self) -> &Archive {
+        self.comparison.archive()
+    }
+
     pub(super) fn update(&mut self, action: Action) -> bool {
         match action {
             Action::Swap => {
-                self.paths.swap(0, 1);
+                if let Source::Files(paths) = &mut self.source {
+                    paths.swap(0, 1);
+                }
                 self.comparison.swap();
                 true
             }
@@ -40,29 +62,54 @@ impl Pair {
         }
     }
 
-    pub(super) fn swap_button(&self, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
-        let visit = visit.clone();
-        saved::comparison_button(
-            "Swap Before and After memory histories",
-            "\u{e8ab}",
-            true,
-            ctx.callback(move |_| {
-                dispatch(super::Action::CompareHistories(visit.clone(), Action::Swap))
-            }),
-        )
+    pub(super) fn actions(
+        &self,
+        visit: &Arc<()>,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let swap_visit = visit.clone();
+        let save_visit = visit.clone();
+        StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .children((
+                saved::comparison_button(
+                    "Swap Before and After memory histories",
+                    "\u{e8ab}",
+                    true,
+                    ctx.callback(move |_| {
+                        dispatch(super::Action::CompareHistories(
+                            swap_visit.clone(),
+                            Action::Swap,
+                        ))
+                    }),
+                ),
+                saved::comparison_button(
+                    "Save reopenable memory history comparison…",
+                    "\u{e74e}",
+                    export_idle,
+                    ctx.callback(move |_| {
+                        dispatch(super::Action::SaveComparison(save_visit.clone()))
+                    }),
+                ),
+            ))
     }
 
     pub(super) fn view(&self, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
+        let labels = match &self.source {
+            Source::Files(paths) => paths.each_ref().map(|path| path.to_string_lossy()),
+            Source::Archive(_) => self.comparison.names().map(Cow::Borrowed),
+        };
         let mut rows: Vec<_> = ["Before", "After"]
             .into_iter()
-            .zip(self.paths.iter().zip(self.comparison.histories()))
-            .map(|(label, (path, history))| {
+            .zip(labels.into_iter().zip(self.comparison.histories()))
+            .map(|(label, (source, history))| {
                 let first = history.first_reading();
                 let time = first
                     .sampled_at
                     .with_timezone(&Local)
                     .format("%Y-%m-%d %H:%M:%S %:z");
-                let mut rows = identity_rows(&path.to_string_lossy(), first);
+                let mut rows = identity_rows(&source, first);
                 rows.insert(
                     0,
                     KeyedView::new("side", TextBlock::new().text(label).font_size(14.0)),
@@ -78,6 +125,15 @@ impl Pair {
                 KeyedView::new(label, StackPanel::new().spacing(3.0).keyed_children(rows))
             })
             .collect();
+        if let Source::Archive(path) = &self.source {
+            rows.insert(
+                0,
+                KeyedView::new(
+                    "archive",
+                    caption(&diagnostics::safe_text(&path.to_string_lossy())),
+                ),
+            );
+        }
         if !self.comparison.same_recorded_identity {
             rows.push(KeyedView::new(
                 "identity-change",
