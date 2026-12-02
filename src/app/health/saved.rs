@@ -47,6 +47,7 @@ pub(super) enum ViewState {
     LogComparison(log_comparison::State),
     LogTimeline(log_timeline::State),
     OomComparison(oom_comparison::State),
+    ProcessMemory(process_inspection::review::State),
     ProcessStorageHistory(process_storage_history::State),
     Loading {
         ticket: Arc<()>,
@@ -84,6 +85,7 @@ impl ViewState {
             Self::LogComparison(state) => state.pending(),
             Self::LogTimeline(state) => state.pending(),
             Self::OomComparison(state) => state.pending(),
+            Self::ProcessMemory(state) => state.pending(),
             Self::ProcessStorageHistory(state) => state.pending(),
             Self::Loading { ticket, .. } => Some(ticket.clone()),
             _ => None,
@@ -99,6 +101,7 @@ impl ViewState {
             Self::LogComparison(_) => return log_comparison::TITLE,
             Self::LogTimeline(_) => return log_timeline::TITLE,
             Self::OomComparison(_) => return oom_comparison::TITLE,
+            Self::ProcessMemory(state) => return state.title(),
             Self::ProcessStorageHistory(state) => return state.title(),
             Self::Loading { comparison, .. } | Self::Failed { comparison, .. } => *comparison,
             Self::Ready { loaded, .. } => loaded.document.after.is_some(),
@@ -130,6 +133,9 @@ impl ViewState {
         if let Self::OomComparison(state) = self {
             return state.view(export_idle, ctx);
         }
+        if let Self::ProcessMemory(state) = self {
+            return state.view(ctx);
+        }
         if let Self::ProcessStorageHistory(state) = self {
             return state.view(export_idle, session, ctx);
         }
@@ -143,6 +149,7 @@ impl ViewState {
             | Self::LogComparison(_)
             | Self::LogTimeline(_)
             | Self::OomComparison(_)
+            | Self::ProcessMemory(_)
             | Self::ProcessStorageHistory(_) => unreachable!(),
             Self::Loading { .. } => caption("Opening saved SSH Health data…").into(),
             Self::Failed { error, .. } => caption(&document::display(error)).into(),

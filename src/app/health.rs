@@ -61,6 +61,7 @@ pub enum Action {
     Processes(process_list::Action),
     ProcessHandles(process_handles::Action),
     ProcessInspection(process_inspection::Action),
+    SavedProcessMemory(process_inspection::review::Action),
     SavedProcessStorageLoaded(
         Arc<()>,
         Result<Option<Box<process_storage_history::Loaded>>, String>,
@@ -792,6 +793,7 @@ impl TerminalApp {
             {
                 self.process_inspection_action(action, ctx);
             }
+            Action::SavedProcessMemory(action) => self.process_memory_review_action(action, ctx),
             Action::SavedProcessStorageLoaded(ticket, result) => {
                 self.saved_process_storage_history_loaded(ticket, result, ctx);
             }
@@ -1174,7 +1176,7 @@ impl TerminalApp {
                         if let Some(handles) = handles {
                             handles.export_menu(can_export, ctx)
                         } else if let Some(tool) = process_tool {
-                            tool.watch_buttons(&health.recording, can_export, ctx)
+                            tool.header_buttons(&health.recording, can_export, ctx)
                         } else {
                             inventory.map_or_else(
                                 || {

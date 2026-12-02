@@ -105,6 +105,7 @@ pub enum Subject {
     SshLogTimelineBundle,
     SshOomEvidence,
     SshHealthSnapshot,
+    SshProcessMemory(u32),
     SshProcessStorageHistory(u32),
     SshProcessStorageComparison,
     SshProcessStorageBudget,
@@ -177,6 +178,7 @@ impl Subject {
             Self::SshLogTimelineBundle => "portable SSH log timeline".into(),
             Self::SshOomEvidence => "SSH OOM evidence bundle".into(),
             Self::SshHealthSnapshot => "SSH Health snapshot".into(),
+            Self::SshProcessMemory(_) => "SSH process memory report".into(),
             Self::SshProcessStorageHistory(_) => "SSH process storage I/O history".into(),
             Self::SshProcessStorageComparison => "SSH process storage I/O comparison".into(),
             Self::SshProcessStorageBudget => "SSH process storage I/O budget report".into(),
@@ -289,6 +291,9 @@ impl Subject {
             Self::SshLogTimelineBundle => file_picker::Purpose::SshLogTimelineBundle,
             Self::SshOomEvidence => file_picker::Purpose::SshOomEvidence,
             Self::SshHealthSnapshot => file_picker::Purpose::SshHealthSnapshot,
+            Self::SshProcessMemory(pid) => {
+                file_picker::Purpose::SshProcessMemory(format!("ssh-process-memory-{pid}.json"))
+            }
             Self::SshProcessStorageHistory(pid) => file_picker::Purpose::SshProcessStorageHistory(
                 format!("ssh-process-storage-{pid}.json"),
             ),
@@ -441,6 +446,7 @@ impl TerminalApp {
                 use w11term::diagnostic_history::Kind;
                 let artifact = match subject {
                     Subject::SshHealthSnapshot => Some(Kind::HealthSnapshot),
+                    Subject::SshProcessMemory(_) => Some(Kind::HealthProcessMemory),
                     Subject::SshProcessStorageHistory(_) => Some(Kind::HealthProcessStorageHistory),
                     Subject::SshProcessStorageComparison => {
                         Some(Kind::HealthProcessStorageComparison)

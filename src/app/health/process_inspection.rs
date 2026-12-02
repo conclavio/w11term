@@ -4,13 +4,19 @@ use std::{cmp::Ordering, num::NonZeroU32};
 use w11term::ssh::health::{
     Target,
     process_io::{IoSnapshot, StorageSample},
-    process_memory::{CgroupMemory, LimitMargin, MemoryValue, ParentCoverage, ProcessMemory},
+    process_memory::{
+        CgroupMemory, LimitMargin, MemoryValue, ParentCoverage, ProcessMemory,
+        report::Report as MemoryReport,
+    },
     process_threads::ThreadSnapshot,
 };
 
 mod io;
+pub(super) mod review;
 mod threads;
 mod watch;
+
+const SAVE_MEMORY: &str = "Save process memory report…";
 
 #[derive(Clone, Copy)]
 pub enum Kind {
@@ -37,12 +43,14 @@ impl Kind {
         match self {
             Self::Memory => target
                 .process_memory_blocking(pid, started, canceled)
+                .map(Arc::new)
                 .map(Details::Memory),
             Self::Threads => target
                 .process_threads_blocking(pid, started, canceled)
                 .map(Details::Threads),
             Self::Io => target
                 .process_io_blocking(pid, started, canceled)
+                .map(Box::new)
                 .map(Details::Io),
         }
     }
@@ -60,6 +68,7 @@ pub enum Action {
     Back(Arc<()>),
     Refresh(Arc<()>),
     ExpandMemory(Arc<()>, MemorySection, bool),
+    SaveMemory(Arc<()>),
     Filter(Arc<()>, String),
     Page(Arc<()>, usize),
     WatchStorage(Arc<()>, bool),
@@ -74,9 +83,9 @@ pub struct Reading {
 }
 
 enum Details {
-    Memory(ProcessMemory),
+    Memory(Arc<ProcessMemory>),
     Threads(ThreadSnapshot),
-    Io(IoSnapshot),
+    Io(Box<IoSnapshot>),
 }
 
 struct Pending {
@@ -167,17 +176,30 @@ impl Browser {
         .then_some((self.source, self.identity.0, self.identity.1))
     }
 
-    pub(super) fn watch_buttons(
+    pub(super) fn header_buttons(
         &self,
         recording: &recording::State,
         export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        if matches!(self.kind, Kind::Io) {
-            let record = recording.process_button(&self.visit, ctx);
-            self.watch.buttons(&self.visit, record, export_idle, ctx)
-        } else {
-            View::empty()
+        match self.kind {
+            Kind::Io => {
+                let record = recording.process_button(&self.visit, ctx);
+                self.watch.buttons(&self.visit, record, export_idle, ctx)
+            }
+            Kind::Memory if self.reading.is_some() => {
+                let visit = self.visit.clone();
+                title_tools::button(SAVE_MEMORY)
+                    .grid_column(1)
+                    .is_enabled(export_idle)
+                    .on_click(ctx.callback(move |_| dispatch(Action::SaveMemory(visit.clone()))))
+                    .content(
+                        FontIcon::new()
+                            .glyph("\u{e74e}")
+                            .tooltip_with(title_tools::below(SAVE_MEMORY)),
+                    )
+            }
+            _ => View::empty(),
         }
     }
 
@@ -216,33 +238,15 @@ impl Browser {
             views.extend(self.watch.view());
         }
         if let Some(reading) = &self.reading {
-            views.push(KeyedView::new(
-                "sample-time",
-                caption(&format!(
-                    "Sampled · {}",
-                    reading
-                        .sampled_at
-                        .with_timezone(&Local)
-                        .format("%Y-%m-%d %H:%M:%S %:z")
-                )),
-            ));
+            views.push(sample_time(reading.sampled_at));
             match &reading.details {
                 Details::Memory(counters) => {
-                    views.extend(section(
-                        "Resident memory",
-                        counters
-                            .resident()
-                            .map(|(label, value)| (label, bytes(value))),
-                        "Resident memory counters unavailable",
-                    ));
-                    views.extend(section(
-                        "Proportional and private memory",
-                        counters
-                            .rollup()
-                            .map(|(label, value)| (label, bytes(value))),
-                        "Proportional memory unavailable",
-                    ));
-                    views.push(self.memory_cgroup(counters.cgroup.as_deref(), ctx));
+                    views.extend(memory_rows(counters, self.memory_expanded, |section| {
+                        let visit = self.visit.clone();
+                        ctx.callback(move |expanded| {
+                            dispatch(Action::ExpandMemory(visit.clone(), section, expanded))
+                        })
+                    }));
                 }
                 Details::Threads(threads) => views.extend(self.thread_rows(threads, ctx)),
                 Details::Io(snapshot) => views.extend(io::rows(snapshot)),
@@ -250,51 +254,81 @@ impl Browser {
         }
         views
     }
-    fn memory_cgroup(
-        &self,
-        cgroup: Option<&CgroupMemory>,
-        ctx: &ViewContext<TerminalApp>,
-    ) -> KeyedView {
-        const TITLE: &str = "Cgroup v2 memory";
-        let Some(cgroup) = cgroup else {
-            return KeyedView::new("cgroup", caption("Cgroup v2 memory unavailable"));
-        };
-        let expanded = |section: MemorySection| self.memory_expanded[section as usize];
-        let change = |section| {
-            let visit = self.visit.clone();
-            ctx.callback(move |expanded| {
-                dispatch(Action::ExpandMemory(visit.clone(), section, expanded))
-            })
-        };
-        let path = cgroup_path(&cgroup.path);
-        let body = if expanded(MemorySection::Cgroup) {
-            let breakdown = cgroup_breakdown(
-                cgroup,
-                expanded(MemorySection::Breakdown),
-                change(MemorySection::Breakdown),
-            );
-            let parents = cgroup_parents(
-                cgroup,
-                expanded(MemorySection::Parents),
-                change(MemorySection::Parents),
-            );
-            memory_cgroup_rows(cgroup, breakdown, parents)
-        } else {
-            View::empty()
-        };
-        KeyedView::new(
-            "cgroup",
-            Expander::new()
-                .automation_name(TITLE)
-                .horizontal_alignment(HorizontalAlignment::Stretch)
-                .is_expanded(expanded(MemorySection::Cgroup))
-                .on_is_expanded_changed(change(MemorySection::Cgroup))
-                .slots([
-                    SlotView::new(ExpanderSlot::Header, detail(TITLE, &path)),
-                    SlotView::new(ExpanderSlot::Content, body),
-                ]),
-        )
-    }
+}
+
+fn sample_time(sampled_at: DateTime<FixedOffset>) -> KeyedView {
+    KeyedView::new(
+        "sample-time",
+        caption(&format!(
+            "Sampled · {}",
+            sampled_at
+                .with_timezone(&Local)
+                .format("%Y-%m-%d %H:%M:%S %:z")
+        )),
+    )
+}
+
+fn memory_rows(
+    counters: &ProcessMemory,
+    sections: [bool; 3],
+    change: impl Fn(MemorySection) -> Callback<bool>,
+) -> Vec<KeyedView> {
+    let mut rows = section(
+        "Resident memory",
+        counters
+            .resident()
+            .map(|(label, value)| (label, bytes(value))),
+        "Resident memory counters unavailable",
+    );
+    rows.extend(section(
+        "Proportional and private memory",
+        counters
+            .rollup()
+            .map(|(label, value)| (label, bytes(value))),
+        "Proportional memory unavailable",
+    ));
+    rows.push(memory_cgroup(counters.cgroup.as_deref(), sections, change));
+    rows
+}
+
+fn memory_cgroup(
+    cgroup: Option<&CgroupMemory>,
+    sections: [bool; 3],
+    change: impl Fn(MemorySection) -> Callback<bool>,
+) -> KeyedView {
+    const TITLE: &str = "Cgroup v2 memory";
+    let Some(cgroup) = cgroup else {
+        return KeyedView::new("cgroup", caption("Cgroup v2 memory unavailable"));
+    };
+    let expanded = |section: MemorySection| sections[section as usize];
+    let path = cgroup_path(&cgroup.path);
+    let body = if expanded(MemorySection::Cgroup) {
+        let breakdown = cgroup_breakdown(
+            cgroup,
+            expanded(MemorySection::Breakdown),
+            change(MemorySection::Breakdown),
+        );
+        let parents = cgroup_parents(
+            cgroup,
+            expanded(MemorySection::Parents),
+            change(MemorySection::Parents),
+        );
+        memory_cgroup_rows(cgroup, breakdown, parents)
+    } else {
+        View::empty()
+    };
+    KeyedView::new(
+        "cgroup",
+        Expander::new()
+            .automation_name(TITLE)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .is_expanded(expanded(MemorySection::Cgroup))
+            .on_is_expanded_changed(change(MemorySection::Cgroup))
+            .slots([
+                SlotView::new(ExpanderSlot::Header, detail(TITLE, &path)),
+                SlotView::new(ExpanderSlot::Content, body),
+            ]),
+    )
 }
 
 fn cgroup_path(raw: &[u8]) -> String {
@@ -525,6 +559,9 @@ impl TerminalApp {
             {
                 inspection.memory_expanded[section as usize] = expanded;
             }
+            Action::SaveMemory(visit) if Arc::ptr_eq(&inspection.visit, &visit) => {
+                self.save_process_memory(ctx);
+            }
             Action::Filter(visit, query)
                 if Arc::ptr_eq(&inspection.visit, &visit) && inspection.query != query =>
             {
@@ -557,6 +594,43 @@ impl TerminalApp {
             }
             _ => {}
         }
+    }
+
+    fn save_process_memory(&mut self, ctx: &ComponentContext<Self>) {
+        if self.export.pending.is_some() {
+            return;
+        }
+        let Some(inspection) = &self.health.process_inspection else {
+            return;
+        };
+        let Some(Reading {
+            details: Details::Memory(memory),
+            sampled_at,
+        }) = inspection.reading.as_deref()
+        else {
+            return;
+        };
+        let source = inspection.source;
+        let Some(link) = self
+            .health_log_session()
+            .filter(|session| session.pane_id == source.pane)
+            .and_then(|session| session.ssh_connection_at(source.generation))
+        else {
+            return;
+        };
+        let (host, user, port, _) = link.verified_endpoint();
+        let report = MemoryReport::new(
+            (host, user, port),
+            inspection.identity,
+            *sampled_at,
+            inspection.error.is_some(),
+            memory.clone(),
+        );
+        self.begin_text_export(
+            text_export::Subject::SshProcessMemory(inspection.identity.0.get()),
+            move |file| report.write(file).map_err(std::io::Error::other),
+            ctx,
+        );
     }
 
     fn load_process_inspection(&mut self, ctx: &ComponentContext<Self>) {

@@ -76,6 +76,7 @@ pub(super) enum Purpose {
     SshOomEvidence,
     SshHealthSnapshot,
     SshProcessHandles(String),
+    SshProcessMemory(String),
     SshProcessStorageHistory(String),
     SshProcessStorageComparison,
     SshProcessStorageBudget,
@@ -492,6 +493,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             w!("Choose after SSH process handles"),
                             Some(COMDLG_FILTERSPEC {
                                 pszName: w!("SSH process handle reports"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
+                        Kind::HealthProcessMemory => (
+                            w!("Choose SSH process memory report"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("SSH process memory reports"),
                                 pszSpec: w!("*.json"),
                             }),
                         ),
@@ -1200,6 +1208,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshOomEvidence
             | Purpose::SshHealthSnapshot
             | Purpose::SshProcessHandles(_)
+            | Purpose::SshProcessMemory(_)
             | Purpose::SshProcessStorageHistory(_)
             | Purpose::SshProcessStorageComparison
             | Purpose::SshProcessStorageBudget
@@ -1310,6 +1319,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     ),
                     Purpose::SshProcessHandles(suggestion) => (
                         w!("Save SSH process handles"),
+                        suggestion.as_str(),
+                        w!("json"),
+                    ),
+                    Purpose::SshProcessMemory(suggestion) => (
+                        w!("Save SSH process memory report"),
                         suggestion.as_str(),
                         w!("json"),
                     ),

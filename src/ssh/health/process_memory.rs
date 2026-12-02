@@ -9,8 +9,10 @@ const PROBE: &str = concat!(
     include_str!("../health-process-cgroup.sh"),
     include_str!("../health-process-memory.sh"),
 );
+const MAX_PROBE_BYTES: usize = 32 * 1024;
 
 mod cgroup;
+pub mod report;
 pub use cgroup::{CgroupMemory, LimitMargin, MemoryValue, ParentCoverage};
 const RESIDENT: [(&str, &str); 6] = [
     ("VmRSS", "Resident (RSS)"),
@@ -30,11 +32,11 @@ const PROPORTIONAL: [(&str, &str); 7] = [
     ("SwapPss", "Proportional swap"),
 ];
 
-#[derive(Default)]
 pub struct ProcessMemory {
     resident: [Option<u64>; RESIDENT.len()],
     rollup: [Option<u64>; PROPORTIONAL.len()],
     pub cgroup: Option<Box<CgroupMemory>>,
+    probe_output: Box<str>,
 }
 
 impl ProcessMemory {
@@ -72,7 +74,7 @@ impl Target {
             "SSH process memory",
             command,
             Duration::from_secs(7),
-            32 * 1024,
+            MAX_PROBE_BYTES,
             cancel,
         )?;
         parse(&output)
@@ -80,11 +82,21 @@ impl Target {
 }
 
 fn parse(raw: &[u8]) -> Result<ProcessMemory> {
-    let body = std::str::from_utf8(raw)?
+    ensure!(
+        raw.len() <= MAX_PROBE_BYTES,
+        "Process memory reading exceeds 32 KiB"
+    );
+    let output = std::str::from_utf8(raw)?;
+    let body = output
         .strip_prefix("w11term-health-process-memory-v1\n")
         .and_then(|body| body.strip_suffix("\nend\n"))
         .context("Invalid process memory response")?;
-    let mut memory = ProcessMemory::default();
+    let mut memory = ProcessMemory {
+        resident: [None; RESIDENT.len()],
+        rollup: [None; PROPORTIONAL.len()],
+        cgroup: None,
+        probe_output: output.into(),
+    };
     for line in body.lines().filter(|line| !line.is_empty()) {
         let (field, value) = line
             .split_once('\t')

@@ -337,7 +337,24 @@ try {
     }
     Set-NativeExpansion 'Parent cgroup limits' $false
     Set-NativeExpansion 'Cgroup v2 memory' $false
+    $memoryPath = Join-Path $State 'process-memory.json'
+    Click-ProcessView ('Save process memory report' + [char]0x2026)
+    $memoryDialog = Wait-OwnedDialog 'Save SSH process memory report'
     [IO.File]::WriteAllText($memoryMode, 'resident')
+    $null = Wait-Until 'enter the process memory report filename' {
+        [FixtureDialog]::SetCommonDialogFilename($memoryDialog, $memoryPath) -or
+            [FixtureDialog]::SetFilename($memoryDialog, $memoryPath, 'ssh-process-memory-42.json')
+    }
+    $null = Wait-Until 'save the process memory report' { [FixtureDialog]::ClickButton($memoryDialog, 1) }
+    $null = Wait-Until 'process memory report was committed' { [IO.File]::Exists($memoryPath) }
+    $memoryReport = [IO.File]::ReadAllText($memoryPath) | ConvertFrom-Json
+    Assert-WindowsSampleTime $memoryReport.sampled_at
+    $memoryTime = [DateTimeOffset]::Parse($memoryReport.sampled_at).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz')
+    if ($memoryReport.kind -cne 'w11term-ssh-process-memory' -or $memoryReport.schema_version -ne 1 -or
+        $memoryReport.process.pid -ne 42 -or $memoryReport.process.start_time_ticks -ne 7 -or
+        $memoryReport.stale -or !(Find-Element "Sampled${dot}$memoryTime")) {
+        throw 'The memory report did not keep the visible process identity and sample time'
+    }
     Click-ProcessView 'Refresh process memory'
     $null = Wait-Until 'resident counters remain usable when the proportional rollup is unavailable' {
         (Find-Element '8.0 MiB') -and (Find-Element 'Proportional memory unavailable') -and
@@ -685,6 +702,22 @@ try {
             (Find-Element "FD 11${dot}Removed") -and
             (Find-Element "Before descriptor count history${dot}Peak 9") -and
             (Find-Element "After descriptor count history${dot}Peak 7")
+    }
+
+    $openedMemory = Control @('open-diagnostic','--window',"$windowId",'--kind','health-process-memory','--file',$memoryPath)
+    if ($openedMemory.comparison) { throw 'The memory report was opened as a comparison' }
+    $null = Wait-Until 'saved process memory reopens offline with the original sample and counters' {
+        (Find-Element 'Saved SSH process memory') -and (Find-Element "PID 42${dot}Start tick 7") -and
+            (Find-Element "Sampled${dot}$memoryTime") -and (Find-Element '4.0 MiB') -and
+            (Find-Element '1.5 MiB') -and !(Find-Element '8.0 MiB') -and
+            !(Find-Element 'Refresh process memory' $button)
+    }
+    Expand-ProcessView 'Cgroup v2 memory'
+    Expand-ProcessView 'Group memory breakdown'
+    $null = Wait-Until 'saved memory retains unlimited, zero, group pressure, parent limits and reclaim' {
+        (Find-Element 'Unlimited') -and (Find-Element '7.0 MiB') -and (Find-Element 'Major page faults') -and
+            (Find-Element "10 s 0.00%${dot}1 min 0.00%${dot}5 min 0.00%") -and
+            (Find-Element "Tightest visible parent cap 32.0 MiB${dot}/system.slice")
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Visible text: $((Get-NativeTextLabels) -join ' | ')"
