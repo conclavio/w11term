@@ -2,12 +2,20 @@ use super::{text_draft::TextDraft, *};
 use crate::app::text_diff::Difference;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{fs, io::Write, os::windows::fs::MetadataExt, process::Stdio};
+use std::{
+    fs,
+    io::{ErrorKind, Write},
+    os::windows::fs::MetadataExt,
+    process::Stdio,
+    time::SystemTime,
+};
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 const RECOVERY_VERSION: u8 = 1;
 const RECOVERY_RECORD: &str = "recovery.json";
 const WORK_DIRECTORY: &str = "work";
+const COPY_SCAN_LIMIT: usize = 1024;
+const COPY_DISPLAY_LIMIT: usize = 64;
 
 pub struct Review {
     pub(super) draft: TextDraft,
@@ -79,6 +87,7 @@ impl Review {
 #[derive(Clone)]
 pub enum Update {
     Opened(PathBuf),
+    Listed(Arc<Catalog>),
     Reviewed { copy: PathBuf, review: Arc<Review> },
     Cancelled,
 }
@@ -86,6 +95,45 @@ pub enum Update {
 pub(super) struct Recovery {
     directory: PathBuf,
     record: RecoveryRecord,
+}
+
+#[derive(Default)]
+pub struct Catalog {
+    pub(super) copies: Vec<CopyEntry>,
+    pub(super) limited: bool,
+}
+
+pub(super) struct CopyEntry {
+    pub(super) path: PathBuf,
+    pub(super) matches_original: bool,
+    pub(super) label: String,
+    modified: Option<SystemTime>,
+}
+
+impl CopyEntry {
+    fn from_metadata(path: PathBuf, meta: &fs::Metadata, matches_original: bool) -> Self {
+        let modified = meta.modified().ok();
+        let time = modified.map_or_else(
+            || "Modification time unavailable".into(),
+            |time| {
+                chrono::DateTime::<chrono::Local>::from(time)
+                    .format("%Y-%m-%d %H:%M:%S %:z")
+                    .to_string()
+            },
+        );
+        let size = w11term::diagnostic_text::bytes(meta.len());
+        let label = if matches_original {
+            format!("{time} · {size}")
+        } else {
+            format!("{time} · {size} · Remote file changed")
+        };
+        Self {
+            path,
+            matches_original,
+            label,
+            modified,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -167,18 +215,64 @@ impl Recovery {
         else {
             return Ok(Update::Cancelled);
         };
-        let review = self.read(&copy.path, original)?;
+        self.review(copy.path, original)
+    }
+
+    pub(super) fn review(self, copy: PathBuf, original: &str) -> Result<Update> {
+        let review = self.read(&copy, original)?;
         Ok(Update::Reviewed {
-            copy: copy.path,
+            copy,
             review: Arc::new(review),
         })
     }
 
+    pub(super) fn catalog(&self) -> Result<Catalog> {
+        let meta = match fs::symlink_metadata(&self.directory) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Catalog::default()),
+            Err(error) => return Err(error).context("Reading the local working-copy directory"),
+        };
+        ensure!(
+            meta.is_dir() && !reparse_point(&meta),
+            "The local editor working directory must be a regular directory"
+        );
+        let mut catalog = Catalog::default();
+        for (index, entry) in fs::read_dir(&self.directory)?.enumerate() {
+            if index == COPY_SCAN_LIMIT {
+                catalog.limited = true;
+                break;
+            }
+            let Ok(entry) = entry else { continue };
+            let draft = entry.path();
+            let Ok(record) = self.registered_record(&draft) else {
+                continue;
+            };
+            let path = draft.join(WORK_DIRECTORY).join(&record.filename);
+            if let Ok(meta) = fs::symlink_metadata(&path)
+                && meta.is_file()
+                && !reparse_point(&meta)
+            {
+                let matches_original = record.original_sha256 == self.record.original_sha256;
+                catalog
+                    .copies
+                    .push(CopyEntry::from_metadata(path, &meta, matches_original));
+            }
+        }
+        catalog.copies.sort_unstable_by(|a, b| {
+            b.modified
+                .cmp(&a.modified)
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        catalog.limited |= catalog.copies.len() > COPY_DISPLAY_LIMIT;
+        catalog.copies.truncate(COPY_DISPLAY_LIMIT);
+        Ok(catalog)
+    }
+
     fn read(&self, path: &Path, original: &str) -> Result<Review> {
-        let (work, draft) = path
+        let draft = path
             .parent()
             .filter(|work| work.ends_with(WORK_DIRECTORY))
-            .and_then(|work| work.parent().map(|draft| (work, draft)))
+            .and_then(Path::parent)
             .context("Choose a VS Code working copy created for this SSH file")?;
         let registered = draft
             .parent()
@@ -186,7 +280,23 @@ impl Recovery {
             .zip(fs::canonicalize(&self.directory).ok())
             .is_some_and(|(parent, directory)| parent == directory);
         ensure!(
-            registered && regular_directory(draft) && regular_directory(work),
+            registered
+                && path
+                    .file_name()
+                    .is_some_and(|name| name == self.record.filename.as_str()),
+            "Choose a VS Code working copy created for this SSH file"
+        );
+        let record = self.registered_record(draft)?;
+        ensure!(
+            record.original_sha256 == self.record.original_sha256,
+            "The remote file changed since this copy was created. Open the local copy in VS Code to merge your edits manually."
+        );
+        Review::read(path, TextDraft::new(original), original)
+    }
+
+    fn registered_record(&self, draft: &Path) -> Result<RecoveryRecord> {
+        ensure!(
+            regular_directory(draft) && regular_directory(&draft.join(WORK_DIRECTORY)),
             "Choose a VS Code working copy created for this SSH file"
         );
         let record = w11term::sftp::local_preview_text(
@@ -199,24 +309,19 @@ impl Recovery {
         ensure!(
             record.version == RECOVERY_VERSION
                 && record.target_sha256 == self.record.target_sha256
-                && record.filename == self.record.filename
-                && path
-                    .file_name()
-                    .is_some_and(|name| name == record.filename.as_str()),
+                && record.filename == self.record.filename,
             "Choose a VS Code working copy created for this SSH file"
         );
-        ensure!(
-            record.original_sha256 == self.record.original_sha256,
-            "The remote file changed since this copy was created. Open the local copy in VS Code to merge your edits manually."
-        );
-        Review::read(path, TextDraft::new(original), original)
+        Ok(record)
     }
 }
 
 fn regular_directory(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|meta| {
-        meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
-    })
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !reparse_point(&meta))
+}
+
+fn reparse_point(meta: &fs::Metadata) -> bool {
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
 }
 
 fn sha256(bytes: &[u8]) -> String {
@@ -397,6 +502,50 @@ mod tests {
         let wrong_filename = path.with_file_name("other.txt");
         fs::copy(&path, &wrong_filename)?;
         assert!(target.read(&wrong_filename, original).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn lists_registered_copies_by_modification_time_and_marks_changed_baselines() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let peer = peer("server", "alice", 22, "SHA256:key")?;
+        let target = |original: &str| {
+            Recovery::new(
+                data.path(),
+                &peer,
+                "/project/file.txt",
+                "file.txt",
+                original,
+            )
+        };
+        let current = target("current")?;
+        assert!(current.catalog()?.copies.is_empty());
+        let (_older, older) = current.create("older edit")?;
+        let (_newer, newer) = target("earlier baseline")?.create("newer edit")?;
+        let earlier = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        for (path, time) in [
+            (&older, earlier),
+            (&newer, earlier + Duration::from_secs(60)),
+        ] {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(path)?
+                .set_modified(time)?;
+        }
+        let (unregistered, _) = current.create("unregistered edit")?;
+        fs::remove_file(unregistered.path().join(RECOVERY_RECORD))?;
+        let (_missing, missing) = current.create("deleted copy")?;
+        fs::remove_file(missing)?;
+
+        let catalog = current.catalog()?;
+        assert!(!catalog.limited);
+        assert_eq!(catalog.copies.len(), 2);
+        assert_eq!(catalog.copies[0].path, newer);
+        assert_eq!(catalog.copies[1].path, older);
+        assert!(!catalog.copies[0].matches_original);
+        assert!(catalog.copies[0].label.ends_with("Remote file changed"));
+        assert!(catalog.copies[1].matches_original);
+        assert!(catalog.copies[1].label.ends_with("10 B"));
         Ok(())
     }
 }

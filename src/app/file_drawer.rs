@@ -4101,6 +4101,7 @@ impl TerminalApp {
                     serial,
                     action @ (editor::Action::OpenCode
                     | editor::Action::RecoverCode
+                    | editor::Action::BrowseCodeCopy
                     | editor::Action::ReviewCode),
                 ) => {
                     if may_open_dialog {

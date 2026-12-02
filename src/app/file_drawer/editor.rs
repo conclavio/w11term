@@ -26,6 +26,10 @@ enum Mode {
     SaveAs(String),
     ConfirmDiscard,
     External,
+    Recovery {
+        catalog: Arc<vscode::Catalog>,
+        selected: Option<usize>,
+    },
     Review(Arc<vscode::Review>),
 }
 
@@ -37,6 +41,8 @@ pub enum Action {
     SaveAs,
     OpenCode,
     RecoverCode,
+    SelectCodeCopy(Arc<vscode::Catalog>, usize),
+    BrowseCodeCopy,
     ReviewCode,
     UploadCode,
     UseCodeInEditor,
@@ -212,21 +218,86 @@ impl Editor {
         };
         let available = !self.saving && self.work_pending.is_none();
         let writable = self.multiline_ready && self.generation == generation && available;
-        let mut fields =
-            vec![
+        let mut fields = vec![
             KeyedView::new(
                 "path",
                 TextBlock::new()
                     .text(&self.parent)
                     .text_wrapping(TextWrapping::Wrap),
             ),
-            KeyedView::new("document", match &self.mode {
-                Mode::External => TextBlock::new()
-                    .text("Save the working copy in VS Code, then review the saved changes here.")
-                    .text_wrapping(TextWrapping::Wrap).into(),
-                Mode::Review(review) => review.view(),
-                _ => input().clone(),
-            }),
+            KeyedView::new(
+                "document",
+                match &self.mode {
+                    Mode::External => TextBlock::new()
+                        .text(
+                            "Save the working copy in VS Code, then review the saved changes here.",
+                        )
+                        .text_wrapping(TextWrapping::Wrap)
+                        .into(),
+                    Mode::Recovery { catalog, selected } => {
+                        let mut content = Vec::new();
+                        if catalog.copies.is_empty() {
+                            content.push(KeyedView::new(
+                                "empty",
+                                TextBlock::new()
+                                    .text("No saved VS Code copies found for this file."),
+                            ));
+                        } else {
+                            let source = catalog.clone();
+                            content.push(KeyedView::new(
+                                "copies",
+                                ComboBox::new()
+                                    .automation_name("Saved VS Code copies")
+                                    .placeholder_text("Choose a saved copy")
+                                    .items_source(
+                                        catalog.copies.iter().map(|copy| copy.label.as_str()),
+                                    )
+                                    .selected_index(*selected)
+                                    .is_enabled(available)
+                                    .on_selection_changed(context.callback(
+                                        move |index: Option<usize>| {
+                                            index.map_or(Message::ControlIdle, |index| {
+                                                message(Action::SelectCodeCopy(
+                                                    source.clone(),
+                                                    index,
+                                                ))
+                                            })
+                                        },
+                                    )),
+                            ));
+                        }
+                        if let Some(copy) = selected.and_then(|index| catalog.copies.get(index)) {
+                            content.push(KeyedView::new(
+                                "copy-path",
+                                TextBlock::new()
+                                    .automation_name("Saved VS Code copy path")
+                                    .is_text_selection_enabled(true)
+                                    .text_wrapping(TextWrapping::Wrap)
+                                    .text(copy.path.to_string_lossy()),
+                            ));
+                            if !copy.matches_original {
+                                content.push(KeyedView::new(
+                                    "changed",
+                                    TextBlock::new()
+                                        .text("Open the local copy in VS Code to merge your edits.")
+                                        .text_wrapping(TextWrapping::Wrap),
+                                ));
+                            }
+                        }
+                        if catalog.limited {
+                            content.push(KeyedView::new(
+                                "limited",
+                                TextBlock::new()
+                                    .text("Use Browse to open a copy outside this list.")
+                                    .text_wrapping(TextWrapping::Wrap),
+                            ));
+                        }
+                        StackPanel::new().spacing(8.0).keyed_children(content)
+                    }
+                    Mode::Review(review) => review.view(),
+                    _ => input().clone(),
+                },
+            ),
         ];
         if let Some(path) = self
             .working_copy
@@ -307,6 +378,17 @@ impl Editor {
                 button("Open in VS Code", available, Action::OpenCode),
                 button("Back to editor", available, Action::Back),
             ],
+            Mode::Recovery { catalog, selected } => {
+                let can_read = available && self.generation == generation;
+                let can_review = selected
+                    .and_then(|index| catalog.copies.get(index))
+                    .is_some_and(|copy| copy.matches_original);
+                vec![
+                    button("Review copy", can_read && can_review, Action::ReviewCode),
+                    button("Browse…", can_read, Action::BrowseCodeCopy),
+                    button("Back to editor", available, Action::Back),
+                ]
+            }
             Mode::Review(review) => vec![
                 button(
                     "Upload reviewed changes",
@@ -453,7 +535,12 @@ impl FileDrawer {
             .filter(|e| e.open && e.serial == serial)?;
         match action {
             Action::Close => editor.stash(),
-            Action::Mounted if !matches!(editor.mode, Mode::External | Mode::Review(_)) => {
+            Action::Mounted
+                if matches!(
+                    editor.mode,
+                    Mode::Edit | Mode::SaveAs(_) | Mode::ConfirmDiscard
+                ) =>
+            {
                 if !editor.multiline_ready {
                     editor.multiline_ready = true;
                     editor.input.take();
@@ -463,7 +550,10 @@ impl FileDrawer {
             _ if editor.saving || editor.work_pending.is_some() => {}
             Action::Text(text)
                 if editor.multiline_ready
-                    && !matches!(editor.mode, Mode::External | Mode::Review(_)) =>
+                    && matches!(
+                        editor.mode,
+                        Mode::Edit | Mode::SaveAs(_) | Mode::ConfirmDiscard
+                    ) =>
             {
                 editor.draft.edit(&text);
                 editor.native_text.set(Some(text));
@@ -482,11 +572,23 @@ impl FileDrawer {
                 Mode::SaveAs(name) => *name = value,
                 _ => {}
             },
+            Action::SelectCodeCopy(source, index) => {
+                if let Mode::Recovery { catalog, selected } = &mut editor.mode
+                    && Arc::ptr_eq(catalog, &source)
+                    && catalog.copies.get(index).is_some()
+                    && *selected != Some(index)
+                {
+                    *selected = Some(index);
+                    editor.status.clear();
+                }
+            }
             Action::Back if matches!(editor.mode, Mode::Review(_)) => {
                 editor.mode = Mode::External;
                 editor.status.clear();
             }
-            Action::Back if matches!(editor.mode, Mode::External) => editor.return_to_edit(),
+            Action::Back if matches!(editor.mode, Mode::External | Mode::Recovery { .. }) => {
+                editor.return_to_edit();
+            }
             Action::Back => editor.mode = Mode::Edit,
             Action::UseCodeInEditor => {
                 if let Mode::Review(review) = &editor.mode {
@@ -519,6 +621,7 @@ impl FileDrawer {
             | Action::UploadCode
             | Action::OpenCode
             | Action::RecoverCode
+            | Action::BrowseCodeCopy
             | Action::ReviewCode => {}
         }
         None
@@ -567,6 +670,17 @@ impl FileDrawer {
                     return;
                 }
                 let recovery = editor.recovery(session, original);
+                Box::new(move || {
+                    recovery?
+                        .catalog()
+                        .map(|list| vscode::Update::Listed(Arc::new(list)))
+                })
+            }
+            Action::BrowseCodeCopy
+                if matches!(editor.mode, Mode::Recovery { .. })
+                    && editor.generation == self.generation =>
+            {
+                let recovery = editor.recovery(session, original);
                 let owner = crate::input::window()
                     .map(|window| window.0 as usize)
                     .context("Window is not ready");
@@ -587,13 +701,34 @@ impl FileDrawer {
                     })
                 })
             }
+            Action::ReviewCode if editor.generation == self.generation => {
+                let Mode::Recovery {
+                    catalog,
+                    selected: Some(index),
+                } = &editor.mode
+                else {
+                    return;
+                };
+                let Some(copy) = catalog
+                    .copies
+                    .get(*index)
+                    .filter(|copy| copy.matches_original)
+                else {
+                    return;
+                };
+                let path = copy.path.clone();
+                let recovery = editor.recovery(session, original);
+                let original = original.to_owned();
+                Box::new(move || recovery?.review(path, &original))
+            }
             _ => return,
         };
         let ticket = Arc::new(());
         let id = editor.id;
         editor.work_pending = Some(ticket.clone());
         editor.status = match action {
-            Action::RecoverCode => "Choosing a local working copy…",
+            Action::RecoverCode => "Finding saved working copies…",
+            Action::BrowseCodeCopy => "Choosing a local working copy…",
             Action::ReviewCode => "Reviewing saved changes…",
             _ => "Opening the local working copy…",
         }
@@ -639,6 +774,15 @@ impl FileDrawer {
             Ok(vscode::Update::Opened(path)) => {
                 editor.working_copy = Some(path);
                 editor.mode = Mode::External;
+                editor.status.clear();
+            }
+            Ok(vscode::Update::Listed(catalog)) => {
+                if editor.open {
+                    editor.mode = Mode::Recovery {
+                        catalog,
+                        selected: None,
+                    };
+                }
                 editor.status.clear();
             }
             Ok(vscode::Update::Reviewed { copy, review }) => {

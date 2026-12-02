@@ -8875,10 +8875,15 @@ async fn native_sftp_vscode_recovers_working_copy_and_uploads_only_the_reviewed_
     fs::write(state.path().join("original-copy"), original).unwrap();
     drive_mixed_gui("sftp-vscode-ui.ps1", &ssh, state.path());
     assert_eq!(fs::read(&remote_path).unwrap(), expected.as_bytes());
-    let copy = fs::read_to_string(state.path().join("code-trace")).unwrap();
+    let copy = fs::read_to_string(state.path().join("recovered-copy")).unwrap();
     assert_eq!(
         fs::read(copy).unwrap(),
         b"#!/bin/sh\nlater unscreened edit\nlast\n"
+    );
+    let other = fs::read_to_string(state.path().join("code-trace")).unwrap();
+    assert_eq!(
+        fs::read(other).unwrap(),
+        b"#!/bin/sh\ndifferent newer edit\nlast\n"
     );
     assert_eq!(channels.load(Ordering::Relaxed), 4);
     server.abort();

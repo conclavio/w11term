@@ -49,11 +49,23 @@ function Open-RemoteEditor {
     Click-Work 'Edit'
 }
 
-function Recover-WorkingCopy([string]$Path) {
-    Click-Work ('Recover VS Code copy' + [char]0x2026)
+function Browse-WorkingCopy([string]$Path) {
+    Click-Work ('Browse' + [char]0x2026)
     $picker = Wait-OwnedDialog 'Recover VS Code working copy'
     Enter-OpenDialogPath $picker $Path
     $null = Wait-Until 'choose the saved local working copy' { [FixtureDialog]::ClickButton($picker, 1) }
+}
+
+function Select-WorkingCopy([string]$Path, [switch]$Stale) {
+    $modified = [IO.File]::GetLastWriteTime($Path).ToString('yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    $size = (Get-Item -LiteralPath $Path).Length
+    $dot = ' ' + [char]0xb7 + ' '
+    $label = "${modified}${dot}$size B"
+    if ($Stale) { $label += "${dot}Remote file changed" }
+    Select-NativeComboItem 'Saved VS Code copies' $label -Close
+    $null = Wait-Until 'selected copy shows its exact local path' {
+        Text-In 'Saved VS Code copy path' $Path
+    }
 }
 
 $app = Start-EditorFixture 'gui.log'
@@ -78,6 +90,16 @@ try {
     $null = Wait-Until 'the same-process review shows the old and new lines' {
         (Text-In 'VS Code text differences' 'old command') -and (Text-In 'VS Code text differences' 'reviewed command')
     }
+    Click-Work 'Use in editor'
+    Click-Work 'Open in VS Code'
+    $other = Wait-Until 'the second VS Code handoff creates a distinct copy' {
+        $path = [IO.File]::ReadAllText($trace)
+        if ($path -cne $copy -and (Test-Path -LiteralPath $path -PathType Leaf)) { $path }
+    }
+    [IO.File]::WriteAllText($other, "#!/bin/sh`ndifferent newer edit`nlast`n", $utf8)
+    $now = [DateTime]::UtcNow
+    [IO.File]::SetLastWriteTimeUtc($copy, $now.AddDays(-2))
+    [IO.File]::SetLastWriteTimeUtc($other, $now.AddDays(-1))
 
     Close-FixtureApp $app
     $app = $null
@@ -86,7 +108,13 @@ try {
     $window = Wait-InputWindow
     Open-EditorDrawer
     Open-RemoteEditor
-    Recover-WorkingCopy $copy
+    Click-Work ('Recover VS Code copy' + [char]0x2026)
+    Select-WorkingCopy $copy -Stale
+    $null = Wait-Until 'stale copy is listed with review disabled' {
+        $action = Find-Element 'Review copy' $button
+        $action -and !$action.Current.IsEnabled
+    }
+    Browse-WorkingCopy $copy
     $null = Wait-Until 'the restarted editor refuses recovery against changed remote text' {
         (Editor-Status) -like '*remote file changed since this copy was created*' -and
             !(Find-Element 'Upload reviewed changes' $button)
@@ -96,14 +124,21 @@ try {
         throw 'Rejected recovery modified the remote file or working copy'
     }
 
+    Click-Work 'Back to editor'
     Click-Work ('Discard draft' + [char]0x2026)
     Click-Work 'Discard draft'
     [IO.File]::WriteAllBytes($remote, $original)
     Open-RemoteEditor
-    Recover-WorkingCopy $copy
-    $null = Wait-Until 'recovery after restart shows the original and saved changes' {
-        (Text-In 'VS Code text differences' 'old command') -and (Text-In 'VS Code text differences' 'reviewed command')
+    Click-Work ('Recover VS Code copy' + [char]0x2026)
+    Select-WorkingCopy $other
+    Select-WorkingCopy $copy
+    Click-Work 'Review copy'
+    $null = Wait-Until 'the older selected copy shows its own changes after restart' {
+        (Text-In 'VS Code text differences' 'old command') -and
+            (Text-In 'VS Code text differences' 'reviewed command') -and
+            !(Text-In 'VS Code text differences' 'different newer edit')
     }
+    [IO.File]::WriteAllText((Join-Path $State 'recovered-copy'), $copy, $utf8)
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $original64) {
         throw 'Review wrote to the remote before the upload was approved'
     }
