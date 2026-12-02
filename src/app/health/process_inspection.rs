@@ -52,6 +52,7 @@ pub enum Action {
     Open(Arc<()>, Kind),
     Back(Arc<()>),
     Refresh(Arc<()>),
+    ExpandMemoryCgroup(Arc<()>, bool),
     Filter(Arc<()>, String),
     Page(Arc<()>, usize),
     WatchStorage(Arc<()>, bool),
@@ -87,6 +88,7 @@ pub(super) struct Browser {
     error: Option<String>,
     query: String,
     page: usize,
+    cgroup_expanded: bool,
     watch: watch::State,
 }
 
@@ -233,7 +235,14 @@ impl Browser {
                             .map(|(label, value)| (label, bytes(value))),
                         "Proportional memory unavailable",
                     ));
-                    views.push(memory_cgroup(counters.cgroup.as_deref()));
+                    let visit = self.visit.clone();
+                    views.push(memory_cgroup(
+                        counters.cgroup.as_deref(),
+                        self.cgroup_expanded,
+                        ctx.callback(move |expanded| {
+                            dispatch(Action::ExpandMemoryCgroup(visit.clone(), expanded))
+                        }),
+                    ));
                 }
                 Details::Threads(threads) => views.extend(self.thread_rows(threads, ctx)),
                 Details::Io(snapshot) => views.extend(io::rows(snapshot)),
@@ -243,12 +252,36 @@ impl Browser {
     }
 }
 
-fn memory_cgroup(cgroup: Option<&CgroupMemory>) -> KeyedView {
+fn memory_cgroup(
+    cgroup: Option<&CgroupMemory>,
+    expanded: bool,
+    on_change: Callback<bool>,
+) -> KeyedView {
     const TITLE: &str = "Cgroup v2 memory";
     let Some(cgroup) = cgroup else {
         return KeyedView::new("cgroup", caption("Cgroup v2 memory unavailable"));
     };
     let path = diagnostics::safe_text(&String::from_utf8_lossy(&cgroup.path));
+    let body = if expanded {
+        memory_cgroup_rows(cgroup)
+    } else {
+        View::empty()
+    };
+    KeyedView::new(
+        "cgroup",
+        Expander::new()
+            .automation_name(TITLE)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .is_expanded(expanded)
+            .on_is_expanded_changed(on_change)
+            .slots([
+                SlotView::new(ExpanderSlot::Header, detail(TITLE, &path)),
+                SlotView::new(ExpanderSlot::Content, body),
+            ]),
+    )
+}
+
+fn memory_cgroup_rows(cgroup: &CgroupMemory) -> View {
     let rows = section(
         "Group memory and swap",
         cgroup.sizes().map(|(label, value)| {
@@ -267,19 +300,7 @@ fn memory_cgroup(cgroup: Option<&CgroupMemory>) -> KeyedView {
             .map(|(label, value)| (label, value.to_string())),
         "Local memory events unavailable",
     );
-    KeyedView::new(
-        "cgroup",
-        Expander::new()
-            .automation_name(TITLE)
-            .horizontal_alignment(HorizontalAlignment::Stretch)
-            .slots([
-                SlotView::new(ExpanderSlot::Header, detail(TITLE, &path)),
-                SlotView::new(
-                    ExpanderSlot::Content,
-                    StackPanel::new().keyed_children(rows.into_iter().chain(events)),
-                ),
-            ]),
-    )
+    StackPanel::new().keyed_children(rows.into_iter().chain(events))
 }
 
 fn section(
@@ -321,6 +342,7 @@ impl TerminalApp {
                     error: None,
                     query: String::new(),
                     page: 0,
+                    cgroup_expanded: false,
                     watch: watch::State::default(),
                 });
                 self.load_process_inspection(ctx);
@@ -338,6 +360,11 @@ impl TerminalApp {
                 if Arc::ptr_eq(&inspection.visit, &visit) && inspection.can_refresh() =>
             {
                 self.load_process_inspection(ctx);
+            }
+            Action::ExpandMemoryCgroup(visit, expanded)
+                if Arc::ptr_eq(&inspection.visit, &visit) =>
+            {
+                inspection.cgroup_expanded = expanded;
             }
             Action::Filter(visit, query)
                 if Arc::ptr_eq(&inspection.visit, &visit) && inspection.query != query =>

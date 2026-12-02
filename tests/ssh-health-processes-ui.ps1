@@ -283,6 +283,18 @@ try {
             (Find-Element 'Shared-memory RSS') -and (Find-Element 'Proportional resident (PSS)') -and
             (Find-Element '1.5 MiB') -and (Find-Element 'Private anonymous swap') -and (Find-Element '0 B')
     }
+    $null = Wait-Until 'the process memory reading identifies the cgroup' {
+        Find-Element '/system.slice/test-worker.service'
+    }
+    $cgroupScroll = @{ scroll = $null }
+    $null = Wait-Until 'the group memory control is in view' {
+        $group = Get-NativeExpanderElement 'Cgroup v2 memory'
+        if ($group -and $group.Current.IsOffscreen) {
+            Move-NativeControlIntoView $group $cgroupScroll
+        } elseif ($group) {
+            $group
+        }
+    }
     Set-NativeExpansion 'Cgroup v2 memory' $true
     $null = Wait-Until 'the selected process shows group usage, configured limits and local OOM counters' {
         (Find-Element '/system.slice/test-worker.service') -and
@@ -642,7 +654,7 @@ try {
             (Find-Element "After descriptor count history${dot}Peak 7")
     }
 } catch {
-    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Visible text: $((Get-NativeTextLabels) -join ' | ')"
 } finally {
     Close-FixtureApp $app
 }
