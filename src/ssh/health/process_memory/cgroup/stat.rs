@@ -1,4 +1,6 @@
-const BYTES: [(&str, &str); 14] = [
+use super::Field;
+
+const BYTES: [Field; 14] = [
     ("anon", "Anonymous memory"),
     ("file", "File cache including shared memory"),
     ("kernel", "Kernel memory"),
@@ -15,7 +17,7 @@ const BYTES: [(&str, &str); 14] = [
     ("zswapped", "Application memory swapped to zswap"),
 ];
 
-const EVENTS: [(&str, &str); 6] = [
+const EVENTS: [Field; 6] = [
     ("pgfault", "Page faults"),
     ("pgmajfault", "Major page faults"),
     ("pgscan", "Pages scanned for reclaim"),
@@ -45,11 +47,11 @@ impl MemoryStat {
         }
     }
 
-    pub(super) fn breakdown(&self) -> impl Iterator<Item = (&'static str, u64)> + '_ {
-        super::super::counters(&BYTES, &self.breakdown)
+    pub(super) fn breakdown(&self) -> impl Iterator<Item = (Field, u64)> + '_ {
+        super::super::measured(&BYTES, &self.breakdown)
     }
 
-    pub(super) fn reclaim(&self) -> impl Iterator<Item = (&'static str, u64)> + '_ {
-        super::super::counters(&EVENTS, &self.reclaim)
+    pub(super) fn reclaim(&self) -> impl Iterator<Item = (Field, u64)> + '_ {
+        super::super::measured(&EVENTS, &self.reclaim)
     }
 }

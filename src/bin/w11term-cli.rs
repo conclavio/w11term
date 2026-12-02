@@ -406,6 +406,7 @@ async fn main() -> ExitCode {
         );
         println!("{}", health::COMPARE_HELP);
         println!("{}", health::COMPARE_HISTORY_HELP);
+        println!("{}", health::process_memory::HELP);
         println!("{}", logs::HELP);
         println!("{}", logs::CHECK_HELP);
         println!("{}", logs::UNPACK_HELP);

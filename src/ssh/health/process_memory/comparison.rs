@@ -1,7 +1,11 @@
-use super::{CgroupMemory, MemoryValue, ParentCoverage, report::Report};
-use crate::diagnostic_text::{bytes, safe_text, signed_delta};
+use super::{CgroupMemory, PROPORTIONAL, RESIDENT, measured, report::Report};
 use anyhow::{Context, Result};
 use std::{collections::BTreeMap, path::Path};
+
+mod export;
+mod values;
+pub use values::Row;
+use values::{CgroupPath, Delta, Observation, bytes_row, size_row, total_row};
 
 pub struct Comparison {
     pub sides: [Report; 2],
@@ -9,15 +13,9 @@ pub struct Comparison {
 }
 
 pub struct Section {
+    id: &'static str,
     pub title: &'static str,
     pub rows: Vec<Row>,
-}
-
-pub struct Row {
-    pub label: String,
-    pub values: [String; 2],
-    pub delta: Option<String>,
-    pub changed: bool,
 }
 
 impl Comparison {
@@ -49,15 +47,17 @@ fn sections(sides: &[Report; 2]) -> Vec<Section> {
     let same_endpoint = sides[0].endpoint() == sides[1].endpoint();
     let mut sections = vec![
         Section {
+            id: "resident",
             title: "Resident memory",
-            rows: pair(memory.map(|reading| reading.resident()))
-                .map(|(label, values)| bytes_row(label, values, true))
+            rows: pair(memory.map(|reading| measured(&RESIDENT, &reading.resident)))
+                .map(|(field, values)| bytes_row(field, values, true))
                 .collect(),
         },
         Section {
+            id: "proportional",
             title: "Proportional and private memory",
-            rows: pair(memory.map(|reading| reading.rollup()))
-                .map(|(label, values)| bytes_row(label, values, true))
+            rows: pair(memory.map(|reading| measured(&PROPORTIONAL, &reading.rollup)))
+                .map(|(field, values)| bytes_row(field, values, true))
                 .collect(),
         },
     ];
@@ -73,69 +73,68 @@ fn cgroup_sections(groups: [Option<&CgroupMemory>; 2], same_endpoint: bool) -> [
     let paths = groups.map(|group| group.map(|group| group.path.as_slice()));
     let same_group =
         same_endpoint && matches!(paths, [Some(before), Some(after)] if before == after);
-    let sizes = pair(groups.map(|group| group.into_iter().flat_map(CgroupMemory::sizes)))
-        .map(|(label, values)| size_row(label, values, same_group));
+    let sizes = pair(groups.map(|group| group.into_iter().flat_map(CgroupMemory::size_fields)))
+        .map(|(field, values)| size_row(field, values, same_group));
     let mut breakdown: Vec<_> =
-        pair(groups.map(|group| group.into_iter().flat_map(CgroupMemory::memory_breakdown)))
-            .map(|(label, values)| bytes_row(label, values, same_group))
+        pair(groups.map(|group| group.into_iter().flat_map(CgroupMemory::breakdown_fields)))
+            .map(|(field, values)| bytes_row(field, values, same_group))
             .collect();
     breakdown.extend(
-        pair(groups.map(|group| group.into_iter().flat_map(CgroupMemory::reclaim_counters)))
-            .map(|(label, values)| total_row(label, values)),
+        pair(groups.map(|group| group.into_iter().flat_map(CgroupMemory::reclaim_fields)))
+            .map(|(field, values)| total_row(field, values)),
     );
-    let margins = pair(groups.map(|group| group.into_iter().flat_map(CgroupMemory::limit_margins)))
-        .map(|(label, values)| {
-            row(
+    let margins = pair(groups.map(|group| group.into_iter().flat_map(CgroupMemory::margin_fields)))
+        .map(|((metric, label), values)| {
+            Row::new(
+                metric,
                 label,
-                values.map(|value| {
-                    value.map(|margin| {
-                        (
-                            margin.path,
-                            margin.usage.cmp(&margin.limit),
-                            margin.usage.abs_diff(margin.limit),
-                        )
-                    })
-                }),
-                |(path, ordering, distance)| {
-                    let size = bytes(distance);
-                    let margin = match ordering {
-                        std::cmp::Ordering::Less => format!("{size} below"),
-                        std::cmp::Ordering::Equal => "At limit".into(),
-                        std::cmp::Ordering::Greater => format!("{size} above"),
-                    };
-                    format!("{margin} · {}", display_path(path))
-                },
+                values.map(|value| value.map(Observation::margin)),
                 None,
             )
         })
         .collect();
     [
         Section {
+            id: "cgroup",
             title: "Cgroup v2 memory",
-            rows: std::iter::once(row("Group path", paths, display_path, None))
-                .chain(sizes)
-                .collect(),
+            rows: std::iter::once(Row::new(
+                "path",
+                "Group path",
+                paths.map(|path| {
+                    path.map(|path| Observation::Path {
+                        path: CgroupPath::new(path),
+                    })
+                }),
+                None,
+            ))
+            .chain(sizes)
+            .collect(),
         },
         Section {
+            id: "cgroup-memory-stat",
             title: "Group memory breakdown and reclaim",
             rows: breakdown,
         },
         Section {
+            id: "cgroup-pressure",
             title: "Cgroup memory pressure",
             rows: pressure_rows(groups, same_group),
         },
         Section {
+            id: "cgroup-margins",
             title: "Tightest measured limit margins",
             rows: margins,
         },
         Section {
+            id: "cgroup-parents",
             title: "Parent cgroup limits",
             rows: parent_rows(groups, same_endpoint),
         },
         Section {
+            id: "cgroup-events",
             title: "Local memory event totals",
-            rows: pair(groups.map(|group| group.into_iter().flat_map(CgroupMemory::events)))
-                .map(|(label, values)| total_row(label, values))
+            rows: pair(groups.map(|group| group.into_iter().flat_map(CgroupMemory::event_fields)))
+                .map(|(field, values)| total_row(field, values))
                 .collect(),
         },
     ]
@@ -145,35 +144,31 @@ fn pressure_rows(groups: [Option<&CgroupMemory>; 2], comparable: bool) -> Vec<Ro
     let pressures = groups.map(|group| group.map(|group| &group.pressure));
     let series = [
         (
+            "some",
             "Some memory stalls",
             pressures.map(|pressure| pressure?.some),
         ),
         (
+            "full",
             "Full memory stalls",
             pressures.map(|pressure| pressure?.full),
         ),
     ];
     let mut rows = Vec::new();
-    for (label, averages) in series {
+    for (scope, label, averages) in series {
         if averages.iter().all(Option::is_none) {
             continue;
         }
-        for (index, window) in ["10 s", "1 min", "5 min"].into_iter().enumerate() {
+        for (index, (seconds, window)) in [(10, "10 s"), (60, "1 min"), (300, "5 min")]
+            .into_iter()
+            .enumerate()
+        {
             let values = averages.map(|value| value.map(|sample| sample[index]));
-            let delta = match values {
-                [Some(before), Some(after)] if comparable && before == after => {
-                    Some("0.00 pp".into())
-                }
-                [Some(before), Some(after)] if comparable => {
-                    Some(format!("{:+.2} pp", after - before))
-                }
-                _ => None,
-            };
-            rows.push(row(
+            rows.push(Row::new(
+                format!("{scope}.avg{seconds}"),
                 format!("{label} · {window}"),
-                values,
-                |value| format!("{value:.2}%"),
-                delta,
+                values.map(|value| value.map(|value| Observation::Percent { value })),
+                Delta::percentage_points(values, comparable),
             ));
         }
     }
@@ -184,26 +179,22 @@ fn parent_rows(groups: [Option<&CgroupMemory>; 2], same_endpoint: bool) -> Vec<R
     let coverage = groups.map(|group| group?.parent_coverage());
     let mut rows = Vec::new();
     if coverage.iter().any(Option::is_some) {
-        rows.push(row(
+        rows.push(Row::new(
+            "coverage",
             "Parent scan coverage",
-            coverage,
-            |coverage| match coverage {
-                ParentCoverage::MountRoot => "Reached visible mount root".into(),
-                ParentCoverage::Partial => "Parent scan incomplete".into(),
-            },
+            coverage.map(|scan| scan.map(|scan| Observation::Coverage { scan })),
             None,
         ));
     }
     for (path, parents) in
         pair(groups.map(|group| group.into_iter().flat_map(CgroupMemory::parents)))
     {
-        let path = display_path(path);
+        let path = CgroupPath::new(path);
         let rows_for_path =
-            pair(parents.map(|parent| parent.into_iter().flat_map(|parent| parent.sizes())));
+            pair(parents.map(|parent| parent.into_iter().flat_map(|parent| parent.size_fields())));
         rows.extend(
-            rows_for_path.map(|(label, values)| {
-                size_row(format!("{path} · {label}"), values, same_endpoint)
-            }),
+            rows_for_path
+                .map(|(field, values)| size_row(field, values, same_endpoint).in_parent(&path)),
         );
     }
     rows
@@ -219,56 +210,6 @@ fn pair<K: Ord, V>(
         }
     }
     rows.into_iter()
-}
-
-fn display_path(path: &[u8]) -> String {
-    safe_text(&String::from_utf8_lossy(path))
-}
-
-fn bytes_row(label: impl Into<String>, values: [Option<u64>; 2], comparable: bool) -> Row {
-    let delta = match values {
-        [Some(before), Some(after)] if comparable => Some(signed_delta(before, after, bytes)),
-        _ => None,
-    };
-    row(label, values, bytes, delta)
-}
-
-fn size_row(label: impl Into<String>, values: [Option<MemoryValue>; 2], comparable: bool) -> Row {
-    let delta = match values {
-        [
-            Some(MemoryValue::Bytes(before)),
-            Some(MemoryValue::Bytes(after)),
-        ] if comparable => Some(signed_delta(before, after, bytes)),
-        _ => None,
-    };
-    row(
-        label,
-        values,
-        |value| match value {
-            MemoryValue::Bytes(value) => bytes(value),
-            MemoryValue::Unlimited => "Unlimited".into(),
-        },
-        delta,
-    )
-}
-
-fn total_row(label: &'static str, values: [Option<u64>; 2]) -> Row {
-    // Matching paths do not establish that the kernel counters survived both samples.
-    row(label, values, |value| value.to_string(), None)
-}
-
-fn row<T: PartialEq>(
-    label: impl Into<String>,
-    values: [Option<T>; 2],
-    format: impl Fn(T) -> String,
-    delta: Option<String>,
-) -> Row {
-    Row {
-        label: label.into(),
-        changed: values[0] != values[1],
-        values: values.map(|value| value.map_or_else(|| "Unavailable".into(), &format)),
-        delta,
-    }
 }
 
 #[cfg(test)]
@@ -321,37 +262,49 @@ mod tests {
         let mut comparison = Comparison::new([before, after]);
         assert!(!comparison.different_process());
         assert_eq!(
-            find(&comparison, "Resident (RSS)").delta.as_deref(),
+            find(&comparison, "Resident (RSS)")
+                .display_delta()
+                .as_deref(),
             Some("+2.0 MiB")
         );
         assert!(!find(&comparison, "Anonymous RSS").changed);
         let pss = find(&comparison, "Proportional resident (PSS)");
-        assert_eq!(pss.values, ["512.0 KiB", "Unavailable"]);
-        assert!(pss.changed && pss.delta.is_none());
+        assert_eq!(pss.display_values(), ["512.0 KiB", "Unavailable"]);
+        assert!(pss.changed && pss.display_delta().is_none());
         let limit = find(&comparison, "Group memory hard limit");
-        assert_eq!(limit.values, ["Unlimited", "4.0 MiB"]);
-        assert!(limit.changed && limit.delta.is_none());
+        assert_eq!(limit.display_values(), ["Unlimited", "4.0 MiB"]);
+        assert!(limit.changed && limit.display_delta().is_none());
         assert_eq!(
             find(&comparison, "Some memory stalls · 10 s")
-                .delta
+                .display_delta()
                 .as_deref(),
             Some("+1.50 pp")
         );
         assert_eq!(
-            find(&comparison, "Group memory used").delta.as_deref(),
+            find(&comparison, "Group memory used")
+                .display_delta()
+                .as_deref(),
             Some("+1.0 MiB")
         );
         assert!(!find(&comparison, "Memory high threshold").changed);
         let oom = find(&comparison, "OOM events");
-        assert_eq!(oom.values, ["0", "3"]);
-        assert!(oom.delta.is_none());
+        assert_eq!(oom.display_values(), ["0", "3"]);
+        assert!(oom.display_delta().is_none());
         assert!(find(&comparison, "Parent scan coverage").changed);
         let parent = "/group · Group memory hard limit";
-        assert_eq!(find(&comparison, parent).delta.as_deref(), Some("−2.0 MiB"));
-        comparison.swap();
-        assert_eq!(find(&comparison, parent).delta.as_deref(), Some("+2.0 MiB"));
         assert_eq!(
-            find(&comparison, "Resident (RSS)").delta.as_deref(),
+            find(&comparison, parent).display_delta().as_deref(),
+            Some("−2.0 MiB")
+        );
+        comparison.swap();
+        assert_eq!(
+            find(&comparison, parent).display_delta().as_deref(),
+            Some("+2.0 MiB")
+        );
+        assert_eq!(
+            find(&comparison, "Resident (RSS)")
+                .display_delta()
+                .as_deref(),
             Some("−2.0 MiB")
         );
         Ok(())
@@ -366,12 +319,14 @@ mod tests {
                 Comparison::new([sample("test", 7, before)?, sample(endpoint, 9, &after)?]);
             assert!(comparison.different_process());
             assert_eq!(
-                find(&comparison, "Resident (RSS)").delta.as_deref(),
+                find(&comparison, "Resident (RSS)")
+                    .display_delta()
+                    .as_deref(),
                 Some("+1.0 MiB")
             );
             let group = find(&comparison, "Group memory used");
-            assert_eq!(group.values, ["1.0 MiB", "2.0 MiB"]);
-            assert!(group.delta.is_none());
+            assert_eq!(group.display_values(), ["1.0 MiB", "2.0 MiB"]);
+            assert!(group.display_delta().is_none());
         }
         Ok(())
     }

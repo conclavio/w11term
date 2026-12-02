@@ -32,6 +32,201 @@ fn check_history(directory: &Path, args: &[&str]) -> Output {
     run(directory, "check-ssh-health-history", args)
 }
 
+fn memory_report(sampled_at: &str, fields: &str) -> Value {
+    json!({
+        "kind": "w11term-ssh-process-memory",
+        "schema_version": 1,
+        "endpoint": { "host": "example.test", "user": "ops", "port": 2222 },
+        "process": { "pid": 42, "start_time_ticks": 917 },
+        "sampled_at": sampled_at,
+        "stale": false,
+        "reading": format!("w11term-health-process-memory-v1\n{fields}\nend\n"),
+    })
+}
+
+fn memory_row<'a>(report: &'a Value, section: &str, metric: &str) -> &'a Value {
+    let rows = &report["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["id"] == section)
+        .unwrap()["rows"];
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["metric"] == metric)
+        .unwrap()
+}
+
+#[test]
+fn process_memory_comparison_writes_exact_offline_json_with_scope_and_coverage() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let before = memory_report(
+        "2026-11-01T01:55:00.123-07:00",
+        concat!(
+            "VmRSS\t10241\nRssAnon\t0\nPss\t512\n",
+            "cgroup.path\tL2dyb3VwL3//\ncgroup.memory.current\t18446744073709551615\ncgroup.memory.max\tmax\n",
+            "cgroup.event.oom\t0\ncgroup.pressure.some\tavg10=0.00 avg60=0.00 avg300=0.00\n",
+            "cgroup.parent\t1\ncgroup.parent.memory.max\t8388608\ncgroup.parents\tpartial",
+        ),
+    );
+    let mut after = memory_report(
+        "2026-11-01T01:02:00.500123456-08:00",
+        concat!(
+            "VmRSS\t10242\nRssAnon\t0\n",
+            "cgroup.path\tL2dyb3VwL3//\ncgroup.memory.current\t0\ncgroup.memory.max\t16777216\n",
+            "cgroup.event.oom\t7\ncgroup.pressure.some\tavg10=1.25 avg60=0.00 avg300=0.00\n",
+            "cgroup.parent\t1\ncgroup.parent.memory.max\t4194304\ncgroup.parents\tmount-root",
+        ),
+    );
+    after["stale"] = json!(true);
+    fs::write(dir.join("before memory.json"), before.to_string()).unwrap();
+    let after_path = dir.join("after memory.json");
+    fs::write(&after_path, after.to_string()).unwrap();
+    let compare = || {
+        let output = run(
+            dir,
+            "compare-ssh-process-memory",
+            &["before memory.json", "after memory.json"],
+        );
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+
+    let report = compare();
+    assert_eq!(report["kind"], "w11term-ssh-process-memory-comparison");
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["before"]["name"], "before memory.json");
+    assert_eq!(
+        report["before"]["sampled_at"],
+        "2026-11-01T01:55:00.123-07:00"
+    );
+    assert_eq!(
+        report["after"]["sampled_at"],
+        "2026-11-01T01:02:00.500123456-08:00"
+    );
+    assert_eq!(report["after"]["stale"], true);
+    assert_eq!(report["after"]["endpoint"], after["endpoint"]);
+    assert_eq!(report["after"]["process"], after["process"]);
+    assert_eq!(report["different_process"], false);
+
+    let resident = memory_row(&report, "resident", "VmRSS");
+    assert_eq!(
+        resident["before"],
+        json!({"kind": "bytes", "value": 10_241 * 1024})
+    );
+    assert_eq!(
+        resident["delta"],
+        json!({"unit": "bytes", "negative": false, "magnitude": 1024})
+    );
+    assert_eq!(resident["changed"], true);
+    assert_eq!(
+        memory_row(&report, "resident", "RssAnon")["before"]["value"],
+        0
+    );
+    let proportional = memory_row(&report, "proportional", "Pss");
+    assert!(proportional["after"].is_null() && proportional["delta"].is_null());
+    let usage = memory_row(&report, "cgroup", "memory.current");
+    assert_eq!(usage["before"]["value"], u64::MAX);
+    assert_eq!(
+        usage["delta"],
+        json!({"unit": "bytes", "negative": true, "magnitude": u64::MAX})
+    );
+    assert_eq!(
+        memory_row(&report, "cgroup", "path")["after"]["path"]["base64"],
+        "L2dyb3VwL3//"
+    );
+    assert_eq!(
+        memory_row(&report, "cgroup", "memory.max")["before"]["kind"],
+        "unlimited"
+    );
+    let parent_limit = memory_row(&report, "cgroup-parents", "memory.max");
+    assert_eq!(parent_limit["cgroup_path"]["base64"], "L2dyb3Vw");
+    assert_eq!(parent_limit["delta"]["magnitude"], 4_194_304);
+    assert_eq!(
+        memory_row(&report, "cgroup-pressure", "some.avg10")["delta"],
+        json!({"unit": "percentage-points", "value": 1.25})
+    );
+    let events = memory_row(&report, "cgroup-events", "oom");
+    assert_eq!(events["after"], json!({"kind": "count", "value": 7}));
+    assert!(events["delta"].is_null());
+
+    after["endpoint"]["host"] = json!("other.example.test");
+    fs::write(&after_path, after.to_string()).unwrap();
+    let report = compare();
+    assert_eq!(report["different_process"], true);
+    assert_eq!(
+        memory_row(&report, "resident", "VmRSS")["delta"]["magnitude"],
+        1024
+    );
+    assert!(memory_row(&report, "cgroup", "memory.current")["delta"].is_null());
+    assert!(memory_row(&report, "cgroup-parents", "memory.max")["delta"].is_null());
+}
+
+#[test]
+fn process_memory_comparison_filters_both_formats_and_preserves_input_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let before = memory_report(
+        "2026-07-14T23:29:58.250-07:00",
+        "VmRSS\t1024\nRssAnon\t0\nPss\t512",
+    );
+    let after = memory_report("2026-07-14T23:30:01.000-07:00", "VmRSS\t2048\nRssAnon\t0");
+    fs::write(dir.join("before.json"), before.to_string()).unwrap();
+    fs::write(dir.join("after.json"), after.to_string()).unwrap();
+    let compare = |args: &[&str]| run(dir, "compare-ssh-process-memory", args);
+    let json_report = compare(&["before.json", "after.json", "--changes-only"]);
+    assert!(json_report.status.success(), "{json_report:?}");
+    let json_report: Value = serde_json::from_slice(&json_report.stdout).unwrap();
+    assert_eq!(
+        json_report["sections"][0]["rows"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(json_report["sections"][0]["rows"][0]["metric"], "VmRSS");
+
+    let markdown = compare(&[
+        "before.json",
+        "after.json",
+        "--format",
+        "markdown",
+        "--changes-only",
+        "--output-file",
+        "diff.md",
+    ]);
+    assert!(markdown.status.success(), "{markdown:?}");
+    let reply: Value = serde_json::from_slice(&markdown.stdout).unwrap();
+    assert!(reply["ok"].as_bool().unwrap());
+    let text = fs::read_to_string(reply["result"]["path"].as_str().unwrap()).unwrap();
+    let local = DateTime::parse_from_rfc3339(before["sampled_at"].as_str().unwrap())
+        .unwrap()
+        .with_timezone(&Local)
+        .format("%Y-%m-%d %H:%M:%S %:z")
+        .to_string();
+    assert!(text.contains(&format!("Sampled {local}")));
+    assert!(text.contains("Change ` +1.0 MiB `"));
+    assert!(text.contains("After ` Unavailable `"));
+    assert!(!text.contains("Anonymous RSS"));
+    for flags in [
+        &["before.json"][..],
+        &["before.json", "after.json", "--format", "csv"],
+        &[
+            "before.json",
+            "after.json",
+            "--changes-only",
+            "--changes-only",
+        ],
+        &["before.json", "after.json", "--output-file", "before.json"],
+    ] {
+        let output = compare(flags);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+    assert_eq!(
+        fs::read_to_string(dir.join("before.json")).unwrap(),
+        before.to_string()
+    );
+}
+
 #[test]
 fn packs_and_restores_only_matching_checked_oom_evidence() {
     let directory = tempfile::tempdir().unwrap();

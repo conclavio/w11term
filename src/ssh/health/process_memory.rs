@@ -15,7 +15,8 @@ mod cgroup;
 pub mod comparison;
 pub mod report;
 pub use cgroup::{CgroupMemory, LimitMargin, MemoryValue, ParentCoverage};
-const RESIDENT: [(&str, &str); 6] = [
+type Field = (&'static str, &'static str);
+const RESIDENT: [Field; 6] = [
     ("VmRSS", "Resident (RSS)"),
     ("RssAnon", "Anonymous RSS"),
     ("RssFile", "File-backed RSS"),
@@ -23,7 +24,7 @@ const RESIDENT: [(&str, &str); 6] = [
     ("VmHWM", "Peak RSS"),
     ("VmSwap", "Private anonymous swap"),
 ];
-const PROPORTIONAL: [(&str, &str); 7] = [
+const PROPORTIONAL: [Field; 7] = [
     ("Pss", "Proportional resident (PSS)"),
     ("Pss_Anon", "Anonymous PSS"),
     ("Pss_File", "File-backed PSS"),
@@ -51,13 +52,20 @@ impl ProcessMemory {
 }
 
 fn counters<'a>(
-    fields: &'a [(&'static str, &'static str)],
+    fields: &'a [Field],
     values: &'a [Option<u64>],
 ) -> impl Iterator<Item = (&'static str, u64)> + 'a {
+    measured(fields, values).map(|((_, label), value)| (label, value))
+}
+
+fn measured<'a>(
+    fields: &'a [Field],
+    values: &'a [Option<u64>],
+) -> impl Iterator<Item = (Field, u64)> + 'a {
     fields
         .iter()
         .zip(values)
-        .filter_map(|((_, label), value)| Some((*label, (*value)?)))
+        .filter_map(|(&field, &value)| Some((field, value?)))
 }
 
 impl Target {

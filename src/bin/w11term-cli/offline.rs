@@ -153,6 +153,10 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         triage::SAVE_SETTINGS_VERB => (triage::SAVE_SETTINGS_HELP, triage::save_settings),
         health::COMPARE_VERB => (health::COMPARE_HELP, health::compare_files),
         health::COMPARE_HISTORY_VERB => (health::COMPARE_HISTORY_HELP, health::compare_histories),
+        health::process_memory::VERB => (
+            health::process_memory::HELP,
+            health::process_memory::compare_files,
+        ),
         health::oom_bundle::PACK_VERB => (health::oom_bundle::PACK_HELP, health::oom_bundle::pack),
         health::oom_bundle::UNPACK_VERB => {
             (health::oom_bundle::UNPACK_HELP, health::oom_bundle::unpack)

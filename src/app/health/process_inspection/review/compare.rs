@@ -156,9 +156,9 @@ impl Pair {
 }
 
 fn readings(row: &Row) -> View {
-    let [before, after] = &row.values;
+    let [before, after] = row.display_values();
     let mut summary = format!("Before {before} · After {after}");
-    if let Some(delta) = &row.delta {
+    if let Some(delta) = row.display_delta() {
         summary.push_str(&format!(" · Change {delta}"));
     }
     detail(&row.label, &summary)
