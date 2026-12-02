@@ -964,6 +964,8 @@ Expand **Group memory breakdown** to see the selected group’s anonymous, file,
 
 Choose **Save process memory report…** in the Memory header to keep the displayed reading, including its SSH endpoint, PID, Linux start tick, and any cgroup observations. A report saved after a failed refresh marks the previous reading as stale. Reopen it offline from **Diagnostics overview → Open saved diagnostic…**, Recent diagnostics, or `w11term --open-health-process-memory PATH`. The viewer shows the sample time in the viewing machine’s Windows time zone.
 
+Use **Record process memory** in the same header to sample every five seconds for 5, 15, 30, 60, or 115 seconds. The status shows progress and lets you cancel. You can keep using the SSH shell during the capture. When it finishes, choose **Inspect process memory recording** to see the peak and original readings, or **Save process memory recording…** to keep the history for later.
+
 Scripts can capture the same report from an authenticated SSH pane with `w11term-cli ssh-process-memory-snapshot` and the connection generation, PID, and Linux start ticks from `ssh-health-snapshot --processes`.
 
 Use `w11term-cli ssh-process-memory-record` with the same process identity and `--seconds 30 --output-file memory-history.json` to record every five seconds on the SSH tool channel. Run `w11term-cli summarize-ssh-process-memory-history memory-history.json --format markdown` to see first, peak, and last RSS, PSS, private swap, and usage by cgroup path. The summary shows gaps and offers JSON for scripts.

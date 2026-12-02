@@ -270,6 +270,10 @@ impl GroupSample {
 }
 
 impl Series {
+    pub fn peak_bytes(&self) -> Option<u64> {
+        self.peak.map(|point| point.bytes)
+    }
+
     pub fn peak_bucket(&self) -> Option<usize> {
         self.peak
             .map(|point| (point.seconds / HISTORY_INTERVAL.as_secs()) as usize)

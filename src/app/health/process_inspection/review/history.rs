@@ -8,11 +8,12 @@ use w11term::ssh::health::{
 };
 
 pub(super) const TITLE: &str = "Saved SSH process memory history";
+const RECORDING: &str = "Process memory recording";
 const SELECTOR: &str = "Process memory history sample";
 
 pub struct Review {
-    pub(super) path: PathBuf,
-    history: History,
+    pub(super) path: Option<PathBuf>,
+    history: Arc<History>,
     selected: usize,
     pub(super) expanded: [bool; 3],
     pub(super) groups_expanded: bool,
@@ -20,7 +21,11 @@ pub struct Review {
 
 impl Review {
     pub(super) fn open(path: PathBuf) -> anyhow::Result<Self> {
-        let history = History::open(&path)?;
+        let history = Arc::new(History::open(&path)?);
+        Ok(Self::new(history, Some(path)))
+    }
+
+    pub(super) fn new(history: Arc<History>, path: Option<PathBuf>) -> Self {
         let selected = history.summary().resident.peak_bucket().unwrap_or_else(|| {
             history
                 .buckets()
@@ -28,13 +33,21 @@ impl Review {
                 .position(Option::is_some)
                 .expect("validated memory history")
         });
-        Ok(Self {
+        Self {
             path,
             history,
             selected,
             expanded: [false; 3],
             groups_expanded: false,
-        })
+        }
+    }
+
+    pub(super) fn title(&self) -> &'static str {
+        if self.path.is_none() {
+            RECORDING
+        } else {
+            TITLE
+        }
     }
 
     pub(super) fn select(&mut self, index: usize) {
@@ -44,7 +57,11 @@ impl Review {
     }
 
     pub(super) fn view(&self, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
-        let mut rows = identity_rows(&self.path.to_string_lossy(), self.history.first_reading());
+        let source = self
+            .path
+            .as_ref()
+            .map_or("Current recording".into(), |path| path.to_string_lossy());
+        let mut rows = identity_rows(&source, self.history.first_reading());
         let summary = self.history.summary();
         let reading_count = summary.buckets.iter().flatten().count();
         rows.push(KeyedView::new(

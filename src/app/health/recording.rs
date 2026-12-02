@@ -1,9 +1,13 @@
 use super::{report::RecordedHistory, resource_history::saved_view, *};
 use std::num::NonZeroU32;
-use w11term::ssh::health::process_io::{StorageDirection, history::Report as StorageReport};
+use w11term::ssh::health::{
+    process_io::{StorageDirection, history::Report as StorageReport},
+    process_memory::history::History as MemoryHistory,
+};
 
 pub(super) const SAVE: &str = "Save SSH Health recording…";
 pub(super) const PROCESS_SAVE: &str = "Save process storage recording…";
+pub(super) const MEMORY_SAVE: &str = "Save process memory recording…";
 
 struct Labels {
     start: &'static str,
@@ -42,6 +46,18 @@ const PROCESS: Labels = Labels {
     progress: "Process storage recording progress",
     final_sample: "Waiting for the final storage sample…",
 };
+const MEMORY: Labels = Labels {
+    start: "Record process memory",
+    cancel: "Cancel process memory recording",
+    inspect: "Inspect process memory recording",
+    save: MEMORY_SAVE,
+    dismiss: "Dismiss process memory recording",
+    activity: "process memory",
+    ready: "Process memory recording ready",
+    canceled: "Process memory recording canceled",
+    progress: "Process memory recording progress",
+    final_sample: "Waiting for the final memory sample…",
+};
 
 const DURATIONS: [(u64, &str); 5] = [
     (5, "Record for 5 seconds"),
@@ -54,14 +70,16 @@ const DURATIONS: [(u64, &str); 5] = [
 #[derive(Clone)]
 pub enum Selection {
     Health(flame_graph::Connection),
-    Process(Arc<()>),
+    Process(ProcessMetric, Arc<()>),
 }
 
 impl PartialEq for Selection {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Health(a), Self::Health(b)) => a == b,
-            (Self::Process(a), Self::Process(b)) => Arc::ptr_eq(a, b),
+            (Self::Process(a, visit_a), Self::Process(b, visit_b)) => {
+                a == b && Arc::ptr_eq(visit_a, visit_b)
+            }
             _ => false,
         }
     }
@@ -70,14 +88,29 @@ impl PartialEq for Selection {
 #[derive(Clone, Copy)]
 pub(super) enum Subject {
     Health,
-    Process(NonZeroU32, u64),
+    Process(ProcessMetric, NonZeroU32, u64),
 }
 
 impl Subject {
     fn labels(self) -> &'static Labels {
         match self {
             Self::Health => &HEALTH,
-            Self::Process(..) => &PROCESS,
+            Self::Process(kind, ..) => kind.labels(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ProcessMetric {
+    Storage,
+    Memory,
+}
+
+impl ProcessMetric {
+    fn labels(self) -> &'static Labels {
+        match self {
+            Self::Storage => &PROCESS,
+            Self::Memory => &MEMORY,
         }
     }
 }
@@ -85,7 +118,8 @@ impl Subject {
 #[derive(Clone)]
 pub enum Completed {
     Health(Arc<RecordedHistory>),
-    Process(Arc<StorageReport>),
+    Storage(Arc<StorageReport>),
+    Memory(Arc<MemoryHistory>),
 }
 
 pub enum Action {
@@ -142,8 +176,13 @@ impl State {
         self.menu(Selection::Health(source), ctx)
     }
 
-    pub(super) fn process_button(&self, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
-        self.menu(Selection::Process(visit.clone()), ctx)
+    pub(super) fn process_button(
+        &self,
+        kind: ProcessMetric,
+        visit: &Arc<()>,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        self.menu(Selection::Process(kind, visit.clone()), ctx)
     }
 
     fn menu(&self, selection: Selection, ctx: &ViewContext<TerminalApp>) -> View {
@@ -220,7 +259,7 @@ impl State {
                 let labels = subject.labels();
                 let (endpoint, summary) = match report {
                     Completed::Health(report) => (report.endpoint(), report.sample_summary()),
-                    Completed::Process(report) => {
+                    Completed::Storage(report) => {
                         let (host, user, port) = report.endpoint();
                         let pid = report.identity().0;
                         let endpoint = diagnostics::ssh_endpoint(user, host, port);
@@ -230,6 +269,19 @@ impl State {
                             format!("{endpoint} · PID {pid}"),
                             format!("Measured intervals · Read {read} · Write {write}"),
                         )
+                    }
+                    Completed::Memory(history) => {
+                        let reading = history.first_reading();
+                        let (host, user, port) = reading.endpoint();
+                        let pid = reading.identity().0;
+                        let endpoint = diagnostics::ssh_endpoint(user, host, port);
+                        let buckets = history.buckets();
+                        let measured = buckets.iter().flatten().count();
+                        let mut summary = format!("{measured} of {} samples", buckets.len());
+                        if let Some(peak) = history.summary().resident.peak_bytes() {
+                            summary.push_str(&format!(" · Peak RSS {}", bytes(peak)));
+                        }
+                        (format!("{endpoint} · PID {pid}"), summary)
                     }
                 };
                 row(
@@ -317,7 +369,7 @@ impl Component for DurationMenu {
         let selection = input.selection.clone();
         let label = match selection {
             Selection::Health(_) => HEALTH.start,
-            Selection::Process(_) => PROCESS.start,
+            Selection::Process(kind, _) => kind.labels().start,
         };
         let menu = Menu::new(
             DURATIONS.map(|(seconds, name)| MenuItem::item(seconds, name)),
@@ -391,9 +443,14 @@ impl TerminalApp {
                 {
                     match report {
                         Completed::Health(report) => self.open_recorded_health_history(report, ctx),
-                        Completed::Process(report) => {
+                        Completed::Storage(report) => {
                             self.health.saved = Some(saved::ViewState::ProcessStorageHistory(
                                 process_storage_history::State::recording(ticket, report),
+                            ));
+                        }
+                        Completed::Memory(history) => {
+                            self.health.saved = Some(saved::ViewState::ProcessMemory(
+                                process_inspection::review::State::recording(ticket, history),
                             ));
                         }
                     }
@@ -402,6 +459,7 @@ impl TerminalApp {
             Action::ReturnFromInspection(visit) => {
                 let current = match &self.health.saved {
                     Some(saved::ViewState::History(state)) => state.recording_visit(),
+                    Some(saved::ViewState::ProcessMemory(state)) => state.recording_visit(),
                     Some(saved::ViewState::ProcessStorageHistory(state)) => state.recording_visit(),
                     _ => None,
                 };
@@ -425,9 +483,16 @@ impl TerminalApp {
             }
             Action::Save(ticket) => match self.health.recording.completed(&ticket) {
                 Some(Completed::Health(report)) => self.save_recorded_health_history(report, ctx),
-                Some(Completed::Process(report)) => self.begin_text_export(
+                Some(Completed::Storage(report)) => self.begin_text_export(
                     text_export::Subject::SshProcessStorageHistory(report.identity().0.get()),
                     move |file| report.write(file),
+                    ctx,
+                ),
+                Some(Completed::Memory(history)) => self.begin_text_export(
+                    text_export::Subject::SshProcessMemoryHistory(
+                        history.first_reading().identity().0.get(),
+                    ),
+                    move |file| history.write(file),
                     ctx,
                 ),
                 None => {}
@@ -474,15 +539,15 @@ impl TerminalApp {
                 }
                 (source, Subject::Health)
             }
-            Selection::Process(visit) => {
+            Selection::Process(kind, visit) => {
                 let Some((source, pid, started)) = health
                     .process_inspection
                     .as_ref()
-                    .and_then(|inspection| inspection.recording_target(&visit, health))
+                    .and_then(|inspection| inspection.recording_target(kind, &visit, health))
                 else {
                     return;
                 };
-                (source, Subject::Process(pid, started))
+                (source, Subject::Process(kind, pid, started))
             }
         };
         let ticket = Arc::new(());
@@ -515,7 +580,7 @@ impl TerminalApp {
             cancel: Some(cancel),
             endpoint: match subject {
                 Subject::Health => endpoint,
-                Subject::Process(pid, _) => format!("{endpoint} · PID {pid}"),
+                Subject::Process(_, pid, _) => format!("{endpoint} · PID {pid}"),
             },
             subject,
             started: Instant::now(),
@@ -535,9 +600,12 @@ impl TerminalApp {
                         .record_blocking(seconds, canceled)
                         .and_then(RecordedHistory::new)
                         .map(|report| Completed::Health(Arc::new(report))),
-                    Subject::Process(pid, started) => target
+                    Subject::Process(ProcessMetric::Storage, pid, started) => target
                         .record_process_storage_blocking(pid, started, seconds, canceled)
-                        .map(|report| Completed::Process(Arc::new(report))),
+                        .map(|report| Completed::Storage(Arc::new(report))),
+                    Subject::Process(ProcessMetric::Memory, pid, started) => target
+                        .record_process_memory_blocking(pid, started, seconds, canceled)
+                        .map(|history| Completed::Memory(Arc::new(history))),
                 }
                 .map_err(|error| format!("{error:#}"));
                 message(Action::Finish(ticket, result))

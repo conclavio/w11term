@@ -77,6 +77,7 @@ pub(super) enum Purpose {
     SshHealthSnapshot,
     SshProcessHandles(String),
     SshProcessMemory(String),
+    SshProcessMemoryHistory(String),
     SshProcessMemoryComparison,
     SshProcessStorageHistory(String),
     SshProcessStorageComparison,
@@ -1224,6 +1225,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshHealthSnapshot
             | Purpose::SshProcessHandles(_)
             | Purpose::SshProcessMemory(_)
+            | Purpose::SshProcessMemoryHistory(_)
             | Purpose::SshProcessMemoryComparison
             | Purpose::SshProcessStorageHistory(_)
             | Purpose::SshProcessStorageComparison
@@ -1340,6 +1342,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     ),
                     Purpose::SshProcessMemory(suggestion) => (
                         w!("Save SSH process memory report"),
+                        suggestion.as_str(),
+                        w!("json"),
+                    ),
+                    Purpose::SshProcessMemoryHistory(suggestion) => (
+                        w!("Save SSH process memory history"),
                         suggestion.as_str(),
                         w!("json"),
                     ),

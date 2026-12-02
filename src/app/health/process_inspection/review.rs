@@ -74,6 +74,25 @@ pub(in crate::app::health) enum State {
 }
 
 impl State {
+    pub(in crate::app::health) fn recording(
+        visit: Arc<()>,
+        history: Arc<w11term::ssh::health::process_memory::history::History>,
+    ) -> Self {
+        Self::Ready {
+            visit,
+            loaded: Box::new(Loaded::History(history::Review::new(history, None))),
+        }
+    }
+
+    pub(in crate::app::health) fn recording_visit(&self) -> Option<&Arc<()>> {
+        match self {
+            Self::Ready { visit, loaded } if matches!(loaded.as_ref(), Loaded::History(history) if history.path.is_none()) => {
+                Some(visit)
+            }
+            _ => None,
+        }
+    }
+
     pub(in crate::app::health) fn pending(&self) -> Option<Arc<()>> {
         match self {
             Self::Loading { ticket, .. } => Some(ticket.clone()),
@@ -87,7 +106,7 @@ impl State {
             Self::Ready { loaded, .. } => match loaded.as_ref() {
                 Loaded::Single { .. } => TITLE,
                 Loaded::Pair(_) => compare::TITLE,
-                Loaded::History(_) => history::TITLE,
+                Loaded::History(history) => history.title(),
             },
         }
     }
@@ -98,6 +117,27 @@ impl State {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let mut actions = None;
+        let back = self.recording_visit().map(|visit| {
+            let save = visit.clone();
+            actions = Some(saved::comparison_button(
+                recording::MEMORY_SAVE,
+                "\u{e74e}",
+                export_idle,
+                ctx.callback(move |_| recording::message(recording::Action::Save(save.clone()))),
+            ));
+            let visit = visit.clone();
+            (
+                "Return to SSH Health",
+                ctx.callback(move |_| {
+                    recording::message(recording::Action::ReturnFromInspection(visit.clone()))
+                }),
+            )
+        });
+        let close = if back.is_some() {
+            "Close process memory recording"
+        } else {
+            "Close saved SSH process memory"
+        };
         let body = match self {
             Self::Loading { .. } => caption("Opening saved SSH process memory…").into(),
             Self::Failed { error, .. } => caption(&diagnostics::safe_text(error)).into(),
@@ -130,10 +170,10 @@ impl State {
                     .margin(10.0)
                     .content(diagnostics::header_with_action(
                         self.title(),
-                        "Close saved SSH process memory",
+                        close,
                         ctx.callback(|_| Message::Health(super::super::Action::Close)),
                         actions,
-                        None,
+                        back,
                         ctx,
                     )),
                 Border::new()
@@ -345,11 +385,15 @@ impl TerminalApp {
                     Loaded::Single { path, .. } => {
                         self.remember_diagnostic(kind, [path.clone()], ctx)
                     }
-                    Loaded::History(history) => self.remember_diagnostic(
-                        DiagnosticKind::HealthProcessMemoryHistory,
-                        [history.path.clone()],
-                        ctx,
-                    ),
+                    Loaded::History(history) => {
+                        if let Some(path) = &history.path {
+                            self.remember_diagnostic(
+                                DiagnosticKind::HealthProcessMemoryHistory,
+                                [path.clone()],
+                                ctx,
+                            );
+                        }
+                    }
                     Loaded::Pair(pair) => match &pair.source {
                         compare::Source::Files(paths) => {
                             for path in paths {

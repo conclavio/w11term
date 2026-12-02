@@ -80,6 +80,74 @@ function Save-MemoryReport([string]$Path, [scriptblock]$WhileOpen = {}) {
     $null = Wait-Until 'process memory report was committed' { [IO.File]::Exists($Path) }
 }
 
+function Test-LiveMemoryRecording([uint64]$Pane, [string]$Path) {
+    $record = 'Record process memory'
+    $save = 'Save process memory recording' + [char]0x2026
+    $mode = Join-Path $fixture 'process-memory-mode'
+    $trace = Join-Path $fixture 'process-memory-trace'
+    [IO.File]::WriteAllText($mode, 'changed')
+    Invoke-Button (Get-NativeMenuAction $record 'Record for 5 seconds' -VisibleItem)
+    $null = Wait-Until 'the live recorder rejects a reused PID before exposing a result' {
+        (Get-NativeTextLabels | Where-Object { $_.Contains('belongs to a different process') }) -and
+            !(Find-Element $save $button)
+    }
+    [IO.File]::WriteAllText($mode, 'full')
+    [IO.File]::WriteAllText($trace, '')
+    Invoke-Button (Get-NativeMenuAction $record 'Record for 115 seconds' -VisibleItem)
+    $null = Wait-Until 'the live memory recording has started' {
+        (Find-Element 'Process memory recording progress' ([System.Windows.Automation.ControlType]::ProgressBar)) -and
+            ((Get-Content -LiteralPath $trace -ErrorAction SilentlyContinue) -contains 'full')
+    }
+    Click-ProcessView 'Cancel process memory recording'
+    $null = Wait-Until 'a canceled memory recording has no result to save' {
+        (Find-Element 'Process memory recording canceled') -and !(Find-Element $save $button)
+    }
+
+    [IO.File]::WriteAllText($trace, '')
+    Invoke-Button (Get-NativeMenuAction $record 'Record for 5 seconds' -VisibleItem)
+    $null = Wait-Until 'the first memory reading uses the selected process' {
+        (Get-Content -LiteralPath $trace -ErrorAction SilentlyContinue) -contains 'full'
+    }
+    [IO.File]::WriteAllText($mode, 'resident')
+    $marker = 'source-shell-live-during-memory-recording'
+    $null = Control @('send-text','--pane',"$Pane",'--no-paste',$marker)
+    $null = Control @('wait-for-text','--pane',"$Pane",'--timeout','3',$marker)
+    $null = Wait-Until 'the live memory recording reports both readings and the peak' {
+        (Find-Element 'Process memory recording ready') -and (Find-Element "2 of 2 samples${dot}Peak RSS 8.0 MiB")
+    }
+    if (Find-OwnedDialog 'Save SSH process memory history') {
+        throw 'Finishing the recording opened a save dialog automatically'
+    }
+    Click-ProcessView 'Inspect process memory recording'
+    $null = Wait-Until 'the completed history opens at its peak with the original process identity' {
+        (Find-Element 'Process memory recording') -and (Find-Element 'Current recording') -and
+            (Find-Element "PID 42${dot}Start tick 7") -and (Find-Element "RSS history${dot}Peak 8.0 MiB")
+    }
+    Select-NativeComboItem 'Process memory history sample' "+0 s${dot}RSS 4.0 MiB" -Close
+    $null = Wait-Until 'the first live recording sample retains its proportional reading' { Find-Element '1.5 MiB' }
+    Click-ProcessView $save
+    $dialog = Wait-OwnedDialog 'Save SSH process memory history'
+    $null = Wait-Until 'enter the process memory recording filename' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $Path) -or
+            [FixtureDialog]::SetFilename($dialog, $Path, 'ssh-process-memory-history-42.json')
+    }
+    $null = Wait-Until 'save the process memory recording' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the process memory recording was committed' { [IO.File]::Exists($Path) }
+    $summary = & $Cli summarize-ssh-process-memory-history $Path | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $summary.process.pid -ne 42 -or $summary.process.start_time_ticks -ne 7 -or
+        $summary.resident.first.bytes -ne 4194304 -or $summary.resident.peak.bytes -ne 8388608 -or
+        $summary.resident.peak.seconds -ne 5 -or $summary.proportional.measured_buckets -ne 1) {
+        throw 'The saved GUI recording did not round-trip through the offline CLI'
+    }
+
+    Click-ProcessView 'Return to SSH Health'
+    $null = Wait-Until 'returning to Health restores the live memory inspector' {
+        (Find-Element 'Refresh process memory' $button) -and (Find-Element 'Process memory recording ready')
+    }
+    Click-ProcessView 'Dismiss process memory recording'
+    [IO.File]::WriteAllText($mode, 'full')
+}
+
 function Assert-WindowsSampleTime([string]$Timestamp) {
     if ($Timestamp -cnotmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2}$') {
         throw "Expected a timestamp with an explicit Windows offset, got $Timestamp"
@@ -452,6 +520,8 @@ try {
     }
     Set-NativeExpansion 'Parent cgroup limits' $false
     Set-NativeExpansion 'Cgroup v2 memory' $false
+    $uiMemoryHistory = Join-Path $State 'GUI process memory recording.json'
+    Test-LiveMemoryRecording $remote $uiMemoryHistory
     $memoryPath = Join-Path $State 'process-memory.json'
     Save-MemoryReport $memoryPath {
         [IO.File]::WriteAllText($memoryMode, 'resident')
@@ -928,6 +998,11 @@ try {
     }
     $null = Wait-Until 'the control request opens the original recording offline' {
         (Find-Element "5 s${dot}2 of 2 samples${dot}Every 5 s") -and (Find-Element '8.0 MiB')
+    }
+    Click-ProcessView 'Return to diagnostics overview'
+    Click-ProcessView 'Reopen GUI process memory recording.json'
+    $null = Wait-Until 'the GUI recording reopens offline from Recent files' {
+        (Find-Element 'Saved SSH process memory history') -and (Find-Element "RSS history${dot}Peak 8.0 MiB")
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Visible text: $((Get-NativeTextLabels) -join ' | ')"
