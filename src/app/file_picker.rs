@@ -395,15 +395,15 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 Purpose::SyscallComparison | Purpose::TriageComparison | Purpose::PacketComparison
             );
         #[cfg(feature = "ui-smoke")]
-        let health_fixture_picker = matches!(
-            &purpose,
+        let fixture_start_folder = match &purpose {
+            Purpose::RestoreLogTimelineBundle(_) => Some("W11TERM_TIMELINE_RESTORE_SMOKE_DIR"),
             Purpose::OpenDiagnostic { .. }
-                | Purpose::OpenLogTimelineSources(_)
-                | Purpose::RelinkLogTimelineSource(_)
-                | Purpose::RestoreLogTimelineBundle(_)
-                | Purpose::OpenHealthHistoryBaseline
-                | Purpose::OpenProcessStorageBaseline
-        );
+            | Purpose::OpenLogTimelineSources(_)
+            | Purpose::RelinkLogTimelineSource(_)
+            | Purpose::OpenHealthHistoryBaseline
+            | Purpose::OpenProcessStorageBaseline => Some("W11TERM_HEALTH_PICKER_SMOKE_DIR"),
+            _ => None,
+        };
         let cookie = match purpose {
             Purpose::OpenSyscallComparisonSettings(trace_path) => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
@@ -1534,8 +1534,8 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             local_folder(&dialog, &folder);
         }
         #[cfg(feature = "ui-smoke")]
-        if health_fixture_picker {
-            fixture_picker_folder(&dialog, "W11TERM_HEALTH_PICKER_SMOKE_DIR")?;
+        if let Some(variable) = fixture_start_folder {
+            fixture_picker_folder(&dialog, variable)?;
         }
         let shown = dialog.Show(Some(HWND(owner as *mut _)));
         if let Some(cookie) = cookie {

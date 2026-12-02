@@ -191,25 +191,14 @@ Host web
     Click 'Preview hosts'
     $groupAction = 'Create SSH group from aliases' + [char]0x2026
     $null = Wait-Until 'imported aliases' { Find-Element $groupAction $button }
-    $picker = Wait-Until 'host alias picker' {
-        Find-Element 'Host alias' ([System.Windows.Automation.ControlType]::ComboBox)
-    }
-    $picker.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    $gatewayEntry = Wait-Until 'gateway option' {
-        Find-Element 'gateway' ([System.Windows.Automation.ControlType]::ListItem)
-    }
-    $gatewayEntry.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    $null = Wait-Until 'gateway destination preview' {
-        Find-Element "Destination`njump@gateway.test:2201 (SSH agent key $gatewayFingerprint via $gatewayAgent, host key alias bastion.key.test)"
-    }
-    Click 'Save profile'
-    $null = Wait-Until 'gateway saved for reuse' { Find-Element 'Saved profile gateway' }
     $gatewayQuery = 'GTW ^jump@ :2201$ !pilot'
     (Field 'Search OpenSSH aliases').SetValue($gatewayQuery)
-    $null = Wait-Until 'the alias preview keeps the matching gateway selected' {
+    $null = Wait-Until 'search selects the matching gateway and shows its destination' {
         (Field 'Search OpenSSH aliases').Current.Value -ceq $gatewayQuery -and
             (Find-Element "Destination`njump@gateway.test:2201 (SSH agent key $gatewayFingerprint via $gatewayAgent, host key alias bastion.key.test)")
     }
+    Click 'Save profile'
+    $null = Wait-Until 'gateway saved for reuse' { Find-Element 'Saved profile gateway' }
     Click $groupAction
     $checkBox = [System.Windows.Automation.ControlType]::CheckBox
     $null = Wait-Until 'group review inherits the alias search' {
