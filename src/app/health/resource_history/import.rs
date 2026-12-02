@@ -57,6 +57,7 @@ impl Opened {
                         ram: sample.ram,
                         swap: sample.swap,
                     },
+                    memory_activity: sample.memory_activity,
                     oom_kills_since_boot: sample.oom_kills_since_boot,
                     oom_increase: sample.oom_increase,
                     pressure: sample.pressure,

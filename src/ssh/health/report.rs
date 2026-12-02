@@ -92,7 +92,7 @@ impl Report {
                 }))
             })
         }).collect();
-        json!({
+        let mut report = json!({
             "kind": "w11term-ssh-health",
             "schema_version": 1,
             "endpoint": self.endpoint,
@@ -128,7 +128,12 @@ impl Report {
             "block_io": self.block_io(),
             "network": self.network(),
             "processes": self.processes()
-        })
+        });
+        let activity = current.memory_activity(self.previous.as_deref());
+        if activity.available() {
+            report["memory"]["activity"] = json!(activity);
+        }
+        report
     }
 
     fn block_io(&self) -> Option<Value> {

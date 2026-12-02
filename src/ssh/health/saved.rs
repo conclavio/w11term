@@ -83,6 +83,8 @@ struct Memory {
     swap_free_bytes: u64,
     oom_kills_since_boot: Option<u64>,
     oom_kills_since_previous_sample: Option<u64>,
+    #[serde(default)]
+    activity: super::memory_activity::Rates,
 }
 
 #[derive(Deserialize)]
@@ -479,6 +481,14 @@ impl Snapshot {
                     ]
                     .into_iter()
                     .filter_map(|(label, count)| Some((label.into(), count?.to_string()))),
+                )
+                .chain(
+                    super::memory_activity::Metric::ALL
+                        .into_iter()
+                        .filter_map(|metric| {
+                            let value = memory.activity.get(metric)?;
+                            Some((metric.label().into(), metric.format(value)))
+                        }),
                 ),
         )
     }

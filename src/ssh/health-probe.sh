@@ -92,10 +92,12 @@ awk 'function network(    path, line, scan, row, separator, name, counters, inde
          block_io()
          path = "/proc/vmstat"
          for (row = 0; row < 512 && (getline entry < path) > 0; row++) {
-             if (entry ~ /^oom_kill[[:blank:]]+[0-9]+[[:blank:]]*$/) {
+             if (entry ~ /^(oom_kill|pswpin|pswpout|pgmajfault)[[:blank:]]+[0-9]+[[:blank:]]*$/) {
                  split(entry, vmstat_fields, /[[:blank:]]+/)
-                 printf "oom-kill\t%s\n", vmstat_fields[2]
-                 break
+                 key = vmstat_fields[1]
+                 if (seen_vmstat[key]++) continue
+                 if (key == "oom_kill") printf "oom-kill\t%s\n", vmstat_fields[2]
+                 else printf "memory-activity\t%s\t%s\n", key, vmstat_fields[2]
              }
          }
          close(path)

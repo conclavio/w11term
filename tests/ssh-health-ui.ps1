@@ -13,9 +13,11 @@ $diskRelease = Join-Path $fixture 'disk-release'
 $tick = [char]9
 
 function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced) {
+    $sampleTime = if ($Cooled) { '86471.60' } elseif ($Second) { '86466.35' } else { '86461.10' }
     $totalUser = if ($Second -or $Cooled) { 1200 } else { 1000 }
     $totalIdle = if ($Cooled) { 3800 } elseif ($Second) { 3000 } else { 2400 }
-    $lines = @('w11term-health-v1', "uptime${tick}86461.10", "load${tick}0.24${tick}0.40${tick}0.32",
+    $boot = '9bad41f7-3825-4cc5-b7e9-28eba53a1615'
+    $lines = @('w11term-health-v1', "boot-id${tick}$boot", "uptime${tick}$sampleTime", "load${tick}0.24${tick}0.40${tick}0.32",
         "cpu${tick}cpu${tick}${totalUser}${tick}0${tick}0${tick}$totalIdle")
     foreach ($core in 0..7) {
         $busy = if (($Second -or $Cooled) -and $core -lt 2) { 150 } else { 50 }
@@ -44,7 +46,14 @@ function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced) {
             "pressure${tick}io${tick}some avg10=7.25 avg60=2.00 avg300=0.75 total=123450"
         )
     }
-    $sampleTime = if ($Cooled) { '86471.60' } elseif ($Second) { '86466.35' } else { '86461.10' }
+    $swapIn = if ($Second -or $Cooled) { 101 } else { 100 }
+    $swapOut = if ($Second -or $Cooled) { 221 } else { 200 }
+    $major = if ($Second -or $Cooled) { 405 } else { 300 }
+    $lines += @(
+        "memory-activity${tick}pswpin${tick}$swapIn",
+        "memory-activity${tick}pswpout${tick}$swapOut",
+        "memory-activity${tick}pgmajfault${tick}$major"
+    )
     if (!$Cooled) {
         $ethRx = if ($Second) { 11776 } else { 1024 }
         $loRx = if ($Second) { 0 } else { 100 }
@@ -268,8 +277,14 @@ try {
             (Find-Element '5.0 GiB available of 8.0 GiB') -and
             (Find-Element '256.0 MiB of 1.0 GiB') -and
             (Find-Element "RAM used history${dot}Peak 75%") -and
-            (Find-Element "Swap used history${dot}Peak 75%")
+            (Find-Element "Swap used history${dot}Peak 75%") -and
+            (Find-Element "Swap in history${dot}Peak 0.190 pages/s") -and
+            (Find-Element "Swap out history${dot}Peak 4.000 pages/s") -and
+            (Find-Element "Major page faults history${dot}Peak 20.000 faults/s")
     }
+    $paging = (Control @('ssh-health-history','--pane',"$remote")).history.buckets |
+        Where-Object { $_.peaks.memory.activity.swap_out_millipages_per_second -eq 4000 }
+    if (!$paging) { throw 'The retained history lost the measured swap-out peak' }
     $null = Wait-Until 'memory ranks by reported RSS while CPU is collapsed' {
         (Find-Element 'database (PID 33)') -and (Find-Element '500.0 MiB resident') -and
             (Find-Element 'Resident memory includes shared pages')

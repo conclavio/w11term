@@ -7,6 +7,7 @@ type Rows<K, T> = Arc<[(K, Pair<T>)]>;
 pub(super) struct Readings {
     pub(super) mode: Mode,
     pub(super) totals: Vec<(&'static str, Pair<u8>)>,
+    pub(super) activity: Vec<(memory_activity::Metric, Pair<u64>)>,
     pub(super) pressure: Vec<(&'static str, Pair<u16>)>,
     pub(super) links: Rows<network::InterfaceId, (u64, u64)>,
     pub(super) devices: Rows<disk::Device, BlockIoUsage>,
@@ -26,6 +27,17 @@ impl Readings {
         .into_iter()
         .filter(|(_, pair)| visible(pair, changes_only))
         .collect();
+        let activity = memory_activity::Metric::ALL
+            .into_iter()
+            .map(|metric| {
+                (
+                    metric,
+                    [before, after]
+                        .map(|slot| slot.and_then(|slot| slot.memory_activity.get(metric))),
+                )
+            })
+            .filter(|(_, pair)| pair.iter().any(Option::is_some) && visible(pair, changes_only))
+            .collect();
         let values = |slot: Option<&Slot>| {
             slot.map_or([None; pressure::METRICS.len()], |slot| slot.pressure)
         };
@@ -41,6 +53,7 @@ impl Readings {
                 changes_only,
             },
             totals,
+            activity,
             pressure,
             links: paired(
                 before.map(|slot| &slot.network),
@@ -74,6 +87,10 @@ impl Mode {
 
     pub(super) fn pressure(self, pair: Pair<u16>) -> String {
         Unit::Pressure.reading(pair, self.comparing)
+    }
+
+    pub(super) fn activity(self, metric: memory_activity::Metric, pair: Pair<u64>) -> String {
+        Unit::Activity(metric).reading(pair, self.comparing)
     }
 
     pub(super) fn link(self, pair: Pair<(u64, u64)>) -> String {
@@ -141,6 +158,7 @@ enum Unit {
     Throughput,
     Wait,
     Queue,
+    Activity(memory_activity::Metric),
 }
 
 impl Unit {
@@ -152,6 +170,7 @@ impl Unit {
             Self::Throughput => format!("{}/s", bytes(value)),
             Self::Wait => BlockIoTiming::format_wait(value),
             Self::Queue => BlockIoTiming::format_queue(value),
+            Self::Activity(metric) => metric.format(value),
         }
     }
 

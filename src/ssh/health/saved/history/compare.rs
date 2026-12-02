@@ -1,6 +1,8 @@
 use super::{ComparisonArchive, DeviceId, Endpoint, InterfaceId, Reading, SavedHistory, oom};
 use crate::diagnostic_text::bytes;
-use crate::ssh::health::{BlockIoTiming, BlockIoUsage, HISTORY_INTERVAL, HISTORY_SLOTS};
+use crate::ssh::health::{
+    BlockIoTiming, BlockIoUsage, HISTORY_INTERVAL, HISTORY_SLOTS, memory_activity,
+};
 use anyhow::Result;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{DateTime, FixedOffset, Local, SecondsFormat};
@@ -36,6 +38,9 @@ pub enum Metric {
     CpuCore,
     RamUsed,
     SwapUsed,
+    SwapIn,
+    SwapOut,
+    MajorPageFaults,
     CpuSomeStall,
     MemorySomeStall,
     MemoryFullStall,
@@ -57,14 +62,19 @@ pub enum Unit {
     Percent,
     BasisPoints,
     BytesPerSecond,
+    MillipagesPerSecond,
+    MillifaultsPerSecond,
     Microseconds,
     ThousandthsOfRequest,
 }
 
-const HOST_METRICS: [Metric; 8] = [
+const HOST_METRICS: [Metric; 11] = [
     Metric::TotalCpu,
     Metric::RamUsed,
     Metric::SwapUsed,
+    Metric::SwapIn,
+    Metric::SwapOut,
+    Metric::MajorPageFaults,
     Metric::CpuSomeStall,
     Metric::MemorySomeStall,
     Metric::MemoryFullStall,
@@ -83,10 +93,11 @@ const DISK_METRICS: [Metric; 6] = [
 
 fn host_readings(sample: &Reading) -> impl Iterator<Item = (Metric, u64)> {
     let totals = [sample.total_cpu, sample.ram, sample.swap].map(|reading| reading.map(u64::from));
+    let activity = memory_activity::Metric::ALL.map(|metric| sample.memory_activity.get(metric));
     let pressure = sample.pressure.map(|reading| reading.map(u64::from));
     HOST_METRICS
         .into_iter()
-        .zip(totals.into_iter().chain(pressure))
+        .zip(totals.into_iter().chain(activity).chain(pressure))
         .filter_map(|(metric, value)| value.map(|value| (metric, value)))
 }
 
@@ -561,6 +572,9 @@ impl Metric {
             Self::CpuCore => (0, "CPU"),
             Self::RamUsed => (1, "RAM used"),
             Self::SwapUsed => (1, "Swap used"),
+            Self::SwapIn => (1, memory_activity::Metric::SwapIn.label()),
+            Self::SwapOut => (1, memory_activity::Metric::SwapOut.label()),
+            Self::MajorPageFaults => (1, memory_activity::Metric::MajorFaults.label()),
             Self::CpuSomeStall => (2, "CPU some"),
             Self::MemorySomeStall => (2, "Memory some"),
             Self::MemoryFullStall => (2, "Memory full"),
@@ -592,6 +606,8 @@ impl Metric {
             }
             Self::DiskReadWait | Self::DiskWriteWait => Unit::Microseconds,
             Self::DiskAverageQueue => Unit::ThousandthsOfRequest,
+            Self::SwapIn | Self::SwapOut => Unit::MillipagesPerSecond,
+            Self::MajorPageFaults => Unit::MillifaultsPerSecond,
         }
     }
 
@@ -617,6 +633,8 @@ impl Unit {
             Self::BytesPerSecond => format!("{}/s", bytes(value)),
             Self::Microseconds => BlockIoTiming::format_wait(value),
             Self::ThousandthsOfRequest => BlockIoTiming::format_queue(value),
+            Self::MillipagesPerSecond => memory_activity::Metric::SwapIn.format(value),
+            Self::MillifaultsPerSecond => memory_activity::Metric::MajorFaults.format(value),
         }
     }
 }

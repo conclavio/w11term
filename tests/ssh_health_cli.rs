@@ -882,6 +882,14 @@ fn compares_recorded_peaks_coverage_and_exact_device_identities_offline() {
         [history_peaks(60, 0, 8), history_peaks(10, 0, 8)],
     );
     after["buckets"][23]["peaks"]["memory"]["swap_used_percent"] = json!(0);
+    before["buckets"][23]["peaks"]["memory"]["activity"] = json!({
+        "swap_in_millipages_per_second": 190, "major_millifaults_per_second": 1000,
+    });
+    after["buckets"][22]["peaks"]["memory"]["activity"] = json!({
+        "swap_in_millipages_per_second": 0,
+        "swap_out_millipages_per_second": 4000,
+        "major_millifaults_per_second": 0,
+    });
     after["buckets"][23]["peaks"]["pressure"]["io_full_percent"] = json!(2.75);
     after["stale"] = json!(true);
     let add_disk = |capture: &mut Value, bucket, timing| {
@@ -953,6 +961,19 @@ fn compares_recorded_peaks_coverage_and_exact_device_identities_offline() {
     assert!(swap["before"].is_null());
     assert_eq!(swap["after"]["value"], 0);
     assert!(swap["delta"].is_null());
+    let swap_in = metric("swap_in");
+    assert_eq!(swap_in["unit"], "millipages_per_second");
+    assert_eq!(swap_in["before"]["value"], 190);
+    assert_eq!(swap_in["after"]["value"], 0);
+    assert_eq!(swap_in["delta"], "-190");
+    let swap_out = metric("swap_out");
+    assert!(swap_out["before"].is_null());
+    assert_eq!(swap_out["after"]["value"], 4000);
+    assert_eq!(swap_out["after"]["seconds_before_latest_interval"], 5);
+    assert!(swap_out["delta"].is_null());
+    let fault = metric("major_page_faults");
+    assert_eq!(fault["unit"], "millifaults_per_second");
+    assert_eq!(fault["delta"], "-1000");
     assert!(rows.iter().all(|row| row["metric"] != "ram_used"));
     let pressure = metric("io_full_stall");
     assert_eq!(pressure["unit"], "basis_points");
@@ -1015,6 +1036,9 @@ fn compares_recorded_peaks_coverage_and_exact_device_identities_offline() {
     assert!(markdown.contains(" before file.json "));
     assert!(markdown.contains("Measured intervals 2 · Gaps 1"));
     assert!(markdown.contains("Stale · Last sampled"));
+    assert!(markdown.contains("0.190 pages/s"));
+    assert!(markdown.contains("4.000 pages/s"));
+    assert!(markdown.contains("1.000 faults/s"));
     let peak_stamp = DateTime::parse_from_rfc3339(after_times[0])
         .unwrap()
         .with_timezone(&Local)

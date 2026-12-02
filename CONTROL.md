@@ -2396,6 +2396,8 @@ Run `w11term-cli ssh-health-snapshot --pane ID [--connection-generation N] [--pr
 
 The reply includes `pane` and `connection_generation`. It includes the versioned `snapshot` object by default. With `--output-file`, it writes the snapshot to a new JSON file and returns `snapshot_path`. The file opens in the SSH Health viewer and uses Windows-local offsets for both sample timestamps. A requested generation must match the pane's current authenticated connection. Closing or replacing that connection interrupts collection.
 
+`memory.activity` contains the available swap-in and swap-out rates in millipages per second and the major page fault rate in millifaults per second. Divide the integer values by 1,000 for the rates shown in the app. For example, 190 means 0.190 pages/s or faults/s, according to the field. The counters are independent, so a reset or missing value can leave one rate unavailable while another remains measured. Each rate requires comparable samples on the same known Linux boot. [Linux virtual memory counters](https://man7.org/linux/man-pages/man5/proc_vmstat.5.html)
+
 The `memory` object includes `oom_kills_since_boot` and `oom_kills_since_previous_sample`. The interval count needs two readings with a known matching boot ID and a nondecreasing counter. Missing or incomparable values are `null`. The Memory panel’s journal link uses the Windows time from the start of the earlier probe to the end of the later probe. The Windows and Linux clocks should agree when matching those times to the journal.
 
 The direct request uses `verb: "ssh-health-snapshot"` with `pane`, optional `connection_generation`, optional booleans `processes` and `process_io` (both default false), and optional absolute `output_file`. When collected, `snapshot.processes.storage_io` includes `readable_processes`, `interval_seconds`, and `baseline_partial`. Each process entry then has a `storage_io` object with `read_bytes_per_second` and `write_bytes_per_second`, or `null` if its rate is unavailable. The interval and baseline coverage are `null` when the samples cannot be compared.
@@ -2403,6 +2405,8 @@ The direct request uses `verb: "ssh-health-snapshot"` with `pane`, optional `con
 ### Save retained SSH Health history
 
 Open **SSH Health** on a connected pane and wait for a sample. Run `w11term-cli ssh-health-history --pane ID [--connection-generation N] [--output-file PATH]` to read the two-minute history already retained by that window. The command uses no additional SSH probes and leaves focus and the sidebar alone. A requested generation must match the pane’s current authenticated connection.
+
+Each retained or timed bucket keeps its highest available swap-in, swap-out, and major fault rate under `peaks.memory.activity`. Compare histories to see each rate's peak, its sample time, and the number of intervals that measured it.
 
 The reply includes `pane`, `connection_generation`, `sampled_at`, and `stale`. It includes the offline viewer’s versioned `history` object by default. With `--output-file`, it saves a new JSON file and returns `history_path`. A stale report contains the last good readings and their original Windows-local offsets. The command fails clearly when the pane has no retained sample or the destination already exists.
 

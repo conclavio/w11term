@@ -78,7 +78,7 @@ class HealthProbe(unittest.TestCase):
             self.assertTrue(path.startswith(b"/"))
             self.assertGreaterEqual(min(map(int, (size, used, available))), 0)
 
-    def test_oom_counter_is_optional_and_preserves_integer_precision(self):
+    def test_vmstat_counters_are_optional_and_preserve_integer_precision(self):
         with tempfile.TemporaryDirectory(prefix="w11term-vmstat-") as directory:
             fixture = Path(directory) / "vmstat"
             probe = (ROOT / "src/ssh/health-probe.sh").read_bytes().replace(
@@ -86,8 +86,17 @@ class HealthProbe(unittest.TestCase):
             )
             for contents, expected in [
                 (None, []),
-                (b"pgfault 12\noom_kill_invalid 123\n", []),
-                (b"oom_kill 18446744073709551615\n", [b"oom-kill\t18446744073709551615"]),
+                (b"pgfault 12\noom_kill_invalid 123\npswpin 7.5\n", []),
+                (
+                    b"pswpout 0\noom_kill 18446744073709551615\n"
+                    b"pgmajfault 9223372036854775810\npswpin 12\npswpin 27\n",
+                    [
+                        b"memory-activity\tpswpout\t0",
+                        b"oom-kill\t18446744073709551615",
+                        b"memory-activity\tpgmajfault\t9223372036854775810",
+                        b"memory-activity\tpswpin\t12",
+                    ],
+                ),
             ]:
                 if contents is not None:
                     fixture.write_bytes(contents)
@@ -95,7 +104,10 @@ class HealthProbe(unittest.TestCase):
                     ["/bin/sh"], input=probe, capture_output=True, check=True, timeout=7
                 ).stdout.splitlines()
                 self.assertEqual(lines[-1], b"end")
-                self.assertEqual([line for line in lines if line.startswith(b"oom-kill\t")], expected)
+                self.assertEqual(
+                    [line for line in lines if line.startswith((b"oom-kill\t", b"memory-activity\t"))],
+                    expected,
+                )
 
     def test_pressure_files_are_optional(self):
         with tempfile.TemporaryDirectory(prefix="w11term-pressure-") as directory:

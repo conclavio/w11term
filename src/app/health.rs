@@ -646,6 +646,25 @@ fn percent(value: Option<u8>) -> String {
     value.map_or_else(|| "Measuring…".into(), |value| format!("{value}%"))
 }
 
+fn memory_activity_view(reading: &Reading) -> View {
+    let rates = reading
+        .snapshot
+        .memory_activity(reading.previous_snapshot.as_deref());
+    if !rates.available() {
+        return caption("No comparable swap or fault readings").into();
+    }
+    StackPanel::new().keyed_children(
+        w11term::ssh::health::memory_activity::Metric::ALL
+            .into_iter()
+            .map(|metric| {
+                let value = rates
+                    .get(metric)
+                    .map_or_else(|| "—".into(), |value| metric.format(value));
+                KeyedView::new(metric.label(), detail(metric.label(), &value))
+            }),
+    )
+}
+
 fn detail(label: &str, value: &str) -> View {
     StackPanel::new()
         .spacing(2.0)
@@ -1352,6 +1371,7 @@ fn health_resources(
                             bytes(memory.swap_total)
                         ),
                     ),
+                    memory_activity_view(reading),
                     oom::view(reading, health.connection, ctx),
                     process_ranking(reading, false),
                 ))
