@@ -1805,6 +1805,8 @@ Add `--compare-with AFTER` to either GUI command to compare two saved histories.
 
 To save both histories in one file, choose **Save reopenable memory history comparison…** or run `w11term-cli compare-ssh-process-memory-histories BEFORE AFTER --archive --output-file FILE`. The version 1 archive embeds the two histories, their file names, and the displayed Before/After order. Open it with `open-diagnostic --window ID --kind health-process-memory-history-comparison --file FILE`, launch `w11term --open-health-process-memory-history-comparison FILE`, or supply it as the sole input to the CLI comparison. The control reply has `comparison: true`.
 
+**Export memory history comparison as Markdown…** writes the same report as `compare-ssh-process-memory-histories ARCHIVE --format markdown --output-file FILE`. It includes Before and After source names, recorded endpoint and process identity, sample coverage, and all metric and cgroup sections in the displayed order.
+
 Run `w11term-cli check-ssh-process-memory-histories (BEFORE AFTER | ARCHIVE)` to enforce a maximum increase in peak or ending RSS, PSS, or private swap. Supply at least one whole-byte limit with `--max-rss-peak-increase-bytes` or `--max-rss-last-increase-bytes`. Substitute `pss` or `private-swap` for `rss` to check those measurements. An increase exactly at the limit passes, and a decrease counts as zero increase.
 
 Peak checks use each recording’s maximum measured value. The default requires the selected metric in every scheduled bucket on each side. Use `--min-peak-samples N` with a count from 1 to 24 to compare observed peaks with partial coverage. Ending checks require the metric in the final scheduled bucket on both sides. Earlier gaps are allowed for ending checks.

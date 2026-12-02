@@ -79,6 +79,7 @@ pub(super) enum Purpose {
     SshProcessMemory(String),
     SshProcessMemoryHistory(String),
     SshProcessMemoryHistoryComparison,
+    SshProcessMemoryHistoryComparisonMarkdown,
     SshProcessMemoryHistoryBudget,
     SshProcessMemoryComparison,
     SshProcessStorageHistory(String),
@@ -1244,6 +1245,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshProcessMemory(_)
             | Purpose::SshProcessMemoryHistory(_)
             | Purpose::SshProcessMemoryHistoryComparison
+            | Purpose::SshProcessMemoryHistoryComparisonMarkdown
             | Purpose::SshProcessMemoryHistoryBudget
             | Purpose::SshProcessMemoryComparison
             | Purpose::SshProcessStorageHistory(_)
@@ -1373,6 +1375,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         w!("Save SSH process memory history comparison"),
                         "ssh-process-memory-history-comparison.json",
                         w!("json"),
+                    ),
+                    Purpose::SshProcessMemoryHistoryComparisonMarkdown => (
+                        w!("Export SSH process memory history comparison as Markdown"),
+                        "ssh-process-memory-history-comparison.md",
+                        w!("md"),
                     ),
                     Purpose::SshProcessMemoryHistoryBudget => (
                         w!("Save SSH process memory budget report"),
@@ -1514,6 +1521,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         | Purpose::SshHealthComparison
                         | Purpose::SshHealthIntervalComparison
                         | Purpose::SshHealthHistoryComparisonMarkdown
+                        | Purpose::SshProcessMemoryHistoryComparisonMarkdown
                 ) {
                     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                     dialog.SetFileTypes(&[COMDLG_FILTERSPEC {

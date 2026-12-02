@@ -111,6 +111,7 @@ impl Pair {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let swap_visit = visit.clone();
+        let export_visit = visit.clone();
         let save_visit = visit.clone();
         StackPanel::new()
             .orientation(Orientation::Horizontal)
@@ -127,11 +128,25 @@ impl Pair {
                     }),
                 ),
                 saved::comparison_button(
+                    "Export memory history comparison as Markdown…",
+                    "\u{e72d}",
+                    export_idle,
+                    ctx.callback(move |_| {
+                        dispatch(super::Action::SaveComparison(
+                            export_visit.clone(),
+                            ComparisonExport::Markdown,
+                        ))
+                    }),
+                ),
+                saved::comparison_button(
                     "Save reopenable memory history comparison…",
                     "\u{e74e}",
                     export_idle,
                     ctx.callback(move |_| {
-                        dispatch(super::Action::SaveComparison(save_visit.clone()))
+                        dispatch(super::Action::SaveComparison(
+                            save_visit.clone(),
+                            ComparisonExport::Archive,
+                        ))
                     }),
                 ),
             ))

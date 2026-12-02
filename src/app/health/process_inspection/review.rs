@@ -1,6 +1,7 @@
 use super::*;
 use std::path::PathBuf;
 use w11term::diagnostic_history::Kind as DiagnosticKind;
+use w11term::ssh::health::process_memory::history::comparison::Comparison as HistoryComparison;
 
 mod compare;
 mod history;
@@ -10,6 +11,11 @@ mod recording_baseline;
 
 const TITLE: &str = "Saved SSH process memory";
 
+pub enum ComparisonExport {
+    Archive,
+    Markdown,
+}
+
 pub enum Action {
     Loaded(Arc<()>, Result<Option<Box<Loaded>>, String>),
     Expand(Arc<()>, MemorySection, bool),
@@ -18,7 +24,7 @@ pub enum Action {
     Compare(Arc<()>, compare::Action),
     CompareHistories(Arc<()>, history_comparison::Action),
     RecordingBaseline(recording_baseline::Action),
-    SaveComparison(Arc<()>),
+    SaveComparison(Arc<()>, ComparisonExport),
     SaveHistoryBudget(Arc<()>),
 }
 
@@ -375,8 +381,8 @@ impl TerminalApp {
             self.process_memory_review_loaded(ticket, result, ctx);
             return;
         }
-        if let Action::SaveComparison(visit) = action {
-            self.save_process_memory_comparison(&visit, ctx);
+        if let Action::SaveComparison(visit, format) = action {
+            self.save_process_memory_comparison(&visit, format, ctx);
             return;
         }
         if let Action::SaveHistoryBudget(visit) = action {
@@ -443,7 +449,12 @@ impl TerminalApp {
         }
     }
 
-    fn save_process_memory_comparison(&mut self, visit: &Arc<()>, ctx: &ComponentContext<Self>) {
+    fn save_process_memory_comparison(
+        &mut self,
+        visit: &Arc<()>,
+        format: ComparisonExport,
+        ctx: &ComponentContext<Self>,
+    ) {
         let Some(saved::ViewState::ProcessMemory(State::Ready {
             visit: active,
             loaded,
@@ -454,8 +465,8 @@ impl TerminalApp {
         if !Arc::ptr_eq(active, visit) || self.export.pending.is_some() {
             return;
         }
-        match loaded.as_ref() {
-            Loaded::Pair(pair) => {
+        match (loaded.as_ref(), format) {
+            (Loaded::Pair(pair), ComparisonExport::Archive) => {
                 let archive = pair.archive().clone();
                 self.begin_text_export(
                     text_export::Subject::SshProcessMemoryComparison,
@@ -463,13 +474,20 @@ impl TerminalApp {
                     ctx,
                 );
             }
-            Loaded::HistoryPair(pair) => {
+            (Loaded::HistoryPair(pair), format) => {
                 let archive = pair.archive().clone();
-                self.begin_text_export(
-                    text_export::Subject::SshProcessMemoryHistoryComparison,
-                    move |file| archive.write(file),
-                    ctx,
-                );
+                match format {
+                    ComparisonExport::Archive => self.begin_text_export(
+                        text_export::Subject::SshProcessMemoryHistoryComparison,
+                        move |file| archive.write(file),
+                        ctx,
+                    ),
+                    ComparisonExport::Markdown => self.begin_text_export(
+                        text_export::Subject::SshProcessMemoryHistoryComparisonMarkdown,
+                        move |file| HistoryComparison::from_archive(archive).write_markdown(file),
+                        ctx,
+                    ),
+                }
             }
             _ => {}
         }

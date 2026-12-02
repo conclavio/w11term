@@ -81,6 +81,33 @@ function Save-MemoryReport([string]$Path, [scriptblock]$WhileOpen = {}) {
     $null = Wait-Until 'process memory report was committed' { [IO.File]::Exists($Path) }
 }
 
+function Assert-MemoryHistoryMarkdown([string]$Archive, [string]$Before, [string]$After, [string]$Label) {
+    $stem = Join-Path $State "$Label memory summary"
+    $guiFile = "$stem.md"
+    $cliFile = Join-Path $State "$Label CLI memory summary.md"
+    Click-ProcessView ('Export memory history comparison as Markdown' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Export SSH process memory history comparison as Markdown'
+    $null = Wait-Until 'name the Markdown export without an extension' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $stem) -or
+            [FixtureDialog]::SetFilename($dialog, $stem, 'ssh-process-memory-history-comparison.md')
+    }
+    $null = Wait-Until 'export the Markdown comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the Markdown export has the default extension' { [IO.File]::Exists($guiFile) }
+
+    $null = & $Cli compare-ssh-process-memory-histories $Archive --format markdown --output-file $cliFile
+    if ($LASTEXITCODE -ne 0 -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($guiFile)) -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes($cliFile))) {
+        throw 'The exported Markdown differs from the comparison CLI for the same archive'
+    }
+    $content = [IO.File]::ReadAllText($guiFile)
+    $beforeLine = ($content -split "`n" | Where-Object { $_.StartsWith('- **Before** ') })
+    $afterLine = ($content -split "`n" | Where-Object { $_.StartsWith('- **After** ') })
+    if (!$beforeLine.Contains($Before) -or !$afterLine.Contains($After) -or $content.Contains($State) -or
+        !$content.Contains('## RSS') -or !$content.Contains('## PSS') -or !$content.Contains('## Private swap') -or !$content.Contains('## Cgroup ')) {
+        throw 'The Markdown did not include the displayed source order and complete metric sections'
+    }
+}
+
 function Open-MemoryPeakJournal([string]$Peak, [string]$Source, [DateTimeOffset]$Time, [string]$Event) {
     $menuName = 'Journal around memory peak' + [char]0x2026
     $scroll = @{ scroll = $null }
@@ -196,6 +223,7 @@ function Compare-LiveMemoryRecording([string]$RecordingPath) {
         $budget.checks[0].before.sample.bytes -ne 8388608 -or $budget.checks[0].after.sample.bytes -ne 6291456) {
         throw 'The comparison did not keep both histories after the baseline moved'
     }
+    Assert-MemoryHistoryMarkdown $archive 'Current recording' 'smaller memory baseline.json' 'live'
 
     Click-ProcessView 'Return to process memory recording'
     $null = Wait-Until 'back restores the recording and its selected sample' {
@@ -1314,6 +1342,7 @@ try {
         throw 'The control reply did not recognize the history comparison archive'
     }
     $null = Wait-Until 'opening the archive restores its saved order' { Find-Element $swappedPeak }
+    Assert-MemoryHistoryMarkdown $historyArchive 'process memory comparison after.json' 'process memory with gap.json' 'offline'
     $budget = & $Cli check-ssh-process-memory-histories $historyArchive --max-rss-last-increase-bytes 2097151 | ConvertFrom-Json
     if ($LASTEXITCODE -ne 2 -or $budget.outcome -cne 'exceeded' -or
         $budget.checks[0].observed_increase_bytes -ne 2097152 -or $budget.checks[0].after.sample.seconds -ne 10) {

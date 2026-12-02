@@ -978,6 +978,8 @@ Use **Compare saved diagnostics…** to compare two memory recordings offline. T
 
 Choose **Save reopenable memory history comparison…** to put both recordings in one file in the displayed order. Reopen it from Diagnostics, Recent files, or `w11term --open-health-process-memory-history-comparison PATH`. The original recordings can move independently.
 
+Choose **Export memory history comparison as Markdown…** to share the displayed Before and After order, source names, sample coverage, and memory and cgroup changes. The export includes collapsed sections and can also be made from a reopened archive.
+
 Use `w11term-cli check-ssh-process-memory-histories BEFORE AFTER --max-rss-peak-increase-bytes 16777216 --max-rss-last-increase-bytes 4194304` to enforce separate limits for peak and ending RSS. You can also set limits for PSS and private swap. The command accepts comparison archives and reports insufficient coverage as inconclusive.
 
 Expand **Memory budgets** in Diagnostics to enter those limits beside the comparison. The result updates as you edit or swap the recordings. **Save memory budget report…** exports the same JSON as the CLI.
