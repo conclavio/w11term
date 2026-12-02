@@ -207,6 +207,7 @@ struct Process {
     name: String,
     resident_bytes: u64,
     cpu_tenths_percent: Option<u64>,
+    major_millifaults_per_second: Option<u64>,
     storage_io: Option<ProcessStorageRates>,
 }
 
@@ -612,9 +613,14 @@ impl Snapshot {
                     || "CPU unavailable".into(),
                     |usage| format!("{}.{}% CPU", usage / 10, usage % 10),
                 );
+                let mut summary = format!("{cpu} · {} resident", bytes(process.resident_bytes));
+                if let Some(rate) = process.major_millifaults_per_second {
+                    let faults = super::memory_activity::Metric::MajorFaults.format(rate);
+                    summary.push_str(&format!(" · {faults} (major)"));
+                }
                 (
                     format!("{} (PID {})", display(&process.name), process.pid),
-                    format!("{cpu} · {} resident", bytes(process.resident_bytes)),
+                    summary,
                 )
             }),
         )

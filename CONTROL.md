@@ -2402,6 +2402,8 @@ The `memory` object includes `oom_kills_since_boot` and `oom_kills_since_previou
 
 The direct request uses `verb: "ssh-health-snapshot"` with `pane`, optional `connection_generation`, optional booleans `processes` and `process_io` (both default false), and optional absolute `output_file`. When collected, `snapshot.processes.storage_io` includes `readable_processes`, `interval_seconds`, and `baseline_partial`. Each process entry then has a `storage_io` object with `read_bytes_per_second` and `write_bytes_per_second`, or `null` if its rate is unavailable. The interval and baseline coverage are `null` when the samples cannot be compared.
 
+With either process flag, each process entry also includes `major_millifaults_per_second`. Divide by 1,000 for major page faults per second. A rate requires two comparable samples for the same PID and process start time. An unavailable rate is `null`.
+
 ### Save retained SSH Health history
 
 Open **SSH Health** on a connected pane and wait for a sample. Run `w11term-cli ssh-health-history --pane ID [--connection-generation N] [--output-file PATH]` to read the two-minute history already retained by that window. The command uses no additional SSH probes and leaves focus and the sidebar alone. A requested generation must match the pane’s current authenticated connection.

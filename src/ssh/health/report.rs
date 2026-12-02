@@ -225,7 +225,8 @@ impl Report {
                     "name": process.name,
                     "start_ticks": process.start_ticks(),
                     "resident_bytes": process.resident_bytes,
-                    "cpu_tenths_percent": cpu
+                    "cpu_tenths_percent": cpu,
+                    "major_millifaults_per_second": readings.major_millifaults_per_second(process)
                 });
                 if let Some(parent) = process.parent_pid {
                     entry["parent_pid"] = json!(parent);

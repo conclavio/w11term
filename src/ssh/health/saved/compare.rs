@@ -670,6 +670,7 @@ mod tests {
             name: name.into(),
             resident_bytes: 2048,
             cpu_tenths_percent: cpu,
+            major_millifaults_per_second: None,
             storage_io: None,
         };
         let before = Processes::Complete(ProcessRows {
@@ -765,6 +766,7 @@ mod tests {
             name: name.into(),
             resident_bytes: 0,
             cpu_tenths_percent: None,
+            major_millifaults_per_second: None,
             storage_io,
         };
         let rate = |read, write| {

@@ -172,10 +172,12 @@ if [ "${1:-}" = processes ] || [ "${1:-}" = processes-io ]; then
                     f[2] !~ /^[0-9]+$/ ||
                     f[12] !~ /^[0-9]+$/ || f[13] !~ /^[0-9]+$/ ||
                     f[20] !~ /^[0-9]+$/ || f[22] !~ /^[0-9]+$/) next
+                # The tail starts at stat field 3, so majflt (field 12) is f[10].
+                faults = f[10] ~ /^[0-9]+$/ ? f[10] : "-"
                 if (scope == "process-io")
-                    print "process-io-linked", pid, f[2], f[20], f[12], f[13], f[22], name, storage(path, pid, f[20])
+                    print "process-io-linked", pid, f[2], f[20], f[12], f[13], f[22], name, storage(path, pid, f[20]), faults
                 else
-                    print "process-linked", pid, f[2], f[20], f[12], f[13], f[22], name
+                    print "process-linked", pid, f[2], f[20], f[12], f[13], f[22], name, faults
             }'; then
             printf 'process-end\tcomplete\n'
         else

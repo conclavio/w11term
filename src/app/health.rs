@@ -359,6 +359,9 @@ impl Panel {
             Action::OpenStorage(source) if self.resource_is_open(Resource::BlockIo, source) => {
                 self.open_processes(process_list::Order::Storage);
             }
+            Action::OpenMajorFaults(source) if self.resource_is_open(Resource::Memory, source) => {
+                self.open_processes(process_list::Order::MajorFaults);
+            }
             Action::Back(visit)
                 if self.processes.as_ref().is_some_and(|browser| {
                     browser.inspection().is_none() && Arc::ptr_eq(&browser.visit, &visit)
@@ -554,6 +557,7 @@ impl Reading {
                                 process,
                                 cpu,
                                 measurements.storage_rates(process),
+                                measurements.major_millifaults_per_second(process),
                             )
                         })
                         .collect(),
@@ -1353,6 +1357,21 @@ fn health_resources(
                 bytes(memory.total)
             ),
             &|| {
+                let show_faults = health.connection.map_or_else(View::empty, |connection| {
+                    let source = flame_graph::Connection {
+                        pane: connection.pane,
+                        generation: connection.generation,
+                    };
+                    Button::new()
+                        .style(ButtonStyle::Subtle)
+                        .on_click(ctx.callback(move |_| {
+                            Message::Health(Action::Processes(
+                                process_list::Action::OpenMajorFaults(source),
+                            ))
+                        }))
+                        .content("Rank processes by major faults")
+                        .into()
+                });
                 StackPanel::new().children((
                     reading.history.memory_overview(),
                     detail("Used (from available)", &bytes(memory.used())),
@@ -1372,6 +1391,7 @@ fn health_resources(
                         ),
                     ),
                     memory_activity_view(reading),
+                    show_faults,
                     oom::view(reading, health.connection, ctx),
                     process_ranking(reading, false),
                 ))

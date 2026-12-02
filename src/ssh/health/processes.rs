@@ -39,6 +39,7 @@ pub struct Process {
     started: u64,
     total_ticks: u64,
     storage: Option<StorageCounters>,
+    major_faults: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -77,6 +78,7 @@ impl Process {
 pub struct ProcessReadings<'a, 'b> {
     entries: Vec<(&'a Process, Option<u64>)>,
     comparable: bool,
+    counter_interval: Option<(&'b ProcessSample, Duration)>,
     storage_interval: Option<(&'b ProcessSample, Duration)>,
 }
 
@@ -104,6 +106,17 @@ impl<'a> ProcessReadings<'a, '_> {
 
     pub fn storage_elapsed(&self) -> Option<Duration> {
         self.storage_interval.map(|(_, elapsed)| elapsed)
+    }
+
+    /// Major page faults per second, in thousandths of a fault.
+    pub fn major_millifaults_per_second(&self, process: &Process) -> Option<u64> {
+        let (before, elapsed) = self.counter_interval?;
+        let old = before.processes.get(&process.pid)?;
+        if old.started != process.started {
+            return None;
+        }
+        let delta = process.major_faults?.checked_sub(old.major_faults?)?;
+        units_per_second(u128::from(delta) * 1000, elapsed)
     }
 
     pub fn top_cpu(&self) -> Option<Vec<(&'a Process, u64)>> {
@@ -142,16 +155,14 @@ impl ProcessSample {
             let elapsed = self.units.uptime.checked_sub(before.units.uptime)?;
             cpu_denominator(elapsed, self.units.clock_hz).map(|denominator| (before, denominator))
         });
-        let storage_interval = previous
-            .filter(|before| {
-                self.units.storage
-                    && before.units.storage
-                    && self.units.clock_hz == before.units.clock_hz
-            })
+        let counter_interval = previous
+            .filter(|before| self.units.clock_hz == before.units.clock_hz)
             .and_then(|before| {
                 comparable_interval(self.units.uptime, before.units.uptime)
                     .map(|elapsed| (before, elapsed))
             });
+        let storage_interval =
+            counter_interval.filter(|(before, _)| self.units.storage && before.units.storage);
         let entries: Vec<_> = self
             .processes
             .values()
@@ -172,6 +183,7 @@ impl ProcessSample {
         ProcessReadings {
             entries,
             comparable,
+            counter_interval,
             storage_interval,
         }
     }
@@ -276,6 +288,18 @@ impl Decoder {
                 } else {
                     None
                 };
+                let major_faults = if kind == "process" {
+                    None
+                } else {
+                    match fields.next() {
+                        None | Some("-") => None,
+                        Some(value) => Some(
+                            value
+                                .parse()
+                                .context("Invalid Health major fault counter")?,
+                        ),
+                    }
+                };
                 ensure!(
                     self.processes.len() < PROCESS_LIMIT && pid != 0,
                     "Health process limit or invalid PID"
@@ -292,6 +316,7 @@ impl Decoder {
                         .checked_add(system)
                         .context("Invalid Health process CPU time")?,
                     storage,
+                    major_faults,
                 };
                 ensure!(
                     self.processes.insert(pid, process).is_none(),
@@ -345,6 +370,39 @@ mod tests {
             panic!("expected a complete or partial sample");
         };
         sample
+    }
+
+    #[test]
+    fn major_fault_rates_preserve_fractional_values_and_require_same_process() {
+        let before = sample(concat!(
+            "process-units\t100\t100\t4096\n",
+            "process-linked\t1\t0\t10\t1\t1\t100\tidle\t0\n",
+            "process-linked\t2\t1\t20\t1\t1\t100\tworker\t20\n",
+            "process-linked\t3\t1\t30\t1\t1\t100\told\t10\n",
+            "process-linked\t4\t1\t40\t1\t1\t100\treset\t10\n",
+            "process-linked\t5\t1\t50\t1\t1\t100\tunknown\n",
+            "process-end\tcomplete\n",
+        ));
+        let after = concat!(
+            "process-linked\t1\t0\t10\t1\t1\t100\tidle\t0\n",
+            "process-linked\t2\t1\t20\t1\t1\t100\tworker\t21\n",
+            "process-linked\t3\t1\t31\t1\t1\t100\treused\t20\n",
+            "process-linked\t4\t1\t40\t1\t1\t100\treset\t9\n",
+            "process-linked\t5\t1\t50\t1\t1\t100\tunknown\t20\n",
+            "process-linked\t6\t1\t60\t1\t1\t100\tnew\t20\n",
+            "process-end\tpartial\n",
+        );
+        let rates = |uptime| {
+            let after = sample(&format!("process-units\t{uptime}\t100\t4096\n{after}"));
+            let readings = after.readings(Some(&before));
+            readings
+                .iter()
+                .map(|(process, _)| readings.major_millifaults_per_second(process))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rates(102), [Some(0), Some(500), None, None, None, None]);
+        assert_eq!(rates(100), [None; 6]);
+        assert_eq!(rates(131), [None; 6]);
     }
 
     #[test]
