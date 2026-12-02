@@ -1,10 +1,10 @@
 use super::*;
 use chrono::{DateTime, FixedOffset, Local};
-use std::num::NonZeroU32;
+use std::{cmp::Ordering, num::NonZeroU32};
 use w11term::ssh::health::{
     Target,
     process_io::{IoSnapshot, StorageSample},
-    process_memory::ProcessMemory,
+    process_memory::{CgroupMemory, LimitMargin, MemoryValue, ParentCoverage, ProcessMemory},
     process_threads::ThreadSnapshot,
 };
 
@@ -48,10 +48,18 @@ impl Kind {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum MemorySection {
+    Cgroup,
+    Breakdown,
+    Parents,
+}
+
 pub enum Action {
     Open(Arc<()>, Kind),
     Back(Arc<()>),
     Refresh(Arc<()>),
+    ExpandMemory(Arc<()>, MemorySection, bool),
     Filter(Arc<()>, String),
     Page(Arc<()>, usize),
     WatchStorage(Arc<()>, bool),
@@ -87,6 +95,7 @@ pub(super) struct Browser {
     error: Option<String>,
     query: String,
     page: usize,
+    memory_expanded: [bool; 3],
     watch: watch::State,
 }
 
@@ -233,6 +242,7 @@ impl Browser {
                             .map(|(label, value)| (label, bytes(value))),
                         "Proportional memory unavailable",
                     ));
+                    views.push(self.memory_cgroup(counters.cgroup.as_deref(), ctx));
                 }
                 Details::Threads(threads) => views.extend(self.thread_rows(threads, ctx)),
                 Details::Io(snapshot) => views.extend(io::rows(snapshot)),
@@ -240,6 +250,216 @@ impl Browser {
         }
         views
     }
+    fn memory_cgroup(
+        &self,
+        cgroup: Option<&CgroupMemory>,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> KeyedView {
+        const TITLE: &str = "Cgroup v2 memory";
+        let Some(cgroup) = cgroup else {
+            return KeyedView::new("cgroup", caption("Cgroup v2 memory unavailable"));
+        };
+        let expanded = |section: MemorySection| self.memory_expanded[section as usize];
+        let change = |section| {
+            let visit = self.visit.clone();
+            ctx.callback(move |expanded| {
+                dispatch(Action::ExpandMemory(visit.clone(), section, expanded))
+            })
+        };
+        let path = cgroup_path(&cgroup.path);
+        let body = if expanded(MemorySection::Cgroup) {
+            let breakdown = cgroup_breakdown(
+                cgroup,
+                expanded(MemorySection::Breakdown),
+                change(MemorySection::Breakdown),
+            );
+            let parents = cgroup_parents(
+                cgroup,
+                expanded(MemorySection::Parents),
+                change(MemorySection::Parents),
+            );
+            memory_cgroup_rows(cgroup, breakdown, parents)
+        } else {
+            View::empty()
+        };
+        KeyedView::new(
+            "cgroup",
+            Expander::new()
+                .automation_name(TITLE)
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .is_expanded(expanded(MemorySection::Cgroup))
+                .on_is_expanded_changed(change(MemorySection::Cgroup))
+                .slots([
+                    SlotView::new(ExpanderSlot::Header, detail(TITLE, &path)),
+                    SlotView::new(ExpanderSlot::Content, body),
+                ]),
+        )
+    }
+}
+
+fn cgroup_path(raw: &[u8]) -> String {
+    diagnostics::safe_text(&String::from_utf8_lossy(raw))
+}
+
+fn memory_value((label, value): (&'static str, MemoryValue)) -> (&'static str, String) {
+    let value = match value {
+        MemoryValue::Bytes(size) => bytes(size),
+        MemoryValue::Unlimited => "Unlimited".into(),
+    };
+    (label, value)
+}
+
+fn limit_margin((label, reading): (&'static str, LimitMargin<'_>)) -> (&'static str, String) {
+    let difference = reading.usage.abs_diff(reading.limit);
+    let value = match reading.usage.cmp(&reading.limit) {
+        Ordering::Less => format!("{} below", bytes(difference)),
+        Ordering::Equal => "At limit".into(),
+        Ordering::Greater => format!("{} above", bytes(difference)),
+    };
+    (label, format!("{value} · {}", cgroup_path(reading.path)))
+}
+
+fn cgroup_parents(cgroup: &CgroupMemory, expanded: bool, on_change: Callback<bool>) -> View {
+    const TITLE: &str = "Parent cgroup limits";
+    let Some(coverage) = cgroup.parent_coverage() else {
+        return View::empty();
+    };
+    let status = match coverage {
+        ParentCoverage::MountRoot if cgroup.parents().next().is_none() => {
+            "No parent groups visible on this mount"
+        }
+        ParentCoverage::MountRoot => "Read through the visible mount root",
+        ParentCoverage::Partial => "Parent scan incomplete",
+    };
+    let header = cgroup.tightest_parent_hard_limit().map_or_else(
+        || caption(TITLE).into(),
+        |(path, limit)| {
+            detail(
+                TITLE,
+                &format!(
+                    "Tightest visible parent cap {} · {}",
+                    bytes(limit),
+                    cgroup_path(path)
+                ),
+            )
+        },
+    );
+    let content = if expanded {
+        let rows = cgroup.parents().enumerate().map(|(index, (path, parent))| {
+            let mut counters = parent.sizes().map(memory_value).peekable();
+            let reading = if counters.peek().is_none() {
+                caption("Parent memory counters unavailable").into()
+            } else {
+                StackPanel::new().keyed_children(
+                    counters.map(|(label, value)| KeyedView::new(label, detail(label, &value))),
+                )
+            };
+            KeyedView::new(
+                index.to_string(),
+                StackPanel::new()
+                    .spacing(3.0)
+                    .children((caption(&cgroup_path(path)), reading)),
+            )
+        });
+        StackPanel::new().spacing(6.0).keyed_children(
+            std::iter::once(KeyedView::new("coverage", caption(status))).chain(rows),
+        )
+    } else {
+        View::empty()
+    };
+    Expander::new()
+        .automation_name(TITLE)
+        .horizontal_alignment(HorizontalAlignment::Stretch)
+        .is_expanded(expanded)
+        .on_is_expanded_changed(on_change)
+        .slots([
+            SlotView::new(ExpanderSlot::Header, header),
+            SlotView::new(ExpanderSlot::Content, content),
+        ])
+}
+
+fn cgroup_breakdown(cgroup: &CgroupMemory, expanded: bool, on_change: Callback<bool>) -> View {
+    const TITLE: &str = "Group memory breakdown";
+    if cgroup.memory_breakdown().next().is_none() && cgroup.reclaim_counters().next().is_none() {
+        return caption("Group memory breakdown unavailable").into();
+    }
+    let content = if expanded {
+        let memory = section(
+            "Memory by type",
+            cgroup
+                .memory_breakdown()
+                .map(|(label, value)| (label, bytes(value))),
+            "Memory type counters unavailable",
+        );
+        let reclaim = section(
+            "Cumulative reclaim and fault counts",
+            cgroup
+                .reclaim_counters()
+                .map(|(label, value)| (label, value.to_string())),
+            "Reclaim and fault counters unavailable",
+        );
+        StackPanel::new().spacing(6.0).keyed_children(
+            std::iter::once(KeyedView::new(
+                "overlap",
+                caption("File cache includes shared memory. Kernel memory includes slab and page tables."),
+            )).chain(memory).chain(reclaim),
+        )
+    } else {
+        View::empty()
+    };
+    Expander::new()
+        .automation_name(TITLE)
+        .horizontal_alignment(HorizontalAlignment::Stretch)
+        .is_expanded(expanded)
+        .on_is_expanded_changed(on_change)
+        .slots([
+            SlotView::new(ExpanderSlot::Header, caption(TITLE)),
+            SlotView::new(ExpanderSlot::Content, content),
+        ])
+}
+
+fn memory_cgroup_rows(cgroup: &CgroupMemory, breakdown: View, parents: View) -> View {
+    let rows = section(
+        "Group memory and swap",
+        cgroup.sizes().map(memory_value),
+        "Group memory and swap counters unavailable",
+    );
+    let events = section(
+        "Local memory events",
+        cgroup
+            .events()
+            .map(|(label, value)| (label, value.to_string())),
+        "Local memory events unavailable",
+    );
+    let margins = section(
+        "Tightest measured limit margins",
+        cgroup.limit_margins().map(limit_margin),
+        "No finite limits with measured usage",
+    );
+    let pressure = section(
+        "Cgroup memory pressure",
+        [
+            ("Some memory stalls", cgroup.pressure.some),
+            ("Full memory stalls", cgroup.pressure.full),
+        ]
+        .into_iter()
+        .filter_map(|(label, averages)| {
+            let [short, medium, long] = averages?;
+            Some((
+                label,
+                format!("10 s {short:.2}% · 1 min {medium:.2}% · 5 min {long:.2}%"),
+            ))
+        }),
+        "Cgroup memory pressure unavailable",
+    );
+    StackPanel::new().keyed_children(
+        rows.into_iter()
+            .chain(std::iter::once(KeyedView::new("breakdown", breakdown)))
+            .chain(margins)
+            .chain(pressure)
+            .chain(std::iter::once(KeyedView::new("parents", parents)))
+            .chain(events),
+    )
 }
 
 fn section(
@@ -281,6 +501,7 @@ impl TerminalApp {
                     error: None,
                     query: String::new(),
                     page: 0,
+                    memory_expanded: [false; 3],
                     watch: watch::State::default(),
                 });
                 self.load_process_inspection(ctx);
@@ -298,6 +519,11 @@ impl TerminalApp {
                 if Arc::ptr_eq(&inspection.visit, &visit) && inspection.can_refresh() =>
             {
                 self.load_process_inspection(ctx);
+            }
+            Action::ExpandMemory(visit, section, expanded)
+                if Arc::ptr_eq(&inspection.visit, &visit) =>
+            {
+                inspection.memory_expanded[section as usize] = expanded;
             }
             Action::Filter(visit, query)
                 if Arc::ptr_eq(&inspection.visit, &visit) && inspection.query != query =>

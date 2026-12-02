@@ -433,7 +433,7 @@ fn native_saved_process_storage_histories_compare_on_one_scale() {
 }
 
 #[test]
-#[ignore = "checks and exports per-disk timing budgets from the saved Health comparison UI"]
+#[ignore = "checks and exports memory activity and disk timing budgets from the saved Health comparison UI"]
 fn native_saved_ssh_health_history_checks_disk_timing_budgets() {
     let state = tempfile::tempdir().unwrap();
     let path = state.path();
@@ -473,7 +473,10 @@ fn native_saved_ssh_health_history_checks_disk_timing_budgets() {
                     });
                     json!({
                         "cpu":{"logical_cpus":[]},
-                        "memory":{}, "pressure":{"window_seconds":10},
+                        "memory":{"activity":{
+                            "swap_in_millipages_per_second":if wait == 8333 { 400 } else { 1101 },
+                            "major_millifaults_per_second":0
+                        }}, "pressure":{"window_seconds":10},
                         "network":{"interfaces":[]},
                         "block_io":{"devices":[disk("nvme0n1","259:0",7),disk("sdb","8:16",second_sequence)]}
                     })

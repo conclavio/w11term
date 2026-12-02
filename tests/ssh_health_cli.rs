@@ -1341,6 +1341,115 @@ fn handles_sparse_and_stale_history_without_passing_an_unqualified_budget() {
 }
 
 #[test]
+fn checks_memory_activity_budgets_with_exact_units_and_metric_coverage() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let times = ["2026-11-01T08:59:45Z", "2026-11-01T08:59:50Z"];
+    let capture = |rates: [(u64, Option<u64>, u64); 2]| {
+        let peaks = rates.map(|(swap_in, swap_out, faults)| {
+            let mut sample = history_peaks(20, 0, 1);
+            sample["memory"]["activity"] = json!({
+                "swap_in_millipages_per_second": swap_in,
+                "swap_out_millipages_per_second": swap_out,
+                "major_millifaults_per_second": faults,
+            });
+            sample
+        });
+        history(22, times, peaks)
+    };
+    let before = capture([(125, Some(0), 0), (100, Some(0), 100)]);
+    let mut after = capture([(500, Some(0), 820), (400, None, 500)]);
+    write(&dir.join("before.json"), &before);
+    write(&dir.join("after.json"), &after);
+    let inputs = ["before.json", "after.json"];
+    let swap_in = "--max-swap-in-increase-pages-per-second";
+    let swap_out = "--max-swap-out-increase-pages-per-second";
+    let faults = "--max-major-fault-increase-per-second";
+    let evaluate = |inputs: &[&str], flags: &[&str], exit| {
+        let result = check_history(dir, &[inputs, flags].concat());
+        assert_eq!(
+            result.status.code(),
+            Some(exit),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    let limits = [swap_in, "0.375", swap_out, "0", faults, "0.720"];
+    let sparse = evaluate(&inputs, &limits, 1);
+    assert_eq!(
+        sparse["memory_activity_checks"][1]["reason"],
+        "insufficient-samples"
+    );
+    assert_eq!(sparse["memory_activity_checks"][1]["after"]["value"], 0);
+    assert_eq!(
+        sparse["memory_activity_checks"][1]["after"]["measured_intervals"],
+        1
+    );
+
+    let measured = [
+        &limits[..],
+        &["--min-samples", "1", "--max-cpu-peak-increase-pp", "0"],
+    ]
+    .concat();
+    let passed = evaluate(&inputs, &measured, 0);
+    let checks = &passed["memory_activity_checks"];
+    assert_eq!(checks[0]["metric"], "swap-in");
+    assert_eq!(checks[0]["unit"], "millipages_per_second");
+    assert_eq!(checks[0]["observed_increase"], 375);
+    assert_eq!(checks[0]["maximum_increase"], 375);
+    assert_eq!(checks[1]["outcome"], "passed");
+    assert_eq!(checks[2]["metric"], "major-page-faults");
+    assert_eq!(checks[2]["unit"], "millifaults_per_second");
+    assert_eq!(checks[2]["observed_increase"], 720);
+    assert_eq!(
+        checks[2]["after"]["sampled_at"],
+        DateTime::parse_from_rfc3339(times[0])
+            .unwrap()
+            .with_timezone(&Local)
+            .to_rfc3339()
+    );
+    assert_eq!(passed["checks"][0]["observed_increase_basis_points"], 0);
+
+    assert!(
+        compare_history(
+            dir,
+            &[
+                "before.json",
+                "after.json",
+                "--archive",
+                "--output-file",
+                "pair.json"
+            ]
+        )
+        .status
+        .success()
+    );
+    let failed = evaluate(&["pair.json"], &[swap_out, "0", faults, "0.719"], 2);
+    assert_eq!(
+        failed["memory_activity_checks"][0]["outcome"],
+        "inconclusive"
+    );
+    assert_eq!(failed["memory_activity_checks"][1]["outcome"], "exceeded");
+    let reverse = evaluate(&["after.json", "before.json"], &[faults, "0"], 0);
+    assert_eq!(reverse["memory_activity_checks"][0]["observed_increase"], 0);
+
+    for bucket in [22, 23] {
+        after["buckets"][bucket]["peaks"]["memory"]
+            .as_object_mut()
+            .unwrap()
+            .remove("activity");
+    }
+    write(&dir.join("after.json"), &after);
+    let legacy = evaluate(&inputs, &[swap_in, "0"], 1);
+    assert_eq!(
+        legacy["memory_activity_checks"][0]["reason"],
+        "missing-peak"
+    );
+    assert!(legacy["memory_activity_checks"][0]["observed_increase"].is_null());
+}
+
+#[test]
 fn rejects_invalid_history_budget_arguments() {
     let directory = tempfile::tempdir().unwrap();
     let check = |flags: &[&str]| {
@@ -1351,6 +1460,10 @@ fn rejects_invalid_history_budget_arguments() {
     };
     assert!(check(&[]).contains("at least one"));
     assert!(check(&["--max-cpu-peak-increase-pp", "0.001"]).contains("two decimal places"));
+    let faults = "--max-major-fault-increase-per-second";
+    assert!(check(&[faults, "0.0001"]).contains("up to three decimal places"));
+    assert!(check(&[faults, "1", faults, "2"]).contains("only once"));
+    assert!(check(&[faults, "18446744073709552"]).contains("Limit is too large"));
     assert!(check(&["--min-samples", "0"]).contains("from 1 to 24"));
     assert!(check(&["--min-samples", "25"]).contains("from 1 to 24"));
     assert!(check(&["--max-disk-queue-increase", "1"]).contains("require --disk"));
@@ -1891,6 +2004,152 @@ fn checks_exact_process_storage_groups_from_snapshots_and_an_archive() {
     let legacy = checked(&["before.json", "after.json", READ, "render=job=0"], 1);
     assert!(legacy["checks"][0]["before"].is_null());
     assert!(legacy["checks"][0]["observed"].is_null());
+}
+
+#[test]
+fn compares_saved_major_fault_rates_and_checks_named_process_coverage() {
+    const FLAG: &str = "--max-process-major-fault-increase-per-second";
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let entry = |pid, name, rate: Option<u64>| json!({"pid":pid, "name":name, "resident_bytes":0, "major_millifaults_per_second":rate});
+    let capture = |entries, swap, major| {
+        let mut data = sample(4, "2026-11-01T01:00:08.000-08:00");
+        data["memory"]["activity"] = json!({
+            "swap_in_millipages_per_second": swap,
+            "swap_out_millipages_per_second": 0,
+            "major_millifaults_per_second": major,
+        });
+        data["processes"] = json!({
+            "state": "complete",
+            "cpu_baseline_partial": false,
+            "entries": entries,
+        });
+        data
+    };
+    let mut before = capture(
+        vec![
+            entry(1, "compile=job", Some(125)),
+            entry(2, "compile=job", Some(250)),
+            entry(3, "Compile=job", Some(0)),
+        ],
+        Some(0),
+        300,
+    );
+    let mut after = capture(
+        vec![
+            entry(9, "compile=job", Some(999)),
+            entry(10, "compile=job", Some(41)),
+            entry(11, "Compile=job", Some(0)),
+        ],
+        None,
+        1700,
+    );
+    let save = |before: &Value, after: &Value| {
+        write(&dir.join("before.json"), before);
+        write(&dir.join("after.json"), after);
+    };
+    let markdown = |args: &[&str]| {
+        let result = compare(dir, args);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let checked = |args: &[&str], expected| {
+        let result = check(dir, args);
+        assert_eq!(result.status.code(), Some(expected), "{:?}", result);
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    let files = ["before.json", "after.json"];
+    save(&before, &after);
+    let report = markdown(&files);
+    assert!(
+        report.contains("Before 0.300 faults/s · After 1.700 faults/s · Change +1.400 faults/s")
+    );
+    assert!(report.contains("Before 0.000 pages/s · After Unavailable"));
+    assert!(
+        report.contains("Before 0.375 faults/s · After 1.040 faults/s · Change +0.665 faults/s")
+    );
+    let changed = markdown(&[files.as_slice(), &["--changes-only"]].concat());
+    let faults = changed
+        .split("## Process major page faults")
+        .nth(1)
+        .unwrap();
+    assert!(faults.contains("compile=job"));
+    assert!(!faults.contains("Compile=job"));
+
+    assert!(
+        compare(
+            dir,
+            &[
+                "before.json",
+                "after.json",
+                "--format",
+                "json",
+                "--output-file",
+                "pair.json"
+            ]
+        )
+        .status
+        .success()
+    );
+    assert_eq!(markdown(&["pair.json"]), report);
+    let passed = checked(
+        &[
+            "pair.json",
+            FLAG,
+            "compile=job=0.665",
+            FLAG,
+            "Compile=job=0",
+        ],
+        0,
+    );
+    assert_eq!(passed["checks"][0]["unit"], "millifaults-per-second");
+    assert_eq!(
+        passed["checks"][0]["metric"],
+        "process-major-fault-increase"
+    );
+    assert_eq!(passed["checks"][0]["observed"], 665);
+    assert_eq!(passed["checks"][1]["observed"], 0);
+    assert_eq!(
+        checked(&["pair.json", FLAG, "compile=job=0.664"], 2)["checks"][0]["outcome"],
+        "exceeded"
+    );
+
+    after["processes"]["entries"][1]["major_millifaults_per_second"] = Value::Null;
+    save(&before, &after);
+    let partial = markdown(&files);
+    assert!(partial.contains("Before 2 of 2 measured · After 1 of 2 measured"));
+    assert!(partial.contains("Before 0.375 faults/s · After At least 0.999 faults/s"));
+    assert!(!partial.contains("Change +0.624"));
+    let proven = checked(&["before.json", "after.json", FLAG, "compile=job=0.623"], 2);
+    assert_eq!(proven["checks"][0]["minimum_observed"], 624);
+    assert_eq!(proven["checks"][0]["after_lower_bound"], true);
+    let inconclusive = checked(&["before.json", "after.json", FLAG, "compile=job=0.624"], 1);
+    assert!(inconclusive["checks"][0]["observed"].is_null());
+
+    before["processes"]["cpu_baseline_partial"] = json!(true);
+    save(&before, &after);
+    let unqualified = checked(&["before.json", "after.json", FLAG, "compile=job=0"], 1);
+    assert_eq!(unqualified["checks"][0]["before_lower_bound"], true);
+    assert!(unqualified["checks"][0].get("minimum_observed").is_none());
+    assert!(markdown(&files).contains("Partial baseline"));
+    let legacy = sample(4, "2026-11-01T01:00:08.000-08:00");
+    save(&legacy, &after);
+    let missing = checked(&["before.json", "after.json", FLAG, "compile=job=0"], 1);
+    assert!(missing["checks"][0]["before"].is_null());
+
+    for flags in [
+        &[FLAG, "=1"][..],
+        &[FLAG, "worker=0.0001"],
+        &[FLAG, "worker=1", FLAG, "worker=2"],
+    ] {
+        let result = check(dir, &[files.as_slice(), flags].concat());
+        assert_eq!(result.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&result.stderr).contains(FLAG));
+    }
 }
 
 #[test]

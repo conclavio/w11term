@@ -38,7 +38,7 @@ pub enum Action {
     ReturnToRecording(Arc<()>),
     Change(Arc<()>, Change),
     Save(Arc<()>, Export),
-    SaveDiskBudget(Arc<()>, Arc<budgets::Request>),
+    SaveBudget(Arc<()>, Arc<budgets::Request>),
     OpenOomJournal(oom::Request),
     OpenPeakJournal(peak_journal::Request, HostJournal),
     ComparePeakJournals(
@@ -188,6 +188,7 @@ pub struct Browser {
     selected: Option<usize>,
     list_revision: u64,
     budget_draft: Arc<Mutex<budgets::Draft>>,
+    memory_budget_draft: Arc<Mutex<budgets::Draft>>,
     journal_draft: Arc<Mutex<peak_journal::Draft>>,
     service_discovery: peak_journal::ServiceDiscovery,
 }
@@ -222,6 +223,7 @@ impl Browser {
             selected: None,
             list_revision: 0,
             budget_draft: Arc::default(),
+            memory_budget_draft: Arc::default(),
             journal_draft: Arc::default(),
             service_discovery: peak_journal::ServiceDiscovery::default(),
         };
@@ -300,9 +302,12 @@ impl Browser {
         ctx.callback(move |_| message(Action::Change(visit.clone(), change.clone())))
     }
 
-    fn selected_disk(&self) -> Option<(u32, u32)> {
+    fn budget_target(&self) -> Option<budgets::Target> {
+        if GROUPS[self.group] == "Memory" {
+            return Some(budgets::Target::Memory);
+        }
         match self.rows[self.selected?].measurement.resource.as_ref()? {
-            Resource::Device(device) => Some(device.number),
+            Resource::Device(device) => Some(budgets::Target::Disk(device.number)),
             _ => None,
         }
     }
@@ -377,15 +382,21 @@ impl Browser {
                     message(Action::Change(filter.clone(), Change::Filter(query)))
                 })),
             content,
-            budgets::view(
-                &self.visit,
-                &self.model,
-                &self.budget_draft,
-                self.selected_disk(),
-                self.order[0] == 1,
-                export_idle,
-                ctx,
-            ),
+            self.budget_target().map_or_else(View::empty, |target| {
+                let draft = match target {
+                    budgets::Target::Memory => &self.memory_budget_draft,
+                    budgets::Target::Disk(_) => &self.budget_draft,
+                };
+                budgets::view(
+                    &self.visit,
+                    &self.model,
+                    draft,
+                    target,
+                    self.order[0] == 1,
+                    export_idle,
+                    ctx,
+                )
+            }),
             self.selected
                 .map_or_else(View::empty, |id| self.selection(id, app, export_idle, ctx)),
         ))
@@ -853,21 +864,21 @@ impl TerminalApp {
                     }
                 }
             }
-            Action::SaveDiskBudget(visit, request) => {
+            Action::SaveBudget(visit, request) => {
                 let Some(saved::ViewState::HistoryComparison(State::Ready(browser))) =
                     &self.health.saved
                 else {
                     return;
                 };
                 if !Arc::ptr_eq(&visit, &browser.visit)
-                    || browser.selected_disk() != Some(request.number)
+                    || browser.budget_target() != Some(request.target)
                     || (browser.order[0] == 1) != request.swapped
                 {
                     return;
                 }
                 let model = browser.model.clone();
                 self.begin_text_export(
-                    text_export::Subject::SshDiskTimingBudget,
+                    request.target.export_subject(),
                     move |file| {
                         let report = request.report(&model).map_err(std::io::Error::other)?;
                         report.write(file)

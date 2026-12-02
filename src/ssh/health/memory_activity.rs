@@ -3,10 +3,12 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Metric {
     SwapIn,
     SwapOut,
+    #[serde(rename = "major-page-faults")]
     MajorFaults,
 }
 

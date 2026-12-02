@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from contextlib import ExitStack
+import base64
 import os
 import resource
 import shutil
@@ -323,7 +324,9 @@ sys.stdin.buffer.read()
 
     def test_process_memory_reads_resident_and_available_proportional_counters(self):
         ssh = ROOT / "src/ssh"
-        probe = (ssh / "health-process-identity.sh").read_bytes() + (ssh / "health-process-memory.sh").read_bytes()
+        probe = b"".join((ssh / script).read_bytes() for script in (
+            "health-process-identity.sh", "health-process-cgroup.sh", "health-process-memory.sh",
+        ))
         allocate = (
             "import sys\n"
             "payload = bytearray(8 * 1024 * 1024)\n"
@@ -344,6 +347,10 @@ sys.stdin.buffer.read()
             counters = dict(line.split(b"\t") for line in lines[1:-1] if line)
             self.assertGreaterEqual(int(counters[b"VmRSS"]), 8192)
             self.assertGreater(int(counters[b"RssAnon"]), 0)
+            if b"cgroup.path" in counters:
+                memberships = (process / "cgroup").read_bytes().splitlines()
+                group, = (line[3:] for line in memberships if line.startswith(b"0::/"))
+                self.assertEqual(base64.b64decode(counters[b"cgroup.path"]), group)
             try:
                 rollup = (process / "smaps_rollup").read_bytes()
             except OSError:
@@ -354,6 +361,153 @@ sys.stdin.buffer.read()
             self.assertNotEqual(changed.returncode, 0)
             self.assertIn(b"different process", changed.stderr)
             self.assertEqual(changed.stdout, b"")
+
+    def test_process_memory_maps_the_exact_cgroup_and_keeps_local_events_separate(self):
+        ssh = ROOT / "src/ssh"
+        identity = (ssh / "health-process-identity.sh").read_bytes().replace(
+            b"process=/proc/$pid", b'process="$PWD/proc/$pid"'
+        )
+        # Keep the probe's mount mapping, but point its absolute result at the fixture.
+        cgroup = (ssh / "health-process-cgroup.sh").read_bytes().replace(
+            b"/proc/self/mountinfo", b"./proc/self/mountinfo"
+        ).replace(b'cd -P "${marked_path%.}"', b'cd -P ".${marked_path%.}"')
+        probe = identity + cgroup + b"""
+stat() {
+    if [ "$FIXTURE_GROUP_MOVED" = yes ]; then
+        printf '%s\\n' '0::/unit/moved' > "$process/cgroup"
+    fi
+    printf '%s\\n' "$FIXTURE_FILESYSTEM"
+}
+cgroup_mount_id() {
+    case "$PWD" in
+        */broad|*/broad/*) printf '%s\\n' "$FIXTURE_WIDE_MOUNT" ;;
+        */worker*) printf '%s\\n' 32 ;;
+        *) printf '%s\\n' "$FIXTURE_PARENT_MOUNT" ;;
+    esac
+}
+""" + (ssh / "health-process-memory.sh").read_bytes()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            process = root / "proc/42"
+            process.mkdir(parents=True)
+            (root / "proc/self").mkdir()
+            (process / "stat").write_bytes(b"42 (worker) S " + b"0 " * 18 + b"123\n")
+            (process / "status").write_bytes(b"VmRSS:\t4096 kB\n")
+            name = r"worker \group"
+            # Backslash isn't a literal filename character in NTFS. This test runs on Linux.
+            mount = r"slice mount\branch"
+            leaf = root / mount / name
+            leaf.mkdir(parents=True)
+            (root / "proc/self/mountinfo").write_bytes(
+                b"31 1 0:25 / /broad rw - cgroup2 cgroup rw\n"
+                b"32 1 0:25 /unit /slice\\040mount\\134branch rw - cgroup2 cgroup rw\n"
+                b"33 1 0:25 /uni /wrong rw - cgroup2 cgroup rw\n"
+                b"34 1 0:33 /unit/worker\\040\\134group /overlaid rw - ext4 disk rw\n"
+            )
+            for filename, content in {
+                "memory.current": "1048576\n",
+                "memory.high": "max\n",
+                "memory.max": "4194304\n",
+                "memory.swap.current": "0\n",
+                "memory.events.local": "high 4\nmax 0\noom 2\noom_kill 0\nfuture_field 42\n",
+                "memory.events": "oom_kill 99\n",
+                "memory.stat": (
+                    "pgmajfault 0\nfile 4194304\nanon 7340032\nshmem 2097152\npgsteal 17\n"
+                    "anon 123\nfuture_value 42\nfile_dirty malformed\n"
+                ),
+                "memory.pressure": (
+                    "some avg10=3.00 avg60=2.50 avg300=1.00 total=5000\n"
+                    "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+                ),
+            }.items():
+                (leaf / filename).write_bytes(content.encode("ascii"))
+            (leaf.parent / "memory.max").write_bytes(b"3145728\n")
+            (leaf.parent / "memory.current").write_bytes(b"2097152\n")
+            (leaf.parent / "memory.pressure").write_bytes(b"some avg10=99.00 avg60=0 avg300=0 total=99\n")
+            (leaf.parent / "memory.stat").write_bytes(b"anon 999\n")
+            (root / "memory.max").write_bytes(b"1\n")
+
+            def sample(
+                group, pids=b"42\n", filesystem="63677270", moved=False, started="123",
+                parent_mount="32", wide_mount="31",
+            ):
+                (process / "cgroup").write_bytes(b"0::" + group + b"\n")
+                (leaf / "cgroup.procs").write_bytes(pids)
+                return subprocess.run(
+                    ["/bin/sh", "-s", "--", "42", started],
+                    input=probe, cwd=root, capture_output=True, timeout=7,
+                    env=dict(
+                        os.environ, FIXTURE_FILESYSTEM=filesystem, FIXTURE_PARENT_MOUNT=parent_mount,
+                        FIXTURE_WIDE_MOUNT=wide_mount,
+                        FIXTURE_GROUP_MOVED="yes" if moved else "no",
+                    ),
+                )
+
+            group = f"/unit/{name}".encode("ascii")
+            success = sample(group)
+            self.assertEqual(success.returncode, 0, success.stderr)
+            values = dict(line.split(b"\t") for line in success.stdout.splitlines()[1:-1] if line)
+            self.assertEqual(values, {
+                b"VmRSS": b"4096",
+                b"cgroup.path": base64.b64encode(group),
+                b"cgroup.memory.current": b"1048576", b"cgroup.memory.high": b"max",
+                b"cgroup.memory.max": b"4194304", b"cgroup.memory.swap.current": b"0",
+                b"cgroup.event.high": b"4", b"cgroup.event.max": b"0",
+                b"cgroup.event.oom": b"2", b"cgroup.event.oom_kill": b"0",
+                b"cgroup.pressure.some": b"avg10=3.00 avg60=2.50 avg300=1.00 total=5000",
+                b"cgroup.pressure.full": b"avg10=0.00 avg60=0.00 avg300=0.00 total=0",
+                b"cgroup.stat.pgmajfault": b"0", b"cgroup.stat.file": b"4194304",
+                b"cgroup.stat.anon": b"7340032", b"cgroup.stat.shmem": b"2097152",
+                b"cgroup.stat.pgsteal": b"17", b"cgroup.stat.future_value": b"42",
+                b"cgroup.parent": b"1", b"cgroup.parent.memory.current": b"2097152",
+                b"cgroup.parent.memory.max": b"3145728", b"cgroup.parents": b"mount-root",
+            })
+            stopped = sample(group, parent_mount="77")
+            self.assertEqual(stopped.returncode, 0, stopped.stderr)
+            self.assertIn(b"cgroup.memory.current\t1048576", stopped.stdout.splitlines())
+            self.assertIn(b"cgroup.parents\tpartial", stopped.stdout.splitlines())
+            self.assertNotIn(b"cgroup.parent\t1", stopped.stdout.splitlines())
+            shutil.copytree(leaf.parent, root / "broad/unit")
+            (root / "broad/memory.max").write_bytes(b"5242880\n")
+            wide = sample(group)
+            self.assertEqual(wide.returncode, 0, wide.stderr)
+            self.assertEqual(
+                [line for line in wide.stdout.splitlines() if line.startswith(b"cgroup.parent")],
+                [
+                    b"cgroup.parent\t1", b"cgroup.parent.memory.current\t2097152",
+                    b"cgroup.parent.memory.max\t3145728", b"cgroup.parent\t2",
+                    b"cgroup.parent.memory.max\t5242880", b"cgroup.parents\tmount-root",
+                ],
+            )
+            overlaid = sample(group, wide_mount="88")
+            self.assertEqual(overlaid.returncode, 0, overlaid.stderr)
+            self.assertIn(b"cgroup.parent\t1", overlaid.stdout.splitlines())
+            self.assertNotIn(b"cgroup.parent\t2", overlaid.stdout.splitlines())
+            shutil.rmtree(root / "broad")
+            for rejected in [
+                sample(b"/../unit/" + name.encode("ascii")), sample(group, pids=b"420\n"),
+                sample(group, filesystem="ef53"), sample(group, moved=True),
+            ]:
+                self.assertEqual(rejected.returncode, 0, rejected.stderr)
+                records = [line for line in rejected.stdout.splitlines()[1:-1] if line]
+                self.assertEqual(records, [b"VmRSS\t4096"])
+            reused = sample(group, started="124")
+            self.assertNotEqual(reused.returncode, 0)
+            self.assertEqual(reused.stdout, b"")
+
+    def test_cgroup_mount_reader_uses_the_pinned_directory_descriptor(self):
+        script = (ROOT / "src/ssh/health-process-cgroup.sh").read_bytes()
+        descriptor = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            info = Path(f"/proc/self/fdinfo/{descriptor}").read_bytes().splitlines()
+            expected, = (line.split()[1] for line in info if line.startswith(b"mnt_id:"))
+            result = subprocess.run(
+                ["/bin/sh", "-s"], input=script + b"\ncgroup_mount_id\n", cwd=ROOT,
+                capture_output=True, timeout=5, check=True,
+            )
+            self.assertEqual(result.stdout.strip(), expected)
+        finally:
+            os.close(descriptor)
 
     def test_process_rows_preserve_identity_and_sanitize_the_linux_comm_field(self):
         comm_path = Path("/proc/self/comm")

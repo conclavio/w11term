@@ -28,6 +28,19 @@ function Click-ProcessView([string]$Name) {
     })
 }
 
+function Expand-ProcessView([string]$Name) {
+    $scroll = @{ scroll = $null }
+    $null = Wait-Until "'$Name' is in view" {
+        $item = Get-NativeExpanderElement $Name
+        if ($item -and $item.Current.IsOffscreen) {
+            Move-NativeControlIntoView $item $scroll
+        } elseif ($item) {
+            $item
+        }
+    }
+    Set-NativeExpansion $Name $true
+}
+
 function Filter-Processes([string]$Query) {
     $null = Wait-Until "process filter accepts '$Query'" {
         $field = Find-Element 'Filter processes' $editType
@@ -283,11 +296,55 @@ try {
             (Find-Element 'Shared-memory RSS') -and (Find-Element 'Proportional resident (PSS)') -and
             (Find-Element '1.5 MiB') -and (Find-Element 'Private anonymous swap') -and (Find-Element '0 B')
     }
+    $null = Wait-Until 'the process memory reading identifies the cgroup' {
+        Find-Element '/system.slice/test-worker.service'
+    }
+    Expand-ProcessView 'Cgroup v2 memory'
+    $null = Wait-Until 'the selected process shows group usage, configured limits and local OOM counters' {
+        (Find-Element '/system.slice/test-worker.service') -and
+            (Find-Element 'Group memory used') -and (Find-Element '15.0 MiB') -and
+            (Find-Element 'Group memory high threshold') -and (Find-Element '16.0 MiB') -and
+            (Find-Element 'Group memory hard limit') -and (Find-Element 'Unlimited') -and
+            (Find-Element 'Local memory events') -and (Find-Element 'OOM events') -and
+            (Find-Element '3') -and (Find-Element 'Processes killed by OOM')
+    }
+    $null = Wait-Until 'pressure and closest margins use the selected group or the applicable parent' {
+        (Find-Element 'Tightest measured limit margins') -and
+            (Find-Element "10.0 MiB below${dot}/system.slice") -and
+            (Find-Element "1.0 MiB below${dot}/system.slice/test-worker.service") -and
+            (Find-Element "At limit${dot}/system.slice") -and
+            (Find-Element 'Cgroup memory pressure') -and
+            (Find-Element "10 s 1.25%${dot}1 min 0.50%${dot}5 min 0.10%") -and
+            (Find-Element "10 s 0.00%${dot}1 min 0.00%${dot}5 min 0.00%")
+    }
+    Expand-ProcessView 'Group memory breakdown'
+    $null = Wait-Until 'the group breakdown displays byte counters separately from reclaim event counts' {
+        (Find-Element 'Anonymous memory') -and (Find-Element '7.0 MiB') -and
+            (Find-Element 'File cache including shared memory') -and (Find-Element '5.0 MiB') -and
+            (Find-Element 'Kernel memory') -and (Find-Element '3.0 MiB') -and
+            (Find-Element 'Shared memory and tmpfs') -and (Find-Element '2.0 MiB') -and
+            (Find-Element 'Cumulative reclaim and fault counts') -and
+            (Find-Element 'Major page faults') -and (Find-Element '0') -and
+            (Find-Element 'Pages reclaimed') -and (Find-Element '17')
+    }
+    Set-NativeExpansion 'Group memory breakdown' $false
+    Expand-ProcessView 'Parent cgroup limits'
+    $null = Wait-Until 'the inherited cap is visible when the selected group has an unlimited hard limit' {
+        (Find-Element "Tightest visible parent cap 32.0 MiB${dot}/system.slice") -and
+            (Find-Element 'Read through the visible mount root') -and
+            (Find-Element '/system.slice') -and (Find-Element '22.0 MiB') -and
+            (Find-Element '32.0 MiB') -and (Find-Element 'Group swap hard limit')
+    }
+    Set-NativeExpansion 'Parent cgroup limits' $false
+    Set-NativeExpansion 'Cgroup v2 memory' $false
     [IO.File]::WriteAllText($memoryMode, 'resident')
     Click-ProcessView 'Refresh process memory'
     $null = Wait-Until 'resident counters remain usable when the proportional rollup is unavailable' {
         (Find-Element '8.0 MiB') -and (Find-Element 'Proportional memory unavailable') -and
-            !(Find-Element 'Proportional resident (PSS)')
+            (Find-Element 'Cgroup v2 memory unavailable') -and
+            !(Find-Element 'Proportional resident (PSS)') -and
+            !(Get-NativeExpanderElement 'Parent cgroup limits') -and
+            !(Find-Element '/system.slice/test-worker.service')
     }
     [IO.File]::WriteAllText($memoryMode, 'changed')
     Click-ProcessView 'Refresh process memory'
@@ -630,7 +687,7 @@ try {
             (Find-Element "After descriptor count history${dot}Peak 7")
     }
 } catch {
-    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Visible text: $((Get-NativeTextLabels) -join ' | ')"
 } finally {
     Close-FixtureApp $app
 }

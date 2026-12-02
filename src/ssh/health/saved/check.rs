@@ -1,4 +1,4 @@
-use super::{Archive, Snapshot, StorageDirection, process_storage};
+use super::{Archive, MeasuredValue, Snapshot, StorageDirection, process_faults, process_storage};
 use anyhow::{Result, ensure};
 use serde::Serialize;
 use std::io::{self, Write};
@@ -11,6 +11,9 @@ pub enum Metric {
     ProcessStorageIncrease {
         name: String,
         direction: StorageDirection,
+    },
+    ProcessMajorFaultIncrease {
+        name: String,
     },
 }
 
@@ -37,11 +40,10 @@ impl Metric {
                     .then_some((value * 100.0).round() as u64)
             }
             Self::ProcessStorageIncrease { name, direction } => {
-                let rate = process_storage::rate_evidence(&sample.processes, name, *direction)?;
-                return Some(MeasuredValue {
-                    value: rate.value,
-                    lower_bound: rate.lower_bound,
-                });
+                return process_storage::rate_evidence(&sample.processes, name, *direction);
+            }
+            Self::ProcessMajorFaultIncrease { name } => {
+                return process_faults::rate_evidence(&sample.processes, name);
             }
         }?;
         Some(MeasuredValue {
@@ -63,6 +65,7 @@ impl Metric {
                 direction: StorageDirection::Write,
                 ..
             } => "process-write-increase",
+            Self::ProcessMajorFaultIncrease { .. } => "process-major-fault-increase",
         }
     }
 
@@ -71,6 +74,7 @@ impl Metric {
             Self::AvailableMemoryDrop => "bytes",
             Self::CpuIncrease | Self::IoFull10sIncrease => "hundredths-of-a-percentage-point",
             Self::ProcessStorageIncrease { .. } => "bytes-per-second",
+            Self::ProcessMajorFaultIncrease { .. } => "millifaults-per-second",
         }
     }
 }
@@ -78,7 +82,7 @@ impl Metric {
 #[derive(Clone)]
 pub struct Budget {
     pub metric: Metric,
-    /// Bytes for memory, bytes per second for storage, or hundredths of a percentage point.
+    /// Bytes, bytes per second, millifaults per second, or hundredths of a percentage point.
     pub maximum: u64,
 }
 
@@ -136,12 +140,6 @@ struct Evaluation {
     outcome: Outcome,
 }
 
-#[derive(Clone, Copy)]
-struct MeasuredValue {
-    value: u64,
-    lower_bound: bool,
-}
-
 impl Evaluation {
     fn new(budget: &Budget, before: &Snapshot, after: &Snapshot) -> Self {
         let metric = &budget.metric;
@@ -174,7 +172,8 @@ impl Evaluation {
         Self {
             metric: metric.label(),
             process: match metric {
-                Metric::ProcessStorageIncrease { name, .. } => Some(name.clone()),
+                Metric::ProcessStorageIncrease { name, .. }
+                | Metric::ProcessMajorFaultIncrease { name } => Some(name.clone()),
                 _ => None,
             },
             unit: metric.unit(),

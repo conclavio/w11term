@@ -34,6 +34,48 @@ try {
     $opened = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history',
         '--file',$before,'--compare-with',$after)
     if (!$opened.comparison) { throw 'Control did not open the Health comparison' }
+
+    Select-NativeComboItem 'History resource group' 'Memory' -Close
+    Set-NativeExpansion 'Memory activity budgets' $true
+    $swapIn = 'Max swap-in increase (pages/s)'
+    $faults = 'Max major fault increase (faults/s)'
+    $memorySave = 'Save memory activity budget report' + [char]0x2026
+    Set-Field $swapIn '0.701'
+    Set-Field $faults '0'
+    $null = Wait-Until 'memory peaks pass at the exact rate limits' {
+        (Find-Element 'Budgets passed') -and (Find-Element "Swap in${dot}Passed") -and
+            (Find-Element "Major page faults${dot}Passed") -and
+            (Find-Element "Increase 0.701 pages/s${dot}Limit 0.701 pages/s")
+    }
+    Set-Field $swapIn '0.700'
+    $null = Wait-Until 'memory budget detects an increase one thousandth over the limit' {
+        (Find-Element 'Budget exceeded') -and (Find-Element "Swap in${dot}Exceeded")
+    }
+    Invoke-Button (Wait-Until 'swap memory history order' { Find-Element 'Swap Before and After histories' $button })
+    $null = Wait-Until 'swapping keeps memory inputs and recalculates the result' {
+        (Find-Element 'Budgets passed') -and
+            (Find-Element "Before 1.101 pages/s (2 measured)${dot}After 0.400 pages/s (2 measured)") -and
+            (Find-Element "Increase 0.000 pages/s${dot}Limit 0.700 pages/s")
+    }
+    $memoryReport = Join-Path $State 'gui-memory-budget.json'
+    $memoryCliReport = Join-Path $State 'cli-memory-budget.json'
+    Invoke-Button (Wait-Until 'save the memory activity budget' { Find-Element $memorySave $button })
+    $dialog = Wait-OwnedDialog 'Save memory activity budget report'
+    $null = Wait-Until 'enter the memory activity report path' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $memoryReport) -or
+            [FixtureDialog]::SetFilename($dialog, $memoryReport, 'ssh-memory-activity-budget.json')
+    }
+    $null = Wait-Until 'confirm the memory activity report path' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the memory budget report was written' { [IO.File]::Exists($memoryReport) }
+    $memoryArgs = @('check-ssh-health-history', $after, $before, '--max-swap-in-increase-pages-per-second', '0.700',
+        '--max-major-fault-increase-per-second', '0', '--output-file', $memoryCliReport)
+    $null = & $Cli @memoryArgs
+    if ($LASTEXITCODE -ne 0 -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($memoryReport)) -cne
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($memoryCliReport))) {
+        throw 'The memory activity budget exports differ between the GUI and CLI'
+    }
+    Invoke-Button (Wait-Until 'restore the original history order' { Find-Element 'Swap Before and After histories' $button })
     Open-Disk "nvme0n1${dot}Read wait"
     $null = Wait-Until 'empty budget on the requested disk' {
         (Find-Element 'Device 259:0') -and (Find-Element 'Enter at least one disk timing limit.')

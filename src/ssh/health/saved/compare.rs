@@ -1,5 +1,9 @@
 use super::*;
-use std::collections::{BTreeMap, BTreeSet};
+use crate::ssh::health::memory_activity;
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+};
 
 const MISSING: &str = "Unavailable";
 
@@ -77,6 +81,7 @@ pub(super) fn build(before: &Snapshot, after: &Snapshot) -> Result<Document> {
         network(before.network.as_ref(), after.network.as_ref()),
         processes(&before.processes, &after.processes),
     ];
+    sections.extend(compare_process_faults(&before.processes, &after.processes));
     sections.extend(compare_process_storage(&before.processes, &after.processes));
     Ok(Document {
         archive: None,
@@ -99,6 +104,7 @@ enum Unit {
     TenthsPercent,
     DiskWait,
     AverageQueue,
+    MemoryActivity(memory_activity::Metric),
 }
 
 impl Unit {
@@ -117,6 +123,7 @@ impl Unit {
             ),
             Unit::DiskWait => BlockIoTiming::format_wait(value),
             Unit::AverageQueue => BlockIoTiming::format_queue(value),
+            Unit::MemoryActivity(metric) => metric.format(value),
         }
     }
 
@@ -266,9 +273,24 @@ fn memory(before: &Memory, after: &Memory) -> Section {
         Unit::Bytes
             .compare(Some(before.available_bytes), Some(after.available_bytes))
             .labeled("Available"),
-        rows.map(|(label, before, after)| {
-            (label.into(), Unit::Bytes.compare(Some(before), Some(after)))
-        }),
+        rows.into_iter()
+            .map(|(label, before, after)| {
+                (label.into(), Unit::Bytes.compare(Some(before), Some(after)))
+            })
+            .chain(
+                memory_activity::Metric::ALL
+                    .into_iter()
+                    .filter_map(|metric| {
+                        let readings = [before, after].map(|sample| sample.activity.get(metric));
+                        let [old, new] = readings;
+                        readings.iter().any(Option::is_some).then(|| {
+                            (
+                                metric.label().into(),
+                                Unit::MemoryActivity(metric).compare(old, new),
+                            )
+                        })
+                    }),
+            ),
     )
 }
 
@@ -585,6 +607,81 @@ fn process_state(sample: &Processes) -> (String, &[Process], bool) {
     }
 }
 
+fn compare_process_faults(before: &Processes, after: &Processes) -> Option<Section> {
+    use process_faults::Group;
+    let inputs = [before, after];
+    let samples = inputs.map(Processes::sample);
+    let mut groups = BTreeMap::<&str, [Group; 2]>::new();
+    let mut measured = [0; 2];
+    for (side, sample) in samples.into_iter().enumerate() {
+        if let Some((rows, _)) = sample {
+            for process in &rows.entries {
+                groups.entry(&process.name).or_default()[side].add(process);
+                measured[side] += usize::from(process.major_millifaults_per_second.is_some());
+            }
+        }
+    }
+    if measured == [0; 2] {
+        return None;
+    }
+    let complete = samples.map(|sample| {
+        sample.is_some_and(|(rows, partial)| process_faults::scan_complete(rows, partial))
+    });
+    let [before_status, after_status] = [0, 1].map(|side| {
+        samples[side].map_or_else(
+            || process_state(inputs[side]).0,
+            |(rows, partial)| process_faults::coverage(rows, partial, measured[side]),
+        )
+    });
+    let mut rows: Vec<_> = groups
+        .into_iter()
+        .filter_map(|(name, groups)| {
+            if !groups.iter().any(Group::has_rates) {
+                return None;
+            }
+            let counts = groups.each_ref().map(Group::counts);
+            let [before, after] = std::array::from_fn(|side| groups[side].evidence(complete[side]));
+            let metric = memory_activity::Metric::MajorFaults;
+            let exact = before
+                .zip(after)
+                .filter(|(before, after)| !before.lower_bound && !after.lower_bound);
+            let rate = if let Some((before, after)) = exact {
+                Unit::MemoryActivity(metric).compare(Some(before.value), Some(after.value))
+            } else {
+                sides(before, after, |reading| {
+                    let formatted = metric.format(reading.value);
+                    if reading.lower_bound {
+                        format!("At least {formatted}")
+                    } else {
+                        formatted
+                    }
+                })
+            };
+            let peak = before
+                .into_iter()
+                .chain(after)
+                .map(|reading| reading.value)
+                .max();
+            let coverage = sides(counts[0], counts[1], |(n, total)| {
+                format!("{n} of {total} measured")
+            });
+            let reading = joined([
+                coverage.labeled("Coverage"),
+                rate.labeled("Major page faults"),
+            ])
+            .entry_presence(counts[0].is_some(), counts[1].is_some());
+            Some((name, peak, reading))
+        })
+        .collect();
+    rows.sort_unstable_by_key(|(name, peak, _)| (Reverse(*peak), *name));
+    Some(section(
+        process_faults::TITLE,
+        sides(Some(before_status), Some(after_status), |text| text),
+        rows.into_iter()
+            .map(|(name, _, reading)| (display(name), reading)),
+    ))
+}
+
 fn compare_process_storage(before: &Processes, after: &Processes) -> Option<Section> {
     use StorageDirection::{Read, Write};
     use process_storage::Group;
@@ -678,10 +775,12 @@ mod tests {
                 entry("worker", 42, Some(250)),
                 entry("worker", 75, Some(750)),
             ],
+            baseline_partial: None,
             storage_io: None,
         });
         let after = Processes::Partial(ProcessRows {
             entries: vec![entry("worker", 30, Some(500)), entry("new", 42, None)],
+            baseline_partial: None,
             storage_io: None,
         });
         let result = processes(&before, &after);
@@ -752,6 +851,7 @@ mod tests {
 
         let empty = || ProcessRows {
             entries: vec![],
+            baseline_partial: None,
             storage_io: None,
         };
         let before = Processes::Complete(empty());
@@ -778,6 +878,7 @@ mod tests {
         let report = |entries, baseline_partial| {
             Processes::Complete(ProcessRows {
                 entries,
+                baseline_partial: None,
                 storage_io: Some(ProcessStorage {
                     readable_processes: 4,
                     interval_seconds: Some(5.0),

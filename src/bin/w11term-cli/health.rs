@@ -3,6 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{io::Write, path::Path, process::ExitCode};
 use w11term::ssh::health::{
     HISTORY_SLOTS,
+    memory_activity::Metric as MemoryMetric,
     saved::{Archive, Budget, Document, Metric, Outcome, StorageDirection, history},
 };
 
@@ -23,13 +24,16 @@ pub(super) const CHECK_VERB: &str = "check-ssh-health";
 pub(super) const CHECK_HELP: &str = concat!(
     "w11term-cli check-ssh-health (BEFORE AFTER | COMPARISON) [--max-cpu-increase-pp N] ",
     "[--max-memory-drop-mib N] [--max-io-full-increase-pp N] ",
-    "[--max-process-read-increase-bps NAME=N] [--max-process-write-increase-bps NAME=N] [--output-file PATH]\n",
+    "[--max-process-read-increase-bps NAME=N] [--max-process-write-increase-bps NAME=N] ",
+    "[--max-process-major-fault-increase-per-second NAME=N] [--output-file PATH]\n",
     "Specify at least one limit. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
 );
 pub(super) const CHECK_HISTORY_VERB: &str = "check-ssh-health-history";
 pub(super) const CHECK_HISTORY_HELP: &str = concat!(
     "w11term-cli check-ssh-health-history (BEFORE AFTER | ARCHIVE) [--max-cpu-peak-increase-pp N] ",
     "[--max-ram-peak-increase-pp N] [--max-io-full-peak-increase-pp N] ",
+    "[--max-swap-in-increase-pages-per-second N] [--max-swap-out-increase-pages-per-second N] ",
+    "[--max-major-fault-increase-per-second N] ",
     "[--disk MAJOR:MINOR] [--max-disk-read-wait-increase-ms N] ",
     "[--max-disk-write-wait-increase-ms N] [--max-disk-queue-increase N] ",
     "[--min-samples N] [--output-file PATH]\n",
@@ -121,21 +125,38 @@ pub(super) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<Exi
             "--max-process-write-increase-bps" => Some(StorageDirection::Write),
             _ => None,
         };
-        if let Some(direction) = direction {
+        if direction.is_some() || flag == "--max-process-major-fault-increase-per-second" {
+            let format = if direction.is_some() {
+                "NAME=BYTES"
+            } else {
+                "NAME=RATE"
+            };
             let value = flags
                 .next()
-                .with_context(|| format!("{flag} requires NAME=BYTES"))?;
+                .with_context(|| format!("{flag} requires {format}"))?;
             let (name, maximum) = value
                 .rsplit_once('=')
                 .filter(|(name, _)| !name.is_empty())
-                .with_context(|| format!("{flag} requires NAME=BYTES"))?;
-            let metric = Metric::ProcessStorageIncrease {
-                name: name.into(),
-                direction,
+                .with_context(|| format!("{flag} requires {format}"))?;
+            let (metric, maximum) = if let Some(direction) = direction {
+                let rate = maximum
+                    .parse::<u64>()
+                    .with_context(|| format!("{flag} requires a nonnegative integer byte rate"))?;
+                (
+                    Metric::ProcessStorageIncrease {
+                        name: name.into(),
+                        direction,
+                    },
+                    rate,
+                )
+            } else {
+                let rate = history::parse_thousandths(maximum)
+                    .with_context(|| format!("Invalid {flag}"))?;
+                (
+                    Metric::ProcessMajorFaultIncrease { name: name.into() },
+                    rate,
+                )
             };
-            let maximum = maximum
-                .parse::<u64>()
-                .with_context(|| format!("{flag} requires a nonnegative integer byte rate"))?;
             ensure!(
                 budgets.iter().all(|budget| budget.metric != metric),
                 "specify {flag} only once for each process"
@@ -287,13 +308,14 @@ pub(super) fn compare_histories(args: &[String], stdout: &mut dyn Write) -> Resu
 }
 
 pub(super) fn check_histories(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
-    use history::{DiskBudgets, DiskPeakBudget, PeakBudget, PeakMetric};
+    use history::{Budgets, DiskBudgets, DiskPeakBudget, MemoryPeakBudget, PeakBudget, PeakMetric};
 
     let (inputs, flags) = history_inputs(args)?;
     let mut flags = flags.iter().peekable();
     let mut budgets = Vec::<PeakBudget>::new();
     let mut disk_number = None;
     let mut disk_budgets = Vec::<DiskPeakBudget>::new();
+    let mut memory_budgets = Vec::<MemoryPeakBudget>::new();
     let mut min_samples = None;
     let mut output_file = None;
     while let Some(flag) = flags.next() {
@@ -309,7 +331,19 @@ pub(super) fn check_histories(args: &[String], stdout: &mut dyn Write) -> Result
             );
             disk_budgets.push(DiskPeakBudget {
                 metric,
-                maximum_increase: history::parse_disk_limit(value()?)
+                maximum_increase: history::parse_thousandths(value()?)
+                    .with_context(|| format!("Invalid {flag}"))?,
+            });
+            continue;
+        }
+        if let Some(metric) = memory_budget_metric(flag) {
+            ensure!(
+                memory_budgets.iter().all(|budget| budget.metric != metric),
+                "specify {flag} only once"
+            );
+            memory_budgets.push(MemoryPeakBudget {
+                metric,
+                maximum_increase: history::parse_thousandths(value()?)
                     .with_context(|| format!("Invalid {flag}"))?,
             });
             continue;
@@ -362,17 +396,30 @@ pub(super) fn check_histories(args: &[String], stdout: &mut dyn Write) -> Result
         (None, true) => None,
     };
     ensure!(
-        !budgets.is_empty() || disk.is_some(),
+        !budgets.is_empty() || disk.is_some() || !memory_budgets.is_empty(),
         "Specify at least one SSH Health history budget"
     );
     let comparison = open_history_comparison(inputs)?;
-    let report = comparison.check_with_disk(
-        &budgets,
-        disk,
+    let report = comparison.check_budgets(
+        Budgets {
+            host: &budgets,
+            disk,
+            memory_activity: &memory_budgets,
+        },
         min_samples.unwrap_or(history::DEFAULT_MIN_SAMPLES),
+        false,
     )?;
     offline::write_report(stdout, output_file, |output| report.write(output))?;
     Ok(check_exit_code(report.outcome))
+}
+
+fn memory_budget_metric(flag: &str) -> Option<MemoryMetric> {
+    match flag {
+        "--max-swap-in-increase-pages-per-second" => Some(MemoryMetric::SwapIn),
+        "--max-swap-out-increase-pages-per-second" => Some(MemoryMetric::SwapOut),
+        "--max-major-fault-increase-per-second" => Some(MemoryMetric::MajorFaults),
+        _ => None,
+    }
 }
 
 fn disk_budget_metric(flag: &str) -> Option<history::DiskPeakMetric> {

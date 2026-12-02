@@ -13,20 +13,11 @@ pub struct ResourceStalls {
     pub full: Option<[f64; 3]>,
 }
 
-impl PressureStalls {
-    pub(super) fn record<'a>(&mut self, mut fields: impl Iterator<Item = &'a str>) {
-        let (Some(resource), Some(reading), None) = (fields.next(), fields.next(), fields.next())
-        else {
-            return;
-        };
-        let mut tokens = reading.split_ascii_whitespace();
-        let slot = match (resource, tokens.next()) {
-            ("cpu", Some("some")) => &mut self.cpu_some,
-            ("memory", Some("some")) => &mut self.memory.some,
-            ("memory", Some("full")) => &mut self.memory.full,
-            ("io", Some("some")) => &mut self.io.some,
-            ("io", Some("full")) => &mut self.io.full,
-            // System-wide CPU "full" is a compatibility placeholder.
+impl ResourceStalls {
+    pub(super) fn record<'a>(&mut self, scope: &str, tokens: impl Iterator<Item = &'a str>) {
+        let slot = match scope {
+            "some" => &mut self.some,
+            "full" => &mut self.full,
             _ => return,
         };
         if slot.is_none() {
@@ -35,15 +26,28 @@ impl PressureStalls {
     }
 
     pub fn available(&self) -> bool {
-        [
-            self.cpu_some,
-            self.memory.some,
-            self.memory.full,
-            self.io.some,
-            self.io.full,
-        ]
-        .into_iter()
-        .any(|reading| reading.is_some())
+        self.some.is_some() || self.full.is_some()
+    }
+}
+
+impl PressureStalls {
+    pub(super) fn record<'a>(&mut self, mut fields: impl Iterator<Item = &'a str>) {
+        let (Some(resource), Some(reading), None) = (fields.next(), fields.next(), fields.next())
+        else {
+            return;
+        };
+        let mut tokens = reading.split_ascii_whitespace();
+        match (resource, tokens.next()) {
+            ("memory", Some(scope)) => self.memory.record(scope, tokens),
+            ("io", Some(scope)) => self.io.record(scope, tokens),
+            ("cpu", Some("some")) if self.cpu_some.is_none() => self.cpu_some = averages(tokens),
+            // System-wide CPU "full" is a compatibility placeholder.
+            _ => {}
+        }
+    }
+
+    pub fn available(&self) -> bool {
+        self.cpu_some.is_some() || self.memory.available() || self.io.available()
     }
 }
 
