@@ -2,6 +2,7 @@ use super::{CgroupMemory, PROPORTIONAL, RESIDENT, measured, report::Report};
 use anyhow::{Context, Result};
 use std::{collections::BTreeMap, path::Path};
 
+pub mod budget;
 mod export;
 mod values;
 pub use values::Row;

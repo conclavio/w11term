@@ -5,13 +5,13 @@ use serde::Serialize;
 
 #[derive(Serialize)]
 pub struct Row {
-    metric: String,
+    pub(super) metric: String,
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     cgroup_path: Option<CgroupPath>,
-    before: Option<Observation>,
-    after: Option<Observation>,
-    delta: Option<Delta>,
+    pub(super) before: Option<Observation>,
+    pub(super) after: Option<Observation>,
+    pub(super) delta: Option<Delta>,
     pub changed: bool,
 }
 

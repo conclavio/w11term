@@ -1,3 +1,4 @@
+use super::super::report::Report as MemoryReport;
 use super::{Comparison, Row, Section};
 use crate::diagnostic_text::{markdown_literal as literal, safe_text, ssh_endpoint};
 use chrono::{Local, SecondsFormat};
@@ -9,12 +10,31 @@ use std::{
 };
 
 #[derive(Serialize)]
-struct Sample<'a> {
+pub(super) struct Sample<'a> {
     name: String,
     endpoint: Endpoint<'a>,
     process: Process,
     sampled_at: String,
     stale: bool,
+}
+
+impl<'a> Sample<'a> {
+    pub(super) fn new(path: &Path, reading: &'a MemoryReport) -> Self {
+        let (host, user, port) = reading.endpoint();
+        let (pid, start_time_ticks) = reading.identity();
+        Self {
+            name: source_name(path),
+            endpoint: Endpoint { host, user, port },
+            process: Process {
+                pid,
+                start_time_ticks,
+            },
+            sampled_at: reading
+                .sampled_at
+                .to_rfc3339_opts(SecondsFormat::AutoSi, false),
+            stale: reading.stale,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -54,23 +74,7 @@ impl Comparison {
         mut output: impl Write,
         changes_only: bool,
     ) -> io::Result<()> {
-        let [before, after] = [0, 1].map(|index| {
-            let reading = &self.sides[index];
-            let (host, user, port) = reading.endpoint();
-            let (pid, start_time_ticks) = reading.identity();
-            Sample {
-                name: source_name(paths[index]),
-                endpoint: Endpoint { host, user, port },
-                process: Process {
-                    pid,
-                    start_time_ticks,
-                },
-                sampled_at: reading
-                    .sampled_at
-                    .to_rfc3339_opts(SecondsFormat::AutoSi, false),
-                stale: reading.stale,
-            }
-        });
+        let [before, after] = [0, 1].map(|index| Sample::new(paths[index], &self.sides[index]));
         let report = Report {
             kind: "w11term-ssh-process-memory-comparison",
             schema_version: 1,
