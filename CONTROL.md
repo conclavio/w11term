@@ -1871,7 +1871,7 @@ The direct request uses `verb: "compare-ssh-service-runs"`, `pane`, `unit`, `bef
 
 Run `w11term-cli ssh-health-log --pane ID --output-file PATH` against an already connected Linux SSH pane. It reads through a separate SSH channel and leaves focus and the sidebar alone. Use `--connection-generation N` to pin the request to the authenticated connection from `wait-ssh-connected`. The command writes a new UTF-8 snapshot atomically and returns `pane`, `connection_generation`, `endpoint`, `source`, and `snapshot_path`. Existing files are protected.
 
-The default source is the system journal. Use `--service UNIT` for a specific systemd service or `--container FULL_ID` for Docker. Both journal sources accept `--boot BOOT_ID` and `--severity all|notice|warning|error|critical`. Supply the 32-digit hexadecimal ID from the journal or the hyphenated `boot_id` from an SSH Health capture. The snapshot records the ID in hexadecimal without hyphens.
+The default source is the system journal. Use `--kernel` for kernel records, `--service UNIT` for a specific systemd service, or `--container FULL_ID` for Docker. All journal sources accept `--boot BOOT_ID` and `--severity all|notice|warning|error|critical`. Supply the 32-digit hexadecimal ID from the journal or the hyphenated `boot_id` from an SSH Health capture. The snapshot records the ID in hexadecimal without hyphens.
 
 Add `--invocation ID` to `--service UNIT` to capture one systemd service run. Use the nonzero 32-digit hexadecimal invocation ID from SSH Health service details. Boot, severity, and time or command ranges also apply to an invocation capture. The saved snapshot and its receipt identify the unit and invocation.
 
@@ -1884,6 +1884,7 @@ For a completed shell command, use `--command-id ID` with the pane and connectio
 ```powershell
 w11term-cli ssh-health-log --pane 4 --journal --severity warning --output-file recent.txt
 w11term-cli ssh-health-log --pane 4 --journal --severity warning --last 15m --output-file last-15m.txt
+w11term-cli ssh-health-log --pane 4 --kernel --severity error --last 15m --output-file kernel.txt
 w11term-cli ssh-health-log --pane 4 --service worker.service --today --output-file today.txt
 w11term-cli ssh-health-log --pane 4 --service worker.service --invocation 0123456789abcdef0123456789abcdef --severity warning --output-file run.txt
 w11term-cli ssh-health-log --pane 4 --service worker.service --boot 9bad41f7-3825-4cc5-b7e9-28eba53a1615 --output-file previous-boot.txt
@@ -1891,7 +1892,7 @@ w11term-cli ssh-health-log --pane 4 --service worker.service --from '2026-11-01 
 w11term-cli ssh-health-log --pane 4 --connection-generation 2 --command-id 37 --service worker.service --output-file deploy-37.txt
 ```
 
-The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connection_generation`, an absolute `output_file`, and `options`. The `options.source` object has a `kind` of `journal`, `service`, or `container`. The `service` source requires `unit` and accepts optional `invocation`. The `container` source requires `id`. Both journal sources accept optional `boot` and `severity`. The optional `options.range` object takes absolute Unix seconds in `from` and `before`. The CLI resolves `--last` and `--today` into this same object. To use a command, pass `command_id` and `connection_generation` on the request and omit `options.range`. The optional `options.original_timestamps` defaults to false.
+The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connection_generation`, an absolute `output_file`, and `options`. The `options.source` object has a `kind` of `journal`, `kernel`, `service`, or `container`. The `service` source requires `unit` and accepts optional `invocation`. The `container` source requires `id`. All journal sources accept optional `boot` and `severity`. The optional `options.range` object takes absolute Unix seconds in `from` and `before`. The CLI resolves `--last` and `--today` into this same object. To use a command, pass `command_id` and `connection_generation` on the request and omit `options.range`. The optional `options.original_timestamps` defaults to false.
 
 #### Search a saved SSH log
 
@@ -2395,6 +2396,8 @@ Run `w11term-cli ssh-health-snapshot --pane ID [--connection-generation N] [--pr
 
 The reply includes `pane` and `connection_generation`. It includes the versioned `snapshot` object by default. With `--output-file`, it writes the snapshot to a new JSON file and returns `snapshot_path`. The file opens in the SSH Health viewer and uses Windows-local offsets for both sample timestamps. A requested generation must match the pane's current authenticated connection. Closing or replacing that connection interrupts collection.
 
+The `memory` object includes `oom_kills_since_boot` and `oom_kills_since_previous_sample`. The interval count needs two readings with a known matching boot ID and a nondecreasing counter. Missing or incomparable values are `null`. The Memory panel’s journal link uses the Windows time from the start of the earlier probe to the end of the later probe. The Windows and Linux clocks should agree when matching those times to the journal.
+
 The direct request uses `verb: "ssh-health-snapshot"` with `pane`, optional `connection_generation`, optional booleans `processes` and `process_io` (both default false), and optional absolute `output_file`. When collected, `snapshot.processes.storage_io` includes `readable_processes`, `interval_seconds`, and `baseline_partial`. Each process entry then has a `storage_io` object with `read_bytes_per_second` and `write_bytes_per_second`, or `null` if its rate is unavailable. The interval and baseline coverage are `null` when the samples cannot be compared.
 
 ### Save retained SSH Health history
@@ -2410,6 +2413,8 @@ In **Inspect interval**, **Logs around sample…** opens a five-minute window ar
 **Service journal** lists exact service instances found in up to 2,048 available journal entries in the window. The picker shows when it reached that limit. **Current services** switches to the live inventory and keeps the original time and boot filters when you open a unit's journal.
 
 The direct request uses `verb: "ssh-health-history"` with `pane`, optional `connection_generation`, and optional absolute `output_file`.
+
+Both retained and timed histories can include a bucket’s optional `oom_increase` object. Its `kills` count sums the increases observed in that bucket. The `from` and `observed_at` timestamps delimit the sampled window and keep their Windows offsets. A window can span missed probes. An absent object means the bucket has no recorded increase. Use **Inspect interval** to see the evidence offline or open its kernel journal from a matching SSH pane.
 
 ### Record SSH Health for a fixed duration
 
@@ -2433,11 +2438,11 @@ The versioned `w11term-ssh-health-history-comparison` JSON gives each input's en
 
 Host-wide peaks can be compared across endpoints and boots. Per-core, interface, and device readings pair when the SSH endpoint and resource identity match. If the captures identify different Linux boots, the resource rows stay separate even when those identifiers match. Rows scoped to one endpoint or boot carry a `source` of `before` or `after` and a null delta. Interfaces use their raw name and index, and block devices use their raw name, number, and device sequence.
 
-The Windows comparison view offers **Journal around Before peak** and **Journal around After peak** for the selected measurement when the peak is available and the active SSH pane matches its recorded host, account, and port. Each action opens the system journal on that SSH connection in a five-minute range around the recorded peak time. Captures with a Linux boot ID limit the query to that boot. **Back to history comparison**, changing panes, or losing the connection restores the comparison, including the displayed order and disk timing budget inputs.
+The Windows comparison view offers **Journal around Before peak** and **Journal around After peak** for the selected measurement when the peak is available and the active SSH pane matches its recorded host, account, and port. Choose **System journal** or **Kernel journal** to open a five-minute window around the recorded peak on that SSH connection. Captures with a Linux boot ID limit the query to that boot. **Back to history comparison**, changing panes, or losing the connection restores the comparison, including the displayed order and disk timing budget inputs.
 
 **Compare peak journals** matches each peak's recorded host, account, and port to a separate or shared connected pane in the current window. It uses the active pane for a matching endpoint, otherwise that endpoint needs exactly one matching background pane. Capture leaves the selected pane in place. The tool channels read each range in displayed order using each capture's boot ID when present. The resulting log comparison supports message filtering, original entry inspection, and saving a portable `.w11log` bundle. **Back to history comparison** cancels an in-progress collection or restores the original measurement from a completed result.
 
-Set **Peak journal source** to **Service journal** and enter an exact service instance, such as `worker@demo.service`, to query that unit on both sides. The history comparison keeps this choice when you return from the logs.
+Set **Peak journal source** to **Kernel journal** for kernel records. For a systemd unit, choose **Service journal** and enter an exact service instance, such as `worker@demo.service`, to query that unit on both sides. The history comparison keeps this choice when you return from the logs.
 
 The severity selector defaults to **All severities**. A narrower cutoff applies to both remote queries and is recorded in the resulting log comparison, including its saved archive. The history comparison keeps the selected cutoff when you return.
 
@@ -2469,6 +2474,14 @@ A disk check needs the same SSH endpoint, the same Linux `boot_id`, and one iden
 
 The optional `disk` object contains `device_number`, the Before and After boot IDs and identity lists, and `checks`. Each disk check identifies its metric and unit and reports the maximum and observed increases and peak evidence. Wait units are `microseconds` and queue units are `thousandths_of_request`. The top-level `checks` array and its `basis_points` unit remain the host metrics. The exit status reflects all requested checks.
 
+### Check OOM kills in a saved SSH Health history
+
+Run `w11term-cli check-ssh-health-oom HISTORY --max-kills N` against a saved Health history or the JSON from `ssh-health-record`. The limit is inclusive. Use zero to require a capture with no OOM kills. The CLI reads the file locally and returns a versioned JSON report on stdout. Use `--output-file PATH` to save it to a new file.
+
+The count is the difference between the first and last retained samples' cumulative Linux OOM counters. The report includes both times with their Windows local offsets. A gap between samples is covered when both endpoints are readable on the same known boot and the available counters are nondecreasing. The count covers the reported time span, beginning at the first retained sample.
+
+Exit 0 indicates the limit passed, exit 2 indicates it was exceeded, and exit 1 indicates an inconclusive check or an error. An inconclusive report includes a reason and a null `observed_kills`. It covers stale histories, older histories without the required counters, histories without a boot ID, fewer than two samples, and inconsistent sample times or counters.
+
 ### Record process storage I/O for a fixed duration
 
 In **SSH Health → Processes → Process I/O**, choose **Record process storage I/O** and select a duration. You can leave the inspector or close Health while it runs. Return to Health for the original endpoint, PID, progress, and cancellation. When the capture completes, **Inspect process storage recording** shows its charts and intervals before you save it. **Save process storage recording…** exports the same history format used by Diagnostics and the offline check.
@@ -2485,7 +2498,7 @@ The direct request uses `verb: "ssh-process-storage-record"` with `pane`, `conne
 
 ### Read the journal around a process storage peak
 
-In a process storage history, completed recording, or comparison, choose **Journal around storage peak…** and select a read or write peak. A comparison labels the eligible peaks Before or After. A peak needs a measured rate and an active SSH pane whose host, account, and port match the capture. The journal uses that pane's existing SSH connection on a separate channel.
+In a process storage history, completed recording, or comparison, choose **Journal around storage peak…** and select a read or write peak with its system or kernel journal. A comparison labels the eligible peaks Before or After. A peak needs a measured rate and an active SSH pane whose host, account, and port match the capture. The journal uses that pane's existing SSH connection on a separate channel.
 
 The viewer starts with a five-minute range centered on the peak sample's recorded time. Equal peaks use the newest sample. The displayed range uses the Windows machine's local time and offset. **Back to storage history** restores the original view and its budget inputs. Switching panes or disconnecting also returns you to the capture.
 

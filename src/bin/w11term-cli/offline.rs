@@ -93,6 +93,13 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             health::check_histories,
         ));
     }
+    if verb == health::oom::VERB {
+        return Some(run_command(
+            args,
+            health::oom::HELP,
+            health::oom::check_file,
+        ));
+    }
     if verb == health::descriptor::VERB {
         return Some(run_command(
             args,

@@ -44,11 +44,11 @@ impl WindowArgs {
 }
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] ssh-health-log --pane ID --output-file PATH ",
-    "[--connection-generation N] [--journal | --service UNIT | --container FULL_ID] ",
+    "[--connection-generation N] [--journal | --kernel | --service UNIT | --container FULL_ID] ",
     "[--invocation ID] [--severity all|notice|warning|error|critical] [--boot BOOT_ID] ",
     "[--from TIME --before TIME | --last DURATION | --today | --command-id ID] ",
     "[--original-timestamps]\n",
-    "Use --boot and --severity with --journal or --service.\n",
+    "Use --boot and --severity with --journal, --kernel, or --service.\n",
     "Use --invocation with --service and a 32-digit hexadecimal invocation ID.\n",
     "Use an elapsed duration such as 15m, 2h, or 1d."
 );
@@ -199,7 +199,7 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
                 );
             }
             "--output-file" => output_file = Some(path::absolute(value()?)?),
-            "--journal" | "--service" | "--container" => {
+            "--journal" | "--kernel" | "--service" | "--container" => {
                 ensure!(source.is_none(), "Choose one SSH log source");
                 source = Some(match flag.as_str() {
                     "--service" => Source::Service {
@@ -209,6 +209,10 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
                         boot: None,
                     },
                     "--container" => Source::Container { id: value()? },
+                    "--kernel" => Source::Kernel {
+                        severity: JournalSeverity::All,
+                        boot: None,
+                    },
                     _ => Source::Journal {
                         severity: JournalSeverity::All,
                         boot: None,
@@ -242,6 +246,10 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
             severity: severity.unwrap_or_default(),
             boot,
         },
+        Some(Source::Kernel { .. }) => Source::Kernel {
+            severity: severity.unwrap_or_default(),
+            boot,
+        },
         Some(Source::Service { unit, .. }) => Source::Service {
             unit,
             invocation,
@@ -249,14 +257,8 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
             boot,
         },
         Some(source @ Source::Container { .. }) => {
-            ensure!(
-                severity.is_none(),
-                "--severity requires the system or service journal"
-            );
-            ensure!(
-                boot.is_none(),
-                "--boot requires the system or service journal"
-            );
+            ensure!(severity.is_none(), "--severity requires a journal source");
+            ensure!(boot.is_none(), "--boot requires a journal source");
             source
         }
     };
@@ -489,6 +491,8 @@ mod tests {
             vec!["--journal", "--container", "aabbcc"],
             vec!["--invocation", invocation],
             vec!["--journal", "--invocation", invocation],
+            vec!["--kernel", "--invocation", invocation],
+            vec!["--journal", "--kernel"],
             vec![
                 "--container",
                 container_id.as_str(),

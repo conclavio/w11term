@@ -45,11 +45,41 @@ enum Edit {
     Severity(Option<usize>),
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SourceKind {
+    Host(HostJournal),
+    Service,
+}
+
+impl SourceKind {
+    const OPTIONS: [Self; 3] = [
+        Self::Host(HostJournal::System),
+        Self::Host(HostJournal::Kernel),
+        Self::Service,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Host(scope) => scope.label(),
+            Self::Service => "Service journal",
+        }
+    }
+}
+
 pub(in crate::app::health::history_comparison) struct Draft {
-    service: bool,
+    source: SourceKind,
     unit: String,
     severity: JournalSeverity,
+}
+
+impl Default for Draft {
+    fn default() -> Self {
+        Self {
+            source: SourceKind::Host(HostJournal::System),
+            unit: String::new(),
+            severity: JournalSeverity::default(),
+        }
+    }
 }
 
 struct PairControls(Arc<Mutex<Draft>>);
@@ -69,8 +99,11 @@ impl Component for PairControls {
     fn update(&mut self, message: Edit, _: &ComponentContext<Self>) {
         let mut draft = self.0.lock().expect("peak journal settings");
         match message {
-            Edit::Source(Some(index)) => draft.service = index == 1,
-            Edit::Source(None) => {}
+            Edit::Source(index) => {
+                if let Some(source) = index.and_then(|index| SourceKind::OPTIONS.get(index)) {
+                    draft.source = *source;
+                }
+            }
             Edit::Unit(unit) => draft.unit = unit,
             Edit::Severity(index) => {
                 if let Some(value) = index.and_then(|index| JournalSeverity::OPTIONS.get(index)) {
@@ -82,14 +115,13 @@ impl Component for PairControls {
 
     fn view(&self, input: &Input, ctx: &mut ViewContext<Self>) -> View {
         let draft = self.0.lock().expect("peak journal settings");
-        let unit = draft.service.then(|| draft.unit.trim());
         let severity = draft.severity;
-        let valid = unit.is_none_or(|unit| {
-            journal_options(Some(unit), severity, None, None)
-                .validate()
-                .is_ok()
-        });
-        let fields = if draft.service {
+        let selection = match draft.source {
+            SourceKind::Host(scope) => CaptureChoice::Host(scope),
+            SourceKind::Service => CaptureChoice::Service(draft.unit.trim().into()),
+        };
+        let valid = selection.options(severity, None, None).validate().is_ok();
+        let fields = if draft.source == SourceKind::Service {
             StackPanel::new().spacing(3.0).children((
                 TextBox::new()
                     .automation_name("Peak journal service unit")
@@ -97,7 +129,7 @@ impl Component for PairControls {
                     .text(&draft.unit)
                     .on_text_changed(ctx.callback(Edit::Unit)),
                 self.suggestions(input, draft.unit.trim(), ctx),
-                if !valid && unit.is_some_and(|unit| !unit.is_empty()) {
+                if !valid && !draft.unit.trim().is_empty() {
                     caption("Enter an exact systemd service instance.").into()
                 } else {
                     View::empty()
@@ -107,12 +139,15 @@ impl Component for PairControls {
             View::empty()
         };
         let request = input.request.clone();
-        let unit = unit.map(str::to_owned);
         StackPanel::new().spacing(4.0).children((
             ComboBox::new()
                 .automation_name("Peak journal source")
-                .items_source(["System journal", "Service journal"])
-                .selected_index(Some(usize::from(draft.service)))
+                .items_source(SourceKind::OPTIONS.map(SourceKind::label))
+                .selected_index(
+                    SourceKind::OPTIONS
+                        .iter()
+                        .position(|source| *source == draft.source),
+                )
                 .on_selection_changed(ctx.callback(Edit::Source)),
             fields,
             journal_severity_combo(severity)
@@ -126,7 +161,7 @@ impl Component for PairControls {
                 .on_click(input.sender.callback(move |_| {
                     message(Action::ComparePeakJournals(
                         request.clone(),
-                        unit.clone(),
+                        selection.clone(),
                         severity,
                     ))
                 }))

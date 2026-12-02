@@ -1,5 +1,5 @@
 use super::*;
-use w11term::ssh::health::LogRange;
+use w11term::ssh::health::{HostJournal, LogRange};
 
 const MENU: &str = "Journal around storage peak…";
 
@@ -9,6 +9,13 @@ struct Choice {
     direction: StorageDirection,
     source: Connection,
     label: &'static str,
+    scope: HostJournal,
+}
+
+impl Choice {
+    fn menu_label(self) -> String {
+        format!("{} · {}", self.label, self.scope.label())
+    }
 }
 
 pub struct Request {
@@ -74,12 +81,13 @@ pub(super) fn button(
             .zip(names[side])
         {
             if peak_range(report, direction).is_some() {
-                choices.push(Choice {
+                choices.extend(HostJournal::OPTIONS.map(|scope| Choice {
                     side,
                     direction,
                     source,
                     label,
-                });
+                    scope,
+                }));
             }
         }
     }
@@ -120,14 +128,14 @@ impl Component for PeakMenu {
     }
 
     fn view(&self, input: &Input, _: &mut ViewContext<Self>) -> View {
-        let items = input
-            .choices
-            .iter()
-            .map(|choice| MenuItem::item(choice.label, choice.label));
+        let items = input.choices.iter().map(|choice| {
+            let label = choice.menu_label();
+            MenuItem::item(label.clone(), label)
+        });
         let visit = input.visit.clone();
         let choices = input.choices.clone();
         let select = input.sender.callback(move |label: String| {
-            let Some(choice) = choices.iter().find(|choice| choice.label == label) else {
+            let Some(choice) = choices.iter().find(|choice| choice.menu_label() == label) else {
                 return Message::ControlIdle;
             };
             history_message(HistoryAction::PeakLogs(Request {
@@ -178,7 +186,7 @@ impl TerminalApp {
         self.open_saved_health_logs(
             choice.source,
             endpoint,
-            LogDestination::SystemJournal.browser(range, "Back to storage history", None),
+            LogDestination::Host(choice.scope).browser(range, "Back to storage history", None),
         );
     }
 }

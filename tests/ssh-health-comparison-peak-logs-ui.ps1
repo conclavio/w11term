@@ -77,11 +77,16 @@ function Local-TimeLabel([string]$Time) {
     [DateTimeOffset]::Parse($Time, $invariant).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
 }
 
-function Assert-Journal([string]$From, [string]$Before) {
+function Open-Peak([string]$Button, [string]$Source = 'System journal') {
+    Invoke-Button (Get-ScrollableMenuAction $Button $Source -VisibleItem)
+}
+
+function Assert-Journal([string]$From, [string]$Before, [string]$Source = 'System journal',
+        [string]$Event = 'command window journal event') {
     $range = "From $(Local-TimeLabel $From)${separator}Before $(Local-TimeLabel $Before)"
-    $null = Wait-Until "system journal and range '$range'" {
-        (Find-Element "System journal${separator}historical range") -and (Find-Element $range) -and
-            (Read-DisplayedHealthLog $window) -like '*command window journal event*'
+    $null = Wait-Until "$Source and range '$range'" {
+        (Find-Element "$Source${separator}historical range") -and (Find-Element $range) -and
+            (Read-DisplayedHealthLog $window) -like "*$Event*"
     }
 }
 
@@ -117,7 +122,7 @@ try {
         (Find-Element "Before${separator}after.json") -and (Find-Element $afterPeak $button) -and
             !(Find-Element $beforePeak $button)
     }
-    Click-Comparison $afterPeak
+    Open-Peak $afterPeak
     Assert-Journal '2026-07-01T00:05:00Z' '2026-07-01T00:10:00Z'
     Click-Comparison $back
     $null = Wait-Until 'return restores the selection, swapped order, filter and budget draft' {
@@ -129,8 +134,8 @@ try {
             $query.GetCurrentPattern($value).Current.Value -ceq $filter
     }
     Select-Measurement "$measurement${separator}Before boot"
-    Click-Comparison $beforePeak
-    Assert-Journal '2026-07-01T00:05:10Z' '2026-07-01T00:10:10Z'
+    Open-Peak $beforePeak 'Kernel journal'
+    Assert-Journal '2026-07-01T00:05:10Z' '2026-07-01T00:10:10Z' 'Kernel journal' 'NVMe controller reset'
     Click-Comparison $back
 
     Open-Comparison 'after.json'
@@ -169,7 +174,7 @@ try {
     $null = Wait-Until 'a paired measurement has a peak for each capture' {
         (Find-Element $beforePeak $button) -and (Find-Element $afterPeak $button)
     }
-    Click-Comparison $afterPeak
+    Open-Peak $afterPeak
     Assert-Journal '2026-07-01T00:05:20Z' '2026-07-01T00:10:20Z'
     $current = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','3')
     if ($current.connection_generation -ne $login.connection_generation) { throw 'Journal navigation replaced the SSH connection' }
@@ -213,6 +218,28 @@ try {
         (Find-Element "After${separator}other-port.json") -and (Find-Element $comparePeaks $button) -and
             (Get-PeakSeverity) -ceq 'Warnings and above'
     }
+    Select-NativeComboItem 'Peak journal source' 'Kernel journal' -Close
+    Click-Comparison $comparePeaks
+    Select-NativeComboItem 'Log change category' 'All changes' -Close
+    $null = Wait-Until 'the paired kernel windows retain both boots and the warning threshold' {
+        (Find-Element $crossSummary) -and (Find-Element 'Kernel journal') -and
+            (Find-Element 'before kernel warning') -and (Find-Element 'after kernel warning') -and
+            (Find-Element "Journal boot${separator}0b95c6a7b86942c89a3c061d23ac6001") -and
+            (Find-Element "Journal boot${separator}0b95c6a7b86942c89a3c061d23ac6003") -and
+            (Test-ComparisonSeverity 'Warnings and above')
+    }
+    if (((Control @('list')).sessions | Where-Object active).id -ne $localPane -or
+        (Control @('wait-ssh-connected','--pane',"$peer",'--timeout','3')).connection_generation -ne $peerLogin.connection_generation) {
+        throw 'The paired kernel comparison changed the active pane or the peer connection'
+    }
+    $kernelArchive = Join-Path $State 'kernel peaks.w11log'
+    Save-LogComparison $kernelArchive
+    Click-Comparison $back
+    $null = Wait-Until 'return preserves the selected kernel source' {
+        $control = Find-Element 'Peak journal source' $combo
+        $control -and $control.GetCurrentPattern($selection).Current.GetSelection()[0].Current.Name -ceq 'Kernel journal'
+    }
+
     Select-NativeComboItem 'Peak journal source' 'Service journal' -Close
     $service = Wait-Until 'the service unit field is available' {
         Find-Element 'Peak journal service unit' $edit
@@ -263,6 +290,14 @@ try {
     $null = Wait-Until 'the archived comparison retains the service cutoff' {
         (Find-Element $serviceSummary) -and (Find-Element 'cross-host service event') -and
             (Test-ComparisonSeverity 'Errors and above')
+    }
+    $receipt = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log-comparison','--file',$kernelArchive)
+    if (!$receipt.comparison) { throw 'The kernel journal archive did not reopen' }
+    Select-NativeComboItem 'Log change category' 'All changes' -Close
+    $null = Wait-Until 'the kernel archive still shows both messages and the saved severity' {
+        (Find-Element $crossSummary) -and (Find-Element 'Kernel journal') -and
+            (Find-Element 'before kernel warning') -and (Find-Element 'after kernel warning') -and
+            (Test-ComparisonSeverity 'Warnings and above')
     }
 } catch {
     $labels = (Get-NativeTextLabels) -join ' | '

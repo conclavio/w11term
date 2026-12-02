@@ -4,7 +4,7 @@ use chrono::SecondsFormat;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::io::{self, BufWriter, Write};
-use w11term::ssh::health::saved::HISTORY_KIND;
+use w11term::ssh::health::saved::{HISTORY_KIND, history::SavedOomIncrease};
 
 #[derive(Serialize)]
 struct Document<'a> {
@@ -31,6 +31,10 @@ struct Bucket {
     seconds_before_latest_interval: u64,
     last_sampled_at: Option<String>,
     peaks: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    oom_kills_since_boot: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    oom_increase: Option<SavedOomIncrease>,
 }
 
 impl Window {
@@ -70,6 +74,8 @@ impl Window {
                 seconds_before_latest_interval: age,
                 last_sampled_at: slot.and_then(|slot| slot.last_sampled_at).map(timestamp),
                 peaks: slot.map(|slot| measurements(slot)),
+                oom_kills_since_boot: slot.and_then(|slot| slot.oom_kills_since_boot),
+                oom_increase: slot.and_then(|slot| slot.oom_increase).map(Into::into),
             })
             .collect();
         Document {
@@ -161,7 +167,47 @@ mod tests {
     use super::super::{History, MemoryUsage, disk, network};
     use super::*;
     use std::time::Instant;
-    use w11term::ssh::health::BlockIoUsage;
+    use w11term::ssh::health::{BlockIoUsage, OomIncrease};
+
+    #[test]
+    fn saved_history_round_trips_an_oom_window_and_requires_its_boot() {
+        let start = Instant::now();
+        let from = DateTime::parse_from_rfc3339("2026-11-01T01:59:58-07:00").unwrap();
+        let observed = DateTime::parse_from_rfc3339("2026-11-01T01:00:01-08:00").unwrap();
+        let later = observed + chrono::Duration::seconds(1);
+        let reported = OomIncrease::observe(Some(2), [from, from], [observed, observed]).unwrap();
+        let mut history = History {
+            boot_id: Some("9bad41f7-3825-4cc5-b7e9-28eba53a1615".into()),
+            ..History::default()
+        };
+        history.advance(start, 100);
+        history.add(Some(25), [].into_iter(), MemoryUsage::default());
+        let slot = history.current_slot().unwrap();
+        slot.last_sampled_at = Some(later);
+        slot.oom_increase = Some(reported);
+        let mut report = history
+            .window()
+            .report_document(("host", "alice", 22), later, false)
+            .unwrap();
+        let parse =
+            |doc: &Value| super::super::import::Opened::parse(&serde_json::to_vec(doc).unwrap());
+        let reopened = parse(&report).unwrap();
+        let (_, slot) = reopened.window.intervals().last().unwrap();
+        assert_eq!(slot.unwrap().oom_increase, Some(reported));
+
+        let mut malformed = report.clone();
+        malformed["buckets"][23]["oom_increase"]["from"] = json!(timestamp(later));
+        assert!(parse(&malformed).is_err());
+        report["boot_id"] = Value::Null;
+        assert!(parse(&report).is_err());
+        report["buckets"][23]
+            .as_object_mut()
+            .unwrap()
+            .remove("oom_increase");
+        let legacy = parse(&report).unwrap();
+        let (_, slot) = legacy.window.intervals().last().unwrap();
+        assert!(slot.unwrap().oom_increase.is_none());
+    }
 
     #[test]
     fn writes_gaps_and_zero_peaks_across_a_clock_change_with_raw_device_identities() {

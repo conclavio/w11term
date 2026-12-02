@@ -482,7 +482,7 @@ try {
         throw 'The history export did not freeze the earlier charts and local sample time'
     }
 
-    Run-Palette 'Diagnostics overview'
+    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Diagnostics overview' -Submenu 'Diagnostics')
     Click-HealthSnapshot ('Open saved diagnostic' + [char]0x2026)
     $open = Wait-OwnedDialog 'Open saved diagnostic'
     Enter-OpenDialogPath $open $selectedPath

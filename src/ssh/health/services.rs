@@ -74,9 +74,34 @@ impl ServiceUnit {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HostJournal {
+    System,
+    Kernel,
+}
+
+impl HostJournal {
+    pub const OPTIONS: [Self; 2] = [Self::System, Self::Kernel];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::System => "System journal",
+            Self::Kernel => "Kernel journal",
+        }
+    }
+
+    pub fn journal(self, filter: &JournalFilter) -> Journal<'_> {
+        match self {
+            Self::System => Journal::System(filter),
+            Self::Kernel => Journal::Kernel(filter),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum Journal<'a> {
     System(&'a JournalFilter),
+    Kernel(&'a JournalFilter),
     Service(&'a ServiceUnit, &'a JournalFilter),
     Invocation(&'a ServiceUnit, &'a InvocationId, &'a JournalFilter),
 }
@@ -162,9 +187,10 @@ impl JournalSeverity {
 impl<'a> Journal<'a> {
     fn filter(self) -> &'a JournalFilter {
         match self {
-            Self::System(filter) | Self::Service(_, filter) | Self::Invocation(_, _, filter) => {
-                filter
-            }
+            Self::System(filter)
+            | Self::Kernel(filter)
+            | Self::Service(_, filter)
+            | Self::Invocation(_, _, filter) => filter,
         }
     }
 
@@ -183,7 +209,7 @@ impl<'a> Journal<'a> {
 
     fn query(self, exec: &str, options: &str) -> Result<String> {
         let mut restriction = match self {
-            Self::System(_) => "--system".to_owned(),
+            Self::System(_) | Self::Kernel(_) => "--system".to_owned(),
             Self::Service(unit, _) | Self::Invocation(unit, ..) => {
                 ensure!(
                     unit.has_journal(),
@@ -203,6 +229,10 @@ impl<'a> Journal<'a> {
             restriction.push_str(" --boot=");
             restriction.push_str(boot.as_str());
         }
+        if matches!(self, Self::Kernel(_)) {
+            // --dmesg implicitly selects the current boot.
+            restriction.push_str(" -- _TRANSPORT=kernel");
+        }
         if let Self::Invocation(_, invocation, _) = self {
             // Field matches also work before systemd 257 added --invocation.
             let id = invocation.as_str();
@@ -219,6 +249,8 @@ impl<'a> Journal<'a> {
         match (self, history) {
             (Self::System(_), false) => "SSH system journal",
             (Self::System(_), true) => "SSH system journal history",
+            (Self::Kernel(_), false) => "SSH kernel journal",
+            (Self::Kernel(_), true) => "SSH kernel journal history",
             (Self::Service(..), false) => "SSH service journal",
             (Self::Service(..), true) => "SSH service journal history",
             (Self::Invocation(..), false) => "SSH service invocation journal",

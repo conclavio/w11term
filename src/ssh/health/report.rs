@@ -111,7 +111,10 @@ impl Report {
                 "buffers_bytes": memory.buffers,
                 "in_use_excluding_cache_bytes": memory.in_use_excluding_cache(),
                 "swap_total_bytes": memory.swap_total,
-                "swap_free_bytes": memory.swap_free
+                "swap_free_bytes": memory.swap_free,
+                "oom_kills_since_boot": current.oom_kills,
+                "oom_kills_since_previous_sample": self.previous.as_deref()
+                    .and_then(|before| current.oom_kill_delta(before))
             },
             "pressure": {
                 "windows_seconds": [10, 60, 300],

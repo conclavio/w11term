@@ -1,10 +1,11 @@
 use super::*;
 use std::num::NonZeroU32;
 use w11term::ssh::health::{
-    CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerId, ContainerUsage, InvocationId,
-    JOURNAL_LINES, Journal, JournalBoot, JournalBootId, JournalFilter, JournalServices,
-    JournalSeverity, LogFollow, LogRange, ProcessDetails, Service, ServiceDependency,
-    ServiceDetails, ServiceMainProcess, ServiceRunList, ServiceUnit, SystemdTimer, Target,
+    CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerId, ContainerUsage, HostJournal,
+    InvocationId, JOURNAL_LINES, Journal, JournalBoot, JournalBootId, JournalFilter,
+    JournalServices, JournalSeverity, LogFollow, LogRange, ProcessDetails, Service,
+    ServiceDependency, ServiceDetails, ServiceMainProcess, ServiceRunList, ServiceUnit,
+    SystemdTimer, Target,
 };
 
 mod boots;
@@ -18,7 +19,9 @@ mod service_runs;
 mod timers;
 pub(super) use history::{range_caption, range_label};
 pub(super) use log::offline as saved_log;
-pub(super) use w11term::ssh::health::log_snapshot::SYSTEM_JOURNAL_SOURCE as SYSTEM_JOURNAL;
+use w11term::ssh::health::log_snapshot::{
+    KERNEL_JOURNAL_SOURCE as KERNEL_JOURNAL, SYSTEM_JOURNAL_SOURCE as SYSTEM_JOURNAL,
+};
 
 const PAGE: usize = 20;
 const MAX_DEPENDENCY_DEPTH: usize = 8;
@@ -52,6 +55,14 @@ const SYSTEM_LOG_LABELS: LogLabels = LogLabels {
     refresh: "Refresh system journal",
     loading: "Reading system journal…",
     empty: "No system journal entries available to this SSH account",
+    lines: JOURNAL_LINES,
+};
+
+const KERNEL_LOG_LABELS: LogLabels = LogLabels {
+    name: KERNEL_JOURNAL,
+    refresh: "Refresh kernel journal",
+    loading: "Reading kernel journal…",
+    empty: "No kernel journal entries available to this SSH account",
     lines: JOURNAL_LINES,
 };
 
@@ -138,7 +149,7 @@ impl InventoryTarget {
 
 #[derive(Clone)]
 enum LogSource {
-    SystemJournal(JournalFilter),
+    Host(HostJournal, JournalFilter),
     Target(InventoryTarget, JournalFilter),
     Invocation(ServiceUnit, InvocationId, JournalFilter),
 }
@@ -146,7 +157,7 @@ enum LogSource {
 impl LogSource {
     fn journal_filter(&self) -> Option<&JournalFilter> {
         match self {
-            Self::SystemJournal(filter)
+            Self::Host(_, filter)
             | Self::Target(InventoryTarget::Service(_), filter)
             | Self::Invocation(_, _, filter) => Some(filter),
             Self::Target(InventoryTarget::Container(_), _) => None,
@@ -155,7 +166,7 @@ impl LogSource {
 
     fn follow(&self, target: Target) -> anyhow::Result<LogFollow> {
         match self {
-            Self::SystemJournal(filter) => target.follow_journal(Journal::System(filter)),
+            Self::Host(scope, filter) => target.follow_journal(scope.journal(filter)),
             Self::Invocation(unit, id, filter) => {
                 target.follow_journal(Journal::Invocation(unit, id, filter))
             }
@@ -176,8 +187,8 @@ impl LogSource {
     ) -> anyhow::Result<log::Snapshot> {
         if let Some(range) = range {
             let file = match self {
-                Self::SystemJournal(filter) => {
-                    target.journal_range_blocking(Journal::System(&filter), range, &mut cancel)
+                Self::Host(scope, filter) => {
+                    target.journal_range_blocking(scope.journal(&filter), range, &mut cancel)
                 }
                 Self::Invocation(unit, id, filter) => target.journal_range_blocking(
                     Journal::Invocation(&unit, &id, &filter),
@@ -193,8 +204,8 @@ impl LogSource {
             log::Snapshot::from_file(file, &mut cancel)
         } else {
             let text = match self {
-                Self::SystemJournal(filter) => {
-                    target.journal_blocking(Journal::System(&filter), cancel)
+                Self::Host(scope, filter) => {
+                    target.journal_blocking(scope.journal(&filter), cancel)
                 }
                 Self::Invocation(unit, id, filter) => {
                     target.journal_blocking(Journal::Invocation(&unit, &id, &filter), cancel)
@@ -230,7 +241,7 @@ pub enum Action {
     BrowseMainProcessDirectory(Arc<()>),
     MonitorContainerUsage(Arc<()>, bool),
     ServiceListing(Arc<()>, bool),
-    SystemJournal(Arc<()>),
+    HostJournal(Arc<()>, HostJournal),
     OpenTimers(Arc<()>),
     TimerList(Arc<()>, timers::Action),
     OpenTimerJournal(Arc<()>, String, ServiceUnit),
@@ -434,7 +445,7 @@ fn message(action: Action) -> Message {
 
 #[derive(Clone, Copy)]
 pub enum LogDestination {
-    SystemJournal,
+    Host(HostJournal),
     Service,
     Docker,
 }
@@ -447,11 +458,13 @@ impl LogDestination {
         Menu::new(
             [
                 MenuItem::item("system", SYSTEM_JOURNAL),
+                MenuItem::item("kernel", KERNEL_JOURNAL),
                 MenuItem::item("service", "Service journal"),
                 MenuItem::item("docker", "Docker logs"),
             ],
             sender.callback(move |label: String| match label.as_str() {
-                SYSTEM_JOURNAL => select(Self::SystemJournal),
+                SYSTEM_JOURNAL => select(Self::Host(HostJournal::System)),
+                KERNEL_JOURNAL => select(Self::Host(HostJournal::Kernel)),
                 "Service journal" => select(Self::Service),
                 "Docker logs" => select(Self::Docker),
                 _ => Message::ControlIdle,
@@ -466,8 +479,9 @@ impl LogDestination {
         boot: Option<JournalBootId>,
     ) -> Browser {
         let (kind, start_boot) = match self {
-            Self::SystemJournal => {
-                return Browser::historical_system_journal(
+            Self::Host(scope) => {
+                return Browser::historical_host_journal(
+                    scope,
                     range,
                     return_label,
                     JournalFilter {
@@ -497,7 +511,8 @@ impl LogDestination {
 }
 
 impl Browser {
-    fn historical_system_journal(
+    fn historical_host_journal(
+        scope: HostJournal,
         range: LogRange,
         return_label: &'static str,
         filter: JournalFilter,
@@ -508,7 +523,7 @@ impl Browser {
             direct: true,
             ..Self::new(Kind::Systemd)
         };
-        browser.select_log(LogSource::SystemJournal(filter), SYSTEM_JOURNAL.into());
+        browser.select_log(LogSource::Host(scope, filter), scope.label().into());
         browser
     }
 
@@ -585,7 +600,7 @@ impl Browser {
 
     fn change_journal_filter(&mut self, change: impl FnOnce(&mut JournalFilter)) {
         let Some((
-            LogSource::SystemJournal(current)
+            LogSource::Host(_, current)
             | LogSource::Target(InventoryTarget::Service(_), current)
             | LogSource::Invocation(_, _, current),
             _,
@@ -680,8 +695,8 @@ impl Browser {
             inspection.title()
         } else if self.timers.is_some() {
             "Systemd timers"
-        } else if self.system_journal() {
-            SYSTEM_JOURNAL
+        } else if let Some(scope) = self.host_journal() {
+            scope.label()
         } else if self.is_process_service() {
             "Process service"
         } else {
@@ -712,8 +727,11 @@ impl Browser {
         self.selected.is_none() && !self.is_process_service()
     }
 
-    fn system_journal(&self) -> bool {
-        matches!(self.selected, Some((LogSource::SystemJournal(_), _)))
+    fn host_journal(&self) -> Option<HostJournal> {
+        match &self.selected {
+            Some((LogSource::Host(scope, _), _)) => Some(*scope),
+            _ => None,
+        }
     }
 
     fn invocation_journal(&self) -> bool {
@@ -723,10 +741,12 @@ impl Browser {
     fn log_labels(&self) -> &LogLabels {
         if self.invocation_journal() {
             &INVOCATION_LOG_LABELS
-        } else if self.system_journal() {
-            &SYSTEM_LOG_LABELS
         } else {
-            &self.kind.labels().log
+            match self.host_journal() {
+                Some(HostJournal::System) => &SYSTEM_LOG_LABELS,
+                Some(HostJournal::Kernel) => &KERNEL_LOG_LABELS,
+                None => &self.kind.labels().log,
+            }
         }
     }
 
@@ -922,8 +942,8 @@ impl Browser {
                 format!("up to {} recent entries", log_labels.lines)
             };
             let count = format!("{} · {scope}", log_labels.name);
-            let system = self.system_journal();
-            let heading = if system {
+            let host_journal = self.host_journal().is_some();
+            let heading = if host_journal {
                 caption(&count).into()
             } else {
                 detail(&name, &count)
@@ -934,7 +954,7 @@ impl Browser {
                     "journal-severity",
                     self.severity_control(filter.severity, ctx),
                 ));
-                if system {
+                if host_journal {
                     body.push(KeyedView::new(
                         "journal-boots",
                         self.boots.view(
@@ -962,7 +982,7 @@ impl Browser {
                 }
             }
             match source {
-                LogSource::SystemJournal(_) => {}
+                LogSource::Host(..) => {}
                 LogSource::Target(target, _) => {
                     self.selected_target_view(&mut body, target, change_allowed, ctx);
                     if target.available()
@@ -1002,23 +1022,13 @@ impl Browser {
             }
             if let Some(log) = &self.log {
                 let empty = match (
-                    system,
                     self.loaded_filter.boot.is_some(),
                     self.loaded_filter.severity != JournalSeverity::All,
                 ) {
-                    (true, true, _) => {
-                        "No system journal entries match the selected boot and filters"
-                    }
-                    (false, true, false) => "No service journal entries match this boot",
-                    (false, true, true) => {
-                        "No service journal entries match this boot and severity"
-                    }
-                    (true, false, true) => "No system journal entries match this severity",
-                    (false, false, true) if self.invocation_journal() => {
-                        "No invocation journal entries match this severity"
-                    }
-                    (false, false, true) => "No service journal entries match this severity",
-                    (_, false, false) => log_labels.empty,
+                    (true, true) => "No journal entries match this boot and severity",
+                    (true, false) => "No journal entries match this boot",
+                    (false, true) => "No journal entries match this severity",
+                    (false, false) => log_labels.empty,
                 };
                 body.extend(log.view(log_labels.name, empty, can_save, ctx));
             }
@@ -1118,12 +1128,15 @@ impl Browser {
             ));
         }
         if self.kind == Kind::Systemd {
-            let visit = self.visit.clone();
-            let journal = Button::new()
-                .style(ButtonStyle::Subtle)
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .on_click(ctx.callback(move |_| message(Action::SystemJournal(visit.clone()))))
-                .content(SYSTEM_JOURNAL);
+            let journal = |scope: HostJournal| {
+                let visit = self.visit.clone();
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .on_click(
+                        ctx.callback(move |_| message(Action::HostJournal(visit.clone(), scope))),
+                    )
+                    .content(scope.label())
+            };
             let timers = if self.start_range.is_none() {
                 let visit = self.visit.clone();
                 Button::new()
@@ -1156,8 +1169,13 @@ impl Browser {
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
                     .spacing(6.0)
-                    .children((journal, timers, switch)),
+                    .children((
+                        journal(HostJournal::System),
+                        journal(HostJournal::Kernel),
+                        timers,
+                    )),
             ));
+            body.push(KeyedView::new("service-list-switch", switch));
         }
         if let Some(IntervalServices::Journal(Some(scan))) = &self.interval_services {
             let status = if scan.capped {
@@ -1496,7 +1514,7 @@ impl TerminalApp {
                     browser.pending = None;
                 }
             }
-            Action::SystemJournal(visit)
+            Action::HostJournal(visit, scope)
                 if Arc::ptr_eq(&visit, &browser.visit)
                     && browser.listing()
                     && browser.inspection.is_none()
@@ -1504,11 +1522,14 @@ impl TerminalApp {
                     && browser.kind == Kind::Systemd =>
             {
                 browser.select_log(
-                    LogSource::SystemJournal(JournalFilter {
-                        boot: browser.start_boot.clone(),
-                        ..JournalFilter::default()
-                    }),
-                    SYSTEM_JOURNAL.into(),
+                    LogSource::Host(
+                        scope,
+                        JournalFilter {
+                            boot: browser.start_boot.clone(),
+                            ..JournalFilter::default()
+                        },
+                    ),
+                    scope.label().into(),
                 );
             }
             Action::ServiceListing(visit, journal)
@@ -1584,7 +1605,7 @@ impl TerminalApp {
                 browser.change_journal_filter(|filter| filter.severity = severity);
             }
             Action::JournalBoots(visit, action)
-                if Arc::ptr_eq(&visit, &browser.visit) && browser.system_journal() =>
+                if Arc::ptr_eq(&visit, &browser.visit) && browser.host_journal().is_some() =>
             {
                 match action {
                     boots::Action::Expand(open) => {

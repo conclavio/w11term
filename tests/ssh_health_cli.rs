@@ -33,6 +33,118 @@ fn check_history(directory: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
+fn checks_oom_kill_budgets_with_cumulative_counter_coverage() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let mut captured = history(
+        21,
+        ["2026-11-01T01:59:56-07:00", "2026-11-01T01:00:06-08:00"],
+        [history_peaks(10, 0, 1), history_peaks(20, 0, 1)],
+    );
+    captured["boot_id"] = json!("9bad41f7-3825-4cc5-b7e9-28eba53a1616");
+    captured["buckets"][21]["oom_kills_since_boot"] = json!(0);
+    captured["buckets"][23]["oom_kills_since_boot"] = json!(0);
+    let check = |history: &Value, flags: &[&str], code| {
+        fs::write(dir.join("history.json"), history.to_string()).unwrap();
+        let args = [&["history.json"][..], flags].concat();
+        let output = run(dir, "check-ssh-health-oom", &args);
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        if flags.contains(&"--output-file") {
+            assert_eq!(reply["ok"], true);
+            serde_json::from_slice::<Value>(&fs::read(dir.join("report.json")).unwrap()).unwrap()
+        } else {
+            reply
+        }
+    };
+    let report = check(&captured, &["--max-kills", "0"], 0);
+    assert_eq!(report["kind"], "w11term-ssh-health-oom-check");
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["observed_kills"], 0);
+    assert_eq!(report["outcome"], "passed");
+    assert_eq!(
+        report["first_sample"]["sampled_at"],
+        "2026-11-01T01:59:56.000-07:00"
+    );
+    assert_eq!(
+        report["last_sample"]["sampled_at"],
+        "2026-11-01T01:00:06.000-08:00"
+    );
+
+    captured["buckets"][23]["oom_kills_since_boot"] = json!(2);
+    let report = check(
+        &captured,
+        &["--max-kills", "1", "--output-file", "report.json"],
+        2,
+    );
+    assert_eq!(report["outcome"], "exceeded");
+    assert_eq!(report["maximum_kills"], 1);
+    assert_eq!(report["observed_kills"], 2);
+    assert_eq!(
+        check(&captured, &["--max-kills", "2"], 0)["outcome"],
+        "passed"
+    );
+
+    let assert_inconclusive = |changed: &Value, reason| {
+        let report = check(changed, &["--max-kills", "0"], 1);
+        assert_eq!(report["outcome"], "inconclusive");
+        assert_eq!(report["reason"], reason);
+        assert!(report["observed_kills"].is_null());
+    };
+    let mut changed = captured.clone();
+    changed["stale"] = json!(true);
+    assert_inconclusive(&changed, "stale-history");
+    changed = captured.clone();
+    changed.as_object_mut().unwrap().remove("boot_id");
+    assert_inconclusive(&changed, "missing-boot-id");
+    changed = captured.clone();
+    changed["buckets"][21]["oom_kills_since_boot"] = json!(3);
+    assert_inconclusive(&changed, "counter-regressed");
+    changed = captured.clone();
+    changed["buckets"][22]["last_sampled_at"] = json!("2026-11-01T01:00:01-08:00");
+    changed["buckets"][22]["peaks"] = history_peaks(15, 0, 1);
+    changed["buckets"][22]["oom_kills_since_boot"] = json!(3);
+    assert_inconclusive(&changed, "counter-regressed");
+    changed["buckets"][21]["last_sampled_at"] = changed["sampled_at"].clone();
+    assert_inconclusive(&changed, "invalid-sample-order");
+    changed = captured;
+    for index in [21, 23] {
+        changed["buckets"][index]
+            .as_object_mut()
+            .unwrap()
+            .remove("oom_kills_since_boot");
+        assert_inconclusive(&changed, "missing-boundary-counter");
+    }
+    changed["buckets"][21]["last_sampled_at"] = Value::Null;
+    changed["buckets"][21]["peaks"] = Value::Null;
+    assert_inconclusive(&changed, "insufficient-samples");
+}
+
+#[test]
+fn rejects_invalid_oom_budget_arguments_before_opening_the_history() {
+    let directory = tempfile::tempdir().unwrap();
+    for (flags, message) in [
+        (&[][..], "Specify --max-kills"),
+        (&["--max-kills"], "requires a value"),
+        (&["--max-kills", "-1"], "requires a nonnegative integer"),
+        (&["--max-kills", "1.5"], "requires a nonnegative integer"),
+        (&["--max-kills", "1", "--max-kills", "0"], "only once"),
+        (&["extra.json", "--max-kills", "1"], "unknown option"),
+    ] {
+        let args = [&["missing.json"][..], flags].concat();
+        let output = run(directory.path(), "check-ssh-health-oom", &args);
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(message), "{stderr}");
+    }
+}
+
+#[test]
 fn checks_saved_process_storage_peaks_with_directional_coverage() {
     use std::{num::NonZeroU32, time::Duration};
     use w11term::ssh::health::process_io::{

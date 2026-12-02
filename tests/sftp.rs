@@ -480,6 +480,9 @@ impl server::Handler for Peer {
                 command,
                 "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow --system",
             );
+            let kernel = self.root.join("live-log-kernel-output").is_file()
+                && command
+                    == "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow --system --priority=err -- _TRANSPORT=kernel";
             let service_follow = "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow --unit='worker@demo.service'";
             let service_severity =
                 service_journal_severity(command, service_follow).filter(|severity| {
@@ -498,6 +501,7 @@ impl server::Handler for Peer {
                     || service_severity.is_some()
                     || system.is_some()
                     || invocation.is_some()
+                    || kernel
             };
             trace_live_log(&self.root, &format!("follow {c} {command}"))?;
             if !exact {
@@ -512,7 +516,11 @@ impl server::Handler for Peer {
                     || system.or(service_severity).unwrap_or_default().to_owned(),
                     |severity| format!("-invocation{severity}"),
                 );
-                let output = root.join(format!("live-log{suffix}-output"));
+                let output = if kernel {
+                    root.join("live-log-kernel-output")
+                } else {
+                    root.join(format!("live-log{suffix}-output"))
+                };
                 let _ = tokio::time::timeout(Duration::from_secs(20), async {
                     let mut sent = 0;
                     if docker {
@@ -634,6 +642,38 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if self.root.join("kernel-journal-trace").is_file()
+            && let Ok(command) = std::str::from_utf8(command)
+            && let Some(query) = command
+                .strip_prefix("LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso ")
+                .and_then(|query| query.strip_suffix(" -- _TRANSPORT=kernel"))
+        {
+            writeln!(
+                fs::OpenOptions::new().append(true).open(self.root.join("kernel-journal-trace"))?,
+                "{c} {query}"
+            )?;
+            let record = match query {
+                "--lines=200 --system" => "kernel: nvme controller reset",
+                "--lines=200 --system --priority=err" => "kernel: recent out-of-memory error",
+                query if query == format!("--lines=200 --system --priority=err --boot={PREVIOUS_JOURNAL_BOOT}") => {
+                    "kernel: previous boot out-of-memory error"
+                }
+                query if query == format!("--since=@1782864300 --until=@1782864599.999999 --system --priority=err --boot={PREVIOUS_JOURNAL_BOOT}") => {
+                    "kernel: historical out-of-memory error"
+                }
+                _ => {
+                    s.channel_failure(c)?;
+                    return Ok(());
+                }
+            };
+            s.channel_success(c)?;
+            s.data(c, format!("2026-07-01T00:05:01+0000 {record}\n").into_bytes())?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(mode) = fs::read_to_string(self.root.join("log-history-mode"))
             && let Ok(command) = std::str::from_utf8(command)
             && command.contains(" --since=")
@@ -704,10 +744,26 @@ impl server::Handler for Peer {
             });
             let command_system = journal_window
                 .is_some_and(|window| command == format!("{journal_prefix} {window} --system"));
+            let oom_range = mode == "oom-window"
+                && fs::read_to_string(self.root.join("oom-journal-boot")).is_ok_and(|boot| {
+                    let suffix = format!(".999999 --system --boot={boot} -- _TRANSPORT=kernel");
+                    command
+                        .strip_prefix(journal_prefix)
+                        .and_then(|query| query.strip_prefix(" --since=@"))
+                        .and_then(|query| query.strip_suffix(&suffix))
+                        .and_then(|query| query.split_once(" --until=@"))
+                        .is_some_and(|(from, until)| {
+                            matches!(
+                                (from.parse::<i64>(), until.parse::<i64>()),
+                                (Ok(from), Ok(until)) if from > 0 && from <= until
+                            )
+                        })
+                });
             if !docker
                 && !journal
                 && system.is_none()
                 && !command_system
+                && !oom_range
                 && fixture_window.is_none()
             {
                 s.channel_failure(c)?;
@@ -723,6 +779,13 @@ impl server::Handler for Peer {
                             return;
                         }
                     }
+                } else if oom_range {
+                    let _ = handle
+                        .data(
+                            c,
+                            b"kernel: Out of memory: Killed process 891 (fixture)\n".to_vec(),
+                        )
+                        .await;
                 } else if command_system || command_journal || fixture_window.is_some() {
                     let _ = handle
                         .data(
@@ -1617,6 +1680,8 @@ impl server::Handler for Peer {
             let release = self.root.join("health-release");
             if mode == "hold" {
                 fs::write(self.root.join("health-ready"), [])?;
+            } else if mode == "oom-record" {
+                fs::write(self.root.join("oom-record-sampled"), [])?;
             }
             tokio::spawn(async move {
                 if mode == "hold"

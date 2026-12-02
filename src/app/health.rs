@@ -12,6 +12,7 @@ mod inventory_control;
 mod log_comparison;
 mod log_timeline;
 mod network;
+mod oom;
 mod pressure;
 mod process_handles;
 mod process_inspection;
@@ -67,6 +68,7 @@ pub enum Action {
     CaptureInterface(flame_graph::Connection, String),
     ToggleNetworkHistory(flame_graph::Connection, network::InterfaceId),
     ToggleDiskHistory(flame_graph::Connection, disk::Device),
+    OpenOomJournal(oom::Request),
     SaveSnapshot(flame_graph::Connection),
     SaveHistory(flame_graph::Connection),
     Recording(recording::Action),
@@ -103,6 +105,7 @@ struct Pending {
     ticket: Arc<()>,
     _cancel: oneshot::Sender<()>,
     processes: ProcessScope,
+    started_at: chrono::DateTime<chrono::FixedOffset>,
 }
 
 struct Reading {
@@ -112,11 +115,13 @@ struct Reading {
     cpu: Option<u8>,
     core_usage: Arc<[(u32, Option<u8>)]>,
     history: resource_history::Window,
+    oom_increase: Option<w11term::ssh::health::OomIncrease>,
     cores: VirtualSource,
     mounts: disk::MountRows,
     network: Option<network::Rows>,
     block_io: Option<block_io::Rows>,
     rankings: Option<Rankings>,
+    started_at: chrono::DateTime<chrono::FixedOffset>,
     timestamp: chrono::DateTime<chrono::FixedOffset>,
 }
 
@@ -394,6 +399,7 @@ impl Panel {
         &mut self,
         result: Result<Box<Snapshot>, String>,
         processes: ProcessScope,
+        started_at: chrono::DateTime<chrono::FixedOffset>,
         ctx: &ComponentContext<TerminalApp>,
     ) {
         let Some(connection) = self.connection else {
@@ -417,6 +423,7 @@ impl Panel {
                     Arc::from(snapshot),
                     &mut self.history,
                     now,
+                    started_at,
                     self.reading.as_ref(),
                     connection,
                     ctx.sender(),
@@ -465,6 +472,7 @@ impl Reading {
         snapshot: Arc<Snapshot>,
         history: &mut resource_history::History,
         now: Instant,
+        started_at: chrono::DateTime<chrono::FixedOffset>,
         previous: Option<&Self>,
         connection: Connection,
         sender: LocalSender<Message>,
@@ -487,9 +495,10 @@ impl Reading {
             .as_ref()
             .map(|sample| block_io::Rows::new(sample, &mounts, previous));
         let timestamp = chrono::Local::now().fixed_offset();
+        let (current_oom, oom_increase) = oom::observe(&snapshot, previous, started_at, timestamp);
         let sample = history.observe(
             now,
-            timestamp,
+            (timestamp, current_oom),
             &snapshot,
             before.map(Arc::as_ref),
             network.iter().flat_map(network::Rows::measurements),
@@ -558,11 +567,13 @@ impl Reading {
             cpu: sample.total,
             core_usage: sample.cores,
             history: sample.window,
+            oom_increase,
             cores,
             mounts,
             network,
             block_io,
             rankings,
+            started_at,
             timestamp,
         }
     }
@@ -760,6 +771,9 @@ impl TerminalApp {
             Action::CaptureInterface(source, name) => self.capture_health_interface(source, name),
             Action::ToggleNetworkHistory(source, id) => self.toggle_network_history(source, id),
             Action::ToggleDiskHistory(source, id) => self.toggle_disk_history(source, id),
+            Action::OpenOomJournal(request) => {
+                self.open_oom_journal(request);
+            }
             Action::SaveSnapshot(source) => self.save_health_snapshot(source, ctx),
             Action::SaveHistory(source) => self.save_health_history(source, ctx),
             Action::Recording(action) => self.health_recording_action(action, ctx),
@@ -830,8 +844,9 @@ impl TerminalApp {
                     .as_ref()
                     .is_some_and(|pending| Arc::ptr_eq(&pending.ticket, &ticket)) =>
             {
-                let processes = self.health.pending.take().unwrap().processes;
-                self.health.finish(result, processes, ctx);
+                let pending = self.health.pending.take().unwrap();
+                self.health
+                    .finish(result, pending.processes, pending.started_at, ctx);
             }
             _ => {}
         }
@@ -932,11 +947,12 @@ impl TerminalApp {
         let Some(session) = self.triage_session() else {
             return;
         };
+        let started_at = chrono::Local::now().fixed_offset();
         let target = match session.health_target(connection.generation) {
             Ok(target) => target,
             Err(error) => {
                 self.health
-                    .finish(Err(error.to_string()), ProcessScope::None, ctx);
+                    .finish(Err(error.to_string()), ProcessScope::None, started_at, ctx);
                 return;
             }
         };
@@ -950,6 +966,7 @@ impl TerminalApp {
             ticket: ticket.clone(),
             _cancel: cancel,
             processes,
+            started_at,
         });
         let rejected = Message::Health(Action::Sample(
             ticket.clone(),
@@ -1321,6 +1338,7 @@ fn health_resources(
                             bytes(memory.swap_total)
                         ),
                     ),
+                    oom::view(reading, health.connection, ctx),
                     process_ranking(reading, false),
                 ))
             },

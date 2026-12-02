@@ -940,6 +940,8 @@ Open **SSH Health** and expand **CPU** to see recent utilization for the whole h
 
 Expand **Memory** to see RAM used and swap used over the same window. RAM used is total RAM minus Linux's estimate of available memory. Each chart uses the capacity reported with that sample. Swap history appears when the host reports configured swap during the window.
 
+**Memory** also shows Linux kernel OOM kills since boot and since the previous comparable sample. **Kernel journal for last OOM increase** opens the recorded boot and sample window on the same SSH connection. The link stays available after a quiet refresh. This uses the Linux kernel counter. [Linux OOM killer](https://github.com/torvalds/linux/blob/master/mm/oom_kill.c)
+
 ## Find Linux processes
 
 Open **Processes** in SSH Health to browse the latest process sample. Filter by name or enter a PID for an exact match. Sort by CPU usage, resident memory, storage I/O, PID, or name. The view keeps your filter and sort order as samples refresh. A dash means a process still needs two comparable CPU readings. A partial reading can omit processes when the scan reaches its time or output bounds. Use a row's **Profile PID** action to open CPU capture settings for that process. Review checks its PID and start time on the selected SSH connection. Recording starts after you approve the review and choose a destination.
@@ -968,7 +970,7 @@ Choose **Save reopenable process storage comparison…** to keep both histories 
 
 Expand **Peak budgets** in the comparison to enter read or write increase limits. The viewer shows each result and how many buckets were measured in Before and After. Choose **Save budget report…** to export the result in the CLI's JSON format. [Process storage history budgets](CONTROL.md#check-saved-process-storage-history-budgets)
 
-Choose **Journal around storage peak…** to read the system journal around the recorded read or write peak. The menu offers peaks from the captures that match the active SSH pane. **Back to storage history** restores the recording or comparison with its budget inputs. [Process storage peak logs](CONTROL.md#read-the-journal-around-a-process-storage-peak)
+Choose **Journal around storage peak…** to read the system or kernel journal around the recorded read or write peak. The menu offers peaks from the captures that match the active SSH pane. **Back to storage history** restores the recording or comparison with its budget inputs. [Process storage peak logs](CONTROL.md#read-the-journal-around-a-process-storage-peak)
 
 Use `w11term-cli ssh-process-storage-record` to capture a process’s I/O rates for a fixed duration from a script. It samples over the pane’s existing SSH connection with the sidebar closed and writes the same history format as the toolbar. [Timed process storage recordings](CONTROL.md#record-process-storage-io-for-a-fixed-duration)
 
@@ -1044,6 +1046,8 @@ Use `check-ssh-health` with `--max-process-read-increase-bps` or `--max-process-
 
 Choose **Save SSH Health history…** beside **Last sampled** to export the last two minutes of chart data as JSON. The `w11term-ssh-health-history` report includes the verified SSH endpoint, a stale flag, and 24 five-second buckets ordered oldest to newest. Each bucket identifies its age relative to the latest interval. Sampled buckets include the last accepted timestamp with its Windows offset and the chart peaks for CPU, RAM, swap, pressure, network, and block I/O. A bucket with no sample has `null` peaks. The report freezes when the Save dialog opens.
 
+Rolling and timed Health histories preserve observed kernel OOM increases. In **Inspect interval**, select a bucket marked with OOM kills or use **Jump to last OOM increase**. The saved count and sample window are available offline. From a matching connected SSH pane, use **Kernel journal for this OOM increase** to open that window on the recorded boot.
+
 Use `w11term-cli ssh-health-history --pane ID` to collect the same retained report in a script. Add `--output-file PATH` to save it as a new file. [SSH Health control commands](CONTROL.md#save-retained-ssh-health-history)
 
 Choose **Record SSH Health history** beside **Last sampled**, then pick a duration of 5, 15, 30, 60, or 115 seconds. The recording takes a sample every five seconds from the SSH pane you started on. You can keep typing, switch panes, or close the sidebar. Return to SSH Health to see progress or choose **Save SSH Health recording…** when the recording is ready. **Cancel SSH Health recording** stops collection, and **Dismiss SSH Health recording** clears the result. Losing the original SSH connection ends the recording.
@@ -1060,6 +1064,8 @@ When the captures show different Linux boots, the comparison keeps core, interfa
 
 Use `w11term-cli check-ssh-health-history before.json after.json --max-cpu-peak-increase-pp 5` to enforce a peak regression budget in a script. Checks can also cover RAM and I/O stalls. [Check saved SSH Health history budgets](CONTROL.md#check-saved-ssh-health-history-budgets)
 
+Use `w11term-cli check-ssh-health-oom history.json --max-kills 0` to check for Linux OOM kills during a retained or timed SSH Health history. [Check OOM kills in a saved SSH Health history](CONTROL.md#check-oom-kills-in-a-saved-ssh-health-history)
+
 Add `--disk 259:0 --max-disk-read-wait-increase-ms 2.5` to check one disk's peak read wait. Write wait and average queue depth have separate limits. Both histories need matching SSH endpoint, Linux boot ID, and device identity. [Disk timing budgets](CONTROL.md#check-saved-disk-timing-budgets)
 
 In an SSH Health history comparison, select a measurement in **Disk I/O** and expand **Disk timing budgets**. The panel checks the selected device against the displayed Before and After histories. **Save disk timing budget report…** exports the same JSON as the CLI. [Disk timing budgets](CONTROL.md#check-saved-disk-timing-budgets)
@@ -1072,13 +1078,13 @@ The interval's **Service journal** picker looks for services in the newest 2,048
 
 Choose **Compare saved diagnostics…** and select two histories to see their peak changes and sample coverage in one view. Choose a resource group or filter by name, then select a measurement to see both histories on a shared scale. **Changes only** shows peaks or coverage that changed. The comparison remembers the order you choose in recent diagnostics.
 
-When the active SSH pane matches one of the captures, choose **Journal around Before peak** or **Journal around After peak** beneath its selected measurement. The system journal opens a five-minute range around that peak and uses the Linux boot ID when the capture recorded one. **Back to history comparison** restores the selected measurement and any disk timing budget inputs.
+When the active SSH pane matches one of the captures, choose **Journal around Before peak** or **Journal around After peak** beneath its selected measurement. Choose **System journal** or **Kernel journal** to open a five-minute range around that peak, scoped to the recorded Linux boot when its ID is available. **Back to history comparison** restores the selected measurement and any disk timing budget inputs.
 
-When each peak has a matching connected SSH pane in this window, **Compare peak journals** reads the two windows into the SSH log comparison. Choose **Service journal** and enter an exact systemd unit to compare that service on both sides. The comparison can use background panes or two different hosts. If several panes match one capture, focus the pane you want to use. Inspect individual entries, export the message changes, or save a reopenable comparison. The log comparison uses the displayed Before and After order.
+When each peak has a matching connected SSH pane in this window, **Compare peak journals** reads the two windows into the SSH log comparison. Choose **Kernel journal** to compare kernel records or **Service journal** with an exact systemd unit to compare that service on both sides. The comparison can use background panes or two different hosts. If several panes match one capture, focus the pane you want to use. Inspect individual entries, export the message changes, or save a reopenable comparison. The log comparison uses the displayed Before and After order.
 
 Choose **Find services in peak windows** to fill the service field from names seen in either journal. The suggestions identify which side recorded each unit. Type part of a name to narrow the list, or enter a full unit directly.
 
-Select a severity such as **Warnings and above** to apply the same cutoff to both journal queries before capture. This works for system and service journals. The comparison records the cutoff in both snapshots and restores the selector when you return to the Health comparison.
+Select a severity such as **Warnings and above** to apply the same cutoff to both journal queries before capture. This works for system, kernel, and service journals. The comparison records the cutoff in both snapshots and restores the selector when you return to the Health comparison.
 
 Choose **Save reopenable SSH Health history comparison…** to keep both recordings and their displayed Before and After order in one JSON file. Reopen it from **Open saved diagnostic…**, recent diagnostics, or with `w11term --open-health-history-comparison PATH`. The archive still opens after the original files move.
 
@@ -1142,9 +1148,9 @@ Choose **Timers** beside **System journal** to list the timers loaded by the sys
 
 The list and journal run as read-only requests on sibling channels of the pane’s existing SSH connection. Journal access follows the SSH account’s existing permissions. Use the refresh icon to update the current list or journal. **Find in service journal** searches every line of the captured snapshot, including earlier pages. Use **Regex** or **Match case** to refine the search, then **Previous match** and **Next match** to move between matching lines.
 
-Choose **System journal** above the service list to browse host-wide entries from system services and the kernel. You can search, follow, load a time range, and save a snapshot using the same controls. [journalctl system journal](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html#--system)
+Choose **System journal** above the service list to browse host-wide entries from system services and the kernel. Choose **Kernel journal** for kernel records such as driver errors, device resets, and out-of-memory messages. Both views support search, live follow, time ranges, and snapshots. [journalctl filters](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html)
 
-System, service, and invocation journals default to **All severities**. Choose a threshold such as **Warnings and above** to filter by the journal's recorded priority. The filter applies to recent entries, the selected time range, and live follow. Changing it while following restarts the stream with the new threshold. Saved snapshots record the cutoff. [journalctl priority filters](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html#--priority=)
+System, kernel, service, and invocation journals default to **All severities**. Choose a threshold such as **Warnings and above** to filter by the journal's recorded priority. The filter applies to recent entries, the selected time range, and live follow. Changing it while following restarts the stream with the new threshold. Saved snapshots record the cutoff. [journalctl priority filters](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html#--priority=)
 
 Expand **Journal boots** to list up to 64 retained boots, newest first. The picker shows the time of each boot's first journal entry in the Windows client's time zone. Select a boot to narrow recent entries or the current time range. You can combine it with a severity filter. The selected boot is identified by its journal ID, which is included in saved snapshots. Choose **All boots** for live follow. [journalctl boot list and filters](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html#--list-boots)
 
@@ -1204,7 +1210,7 @@ Use **Export log comparison** to save Markdown or JSON. **Export all changes** i
 
 Run `w11term-cli compare-ssh-logs BEFORE AFTER` or pass a `.w11log` bundle to produce the same JSON offline. [CLI options and JSON fields](CONTROL.md#ssh-log-comparison-json)
 
-Run `w11term-cli ssh-health-log --pane ID --output-file snapshot.txt` to capture logs from an already connected SSH pane. Use `--last 15m` for an elapsed window or `--today` for the Windows client's local calendar day. Pass `--command-id` and its connection generation to use the time window of a completed shell command. The capture uses a separate SSH channel and leaves the window and sidebar alone. Log entries and range bounds use the Windows client’s time zone by default, with the offset for each date. The output opens in Diagnostics and works with the offline comparison and check commands. [Capture options](CONTROL.md#capture-ssh-log-snapshots)
+Run `w11term-cli ssh-health-log --pane ID --output-file snapshot.txt` to capture logs from an already connected SSH pane. Add `--kernel` for kernel records. Use `--last 15m` for an elapsed window or `--today` for the Windows client's local calendar day. Pass `--command-id` and its connection generation to use the time window of a completed shell command. The capture uses a separate SSH channel and leaves the window and sidebar alone. Log entries and range bounds use the Windows client’s time zone by default, with the offset for each date. The output opens in Diagnostics and works with the offline comparison and check commands. [Capture options](CONTROL.md#capture-ssh-log-snapshots)
 
 Add `--boot BOOT_ID` to either a system journal or `--service UNIT` capture to select a Linux boot. You can pass the boot ID from a saved SSH Health history directly. Add `--invocation ID` to a service capture to select a single run by its ID in SSH Health service details.
 

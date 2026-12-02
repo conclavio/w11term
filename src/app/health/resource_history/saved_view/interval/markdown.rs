@@ -94,6 +94,27 @@ impl Report {
                 .into_iter()
                 .map(|(name, pair)| (name.to_owned(), mode.percent(pair))),
         )?;
+        let [before_oom, after_oom] = [&self.before, &self.after]
+            .map(|interval| interval.slot.as_ref().and_then(|slot| slot.oom_increase));
+        if !self.changes_only || before_oom != after_oom {
+            wrote |= section(
+                &mut output,
+                "Observed kernel OOM kills",
+                [("Before", before_oom), ("After", after_oom)]
+                    .into_iter()
+                    .filter_map(|(side, increase)| {
+                        let increase = increase?;
+                        Some((
+                            side.into(),
+                            format!(
+                                "{} · {}",
+                                increase.kills,
+                                inventory::range_label(increase.range()?)
+                            ),
+                        ))
+                    }),
+            )?;
+        }
         wrote |= section(
             &mut output,
             "Pressure stalls",

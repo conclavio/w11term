@@ -8,7 +8,7 @@ use w11term::{
     diagnostic_history::Kind,
     diagnostic_text::signed_delta,
     ssh::health::{
-        JournalSeverity,
+        HostJournal, JournalSeverity,
         saved::{
             display,
             history::{
@@ -38,8 +38,12 @@ pub enum Action {
     Change(Arc<()>, Change),
     Save(Arc<()>, Export),
     SaveDiskBudget(Arc<()>, Arc<budgets::Request>),
-    OpenPeakJournal(peak_journal::Request),
-    ComparePeakJournals(peak_journal::PairRequest, Option<String>, JournalSeverity),
+    OpenPeakJournal(peak_journal::Request, HostJournal),
+    ComparePeakJournals(
+        peak_journal::PairRequest,
+        peak_journal::CaptureChoice,
+        JournalSeverity,
+    ),
     FindPeakServices(peak_journal::PairRequest),
     PeakServicesFinished(Arc<()>, peak_journal::ServiceScan),
 }
@@ -860,9 +864,11 @@ impl TerminalApp {
                     ctx,
                 );
             }
-            Action::OpenPeakJournal(request) => self.open_comparison_peak_journal(request),
-            Action::ComparePeakJournals(request, unit, severity) => {
-                self.open_comparison_peak_journal_pair(request, unit, severity, ctx)
+            Action::OpenPeakJournal(request, scope) => {
+                self.open_comparison_peak_journal(request, scope)
+            }
+            Action::ComparePeakJournals(request, source, severity) => {
+                self.open_comparison_peak_journal_pair(request, source, severity, ctx)
             }
             Action::FindPeakServices(request) => self.find_peak_journal_services(request, ctx),
             Action::PeakServicesFinished(ticket, scan) => {

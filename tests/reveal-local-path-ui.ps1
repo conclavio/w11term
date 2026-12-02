@@ -126,21 +126,6 @@ function Send-PowerShellLine([string]$Line) {
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Line + [char]13))
     $null = Control @('send-text','--pane',"$pane",'--no-paste','--base64',$encoded)
 }
-function Read-ExplorerTrace {
-    try {
-        # The app publishes this JSON with an atomic rename on NTFS.
-        $sharing = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
-        $trace = [IO.File]::Open($env:W11TERM_TEST_EXPLORER_TRACE, [IO.FileMode]::Open,
-            [IO.FileAccess]::Read, $sharing)
-    } catch [IO.FileNotFoundException] {
-        return
-    } catch [IO.IOException] {
-        if (($_.Exception.HResult -band 0xffff) -in 32,33) { return }
-        throw
-    }
-    $reader = [IO.StreamReader]::new($trace)
-    try { $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
-}
 function Find-HintText([string]$Pattern) {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
     $texts = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,

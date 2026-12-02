@@ -114,6 +114,22 @@ function Read-ClipboardFixture {
     try { $reader.ReadToEnd() } finally { $reader.Dispose() }
 }
 
+function Read-ExplorerTrace {
+    try {
+        # The app publishes this JSON with an atomic rename on NTFS.
+        $sharing = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+        $trace = [IO.File]::Open($env:W11TERM_TEST_EXPLORER_TRACE, [IO.FileMode]::Open,
+            [IO.FileAccess]::Read, $sharing)
+    } catch [IO.FileNotFoundException] {
+        return
+    } catch [IO.IOException] {
+        if (($_.Exception.HResult -band 0xffff) -in 32,33) { return }
+        throw
+    }
+    $reader = [IO.StreamReader]::new($trace)
+    try { $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+}
+
 function Read-NativeDocumentText([System.Windows.Automation.AutomationElement]$Element) {
     try {
         $pattern = $null

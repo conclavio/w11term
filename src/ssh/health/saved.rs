@@ -81,6 +81,8 @@ struct Memory {
     in_use_excluding_cache_bytes: u64,
     swap_total_bytes: u64,
     swap_free_bytes: u64,
+    oom_kills_since_boot: Option<u64>,
+    oom_kills_since_previous_sample: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -465,7 +467,19 @@ impl Snapshot {
                 bytes(memory.available_bytes),
                 bytes(memory.total_bytes)
             ),
-            rows.map(|(label, reading)| (label.into(), reading)),
+            rows.into_iter()
+                .map(|(label, reading)| (label.into(), reading))
+                .chain(
+                    [
+                        ("Kernel OOM kills since boot", memory.oom_kills_since_boot),
+                        (
+                            "Kernel OOM kills since previous sample",
+                            memory.oom_kills_since_previous_sample,
+                        ),
+                    ]
+                    .into_iter()
+                    .filter_map(|(label, count)| Some((label.into(), count?.to_string()))),
+                ),
         )
     }
 

@@ -281,10 +281,7 @@ try {
         throw "Unexpected stopped transfer report: $($stopped | ConvertTo-Json -Depth 8 -Compress)"
     }
     Click $savedAction
-    $trace = Wait-Until 'Explorer receives the file system path from the closed pane history' {
-        try { [IO.File]::ReadAllText($env:W11TERM_TEST_EXPLORER_TRACE) | ConvertFrom-Json }
-        catch [IO.FileNotFoundException] { return }
-    }
+    $trace = Wait-Until 'Explorer receives the file system path from the closed pane history' { Read-ExplorerTrace }
     if ($trace.action -cne 'select' -or
         ![FixtureDialog]::SameDestination($betaLocal, $trace.path)) {
         throw "Closed history sent the wrong Explorer action or path: $($trace | ConvertTo-Json -Compress)"
