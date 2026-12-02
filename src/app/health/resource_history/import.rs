@@ -48,7 +48,7 @@ impl Opened {
         Ok(Self::from_history(SavedHistory::parse(bytes)?))
     }
 
-    fn from_history(history: SavedHistory) -> Self {
+    pub(super) fn from_history(history: SavedHistory) -> Self {
         let endpoint = Endpoint::new(history.endpoint_parts());
         let measured = history
             .measured

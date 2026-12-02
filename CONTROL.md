@@ -2433,7 +2433,9 @@ w11term-cli unpack-ssh-oom-evidence incident.w11oom --output-dir 'restored incid
 
 Both commands work offline. Pack the snapshot from `ssh-health-oom-log` with the same Health history. When capturing an older bucket, pass the same `--seconds-before-latest N` while packing. The journal must match the endpoint, Linux boot, and exact probe window, with all severities and with no dropped or shortened lines in the snapshot header.
 
-The bundle keeps the two original files and a SHA-256 checksum for each. Unpacking checks both files and restores `health.json` and `kernel.txt` to a new directory. The JSON receipt includes their paths and the selected OOM evidence. Open either restored file in Diagnostics. The bundle and restore commands require new destinations.
+The bundle keeps the two original files and a SHA-256 checksum for each. In Diagnostics, choose **Open saved diagnostic…** and select the `.w11oom` file. Diagnostics verifies the bundle and opens its recorded OOM interval. Use **Open bundled kernel journal** to search the saved journal offline, then **Return to SSH OOM evidence** to return to the interval. Use `w11term --open-health-oom-evidence PATH` to open the same view at startup.
+
+Unpacking restores `health.json` and `kernel.txt` to a new directory. The JSON receipt includes their paths and the selected OOM evidence. The pack and unpack commands require new destinations.
 
 ### Record SSH Health for a fixed duration
 

@@ -79,6 +79,16 @@ fn packs_and_restores_only_matching_checked_oom_evidence() {
     let original_bundle = fs::read(dir.join("incident.w11oom")).unwrap();
     assert_eq!(packed["result"]["evidence"]["oom_increase"]["kills"], 2);
     assert_eq!(packed["result"]["evidence"]["boot_id"], boot);
+    let (_, staged) = w11term::ssh::health::saved::history::oom_bundle::inspect(
+        &dir.join("incident.w11oom"),
+        &w11term::sftp::TransferCancel::default(),
+    )
+    .unwrap();
+    let staged_path = staged.path();
+    assert_eq!(staged.seconds_before_latest_interval, 0);
+    assert_eq!(fs::read(&staged_path).unwrap(), journal.as_bytes());
+    drop(staged);
+    assert!(!staged_path.exists());
     command("pack-ssh-oom-evidence", &pack_args, 1);
     assert_eq!(
         fs::read(dir.join("incident.w11oom")).unwrap(),

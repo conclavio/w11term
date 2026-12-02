@@ -476,6 +476,7 @@ fn artifact_kind(artifact: &Artifact) -> &'static str {
         Kind::HealthSnapshot => "SSH Health snapshot",
         Kind::HealthComparison => "SSH Health comparison",
         Kind::HealthHistory => "SSH Health history",
+        Kind::HealthOomEvidence => "SSH OOM evidence",
         Kind::HealthLog => "SSH log snapshot",
         Kind::HealthLogComparison => "SSH log comparison",
         Kind::HealthLogTimeline => "SSH log timeline",
@@ -671,6 +672,7 @@ impl TerminalApp {
             Kind::HealthSnapshot
             | Kind::HealthComparison
             | Kind::HealthHistory
+            | Kind::HealthOomEvidence
             | Kind::HealthLog
             | Kind::HealthLogComparison
             | Kind::HealthLogTimeline
@@ -930,6 +932,7 @@ impl TerminalApp {
             }
             Kind::TriageComparisonBundle
             | Kind::HealthComparison
+            | Kind::HealthOomEvidence
             | Kind::HealthHistoryComparison
             | Kind::HealthProcessStorageComparison
             | Kind::HealthLogComparison
@@ -1010,6 +1013,7 @@ impl TerminalApp {
         match (artifact.kind, artifact.paths.as_slice()) {
             (Kind::HealthSnapshot, [path]) => self.open_saved_health_snapshot(path.clone(), ctx),
             (Kind::HealthHistory, [path]) => self.open_saved_health_history(path.clone(), ctx),
+            (Kind::HealthOomEvidence, [path]) => self.open_oom_evidence(path.clone(), ctx),
             (Kind::HealthProcessHandles, [path]) => {
                 self.open_saved_health_handles(path.clone(), ctx)
             }
@@ -1348,6 +1352,7 @@ impl TerminalApp {
                 Kind::HealthSnapshot => "SSH Health snapshots",
                 Kind::HealthComparison => "SSH Health comparisons",
                 Kind::HealthHistory => "SSH Health histories",
+                Kind::HealthOomEvidence => "SSH OOM evidence bundles",
                 Kind::HealthLog => "SSH log snapshots",
                 Kind::HealthLogComparison => "SSH log comparisons",
                 Kind::HealthLogTimeline => "SSH log timelines",

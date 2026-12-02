@@ -283,6 +283,55 @@ try {
             throw "The invalid capture was accepted: $($failure | ConvertTo-Json -Compress)"
         }
     }
+
+    Close-FixtureApp $app
+    $app = $null
+    [IO.File]::Delete($multiple)
+    [IO.File]::Delete($olderPath)
+    $app = Start-Process -FilePath $Gui -ArgumentList @('--open-health-oom-evidence',('"' + $bundle + '"')) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'offline-oom.log')
+    $window = Wait-InputWindow
+    $null = Wait-Until 'the offline bundle opens at its selected older interval' {
+        (Find-Element 'SSH OOM evidence') -and (Find-Element ('Observed kernel OOM kills' + $dot + '2')) -and
+            (Find-Element 'Open bundled kernel journal' $button)
+    }
+    $null = Wait-Until 'the offline window control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening the bundle created a terminal session' }
+    Click-OomControl 'Open bundled kernel journal'
+    $null = Wait-Until 'the kernel journal opens without its original file or an SSH connection' {
+        (Find-Element 'Saved SSH log snapshot') -and (Find-Element 'Return to SSH OOM evidence' $button) -and
+            (Read-DisplayedHealthLog $window) -like '*Out of memory: Killed process 891*'
+    }
+    $find = Wait-Until 'the bundled journal can be searched' { Find-Element 'Find in ssh log snapshot' $edit }
+    $find.GetCurrentPattern($value).SetValue('Killed process 891')
+    Click-OomControl 'Find'
+    $null = Wait-Until 'the journal search finds the incident' { Find-Element ('Match 1 of 1' + $dot + 'line 1') }
+    Click-OomControl 'Return to SSH OOM evidence'
+    $null = Wait-Until 'return restores the bundled interval and journal action' {
+        (Find-Element ('Observed kernel OOM kills' + $dot + '2')) -and (Find-Element 'Open bundled kernel journal' $button)
+    }
+
+    Click-OomControl 'Return to diagnostics overview'
+    Click-OomControl ('Open saved diagnostic' + [char]0x2026)
+    $picker = Wait-OwnedDialog 'Open saved diagnostic'
+    Enter-OpenDialogPath $picker $bundle
+    $null = Wait-Until 'open the picked OOM bundle' { [FixtureDialog]::ClickButton($picker, 1) }
+    $null = Wait-Until 'the diagnostic picker opens the bundled incident' {
+        (Find-Element 'SSH OOM evidence') -and (Find-Element ('Observed kernel OOM kills' + $dot + '2'))
+    }
+
+    $corrupt = Join-Path $State 'corrupt incident.w11oom'
+    $bytes = [IO.File]::ReadAllBytes($bundle)
+    $bytes[-1] = $bytes[-1] -bxor 1
+    [IO.File]::WriteAllBytes($corrupt, $bytes)
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $failure = & $Cli --pid $app.Id open-diagnostic --window $windowId --kind health-oom-evidence --file $corrupt | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $failure.ok -or $failure.error -notlike '*checksum does not match*') {
+        throw "Diagnostics accepted corrupt OOM evidence: $($failure | ConvertTo-Json -Compress)"
+    }
+    $null = Wait-Until 'a corrupt bundle cannot open a journal' {
+        (Find-Element 'The bundled kernel journal checksum does not match') -and
+            !(Find-Element 'Open bundled kernel journal' $button)
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Visible text: $((Get-NativeTextLabels) -join ' | ')"
 } finally {

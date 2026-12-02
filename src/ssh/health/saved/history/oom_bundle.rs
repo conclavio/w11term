@@ -4,6 +4,7 @@ use super::{SavedHistory, SavedOomIncrease, oom::select_increase, read_history};
 use crate::{
     diagnostic_text::{safe_text, ssh_endpoint},
     local_files::publish_new_directory,
+    sftp::TransferCancel,
     ssh::health::{
         JournalBootId, JournalSeverity,
         log_snapshot::{
@@ -53,6 +54,36 @@ pub struct Unpacked {
     history_file: PathBuf,
     journal_file: PathBuf,
     evidence: Evidence,
+}
+
+/// Keeps the verified journal in a private scratch directory while its viewer is open.
+pub struct Journal {
+    directory: tempfile::TempDir,
+    pub seconds_before_latest_interval: u64,
+}
+
+impl Journal {
+    pub fn path(&self) -> PathBuf {
+        self.directory.path().join(JOURNAL_NAME)
+    }
+}
+
+struct Contents {
+    history: SavedHistory,
+    history_bytes: Vec<u8>,
+    evidence: Evidence,
+}
+
+pub fn inspect(bundle: &Path, cancel: &TransferCancel) -> Result<(SavedHistory, Journal)> {
+    let directory = tempfile::Builder::new().prefix(".w11term-oom-").tempdir()?;
+    let contents = read_bundle(bundle, directory.path(), Some(cancel))?;
+    Ok((
+        contents.history,
+        Journal {
+            directory,
+            seconds_before_latest_interval: contents.evidence.seconds_before_latest_interval,
+        },
+    ))
 }
 
 fn validate_evidence(
@@ -133,7 +164,7 @@ pub fn pack(
         output.write_all(b"\n")?;
         output.write_all(&history_bytes)?;
         output.write_all(&Sha256::digest(&history_bytes))?;
-        let digest = copy_and_hash(&mut journal, &mut output, manifest.journal_bytes)?;
+        let digest = copy_and_hash(&mut journal, &mut output, manifest.journal_bytes, None)?;
         output.write_all(&digest)?;
         output.flush()
     })?;
@@ -157,6 +188,34 @@ pub fn unpack(bundle: &Path, destination: &Path) -> Result<Unpacked> {
         !destination.try_exists()?,
         "The OOM evidence destination already exists"
     );
+    let stage = tempfile::Builder::new()
+        .prefix(".w11term-oom-")
+        .tempdir_in(parent)?;
+    let Contents {
+        history_bytes,
+        evidence,
+        ..
+    } = read_bundle(bundle, stage.path(), None)?;
+    let mut history_file = File::create_new(stage.path().join(HISTORY_NAME))?;
+    history_file.write_all(&history_bytes)?;
+    history_file.sync_all()?;
+    drop(history_file);
+    publish_new_directory(stage.path(), destination)
+        .context("Publishing the verified OOM evidence folder")?;
+    let _ = stage.keep();
+    Ok(Unpacked {
+        directory: destination.to_owned(),
+        history_file: destination.join(HISTORY_NAME),
+        journal_file: destination.join(JOURNAL_NAME),
+        evidence,
+    })
+}
+
+fn read_bundle(
+    bundle: &Path,
+    directory: &Path,
+    cancel: Option<&TransferCancel>,
+) -> Result<Contents> {
     let archive = open_read_only(bundle).context("Opening the SSH OOM evidence bundle")?;
     let metadata = archive.metadata()?;
     ensure!(
@@ -174,12 +233,9 @@ pub fn unpack(bundle: &Path, destination: &Path) -> Result<Unpacked> {
         "Health history",
     )?;
     let history = SavedHistory::parse(&history_bytes)?;
-    let stage = tempfile::Builder::new()
-        .prefix(".w11term-oom-")
-        .tempdir_in(parent)?;
-    let journal_path = stage.path().join(JOURNAL_NAME);
+    let journal_path = directory.join(JOURNAL_NAME);
     let mut journal = BufWriter::new(File::create_new(&journal_path)?);
-    let digest = copy_and_hash(&mut input, &mut journal, manifest.journal_bytes)?;
+    let digest = copy_and_hash(&mut input, &mut journal, manifest.journal_bytes, cancel)?;
     verify_digest(&mut input, digest, "kernel journal")?;
     journal.flush()?;
     journal.get_ref().sync_all()?;
@@ -190,17 +246,13 @@ pub fn unpack(bundle: &Path, destination: &Path) -> Result<Unpacked> {
         &header,
         Some(manifest.seconds_before_latest_interval),
     )?;
-    let mut history_file = File::create_new(stage.path().join(HISTORY_NAME))?;
-    history_file.write_all(&history_bytes)?;
-    history_file.sync_all()?;
-    drop(history_file);
-    publish_new_directory(stage.path(), destination)
-        .context("Publishing the verified OOM evidence folder")?;
-    let _ = stage.keep();
-    Ok(Unpacked {
-        directory: destination.to_owned(),
-        history_file: destination.join(HISTORY_NAME),
-        journal_file: destination.join(JOURNAL_NAME),
+    ensure!(
+        !cancel.is_some_and(TransferCancel::is_cancelled),
+        "Opening OOM evidence was canceled"
+    );
+    Ok(Contents {
+        history,
+        history_bytes,
         evidence,
     })
 }
@@ -242,10 +294,14 @@ fn copy_and_hash(
     input: &mut impl Read,
     output: &mut impl Write,
     mut remaining: u64,
+    cancel: Option<&TransferCancel>,
 ) -> io::Result<[u8; HASH_BYTES]> {
     let mut hash = Sha256::new();
     let mut buffer = [0; 64 * 1024];
     while remaining > 0 {
+        if cancel.is_some_and(TransferCancel::is_cancelled) {
+            return Err(io::Error::other("Opening OOM evidence was canceled"));
+        }
         let size = remaining.min(buffer.len() as u64) as usize;
         let chunk = &mut buffer[..size];
         input.read_exact(chunk)?;
