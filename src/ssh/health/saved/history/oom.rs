@@ -1,5 +1,5 @@
-use super::{Reading, SavedHistory};
-use crate::ssh::health::saved::Outcome;
+use super::{Reading, SavedHistory, SavedOomIncrease};
+use crate::ssh::health::{OomIncrease, saved::Outcome};
 use chrono::{DateTime, FixedOffset, SecondsFormat};
 use serde::Serialize;
 use std::io::{self, Write};
@@ -74,6 +74,15 @@ pub struct Evidence {
 }
 
 impl Evidence {
+    fn from_history(history: &SavedHistory) -> Self {
+        Self::new(
+            history.endpoint_label(),
+            history.boot_id.as_deref(),
+            history.stale,
+            history.measured.iter().map(Sample::from),
+        )
+    }
+
     pub fn new(
         endpoint: String,
         boot_id: Option<&str>,
@@ -118,19 +127,58 @@ impl Evidence {
 
 impl Report {
     pub fn new(history: &SavedHistory, maximum_kills: u64) -> Self {
-        Evidence::new(
-            history.endpoint_label(),
-            history.boot_id.as_deref(),
-            history.stale,
-            history.measured.iter().map(Sample::from),
-        )
-        .check(maximum_kills)
+        Evidence::from_history(history).check(maximum_kills)
     }
 
     pub fn write(&self, mut output: impl Write) -> io::Result<()> {
         serde_json::to_writer_pretty(&mut output, self).map_err(io::Error::other)?;
         output.write_all(b"\n")
     }
+}
+
+#[derive(Serialize)]
+pub struct Summary {
+    pub observed_kills: Option<u64>,
+    pub reason: Option<MissingEvidence>,
+    pub sample_span_milliseconds: Option<i64>,
+    #[serde(
+        serialize_with = "write_increase",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub last_increase: Option<OomIncrease>,
+}
+
+impl Summary {
+    pub(super) fn from_history(history: &SavedHistory) -> Self {
+        let evidence = Evidence::from_history(history);
+        Self {
+            observed_kills: evidence.counted.ok(),
+            reason: evidence.counted.err(),
+            sample_span_milliseconds: evidence
+                .span()
+                .map(|[first, last]| (last - first).num_milliseconds()),
+            last_increase: history
+                .measured
+                .iter()
+                .filter_map(|sample| sample.oom_increase)
+                .max_by_key(|increase| increase.observed_at),
+        }
+    }
+
+    pub fn count_label(&self) -> String {
+        match (self.observed_kills, self.reason) {
+            (Some(kills), _) => format!("Kernel OOM kills during retained samples {kills}"),
+            (_, Some(reason)) => format!("Kernel OOM count unavailable · {}", reason.explanation()),
+            _ => "Kernel OOM count unavailable".into(),
+        }
+    }
+}
+
+fn write_increase<S>(increase: &Option<OomIncrease>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    increase.map(SavedOomIncrease::from).serialize(serializer)
 }
 
 fn count(stale: bool, known_boot: bool, samples: &[Sample]) -> Result<u64, MissingEvidence> {

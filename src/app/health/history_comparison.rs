@@ -20,6 +20,7 @@ use w11term::{
 };
 
 mod budgets;
+mod oom;
 mod peak_journal;
 
 pub(super) const TITLE: &str = "SSH Health history comparison";
@@ -38,6 +39,7 @@ pub enum Action {
     Change(Arc<()>, Change),
     Save(Arc<()>, Export),
     SaveDiskBudget(Arc<()>, Arc<budgets::Request>),
+    OpenOomJournal(oom::Request),
     OpenPeakJournal(peak_journal::Request, HostJournal),
     ComparePeakJournals(
         peak_journal::PairRequest,
@@ -60,6 +62,7 @@ pub enum Change {
     ChangesOnly(bool),
     Page(usize),
     Select { row: usize, revision: u64 },
+    OomExpanded(bool),
     Swap,
 }
 
@@ -180,6 +183,7 @@ pub struct Browser {
     group: usize,
     query: String,
     changes_only: bool,
+    oom_expanded: bool,
     page: usize,
     selected: Option<usize>,
     list_revision: u64,
@@ -213,6 +217,7 @@ impl Browser {
             order: [0, 1],
             query: String::new(),
             changes_only: false,
+            oom_expanded: false,
             page: 0,
             selected: None,
             list_revision: 0,
@@ -280,6 +285,7 @@ impl Browser {
                     self.selected = Some(id);
                 }
             }
+            Change::OomExpanded(expanded) => self.oom_expanded = expanded,
             Change::Swap => {
                 self.order.swap(0, 1);
                 return true;
@@ -338,6 +344,7 @@ impl Browser {
             self.model
                 .resource_scope_notice()
                 .map_or_else(View::empty, |notice| caption(notice).into()),
+            oom::view(self, app.triage_session(), export_idle, ctx),
             Grid::new()
                 .columns([GridLength::Star(1.0), GridLength::Auto])
                 .column_spacing(6.0)
@@ -867,6 +874,7 @@ impl TerminalApp {
             Action::OpenPeakJournal(request, scope) => {
                 self.open_comparison_peak_journal(request, scope)
             }
+            Action::OpenOomJournal(request) => self.open_comparison_oom_journal(request),
             Action::ComparePeakJournals(request, source, severity) => {
                 self.open_comparison_peak_journal_pair(request, source, severity, ctx)
             }

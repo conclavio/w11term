@@ -33,6 +33,91 @@ fn check_history(directory: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
+fn compares_oom_evidence_per_capture_across_boots_and_archives() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let peaks = || [history_peaks(10, 0, 1), history_peaks(20, 0, 1)];
+    let mut before = history(
+        21,
+        ["2026-11-01T01:59:56-07:00", "2026-11-01T01:00:06-08:00"],
+        peaks(),
+    );
+    before["boot_id"] = json!("9bad41f7-3825-4cc5-b7e9-28eba53a1616");
+    before["buckets"][21]["oom_kills_since_boot"] = json!(9);
+    before["buckets"][23]["oom_kills_since_boot"] = json!(9);
+    let mut after = history(
+        22,
+        ["2026-11-01T01:00:40-08:00", "2026-11-01T01:00:45-08:00"],
+        peaks(),
+    );
+    after["boot_id"] = json!("9bad41f7-3825-4cc5-b7e9-28eba53a1617");
+    after["buckets"][22]["oom_kills_since_boot"] = json!(21);
+    after["buckets"][23]["oom_kills_since_boot"] = json!(24);
+    after["buckets"][23]["oom_increase"] = json!({
+        "kills": 3, "from": "2026-11-01T01:00:40.000-08:00",
+        "observed_at": "2026-11-01T01:00:45.000-08:00",
+    });
+    fs::write(dir.join("before.json"), before.to_string()).unwrap();
+    fs::write(dir.join("after.json"), after.to_string()).unwrap();
+    let loaded = |args| {
+        let output = compare_history(dir, args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let report = loaded(&["before.json", "after.json", "--changes-only"]);
+    assert_eq!(report["same_boot"], false);
+    let before_summary = &report["before"]["oom"];
+    let after_summary = &report["after"]["oom"];
+    assert_eq!(before_summary["observed_kills"], 0);
+    assert_eq!(before_summary["sample_span_milliseconds"], 10_000);
+    assert_eq!(after_summary["observed_kills"], 3);
+    assert_eq!(after_summary["sample_span_milliseconds"], 5_000);
+    assert_eq!(
+        after_summary["last_increase"],
+        after["buckets"][23]["oom_increase"]
+    );
+    let markdown = compare_history(dir, &["before.json", "after.json", "--format", "markdown"]);
+    assert!(markdown.status.success());
+    let markdown = String::from_utf8(markdown.stdout).unwrap();
+    let (baseline, candidate) = markdown.split_once("- After ·").unwrap();
+    assert!(baseline.contains("Kernel OOM kills during retained samples 0"));
+    assert!(candidate.contains("Kernel OOM kills during retained samples 3"));
+    assert!(candidate.contains("Last recorded OOM increase 3"));
+
+    after["buckets"][23]
+        .as_object_mut()
+        .unwrap()
+        .remove("oom_kills_since_boot");
+    fs::write(dir.join("after.json"), after.to_string()).unwrap();
+    let archive = compare_history(
+        dir,
+        &[
+            "before.json",
+            "after.json",
+            "--archive",
+            "--output-file",
+            "pair.json",
+        ],
+    );
+    assert!(
+        archive.status.success(),
+        "{}",
+        String::from_utf8_lossy(&archive.stderr)
+    );
+    fs::remove_file(dir.join("after.json")).unwrap();
+    let reopened = loaded(&["pair.json"]);
+    assert_eq!(reopened["before"]["oom"], *before_summary);
+    let older = &reopened["after"]["oom"];
+    assert!(older["observed_kills"].is_null());
+    assert_eq!(older["reason"], "missing-boundary-counter");
+    assert_eq!(older["last_increase"], after_summary["last_increase"]);
+}
+
+#[test]
 fn checks_oom_kill_budgets_with_cumulative_counter_coverage() {
     let directory = tempfile::tempdir().unwrap();
     let dir = directory.path();

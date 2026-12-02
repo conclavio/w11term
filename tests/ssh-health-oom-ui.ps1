@@ -193,6 +193,43 @@ try {
         (Find-Element 'OOM budget inconclusive') -and (Find-Element 'The first or last sample has no OOM counter.') -and
             (Find-Element $saveBudget $button)
     }
+
+    # The other capture has a recorded increase, but the active SSH pane cannot match its port.
+    $other = Join-Path $State 'oom-other-port.json'
+    $timedReport.endpoint.port = if ($timedReport.endpoint.port -eq 22) { 2222 } else { 22 }
+    [IO.File]::WriteAllText($other, ($timedReport | ConvertTo-Json -Depth 12))
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history',
+        '--file',$other,'--compare-with',$timed)
+    Set-NativeExpansion 'Compare OOM kills' $true
+    $count = 'Kernel OOM kills during retained samples 6'
+    $unavailable = 'Kernel OOM count unavailable' + $dot + 'The first or last sample has no OOM counter.'
+    $beforeJournal = 'Kernel journal for Before OOM'
+    $afterJournal = 'Kernel journal for After OOM'
+    $null = Wait-Until 'each side reports its own count and only the active SSH match offers a journal' {
+        (Find-Element ('Before' + $dot + $unavailable)) -and (Find-Element ('After' + $dot + $count)) -and
+            !(Find-Element $beforeJournal $button) -and (Find-Element $afterJournal $button)
+    }
+    Click-OomControl 'Swap Before and After histories'
+    $null = Wait-Until 'swapping also swaps the count and journal action' {
+        (Find-Element ('Before' + $dot + $count)) -and (Find-Element ('After' + $dot + $unavailable)) -and
+            (Find-Element $beforeJournal $button) -and !(Find-Element $afterJournal $button)
+    }
+    Click-OomControl $beforeJournal
+    $increase = $timedIncreases[0].oom_increase
+    $start = [DateTimeOffset]::Parse($increase.from).ToUnixTimeSeconds()
+    $end = [DateTimeOffset]::Parse($increase.observed_at).ToUnixTimeSeconds() + 1
+    $dateFormat = 'yyyy-MM-dd HH:mm:ss zzz'
+    $from = [DateTimeOffset]::FromUnixTimeSeconds($start).ToLocalTime().ToString($dateFormat)
+    $to = [DateTimeOffset]::FromUnixTimeSeconds($end).ToLocalTime().ToString($dateFormat)
+    $null = Wait-Until 'the selected side opens the exact saved sample window on its boot' {
+        (Find-Element ('Kernel journal' + $dot + 'historical range')) -and
+            (Find-Element ("From $from" + $dot + "Before $to")) -and
+            (Read-DisplayedHealthLog $window) -like '*Out of memory: Killed process 891*'
+    }
+    Click-OomControl 'Back to history comparison'
+    $null = Wait-Until 'return restores expanded evidence in the swapped order' {
+        (Find-Element ('Before' + $dot + $count)) -and (Find-Element $beforeJournal $button)
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Visible text: $((Get-NativeTextLabels) -join ' | ')"
 } finally {
