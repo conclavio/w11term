@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 use w11term::ssh::health::{
     Target,
     process_io::{IoSnapshot, StorageSample},
-    process_memory::ProcessMemory,
+    process_memory::{CgroupMemory, MemoryValue, ProcessMemory},
     process_threads::ThreadSnapshot,
 };
 
@@ -233,6 +233,7 @@ impl Browser {
                             .map(|(label, value)| (label, bytes(value))),
                         "Proportional memory unavailable",
                     ));
+                    views.push(memory_cgroup(counters.cgroup.as_deref()));
                 }
                 Details::Threads(threads) => views.extend(self.thread_rows(threads, ctx)),
                 Details::Io(snapshot) => views.extend(io::rows(snapshot)),
@@ -240,6 +241,45 @@ impl Browser {
         }
         views
     }
+}
+
+fn memory_cgroup(cgroup: Option<&CgroupMemory>) -> KeyedView {
+    const TITLE: &str = "Cgroup v2 memory";
+    let Some(cgroup) = cgroup else {
+        return KeyedView::new("cgroup", caption("Cgroup v2 memory unavailable"));
+    };
+    let path = diagnostics::safe_text(&String::from_utf8_lossy(&cgroup.path));
+    let rows = section(
+        "Group memory and swap",
+        cgroup.sizes().map(|(label, value)| {
+            let value = match value {
+                MemoryValue::Bytes(size) => bytes(size),
+                MemoryValue::Unlimited => "Unlimited".into(),
+            };
+            (label, value)
+        }),
+        "Group memory and swap counters unavailable",
+    );
+    let events = section(
+        "Local memory events",
+        cgroup
+            .events()
+            .map(|(label, value)| (label, value.to_string())),
+        "Local memory events unavailable",
+    );
+    KeyedView::new(
+        "cgroup",
+        Expander::new()
+            .automation_name(TITLE)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .slots([
+                SlotView::new(ExpanderSlot::Header, detail(TITLE, &path)),
+                SlotView::new(
+                    ExpanderSlot::Content,
+                    StackPanel::new().keyed_children(rows.into_iter().chain(events)),
+                ),
+            ]),
+    )
 }
 
 fn section(

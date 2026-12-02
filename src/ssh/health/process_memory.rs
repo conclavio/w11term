@@ -6,8 +6,12 @@ use tokio::sync::oneshot;
 const PROBE: &str = concat!(
     "# w11term-health-process-memory-v1\n",
     include_str!("../health-process-identity.sh"),
+    include_str!("../health-process-cgroup.sh"),
     include_str!("../health-process-memory.sh"),
 );
+
+mod cgroup;
+pub use cgroup::{CgroupMemory, MemoryValue};
 const RESIDENT: [(&str, &str); 6] = [
     ("VmRSS", "Resident (RSS)"),
     ("RssAnon", "Anonymous RSS"),
@@ -30,6 +34,7 @@ const PROPORTIONAL: [(&str, &str); 7] = [
 pub struct ProcessMemory {
     resident: [Option<u64>; RESIDENT.len()],
     rollup: [Option<u64>; PROPORTIONAL.len()],
+    pub cgroup: Option<Box<CgroupMemory>>,
 }
 
 impl ProcessMemory {
@@ -67,7 +72,7 @@ impl Target {
             "SSH process memory",
             command,
             Duration::from_secs(7),
-            1024,
+            8 * 1024,
             cancel,
         )?;
         parse(&output)
@@ -84,6 +89,19 @@ fn parse(raw: &[u8]) -> Result<ProcessMemory> {
         let (field, value) = line
             .split_once('\t')
             .context("Invalid process memory field")?;
+        if let Some(field) = field.strip_prefix("cgroup.") {
+            if field == "path" {
+                ensure!(memory.cgroup.is_none(), "Duplicate memory cgroup path");
+                memory.cgroup = Some(Box::new(CgroupMemory::new(value)?));
+            } else {
+                memory
+                    .cgroup
+                    .as_mut()
+                    .context("Missing memory cgroup path")?
+                    .record(field, value)?;
+            }
+            continue;
+        }
         let bytes = value
             .parse::<u64>()
             .ok()
@@ -119,6 +137,7 @@ mod tests {
             result.resident().collect::<Vec<_>>(),
             [("Resident (RSS)", 4 << 20), ("Anonymous RSS", 0)]
         );
+        assert!(result.cgroup.is_none());
         assert_eq!(
             result.rollup().collect::<Vec<_>>(),
             [
@@ -132,6 +151,49 @@ mod tests {
             b"w11term-health-process-memory-v1\nPss\t18446744073709551615\nend\n",
         ] {
             assert!(parse(invalid).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reads_optional_group_sizes_and_local_events_without_losing_zero() -> Result<()> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+
+        let path = b"/system.slice/worker \\ unit\xff";
+        let encoded = STANDARD.encode(path);
+        let result = parse(
+            format!(
+                "w11term-health-process-memory-v1\nVmRSS\t1\ncgroup.path\t{encoded}\n\
+             cgroup.memory.current\t1073741824\ncgroup.memory.max\tmax\n\
+             cgroup.memory.swap.current\t0\ncgroup.event.oom_kill\t0\ncgroup.event.high\t5\nend\n"
+            )
+            .as_bytes(),
+        )?;
+        let group = result.cgroup.unwrap();
+        assert_eq!(group.path, path);
+        assert_eq!(
+            group.sizes().collect::<Vec<_>>(),
+            [
+                ("Group memory used", MemoryValue::Bytes(1 << 30)),
+                ("Group memory hard limit", MemoryValue::Unlimited),
+                ("Group swap used", MemoryValue::Bytes(0)),
+            ]
+        );
+        assert_eq!(
+            group.events().collect::<Vec<_>>(),
+            [("High threshold events", 5), ("Processes killed by OOM", 0),]
+        );
+        for invalid in [
+            "cgroup.memory.current\t1",
+            "cgroup.path\tLy4uL291dHNpZGU=",
+            "cgroup.path\tLw==\ncgroup.path\tLw==",
+            "cgroup.path\tLw==\ncgroup.memory.current\tmax",
+            "cgroup.path\tLw==\ncgroup.event.oom\t0\ncgroup.event.oom\t1",
+        ] {
+            assert!(
+                parse(format!("w11term-health-process-memory-v1\n{invalid}\nend\n").as_bytes())
+                    .is_err()
+            );
         }
         Ok(())
     }

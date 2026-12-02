@@ -1256,7 +1256,13 @@ impl server::Handler for Peer {
                 s.exit_status_request(c, 1)?;
             } else {
                 let response = if mode == "full" {
-                    "w11term-health-process-memory-v1\nVmRSS\t4096\nRssAnon\t2048\nRssFile\t1024\nRssShmem\t1024\nVmSwap\t0\nPss\t1536\nPss_Anon\t768\nPrivate_Dirty\t512\nend\n"
+                    concat!(
+                        "w11term-health-process-memory-v1\nVmRSS\t4096\nRssAnon\t2048\nRssFile\t1024\n",
+                        "RssShmem\t1024\nVmSwap\t0\nPss\t1536\nPss_Anon\t768\nPrivate_Dirty\t512\n",
+                        "cgroup.path\tL3N5c3RlbS5zbGljZS90ZXN0LXdvcmtlci5zZXJ2aWNl\n",
+                        "cgroup.memory.current\t15728640\ncgroup.memory.high\t16777216\ncgroup.memory.max\tmax\n",
+                        "cgroup.memory.swap.current\t0\ncgroup.event.oom\t3\ncgroup.event.oom_kill\t0\nend\n",
+                    )
                 } else {
                     "w11term-health-process-memory-v1\nVmRSS\t8192\nRssAnon\t4096\nend\n"
                 };

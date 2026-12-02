@@ -14,5 +14,6 @@ if command -v timeout >/dev/null && [ -r "$process/smaps_rollup" ]; then
         "$read_kib" "$process/smaps_rollup" 2>/dev/null) || rollup=
 fi
 
+cgroup=$(collect_cgroup_memory) || cgroup=
 check_process
-printf '%s\n' w11term-health-process-memory-v1 "$status" "$rollup" end
+printf '%s\n' w11term-health-process-memory-v1 "$status" "$rollup" "$cgroup" end

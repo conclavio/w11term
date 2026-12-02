@@ -283,11 +283,23 @@ try {
             (Find-Element 'Shared-memory RSS') -and (Find-Element 'Proportional resident (PSS)') -and
             (Find-Element '1.5 MiB') -and (Find-Element 'Private anonymous swap') -and (Find-Element '0 B')
     }
+    Set-NativeExpansion 'Cgroup v2 memory' $true
+    $null = Wait-Until 'the selected process shows group usage, configured limits and local OOM counters' {
+        (Find-Element '/system.slice/test-worker.service') -and
+            (Find-Element 'Group memory used') -and (Find-Element '15.0 MiB') -and
+            (Find-Element 'Group memory high threshold') -and (Find-Element '16.0 MiB') -and
+            (Find-Element 'Group memory hard limit') -and (Find-Element 'Unlimited') -and
+            (Find-Element 'Local memory events') -and (Find-Element 'OOM events') -and
+            (Find-Element '3') -and (Find-Element 'Processes killed by OOM')
+    }
+    Set-NativeExpansion 'Cgroup v2 memory' $false
     [IO.File]::WriteAllText($memoryMode, 'resident')
     Click-ProcessView 'Refresh process memory'
     $null = Wait-Until 'resident counters remain usable when the proportional rollup is unavailable' {
         (Find-Element '8.0 MiB') -and (Find-Element 'Proportional memory unavailable') -and
-            !(Find-Element 'Proportional resident (PSS)')
+            (Find-Element 'Cgroup v2 memory unavailable') -and
+            !(Find-Element 'Proportional resident (PSS)') -and
+            !(Find-Element '/system.slice/test-worker.service')
     }
     [IO.File]::WriteAllText($memoryMode, 'changed')
     Click-ProcessView 'Refresh process memory'
