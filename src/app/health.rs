@@ -85,7 +85,7 @@ pub enum Action {
         Result<Option<Box<resource_history::saved_view::Loaded>>, String>,
     ),
     SavedHistoryExpanded(Arc<()>, usize, bool),
-    OpenOomBundleJournal(Arc<()>),
+    OpenOomBundleJournal(Arc<()>, Option<std::num::NonZeroUsize>),
     SavedHistoryInterval(Arc<()>, usize),
     SavedIntervalLogs(resource_history::saved_view::LogRequest),
     SavedLogLoaded(
@@ -823,7 +823,9 @@ impl TerminalApp {
             Action::SavedHistoryExpanded(visit, section, open) => {
                 self.expand_saved_health_history(&visit, section, open)
             }
-            Action::OpenOomBundleJournal(visit) => self.inspect_oom_bundle_journal(&visit, ctx),
+            Action::OpenOomBundleJournal(visit, line) => {
+                self.inspect_oom_bundle_journal(&visit, line, ctx)
+            }
             Action::SavedHistoryInterval(visit, interval) => {
                 self.select_saved_health_interval(&visit, interval)
             }

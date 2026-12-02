@@ -1052,6 +1052,8 @@ Use `w11term-cli ssh-health-oom-log --pane ID --history history.json --output-fi
 
 Choose **Save OOM evidence bundle…** from the incident's kernel journal, or use `pack-ssh-oom-evidence` offline. Open the resulting `.w11oom` file in Diagnostics to see the recorded interval and browse its kernel journal. [Share a recorded OOM incident](CONTROL.md#share-a-recorded-oom-incident)
 
+Expand **Kernel journal victims** to see which processes the captured journal reports as killed, how much resident memory they used, and their memory cgroups when available. Open a victim's original journal line from its row. Use `w11term-cli summarize-ssh-oom-evidence incident.w11oom` for the same offline summary. [OOM bundle summary](CONTROL.md#share-a-recorded-oom-incident)
+
 Use `w11term-cli ssh-health-history --pane ID` to collect the same retained report in a script. Add `--output-file PATH` to save it as a new file. [SSH Health control commands](CONTROL.md#save-retained-ssh-health-history)
 
 Choose **Record SSH Health history** beside **Last sampled**, then pick a duration of 5, 15, 30, 60, or 115 seconds. The recording takes a sample every five seconds from the SSH pane you started on. You can keep typing, switch panes, or close the sidebar. Return to SSH Health to see progress or choose **Save SSH Health recording…** when the recording is ready. **Cancel SSH Health recording** stops collection, and **Dismiss SSH Health recording** clears the result. Losing the original SSH connection ends the recording.

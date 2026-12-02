@@ -24,6 +24,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod victims;
+
 const MAGIC: &[u8] = b"w11term SSH OOM evidence\n";
 const VERSION: u8 = 1;
 const HEADER_LIMIT: u64 = 4096;
@@ -75,15 +77,32 @@ struct Contents {
 }
 
 pub fn inspect(bundle: &Path, cancel: &TransferCancel) -> Result<(SavedHistory, Journal)> {
+    let (contents, journal) = open_private(bundle, cancel)?;
+    Ok((contents.history, journal))
+}
+
+#[derive(Serialize)]
+pub struct Summary {
+    evidence: Evidence,
+    journal: victims::Summary,
+}
+
+pub fn summarize(bundle: &Path, cancel: &TransferCancel) -> Result<Summary> {
+    let (contents, journal) = open_private(bundle, cancel)?;
+    Ok(Summary {
+        evidence: contents.evidence,
+        journal: victims::scan(&journal, cancel)?,
+    })
+}
+
+fn open_private(bundle: &Path, cancel: &TransferCancel) -> Result<(Contents, Journal)> {
     let directory = tempfile::Builder::new().prefix(".w11term-oom-").tempdir()?;
     let contents = read_bundle(bundle, directory.path(), Some(cancel))?;
-    Ok((
-        contents.history,
-        Journal {
-            directory,
-            seconds_before_latest_interval: contents.evidence.seconds_before_latest_interval,
-        },
-    ))
+    let journal = Journal {
+        directory,
+        seconds_before_latest_interval: contents.evidence.seconds_before_latest_interval,
+    };
+    Ok((contents, journal))
 }
 
 fn validate_evidence(

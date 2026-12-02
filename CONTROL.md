@@ -2431,13 +2431,18 @@ In the kernel journal opened from a recorded OOM increase, choose **Save OOM evi
 ```powershell
 w11term-cli pack-ssh-oom-evidence health.json kernel.txt --output-file incident.w11oom
 w11term-cli unpack-ssh-oom-evidence incident.w11oom --output-dir 'restored incident'
+w11term-cli summarize-ssh-oom-evidence incident.w11oom
 ```
 
-Both commands work offline. Pack the snapshot from `ssh-health-oom-log` with the same Health history. When capturing an older bucket, pass the same `--seconds-before-latest N` while packing. The journal must match the endpoint, Linux boot, and exact probe window, with all severities and with no dropped or shortened lines in the snapshot header.
+These commands work offline. Pack the snapshot from `ssh-health-oom-log` with the same Health history. When capturing an older bucket, pass the same `--seconds-before-latest N` while packing. The journal must match the endpoint, Linux boot, and exact probe window, with all severities and with no dropped or shortened lines in the snapshot header.
 
 The bundle keeps the two original files and a SHA-256 checksum for each. In Diagnostics, choose **Open saved diagnostic…** and select the `.w11oom` file. Diagnostics verifies the bundle and opens its recorded OOM interval. Use **Open bundled kernel journal** to search the saved journal offline, then **Return to SSH OOM evidence** to return to the interval. Use `w11term --open-health-oom-evidence PATH` to open the same view at startup.
 
 Unpacking restores `health.json` and `kernel.txt` to a new directory. The JSON receipt includes their paths and the selected OOM evidence. The pack and unpack commands require new destinations.
+
+Expand **Kernel journal victims** in Diagnostics to see recognized kill records, including the task, PID, scope, UID and resident memory when reported. Adjacent kernel context for the same task and PID can identify the memory cgroup over its limit and the victim's own cgroup. Use the journal icon beside a victim to jump to its original line. Timestamps use the viewing machine's Windows time zone.
+
+The summary command verifies the bundle before reading it and returns the sampled increase under `evidence` and the recognized records under `journal`. The journal count covers recognizable messages in the captured journal, while the sampled increase comes from the Linux counter. A journal with zero recognized records can still accompany an observed increase. The summary includes the first 64 records in journal order and reports additional recognized records and oversized lines skipped during scanning.
 
 ### Record SSH Health for a fixed duration
 

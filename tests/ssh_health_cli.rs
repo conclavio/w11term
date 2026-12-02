@@ -53,10 +53,20 @@ fn packs_and_restores_only_matching_checked_oom_evidence() {
         "observed_at": "2026-11-01T01:00:03.250-08:00"
     });
     let original_history = serde_json::to_string_pretty(&health).unwrap() + "\n";
-    let journal = format!(
+    let journal_header = format!(
         "w11term SSH log snapshot\r\nSSH dev@case.example:2222\r\nKernel journal\r\n\
          Journal boot · {boot}\r\nFrom 2026-11-01T08:59:58+00:00 · Before 2026-11-01T09:00:04+00:00\r\n\
-         Original log timestamps\r\n\r\n2026-11-01T09:00:02+0000 mémoire — process 891\r\n"
+         Original log timestamps\r\n\r\n"
+    );
+    let journal = format!(
+        "{journal_header}\
+         2026-11-01T09:00:00+0000 host kernel: oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),oom_memcg=/builders,task_memcg=/builders/compile,task=cc (stage),pid=891,uid=1000\r\n\
+         2026-11-01T09:00:00+0000 host kernel: Memory cgroup out of memory: Killed process 891 (cc (stage)) total-vm:8192kB, anon-rss:512kB, file-rss:16kB, shmem-rss:0kB, UID:1000\r\n\
+         2026-11-01T09:00:01+0000 kernel: oom_reaper: reaped process 891 (cc (stage))\r\n\
+         2026-11-01T09:00:01+0000 kernel: oom-kill:constraint=CONSTRAINT_NONE,global_oom,task_memcg=/wrong,task=mémoire,pid=902,uid=0\r\n\
+         2026-11-01T09:00:03+0000 kernel: Out of memory (oom_kill_allocating_task): Killed process 902 (mémoire)\r\n\
+         2026-11-01T09:00:03+0000 service: Out of memory: Killed process 903 (decoy)\r\n\
+         2026-11-01T09:00:03+0000 kernel: Killed process 904 (legacy) total-vm:256kB, anon-rss:12kB, file-rss:0kB\r\n"
     );
     fs::write(dir.join("Health history.json"), &original_history).unwrap();
     fs::write(dir.join("kernel.txt"), &journal).unwrap();
@@ -79,6 +89,37 @@ fn packs_and_restores_only_matching_checked_oom_evidence() {
     let original_bundle = fs::read(dir.join("incident.w11oom")).unwrap();
     assert_eq!(packed["result"]["evidence"]["oom_increase"]["kills"], 2);
     assert_eq!(packed["result"]["evidence"]["boot_id"], boot);
+    let summary = command("summarize-ssh-oom-evidence", &["incident.w11oom"], 0);
+    assert_eq!(summary["result"]["evidence"], packed["result"]["evidence"]);
+    let journal_summary = &summary["result"]["journal"];
+    assert_eq!(journal_summary["recognized_kill_records"], 3);
+    assert_eq!(journal_summary["omitted_records"], 0);
+    assert_eq!(journal_summary["oversized_lines"], 0);
+    let victims = journal_summary["victims"].as_array().unwrap();
+    assert_eq!(victims.len(), 3);
+    assert_eq!(victims[0]["line"], 2);
+    assert_eq!(victims[0]["scope"], "memory_cgroup");
+    assert_eq!(victims[0]["pid"], 891);
+    assert_eq!(victims[0]["task"], "cc (stage)");
+    assert_eq!(victims[0]["uid"], 1000);
+    assert_eq!(victims[0]["rss_bytes"], 528 * 1024);
+    assert_eq!(victims[0]["limit_cgroup"], "/builders");
+    assert_eq!(victims[0]["task_cgroup"], "/builders/compile");
+    let timestamp =
+        DateTime::parse_from_rfc3339(victims[0]["timestamp"].as_str().unwrap()).unwrap();
+    let source_time = DateTime::parse_from_rfc3339("2026-11-01T09:00:00Z").unwrap();
+    assert_eq!(timestamp, source_time);
+    assert_eq!(
+        *timestamp.offset(),
+        *source_time.with_timezone(&Local).offset()
+    );
+    assert_eq!(victims[1]["line"], 5);
+    assert_eq!(victims[1]["scope"], "kernel");
+    assert_eq!(victims[1]["task"], "mémoire");
+    assert!(victims[1]["task_cgroup"].is_null());
+    assert_eq!(victims[2]["line"], 7);
+    assert_eq!(victims[2]["scope"], "unspecified");
+    assert!(victims[2]["rss_bytes"].is_null());
     let (_, staged) = w11term::ssh::health::saved::history::oom_bundle::inspect(
         &dir.join("incident.w11oom"),
         &w11term::sftp::TransferCancel::default(),
@@ -166,7 +207,33 @@ fn packs_and_restores_only_matching_checked_oom_evidence() {
             "{reply}"
         );
         assert!(!dir.join("invalid").exists());
+        let reply = command("summarize-ssh-oom-evidence", &["corrupt.w11oom"], 1);
+        assert!(reply["error"].as_str().unwrap().contains(expected));
     }
+
+    let bare_kill = "kernel: Out of memory: Killed process 891 (fixture)";
+    let oversized = "x".repeat(w11term::ssh::health::log_snapshot::text::LINE_LIMIT);
+    let repeated = format!("{bare_kill}\n").repeat(66);
+    let large_journal = format!("{journal_header}{bare_kill} {oversized}\n{repeated}");
+    fs::write(dir.join("large.txt"), large_journal).unwrap();
+    command(
+        "pack-ssh-oom-evidence",
+        &[
+            "Health history.json",
+            "large.txt",
+            "--output-file",
+            "large.w11oom",
+        ],
+        0,
+    );
+    let bounded = command("summarize-ssh-oom-evidence", &["large.w11oom"], 0);
+    let summarized = &bounded["result"]["journal"];
+    assert_eq!(summarized["recognized_kill_records"], 66);
+    assert_eq!(summarized["oversized_lines"], 1);
+    assert_eq!(summarized["omitted_records"], 2);
+    assert_eq!(summarized["victims"].as_array().unwrap().len(), 64);
+    assert_eq!(summarized["victims"][0]["line"], 2);
+    assert!(summarized["victims"][0]["timestamp"].is_null());
 }
 
 #[test]

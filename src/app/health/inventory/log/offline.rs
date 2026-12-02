@@ -335,6 +335,7 @@ impl TerminalApp {
     pub(in crate::app::health) fn inspect_oom_bundle_journal(
         &mut self,
         visit: &Arc<()>,
+        line: Option<NonZeroUsize>,
         ctx: &ComponentContext<Self>,
     ) {
         let Some(saved::ViewState::History(SavedHistoryState::Ready {
@@ -357,7 +358,7 @@ impl TerminalApp {
         self.load_saved_health_log(
             Some(Origin::OomBundle(Box::new(state))),
             move |cancel| {
-                let mut loaded = Loaded::open(journal.path(), None, cancel)?;
+                let mut loaded = Loaded::open(journal.path(), line.map(LogLocation::Line), cancel)?;
                 loaded.path = source_path;
                 Ok(loaded)
             },

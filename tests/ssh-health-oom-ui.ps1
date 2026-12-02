@@ -372,18 +372,27 @@ try {
     }
     $null = Wait-Until 'the offline window control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening the bundle created a terminal session' }
-    Click-OomControl 'Open bundled kernel journal'
+    Set-NativeExpansion 'Kernel journal victims' $true
+    $null = Wait-Until 'the offline bundle describes the recognized victim separately from the counter' {
+        (Find-Element ('Recognized kill records' + $dot + '1')) -and
+            (Find-Element ('fixture' + $dot + 'PID 891' + $dot + 'Kernel OOM')) -and
+            (Find-Element 'Task cgroup /system.slice/fixture.service') -and
+            (Find-Element 'RSS 1.0 MiB')
+    }
+    Click-OomControl 'Open OOM journal line 2'
     $null = Wait-Until 'the kernel journal opens without its original file or an SSH connection' {
         (Find-Element 'Saved SSH log snapshot') -and (Find-Element 'Return to SSH OOM evidence' $button) -and
+            (Find-Element 'Opened at line 2') -and
             (Read-DisplayedHealthLog $window) -like '*Out of memory: Killed process 891*'
     }
     $find = Wait-Until 'the bundled journal can be searched' { Find-Element 'Find in ssh log snapshot' $edit }
     $find.GetCurrentPattern($value).SetValue('Killed process 891')
     Click-OomControl 'Find'
-    $null = Wait-Until 'the journal search finds the incident' { Find-Element ('Match 1 of 1' + $dot + 'line 1') }
+    $null = Wait-Until 'the journal search finds the incident' { Find-Element ('Match 1 of 1' + $dot + 'line 2') }
     Click-OomControl 'Return to SSH OOM evidence'
     $null = Wait-Until 'return restores the bundled interval and journal action' {
-        (Find-Element ('Observed kernel OOM kills' + $dot + '2')) -and (Find-Element 'Open bundled kernel journal' $button)
+        (Find-Element ('Observed kernel OOM kills' + $dot + '2')) -and
+            (Find-Element 'Open OOM journal line 2' $button) -and (Find-Element 'Open bundled kernel journal' $button)
     }
 
     Click-OomControl 'Return to diagnostics overview'

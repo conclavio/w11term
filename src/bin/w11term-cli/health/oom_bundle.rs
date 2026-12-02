@@ -4,13 +4,15 @@ use std::{
     io::Write,
     path::{self, Path},
 };
-use w11term::ssh::health::saved::history::oom_bundle;
+use w11term::{sftp::TransferCancel, ssh::health::saved::history::oom_bundle};
 
 pub(crate) const PACK_VERB: &str = "pack-ssh-oom-evidence";
 pub(crate) const PACK_HELP: &str = "w11term-cli pack-ssh-oom-evidence HISTORY JOURNAL --output-file BUNDLE [--seconds-before-latest N]";
 pub(crate) const UNPACK_VERB: &str = "unpack-ssh-oom-evidence";
 pub(crate) const UNPACK_HELP: &str =
     "w11term-cli unpack-ssh-oom-evidence BUNDLE --output-dir NEW_DIRECTORY";
+pub(crate) const SUMMARY_VERB: &str = "summarize-ssh-oom-evidence";
+pub(crate) const SUMMARY_HELP: &str = "w11term-cli summarize-ssh-oom-evidence BUNDLE";
 
 fn path_argument(value: &str) -> bool {
     !value.is_empty() && !value.starts_with("--")
@@ -68,4 +70,13 @@ pub(crate) fn unpack(args: &[String], stdout: &mut dyn Write) -> Result<()> {
     );
     let result = oom_bundle::unpack(Path::new(bundle), &path::absolute(output)?)?;
     offline::write_reply(stdout, result)
+}
+
+pub(crate) fn summarize(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let [bundle] = args else {
+        bail!("{SUMMARY_HELP}");
+    };
+    ensure!(path_argument(bundle), "{SUMMARY_HELP}");
+    let summary = oom_bundle::summarize(Path::new(bundle), &TransferCancel::default())?;
+    offline::write_reply(stdout, summary)
 }

@@ -57,7 +57,7 @@ pub struct FileCoverage {
     dropped_lines: usize,
     shortened: bool,
     retained_lines: usize,
-    oversized_lines: usize,
+    pub(crate) oversized_lines: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     time_window: Option<TimeCoverage>,
 }
