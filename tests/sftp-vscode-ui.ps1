@@ -19,6 +19,15 @@ $notes = 'notes.txt'
 $listItem = [System.Windows.Automation.ControlType]::ListItem
 $selectionItem = [System.Windows.Automation.SelectionItemPattern]::Pattern
 
+function Read-CodeTrace {
+    # The test launcher can overwrite the trace while UI Automation polls it.
+    try {
+        $stream = [IO.File]::Open($trace, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    } catch [IO.FileNotFoundException] { return }
+    $reader = [IO.StreamReader]::new($stream)
+    try { $reader.ReadToEnd() } finally { $reader.Dispose() }
+}
+
 function Click-Work([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
         $item = Find-Element $Name $button
@@ -210,10 +219,8 @@ try {
     Open-RemoteEditor $notes
     Click-Work 'Open in VS Code'
     $notesCopy = Wait-Until 'the second remote path has its own saved copy' {
-        if (Test-Path -LiteralPath $trace) {
-            $path = [IO.File]::ReadAllText($trace)
-            if ([IO.Path]::GetFileName($path) -ceq $notes -and [IO.File]::Exists($path)) { $path }
-        }
+        $path = Read-CodeTrace
+        if ([IO.Path]::GetFileName($path) -ceq $notes -and [IO.File]::Exists($path)) { $path }
     }
     Click-Work 'Back to editor'
     Click-Work ('Discard draft' + [char]0x2026)
@@ -243,7 +250,7 @@ try {
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($connectedImport)) -cne $connected64 -or
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($connectedSource)) -cne $connected64 -or
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $original64 -or
-        [IO.File]::ReadAllText($trace) -cne $notesCopy) {
+        (Read-CodeTrace) -cne $notesCopy) {
         throw 'Connected import changed the source or remote file, lost the draft bytes, or launched VS Code'
     }
     Click-Work 'Use in editor'
@@ -252,10 +259,8 @@ try {
     Open-RemoteEditor
     Click-Work 'Open in VS Code'
     $copy = Wait-Until 'the VS Code launcher received a local working file' {
-        if (Test-Path -LiteralPath $trace) {
-            $path = [IO.File]::ReadAllText($trace)
-            if ($path -cne $notesCopy -and (Test-Path -LiteralPath $path -PathType Leaf)) { $path }
-        }
+        $path = Read-CodeTrace
+        if ($path -cne $notesCopy -and [IO.File]::Exists($path)) { $path }
     }
     if (![IO.Path]::GetFileName($copy).Equals($name) -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($copy)) -cne $original64) {
         throw 'The working copy lost the remote name or original bytes'
@@ -270,8 +275,8 @@ try {
     Click-Work 'Use in editor'
     Click-Work 'Open in VS Code'
     $other = Wait-Until 'the second VS Code handoff creates a distinct copy' {
-        $path = [IO.File]::ReadAllText($trace)
-        if ($path -cne $copy -and (Test-Path -LiteralPath $path -PathType Leaf)) { $path }
+        $path = Read-CodeTrace
+        if ($path -cne $copy -and [IO.File]::Exists($path)) { $path }
     }
     $newerText = ([char]0xfeff).ToString() + "#!/bin/sh`r`ndifferent newer edit`nlast`r`n"
     [IO.File]::WriteAllText($other, $newerText, $utf8)
@@ -371,7 +376,7 @@ try {
     Export-WorkingCopy $copy (Join-Path $State 'offline working copy.sh')
     Click-Work "Open local copy $copy in VS Code"
     $null = Wait-Until 'the offline action opens the registered local file' {
-        ([IO.File]::ReadAllText($trace) -ceq $copy) -and
+        ((Read-CodeTrace) -ceq $copy) -and
             (Find-Element 'Opened in VS Code. Choose Refresh review after saving.')
     }
     $copyBeforeMerge = [IO.File]::ReadAllText($copy)
@@ -675,9 +680,10 @@ try {
     }
     Select-NativeComboItem 'Compare against' 'Original SSH file' -Close
     Export-WorkingCopy $copy (Join-Path $State 'recovered copy.sh') -CheckCancel
+    [IO.File]::Delete($trace)
     Click-Work "Open local copy $copy in VS Code"
     $null = Wait-Until 'the original local copy reopens even though the remote file is absent' {
-        [IO.File]::ReadAllText($trace) -ceq $copy
+        (Read-CodeTrace) -ceq $copy
     }
     Click-Work 'Back to local copies'
     Click-Work "Review local copy $other"
@@ -693,7 +699,7 @@ try {
     }
     Click-Work "Open local copy $other in VS Code"
     $null = Wait-Until 'the next local copy reopens independently' {
-        [IO.File]::ReadAllText($trace) -ceq $other
+        (Read-CodeTrace) -ceq $other
     }
     if ([IO.File]::Exists($remote) -or [IO.File]::ReadAllText($wire) -cne $wireBefore) {
         throw 'Using a local working copy contacted the remote file'
