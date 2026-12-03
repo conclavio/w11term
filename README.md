@@ -611,6 +611,8 @@ Use `save-sftp-folder-check-policy` to keep the same path filters, digest requir
 
 Use `check-sftp-deployment` to evaluate a policy against an open SSH pane and a saved folder baseline in one command. Add `--report-file` to retain the comparison for review. [Live deployment checks](CONTROL.md#check-a-live-sftp-deployment)
 
+In an SSH host group, check the hosts you want to verify and choose **Roster actions → Check deployments…**. Enter the shared absolute SFTP folder path, choose a saved baseline and policy, then select **Run deployment check**. The review lists the checked hosts shown by the roster in its current sort order and pins their SSH connections. Each host reports its own outcome. Choose an evidence folder to save a separate `pane-ID.json` report for each captured host. Reopen a report with **Open saved folder comparison…** in the command palette. [Scripted batch checks](CONTROL.md#check-several-sftp-deployments)
+
 Use `save-sftp-folder-reference` to retain a known-good remote inventory with selected SHA-256 digests. Compare a deployment against the archive with `compare-sftp-folders --reference-file` or open it in Files and choose **Verify SHA-256** on a paired file. [Saved deployment baselines](CONTROL.md#compare-against-a-saved-sftp-folder-baseline)
 
 Choose **Show in drawer** beside a difference with a current remote entry to open its containing folder and select it. The drawer selects symbolic links themselves. If the entry is gone or its type or containing path has changed, the comparison stays open so you can scan again. When the action opens a subfolder, **Back** returns to the folder you compared.

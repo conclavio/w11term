@@ -21,6 +21,7 @@ mod compare;
 mod completion;
 mod connection_notice;
 mod control_api;
+mod deployment;
 mod disconnect;
 mod dispatch_policy;
 mod dispatch_settings;
@@ -112,6 +113,7 @@ pub(super) struct HostGroup {
     retry_feedback: String,
     prompt_setup: prompt_setup::State,
     transfer: transfer::State,
+    deployment: deployment::State,
     environment: environment::State,
 }
 
@@ -830,6 +832,7 @@ pub enum Action {
     PrepareRetry(TabId, u64, BTreeSet<u64>),
     PromptSetup(TabId, prompt_setup::Action),
     Transfer(TabId, transfer::Action),
+    Deployment(TabId, deployment::Action),
     Environment(TabId, environment::Action),
     OpenSavedCommands(TabId),
     OpenRecentCommands(TabId),
@@ -1416,6 +1419,7 @@ impl TerminalApp {
             Action::HostListExport(id, action) => self.handle_host_list_export(id, action, ctx),
             Action::RecipientSets(id, action) => self.handle_recipient_sets(id, action),
             Action::Transfer(id, action) => self.handle_host_group_transfer(id, action, ctx),
+            Action::Deployment(id, action) => self.handle_host_group_deployment(id, action, ctx),
             Action::Environment(id, action) => self.handle_host_group_environment(id, action),
             Action::RecordedSend(id, action) => self.handle_recorded_send(id, action, ctx),
             Action::Tick => {
@@ -2002,6 +2006,9 @@ impl TerminalApp {
                 .view(id, page, &self.host_group_targets(), ctx);
         }
         if let Some(view) = page.transfer.view(id, ctx) {
+            return view;
+        }
+        if let Some(view) = page.deployment.view(id, ctx) {
             return view;
         }
         if let Some(view) = page.prompt_setup.view(id, ctx) {

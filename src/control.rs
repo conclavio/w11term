@@ -50,6 +50,7 @@ pub use command_history::{CommandOutputFile, CommandStatus};
 pub use registry::{PaneTransfer, Registry, WindowId, native_window_matches};
 use security::PipeSecurity;
 pub use sftp_folder_comparison::{
+    SFTP_DEPLOYMENT_MAX_TARGETS, SftpDeploymentBatch, SftpDeploymentSummary, SftpDeploymentTarget,
     SftpFolderReference, SftpFolderSelection, SftpRosterMember, SftpRosterSelection,
     SftpRosterSnapshot,
 };

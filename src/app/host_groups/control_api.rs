@@ -465,6 +465,7 @@ impl TerminalApp {
                 Ok(SftpRosterMember {
                     pane,
                     connection_generation,
+                    label: target.name.clone(),
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;

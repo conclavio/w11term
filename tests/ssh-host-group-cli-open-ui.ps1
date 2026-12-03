@@ -3,12 +3,25 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$env:W11TERM_SFTP_PICKER_SMOKE_DIR = Join-Path $State 'picker'
+$guiEvidence = Join-Path $env:W11TERM_SFTP_PICKER_SMOKE_DIR 'gui evidence'
+$null = [IO.Directory]::CreateDirectory($guiEvidence)
 $profiles = Join-Path $State 'profiles.json'
 $launch = @('--profiles',('"' + $profiles + '"'),'--demo','--cols','95','--rows','32')
 $app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -PassThru `
     -RedirectStandardError (Join-Path $State 'gui.log')
+function Choose-DeploymentFile([string]$ButtonName, [string]$DialogTitle, [string]$Path) {
+    Invoke-Button (Wait-Until $ButtonName {
+        $choose = Find-Element $ButtonName ([System.Windows.Automation.ControlType]::Button) -Visible
+        if ($choose -and $choose.Current.IsEnabled) { $choose }
+    })
+    $dialog = Wait-OwnedDialog $DialogTitle
+    Enter-OpenDialogPath $dialog $Path
+    $null = Wait-Until "accept '$Path'" { [FixtureDialog]::ClickButton($dialog, 1) }
+}
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'the fixture control pipe' {
@@ -116,6 +129,43 @@ try {
     $button = [System.Windows.Automation.ControlType]::Button
     $groupTab = Wait-Until 'Fleet Ops tab' { Find-Element $ready.label $tabItem }
     $groupTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $ellipsis = [char]0x2026
+    $dot = ' ' + [char]0xb7 + ' '
+    Invoke-Button (Get-NativeMenuAction 'Roster actions' "Check deployments$ellipsis")
+    $remote = Wait-Until 'deployment review' { Find-Element 'Deployment remote folder' $edit -Visible }
+    $remote.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('/deployment')
+    Choose-DeploymentFile "Choose baseline$ellipsis" 'Open saved folder reference' $baseline
+    Choose-DeploymentFile "Choose policy$ellipsis" 'Open folder check policy' $policy
+    Invoke-Button (Wait-Until 'the evidence folder picker is enabled' {
+        $choose = Find-Element "Choose evidence folder$ellipsis" $button -Visible
+        if ($choose -and $choose.Current.IsEnabled) { $choose }
+    })
+    $dialog = Wait-OwnedDialog 'Choose a folder for deployment evidence'
+    Select-DialogItem $dialog 'gui evidence'
+    $null = Wait-Until 'accept the evidence folder' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'show the selected evidence folder' {
+        Find-Element 'Clear evidence folder' $button -Visible
+    }
+    Invoke-Button (Wait-Until 'deployment review is ready to run' {
+        $run = Find-Element 'Run deployment check' $button -Visible
+        if ($run -and $run.Current.IsEnabled) { $run }
+    })
+    $null = Wait-Until 'native deployment policy outcome' { Find-Element 'Deployment policy exceeded' }
+    $westHost = $ready.hosts | Where-Object pane_id -eq $west
+    $eastHost = $ready.hosts | Where-Object pane_id -eq $east
+    $null = Wait-Until 'West passed and East exceeded the policy in roster order' {
+        $first = Find-Element "$($westHost.name)$dot$($westHost.address)${dot}Pane $west${dot}Passed" -Visible
+        $second = Find-Element "$($eastHost.name)$dot$($eastHost.address)${dot}Pane $east${dot}Policy exceeded" -Visible
+        $first -and $second -and $first.Current.BoundingRectangle.Y -lt $second.Current.BoundingRectangle.Y
+    }
+    foreach ($expected in @(@($west, 0, 'passed'), @($east, 2, 'exceeded'))) {
+        $report = Join-Path $guiEvidence "pane-$($expected[0]).json"
+        $replay = & $Cli check-sftp-folder-comparison $report | ConvertFrom-Json
+        if ($LASTEXITCODE -ne $expected[1] -or $replay.status -cne $expected[2]) {
+            throw 'The native check did not save self-contained per-host evidence'
+        }
+    }
+    Invoke-Button (Wait-Until 'return to the roster' { Find-Element 'Back to host group' $button -Visible })
     $filter = Wait-Until 'host filter editor' { Find-Element 'Host filter' $edit -Visible }
     $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('West')
     $null = Wait-Until 'only West matches the roster filter' {

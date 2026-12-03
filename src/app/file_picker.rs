@@ -69,6 +69,7 @@ pub(super) enum Purpose {
     Folder,
     SftpStartFolder(SftpStartFolder),
     DownloadFolder,
+    DeploymentEvidenceFolder,
     Save(String),
     SaveWindowsZip(String),
     SaveSearchResults,
@@ -395,6 +396,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::Folder
                 | Purpose::SftpStartFolder(_)
                 | Purpose::DownloadFolder
+                | Purpose::DeploymentEvidenceFolder
         ) {
             FileOpenDialog
         } else {
@@ -1187,6 +1189,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             Purpose::Folder
             | Purpose::SftpStartFolder(_)
             | Purpose::DownloadFolder
+            | Purpose::DeploymentEvidenceFolder
             | Purpose::UploadFolder
             | Purpose::CompareLocalFolder => {
                 dialog.SetTitle(match purpose {
@@ -1197,6 +1200,9 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         w!("Choose the default SFTP download folder")
                     }
                     Purpose::DownloadFolder => w!("Choose a download destination folder"),
+                    Purpose::DeploymentEvidenceFolder => {
+                        w!("Choose a folder for deployment evidence")
+                    }
                     Purpose::UploadFolder => w!("Choose a folder to upload"),
                     Purpose::CompareLocalFolder => w!("Choose a Windows folder for comparison"),
                     _ => w!("Choose a folder to share"),
