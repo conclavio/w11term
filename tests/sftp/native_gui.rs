@@ -6429,6 +6429,8 @@ async fn native_sftp_saved_folder_baseline_checks_a_later_deployment() {
                 "config.txt",
                 "keep.txt",
                 "keep.txt",
+                "keep.txt",
+                "config.txt",
                 "config.txt",
                 "config.txt",
                 "keep.txt",

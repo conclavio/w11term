@@ -58,6 +58,7 @@ mod log_snapshot;
 pub use file_tail::FileTail;
 pub use log_snapshot::{LogChange, LogOutput, LogReport, LogVersion};
 mod find;
+pub mod folder_check;
 mod folder_comparison;
 pub(crate) use folder_comparison::compare as compare_folder_inventories;
 pub use folder_comparison::{

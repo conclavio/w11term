@@ -422,6 +422,15 @@ pub enum Request {
         timeout_seconds: u64,
         output_file: PathBuf,
     },
+    CheckSftpDeployment {
+        reference_file: PathBuf,
+        policy_file: PathBuf,
+        current: SftpFolderSelection,
+        #[serde(default = "sftp_default_timeout")]
+        timeout_seconds: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        report_file: Option<PathBuf>,
+    },
     SaveSftpFolderReference {
         source: SftpFolderSelection,
         #[serde(default)]
@@ -2081,6 +2090,22 @@ impl Registry {
                 )
                 .await
             }
+            Request::CheckSftpDeployment {
+                reference_file,
+                policy_file,
+                current,
+                timeout_seconds,
+                report_file,
+            } => {
+                self.check_sftp_deployment(
+                    reference_file,
+                    policy_file,
+                    current,
+                    timeout_seconds,
+                    report_file,
+                )
+                .await
+            }
             Request::SaveSftpFolderReference {
                 source,
                 sha256_paths,
@@ -3007,6 +3032,7 @@ async fn serve(
                         | Request::SshHealthOomLog { .. }
                         | Request::SshHealthServiceRuns { .. }
                         | Request::CompareSshServiceRuns { .. }
+                        | Request::CheckSftpDeployment { .. }
                         | Request::SshHealthRecord { .. }
                         | Request::SshDescriptorRecord { .. }
                         | Request::SshProcessStorageRecord { .. }
@@ -3389,7 +3415,13 @@ pub async fn follow(
 
 async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> {
     write_request(&mut pipe, request).await?;
-    let mut read = BufReader::new(pipe).take(32 * 1024 * 1024);
+    // A full deployment check can report paths from both bounded folder inventories.
+    let reply_limit = if matches!(request, Request::CheckSftpDeployment { .. }) {
+        64 * 1024 * 1024
+    } else {
+        32 * 1024 * 1024
+    };
+    let mut read = BufReader::new(pipe).take(reply_limit);
     let mut response = Vec::new();
     tokio::time::timeout(
         Duration::from_secs(match request {
@@ -3454,6 +3486,9 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
             | Request::SaveSftpFolderReference {
                 timeout_seconds, ..
             } => (*timeout_seconds).clamp(1, 3600) + 5,
+            Request::CheckSftpDeployment {
+                timeout_seconds, ..
+            } => (*timeout_seconds).clamp(1, 3600) + 15,
             Request::WaitForText {
                 timeout_seconds, ..
             }

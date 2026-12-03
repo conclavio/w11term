@@ -138,6 +138,48 @@ try {
     if ($selected.sha256_checks -ne 1) { throw 'Only the selected digest should be compared' }
     $check = & $Cli check-sftp-folder-comparison $selectedReport --path-prefix keep.txt --require-matching-sha256 keep.txt | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or $check.status -cne 'passed') { throw 'The stored matching digest should pass' }
+
+    $deployment = $profiles.'deployment-ssh'
+    $destination = "$($deployment.user)@$($deployment.host):$($deployment.port)"
+    $liveCheck = @('check-sftp-deployment','--reference-file',$guiBaseline,'--current-pane',"$current",
+        '--current-root',$root,'--current-connection-generation',"$generation",'--timeout','15')
+    foreach ($expected in @(
+        @{Path='keep.txt'; Status='passed'; Digest='match'; ExitCode=0},
+        @{Path='config.txt'; Status='exceeded'; Digest='mismatch'; ExitCode=2},
+        @{Path='plain.txt'; Status='inconclusive'; Digest='missing'; ExitCode=1}
+    )) {
+        $policy = Join-Path $State "$($expected.Status) policy.json"
+        $null = & $Cli save-sftp-folder-check-policy --path-prefix $expected.Path --require-matching-sha256 $expected.Path --current-destination $destination --output-file $policy
+        if ($LASTEXITCODE -ne 0) { throw 'Could not save a fixture deployment policy' }
+        $inputs = $liveCheck + @('--policy',$policy)
+        $evidence = Join-Path $State 'live checked deployment.json'
+        if ($expected.Status -ceq 'passed') { $inputs += @('--report-file',$evidence) }
+        $live = & $Cli --pid $app.Id @inputs | ConvertFrom-Json
+        $exitCode = $LASTEXITCODE
+        $digest = $live.result.check.required_sha256.PSObject.Properties[$expected.Path].Value
+        if (!$live.ok -or $exitCode -ne $expected.ExitCode -or $live.result.check.status -cne $expected.Status -or
+            $digest -cne $expected.Digest -or $live.result.current.connection_generation -ne $generation) {
+            throw "Unexpected live check result for $($expected.Path): $($live | ConvertTo-Json -Depth 8 -Compress)"
+        }
+        if ($expected.Status -ceq 'passed') {
+            $document = [IO.File]::ReadAllText($evidence) | ConvertFrom-Json
+            if ($document.counts.reference_only -ne 1 -or @($document.file_verifications).Count -ne 1 -or
+                $document.file_verifications[0].path -cne 'keep.txt') {
+                throw 'Evidence should keep full metadata and only hash the policy scope'
+            }
+            $offline = & $Cli check-sftp-folder-comparison $evidence --policy $policy | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or $offline.status -cne $live.result.check.status -or
+                $offline.required_sha256.'keep.txt' -cne 'match') {
+                throw 'The saved evidence should replay the live check result'
+            }
+            $duplicate = & $Cli --pid $app.Id @inputs | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 1 -or $duplicate.ok -or $duplicate.error -cnotlike '*destination already exists*') {
+                throw 'A live deployment check should refuse to replace evidence'
+            }
+        } elseif ($null -ne $live.result.report_path) {
+            throw 'A report path should be returned only when requested'
+        }
+    }
     Wait-Focus $current
 
     Run-Palette 'Open files here'

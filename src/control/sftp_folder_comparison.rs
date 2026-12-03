@@ -2,9 +2,11 @@ use super::*;
 use crate::{
     diagnostic_text::ssh_endpoint,
     sftp::{
-        FolderFileCheck, FolderInventory, FolderReportEndpoint, Job, Operation, TransferCancel,
-        VerifiedFolderFile, compare_folder_inventories, open_folder_reference,
-        valid_comparison_file_path, write_folder_comparison_report, write_folder_reference,
+        FolderComparisonReport, FolderFileCheck, FolderInventory, FolderReportEndpoint, Job,
+        Operation, TransferCancel, VerifiedFolderFile, compare_folder_inventories,
+        folder_check::{evaluate, open_policy},
+        open_folder_reference, valid_comparison_file_path, write_folder_comparison_report,
+        write_folder_reference,
     },
     ssh::triage::diagnostic_destination,
     transcript,
@@ -40,6 +42,35 @@ struct CapturedReference {
     inventory: FolderInventory,
     destination: Option<String>,
     receipt: Value,
+}
+
+struct CompletedComparison {
+    report: FolderComparisonReport,
+    reference: Value,
+    current: Value,
+}
+
+impl CompletedComparison {
+    fn save(&self, path: &Path) -> Result<()> {
+        let (before, after) = (
+            self.report.reference_destination.as_deref(),
+            self.report.current_destination.as_deref(),
+        );
+        transcript::save_with(path, false, |file| {
+            let endpoint = &self.report.ssh;
+            write_folder_comparison_report(
+                file,
+                FolderReportEndpoint {
+                    host: endpoint.host.as_ref().into(),
+                    user: endpoint.user.as_ref().into(),
+                    port: endpoint.port,
+                },
+                &self.report.comparison,
+                &self.report.checks,
+                before.zip(after),
+            )
+        })
+    }
 }
 
 impl Registry {
@@ -124,10 +155,63 @@ impl Registry {
             }
         };
         tokio::task::spawn_blocking(move || {
-            save_comparison(reference, inventory, current, output_file)
+            let capture = complete_comparison(reference, inventory, current)?;
+            capture.save(&output_file)?;
+            Ok(json!({
+                "report_path": output_file,
+                "reference": capture.reference,
+                "current": capture.current,
+                "sha256_checks": capture.report.checks.len(),
+            }))
         })
         .await
         .context("Saving the SFTP folder comparison report")?
+    }
+
+    pub(super) async fn check_sftp_deployment(
+        &self,
+        reference_file: PathBuf,
+        policy_file: PathBuf,
+        current: SftpFolderSelection,
+        timeout_seconds: u64,
+        report_file: Option<PathBuf>,
+    ) -> Result<Value> {
+        if let Some(report_file) = &report_file {
+            check_output(report_file, "folder comparison report").await?;
+        }
+        let (criteria, reference) = tokio::task::spawn_blocking(move || {
+            let criteria = open_policy(&policy_file)?;
+            Ok::<_, anyhow::Error>((criteria, open_saved_reference(reference_file)?))
+        })
+        .await
+        .context("Loading the SFTP deployment check inputs")??;
+        let paths = reference
+            .inventory
+            .sha256
+            .keys()
+            .filter(|path| criteria.includes(path))
+            .cloned()
+            .collect();
+        let deadline = comparison_deadline(timeout_seconds)?;
+        let current = self.live_folder(current, deadline, "current").await?;
+        let after = current
+            .capture(paths, true, TransferCancel::default(), deadline)
+            .await?;
+        tokio::task::spawn_blocking(move || {
+            let capture = complete_comparison(reference, after, current)?;
+            let check = evaluate(&capture.report, &criteria);
+            if let Some(path) = &report_file {
+                capture.save(path)?;
+            }
+            Ok(json!({
+                "check": check,
+                "reference": capture.reference,
+                "current": capture.current,
+                "report_path": report_file,
+            }))
+        })
+        .await
+        .context("Evaluating the SFTP deployment check")?
     }
 
     async fn live_folder(
@@ -255,47 +339,48 @@ async fn read_saved_reference(
     paths: Arc<[String]>,
 ) -> Result<(CapturedReference, Arc<[String]>)> {
     tokio::task::spawn_blocking(move || {
-        let inventory = open_folder_reference(&file)
-            .with_context(|| format!("Opening folder reference {}", file.display()))?;
-        let source = inventory
-            .saved_source
-            .as_ref()
-            .context("Missing saved folder source")?;
+        let reference = open_saved_reference(file)?;
         let paths = if paths.is_empty() {
-            inventory.sha256.keys().cloned().collect()
+            reference.inventory.sha256.keys().cloned().collect()
         } else {
             for path in paths.iter() {
                 ensure!(
-                    inventory.sha256.contains_key(path),
+                    reference.inventory.sha256.contains_key(path),
                     "No saved SHA-256 for {path:?} in the folder reference"
                 );
             }
             paths
         };
-        let receipt = json!({
-            "file": file,
-            "path": inventory.root,
-            "ssh_destination": source.endpoint,
-            "saved_unix_seconds": source.saved_unix_seconds,
-        });
-        Ok((
-            CapturedReference {
-                destination: source.endpoint.clone(),
-                inventory,
-                receipt,
-            },
-            paths,
-        ))
+        Ok((reference, paths))
     })
     .await?
 }
 
-fn save_comparison(
+fn open_saved_reference(file: PathBuf) -> Result<CapturedReference> {
+    let inventory = open_folder_reference(&file)
+        .with_context(|| format!("Opening folder reference {}", file.display()))?;
+    let source = inventory
+        .saved_source
+        .as_ref()
+        .context("Missing saved folder source")?;
+    let receipt = json!({
+        "file": file,
+        "path": inventory.root,
+        "ssh_destination": source.endpoint,
+        "saved_unix_seconds": source.saved_unix_seconds,
+    });
+    Ok(CapturedReference {
+        destination: source.endpoint.clone(),
+        inventory,
+        receipt,
+    })
+}
+
+fn complete_comparison(
     reference: CapturedReference,
     after: FolderInventory,
     current: LiveFolder,
-    output_file: PathBuf,
-) -> Result<Value> {
+) -> Result<CompletedComparison> {
     let stamp = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .ok()
@@ -324,22 +409,16 @@ fn save_comparison(
     let comparison = compare_folder_inventories(&reference.inventory, after);
     let destination = current.destination();
     let receipt = current.receipt();
-    transcript::save_with(&output_file, false, |file| {
-        write_folder_comparison_report(
-            file,
-            current.endpoint,
-            &comparison,
-            &checks,
-            reference
-                .destination
-                .as_deref()
-                .map(|before| (before, destination.as_str())),
-        )
-    })?;
-    Ok(json!({
-        "report_path": output_file,
-        "reference": reference.receipt,
-        "current": receipt,
-        "sha256_checks": checks.len(),
-    }))
+    Ok(CompletedComparison {
+        report: FolderComparisonReport {
+            comparison,
+            ssh: current.endpoint,
+            reference_destination: reference.destination,
+            current_destination: Some(destination),
+            has_matching_file_rows: true,
+            checks,
+        },
+        reference: reference.receipt,
+        current: receipt,
+    })
 }

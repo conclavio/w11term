@@ -1375,6 +1375,20 @@ With `--reference-file`, the comparison scans the current pane and checks every 
 
 For the save command, `--connection-generation` matches the generation from `inspect`. The comparison accepts `--current-connection-generation` as usual. Direct pipe clients use `"verb":"save-sftp-folder-reference"` with a `source` object and the same `output_file`, `sha256_paths`, and `timeout_seconds` fields. The reply includes `result.reference_path`, the captured source, and `result.sha256_files`. To compare through the pipe, use `"reference":{"file":"ABSOLUTE_WINDOWS_PATH"}` with `"verb":"compare-sftp-folders"`.
 
+### Check a live SFTP deployment
+
+Use `check-sftp-deployment` to compare a saved folder baseline with the current folder on an open SSH pane and evaluate a saved policy in one invocation.
+
+```powershell
+w11term-cli --pid 12345 check-sftp-deployment --reference-file .\known-good.w11folder --policy .\deployment-policy.json --current-pane 9 --current-root /opt/releases/current --report-file .\deployment-evidence.json
+```
+
+The command binds the read to the current pane's authenticated connection. Pass `--current-connection-generation` from `inspect` to require that generation. The scan captures the full metadata inventory and hashes only stored baseline paths within the policy scope. If a required digest was omitted from the baseline, the check reports missing evidence or a known missing or retyped file.
+
+The reply includes the regular policy result in `result.check`. Exit code 0 means the policy passed, 2 means a violation, and 1 means inconclusive evidence or a capture error. With `--report-file`, a completed capture publishes a new comparison JSON file even when the policy fails. Reopen that file in Files or pass it to `check-sftp-folder-comparison --policy` to replay the result.
+
+Direct pipe clients use `"verb":"check-sftp-deployment"` with absolute Windows paths in `reference_file`, `policy_file`, and optional `report_file`. The `current` selection accepts `pane`, canonical absolute remote `path`, and optional `connection_generation`. Use `timeout_seconds` for the shared SFTP timeout.
+
 ### Preview and apply SSH dotfiles
 
 From a connected SSH pane, open **More → Command reference → Apply SSH dotfiles**. The panel starts with the profile's bundle and shell if set. You can also choose a local bundle and Bash, Zsh, or Fish as the target. Zsh accepts an optional startup directory. Select **Review dotfiles changes** to see the account, resolved SFTP home, planned file changes, and any conflicts. Check that the resolved directory is the shell account's home, then select **Apply reviewed dotfiles** on the same connection. A changed bundle or remote startup file requires another review. Applying updates the managed startup files for future shells and leaves the profile's login-sync settings in place.
