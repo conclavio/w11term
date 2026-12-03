@@ -395,7 +395,8 @@ try {
     $comparison = & $Cli compare-sftp-deployment-evidence $copiedBundle $afterBundle --changes-only | ConvertFrom-Json
     $regressed = $comparison.rows | Where-Object change -ceq 'regressed'
     $recovered = $comparison.rows | Where-Object change -ceq 'recovered'
-    if ($LASTEXITCODE -ne 0 -or $comparison.baseline_match -cne 'same' -or $comparison.policy_match -cne 'same' -or
+    if ($LASTEXITCODE -ne 0 -or $null -ne $comparison.regression_gate -or
+        $comparison.baseline_match -cne 'same' -or $comparison.policy_match -cne 'same' -or
         @($comparison.rows).Count -ne 2 -or $regressed.ssh_destination -cne $westHost.address -or
         $regressed.before[0].pane -ne $west -or $regressed.after[0].pane -ne $laterWest -or
         $recovered.ssh_destination -cne $eastHost.address -or
@@ -407,6 +408,23 @@ try {
     if ($LASTEXITCODE -ne 0 -or !($comparisonText -like "Regressed*$($westHost.address)*") -or
         !($comparisonText -like "Recovered*$($eastHost.address)*")) {
         throw 'The text report should identify West and East by their recorded destinations'
+    }
+    $gatePath = Join-Path $State 'deployment regression gate.json'
+    $gateReply = & $Cli compare-sftp-deployment-evidence $copiedBundle $afterBundle --require-no-regressions --output-file $gatePath | ConvertFrom-Json
+    $gateExit = $LASTEXITCODE
+    $gate = ([IO.File]::ReadAllText($gatePath) | ConvertFrom-Json).regression_gate
+    if ($gateExit -ne 2 -or !$gateReply.ok -or $gate.status -cne 'regressed' -or
+        $gate.verified_pairs -ne 2 -or $gate.regressions -ne 1 -or $gate.unresolved_entries -ne 1) {
+        throw 'A confirmed regression should exit 2 and still write the full report, including unresolved entries'
+    }
+    $incomplete = & $Cli compare-sftp-deployment-evidence $copiedBundle $guiBundle --changes-only --require-no-regressions --format text
+    if ($LASTEXITCODE -ne 1 -or !($incomplete -like 'Regression gate  Inconclusive*Unresolved  1')) {
+        throw 'An unidentified pane should leave the comparison gate inconclusive with its output intact'
+    }
+    $passing = & $Cli compare-sftp-deployment-evidence $guiBundle $guiBundle --changes-only --require-no-regressions | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $passing.regression_gate.status -cne 'passed' -or
+        $passing.regression_gate.verified_pairs -ne 2 -or $passing.rows.Count -ne 0) {
+        throw 'Hiding unchanged results should leave their verified pairs in a passing gate'
     }
     Wait-Focus $initial.id
     Run-Palette "Open deployment evidence$ellipsis"
@@ -455,6 +473,7 @@ try {
             (Find-Element "Recovered$dot$($eastHost.address)") -and
             (Find-Element "Before pane $missingPane${dot}Destination unavailable") -and
             (Find-Element "Baseline archive  Same${dot}Policy criteria  Same") -and
+            (Find-Element "Regression gate  Regressed${dot}Verified pairs  2${dot}Regressions  1${dot}Unresolved  1") -and
             (Find-Element $expectedTime)
     }
     Invoke-Button (Wait-Until 'open the after report for East' {

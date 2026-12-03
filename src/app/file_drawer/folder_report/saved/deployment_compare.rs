@@ -115,6 +115,7 @@ impl Panel {
                     comparison.baseline_match.label(),
                     comparison.policy_match.label(),
                 )),
+                text(comparison.regression_gate.to_string()),
                 CheckBox::new()
                     .automation_name("Changes only")
                     .is_checked(self.changes_only)

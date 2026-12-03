@@ -112,6 +112,70 @@ pub struct Unidentified {
     pub after: Vec<Observation>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateStatus {
+    Passed,
+    Regressed,
+    Inconclusive,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct RegressionGate {
+    pub status: GateStatus,
+    pub verified_pairs: usize,
+    pub regressions: usize,
+    pub unresolved_entries: usize,
+}
+
+impl RegressionGate {
+    fn evaluate(rows: &[Row], unidentified: &Unidentified) -> Self {
+        let verified_pairs = rows
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row.change,
+                    Change::Unchanged | Change::Changed | Change::Regressed | Change::Recovered
+                )
+            })
+            .count();
+        let regressions = rows
+            .iter()
+            .filter(|row| row.change == Change::Regressed)
+            .count();
+        let unresolved_entries =
+            rows.len() - verified_pairs + unidentified.before.len() + unidentified.after.len();
+        let status = if regressions > 0 {
+            GateStatus::Regressed
+        } else if unresolved_entries > 0 || verified_pairs == 0 {
+            GateStatus::Inconclusive
+        } else {
+            GateStatus::Passed
+        };
+        Self {
+            status,
+            verified_pairs,
+            regressions,
+            unresolved_entries,
+        }
+    }
+}
+
+impl std::fmt::Display for RegressionGate {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let status = match self.status {
+            GateStatus::Passed => "Passed",
+            GateStatus::Regressed => "Regressed",
+            GateStatus::Inconclusive => "Inconclusive",
+        };
+        write!(
+            out,
+            "Regression gate  {status} · Verified pairs  {} · Regressions  {} · Unresolved  {}",
+            self.verified_pairs, self.regressions, self.unresolved_entries,
+        )
+    }
+}
+
 #[derive(Serialize)]
 pub struct Comparison {
     format: &'static str,
@@ -122,6 +186,8 @@ pub struct Comparison {
     pub after: Run,
     pub rows: Vec<Row>,
     pub unidentified: Unidentified,
+    #[serde(skip)]
+    pub regression_gate: RegressionGate,
 }
 
 type PairedTargets<'a> = [Vec<&'a Target>; 2];
@@ -253,9 +319,9 @@ impl Comparison {
                 }
             }
         }
-        let rows = targets
+        let mut rows = targets
             .into_iter()
-            .filter_map(|((destination, path), [left, right])| {
+            .map(|((destination, path), [left, right])| {
                 let inputs = (baseline_match, policy_match);
                 let fingerprints = (
                     left.first()
@@ -267,18 +333,19 @@ impl Comparison {
                         .map(String::as_str),
                 );
                 let change = compare_row(&left, &right, inputs, fingerprints);
-                if changes_only && change == Change::Unchanged {
-                    return None;
-                }
-                Some(Row {
+                Row {
                     ssh_destination: destination.into(),
                     path: path.into(),
                     change,
                     before: left.into_iter().map(Observation::from).collect(),
                     after: right.into_iter().map(Observation::from).collect(),
-                })
+                }
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let regression_gate = RegressionGate::evaluate(&rows, &unidentified);
+        if changes_only {
+            rows.retain(|row| row.change != Change::Unchanged);
+        }
         Self {
             format: "w11term-sftp-deployment-comparison",
             schema_version: 1,
@@ -288,6 +355,7 @@ impl Comparison {
             after: (&after.evidence).into(),
             rows,
             unidentified,
+            regression_gate,
         }
     }
 
@@ -498,6 +566,15 @@ mod tests {
         );
         assert_eq!(comparison.rows[0].before.len(), 2);
         assert_eq!(comparison.unidentified.before[0].pane.get(), 5);
+        assert_eq!(
+            comparison.regression_gate,
+            RegressionGate {
+                status: GateStatus::Inconclusive,
+                verified_pairs: 1,
+                regressions: 0,
+                unresolved_entries: 4,
+            }
+        );
     }
 
     #[test]
@@ -510,14 +587,55 @@ mod tests {
             .insert(NonZeroU64::new(2).unwrap(), "different findings".into());
         let change = |after: &VerifiedRun| Comparison::build(&before, after, true).rows[0].change;
         assert_eq!(change(&after), Change::Changed);
+        assert_eq!(
+            Comparison::build(&before, &after, true)
+                .regression_gate
+                .status,
+            GateStatus::Passed
+        );
         after.evidence.targets[0].check.as_mut().unwrap().status = Status::Passed;
         assert_eq!(change(&after), Change::Recovered);
         after.evidence.reference.archive_sha256 = None;
         assert_eq!(change(&after), Change::UnverifiedInputs);
+        assert_eq!(
+            Comparison::build(&before, &after, true)
+                .regression_gate
+                .status,
+            GateStatus::Inconclusive
+        );
         after.evidence.reference.archive_sha256 = Some("1".repeat(64));
         assert_eq!(change(&after), Change::DifferentInputs);
         after.evidence.reference.archive_sha256 = before.evidence.reference.archive_sha256.clone();
         after.criteria.as_mut().unwrap().max_changed_paths = 1;
         assert_eq!(change(&after), Change::DifferentInputs);
+        assert_eq!(
+            Comparison::build(&before, &after, true)
+                .regression_gate
+                .status,
+            GateStatus::Inconclusive
+        );
+    }
+
+    #[test]
+    fn regression_gate_counts_hidden_matches_and_reports_regressions_despite_gaps() {
+        let before = run(vec![target(1, Some("ops@server:22"), Status::Passed)]);
+        let same = Comparison::build(&before, &before, true);
+        assert!(same.rows.is_empty());
+        assert_eq!(same.regression_gate.status, GateStatus::Passed);
+        assert_eq!(same.regression_gate.verified_pairs, 1);
+
+        let after = run(vec![
+            target(2, Some("ops@server:22"), Status::Exceeded),
+            target(3, None, Status::Inconclusive),
+        ]);
+        assert_eq!(
+            Comparison::build(&before, &after, true).regression_gate,
+            RegressionGate {
+                status: GateStatus::Regressed,
+                verified_pairs: 1,
+                regressions: 1,
+                unresolved_entries: 1,
+            }
+        );
     }
 }

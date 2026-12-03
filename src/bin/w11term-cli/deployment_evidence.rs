@@ -3,10 +3,17 @@ use std::{
     io::Write,
     num::NonZeroU64,
     path::{self, PathBuf},
+    process::ExitCode,
 };
 use w11term::{
     control::{Reply, Request},
-    sftp::{TransferCancel, deployment_evidence},
+    sftp::{
+        TransferCancel,
+        deployment_evidence::{
+            self,
+            compare::{Comparison, GateStatus, RegressionGate},
+        },
+    },
 };
 
 pub(super) const SUMMARY_VERB: &str = "summarize-sftp-deployment-evidence";
@@ -17,7 +24,7 @@ pub(super) const EXTRACT_HELP: &str =
 pub(super) const COMPARE_VERB: &str = "compare-sftp-deployment-evidence";
 pub(super) const COMPARE_HELP: &str = concat!(
     "w11term-cli compare-sftp-deployment-evidence BEFORE_ZIP AFTER_ZIP ",
-    "[--changes-only] [--format json|text] [--output-file PATH]"
+    "[--changes-only] [--require-no-regressions] [--format json|text] [--output-file PATH]"
 );
 
 pub(super) fn stage(
@@ -105,7 +112,15 @@ pub(super) fn extract(args: &[String], stdout: &mut dyn Write) -> Result<()> {
     )
 }
 
-pub(super) fn compare(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+#[derive(serde::Serialize)]
+struct ComparisonOutput<'a> {
+    #[serde(flatten)]
+    comparison: &'a Comparison,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    regression_gate: Option<RegressionGate>,
+}
+
+pub(super) fn compare(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
     let [before, after, flags @ ..] = args else {
         bail!("{COMPARE_HELP}");
     };
@@ -113,11 +128,19 @@ pub(super) fn compare(args: &[String], stdout: &mut dyn Write) -> Result<()> {
     let mut output = None;
     let mut text = None;
     let mut changes_only = false;
+    let mut require_no_regressions = false;
     while let Some(flag) = flags.next() {
         match flag.as_str() {
             "--changes-only" => {
                 ensure!(!changes_only, "Specify --changes-only only once");
                 changes_only = true;
+            }
+            "--require-no-regressions" => {
+                ensure!(
+                    !require_no_regressions,
+                    "Specify --require-no-regressions only once"
+                );
+                require_no_regressions = true;
             }
             "--format" => {
                 ensure!(text.is_none(), "Specify --format only once");
@@ -140,17 +163,30 @@ pub(super) fn compare(args: &[String], stdout: &mut dyn Write) -> Result<()> {
             _ => bail!("Unknown option {flag} for {COMPARE_VERB}"),
         }
     }
-    let report = deployment_evidence::compare::Comparison::open(
+    let comparison = Comparison::open(
         &path::absolute(before)?,
         &path::absolute(after)?,
         changes_only,
     )?;
+    let regression_gate = require_no_regressions.then_some(comparison.regression_gate);
     super::offline::write_report(stdout, output, |output| {
         if text.unwrap_or(false) {
-            report.write_text(output)
+            if let Some(gate) = regression_gate {
+                writeln!(output, "{gate}")?;
+            }
+            comparison.write_text(output)
         } else {
+            let report = ComparisonOutput {
+                comparison: &comparison,
+                regression_gate,
+            };
             serde_json::to_writer_pretty(&mut *output, &report)?;
             writeln!(output)
         }
+    })?;
+    Ok(match regression_gate.map(|gate| gate.status) {
+        Some(GateStatus::Regressed) => ExitCode::from(2),
+        Some(GateStatus::Inconclusive) => ExitCode::FAILURE,
+        Some(GateStatus::Passed) | None => ExitCode::SUCCESS,
     })
 }

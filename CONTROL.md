@@ -1458,6 +1458,16 @@ The comparison verifies the reports in both ZIPs and pairs targets by the exact 
 
 JSON is the default format. Use `--format text` for a table, `--changes-only` to omit matching verified check results, and `--output-file PATH` to save the comparison to a new file. Both formats report the original run outcomes. The command exits 0 for a successfully verified comparison.
 
+Add `--require-no-regressions` to use the comparison as a rollout gate. The app shows the same gate above the comparison rows. The gate uses all evidence, including rows hidden by **Changes only**. JSON adds a `regression_gate` object with `status`, `verified_pairs`, `regressions`, and `unresolved_entries`. An unresolved entry counts once per unverified, ambiguous, or unmatched destination and folder, plus once per pane with an unknown destination.
+
+| Exit code | Gate result |
+| --- | --- |
+| 0 | `passed`. At least one verified pair, matching baseline and policy, complete target matching, and no transition from policy passed to policy exceeded. An existing violation present in both runs can still pass this regression gate. |
+| 1 | `inconclusive` when a comparison has unresolved evidence and no confirmed regression. Invalid input or a report write failure also exits 1 and prints an error. |
+| 2 | `regressed`. At least one verified target went from passed to exceeded, even if other targets are unresolved. |
+
+The gate writes the requested text or JSON report for all three valid outcomes. Use the report for details about each target and the original policy outcomes.
+
 ### Preview and apply SSH dotfiles
 
 From a connected SSH pane, open **More → Command reference → Apply SSH dotfiles**. The panel starts with the profile's bundle and shell if set. You can also choose a local bundle and Bash, Zsh, or Fish as the target. Zsh accepts an optional startup directory. Select **Review dotfiles changes** to see the account, resolved SFTP home, planned file changes, and any conflicts. Check that the resolved directory is the shell account's home, then select **Apply reviewed dotfiles** on the same connection. A changed bundle or remote startup file requires another review. Applying updates the managed startup files for future shells and leaves the profile's login-sync settings in place.
