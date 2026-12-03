@@ -6431,11 +6431,13 @@ async fn native_sftp_saved_folder_baseline_checks_a_later_deployment() {
                 "keep.txt",
                 "removed.txt",
                 "type.txt",
+                "config.txt",
             ],
         ),
         (
             after_root.path(),
             vec![
+                "config.txt",
                 "config.txt",
                 "keep.txt",
                 "keep.txt",

@@ -1399,6 +1399,20 @@ The reply includes the regular policy result in `result.check`. Exit code 0 mean
 
 Direct pipe clients use `"verb":"check-sftp-deployment"` with absolute Windows paths in `reference_file`, `policy_file`, and optional `report_file`. The `current` selection accepts `pane`, canonical absolute remote `path`, and optional `connection_generation`. Use `timeout_seconds` for the shared SFTP timeout.
 
+### Check several SFTP deployments
+
+Use `check-sftp-deployments` to apply one baseline and policy to a shared folder path on up to 16 open SSH panes in the same w11term process. Repeat `--current-pane ID` for each target or use `ID:GENERATION` to require the generation from `inspect`. The command captures the selected generations up front, checks up to three folders at a time, and uses one `--timeout` for the batch.
+
+```powershell
+w11term-cli --pid 12345 check-sftp-deployments --reference-file .\known-good.w11folder --policy .\deployment-policy.json --current-root /opt/releases/current --current-pane 9:2 --current-pane 11 --report-directory .\rollout-evidence
+```
+
+The reply includes a compact check or an error for each target in the requested order. Exit code 2 takes precedence when any target exceeds the policy. Exit code 1 covers inconclusive evidence and check or export failures. Exit code 0 means every target passed and the requested evidence was saved. Pane errors leave the other checks running.
+
+With `--report-directory`, use an existing directory. The command checks for name collisions before scanning and writes a new `pane-ID.json` for each completed capture. Open a report in Files or pass it to `check-sftp-folder-comparison` to inspect the individual findings and replay the recorded policy. Use a policy without a current SSH destination expectation to allow different destinations across the batch.
+
+Direct pipe clients can use `"verb":"check-sftp-deployments"` with `reference_file`, `policy_file`, optional `report_directory`, and a `targets` array. Each target carries a `pane`, its canonical SFTP folder `path`, and an optional `connection_generation`. All local paths are absolute.
+
 ### Preview and apply SSH dotfiles
 
 From a connected SSH pane, open **More → Command reference → Apply SSH dotfiles**. The panel starts with the profile's bundle and shell if set. You can also choose a local bundle and Bash, Zsh, or Fish as the target. Zsh accepts an optional startup directory. Select **Review dotfiles changes** to see the account, resolved SFTP home, planned file changes, and any conflicts. Check that the resolved directory is the shell account's home, then select **Apply reviewed dotfiles** on the same connection. A changed bundle or remote startup file requires another review. Applying updates the managed startup files for future shells and leaves the profile's login-sync settings in place.

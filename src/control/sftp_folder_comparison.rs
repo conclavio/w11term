@@ -14,6 +14,8 @@ use crate::{
 use std::{collections::BTreeSet, io, num::NonZeroU64, time::SystemTime};
 use tokio::time::Instant;
 
+mod batch;
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SftpFolderSelection {
@@ -36,6 +38,55 @@ struct LiveFolder {
     side: &'static str,
     generation: u64,
     endpoint: FolderReportEndpoint<'static>,
+}
+
+struct FolderProbe {
+    pane: Pane,
+    selection: SftpFolderSelection,
+    side: &'static str,
+    response: oneshot::Receiver<crate::session::PaneInspection>,
+}
+
+struct DeploymentScan {
+    sha256_paths: Arc<[String]>,
+    scope: Option<FolderComparisonScope>,
+}
+
+impl DeploymentScan {
+    fn new(reference: &FolderInventory, criteria: &Criteria) -> Self {
+        let scope = criteria.inventory_scope();
+        Self {
+            sha256_paths: reference
+                .sha256
+                .keys()
+                .filter(|path| criteria.includes(path))
+                .cloned()
+                .collect(),
+            scope: (!scope.is_full()).then_some(scope),
+        }
+    }
+
+    async fn capture(
+        &self,
+        current: &LiveFolder,
+        cancel: TransferCancel,
+        deadline: Instant,
+    ) -> Result<FolderInventory> {
+        ensure!(!cancel.is_cancelled(), "The deployment check was stopped");
+        ensure!(
+            Instant::now() < deadline,
+            "Timed out before capturing the current folder"
+        );
+        current
+            .capture(
+                self.sha256_paths.clone(),
+                true,
+                self.scope.clone(),
+                cancel,
+                deadline,
+            )
+            .await
+    }
 }
 
 struct CapturedReference {
@@ -162,12 +213,7 @@ impl Registry {
         if let Some(report_file) = &report_file {
             check_output(report_file, "folder comparison report").await?;
         }
-        let (policy, reference) = tokio::task::spawn_blocking(move || {
-            let policy = DeploymentPolicy::new(&policy_file, open_policy(&policy_file)?);
-            Ok::<_, anyhow::Error>((policy, open_saved_reference(reference_file)?))
-        })
-        .await
-        .context("Loading the SFTP deployment check inputs")??;
+        let (policy, reference) = read_deployment_inputs(reference_file, policy_file).await?;
         let (after, current) = self
             .capture_deployment_inventory(
                 &reference.inventory,
@@ -233,20 +279,10 @@ impl Registry {
         cancel: TransferCancel,
     ) -> Result<(FolderInventory, LiveFolder)> {
         ensure!(!cancel.is_cancelled(), "The deployment check was stopped");
-        let paths = reference
-            .sha256
-            .keys()
-            .filter(|path| criteria.includes(path))
-            .cloned()
-            .collect();
+        let scan = DeploymentScan::new(reference, criteria);
         let deadline = comparison_deadline(timeout_seconds)?;
         let current = self.live_folder(current, deadline, "current").await?;
-        ensure!(!cancel.is_cancelled(), "The deployment check was stopped");
-        let scope = criteria.inventory_scope();
-        let scope = (!scope.is_full()).then_some(scope);
-        let after = current
-            .capture(paths, true, scope, cancel.clone(), deadline)
-            .await;
+        let after = scan.capture(&current, cancel.clone(), deadline).await;
         if after.is_err() {
             cancel.cancel();
         }
@@ -259,6 +295,14 @@ impl Registry {
         deadline: Instant,
         side: &'static str,
     ) -> Result<LiveFolder> {
+        self.probe_folder(selection, side)?.resolve(deadline).await
+    }
+
+    fn probe_folder(
+        &self,
+        selection: SftpFolderSelection,
+        side: &'static str,
+    ) -> Result<FolderProbe> {
         ensure!(
             selection
                 .path
@@ -271,6 +315,23 @@ impl Registry {
         pane.input
             .send(Command::ReadModes(reply))
             .with_context(|| format!("The {side} pane is closed"))?;
+        Ok(FolderProbe {
+            pane,
+            selection,
+            side,
+            response,
+        })
+    }
+}
+
+impl FolderProbe {
+    async fn resolve(self, deadline: Instant) -> Result<LiveFolder> {
+        let Self {
+            pane,
+            selection,
+            side,
+            response,
+        } = self;
         let snapshot = tokio::time::timeout_at(deadline, response)
             .await
             .with_context(|| format!("Timed out selecting the {side} SSH connection"))?
@@ -297,6 +358,18 @@ impl Registry {
             },
         })
     }
+}
+
+async fn read_deployment_inputs(
+    reference_file: PathBuf,
+    policy_file: PathBuf,
+) -> Result<(DeploymentPolicy, CapturedReference)> {
+    tokio::task::spawn_blocking(move || {
+        let policy = DeploymentPolicy::new(&policy_file, open_policy(&policy_file)?);
+        Ok((policy, open_saved_reference(reference_file)?))
+    })
+    .await
+    .context("Loading the SFTP deployment check inputs")?
 }
 
 impl LiveFolder {

@@ -110,11 +110,68 @@ try {
 
     $current = (Control @('open','--profile','deployment-ssh','--activate')).pane
     $null = Control @('wait-for-text','--pane',"$current",'--timeout','15','src/trace.rs')
+    $generation = (Control @('inspect','--pane',"$current")).connection_generation
+    $batchPolicy = Join-Path $State 'multi-pane policy.json'
+    $null = & $Cli save-sftp-folder-check-policy --path-prefix config.txt --require-matching-sha256 config.txt --output-file $batchPolicy
+    if ($LASTEXITCODE -ne 0) { throw 'Could not save the batch policy' }
+    $evidenceDirectory = Join-Path $State 'batch evidence'
+    $null = [IO.Directory]::CreateDirectory($evidenceDirectory)
+    $missingPane = 900001
+    $batchArgs = @('check-sftp-deployments','--reference-file',$guiBaseline,'--policy',$batchPolicy,
+        '--current-root',$root,'--current-pane',"$missingPane",'--current-pane',"$before",
+        '--current-pane',"${current}:$generation",'--report-directory',$evidenceDirectory,'--timeout','15')
+    $batch = & $Cli --pid $app.Id @batchArgs | ConvertFrom-Json
+    $targets = $batch.result.targets
+    if ($LASTEXITCODE -ne 2 -or !$batch.ok -or $batch.result.status -cne 'exceeded' -or
+        ($targets.pane -join ',') -cne "$missingPane,$before,$current" -or
+        !$targets[0].error -or $null -ne $targets[0].check -or
+        $targets[1].current.ssh_destination -cne $sourceEndpoint -or $targets[1].check.status -cne 'passed' -or
+        $targets[1].check.required_sha256.matched -ne 1 -or
+        $targets[2].current.connection_generation -ne $generation -or $targets[2].check.status -cne 'exceeded' -or
+        $targets[2].check.required_sha256.mismatched -ne 1) {
+        throw "The batch should preserve order, continue past the missing pane, and report each outcome: $($batch | ConvertTo-Json -Depth 10 -Compress)"
+    }
+    foreach ($row in $targets[1..2]) {
+        if (![IO.File]::Exists($row.report_path) -or [IO.Path]::GetFileName($row.report_path) -cne "pane-$($row.pane).json") {
+            throw 'Each captured pane should have its own evidence file'
+        }
+        $expectedExit = if ($row.check.status -ceq 'passed') { 0 } else { 2 }
+        $replay = & $Cli check-sftp-folder-comparison $row.report_path | ConvertFrom-Json
+        if ($LASTEXITCODE -ne $expectedExit -or $replay.status -cne $row.check.status) {
+            throw 'Each batch report should replay its recorded policy'
+        }
+    }
+    if (Test-Path -LiteralPath (Join-Path $evidenceDirectory "pane-$missingPane.json")) {
+        throw 'The missing pane must not publish evidence'
+    }
+    $collision = & $Cli --pid $app.Id @batchArgs | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $collision.ok -or $collision.error -cnotlike '*already exists*') {
+        throw 'A batch should reject an existing evidence destination before scanning'
+    }
+    $staleGeneration = $generation + 1
+    $stale = & $Cli --pid $app.Id check-sftp-deployments --reference-file $guiBaseline --policy $batchPolicy --current-root $root --current-pane "${current}:$staleGeneration" --timeout 15 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or !$stale.ok -or $stale.result.status -cne 'inconclusive' -or
+        $stale.result.targets[0].error -cnotlike '*connection changed*') {
+        throw 'The batch must reject a stale pane generation without reading that connection'
+    }
+    $metadataPolicy = Join-Path $State 'matching batch policy.json'
+    $null = & $Cli save-sftp-folder-check-policy --path-prefix plain.txt --output-file $metadataPolicy
+    if ($LASTEXITCODE -ne 0) { throw 'Could not save the matching batch policy' }
+    $passArgs = @('check-sftp-deployments','--reference-file',$guiBaseline,'--policy',$metadataPolicy,
+        '--current-root',$root,'--current-pane',"$before",'--current-pane',"$current",'--timeout','15')
+    $passed = & $Cli --pid $app.Id @passArgs | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$passed.ok -or $passed.result.status -cne 'passed' -or
+        ($passed.result.targets.check.status -join ',') -cne 'passed,passed') {
+        throw 'A batch of matching panes should pass'
+    }
+    $repeated = & $Cli --pid $app.Id @passArgs --current-pane "$before" | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $repeated.ok -or $repeated.error -cnotlike '*only be selected once*') {
+        throw 'The batch must reject duplicate panes before scanning'
+    }
     $null = Control @('close-pane','--pane',"$before")
     $null = Wait-Until 'the original baseline pane has closed' {
         -not ((Control @('list')).sessions | Where-Object id -eq $before)
     }
-    $generation = (Control @('inspect','--pane',"$current")).connection_generation
     $comparison = @('compare-sftp-folders','--reference-file',$guiBaseline,'--current-pane',"$current",
         '--current-root',$root,'--current-connection-generation',"$generation")
     $captured = Control ($comparison + @('--output-file',$reportPath))

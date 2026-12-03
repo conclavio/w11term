@@ -431,6 +431,15 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         report_file: Option<PathBuf>,
     },
+    CheckSftpDeployments {
+        reference_file: PathBuf,
+        policy_file: PathBuf,
+        targets: Vec<SftpFolderSelection>,
+        #[serde(default = "sftp_default_timeout")]
+        timeout_seconds: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        report_directory: Option<PathBuf>,
+    },
     SaveSftpFolderReference {
         source: SftpFolderSelection,
         #[serde(default)]
@@ -2106,6 +2115,22 @@ impl Registry {
                 )
                 .await
             }
+            Request::CheckSftpDeployments {
+                reference_file,
+                policy_file,
+                targets,
+                timeout_seconds,
+                report_directory,
+            } => {
+                self.check_sftp_deployments(
+                    reference_file,
+                    policy_file,
+                    targets,
+                    timeout_seconds,
+                    report_directory,
+                )
+                .await
+            }
             Request::SaveSftpFolderReference {
                 source,
                 sha256_paths,
@@ -3033,6 +3058,7 @@ async fn serve(
                         | Request::SshHealthServiceRuns { .. }
                         | Request::CompareSshServiceRuns { .. }
                         | Request::CheckSftpDeployment { .. }
+                        | Request::CheckSftpDeployments { .. }
                         | Request::SshHealthRecord { .. }
                         | Request::SshDescriptorRecord { .. }
                         | Request::SshProcessStorageRecord { .. }
@@ -3489,6 +3515,9 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
             Request::CheckSftpDeployment {
                 timeout_seconds, ..
             } => (*timeout_seconds).clamp(1, 3600) + 15,
+            Request::CheckSftpDeployments {
+                timeout_seconds, ..
+            } => (*timeout_seconds).clamp(1, 3600) + 30,
             Request::WaitForText {
                 timeout_seconds, ..
             }
