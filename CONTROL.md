@@ -1331,6 +1331,17 @@ Repeat `--require-matching-sha256` for exact file paths that need a recorded SHA
 
 The version 1 `w11term-sftp-folder-comparison-check` JSON includes the sources, criteria, changed paths, paths needing inspection, unobserved include prefixes, and required SHA-256 outcomes. Exit code 0 means the check passed. Exit code 2 means at least one limit or requirement was exceeded. Exit code 1 means the evidence was inconclusive or the command failed. Add `--output-file PATH` to write the JSON to a new file and return its path on standard output.
 
+### Reuse a folder comparison policy
+
+Use `save-sftp-folder-check-policy` to write the criteria to a new file. Pass `--policy` on later checks in place of inline criteria. The policy uses the version 1 `w11term-sftp-folder-check-policy` JSON format and holds only the criteria.
+
+```powershell
+w11term-cli save-sftp-folder-check-policy --path-prefix config --exclude-path-prefix config/generated --require-matching-sha256 config/service.toml --current-destination 'ops@deploy.example:22' --output-file .\deployment-policy.json
+w11term-cli check-sftp-folder-comparison .\comparison.json --policy .\deployment-policy.json
+```
+
+Use `--reference-root` and `--current-root` to require exact captured folder paths. Use `--reference-destination` and `--current-destination` to require exact `ssh_destination` labels from a comparison result, including any host-key details present in the label. These options also work in inline checks. A mismatching source fails the check with exit code 2. A required destination absent from the report is inconclusive unless another requirement already fails. Any source issues appear in `source_issues` with their expected and recorded values.
+
 ### Capture a live SFTP folder comparison
 
 Use two folders on open SSH panes in the same w11term process. The panes can be in the background or use the same connection. Use `sftp realpath` on each pane to find the canonical absolute remote paths.

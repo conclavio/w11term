@@ -137,6 +137,10 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
     }
     let (help, command): (&str, OfflineCommand) = match verb.as_str() {
         command_reference::VERB => (command_reference::HELP, command_reference::lookup),
+        sftp_folder_check::SAVE_POLICY_VERB => (
+            sftp_folder_check::SAVE_POLICY_HELP,
+            sftp_folder_check::save_policy,
+        ),
         dotfiles::VERB => (dotfiles::HELP, dotfiles::save),
         dotfiles::INSPECT_VERB => (dotfiles::INSPECT_HELP, dotfiles::inspect),
         dotfiles::COMPARE_VERB => (dotfiles::COMPARE_HELP, dotfiles::compare),

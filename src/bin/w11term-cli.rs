@@ -461,6 +461,7 @@ async fn main() -> ExitCode {
         println!("{}", health::process_storage_history::HELP);
         println!("{}", sftp_folder_capture::HELP);
         println!("{}", sftp_folder_check::HELP);
+        println!("{}", sftp_folder_check::SAVE_POLICY_HELP);
         println!("{}", triage::COMPARE_HELP);
         println!("{}", triage::CHECK_HELP);
         println!("{}", triage::SAVE_SETTINGS_HELP);

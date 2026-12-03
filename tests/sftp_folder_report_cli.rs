@@ -88,12 +88,16 @@ fn sha256_check(current: &str) -> FolderFileCheck {
 }
 
 fn cli(directory: &Path) -> Command {
+    command(directory, "check-sftp-folder-comparison")
+}
+
+fn command(directory: &Path, verb: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_w11term-cli"));
     command
         .current_dir(directory)
         .env("W11TERM_DATA_DIR", directory)
         .env_remove("LOCALAPPDATA")
-        .arg("check-sftp-folder-comparison");
+        .arg(verb);
     command
 }
 
@@ -215,4 +219,179 @@ fn hash_mismatch_exceeds_even_a_larger_budget_and_unknowns_are_inconclusive() {
     assert_eq!(invalid.status.code(), Some(1));
     let error: Value = serde_json::from_slice(&invalid.stderr).unwrap();
     assert_eq!(error["ok"], false);
+}
+
+#[test]
+fn saved_policy_repeats_inline_scope_budget_digest_and_source_requirements() {
+    let temp = tempfile::tempdir().unwrap();
+    let directory = temp.path();
+    fixture(directory);
+    let criteria = [
+        "--path-prefix",
+        "checked",
+        "--exclude-path-prefix",
+        "checked/generated",
+        "--max-changed-paths",
+        "0",
+        "--require-matching-sha256",
+        "checked/same.txt",
+        "--reference-root",
+        "/releases/before",
+        "--current-root",
+        "/releases/current",
+        "--reference-destination",
+        "ops@before.example:22",
+        "--current-destination",
+        "ops@current.example:2200",
+    ];
+    let save = || {
+        command(directory, "save-sftp-folder-check-policy")
+            .args(criteria)
+            .args(["--output-file", "deployment.json"])
+            .output()
+            .unwrap()
+    };
+    let result = save();
+    assert!(result.status.success(), "{result:?}");
+    let receipt: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(receipt["ok"], true);
+    let path = directory.join("deployment.json");
+    let written = fs::read(&path).unwrap();
+    let document: Value = serde_json::from_slice(&written).unwrap();
+    assert_eq!(document["format"], "w11term-sftp-folder-check-policy");
+    assert_eq!(document["schema_version"], 1);
+    assert_eq!(document["criteria"]["current"]["root"], "/releases/current");
+    assert_eq!(save().status.code(), Some(1));
+    assert_eq!(fs::read(&path).unwrap(), written);
+
+    let with_bom = [b"\xef\xbb\xbf".as_slice(), &written].concat();
+    fs::write(&path, with_bom).unwrap();
+    let mut inline_args = vec!["report.json"];
+    inline_args.extend(criteria);
+    let inline = run(directory, &inline_args, 0);
+    let saved = run(
+        directory,
+        &["report.json", "--policy", "deployment.json"],
+        0,
+    );
+    assert_eq!(saved, inline);
+    assert_eq!(saved["required_sha256"]["checked/same.txt"], "match");
+
+    let mut changed_report: Value =
+        serde_json::from_slice(&fs::read(directory.join("report.json")).unwrap()).unwrap();
+    changed_report["current"]["path"] = json!("/releases/unexpected");
+    fs::write(
+        directory.join("other.json"),
+        serde_json::to_vec(&changed_report).unwrap(),
+    )
+    .unwrap();
+    let unexpected = run(directory, &["other.json", "--policy", "deployment.json"], 2);
+    assert_eq!(unexpected["changed_path_count"], 0);
+    assert_eq!(
+        unexpected["source_issues"],
+        json!([{
+            "side": "current",
+            "field": "path",
+            "expected": "/releases/current",
+            "recorded": "/releases/unexpected"
+        }])
+    );
+
+    changed_report["reference"] = json!({"origin": "windows", "path": r"C:\backups\reference"});
+    fs::write(
+        directory.join("other.json"),
+        serde_json::to_vec(&changed_report).unwrap(),
+    )
+    .unwrap();
+    let missing = run(
+        directory,
+        &[
+            "other.json",
+            "--path-prefix",
+            "checked",
+            "--reference-destination",
+            "ops@before.example:22",
+        ],
+        1,
+    );
+    assert_eq!(
+        missing["source_issues"],
+        json!([{
+            "side": "reference",
+            "field": "ssh_destination",
+            "expected": "ops@before.example:22",
+            "recorded": null
+        }])
+    );
+}
+
+#[test]
+fn invalid_policies_and_mixed_inline_criteria_fail_before_publishing_a_check() {
+    let temp = tempfile::tempdir().unwrap();
+    let directory = temp.path();
+    fixture(directory);
+    let file = directory.join("deployment.json");
+    let valid = json!({
+        "format": "w11term-sftp-folder-check-policy",
+        "schema_version": 1,
+        "criteria": {"path_prefixes": ["checked"]}
+    });
+    for (document, message) in [
+        (
+            json!({"schema_version": 2}),
+            "Unsupported folder check policy version",
+        ),
+        (
+            json!({"path_prefixes": ["checked"], "require_matching_sha256": ["config/service.toml"]}),
+            "falls outside the selected scope",
+        ),
+        (
+            json!({"path_prefixes": ["../checked"]}),
+            "relative SFTP path",
+        ),
+        (json!({"max_changed_path": 2}), "unknown field"),
+    ] {
+        let mut invalid = valid.clone();
+        if document.get("schema_version").is_some() {
+            invalid["schema_version"] = document["schema_version"].clone();
+        } else {
+            invalid["criteria"] = document;
+        }
+        fs::write(&file, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        let args = [
+            "report.json",
+            "--policy",
+            "deployment.json",
+            "--output-file",
+            "check.json",
+        ];
+        let result = cli(directory).args(args).output().unwrap();
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        let failure: Value = serde_json::from_slice(&result.stderr).unwrap();
+        assert!(
+            failure["error"].as_str().unwrap().contains(message),
+            "{failure}"
+        );
+        assert!(!directory.join("check.json").exists());
+    }
+
+    fs::write(&file, serde_json::to_vec(&valid).unwrap()).unwrap();
+    let mixed = cli(directory)
+        .args([
+            "report.json",
+            "--policy",
+            "deployment.json",
+            "--max-changed-paths",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(mixed.status.code(), Some(1));
+    let error: Value = serde_json::from_slice(&mixed.stderr).unwrap();
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("Use --policy by itself")
+    );
 }

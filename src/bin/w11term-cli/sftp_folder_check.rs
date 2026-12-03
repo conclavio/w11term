@@ -1,105 +1,30 @@
 use super::offline::write_report;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write,
-    iter, path,
+    path,
     process::ExitCode,
 };
 use w11term::{
     diagnostic_text::ssh_endpoint,
-    sftp::{
-        FolderChange, FolderComparisonReport, FolderOrigin, VerifiedFolderFile,
-        valid_comparison_file_path,
-    },
+    sftp::{FolderChange, FolderComparisonReport, FolderOrigin, VerifiedFolderFile},
 };
 
+#[path = "sftp_folder_check/policy.rs"]
+mod policy;
+use policy::{Criteria, Options, path_prefixes};
+
 pub(super) const VERB: &str = "check-sftp-folder-comparison";
-pub(super) const HELP: &str = "w11term-cli check-sftp-folder-comparison REPORT [--max-changed-paths N] [--path-prefix RELATIVE]... [--exclude-path-prefix RELATIVE]... [--require-matching-sha256 RELATIVE]... [--output-file PATH]";
-
-#[derive(Default, Serialize)]
-struct Criteria<'a> {
-    max_changed_paths: usize,
-    path_prefixes: BTreeSet<&'a str>,
-    exclude_path_prefixes: BTreeSet<&'a str>,
-    require_matching_sha256: BTreeSet<&'a str>,
-}
-
-struct Input<'a> {
-    report: &'a str,
-    output_file: Option<&'a str>,
-    criteria: Criteria<'a>,
-}
-
-impl<'a> Input<'a> {
-    fn parse(args: &'a [String]) -> Result<Self> {
-        let (report, args) = args.split_first().context(HELP)?;
-        let mut output_file = None;
-        let mut max_changed_paths = None;
-        let mut criteria = Criteria::default();
-        let mut args = args.iter().map(String::as_str);
-        while let Some(flag) = args.next() {
-            let value = args
-                .next()
-                .with_context(|| format!("{flag} needs a value"))?;
-            match flag {
-                "--max-changed-paths" => {
-                    ensure!(max_changed_paths.is_none(), "{flag} can only be set once");
-                    max_changed_paths = Some(
-                        value
-                            .parse::<usize>()
-                            .with_context(|| format!("{flag} needs a whole number of paths"))?,
-                    );
-                }
-                "--output-file" => {
-                    ensure!(output_file.is_none(), "{flag} can only be set once");
-                    ensure!(!value.is_empty(), "{flag} needs a path");
-                    output_file = Some(value);
-                }
-                "--path-prefix" | "--exclude-path-prefix" | "--require-matching-sha256" => {
-                    ensure!(
-                        valid_comparison_file_path(value),
-                        "{flag} needs a relative SFTP path"
-                    );
-                    let paths = match flag {
-                        "--path-prefix" => &mut criteria.path_prefixes,
-                        "--exclude-path-prefix" => &mut criteria.exclude_path_prefixes,
-                        _ => &mut criteria.require_matching_sha256,
-                    };
-                    paths.insert(value);
-                }
-                _ => bail!("Unknown option {flag}"),
-            }
-        }
-        criteria.max_changed_paths = max_changed_paths.unwrap_or_default();
-        for path in &criteria.require_matching_sha256 {
-            ensure!(
-                criteria.includes(path),
-                "Required SHA-256 path {path:?} falls outside the selected scope"
-            );
-        }
-        Ok(Self {
-            report,
-            output_file,
-            criteria,
-        })
-    }
-}
-
-impl Criteria<'_> {
-    fn includes(&self, path: &str) -> bool {
-        (self.path_prefixes.is_empty()
-            || path_prefixes(path).any(|prefix| self.path_prefixes.contains(prefix)))
-            && !path_prefixes(path).any(|prefix| self.exclude_path_prefixes.contains(prefix))
-    }
-}
-
-fn path_prefixes(path: &str) -> impl Iterator<Item = &str> {
-    path.match_indices('/')
-        .map(move |(index, _)| &path[..index])
-        .chain(iter::once(path))
-}
+pub(super) const SAVE_POLICY_VERB: &str = "save-sftp-folder-check-policy";
+pub(super) const HELP: &str = concat!(
+    "w11term-cli check-sftp-folder-comparison REPORT [--policy PATH | CRITERIA] [--output-file PATH]\n",
+    "Criteria options are --max-changed-paths N, --path-prefix RELATIVE, --exclude-path-prefix RELATIVE, ",
+    "--require-matching-sha256 RELATIVE, --reference-root PATH, --current-root PATH, ",
+    "--reference-destination LABEL, and --current-destination LABEL.",
+);
+pub(super) const SAVE_POLICY_HELP: &str = "w11term-cli save-sftp-folder-check-policy --output-file PATH [CRITERIA]\nUse the criteria options from check-sftp-folder-comparison --help.";
 
 #[derive(Default)]
 struct Evidence<'a> {
@@ -169,13 +94,23 @@ struct Source<'a> {
 }
 
 #[derive(Serialize)]
+struct SourceIssue<'a> {
+    side: &'static str,
+    field: &'static str,
+    expected: &'a str,
+    recorded: Option<&'a str>,
+}
+
+#[derive(Serialize)]
 struct CheckResult<'a> {
     format: &'static str,
     schema_version: u32,
     status: Status,
-    criteria: &'a Criteria<'a>,
+    criteria: &'a Criteria,
     reference: Source<'a>,
     current: Source<'a>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    source_issues: Vec<SourceIssue<'a>>,
     report_has_matching_file_rows: bool,
     observed_paths: usize,
     changed_path_count: usize,
@@ -185,12 +120,22 @@ struct CheckResult<'a> {
     required_sha256: BTreeMap<&'a str, RequiredSha256>,
 }
 
+pub(super) fn save_policy(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let options = Options::parse(args)?;
+    let output_file = options.output_file.context("Provide --output-file")?;
+    options.validate_for_save()?;
+    write_report(stdout, Some(output_file), |output| options.save(output))
+}
+
 pub(super) fn check(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
-    let input = Input::parse(args)?;
-    let report = FolderComparisonReport::open(&path::absolute(input.report)?)?;
+    let (report, args) = args.split_first().context(HELP)?;
+    let options = Options::parse(args)?;
+    let output_file = options.output_file;
+    let criteria = options.check_criteria()?;
+    let report = FolderComparisonReport::open(&path::absolute(report)?)?;
     let endpoint = ssh_endpoint(&report.ssh.user, &report.ssh.host, report.ssh.port);
-    let result = check_report(&report, &input.criteria, &endpoint);
-    write_report(stdout, input.output_file, |output| {
+    let result = check_report(&report, &criteria, &endpoint);
+    write_report(stdout, output_file, |output| {
         serde_json::to_writer_pretty(&mut *output, &result)?;
         writeln!(output)
     })?;
@@ -199,7 +144,7 @@ pub(super) fn check(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode>
 
 fn check_report<'a>(
     report: &'a FolderComparisonReport,
-    criteria: &'a Criteria<'a>,
+    criteria: &'a Criteria,
     endpoint: &'a str,
 ) -> CheckResult<'a> {
     let comparison = &report.comparison;
@@ -214,7 +159,8 @@ fn check_report<'a>(
         evidence.entry(path).or_default().sha256 = Some(&check.digests);
     }
 
-    let mut unobserved_path_prefixes = criteria.path_prefixes.clone();
+    let mut unobserved_path_prefixes: BTreeSet<_> =
+        criteria.path_prefixes.iter().map(String::as_str).collect();
     let mut changed_paths = Vec::new();
     let mut needs_inspection_paths = Vec::new();
     let mut observed_paths = 0;
@@ -236,7 +182,8 @@ fn check_report<'a>(
     let required_sha256: BTreeMap<_, _> = criteria
         .require_matching_sha256
         .iter()
-        .map(|&path| {
+        .map(|path| {
+            let path = path.as_str();
             let outcome = match report.checks.get(path) {
                 Some(check) if check.digests.contents_match() => RequiredSha256::Match,
                 Some(_) => RequiredSha256::Mismatch,
@@ -256,7 +203,10 @@ fn check_report<'a>(
             (path, outcome)
         })
         .collect();
-    let status = if changed_paths.len() > criteria.max_changed_paths
+    let (reference, current) = observed_sources(report, endpoint);
+    let source_issues = check_sources(&reference, &current, criteria);
+    let status = if source_issues.iter().any(|issue| issue.recorded.is_some())
+        || changed_paths.len() > criteria.max_changed_paths
         || required_sha256.values().any(|result| {
             matches!(
                 result,
@@ -264,7 +214,8 @@ fn check_report<'a>(
             )
         }) {
         Status::Exceeded
-    } else if !needs_inspection_paths.is_empty()
+    } else if !source_issues.is_empty()
+        || !needs_inspection_paths.is_empty()
         || !unobserved_path_prefixes.is_empty()
         || required_sha256
             .values()
@@ -275,33 +226,14 @@ fn check_report<'a>(
         Status::Passed
     };
 
-    let reference_is_remote = comparison.reference_origin == FolderOrigin::Remote;
-    let reference_destination =
-        report.reference_destination.as_deref().or_else(|| {
-            match &comparison.reference_saved_source {
-                Some(source) => source.endpoint.as_deref(),
-                None => reference_is_remote.then_some(endpoint),
-            }
-        });
     CheckResult {
         format: "w11term-sftp-folder-comparison-check",
         schema_version: 1,
         status,
         criteria,
-        reference: Source {
-            origin: if reference_is_remote {
-                "remote"
-            } else {
-                "windows"
-            },
-            path: &comparison.reference_root,
-            ssh_destination: reference_destination,
-        },
-        current: Source {
-            origin: "remote",
-            path: &comparison.current_root,
-            ssh_destination: report.current_destination.as_deref().or(Some(endpoint)),
-        },
+        reference,
+        current,
+        source_issues,
         report_has_matching_file_rows: report.has_matching_file_rows,
         observed_paths,
         changed_path_count: changed_paths.len(),
@@ -310,4 +242,68 @@ fn check_report<'a>(
         unobserved_path_prefixes,
         required_sha256,
     }
+}
+
+fn observed_sources<'a>(
+    report: &'a FolderComparisonReport,
+    endpoint: &'a str,
+) -> (Source<'a>, Source<'a>) {
+    let comparison = &report.comparison;
+    let reference_is_remote = comparison.reference_origin == FolderOrigin::Remote;
+    let reference_destination =
+        report.reference_destination.as_deref().or_else(|| {
+            match &comparison.reference_saved_source {
+                Some(source) => source.endpoint.as_deref(),
+                None => reference_is_remote.then_some(endpoint),
+            }
+        });
+    (
+        Source {
+            origin: if reference_is_remote {
+                "remote"
+            } else {
+                "windows"
+            },
+            path: &comparison.reference_root,
+            ssh_destination: reference_destination,
+        },
+        Source {
+            origin: "remote",
+            path: &comparison.current_root,
+            ssh_destination: report.current_destination.as_deref().or(Some(endpoint)),
+        },
+    )
+}
+
+fn check_sources<'a>(
+    reference: &Source<'a>,
+    current: &Source<'a>,
+    criteria: &'a Criteria,
+) -> Vec<SourceIssue<'a>> {
+    let mut issues = Vec::new();
+    for (side, observed, expected) in [
+        ("reference", reference, &criteria.reference),
+        ("current", current, &criteria.current),
+    ] {
+        for (field, expected, recorded) in [
+            ("path", expected.root.as_deref(), Some(observed.path)),
+            (
+                "ssh_destination",
+                expected.destination.as_deref(),
+                observed.ssh_destination,
+            ),
+        ] {
+            if let Some(expected) = expected
+                && Some(expected) != recorded
+            {
+                issues.push(SourceIssue {
+                    side,
+                    field,
+                    expected,
+                    recorded,
+                });
+            }
+        }
+    }
+    issues
 }
