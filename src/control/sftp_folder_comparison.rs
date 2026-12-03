@@ -6,7 +6,7 @@ use crate::{
         FolderReportEndpoint, Job, Operation, TransferCancel, VerifiedFolderFile,
         compare_folder_inventories,
         folder_check::{Criteria, DeploymentPolicy, evaluate, open_policy},
-        open_folder_reference, valid_comparison_file_path, valid_deployment_timeout,
+        open_folder_reference_with_digest, valid_comparison_file_path, valid_deployment_timeout,
         valid_folder_comparison_root, write_folder_reference,
     },
     ssh::triage::diagnostic_destination,
@@ -99,6 +99,7 @@ struct CapturedReference {
     inventory: FolderInventory,
     destination: Option<String>,
     receipt: Value,
+    archive_sha256: Option<String>,
 }
 
 struct CompletedComparison {
@@ -179,6 +180,7 @@ impl Registry {
                         inventory: before,
                         destination: Some(reference.destination()),
                         receipt: reference.receipt(),
+                        archive_sha256: None,
                     },
                     after,
                     current,
@@ -474,7 +476,7 @@ async fn read_saved_reference(
 }
 
 fn open_saved_reference(file: PathBuf) -> Result<CapturedReference> {
-    let inventory = open_folder_reference(&file)
+    let (inventory, digest) = open_folder_reference_with_digest(&file)
         .with_context(|| format!("Opening folder reference {}", file.display()))?;
     let source = inventory
         .saved_source
@@ -490,6 +492,7 @@ fn open_saved_reference(file: PathBuf) -> Result<CapturedReference> {
         destination: source.endpoint.clone(),
         inventory,
         receipt,
+        archive_sha256: Some(digest),
     })
 }
 

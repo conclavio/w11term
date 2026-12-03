@@ -329,11 +329,15 @@ impl Registry {
         } else {
             Status::Inconclusive
         };
+        let mut reference = batch.reference.receipt.clone();
+        if let Some(digest) = &batch.reference.archive_sha256 {
+            reference["archive_sha256"] = json!(digest);
+        }
         Ok(SftpDeploymentBatch {
             format: "w11term-sftp-deployment-batch",
             schema_version: 1,
             status,
-            reference: batch.reference.receipt.clone(),
+            reference,
             policy: batch.policy.name().to_owned(),
             targets,
         })

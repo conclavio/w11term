@@ -54,7 +54,7 @@ fn valid_policy_name(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SourcePolicy {
     pub root: Option<String>,
@@ -67,7 +67,7 @@ impl SourcePolicy {
     }
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Criteria {
     pub max_changed_paths: usize,

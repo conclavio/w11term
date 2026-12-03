@@ -14,6 +14,11 @@ pub(super) const SUMMARY_HELP: &str = "w11term-cli summarize-sftp-deployment-evi
 pub(super) const EXTRACT_VERB: &str = "extract-sftp-deployment-report";
 pub(super) const EXTRACT_HELP: &str =
     "w11term-cli extract-sftp-deployment-report ZIP --pane ID --output-file PATH";
+pub(super) const COMPARE_VERB: &str = "compare-sftp-deployment-evidence";
+pub(super) const COMPARE_HELP: &str = concat!(
+    "w11term-cli compare-sftp-deployment-evidence BEFORE_ZIP AFTER_ZIP ",
+    "[--changes-only] [--format json|text] [--output-file PATH]"
+);
 
 pub(super) fn stage(
     destination: PathBuf,
@@ -98,4 +103,54 @@ pub(super) fn extract(args: &[String], stdout: &mut dyn Write) -> Result<()> {
         stdout,
         serde_json::json!({ "file": destination, "pane": pane }),
     )
+}
+
+pub(super) fn compare(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let [before, after, flags @ ..] = args else {
+        bail!("{COMPARE_HELP}");
+    };
+    let mut flags = flags.iter();
+    let mut output = None;
+    let mut text = None;
+    let mut changes_only = false;
+    while let Some(flag) = flags.next() {
+        match flag.as_str() {
+            "--changes-only" => {
+                ensure!(!changes_only, "Specify --changes-only only once");
+                changes_only = true;
+            }
+            "--format" => {
+                ensure!(text.is_none(), "Specify --format only once");
+                text = Some(match flags.next().map(String::as_str) {
+                    Some("json") => false,
+                    Some("text") => true,
+                    _ => bail!("--format requires json or text"),
+                });
+            }
+            "--output-file" => {
+                ensure!(output.is_none(), "Specify --output-file only once");
+                output = Some(
+                    flags
+                        .next()
+                        .filter(|path| !path.is_empty())
+                        .context("--output-file requires a path")?
+                        .as_str(),
+                );
+            }
+            _ => bail!("Unknown option {flag} for {COMPARE_VERB}"),
+        }
+    }
+    let report = deployment_evidence::compare::Comparison::open(
+        &path::absolute(before)?,
+        &path::absolute(after)?,
+        changes_only,
+    )?;
+    super::offline::write_report(stdout, output, |output| {
+        if text.unwrap_or(false) {
+            report.write_text(output)
+        } else {
+            serde_json::to_writer_pretty(&mut *output, &report)?;
+            writeln!(output)
+        }
+    })
 }

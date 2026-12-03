@@ -2,7 +2,7 @@
 
 use super::{
     DEPLOYMENT_TARGET_LIMIT, FolderComparisonReport, TransferCancel,
-    folder_check::{Status, evaluate},
+    folder_check::{Criteria, Status, evaluate},
     folder_comparison::REPORT_LIMIT,
     text_preview::read_local_bytes,
     upload_directory::{Source, open_source},
@@ -29,6 +29,8 @@ const MANIFEST: &str = "manifest.json";
 const MANIFEST_LIMIT: u64 = 512 * 1024;
 const ZIP_LIMIT: u64 = DEPLOYMENT_TARGET_LIMIT as u64 * REPORT_LIMIT.bytes + 16 * 1024 * 1024;
 
+pub mod compare;
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeploymentEvidence {
@@ -43,11 +45,13 @@ pub struct DeploymentEvidence {
     pub targets: Vec<Target>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Reference {
     pub path: String,
     pub ssh_destination: Option<String>,
     saved_unix_seconds: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    archive_sha256: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -131,6 +135,12 @@ impl DeploymentEvidence {
             self.format == FORMAT && self.schema_version == VERSION,
             "Unsupported deployment evidence format or version"
         );
+        if let Some(digest) = &self.reference.archive_sha256 {
+            ensure!(
+                super::normalize_sha256(digest)? == *digest,
+                "Invalid saved baseline archive SHA-256"
+            );
+        }
         ensure!(
             (1..=DEPLOYMENT_TARGET_LIMIT).contains(&self.targets.len()),
             "Invalid number of deployment targets"
@@ -417,17 +427,39 @@ impl SavedBundle {
         Ok(Self { evidence, archive })
     }
 
-    fn verify_all(&mut self, cancel: Option<&TransferCancel>) -> Result<()> {
+    fn verify_all(&mut self, cancel: Option<&TransferCancel>) -> Result<Option<Criteria>> {
+        self.verify_all_with(cancel, |_, _| Ok(()))
+    }
+
+    fn verify_all_with(
+        &mut self,
+        cancel: Option<&TransferCancel>,
+        mut observe: impl FnMut(&Target, &FolderComparisonReport) -> Result<()>,
+    ) -> Result<Option<Criteria>> {
+        let mut criteria = None;
         for target in &self.evidence.targets {
             ensure!(
                 !cancel.is_some_and(TransferCancel::is_cancelled),
                 "Stopped opening deployment evidence"
             );
             if target.has_report() {
-                read_verified_report(&mut self.archive, &self.evidence, target)?;
+                let (_, report) = read_verified_report(&mut self.archive, &self.evidence, target)?;
+                observe(target, &report)?;
+                let recorded = report
+                    .deployment_policy
+                    .context("Missing verified deployment policy")?
+                    .criteria;
+                if let Some(first) = &criteria {
+                    ensure!(
+                        first == &recorded,
+                        "Deployment reports use different policy criteria"
+                    );
+                } else {
+                    criteria = Some(recorded);
+                }
             }
         }
-        Ok(())
+        Ok(criteria)
     }
 }
 
@@ -567,6 +599,7 @@ mod tests {
                 path: "/baseline".into(),
                 ssh_destination: None,
                 saved_unix_seconds: 1,
+                archive_sha256: None,
             },
             policy: "policy.json".into(),
             roster: None,

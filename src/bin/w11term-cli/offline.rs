@@ -154,6 +154,10 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             deployment_evidence::EXTRACT_HELP,
             deployment_evidence::extract,
         ),
+        deployment_evidence::COMPARE_VERB => (
+            deployment_evidence::COMPARE_HELP,
+            deployment_evidence::compare,
+        ),
         dotfiles::VERB => (dotfiles::HELP, dotfiles::save),
         dotfiles::INSPECT_VERB => (dotfiles::INSPECT_HELP, dotfiles::inspect),
         dotfiles::COMPARE_VERB => (dotfiles::COMPARE_HELP, dotfiles::compare),

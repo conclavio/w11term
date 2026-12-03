@@ -36,9 +36,18 @@ struct ArchiveEntry<'a> {
 }
 
 pub fn open_folder_reference(path: &Path) -> Result<FolderInventory> {
+    parse_folder_reference(&read_local_bytes(path, &LIMIT)?)
+}
+
+pub(crate) fn open_folder_reference_with_digest(path: &Path) -> Result<(FolderInventory, String)> {
     let bytes = read_local_bytes(path, &LIMIT)?;
+    let inventory = parse_folder_reference(&bytes)?;
+    Ok((inventory, digest_hex(Sha256::new_with_prefix(&bytes))))
+}
+
+fn parse_folder_reference(bytes: &[u8]) -> Result<FolderInventory> {
     let archive: Archive<Vec<(String, ArchiveEntry<'static>)>> =
-        serde_json::from_slice(&bytes).context("Invalid saved folder reference")?;
+        serde_json::from_slice(bytes).context("Invalid saved folder reference")?;
     ensure!(
         archive.format == FORMAT,
         "Unrecognized folder reference format"

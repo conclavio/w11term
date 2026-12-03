@@ -617,6 +617,8 @@ In that review, use **Deployment settings → Save settings…** to reuse the ba
 
 For a portable record of a CLI batch, use `check-sftp-deployments --evidence-bundle` to save the target outcomes and their comparison reports in one ZIP. Choose **Open deployment evidence…** in the command palette to verify the ZIP and review its reports offline. The run time appears in Windows local time. Scripts can verify the same ZIP with `summarize-sftp-deployment-evidence`. [Portable deployment evidence](CONTROL.md#share-deployment-batch-evidence)
 
+Use `compare-sftp-deployment-evidence BEFORE_ZIP AFTER_ZIP --changes-only --format text` to review changes across runs. The comparison pairs exact SSH destinations and folders across pane IDs and checks that the baseline and policy match before classifying regressions or recoveries. [Compare saved deployment runs](CONTROL.md#compare-saved-deployment-runs)
+
 Use `save-sftp-folder-reference` to retain a known-good remote inventory with selected SHA-256 digests. Compare a deployment against the archive with `compare-sftp-folders --reference-file` or open it in Files and choose **Verify SHA-256** on a paired file. [Saved deployment baselines](CONTROL.md#compare-against-a-saved-sftp-folder-baseline)
 
 Choose **Show in drawer** beside a difference with a current remote entry to open its containing folder and select it. The drawer selects symbolic links themselves. If the entry is gone or its type or containing path has changed, the comparison stays open so you can scan again. When the action opens a subfolder, **Back** returns to the folder you compared.

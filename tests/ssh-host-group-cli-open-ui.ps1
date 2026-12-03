@@ -351,6 +351,28 @@ try {
         [FixtureMessages]::GetForegroundWindow() -ne $foreground) {
         throw 'Opening the groups changed the active tab, changed Windows focus, or created panes in another window'
     }
+
+    $westRoot = [IO.Path]::GetDirectoryName([IO.File]::ReadAllText((Join-Path $State 'West-gate')))
+    $eastRoot = [IO.Path]::GetDirectoryName([IO.File]::ReadAllText((Join-Path $State 'East-gate')))
+    $westFile = Join-Path $westRoot 'deployment/verify.txt'
+    $eastFile = Join-Path $eastRoot 'deployment/verify.txt'
+    $baselineTime = [IO.File]::GetLastWriteTimeUtc($westFile)
+    [IO.File]::WriteAllText($westFile, 'new')
+    [IO.File]::WriteAllText($eastFile, 'old')
+    [IO.File]::SetLastWriteTimeUtc($westFile, $baselineTime)
+    [IO.File]::SetLastWriteTimeUtc($eastFile, $baselineTime)
+    foreach ($index in 0..65) {
+        [IO.File]::Delete((Join-Path $eastRoot ('deployment/extra-{0:00}.txt' -f $index)))
+    }
+    $afterBundle = Join-Path $State 'later deployment.zip'
+    $afterArgs = @('check-sftp-deployments','--settings',$cliSettings,'--window',$owner,
+        '--tab',"$($again.tab_id)",'--evidence-bundle',$afterBundle)
+    $after = & $Cli --pid $app.Id @afterArgs | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$after.ok -or ($after.result.targets.check.status -join ',') -cne 'exceeded,passed') {
+        throw 'The later roster should record a West regression and an East recovery'
+    }
+    $laterWest = ($again.members | Where-Object profile -ceq 'West').pane_id
+    $laterEast = ($again.members | Where-Object profile -ceq 'East').pane_id
     foreach ($member in @($opened.members) + @($again.members)) {
         $pane = $sessions | Where-Object id -eq $member.pane_id
         if ($pane.tab_id -ne $member.tab_id -or $pane.label -cne $member.profile) {
@@ -361,6 +383,22 @@ try {
     $null = Wait-Until 'the demo is the only pane before opening evidence' {
         $remaining = @((Control @('list')).sessions)
         $remaining.Count -eq 1 -and $remaining[0].id -eq $initial.id
+    }
+    $comparison = & $Cli compare-sftp-deployment-evidence $copiedBundle $afterBundle --changes-only | ConvertFrom-Json
+    $regressed = $comparison.rows | Where-Object change -ceq 'regressed'
+    $recovered = $comparison.rows | Where-Object change -ceq 'recovered'
+    if ($LASTEXITCODE -ne 0 -or $comparison.baseline_match -cne 'same' -or $comparison.policy_match -cne 'same' -or
+        @($comparison.rows).Count -ne 2 -or $regressed.ssh_destination -cne $westHost.address -or
+        $regressed.before[0].pane -ne $west -or $regressed.after[0].pane -ne $laterWest -or
+        $recovered.ssh_destination -cne $eastHost.address -or
+        $recovered.before[0].pane -ne $east -or $recovered.after[0].pane -ne $laterEast -or
+        $comparison.unidentified.before[0].pane -ne $missingPane) {
+        throw 'The offline comparison must pair verified destinations across pane IDs and keep unknown hosts separate'
+    }
+    $comparisonText = & $Cli compare-sftp-deployment-evidence $copiedBundle $afterBundle --format text
+    if ($LASTEXITCODE -ne 0 -or !($comparisonText -like "Regressed*$($westHost.address)*") -or
+        !($comparisonText -like "Recovered*$($eastHost.address)*")) {
+        throw 'The text report should identify West and East by their recorded destinations'
     }
     Wait-Focus $initial.id
     Run-Palette "Open deployment evidence$ellipsis"

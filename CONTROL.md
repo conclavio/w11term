@@ -1446,6 +1446,16 @@ The summary verifies every bundled report's SHA-256 and replays its recorded pol
 
 In the SSH group deployment review, select **Evidence output → Choose evidence ZIP…** before running the check. Once the archive is saved, choose **Open evidence ZIP** in the results. For an existing archive, choose **Open deployment evidence…** in the command palette. The viewer verifies the bundle before showing its target outcomes in the original order and the completion time in your Windows time zone. Open a pane's captured report to see its findings with the recorded policy, then return to the batch summary. The viewer works offline and reads reports directly from the ZIP.
 
+### Compare saved deployment runs
+
+```powershell
+w11term-cli compare-sftp-deployment-evidence .\before.zip .\after.zip --changes-only --format text
+```
+
+The comparison verifies the reports in both ZIPs and pairs targets by the exact recorded SSH destination and SFTP folder. It includes pane IDs from both runs. A passing check that now exceeds the policy is a regression when both runs recorded the same baseline archive SHA-256 and used the same policy criteria. The reverse is a recovery. Reports with different inputs, older ZIPs without a baseline digest, duplicate destinations for the same folder, and incomplete checks have separate outcomes. A pane whose destination was unavailable is listed with its original run.
+
+JSON is the default format. Use `--format text` for a table, `--changes-only` to omit matching verified check results, and `--output-file PATH` to save the comparison to a new file. Both formats report the original run outcomes. The command exits 0 for a successfully verified comparison.
+
 ### Preview and apply SSH dotfiles
 
 From a connected SSH pane, open **More → Command reference → Apply SSH dotfiles**. The panel starts with the profile's bundle and shell if set. You can also choose a local bundle and Bash, Zsh, or Fish as the target. Zsh accepts an optional startup directory. Select **Review dotfiles changes** to see the account, resolved SFTP home, planned file changes, and any conflicts. Check that the resolved directory is the shell account's home, then select **Apply reviewed dotfiles** on the same connection. A changed bundle or remote startup file requires another review. Applying updates the managed startup files for future shells and leaves the profile's login-sync settings in place.
