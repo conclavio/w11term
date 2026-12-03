@@ -5,8 +5,9 @@ use crate::app::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::borrow::Cow;
-use std::cell::OnceCell;
+use std::cell::{Ref, RefCell};
 use std::fmt::Write as _;
+use std::sync::Weak;
 use w11term::sftp::{FileTail, FileTextMatch, PermissionReview};
 
 const TAIL_POLL_MS: u32 = 1000;
@@ -65,7 +66,40 @@ pub(super) struct EntryPreview {
     saving_snapshot: bool,
     pub(super) cancel: TransferCancel,
     // Terminal output can re-render the window while the user selects text.
-    view: OnceCell<View>,
+    view: PreviewCache,
+}
+
+#[derive(Default)]
+struct PreviewCache {
+    saved: RefCell<Option<CachedPreview>>,
+}
+
+struct CachedPreview {
+    reference: Option<Weak<WindowReference>>,
+    view: View,
+}
+
+impl PreviewCache {
+    fn get_or_init(
+        &self,
+        reference: Option<&Arc<WindowReference>>,
+        build: impl FnOnce() -> View,
+    ) -> Ref<'_, View> {
+        let matches = self.saved.borrow().as_ref().is_some_and(|saved| {
+            saved.reference.as_ref().map(Weak::as_ptr) == reference.map(Arc::as_ptr)
+        });
+        if !matches {
+            self.saved.replace(Some(CachedPreview {
+                reference: reference.map(Arc::downgrade),
+                view: build(),
+            }));
+        }
+        Ref::map(self.saved.borrow(), |saved| &saved.as_ref().unwrap().view)
+    }
+
+    fn take(&mut self) {
+        self.saved.get_mut().take();
+    }
 }
 
 enum Contents {
@@ -169,11 +203,19 @@ pub enum ReferenceAction {
     Clear(u64),
     Open(FileTarget, u64),
     Compare(u64, u64),
+    SetWindow(u64),
+    CompareWindow(u64, Weak<WindowReference>),
+    ClearWindow(Weak<WindowReference>),
 }
 
 pub(super) struct TextReference {
     id: u64,
     path: String,
+    text: Arc<str>,
+}
+
+pub struct WindowReference {
+    label: String,
     text: Arc<str>,
 }
 
@@ -415,6 +457,7 @@ impl EntryPreview {
         files: &FileDrawer,
         ssh: &SshOptions,
         named_profile: bool,
+        window_reference: Option<&Arc<WindowReference>>,
         context: &ViewContext<TerminalApp>,
     ) -> View {
         let generation = files.generation;
@@ -423,8 +466,9 @@ impl EntryPreview {
         }
         let revision = files.listing_revision;
         let picking = files.picking.is_some();
+        let window_reference = window_reference.filter(|_| self.kind == PreviewKind::Text);
         self.view
-            .get_or_init(|| {
+            .get_or_init(window_reference, || {
                 let text_compare = self
                     .comparison
                     .as_ref()
@@ -773,6 +817,16 @@ impl EntryPreview {
                                 .content("Compare with reference"),
                         ));
                     }
+                    fields.push(KeyedView::new(
+                        "window-comparison",
+                        self.window_reference_controls(
+                            pane,
+                            generation,
+                            picking,
+                            window_reference,
+                            context,
+                        ),
+                    ));
                 }
                 if self.checksum_available
                     && !matches!(
@@ -890,6 +944,64 @@ impl EntryPreview {
                     )
             })
             .clone()
+    }
+
+    fn window_reference_controls(
+        &self,
+        pane: u64,
+        generation: u64,
+        picking: bool,
+        reference: Option<&Arc<WindowReference>>,
+        context: &ViewContext<TerminalApp>,
+    ) -> View {
+        let serial = self.serial;
+        let button = |label: &'static str, name: &'static str, action: ReferenceAction| {
+            Button::new()
+                .automation_name(name)
+                .is_enabled(!picking)
+                .on_click(context.callback(move |_| {
+                    Message::Files(FileAction::TextReference(pane, generation, action.clone()))
+                }))
+                .content(label)
+        };
+        let title: View = reference.map_or_else(View::empty, |reference| {
+            TextBlock::new()
+                .text(format!("Window reference  {}", reference.label))
+                .text_wrapping(TextWrapping::Wrap)
+                .into()
+        });
+        let (compare, clear) = reference.map_or_else(
+            || (View::empty(), View::empty()),
+            |reference| {
+                (
+                    button(
+                        "Compare",
+                        "Compare with window reference",
+                        ReferenceAction::CompareWindow(serial, Arc::downgrade(reference)),
+                    ),
+                    button(
+                        "Clear",
+                        "Clear window reference",
+                        ReferenceAction::ClearWindow(Arc::downgrade(reference)),
+                    ),
+                )
+            },
+        );
+        StackPanel::new().spacing(4.0).children((
+            title,
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .children((
+                    button(
+                        "Set as window reference",
+                        "Set as window reference",
+                        ReferenceAction::SetWindow(serial),
+                    ),
+                    compare,
+                    clear,
+                )),
+        ))
     }
 
     fn permissions_controls(
@@ -1092,7 +1204,7 @@ impl FileDrawer {
             status: None,
             saving_snapshot: false,
             cancel: TransferCancel::default(),
-            view: OnceCell::new(),
+            view: PreviewCache::default(),
         });
         Ok((self.dialog_serial, operation))
     }
@@ -1773,7 +1885,10 @@ impl FileDrawer {
                     self.finish_preview(serial, Err(format!("{error:#}")));
                 }
             }
-            ReferenceAction::Open(..) => {}
+            ReferenceAction::Open(..)
+            | ReferenceAction::SetWindow(..)
+            | ReferenceAction::CompareWindow(..)
+            | ReferenceAction::ClearWindow(..) => {}
         }
         Ok(())
     }
@@ -1792,6 +1907,58 @@ impl FileDrawer {
         else {
             return;
         };
+        self.compare_captured_reference(
+            pane,
+            serial,
+            reference.path.clone(),
+            reference.text.clone(),
+            None,
+            context,
+        );
+    }
+
+    pub(super) fn make_window_reference(
+        &self,
+        serial: u64,
+        peer: &BookmarkPeer,
+    ) -> Option<WindowReference> {
+        let (preview, text) = self
+            .ready_preview(serial)
+            .filter(|(preview, _)| self.picking.is_none() && preview.editable())?;
+        let path = self.checked_target_path(&preview.target).ok()?;
+        Some(WindowReference {
+            label: format!("{} · {path}", peer.destination_label()),
+            text: Arc::from(text),
+        })
+    }
+
+    pub(super) fn compare_window_reference(
+        &mut self,
+        pane: u64,
+        serial: u64,
+        before: &WindowReference,
+        peer: &BookmarkPeer,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        self.compare_captured_reference(
+            pane,
+            serial,
+            before.label.clone(),
+            before.text.clone(),
+            Some(peer.destination_label()),
+            context,
+        );
+    }
+
+    fn compare_captured_reference(
+        &mut self,
+        pane: u64,
+        serial: u64,
+        reference: String,
+        before: Arc<str>,
+        endpoint: Option<String>,
+        context: &ComponentContext<TerminalApp>,
+    ) {
         let Some((preview, current)) = self
             .ready_preview(serial)
             .filter(|(preview, _)| self.picking.is_none() && preview.editable())
@@ -1802,10 +1969,12 @@ impl FileDrawer {
             return;
         };
         let files = ComparisonFiles::Remote {
-            reference: reference.path.clone(),
-            current: path,
+            reference,
+            current: match endpoint {
+                Some(peer) => format!("{peer} · {path}"),
+                None => path,
+            },
         };
-        let before = reference.text.clone();
         let after = current.to_owned();
         self.dialog_serial = self.dialog_serial.wrapping_add(1);
         self.start_comparison(

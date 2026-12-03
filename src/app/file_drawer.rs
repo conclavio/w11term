@@ -48,6 +48,7 @@ use folder_batch::{Kind as FolderBatchKind, Origin as FolderBatchOrigin};
 use folder_picker::FolderSource;
 use history::{FolderHistory, HistoryDirection};
 pub use preview::PreviewKind;
+pub(super) use preview::WindowReference;
 pub use sort::SortOrder;
 use transfer_queue::TransferQueue;
 use uploads::DropPreparation;
@@ -1778,6 +1779,7 @@ impl FileDrawer {
         ssh: &SshOptions,
         named_profile: bool,
         export: &text_export::Export,
+        window_reference: Option<&Arc<WindowReference>>,
         context: &ViewContext<TerminalApp>,
     ) -> Option<View> {
         if let Some(editor) = self.editor.as_ref().filter(|e| e.is_open()) {
@@ -1787,7 +1789,7 @@ impl FileDrawer {
             return Some(recent.dialog(recent_copies::connected(pane, self.generation), context));
         }
         if let Some(preview) = &self.preview {
-            return Some(preview.dialog(pane, self, ssh, named_profile, context));
+            return Some(preview.dialog(pane, self, ssh, named_profile, window_reference, context));
         }
         if let Some(space) = &self.folder_report {
             let progress = self
@@ -4066,7 +4068,46 @@ impl TerminalApp {
                 }
                 TextReference(_, generation, action) => {
                     if may_open_dialog && generation == files.generation {
-                        files.reference_action(pane, action, session, context)?;
+                        match action {
+                            preview::ReferenceAction::SetWindow(serial) => {
+                                if let Some(connection) = session.ssh_connection_at(generation)
+                                    && let Some(reference) = files.make_window_reference(
+                                        serial,
+                                        &BookmarkPeer::from_connection(&connection),
+                                    )
+                                {
+                                    self.window_file_reference = Some(Arc::new(reference));
+                                }
+                            }
+                            preview::ReferenceAction::CompareWindow(serial, expected) => {
+                                if let Some(reference) = self
+                                    .window_file_reference
+                                    .as_ref()
+                                    .filter(|reference| expected.as_ptr() == Arc::as_ptr(reference))
+                                    && let Some(connection) = session.ssh_connection_at(generation)
+                                {
+                                    files.compare_window_reference(
+                                        pane,
+                                        serial,
+                                        reference,
+                                        &BookmarkPeer::from_connection(&connection),
+                                        context,
+                                    );
+                                }
+                            }
+                            preview::ReferenceAction::ClearWindow(expected) => {
+                                if self
+                                    .window_file_reference
+                                    .as_ref()
+                                    .is_some_and(|reference| {
+                                        expected.as_ptr() == Arc::as_ptr(reference)
+                                    })
+                                {
+                                    self.window_file_reference = None;
+                                }
+                            }
+                            action => files.reference_action(pane, action, session, context)?,
+                        }
                     }
                 }
                 UseDotfilePreview(_, generation, serial) => {
