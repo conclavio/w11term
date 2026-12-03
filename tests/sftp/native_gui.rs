@@ -8856,7 +8856,7 @@ async fn native_ssh_systemd_controls_require_review_and_report_remote_outcomes()
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "exercises VS Code working-copy recovery and reviewed SSH upload in the native editor"]
 async fn native_sftp_vscode_recovers_working_copy_and_uploads_only_the_reviewed_snapshot() {
-    let (Source::Ssh(ssh), remote, channels, server) = fixture_connections(false, 2).await else {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_connections(false, 3).await else {
         unreachable!()
     };
     fs::write(remote.path().join("posix-rename-version"), "1").unwrap();
@@ -8869,7 +8869,7 @@ async fn native_sftp_vscode_recovers_working_copy_and_uploads_only_the_reviewed_
     let original = "\u{feff}#!/bin/sh\r\nold command\nlast\r\n";
     let current = "\u{feff}#!/bin/sh\r\nold command\nlatest remote ending\r\n";
     let refreshed = "\u{feff}#!/bin/sh\r\nold command\nnewer remote ending\r\n";
-    let expected = "\u{feff}#!/bin/sh\r\noffline correction\nnewer remote ending\r\n";
+    let expected = "\u{feff}#!/bin/sh\r\nold command\nserver ending after deployment\r\n";
     fs::write(&remote_path, original).unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(
@@ -8894,6 +8894,6 @@ async fn native_sftp_vscode_recovers_working_copy_and_uploads_only_the_reviewed_
         fs::read(remote.path().join("recovery destination/restored [雪].sh")).unwrap(),
         reviewed
     );
-    assert_eq!(channels.load(Ordering::Relaxed), 4);
+    assert_eq!(channels.load(Ordering::Relaxed), 6);
     server.abort();
 }

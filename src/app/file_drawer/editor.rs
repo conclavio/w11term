@@ -14,6 +14,7 @@ pub(super) struct Editor {
     parent: String,
     name: String,
     original: Option<String>,
+    peer: Option<BookmarkPeer>,
     draft: TextDraft,
     open: bool,
     // Each opening gets new callbacks; a delayed Closed from the old dialog is inert.
@@ -22,6 +23,7 @@ pub(super) struct Editor {
     working_copy: Option<PathBuf>,
     work_pending: Option<EditorWork>,
     sftp_pending: bool,
+    keep_deployed_copy: bool,
     status: String,
     input: DraftInput,
 }
@@ -55,7 +57,10 @@ pub enum Action {
     RecoverCode,
     SelectCodeCopy(Arc<vscode::Catalog>, usize),
     BrowseCodeCopy,
+    ImportCodeCopy,
     ReviewCode,
+    SaveReviewLocally,
+    KeepDeployedCopy(bool),
     UploadCode,
     ChooseConflict(Arc<MergePlan>, usize, Side),
     VisitConflict(Arc<MergePlan>, usize),
@@ -74,6 +79,7 @@ pub(super) struct Save {
     parent: String,
     name: String,
     new_file: bool,
+    pub(super) deployment: Option<Arc<vscode::deployment::Prepared>>,
 }
 
 pub(super) struct Refresh {
@@ -100,7 +106,7 @@ impl Editor {
 
     pub(super) fn stash(&mut self) {
         self.open = false;
-        if !matches!(self.mode, Mode::Resolve(_)) {
+        if !matches!(self.mode, Mode::Review(_) | Mode::Resolve(_)) {
             self.mode = if self.working_copy.is_some() {
                 Mode::External
             } else {
@@ -166,6 +172,7 @@ impl Editor {
                 parent: self.parent.clone(),
                 name: name.clone(),
                 new_file,
+                deployment: None,
             },
             operation,
         ))
@@ -276,10 +283,14 @@ impl Editor {
         let connection = session
             .ssh_connection_at(self.generation)
             .context("The SSH connection changed. Reopen the remote file to continue.")?;
+        self.recovery_for(&BookmarkPeer::from_connection(&connection), original)
+    }
+
+    fn recovery_for(&self, peer: &BookmarkPeer, original: &str) -> Result<vscode::Recovery> {
         let path = entry_path(&self.parent, &self.name)?;
         vscode::Recovery::new(
             &w11term::keys::data_dir()?,
-            &BookmarkPeer::from_connection(&connection),
+            peer,
             &path,
             &self.name,
             original,
@@ -440,18 +451,49 @@ impl Editor {
                     .text_wrapping(TextWrapping::Wrap),
             ));
         }
+        if let Mode::Review(review) = &self.mode
+            && self.peer.is_some()
+        {
+            fields.push(KeyedView::new(
+                "keep-deployed-copy",
+                CheckBox::new()
+                    .automation_name("Keep deployed version")
+                    .is_checked(self.keep_deployed_copy)
+                    .is_enabled(available && self.generation == generation && review.changed)
+                    .on_is_checked_changed(
+                        context.callback(move |keep| message(Action::KeepDeployedCopy(keep))),
+                    )
+                    .content("Keep deployed version"),
+            ));
+        }
         if self.original.is_some() && matches!(self.mode, Mode::Edit | Mode::Review(_)) {
             fields.push(KeyedView::new(
                 "refresh",
-                HyperlinkButton::new()
-                    .automation_name("Refresh and merge…")
-                    .is_enabled(
-                        available
-                            && self.generation == generation
-                            && (self.input.ready() || matches!(self.mode, Mode::Review(_))),
-                    )
-                    .on_click(context.callback(move |_| message(Action::Refresh)))
-                    .content("Refresh and merge…"),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .children((
+                        HyperlinkButton::new()
+                            .automation_name("Refresh and merge…")
+                            .is_enabled(
+                                available
+                                    && self.generation == generation
+                                    && (self.input.ready() || matches!(self.mode, Mode::Review(_))),
+                            )
+                            .on_click(context.callback(move |_| message(Action::Refresh)))
+                            .content("Refresh and merge…"),
+                        if let Mode::Review(review) = &self.mode {
+                            HyperlinkButton::new()
+                                .automation_name("Save review locally")
+                                .is_enabled(available && self.peer.is_some() && review.changed)
+                                .on_click(
+                                    context.callback(move |_| message(Action::SaveReviewLocally)),
+                                )
+                                .content("Save review locally")
+                        } else {
+                            View::empty()
+                        },
+                    )),
             ));
         }
         let filename = match &self.mode {
@@ -526,6 +568,7 @@ impl Editor {
                         Action::ReviewCode,
                     ),
                     button("Browse…", can_read, Action::BrowseCodeCopy),
+                    button("Import local version…", can_read, Action::ImportCodeCopy),
                     button("Back to editor", available, Action::Back),
                 ]
             }
@@ -607,7 +650,7 @@ impl FileDrawer {
         )
     }
 
-    pub(super) fn start_editor(&mut self, serial: u64) {
+    pub(super) fn start_editor(&mut self, serial: u64, peer: Option<BookmarkPeer>) {
         if self.editor.is_some() {
             return;
         }
@@ -615,7 +658,7 @@ impl FileDrawer {
             return;
         };
         let (parent, name) = target.into_location();
-        self.open_editor(parent, name, Some(original));
+        self.open_editor(parent, name, Some(original), peer);
     }
 
     pub(super) fn can_start_new_editor(&self, revision: u64) -> bool {
@@ -634,17 +677,23 @@ impl FileDrawer {
             && let Some(parent) = self.directory.clone()
         {
             self.end_filter_edit();
-            self.open_editor(parent, String::new(), None);
+            self.open_editor(parent, String::new(), None, None);
         }
     }
 
-    pub(super) fn open_editor(&mut self, parent: String, name: String, original: Option<String>) {
+    pub(super) fn open_editor(
+        &mut self,
+        parent: String,
+        name: String,
+        original: Option<String>,
+        peer: Option<BookmarkPeer>,
+    ) {
         let draft = TextDraft::new(original.as_deref().unwrap_or_default());
-        self.open_editor_with_draft(parent, name, original, draft);
+        self.open_editor_with_draft(parent, name, original, draft, peer);
     }
 
     pub(super) fn open_recovered_editor(&mut self, parent: String, text: &str) {
-        self.open_editor_with_draft(parent, String::new(), None, TextDraft::new(text));
+        self.open_editor_with_draft(parent, String::new(), None, TextDraft::new(text), None);
     }
 
     fn open_editor_with_draft(
@@ -653,6 +702,7 @@ impl FileDrawer {
         name: String,
         original: Option<String>,
         draft: TextDraft,
+        peer: Option<BookmarkPeer>,
     ) {
         self.dialog_serial = self.dialog_serial.wrapping_add(1);
         self.editor = Some(Editor {
@@ -663,11 +713,13 @@ impl FileDrawer {
             name,
             draft,
             original,
+            peer,
             open: true,
             mode: Mode::Edit,
             working_copy: None,
             work_pending: None,
             sftp_pending: false,
+            keep_deployed_copy: false,
             status: String::new(),
             input: DraftInput::default(),
         });
@@ -685,15 +737,22 @@ impl FileDrawer {
         }
     }
 
+    pub(super) fn wants_deployment_record(&self, serial: u64) -> bool {
+        self.editor
+            .as_ref()
+            .is_some_and(|editor| editor.serial == serial && editor.keep_deployed_copy)
+    }
+
     pub(super) fn open_recent_ssh_editor(
         &mut self,
         parent: &str,
         name: &str,
         update: vscode::Update,
+        peer: BookmarkPeer,
     ) -> bool {
         match update {
             vscode::Update::Refreshed { current, review } => {
-                self.open_editor(parent.into(), name.into(), Some(current));
+                self.open_editor(parent.into(), name.into(), Some(current), Some(peer));
                 let editor = self.editor.as_mut().expect("opened the SSH editor");
                 editor.status = if review.merged && review.changed {
                     "Merged changes against the current remote file."
@@ -704,7 +763,12 @@ impl FileDrawer {
                 editor.mode = Mode::Review(review);
             }
             vscode::Update::Conflicts { current, plan } => {
-                self.open_editor(parent.into(), name.into(), Some(current.clone()));
+                self.open_editor(
+                    parent.into(),
+                    name.into(),
+                    Some(current.clone()),
+                    Some(peer),
+                );
                 self.editor
                     .as_mut()
                     .expect("opened the SSH editor")
@@ -746,6 +810,9 @@ impl FileDrawer {
                 editor.input.edit(&mut editor.draft, text);
             }
             Action::Text(_) => {}
+            Action::KeepDeployedCopy(keep) if matches!(editor.mode, Mode::Review(_)) => {
+                editor.keep_deployed_copy = keep;
+            }
             Action::SaveAs
                 if matches!(editor.mode, Mode::Edit)
                     && editor.original.is_some()
@@ -831,6 +898,9 @@ impl FileDrawer {
             | Action::OpenCode
             | Action::RecoverCode
             | Action::BrowseCodeCopy
+            | Action::ImportCodeCopy
+            | Action::SaveReviewLocally
+            | Action::KeepDeployedCopy(_)
             | Action::ReviewResolved
             | Action::ReviewCode => {}
         }
@@ -857,6 +927,27 @@ impl FileDrawer {
             return;
         };
         let request: Box<dyn FnOnce() -> Result<vscode::Update> + Send> = match action {
+            Action::UploadCode
+                if editor.keep_deployed_copy && editor.generation == self.generation =>
+            {
+                if self.pending.is_some() || self.parsing {
+                    editor.status = "Wait for the current SFTP request to finish.".into();
+                    return;
+                }
+                let (Mode::Review(review), Some(peer)) = (&editor.mode, &editor.peer) else {
+                    return;
+                };
+                if !review.changed {
+                    return;
+                }
+                let recovery = editor.recovery_for(peer, original);
+                let text = review.draft.contents();
+                Box::new(move || {
+                    recovery?
+                        .prepare_deployment(&text)
+                        .map(|copy| vscode::Update::DeploymentPrepared(Arc::new(copy)))
+                })
+            }
             Action::OpenCode if matches!(editor.mode, Mode::External) => {
                 let Some(path) = editor.working_copy.clone() else {
                     return;
@@ -896,6 +987,22 @@ impl FileDrawer {
                     .context("Window is not ready");
                 Box::new(move || recovery?.pick(owner?))
             }
+            Action::ImportCodeCopy
+                if matches!(editor.mode, Mode::Recovery { .. })
+                    && editor.generation == self.generation =>
+            {
+                let recovery = editor.recovery(session, original);
+                let owner = crate::input::window()
+                    .map(|window| window.0 as usize)
+                    .context("Window is not ready");
+                Box::new(move || {
+                    let recovery = recovery?;
+                    let Some(text) = vscode::pick_import_text(owner?)? else {
+                        return Ok(vscode::Update::Cancelled);
+                    };
+                    recovery.import(&text)
+                })
+            }
             Action::ReviewCode if matches!(editor.mode, Mode::External) => {
                 let Some(copy) = editor.working_copy.clone() else {
                     return;
@@ -905,6 +1012,7 @@ impl FileDrawer {
                 Box::new(move || {
                     let review = vscode::Review::read(&copy, base, &original)?;
                     Ok(vscode::Update::Reviewed {
+                        can_reopen: vscode::deployment::confirmed_draft(&copy)?.is_none(),
                         copy,
                         review: Arc::new(review),
                     })
@@ -929,6 +1037,21 @@ impl FileDrawer {
                 let recovery = editor.recovery(session, original);
                 Box::new(move || recovery?.review(path))
             }
+            Action::SaveReviewLocally => {
+                let (Mode::Review(review), Some(peer)) = (&editor.mode, &editor.peer) else {
+                    return;
+                };
+                if !review.changed {
+                    return;
+                }
+                let recovery = editor.recovery_for(peer, original);
+                let text = review.draft.contents();
+                Box::new(move || {
+                    recovery?
+                        .save_local_copy(&text)
+                        .map(vscode::Update::SavedReview)
+                })
+            }
             Action::ReviewResolved if editor.generation == self.generation => {
                 let Mode::Resolve(resolution) = &editor.mode else {
                     return;
@@ -951,11 +1074,15 @@ impl FileDrawer {
         let status = match action {
             Action::RecoverCode => "Finding saved working copies…",
             Action::BrowseCodeCopy => "Choosing a local working copy…",
+            Action::ImportCodeCopy => "Importing a local version…",
+            Action::SaveReviewLocally => "Saving the reviewed copy locally…",
+            Action::UploadCode => "Saving a local copy before uploading…",
             Action::ReviewCode => "Reviewing saved changes…",
             Action::ReviewResolved => "Reviewing the resolved draft…",
             _ => "Opening the local working copy…",
         };
-        let generation = matches!(action, Action::ReviewResolved).then_some(editor.generation);
+        let generation = matches!(action, Action::ReviewResolved | Action::UploadCode)
+            .then_some(editor.generation);
         editor.start_work(pane, generation, status, request, context);
     }
 
@@ -1051,22 +1178,20 @@ impl FileDrawer {
         id: u64,
         ticket: Arc<()>,
         result: Result<vscode::Update, String>,
-    ) {
-        let Some(editor) = self.editor.as_mut().filter(|editor| {
+    ) -> Option<(Save, Operation)> {
+        let editor = self.editor.as_mut().filter(|editor| {
             editor.id == id
                 && editor
                     .work_pending
                     .as_ref()
                     .is_some_and(|pending| Arc::ptr_eq(&pending.ticket, &ticket))
-        }) else {
-            return;
-        };
+        })?;
         let pending = editor.work_pending.take().unwrap();
         if pending
             .generation
             .is_some_and(|generation| generation != self.generation)
         {
-            return;
+            return None;
         }
         editor.input.invalidate();
         match result {
@@ -1084,11 +1209,13 @@ impl FileDrawer {
                 }
                 editor.status.clear();
             }
-            Ok(vscode::Update::Reviewed { copy, review }) => {
+            Ok(vscode::Update::Reviewed {
+                copy,
+                review,
+                can_reopen,
+            }) => {
                 editor.status.clear();
-                // The saved copy still belongs to its earlier baseline.
-                // A merged review must not reopen it as a current draft.
-                editor.working_copy = (!review.merged).then_some(copy);
+                editor.working_copy = (can_reopen && !review.merged).then_some(copy);
                 if editor.open {
                     if review.merged && review.changed {
                         editor.status = "Merged changes against the current remote file.".into();
@@ -1101,6 +1228,22 @@ impl FileDrawer {
             Ok(vscode::Update::Refreshed { current, review }) => {
                 editor.accept_refresh(current, review);
             }
+            Ok(vscode::Update::SavedReview(path)) => {
+                editor.status = format!("Saved reviewed copy to {}", path.display());
+            }
+            Ok(vscode::Update::DeploymentPrepared(copy)) => {
+                if self.pending.is_some() || self.parsing {
+                    editor.status = "The copy was saved locally. Wait for the current SFTP request before uploading.".into();
+                    return None;
+                }
+                match editor.prepare_save(self.generation, false) {
+                    Ok((mut save, operation)) => {
+                        save.deployment = Some(copy);
+                        return Some((save, operation));
+                    }
+                    Err(error) => editor.failed(format!("{error:#}")),
+                }
+            }
             Ok(vscode::Update::Conflicts { current, plan }) => {
                 if editor.generation == self.generation {
                     editor.start_resolution(current, plan);
@@ -1109,6 +1252,7 @@ impl FileDrawer {
             Ok(vscode::Update::Cancelled) => editor.status.clear(),
             Err(error) => editor.status = error,
         }
+        None
     }
 
     pub(super) fn finish_save(
@@ -1117,17 +1261,27 @@ impl FileDrawer {
         result: Result<Value, String>,
     ) -> Option<(String, String)> {
         let editor = self.editor.as_mut().filter(|e| e.id == save.id)?;
-        if let Err(error) = result {
-            if !editor.open {
-                self.status = format!(
-                    "Could not save {}. Resume draft to review: {error}",
-                    save.name
-                );
+        let reply = match result {
+            Ok(reply) => reply,
+            Err(error) => {
+                if !editor.open {
+                    self.status = format!(
+                        "Could not save {}. Resume draft to review: {error}",
+                        save.name
+                    );
+                }
+                editor.failed(error);
+                return None;
             }
-            editor.failed(error);
-            return None;
-        }
+        };
         self.status = save.success();
+        if let Some(error) = reply["deployment_record_error"].as_str() {
+            self.status.push_str(&format!(
+                ". The local copy was kept but could not be marked deployed. {error}"
+            ));
+        } else if save.deployment.is_some() {
+            self.status.push_str(". Deployed version recorded.");
+        }
         self.editor = None;
         (save.new_file && self.open && self.directory.as_ref() == Some(&save.parent))
             .then_some((save.parent, save.name))
@@ -1152,6 +1306,21 @@ impl FileDrawer {
         editor.sftp_pending = false;
         editor.stash();
         Some(editor)
+    }
+
+    pub(super) fn submit_editor_save(
+        &mut self,
+        pane: u64,
+        session: &Session,
+        save: Save,
+        operation: Operation,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        if let Err(error) = self.job(pane, session, operation, Step::SaveText(save), context)
+            && let Some(editor) = &mut self.editor
+        {
+            editor.failed(format!("{error:#}"));
+        }
     }
 }
 
@@ -1191,7 +1360,7 @@ mod tests {
             .begin_preview(FileTarget::Listed(entry), PreviewKind::Text)
             .unwrap();
         files.finish_preview(preview, Ok(json!({"text":ORIGINAL})));
-        files.start_editor(preview);
+        files.start_editor(preview, None);
         let serial = files.editor.as_ref().unwrap().serial;
         files.editor_action(serial, Action::Mounted);
         (files, serial)
@@ -1350,7 +1519,7 @@ mod tests {
             review: Arc::new(vscode::Review::merge(ORIGINAL, latest, ORIGINAL)?),
         };
         files.generation = 8;
-        files.finish_editor_work(id, ticket, Ok(update));
+        assert!(files.finish_editor_work(id, ticket, Ok(update)).is_none());
         let editor = files.editor.as_ref().unwrap();
         assert_eq!(editor.original.as_deref(), Some(ORIGINAL));
         assert_eq!(editor.draft.contents(), ORIGINAL);
@@ -1382,6 +1551,58 @@ mod tests {
         files.editor_action(latest, Action::ConfirmDiscard);
         files.editor_action(latest, Action::Discard);
         assert!(files.editor.is_none());
+    }
+
+    #[test]
+    fn closing_and_reconnecting_preserve_the_review_and_its_verified_destination() -> Result<()> {
+        let mut files = FileDrawer {
+            generation: 7,
+            open: true,
+            ..Default::default()
+        };
+        let peer: BookmarkPeer = serde_json::from_value(json!({
+            "host": "original.test",
+            "user": "alice",
+            "port": 2222,
+            "fingerprint": "SHA256:original",
+        }))?;
+        let reviewed = "\u{feff}reviewed first\r\nsecond\n";
+        let review = Arc::new(vscode::Review::snapshot(ORIGINAL, reviewed)?);
+        assert!(files.open_recent_ssh_editor(
+            "/test",
+            "draft.txt",
+            vscode::Update::Refreshed {
+                current: ORIGINAL.into(),
+                review: review.clone()
+            },
+            peer.clone(),
+        ));
+        let serial = files.editor.as_ref().unwrap().serial;
+        files.editor_action(serial, Action::Close);
+        files.resume_editor(serial);
+        let editor = files.editor.as_ref().unwrap();
+        let resumed = editor.serial;
+        assert!(matches!(&editor.mode, Mode::Review(current) if Arc::ptr_eq(current, &review)));
+
+        files.observe_connection(8);
+        files.resume_editor(resumed);
+        let editor = files.editor.as_ref().unwrap();
+        assert!(
+            matches!(&editor.mode, Mode::Review(current) if current.draft.contents() == reviewed)
+        );
+        assert_eq!(editor.original.as_deref(), Some(ORIGINAL));
+        assert_eq!(editor.peer.as_ref(), Some(&peer));
+        let resumed = editor.serial;
+        assert!(files.editor_action(resumed, Action::UploadCode).is_none());
+        assert!(
+            files
+                .editor
+                .as_ref()
+                .unwrap()
+                .status
+                .contains("SSH connection changed")
+        );
+        Ok(())
     }
 
     #[test]

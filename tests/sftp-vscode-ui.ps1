@@ -19,6 +19,15 @@ $notes = 'notes.txt'
 $listItem = [System.Windows.Automation.ControlType]::ListItem
 $selectionItem = [System.Windows.Automation.SelectionItemPattern]::Pattern
 
+function Read-CodeTrace {
+    # The test launcher can overwrite the trace while UI Automation polls it.
+    try {
+        $stream = [IO.File]::Open($trace, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    } catch [IO.FileNotFoundException] { return }
+    $reader = [IO.StreamReader]::new($stream)
+    try { $reader.ReadToEnd() } finally { $reader.Dispose() }
+}
+
 function Click-Work([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
         $item = Find-Element $Name $button
@@ -72,21 +81,18 @@ function Open-LocalCopies {
     Click-Work ('Local copies' + [char]0x2026)
 }
 
-function Review-NamedVersion {
-    $checkbox = Wait-Until 'named version search mode' {
-        Find-Element 'Named versions' ([System.Windows.Automation.ControlType]::CheckBox)
-    }
-    $checkbox.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
-    $filter = Wait-Until 'the named version search input' {
-        Find-Element 'Filter named versions' ([System.Windows.Automation.ControlType]::Edit)
+function Review-Version([ValidateSet('Named','Archived')][string]$Mode = 'Named') {
+    Select-NativeComboItem 'Saved copy view' "$Mode versions" -Close
+    $filter = Wait-Until "the $Mode version search input" {
+        Find-Element "Filter $($Mode.ToLowerInvariant()) versions" ([System.Windows.Automation.ControlType]::Edit)
     }
     $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue(
         ('^/shell bef ' + [char]0x96ea)
     )
     $byType = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $listItem)
-    $item = Wait-Until 'the named version and its remote path are among the results' {
-        $list = Find-Element 'Named version results' ([System.Windows.Automation.ControlType]::List)
+    $item = Wait-Until "the $Mode version and its remote path are among the results" {
+        $list = Find-Element "$Mode version results" ([System.Windows.Automation.ControlType]::List)
         if ($list) {
             $first = $list.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $byType)
             if ($first -and $first.Current.Name.StartsWith("$versionName $dot /shell directory/$name")) {
@@ -113,6 +119,25 @@ function Browse-WorkingCopy([string]$Path) {
     $null = Wait-Until 'choose the saved local working copy' { [FixtureDialog]::ClickButton($picker, 1) }
 }
 
+function Complete-LocalVersionImport([string]$Path) {
+    $picker = Wait-OwnedDialog 'Import local version'
+    Enter-OpenDialogPath $picker $Path
+    $null = Wait-Until 'import the selected local file' { [FixtureDialog]::ClickButton($picker, 1) }
+}
+
+function Click-VersionAction([string]$Name) {
+    $toggle = Wait-Until 'version actions can be expanded' {
+        $item = Find-Element 'Version actions'
+        if ($item -and $item.Current.IsEnabled) {
+            $item.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+        }
+    }
+    if ($toggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) {
+        $toggle.Toggle()
+    }
+    Click-Work $Name
+}
+
 function WorkingCopy-Label([string]$Path) {
     $modified = [IO.File]::GetLastWriteTime($Path).ToString('yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
     $size = (Get-Item -LiteralPath $Path).Length
@@ -129,19 +154,34 @@ function Select-WorkingCopy([string]$Path, [switch]$Stale) {
     }
 }
 
-function Export-WorkingCopy([string]$Copy, [string]$Exported, [switch]$CheckCancel) {
-    $save = "Save local copy $copy as"
-    Click-Work $save
+function Find-CopyExportAction([string]$Copy) {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $buttons = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+    $prefix = 'Save local copy '
+    $suffix = ' as'
+    foreach ($action in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons)) {
+        $label = $action.Current.Name
+        if ($label.StartsWith($prefix, [StringComparison]::Ordinal) -and
+            $label.EndsWith($suffix, [StringComparison]::Ordinal) -and $action.Current.IsEnabled) {
+            # Windows can spell the indexed working copy and the enumerated file differently.
+            $source = $label.Substring($prefix.Length, $label.Length - $prefix.Length - $suffix.Length)
+            if ([FixtureDialog]::SameFile($Copy, $source)) { return $action }
+        }
+    }
+}
+
+function Export-WorkingCopy([string]$Copy, [string]$Exported, [switch]$CheckCancel, [string]$ExpectedBase64) {
+    Invoke-Button (Wait-Until "the enabled Save as action for $Copy" { Find-CopyExportAction $Copy })
     $exportDialog = Wait-OwnedDialog 'Save local editor copy'
     if ($CheckCancel) {
         Enter-OpenDialogPath $exportDialog $exported
         $null = Wait-Until 'cancel the local export' { [FixtureDialog]::ClickButton($exportDialog, 2) }
         $null = Wait-Until 'the cancelled export releases the save action' {
-            $action = Find-Element $save $button
-            !(Find-OwnedDialog 'Save local editor copy') -and $action -and $action.Current.IsEnabled
+            !(Find-OwnedDialog 'Save local editor copy') -and (Find-CopyExportAction $Copy)
         }
         if ([IO.File]::Exists($exported)) { throw 'Cancelling created a destination file' }
-        Click-Work $save
+        Invoke-Button (Find-CopyExportAction $Copy)
         $exportDialog = Wait-OwnedDialog 'Save local editor copy'
     }
     $null = Wait-Until 'enter the new path using the local working filename as the suggestion' {
@@ -168,8 +208,10 @@ function Export-WorkingCopy([string]$Copy, [string]$Exported, [switch]$CheckCanc
         $visible = [FixtureDialog]::DescribeWindows($app.Id)
         throw "$_ Destination [$exported] exists [$exists]. Last status [$($observed.Status)]. Windows [$visible]."
     }
-    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($exported)) -cne
-        [Convert]::ToBase64String([IO.File]::ReadAllBytes($copy))) {
+    if (!$PSBoundParameters.ContainsKey('ExpectedBase64')) {
+        $ExpectedBase64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($copy))
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($exported)) -cne $ExpectedBase64) {
         throw 'The exported copy differs from the selected saved version'
     }
 }
@@ -192,21 +234,48 @@ try {
     Open-RemoteEditor $notes
     Click-Work 'Open in VS Code'
     $notesCopy = Wait-Until 'the second remote path has its own saved copy' {
-        if (Test-Path -LiteralPath $trace) {
-            $path = [IO.File]::ReadAllText($trace)
-            if ([IO.Path]::GetFileName($path) -ceq $notes -and [IO.File]::Exists($path)) { $path }
-        }
+        $path = Read-CodeTrace
+        if ([IO.Path]::GetFileName($path) -ceq $notes -and [IO.File]::Exists($path)) { $path }
     }
     Click-Work 'Back to editor'
     Click-Work ('Discard draft' + [char]0x2026)
     Click-Work 'Discard draft'
     Open-RemoteEditor
+    $connectedSource = Join-Path $State 'existing Windows file.txt'
+    $connectedText = ([char]0xfeff).ToString() + "#!/bin/sh`r`nconnected import from Windows`nlast`r`n"
+    $connectedBytes = $utf8.GetBytes($connectedText)
+    [IO.File]::WriteAllBytes($connectedSource, $connectedBytes)
+    Click-Work ('Recover VS Code copy' + [char]0x2026)
+    $null = Wait-Until 'the initial recovery list has no copy of this remote file' {
+        Find-Element 'No saved VS Code copies found for this file.'
+    }
+    Click-Work ('Import local version' + [char]0x2026)
+    Complete-LocalVersionImport $connectedSource
+    $connectedImport = Wait-Until 'the existing Windows file opens in SSH review as a new copy' {
+        if (Text-In 'Reviewed text differences' 'connected import from Windows') {
+            $local = Find-Element 'VS Code working copy'
+            if ($local) {
+                $path = $local.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+                if ([IO.File]::Exists($path)) { $path }
+            }
+        }
+    }
+    $connected64 = [Convert]::ToBase64String($connectedBytes)
+    if ($connectedImport -ceq $connectedSource -or [IO.Path]::GetFileName($connectedImport) -cne $name -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($connectedImport)) -cne $connected64 -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($connectedSource)) -cne $connected64 -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $original64 -or
+        (Read-CodeTrace) -cne $notesCopy) {
+        throw 'Connected import changed the source or remote file, lost the draft bytes, or launched VS Code'
+    }
+    Click-Work 'Use in editor'
+    Click-Work ('Discard draft' + [char]0x2026)
+    Click-Work 'Discard draft'
+    Open-RemoteEditor
     Click-Work 'Open in VS Code'
     $copy = Wait-Until 'the VS Code launcher received a local working file' {
-        if (Test-Path -LiteralPath $trace) {
-            $path = [IO.File]::ReadAllText($trace)
-            if ($path -cne $notesCopy -and (Test-Path -LiteralPath $path -PathType Leaf)) { $path }
-        }
+        $path = Read-CodeTrace
+        if ($path -cne $notesCopy -and [IO.File]::Exists($path)) { $path }
     }
     if (![IO.Path]::GetFileName($copy).Equals($name) -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($copy)) -cne $original64) {
         throw 'The working copy lost the remote name or original bytes'
@@ -221,8 +290,8 @@ try {
     Click-Work 'Use in editor'
     Click-Work 'Open in VS Code'
     $other = Wait-Until 'the second VS Code handoff creates a distinct copy' {
-        $path = [IO.File]::ReadAllText($trace)
-        if ($path -cne $copy -and (Test-Path -LiteralPath $path -PathType Leaf)) { $path }
+        $path = Read-CodeTrace
+        if ($path -cne $copy -and [IO.File]::Exists($path)) { $path }
     }
     $newerText = ([char]0xfeff).ToString() + "#!/bin/sh`r`ndifferent newer edit`nlast`r`n"
     [IO.File]::WriteAllText($other, $newerText, $utf8)
@@ -269,11 +338,44 @@ try {
         (Text-In 'Local working-copy differences' "Removed line 2 $dot old command") -and
             (Text-In 'Local working-copy differences' "Added line 2 $dot reviewed command")
     }
+    $copyBytes = [IO.File]::ReadAllBytes($copy)
+    $otherBytes = [IO.File]::ReadAllBytes($other)
+    $copyTime = [IO.File]::GetLastWriteTimeUtc($copy)
+    $otherTime = [IO.File]::GetLastWriteTimeUtc($other)
+    [IO.File]::WriteAllText($copy, "#!/bin/sh`nsaved while review was open`nlast`n", $utf8)
     Select-NativeComboItem 'Compare against' (WorkingCopy-Label $other) -Close
-    $null = Wait-Until 'offline draft comparison shows the other version as the baseline' {
+    $null = Wait-Until 'switching the baseline preserves the reviewed selection' {
         (Text-In 'Local working-copy differences' "Removed line 2 $dot different newer edit") -and
             (Text-In 'Local working-copy differences' "Added line 2 $dot reviewed command") -and
-            !(Text-In 'Local working-copy differences' 'old command')
+            !(Text-In 'Local working-copy differences' 'saved while review was open')
+    }
+    [IO.File]::WriteAllText($other, "#!/bin/sh`nnew comparison save`nlast`n", $utf8)
+    Click-Work 'Refresh review'
+    $null = Wait-Until 'an explicit refresh adopts both saved versions' {
+        if (!(Find-Element 'Refreshed the review from the saved files.')) { return }
+        $picker = Find-Element 'Compare against' ([System.Windows.Automation.ControlType]::ComboBox)
+        if (!$picker) { return }
+        $selectedBaseline = $picker.GetCurrentPattern(
+            [System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+        ($selectedBaseline -and $selectedBaseline.Current.Name -ceq (WorkingCopy-Label $other)) -and
+            (Text-In 'Local working-copy differences' 'new comparison save') -and
+            (Text-In 'Local working-copy differences' 'saved while review was open')
+    }
+    [IO.File]::WriteAllBytes($other, [byte[]](65, 0, 66))
+    Click-Work 'Refresh review'
+    $null = Wait-Until 'a failed refresh keeps the previous pair visible' {
+        (Text-In 'Local working-copy differences' 'new comparison save') -and
+            (Text-In 'Local working-copy differences' 'saved while review was open') -and
+            ((Get-NativeTextLabels) -like 'Could not refresh the review. The previous snapshot is still shown.*')
+    }
+    [IO.File]::WriteAllBytes($copy, $copyBytes)
+    [IO.File]::WriteAllBytes($other, $otherBytes)
+    [IO.File]::SetLastWriteTimeUtc($copy, $copyTime)
+    [IO.File]::SetLastWriteTimeUtc($other, $otherTime)
+    Click-Work 'Refresh review'
+    $null = Wait-Until 'refresh returns to the restored files' {
+        (Text-In 'Local working-copy differences' "Removed line 2 $dot different newer edit") -and
+            (Text-In 'Local working-copy differences' "Added line 2 $dot reviewed command")
     }
     Select-NativeComboItem 'Compare against' 'Original SSH file' -Close
     $null = Wait-Until 'the comparison switches back to the captured SSH original' {
@@ -289,16 +391,45 @@ try {
     Export-WorkingCopy $copy (Join-Path $State 'offline working copy.sh')
     Click-Work "Open local copy $copy in VS Code"
     $null = Wait-Until 'the offline action opens the registered local file' {
-        [IO.File]::ReadAllText($trace) -ceq $copy
+        ((Read-CodeTrace) -ceq $copy) -and
+            (Find-Element 'Opened in VS Code. Choose Refresh review after saving.')
     }
     $copyBeforeMerge = [IO.File]::ReadAllText($copy)
     $otherBeforeMerge = [IO.File]::ReadAllText($other)
     Select-NativeComboItem 'Compare against' (WorkingCopy-Label $other) -Close
+    try {
+        $null = Wait-Until 'the two versions finish comparing before they change on disk' {
+            (Text-In 'Local working-copy differences' "Removed line 2 $dot different newer edit") -and
+                (Text-In 'Local working-copy differences' "Added line 2 $dot reviewed command")
+        }
+    } catch {
+        $labels = (Get-NativeTextLabels) -join ' | '
+        $picker = Find-Element 'Compare against' ([System.Windows.Automation.ControlType]::ComboBox)
+        $choice = if ($picker) {
+            $picker.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection() |
+                ForEach-Object { $_.Current.Name }
+        }
+        $diff = Find-Element 'Local working-copy differences'
+        $displayed = if ($diff) {
+            $diff.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(512)
+        }
+        throw "$_ Selected baseline [$choice]. GUI labels [$labels]. Diff [$displayed]."
+    }
+    [IO.File]::WriteAllText($copy, 'unreviewed selected edit', $utf8)
+    [IO.File]::WriteAllText($other, 'unreviewed comparison edit', $utf8)
     Click-Work ('Merge these copies' + [char]0x2026)
-    $null = Wait-Until 'the offline resolver shows both as local copies' {
+    $null = Wait-Until 'the offline resolver uses the two snapshots that were compared' {
         (Text-In 'Selected copy conflict text' 'reviewed command') -and
             (Text-In 'Comparison copy conflict text' 'different newer edit')
     }
+    if ([IO.File]::ReadAllText($copy) -cne 'unreviewed selected edit' -or
+        [IO.File]::ReadAllText($other) -cne 'unreviewed comparison edit') {
+        throw 'Planning the merge changed an input file'
+    }
+    [IO.File]::WriteAllBytes($copy, $copyBytes)
+    [IO.File]::WriteAllBytes($other, $otherBytes)
+    [IO.File]::SetLastWriteTimeUtc($copy, $copyTime)
+    [IO.File]::SetLastWriteTimeUtc($other, $otherTime)
     $reviewMerge = Find-Element 'Review merged copy' $button
     if (!$reviewMerge -or $reviewMerge.Current.IsEnabled) {
         throw 'The review action was enabled before choosing a conflict version'
@@ -365,7 +496,7 @@ try {
     }
     $versionName = 'Before deploy [' + [char]0x96ea + ']'
     $versionLabel = $versionName + ' ' + $dot + ' ' + (WorkingCopy-Label $editedCopy)
-    Click-Work ('Name version' + [char]0x2026)
+    Click-VersionAction ('Name version' + [char]0x2026)
     $nameField = Wait-Until 'offline version name input' {
         Find-Element 'Version name' ([System.Windows.Automation.ControlType]::Edit)
     }
@@ -380,9 +511,59 @@ try {
     }
     Click-Work 'Back to local copies'
     Click-Work 'Back to saved files'
-    Review-NamedVersion
+    Review-Version
     $null = Wait-Until 'named search opens the exact version directly' {
         Text-In 'Local working-copy differences' "Added line 2 $dot offline correction"
+    }
+    Click-VersionAction 'Archive version'
+    $null = Wait-Until 'the version leaves active named results' {
+        (Find-Element 'Version archived. Find it under Archived versions.') -and
+            (Find-Element 'No matching named versions.')
+    }
+    Review-Version Archived
+    $null = Wait-Until 'the archived copy still has its name and original diff' {
+        (Find-Element $versionLabel) -and
+            (Text-In 'Local working-copy differences' "Added line 2 $dot offline correction")
+    }
+    Click-VersionAction 'Return to active copies'
+    $null = Wait-Until 'the returned version leaves the archive' {
+        (Find-Element 'Version returned to active copies.') -and
+            (Find-Element 'No matching archived versions.')
+    }
+    Review-Version
+    $null = Wait-Until 'the returned version is discoverable again' {
+        Text-In 'Local working-copy differences' "Added line 2 $dot offline correction"
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($editedCopy)) -cne
+        [Convert]::ToBase64String($expectedBytes)) {
+        throw 'Archiving or returning the version changed the saved bytes'
+    }
+    Click-VersionAction ('Import local version' + [char]0x2026)
+    $importPicker = Wait-OwnedDialog 'Import local version'
+    $null = Wait-Until 'cancel the local import' { [FixtureDialog]::ClickButton($importPicker, 2) }
+    $null = Wait-Until 'cancelling keeps the original saved version in review' {
+        $action = Find-Element ('Import local version' + [char]0x2026) $button
+        $action -and $action.Current.IsEnabled -and
+            (Text-In 'Local working-copy differences' "Added line 2 $dot offline correction")
+    }
+    $offlineSource = Join-Path $State 'offline Windows file.txt'
+    $offlineText = ([char]0xfeff).ToString() + "#!/bin/sh`r`nimported while disconnected`nlast`r`n"
+    $offlineBytes = $utf8.GetBytes($offlineText)
+    [IO.File]::WriteAllBytes($offlineSource, $offlineBytes)
+    Click-VersionAction ('Import local version' + [char]0x2026)
+    Complete-LocalVersionImport $offlineSource
+    $offlineImport = Wait-NewWorkingCopy 'Imported local version to '
+    $null = Wait-Until 'offline import uses the selected version captured SSH original' {
+        (Text-In 'Local working-copy differences' "Removed line 2 $dot old command") -and
+            (Text-In 'Local working-copy differences' "Added line 2 $dot imported while disconnected")
+    }
+    $offline64 = [Convert]::ToBase64String($offlineBytes)
+    if ($offlineImport -ceq $editedCopy -or $offlineImport -ceq $offlineSource -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($offlineImport)) -cne $offline64 -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($offlineSource)) -cne $offline64 -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($editedCopy)) -cne
+            [Convert]::ToBase64String($expectedBytes)) {
+        throw 'Offline import changed a source file or failed to preserve its bytes in the new draft'
     }
     Click-Work 'Close saved copies'
     $shortcut = @{ RetryAt = [DateTime]::MinValue }
@@ -496,7 +677,9 @@ try {
     Open-LocalCopies
     $null = Wait-Until 'the reconnected picker lists the drafts saved and edited offline' {
         (Find-Element "Review local copy $mergedCopy" $button) -and
-            (Find-Element "Review local copy $editedCopy" $button)
+            (Find-Element "Review local copy $editedCopy" $button) -and
+            (Find-Element "Review local copy $connectedImport" $button) -and
+            (Find-Element "Review local copy $offlineImport" $button)
     }
     Click-Work "Review local copy $copy"
     $dot = [char]0xb7
@@ -512,9 +695,10 @@ try {
     }
     Select-NativeComboItem 'Compare against' 'Original SSH file' -Close
     Export-WorkingCopy $copy (Join-Path $State 'recovered copy.sh') -CheckCancel
+    [IO.File]::Delete($trace)
     Click-Work "Open local copy $copy in VS Code"
     $null = Wait-Until 'the original local copy reopens even though the remote file is absent' {
-        [IO.File]::ReadAllText($trace) -ceq $copy
+        (Read-CodeTrace) -ceq $copy
     }
     Click-Work 'Back to local copies'
     Click-Work "Review local copy $other"
@@ -530,7 +714,7 @@ try {
     }
     Click-Work "Open local copy $other in VS Code"
     $null = Wait-Until 'the next local copy reopens independently' {
-        [IO.File]::ReadAllText($trace) -ceq $other
+        (Read-CodeTrace) -ceq $other
     }
     if ([IO.File]::Exists($remote) -or [IO.File]::ReadAllText($wire) -cne $wireBefore) {
         throw 'Using a local working copy contacted the remote file'
@@ -644,14 +828,16 @@ try {
 
     Click-Work 'Close editor'
     Click-Work 'Resume draft'
-    $null = Wait-Until 'resuming a dismissed merge returns to the current remote draft' {
-        (Find-Element ('Recover VS Code copy' + [char]0x2026) $button) -and
-            !(Find-Element 'Review saved changes' $button)
+    $null = Wait-Until 'resuming a dismissed merge restores the frozen review' {
+        (Find-Element 'Upload reviewed changes' $button) -and
+            (Text-In 'Reviewed text differences' 'reviewed command') -and
+            !(Text-In 'Reviewed text differences' 'different newer edit')
     }
+    Click-Work 'Use in editor'
     Click-Work ('Discard draft' + [char]0x2026)
     Click-Work 'Discard draft'
     Run-Palette ('Find saved SFTP copies' + [char]0x2026)
-    Review-NamedVersion
+    Review-Version
     $null = Wait-Until 'the working copy created offline is ready for SSH review' {
         Text-In 'Local working-copy differences' 'offline correction'
     }
@@ -668,12 +854,17 @@ try {
     }
 
     [IO.File]::WriteAllBytes($remote, $refreshed)
+    (Wait-CheckBox 'Keep deployed version' Off).Toggle()
+    $null = Wait-CheckBox 'Keep deployed version' On
     Click-Work 'Upload reviewed changes'
     $null = Wait-Until 'the conflict is shown in the still-open review' {
         (Editor-Status) -like '*changed*' -and (Text-In 'Reviewed text differences' 'offline correction')
     }
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $refreshed64) {
         throw 'The conflict check overwrote another edit'
+    }
+    if (Get-ChildItem -LiteralPath (Join-Path $env:W11TERM_DATA_DIR 'editor-work') -Filter 'deployed.json' -Recurse -File) {
+        throw 'A rejected upload was marked deployed'
     }
 
     [IO.File]::WriteAllText($copy, "#!/bin/sh`nlater unscreened edit`nlast`n", $utf8)
@@ -689,13 +880,121 @@ try {
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $refreshed64) {
         throw 'Refreshing the review modified the remote file'
     }
+    $wireBeforeSaveReview = [IO.File]::ReadAllText($wire)
+    Invoke-Button (Wait-Until 'the local save action for the refreshed review' {
+        $action = Find-Element 'Save review locally'
+        if ($action -and $action.Current.IsEnabled) { $action }
+    })
+    $savedReview = Wait-NewWorkingCopy 'Saved reviewed copy to '
+    $reviewedBytes = [IO.File]::ReadAllBytes($savedReview)
+    $savedText = $utf8.GetString($reviewedBytes)
+    $savedBytes = [Convert]::ToBase64String($reviewedBytes)
+    $draftFolder = [IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($savedReview))
+    $savedOriginal = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $draftFolder 'original.txt')))
+    if ($savedReview -ceq $editedCopy -or !$savedText.Contains('offline correction') -or
+        !$savedText.Contains('newer remote ending') -or $savedText.Contains('unscreened') -or
+        $savedOriginal -cne $refreshed64 -or
+        [IO.File]::ReadAllText($wire) -cne $wireBeforeSaveReview -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $refreshed64) {
+        throw 'Saving the review must preserve its exact draft and current original on Windows without using SFTP'
+    }
+    Close-FixtureApp $app
+    $app = $null
+    $app = Start-EditorFixture 'gui-review-saved.log'
+    $window = Wait-InputWindow
+    Wait-EditorConnection
+    Run-Palette ('Find saved SFTP copies' + [char]0x2026)
+    Open-LocalCopies
+    Click-Work "Review local copy $savedReview"
+    $null = Wait-Until 'the saved review is registered and compared to the captured SSH version after a restart' {
+        (Text-In 'Local working-copy differences' 'offline correction') -and
+            !(Text-In 'Local working-copy differences' 'newer remote ending')
+    }
+    Click-Work ('Review on SSH' + [char]0x2026)
+    $null = Wait-Until 'the saved review is ready for approval against the unchanged remote file' {
+        (Editor-Status) -like 'Reviewing the saved copy*' -and
+            (Text-In 'Reviewed text differences' 'offline correction')
+    }
+    (Wait-CheckBox 'Keep deployed version' Off).Toggle()
+    $null = Wait-CheckBox 'Keep deployed version' On
     Click-Work 'Upload reviewed changes'
     $null = Wait-Until 'explicit upload commits the reviewed snapshot' {
-        $text = [IO.File]::ReadAllText($remote)
-        $text.Contains('offline correction') -and $text.Contains('newer remote ending') -and !$text.Contains('unscreened')
+        ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -ceq $savedBytes) -and
+            !(Find-Element 'Close editor' $button)
+    }
+    $deployment = @(Get-ChildItem -LiteralPath (Join-Path $env:W11TERM_DATA_DIR 'editor-work') -Filter 'deployed.json' -Recurse -File)
+    if ($deployment.Count -ne 1) {
+        throw 'The successful upload did not create exactly one deployment receipt'
+    }
+    $deployedFolder = $deployment[0].DirectoryName
+    $deployedWork = Join-Path (Join-Path $deployedFolder 'work') $name
+    [IO.File]::WriteAllText($deployedWork, 'the mutable copy changed after the deployment', $utf8)
+    Run-Palette ('Find saved SFTP copies' + [char]0x2026)
+    Select-NativeComboItem 'Saved copy view' 'Deployed versions' -Close
+    $null = Wait-Until 'the acknowledged upload appears in the deployed versions view' {
+        Find-Element "/shell directory/$name" $listItem
+    }
+    Click-Work ('Review version' + [char]0x2026)
+    $null = Wait-Until 'the deployed version is reviewed from the local library' {
+        (Text-In 'Local working-copy differences' "Added line 2 $dot offline correction") -and
+            !(Text-In 'Local working-copy differences' 'the mutable copy changed')
+    }
+    Export-WorkingCopy $deployedWork (Join-Path $State 'deployed export.sh') -ExpectedBase64 $savedBytes
+    $wireBeforeRollback = [IO.File]::ReadAllText($wire)
+    Click-VersionAction 'Create rollback version'
+    $rollback = Wait-NewWorkingCopy 'Saved rollback copy to '
+    $rollbackOriginal = Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($rollback))) 'original.txt'
+    if ($rollback -ceq $deployedWork -or
+        [IO.File]::ReadAllText($deployedWork) -cne 'the mutable copy changed after the deployment' -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($rollback)) -cne $refreshed64 -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($rollbackOriginal)) -cne $savedBytes -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $savedBytes -or
+        [IO.File]::ReadAllText($wire) -cne $wireBeforeRollback) {
+        throw 'A rollback must register the reversed review locally without writing either source or SSH'
+    }
+    $null = Wait-Until 'the rollback reverses the exact reviewed change' {
+        (Text-In 'Local working-copy differences' "Removed line 2 $dot offline correction") -and
+            (Text-In 'Local working-copy differences' "Added line 2 $dot old command")
+    }
+    Click-Work 'Back to local copies'
+    Click-Work "Review local copy $rollback"
+    $null = Wait-Until 'the reopened rollback identifies the saved baseline' {
+        $picker = Find-Element 'Compare against' ([System.Windows.Automation.ControlType]::ComboBox)
+        if (!$picker) { return }
+        $selection = $picker.GetCurrentPattern(
+            [System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+        $selection -and $selection.Current.Name -ceq 'Version to roll back'
+    }
+    $liveAfterDeploy = $savedText.Replace('newer remote ending', 'server ending after deployment')
+    $liveAfterDeployBytes = $utf8.GetBytes($liveAfterDeploy)
+    [IO.File]::WriteAllBytes($remote, $liveAfterDeployBytes)
+    Click-Work ('Review on SSH' + [char]0x2026)
+    $null = Wait-Until 'SSH rollback review preserves an independent change after deployment' {
+        (Editor-Status) -like 'Merged changes*' -and
+            (Text-In 'Reviewed text differences' "Removed line 2 $dot offline correction") -and
+            (Text-In 'Reviewed text differences' "Added line 2 $dot old command") -and
+            !(Text-In 'Reviewed text differences' 'server ending after deployment')
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne
+        [Convert]::ToBase64String($liveAfterDeployBytes)) {
+        throw 'Reviewing the rollback modified the remote file'
+    }
+    $expectedRollback = $liveAfterDeploy.Replace('offline correction', 'old command')
+    Click-Work 'Upload reviewed changes'
+    $null = Wait-Until 'the approved rollback reverses the deployment and keeps the newer remote edit' {
+        ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -ceq
+            [Convert]::ToBase64String($utf8.GetBytes($expectedRollback))) -and
+            !(Find-Element 'Close editor' $button)
     }
 } catch {
-    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
+    $details = foreach ($log in 'gui.log','gui-offline.log','gui-restarted.log','gui-review-saved.log','data/startup.log') {
+        $path = Join-Path $State $log
+        if (Test-Path -LiteralPath $path) {
+            "$log"
+            Get-Content -LiteralPath $path -Tail 16
+        }
+    }
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)$($details -join [char]10)"
 } finally {
     if ($app) { Close-FixtureApp $app }
 }

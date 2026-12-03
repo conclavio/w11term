@@ -2464,14 +2464,14 @@ mod tests {
         drawer.finish_preview(preview, Ok(json!({"text": "original"})));
 
         drawer.search.as_mut().unwrap().serial = 5;
-        drawer.start_editor(preview);
+        drawer.start_editor(preview, None);
         assert!(drawer.editor.is_none());
         drawer.close_preview(preview);
         let (preview, _) = drawer
             .begin_preview(FileTarget::Search(5, hit), PreviewKind::Text)
             .unwrap();
         drawer.finish_preview(preview, Ok(json!({"text": "original"})));
-        drawer.start_editor(preview);
+        drawer.start_editor(preview, None);
         let serial = drawer.dialog_serial;
         drawer.editor_action(serial, editor::Action::Mounted);
         drawer.editor_action(serial, editor::Action::Text("edited".into()));

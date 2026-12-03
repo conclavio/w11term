@@ -75,12 +75,20 @@ pub(in crate::app) fn plan_file_merge(
     let current = remote.strip_prefix(BOM).unwrap_or(remote);
     let local = saved.strip_prefix(BOM).unwrap_or(saved);
     let mut plan = MergePlan::default();
-    if local == base || local == current {
-        plan.push(remote);
-        return Ok(plan);
-    }
-    if remote.starts_with(BOM) {
+    // Merge the BOM independently so a formatting-only change can be
+    // applied without undoing unrelated text edits.
+    let local_changed_bom = saved.starts_with(BOM) != original.starts_with(BOM);
+    let use_bom = if local_changed_bom {
+        saved.starts_with(BOM)
+    } else {
+        remote.starts_with(BOM)
+    };
+    if use_bom {
         plan.push("\u{feff}");
+    }
+    if local == base || local == current {
+        plan.push(current);
+        return Ok(plan);
     }
     if current == base {
         plan.push(local);

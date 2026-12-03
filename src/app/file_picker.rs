@@ -24,6 +24,7 @@ pub(super) enum Purpose {
     CompareLocalFile,
     CompareLocalFolder,
     RecoverEditorCopy(PathBuf),
+    ImportEditorCopy,
     SaveEditorCopy(String),
     SshConfig(PathBuf),
     DotfilesBundle(PathBuf),
@@ -344,6 +345,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::CompareLocalFile
                 | Purpose::CompareLocalFolder
                 | Purpose::RecoverEditorCopy(_)
+                | Purpose::ImportEditorCopy
                 | Purpose::OpenRecording
                 | Purpose::OpenDiagnostic { .. }
                 | Purpose::OpenLogTimelineSources(_)
@@ -977,6 +979,12 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 dialog.SetTitle(w!("Recover VS Code working copy"))?;
                 options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 local_folder(&dialog, &directory);
+                None
+            }
+            Purpose::ImportEditorCopy => {
+                dialog.SetTitle(w!("Import local version"))?;
+                dialog.SetOkButtonLabel(w!("Import"))?;
+                options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 None
             }
             Purpose::SshConfig(current) => {

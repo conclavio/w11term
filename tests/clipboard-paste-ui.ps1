@@ -93,6 +93,30 @@ function Terminal-Marker([string]$Text) {
 function Click([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" { $b = Find-Element $Name $button; if ($b -and $b.Current.IsEnabled) { $b } })
 }
+function Get-PasteMenuAction([string]$Name) {
+    $lastInvoke = [Diagnostics.Stopwatch]::new()
+    Wait-Until "'$Name' in the Clipboard submenu" {
+        try {
+            $item = Find-Element $Name $menu -Visible
+            if ($item -and $item.Current.IsEnabled) { return $item }
+            $clipboard = Find-Element 'Clipboard' $menu -Visible
+            if ($clipboard) {
+                $expand = $clipboard.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+                if ($expand.Current.ExpandCollapseState -eq 'Collapsed') { $expand.Expand() }
+            } elseif (!(Find-Element 'Settings' $menu -Visible) -and
+                (!$lastInvoke.IsRunning -or $lastInvoke.ElapsedMilliseconds -ge 500)) {
+                # WinUI can report the old menu hidden before its close animation releases the trigger.
+                $trigger = Find-Element 'Tab menu' $button -Visible
+                if ($trigger -and $trigger.Current.IsEnabled) {
+                    $lastInvoke.Restart()
+                    Invoke-Button $trigger
+                }
+            }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
 function Start-Paste([string]$Route) {
     if ($realClipboard) {
         $null = Wait-Until "the fixture window to own foreground before $Route paste" {
@@ -108,9 +132,10 @@ function Start-Paste([string]$Route) {
     }
     $raw = $Route -in 'Raw','CtrlAltV'
     $name = if ($raw) { 'Paste raw (no bracketed paste)' } else { 'Paste' }
-    Invoke-Button (Get-NativeMenuAction 'Tab menu' $name -Submenu 'Clipboard' -VisibleItem)
+    Invoke-Button (Get-PasteMenuAction $name)
     $null = Wait-Until 'the paste flyout closes' {
-        !(Find-Element $name $menu -Visible) -and !(Find-Element 'Clipboard' $menu -Visible)
+        !(Find-Element $name $menu -Visible) -and !(Find-Element 'Clipboard' $menu -Visible) -and
+            !(Find-Element 'Settings' $menu -Visible)
     }
 }
 function Wait-Prompt([string]$Primary, [string]$Reason) {

@@ -547,15 +547,27 @@ If the remote file was removed, renamed, or has become unreadable, choose **Loca
 
 When several versions exist, use **Compare against** to choose a different saved copy as the baseline. Removed lines come from that baseline and added lines come from the selected version. Switch back to **Original SSH file** to see the changes since handoff. This comparison is also available in offline recovery.
 
-Choose **Merge these copies…** when both were made from the same captured SSH original. Independent line edits combine automatically. For overlaps, choose the selected or comparison copy for each conflict and review the result. **Save merged copy** creates a third working copy in the library, using the original file's BOM and line-ending format. Both source copies stay available.
+After saving in VS Code, choose **Refresh review** to load the latest bytes of the selected copy and any comparison copy. A failed refresh keeps the previous review visible.
+
+Choose **Merge these copies…** when both were made from the same captured SSH original. The merge uses the two snapshots shown in the comparison. Independent line edits combine automatically. For overlaps, choose the selected or comparison copy for each conflict and review the result. **Save merged copy** creates a third working copy in the library, using the original file's BOM and line-ending format. Both source copies stay available.
 
 Choose **Edit copy…** to make a change in w11term, including in offline recovery. **Save as new copy** adds another version to the library and opens its review. The editor preserves the selected copy's UTF-8 BOM and line endings and asks before discarding unsaved edits from the picker.
 
-Choose **Name version…** to give a saved copy a name such as “Before deploy.” The name appears beside its timestamp and size in the local library and the comparison chooser. Save a blank name to clear it. Enable **Named versions** in the saved-copy picker to search by version name, remote path, or SSH destination. Choose **Review version…** to open the exact copy.
+Choose **Version actions → Name version…** to give a saved copy a name such as “Before deploy.” The name appears beside its timestamp and size in the local library and the comparison chooser. Save a blank name to clear it. Select **Named versions** under **Saved copy view** to search by version name, remote path, or SSH destination. Choose **Review version…** to open the exact copy.
+
+Choose **Version actions → Import local version…** from an active copy to bring in an existing Windows text file, even offline. The new version inherits the selected copy's captured SSH original. From the connected editor, **Recover VS Code copy… → Import local version…** uses the remote text currently open in the editor as the original and works before any saved copies exist. Both paths accept UTF-8 text up to 256 KiB, preserve the file's BOM and line endings, and open the new draft for review. When connected, review the draft on SSH and approve the upload to apply it.
+
+Choose **Version actions → Archive version** from a local review to take that version out of the active lists. Select **Archived versions** under **Saved copy view** to find it by name, path, or SSH destination. You can review and export archived copies offline. Choose **Version actions → Return to active copies** to use a version for editing, comparison, or SSH review again. Archiving preserves the local file, its name, and the captured original.
 
 Choose **Open in VS Code** or **Save as…** from the selected version. Export copies the exact saved bytes to a new Windows file, keeps existing destinations intact, and applies the same Windows security marking as an SFTP download. The local review, open, and export actions work when the original remote file is unavailable.
 
 Choose **Review on SSH…** from the connected picker to compare the selected snapshot with that file's current SSH contents. If the file changed since handoff, independent edits merge against the captured original and overlaps open the conflict resolver. **Upload reviewed changes** checks the live file again before replacing it.
+
+**Close editor** and **Resume draft** preserve the exact SSH review for later approval. Choose **Save review locally** to register a separate SFTP version containing the reviewed bytes and the SSH file used as its baseline. It appears in the saved-copy library after a restart. A review resumed after reconnecting can still be saved under its original SSH destination.
+
+Check **Keep deployed version** before choosing **Upload reviewed changes** to save the reviewed bytes and their SSH baseline on Windows before sending them. The copy appears in **Saved copy view → Deployed versions** after SSH acknowledges the upload. If the upload fails, the local draft stays in **Saved files**. Review or export the deployed snapshot, or use **Edit copy…** to start a new draft from it.
+
+To undo a deployed version, open the saved review you uploaded and compare it against **Original SSH file**. Choose **Version actions → Create rollback version** to save the reverse change as a separate draft named **Rollback**. The draft uses the deployed version as its comparison baseline and restores the captured original. **Review on SSH…** merges unrelated edits made since deployment and shows overlapping edits for resolution. Approve **Upload reviewed changes** to apply the rollback.
 
 Choose **Restore to SSH…** and confirm the original directory, type another destination, or use **Browse folders…**. Select **Open restore draft** to review the saved UTF-8 snapshot and enter a filename. **Create file** writes it over the current authenticated connection and requires a free filename. When the saved baseline is missing, the restore editor still shows the full saved text.
 

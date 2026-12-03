@@ -2870,6 +2870,13 @@ impl FileDrawer {
         context: &ComponentContext<TerminalApp>,
     ) -> Result<()> {
         let (tx, reply) = oneshot::channel();
+        let reply = if let Step::SaveText(save) = &step
+            && let Some(copy) = &save.deployment
+        {
+            vscode::deployment::record_on_success(reply, copy.clone())?
+        } else {
+            reply
+        };
         let (tx_progress, transfer, search_progress) = match &step {
             Step::Transfer(_) => {
                 let (tx, progress) = watch::channel(TransferProgress::default());
@@ -4164,7 +4171,10 @@ impl TerminalApp {
                 }
                 StartTextEditor(_, generation, serial) => {
                     if may_open_dialog && files.generation == generation {
-                        files.start_editor(serial);
+                        let peer = session
+                            .ssh_connection_at(generation)
+                            .map(|connection| BookmarkPeer::from_connection(&connection));
+                        files.start_editor(serial, peer);
                     }
                 }
                 RecentCopies(
@@ -4193,11 +4203,26 @@ impl TerminalApp {
                     }
                 }
                 EditorWorkReady(_, id, ticket, result) => {
-                    files.finish_editor_work(id, ticket, result)
+                    if let Some((save, operation)) = files.finish_editor_work(id, ticket, result) {
+                        files.submit_editor_save(pane, session, save, operation, context);
+                    }
                 }
                 TextEditor(_, serial, editor::Action::Refresh) => {
                     if may_open_dialog {
                         files.refresh_editor(pane, serial, session, context);
+                    }
+                }
+                TextEditor(_, serial, editor::Action::UploadCode)
+                    if files.wants_deployment_record(serial) =>
+                {
+                    if may_open_dialog {
+                        files.start_editor_work(
+                            pane,
+                            serial,
+                            editor::Action::UploadCode,
+                            session,
+                            context,
+                        );
                     }
                 }
                 TextEditor(
@@ -4206,6 +4231,8 @@ impl TerminalApp {
                     action @ (editor::Action::OpenCode
                     | editor::Action::RecoverCode
                     | editor::Action::BrowseCodeCopy
+                    | editor::Action::ImportCodeCopy
+                    | editor::Action::SaveReviewLocally
                     | editor::Action::ReviewResolved
                     | editor::Action::ReviewCode),
                 ) => {
@@ -4216,11 +4243,8 @@ impl TerminalApp {
                 TextEditor(_, serial, action) => {
                     if may_open_dialog
                         && let Some((save, operation)) = files.editor_action(serial, action)
-                        && let Err(error) =
-                            files.job(pane, session, operation, Step::SaveText(save), context)
-                        && let Some(editor) = &mut files.editor
                     {
-                        editor.failed(format!("{error:#}"));
+                        files.submit_editor_save(pane, session, save, operation, context);
                     }
                 }
                 Follow(_, _, enabled) => {
