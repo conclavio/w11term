@@ -6,7 +6,7 @@ use std::{
 };
 use w11term::{
     control::{Reply, Request},
-    sftp::deployment_evidence,
+    sftp::{TransferCancel, deployment_evidence},
 };
 
 pub(super) const SUMMARY_VERB: &str = "summarize-sftp-deployment-evidence";
@@ -15,85 +15,62 @@ pub(super) const EXTRACT_VERB: &str = "extract-sftp-deployment-report";
 pub(super) const EXTRACT_HELP: &str =
     "w11term-cli extract-sftp-deployment-report ZIP --pane ID --output-file PATH";
 
-pub(super) struct Export {
-    directory: tempfile::TempDir,
+pub(super) fn stage(
     destination: PathBuf,
+    request: &mut Request,
+) -> Result<deployment_evidence::Export> {
+    let (Request::CheckSftpDeployments {
+        report_directory, ..
+    }
+    | Request::CheckSshGroupDeployments {
+        report_directory, ..
+    }) = request
+    else {
+        bail!("Only a deployment batch can save an evidence bundle");
+    };
+    ensure!(
+        report_directory.is_none(),
+        "Choose --report-directory or --evidence-bundle"
+    );
+    let export = deployment_evidence::Export::new(destination)?;
+    *report_directory = Some(export.directory().to_owned());
+    Ok(export)
 }
 
-impl Export {
-    pub(super) fn stage(destination: PathBuf, request: &mut Request) -> Result<Self> {
-        let (Request::CheckSftpDeployments {
-            report_directory, ..
-        }
-        | Request::CheckSshGroupDeployments {
-            report_directory, ..
-        }) = request
-        else {
-            bail!("Only a deployment batch can save an evidence bundle");
-        };
-        ensure!(
-            report_directory.is_none(),
-            "Choose --report-directory or --evidence-bundle"
-        );
-        ensure!(
-            !destination.try_exists()?,
-            "The deployment evidence ZIP already exists"
-        );
-        ensure!(
-            destination.parent().is_some_and(|parent| parent.is_dir()),
-            "Choose an existing parent folder for the deployment evidence ZIP"
-        );
-        let directory = tempfile::Builder::new()
-            .prefix("w11term-deployment-evidence-")
-            .tempdir()
-            .context("Creating temporary deployment evidence storage")?;
-        *report_directory = Some(directory.path().to_owned());
-        Ok(Self {
-            directory,
-            destination,
-        })
-    }
-
-    pub(super) fn finish(self, reply: &mut Reply) {
-        let Some(result) = reply.result.as_mut() else {
-            return;
-        };
-        let packed = deployment_evidence::pack(result, self.directory.path(), &self.destination);
-        let Some(result) = result.as_object_mut() else {
-            return;
-        };
-        if let Some(targets) = result
-            .get_mut("targets")
-            .and_then(serde_json::Value::as_array_mut)
+pub(super) fn finish(export: deployment_evidence::Export, reply: &mut Reply) {
+    let Some(result) = reply.result.as_mut() else {
+        return;
+    };
+    let packed = export.publish(result, &TransferCancel::default());
+    let Some(result) = result.as_object_mut() else {
+        return;
+    };
+    if let Some(targets) = result
+        .get_mut("targets")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for row in targets
+            .iter_mut()
+            .filter_map(serde_json::Value::as_object_mut)
         {
-            for row in targets
-                .iter_mut()
-                .filter_map(serde_json::Value::as_object_mut)
+            row.remove("report_path");
+            if let Some(error) = row.get_mut("error")
+                && let Some(value) = error.as_str()
             {
-                row.remove("report_path");
-                if let Some(error) = row.get_mut("error")
-                    && let Some(value) = error.as_str()
-                {
-                    *error = value
-                        .replace(
-                            self.directory.path().to_string_lossy().as_ref(),
-                            "temporary deployment evidence",
-                        )
-                        .into();
-                }
+                *error = export.redact_staging_path(value).into();
             }
         }
-        match packed {
-            Ok(()) => result.insert(
-                "evidence_bundle".into(),
-                serde_json::json!(self.destination),
-            ),
-            Err(error) => result.insert(
-                "evidence_bundle_error".into(),
-                serde_json::json!(format!("{error:#}")),
-            ),
-        };
     }
+    match packed {
+        Ok(()) => result.insert(
+            "evidence_bundle".into(),
+            serde_json::json!(export.destination()),
+        ),
+        Err(error) => result.insert(
+            "evidence_bundle_error".into(),
+            serde_json::json!(export.redact_staging_path(&format!("{error:#}"))),
+        ),
+    };
 }
 
 pub(super) fn summarize(args: &[String], stdout: &mut dyn Write) -> Result<()> {

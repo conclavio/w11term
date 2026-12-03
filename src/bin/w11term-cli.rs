@@ -80,11 +80,11 @@ impl Invocation {
     async fn call(mut self) -> Result<Reply> {
         let evidence = self
             .evidence_bundle
-            .map(|path| deployment_evidence::Export::stage(path, &mut self.request))
+            .map(|path| deployment_evidence::stage(path, &mut self.request))
             .transpose()?;
         let mut reply = control::call(self.pid, &self.request).await?;
         if let Some(export) = evidence {
-            export.finish(&mut reply);
+            deployment_evidence::finish(export, &mut reply);
         }
         if let Some(executable) = self.wireshark {
             packet_capture::open_in_wireshark(&mut reply, executable);

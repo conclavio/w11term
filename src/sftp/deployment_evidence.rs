@@ -228,76 +228,120 @@ impl DeploymentEvidence {
     }
 }
 
-/// Package the exact report files written to this run's private staging directory.
-pub fn pack(result: &serde_json::Value, stage: &Path, destination: &Path) -> Result<()> {
-    ensure!(
-        destination.is_absolute(),
-        "Choose an absolute deployment evidence ZIP path"
-    );
-    let batch = BatchResult::deserialize(result).context("Reading the deployment batch reply")?;
-    ensure!(
-        batch.format == "w11term-sftp-deployment-batch" && batch.schema_version == 1,
-        "Unsupported deployment batch reply format or version"
-    );
-    ensure!(
-        (1..=DEPLOYMENT_TARGET_LIMIT).contains(&batch.targets.len()),
-        "Invalid number of deployment targets"
-    );
-    let mut evidence = DeploymentEvidence {
-        format: FORMAT.into(),
-        schema_version: VERSION,
-        completed_unix_seconds: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
-        status: batch.status,
-        reference: batch.reference,
-        policy: batch.policy,
-        roster: batch.roster.map(|roster| safe_text(&roster.label)),
-        targets: Vec::with_capacity(batch.targets.len()),
-    };
-    let stage_name = stage.to_string_lossy();
-    transcript::save_with(destination, false, |output| {
-        let write = || -> Result<()> {
-            let mut zip = ZipWriter::new(output);
-            let options =
-                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-            for source in batch.targets {
-                let mut target = target_from_reply(&source, stage_name.as_ref())?;
-                if let Some(path) = source.report_path {
-                    let name = report_name(target.pane);
-                    ensure!(
-                        path == stage.join(&name),
-                        "The deployment report for pane {} is outside this run's staging directory",
-                        target.pane
-                    );
-                    let report = read_local_bytes(&path, &REPORT_LIMIT)?;
-                    evidence
-                        .verify_report(&target, &report)
-                        .with_context(|| format!("Checking {name}"))?;
-                    zip.start_file(name, options)?;
-                    zip.write_all(&report)?;
-                    target.report = Some(ReportFile {
-                        bytes: report.len() as u64,
-                        sha256: digest(&report),
-                    });
-                }
-                evidence.targets.push(target);
-            }
-            evidence.validate()?;
-            let mut manifest = serde_json::to_vec_pretty(&evidence)?;
-            manifest.push(b'\n');
-            ensure!(
-                manifest.len() as u64 <= MANIFEST_LIMIT,
-                "Deployment evidence manifest exceeds 512 KiB"
-            );
-            zip.start_file(MANIFEST, options)?;
-            zip.write_all(&manifest)?;
-            zip.finish()?;
-            Ok(())
-        };
-        write().map_err(io::Error::other)
-    })
+/// Owns the private staging directory for one deployment check and its final ZIP destination.
+pub struct Export {
+    stage: tempfile::TempDir,
+    destination: PathBuf,
 }
 
-fn target_from_reply(source: &BatchTarget, stage_name: &str) -> Result<Target> {
+impl Export {
+    pub fn new(destination: PathBuf) -> Result<Self> {
+        crate::ssh::triage::diagnostic_destination(&destination, "deployment evidence ZIP")?;
+        let stage = tempfile::Builder::new()
+            .prefix("w11term-deployment-evidence-")
+            .tempdir()
+            .context("Creating temporary deployment evidence storage")?;
+        Ok(Self { stage, destination })
+    }
+
+    pub fn directory(&self) -> &Path {
+        self.stage.path()
+    }
+
+    pub fn destination(&self) -> &Path {
+        &self.destination
+    }
+
+    pub fn redact_staging_path(&self, error: &str) -> String {
+        error.replace(
+            self.stage.path().to_string_lossy().as_ref(),
+            "temporary deployment evidence",
+        )
+    }
+
+    /// Publish the exact reports written to this run's staging directory.
+    pub fn publish(&self, result: &serde_json::Value, cancel: &TransferCancel) -> Result<()> {
+        ensure_running(cancel)?;
+        self.pack(result, cancel)
+    }
+
+    fn pack(&self, result: &serde_json::Value, cancel: &TransferCancel) -> Result<()> {
+        let batch =
+            BatchResult::deserialize(result).context("Reading the deployment batch reply")?;
+        ensure!(
+            batch.format == "w11term-sftp-deployment-batch" && batch.schema_version == 1,
+            "Unsupported deployment batch reply format or version"
+        );
+        ensure!(
+            (1..=DEPLOYMENT_TARGET_LIMIT).contains(&batch.targets.len()),
+            "Invalid number of deployment targets"
+        );
+        let mut evidence = DeploymentEvidence {
+            format: FORMAT.into(),
+            schema_version: VERSION,
+            completed_unix_seconds: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
+            status: batch.status,
+            reference: batch.reference,
+            policy: batch.policy,
+            roster: batch.roster.map(|roster| safe_text(&roster.label)),
+            targets: Vec::with_capacity(batch.targets.len()),
+        };
+        transcript::save_with_before_publish(
+            self.destination(),
+            false,
+            |output| {
+                let write = || -> Result<()> {
+                    let mut zip = ZipWriter::new(output);
+                    let options = SimpleFileOptions::default()
+                        .compression_method(CompressionMethod::Deflated);
+                    for source in batch.targets {
+                        ensure_running(cancel)?;
+                        let mut target = target_from_reply(&source, self)?;
+                        if let Some(path) = source.report_path {
+                            let name = report_name(target.pane);
+                            ensure!(
+                                path == self.directory().join(&name),
+                                "The deployment report for pane {} is outside this run's staging directory",
+                                target.pane
+                            );
+                            let report = read_local_bytes(&path, &REPORT_LIMIT)?;
+                            evidence
+                                .verify_report(&target, &report)
+                                .with_context(|| format!("Checking {name}"))?;
+                            zip.start_file(name, options)?;
+                            zip.write_all(&report)?;
+                            target.report = Some(ReportFile {
+                                bytes: report.len() as u64,
+                                sha256: digest(&report),
+                            });
+                        }
+                        evidence.targets.push(target);
+                    }
+                    evidence.validate()?;
+                    let mut manifest = serde_json::to_vec_pretty(&evidence)?;
+                    manifest.push(b'\n');
+                    ensure!(
+                        manifest.len() as u64 <= MANIFEST_LIMIT,
+                        "Deployment evidence manifest exceeds 512 KiB"
+                    );
+                    zip.start_file(MANIFEST, options)?;
+                    zip.write_all(&manifest)?;
+                    zip.finish()?;
+                    Ok(())
+                };
+                write().map_err(io::Error::other)
+            },
+            || ensure_running(cancel),
+        )
+    }
+}
+
+fn ensure_running(cancel: &TransferCancel) -> Result<()> {
+    ensure!(!cancel.is_cancelled(), "Stopped saving deployment evidence");
+    Ok(())
+}
+
+fn target_from_reply(source: &BatchTarget, export: &Export) -> Result<Target> {
     if let Some(current) = &source.current {
         ensure!(
             current.pane == source.pane
@@ -327,7 +371,7 @@ fn target_from_reply(source: &BatchTarget, stage_name: &str) -> Result<Target> {
         error: source
             .error
             .as_deref()
-            .map(|error| safe_text(&error.replace(stage_name, "temporary deployment evidence"))),
+            .map(|error| safe_text(&export.redact_staging_path(error))),
         report: None,
     })
 }

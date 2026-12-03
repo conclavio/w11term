@@ -166,11 +166,10 @@ pub(super) fn with_back(
 }
 
 impl TerminalApp {
-    pub(super) fn open_deployment_bundle(&mut self, context: &ComponentContext<Self>) {
+    fn begin_deployment_bundle(&mut self, context: &ComponentContext<Self>) -> Option<u64> {
         if !self.can_show_offline_file_dialog() {
-            return;
+            return None;
         }
-        let owner = crate::input::window().map(|window| window.0 as usize);
         let mut panel = SavedPanel::new(context);
         let ticket = panel.ticket;
         panel.bundle = Some(Panel {
@@ -179,6 +178,24 @@ impl TerminalApp {
         });
         self.saved_folder_comparison = Some(panel);
         self.keyboard.set_modal(true);
+        Some(ticket)
+    }
+
+    pub(in crate::app) fn open_deployment_bundle_from_path(
+        &mut self,
+        path: PathBuf,
+        context: &ComponentContext<Self>,
+    ) {
+        if let Some(ticket) = self.begin_deployment_bundle(context) {
+            self.deployment_bundle_action(Action::Picked(ticket, Ok(Some(path))), context);
+        }
+    }
+
+    pub(super) fn open_deployment_bundle(&mut self, context: &ComponentContext<Self>) {
+        let Some(ticket) = self.begin_deployment_bundle(context) else {
+            return;
+        };
+        let owner = crate::input::window().map(|window| window.0 as usize);
         let ready = move |result| message(Action::Picked(ticket, result));
         context.spawn_background_with_rejection(
             move |_| {

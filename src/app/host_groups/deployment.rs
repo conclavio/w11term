@@ -5,11 +5,12 @@ use w11term::{
         SFTP_DEPLOYMENT_MAX_TARGETS, SftpDeploymentBatch, SftpDeploymentTarget, SftpRosterMember,
     },
     sftp::{
-        DEFAULT_TIMEOUT, DeploymentCheckSettings, folder_check::Status, valid_deployment_timeout,
-        valid_folder_comparison_root,
+        DEFAULT_TIMEOUT, DeploymentCheckSettings, TransferCancel, folder_check::Status,
+        valid_deployment_timeout, valid_folder_comparison_root,
     },
 };
 
+mod evidence;
 mod findings;
 
 pub(super) const MENU_LABEL: &str = "Check deployments…";
@@ -20,7 +21,8 @@ const SAVE_SETTINGS: &str = "Save settings…";
 pub enum Input {
     Baseline,
     Policy,
-    Evidence,
+    EvidenceFolder,
+    EvidenceZip,
     LoadSettings,
     SaveSettings,
 }
@@ -30,7 +32,8 @@ impl Input {
         match self {
             Self::Baseline => "Choose baseline…",
             Self::Policy => "Choose policy…",
-            Self::Evidence => "Choose evidence folder…",
+            Self::EvidenceFolder => evidence::FOLDER,
+            Self::EvidenceZip => evidence::ZIP,
             Self::LoadSettings => LOAD_SETTINGS,
             Self::SaveSettings => SAVE_SETTINGS,
         }
@@ -40,7 +43,8 @@ impl Input {
         match self {
             Self::Baseline => file_picker::Purpose::FolderReferenceArchive { save: false },
             Self::Policy => file_picker::Purpose::OpenFolderCheckPolicy,
-            Self::Evidence => file_picker::Purpose::DeploymentEvidenceFolder,
+            Self::EvidenceFolder => file_picker::Purpose::DeploymentEvidenceFolder,
+            Self::EvidenceZip => file_picker::Purpose::SaveDeploymentEvidence,
             Self::LoadSettings => file_picker::Purpose::DeploymentSettings { save: false },
             Self::SaveSettings => file_picker::Purpose::DeploymentSettings { save: true },
         }
@@ -50,7 +54,7 @@ impl Input {
 pub enum PickedInput {
     Baseline(PathBuf),
     Policy(PathBuf),
-    Evidence(PathBuf),
+    Evidence(evidence::Output),
     Loaded(DeploymentCheckSettings),
     Saved(PathBuf),
 }
@@ -63,10 +67,11 @@ pub enum Action {
     Timeout(u64, String),
     ClearEvidence(u64),
     Run(u64),
-    Finished(u64, Result<SftpDeploymentBatch, String>),
+    Finished(u64, Result<Completed, String>),
     ShowFindings(u64, NonZeroU64),
     BackToResults(u64),
     OpenEvidence(u64, NonZeroU64),
+    OpenArchive(u64),
     Back(u64),
 }
 
@@ -132,16 +137,32 @@ impl Component for SettingsMenu {
     }
 }
 
+pub struct Completed {
+    batch: SftpDeploymentBatch,
+    archive: Option<Result<PathBuf, String>>,
+}
+
+struct Running {
+    _stop: oneshot::Sender<()>,
+    cancel: TransferCancel,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
 struct Review {
     members: Vec<SftpRosterMember>,
     root: String,
     timeout: String,
     baseline: Option<PathBuf>,
     policy: Option<PathBuf>,
-    evidence: Option<PathBuf>,
+    evidence: Option<evidence::Output>,
     picking: bool,
-    running: Option<oneshot::Sender<()>>,
-    result: Option<SftpDeploymentBatch>,
+    running: Option<Running>,
+    result: Option<Completed>,
     finding_pane: Option<NonZeroU64>,
     feedback: Option<String>,
 }
@@ -215,7 +236,7 @@ impl Review {
         match picked {
             PickedInput::Baseline(path) => self.baseline = Some(path),
             PickedInput::Policy(path) => self.policy = Some(path),
-            PickedInput::Evidence(path) => self.evidence = Some(path),
+            PickedInput::Evidence(output) => self.evidence = Some(output),
             PickedInput::Loaded(settings) => {
                 self.baseline = Some(settings.reference_file);
                 self.policy = Some(settings.policy_file);
@@ -233,6 +254,7 @@ impl Review {
     fn row(&self, pane: NonZeroU64) -> Option<&SftpDeploymentTarget> {
         self.result
             .as_ref()?
+            .batch
             .targets
             .iter()
             .find(|row| row.pane == pane)
@@ -320,10 +342,10 @@ impl State {
         let review = self.review.as_ref()?;
         let revision = self.revision;
         if let Some(pane) = review.finding_pane
-            && let Some(batch) = &review.result
+            && let Some(result) = &review.result
             && let Some(member) = review.members.iter().find(|member| member.pane == pane)
             && let Some(row) = review.row(pane)
-            && let Some(view) = findings::view(id, revision, &batch.policy, member, row, ctx)
+            && let Some(view) = findings::view(id, revision, &result.batch.policy, member, row, ctx)
         {
             return Some(view);
         }
@@ -347,7 +369,7 @@ impl State {
                 ))
         };
         let feedback = if review.running.is_some() {
-            "Checking deployments over SFTP…"
+            "Checking deployments…"
         } else if let Some(feedback) = &review.feedback {
             feedback
         } else if review.members.len() > SFTP_DEPLOYMENT_MAX_TARGETS {
@@ -357,7 +379,7 @@ impl State {
         } else if review.timeout_seconds().is_none() {
             "Enter a timeout from 1 to 3600 seconds."
         } else if let Some(result) = &review.result {
-            match result.status {
+            match result.batch.status {
                 Status::Passed => "Deployment check passed",
                 Status::Exceeded => "Deployment policy exceeded",
                 Status::Inconclusive => "Deployment check inconclusive",
@@ -421,11 +443,7 @@ impl State {
                             review.policy.as_deref(),
                             "Saved deployment policy",
                         ),
-                        path_field(
-                            Input::Evidence,
-                            review.evidence.as_deref(),
-                            "Optional local evidence",
-                        ),
+                        evidence::field(review.evidence.as_ref(), id, revision, enabled, ctx),
                         StackPanel::new()
                             .orientation(Orientation::Horizontal)
                             .spacing(8.0)
@@ -446,21 +464,29 @@ impl State {
                                     } else {
                                         "Back to host group"
                                     }),
-                                if review.evidence.is_some() {
-                                    Button::new()
-                                        .is_enabled(enabled)
-                                        .on_click(ctx.callback(move |_| {
-                                            message(id, Action::ClearEvidence(revision))
-                                        }))
-                                        .content("Clear evidence folder")
-                                } else {
-                                    View::empty()
-                                },
                             )),
                         if feedback.is_empty() {
                             View::empty()
                         } else {
                             text(feedback)
+                        },
+                        match review
+                            .result
+                            .as_ref()
+                            .and_then(|result| result.archive.as_ref())
+                        {
+                            Some(Ok(_)) => {
+                                Button::new()
+                                    .style(ButtonStyle::Subtle)
+                                    .on_click(ctx.callback(move |_| {
+                                        message(id, Action::OpenArchive(revision))
+                                    }))
+                                    .content("Open evidence ZIP")
+                            }
+                            Some(Err(error)) => {
+                                text(format!("Could not save the evidence ZIP. {error}"))
+                            }
+                            None => View::empty(),
                         },
                     )),
                     ScrollViewer::new().grid_row(1).content(
@@ -577,6 +603,18 @@ impl TerminalApp {
                     self.open_saved_deployment_evidence(path, ctx);
                 }
             }
+            Action::OpenArchive(revision) => {
+                let path = self
+                    .host_group_mut(id)
+                    .and_then(|page| page.deployment.review_mut(revision))
+                    .and_then(|review| review.result.as_ref())
+                    .and_then(|result| result.archive.as_ref())
+                    .and_then(|archive| archive.as_ref().ok())
+                    .cloned();
+                if let Some(path) = path {
+                    self.open_deployment_bundle_from_path(path, ctx);
+                }
+            }
             Action::Back(revision) => {
                 if let Some(page) = self.host_group_mut(id)
                     && page.deployment.revision == revision
@@ -634,7 +672,12 @@ impl TerminalApp {
                     let picked = match input {
                         Input::Baseline => PickedInput::Baseline(file.path),
                         Input::Policy => PickedInput::Policy(file.path),
-                        Input::Evidence => PickedInput::Evidence(file.path),
+                        Input::EvidenceFolder => {
+                            PickedInput::Evidence(evidence::Output::Folder(file.path))
+                        }
+                        Input::EvidenceZip => {
+                            PickedInput::Evidence(evidence::Output::Zip(file.path))
+                        }
                         Input::LoadSettings => {
                             PickedInput::Loaded(DeploymentCheckSettings::load(&file.path)?)
                         }
@@ -670,42 +713,51 @@ impl TerminalApp {
         else {
             return;
         };
-        if !snapshot.is_ok_and(|snapshot| snapshot.members == review.members) {
+        let Some(snapshot) = snapshot
+            .ok()
+            .filter(|snapshot| snapshot.members == review.members)
+        else {
             review.feedback = Some(
                 "The roster or SSH connections changed. Return to the host group and review again."
                     .into(),
             );
             return;
-        }
+        };
         let Some(settings) = review.settings() else {
             return;
         };
-        let members = review.members.clone();
         let evidence = review.evidence.clone();
         let (stop, stopped) = oneshot::channel();
+        let cancel = TransferCancel::default();
         review.clear_result();
-        review.running = Some(stop);
+        review.running = Some(Running {
+            _stop: stop,
+            cancel: cancel.clone(),
+        });
         let finished = move |result| message(id, Action::Finished(revision, result));
         ctx.spawn_background_with_rejection(
             move |_| {
-                let result = (|| -> anyhow::Result<SftpDeploymentBatch> {
+                let result = (|| -> anyhow::Result<Completed> {
                     let runtime = tokio::runtime::Builder::new_current_thread()
                         .enable_time()
                         .build()?;
-                    runtime.block_on(async move {
+                    let evidence = evidence::Prepared::new(evidence)?;
+                    let directory = evidence.directory();
+                    let batch = runtime.block_on(async move {
                         tokio::select! {
                             biased;
                             _ = stopped => anyhow::bail!("The deployment check was cancelled"),
                             result = registry.check_selected_sftp_deployments(
                                 settings.reference_file,
                                 settings.policy_file,
-                                members,
+                                snapshot.members,
                                 settings.current_root,
                                 settings.timeout_seconds,
-                                evidence,
+                                directory,
                             ) => result,
                         }
-                    })
+                    })?;
+                    Ok(evidence.finish(batch, &snapshot.label, &cancel))
                 })();
                 finished(result.map_err(|error| format!("{error:#}")))
             },

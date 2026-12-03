@@ -1444,7 +1444,7 @@ w11term-cli extract-sftp-deployment-report .\rollout.zip --pane 9 --output-file 
 
 The summary verifies every bundled report's SHA-256 and replays its recorded policy and outcome. It exits 0 when verification succeeds and reports the original batch status in JSON. Extraction verifies the selected report before writing it to a new local file. The live batch retains its normal exit codes. A ZIP publication error appears as `result.evidence_bundle_error` and changes an otherwise successful exit to 1.
 
-To review the ZIP in w11term, choose **Open deployment evidence…** in the command palette. The viewer verifies the bundle before showing its target outcomes in the original order and the completion time in your Windows time zone. Open a pane's captured report to see its findings with the recorded policy, then return to the batch summary. The viewer works offline and reads reports directly from the ZIP.
+In the SSH group deployment review, select **Evidence output → Choose evidence ZIP…** before running the check. Once the archive is saved, choose **Open evidence ZIP** in the results. For an existing archive, choose **Open deployment evidence…** in the command palette. The viewer verifies the bundle before showing its target outcomes in the original order and the completion time in your Windows time zone. Open a pane's captured report to see its findings with the recorded policy, then return to the batch summary. The viewer works offline and reads reports directly from the ZIP.
 
 ### Preview and apply SSH dotfiles
 

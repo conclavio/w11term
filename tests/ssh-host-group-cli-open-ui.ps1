@@ -214,15 +214,12 @@ try {
             (Find-Element 'Settings loaded. Review the hosts and inputs before running.') -and
             !(Find-Element 'Deployment policy exceeded')
     }
-    Invoke-Button (Wait-Until 'the evidence folder picker is enabled' {
-        $choose = Find-Element "Choose evidence folder$ellipsis" $button -Visible
-        if ($choose -and $choose.Current.IsEnabled) { $choose }
-    })
+    Invoke-Button (Get-NativeMenuAction 'Evidence output' "Choose evidence folder$ellipsis")
     $dialog = Wait-OwnedDialog 'Choose a folder for deployment evidence'
     Select-DialogItem $dialog 'gui evidence'
     $null = Wait-Until 'accept the evidence folder' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'show the selected evidence folder' {
-        Find-Element 'Clear evidence folder' $button -Visible
+        (Get-NativeTextLabels) -like 'Folder *\gui evidence'
     }
     Invoke-Button (Wait-Until 'deployment review is ready to run' {
         $run = Find-Element 'Run deployment check' $button -Visible
@@ -266,9 +263,41 @@ try {
     Invoke-Button (Wait-Until 'return to results' {
         Find-Element 'Back to deployment results' $button -Visible
     })
-    Invoke-Button (Wait-Until 'clear the evidence destination' {
-        Find-Element 'Clear evidence folder' $button -Visible
+    $guiBundle = Join-Path $State 'native rollout.zip'
+    Invoke-Button (Get-NativeMenuAction 'Evidence output' "Choose evidence ZIP$ellipsis")
+    $dialog = Wait-OwnedDialog 'Save deployment evidence ZIP'
+    Enter-OpenDialogPath $dialog $guiBundle
+    $null = Wait-Until 'choose a destination for the ZIP' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'show the ZIP destination for the reviewed run' {
+        (Get-NativeTextLabels) -like 'ZIP *\native rollout.zip'
+    }
+    Invoke-Button (Wait-Until 'run with the ZIP instead of the report folder' {
+        $run = Find-Element 'Run deployment check' $button -Visible
+        if ($run -and $run.Current.IsEnabled) { $run }
     })
+    Invoke-Button (Wait-Until 'the roster ZIP was published' {
+        Find-Element 'Open evidence ZIP' $button -Visible
+    })
+    $null = Wait-Until 'show the same roster and both outcomes in the captured ZIP' {
+        (Find-Element $ready.label -Visible) -and
+            (Find-Element "Pane $west${dot}Passed" -Visible) -and
+            (Find-Element "Pane $east${dot}Policy exceeded" -Visible) -and
+            (Find-Element 'Close deployment evidence' $button -Visible)
+    }
+    Invoke-Button (Find-Element 'Close deployment evidence' $button -Visible)
+    $null = Wait-Until 'closing the ZIP restores the live results' {
+        !(Find-Element 'Close deployment evidence' $button) -and
+            (Find-Element "$eastLabel${dot}Policy exceeded" -Visible)
+    }
+    $guiSummary = & $Cli summarize-sftp-deployment-evidence $guiBundle | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $guiSummary.roster -cne $ready.label -or
+        ($guiSummary.targets.check.status -join ',') -cne 'passed,exceeded') {
+        throw 'The CLI could not verify evidence written by the roster'
+    }
+    Invoke-Button (Get-NativeMenuAction 'Evidence output' 'Clear evidence destination')
+    $null = Wait-Until 'the next run has no evidence destination' {
+        Find-Element 'Optional evidence destination' -Visible
+    }
     Invoke-Button (Wait-Until 'run again without an evidence destination' {
         $run = Find-Element 'Run deployment check' $button -Visible
         if ($run -and $run.Current.IsEnabled) { $run }

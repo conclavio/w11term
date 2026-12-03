@@ -29,6 +29,7 @@ pub(super) enum Purpose {
     SaveEditorComparison,
     OpenFolderComparisonReport,
     OpenDeploymentEvidence,
+    SaveDeploymentEvidence,
     OpenFolderCheckPolicy,
     SaveFolderCheckPolicy,
     DeploymentSettings {
@@ -1248,14 +1249,27 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE | FOS_DONTADDTORECENT;
                 None
             }
-            Purpose::OpenDeploymentEvidence => {
+            Purpose::OpenDeploymentEvidence | Purpose::SaveDeploymentEvidence => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-                dialog.SetTitle(w!("Open deployment evidence ZIP"))?;
+                let save = matches!(purpose, Purpose::SaveDeploymentEvidence);
+                dialog.SetTitle(if save {
+                    w!("Save deployment evidence ZIP")
+                } else {
+                    w!("Open deployment evidence ZIP")
+                })?;
                 dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
                     pszName: w!("Deployment evidence ZIPs (*.zip)"),
                     pszSpec: w!("*.zip"),
                 }])?;
-                options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                if save {
+                    dialog.SetDefaultExtension(w!("zip"))?;
+                    dialog.SetFileName(w!("deployment-evidence.zip"))?;
+                    options &= !FOS_OVERWRITEPROMPT;
+                    options |= FOS_NOTESTFILECREATE;
+                } else {
+                    options |= FOS_FILEMUSTEXIST;
+                }
                 None
             }
             purpose @ (Purpose::OpenFolderComparisonReport
