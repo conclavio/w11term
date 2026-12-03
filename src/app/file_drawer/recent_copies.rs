@@ -1,5 +1,6 @@
 use super::*;
 use command_palette::query::Query;
+use text_diff::Difference;
 use vscode::{
     Catalog,
     recent::{self, Files, LocalReview, LocalTarget, SavedFile},
@@ -16,6 +17,7 @@ pub enum Action {
     BrowseLocal(Arc<()>, usize),
     BackFromLocal(Arc<()>),
     UseLocal(Arc<()>, PathBuf, LocalWork),
+    SelectBaseline(Arc<()>, PathBuf, Option<PathBuf>),
     LocalReady(Arc<()>, Result<LocalUpdate, String>),
     Restore(Arc<()>, Arc<LocalReview>),
 }
@@ -31,6 +33,10 @@ pub enum LocalWork {
 pub enum LocalUpdate {
     Listed(Arc<Catalog>),
     Reviewed(Arc<LocalReview>),
+    Compared {
+        review: Arc<LocalReview>,
+        difference: Arc<Difference>,
+    },
     Opened,
     Saved(PathBuf),
     Cancelled,
@@ -49,6 +55,25 @@ struct LocalSelection {
     path: PathBuf,
     label: String,
     review: Option<Arc<LocalReview>>,
+    comparison: Option<SavedComparison>,
+}
+
+struct SavedComparison {
+    baseline: PathBuf,
+    difference: Option<Arc<Difference>>,
+}
+
+impl LocalSelection {
+    fn restore_review(&self) -> Option<&Arc<LocalReview>> {
+        if self
+            .comparison
+            .as_ref()
+            .is_some_and(|comparison| comparison.difference.is_none())
+        {
+            return None;
+        }
+        self.review.as_ref()
+    }
 }
 
 pub(in crate::app) struct Panel {
@@ -65,6 +90,7 @@ pub(in crate::app) struct Panel {
 
 const MAX_VISIBLE_FILES: usize = 64;
 const UNKNOWN_ORIGIN: &str = "Unknown SSH destination";
+const ORIGINAL_BASELINE: &str = "Original SSH file";
 
 #[derive(Default)]
 struct SearchHits {
@@ -403,8 +429,7 @@ impl LocalCopies {
                 Action::UseLocal(self.ticket.clone(), selected.path.clone(), LocalWork::Save);
             let restore =
                 selected
-                    .review
-                    .as_ref()
+                    .restore_review()
                     .filter(|_| !offline)
                     .map_or_else(View::empty, |review| {
                         let action = Action::Restore(self.ticket.clone(), review.clone());
@@ -443,27 +468,43 @@ impl LocalCopies {
                     )),
             ));
             if let Some(review) = &selected.review {
-                rows.push(KeyedView::new(
-                    "review-label",
-                    TextBlock::new().text("Changes from the original SSH file"),
-                ));
-                rows.push(KeyedView::new(
-                    "difference",
-                    match &review.difference {
-                        Ok(difference) if difference.changes.is_empty() => TextBlock::new()
-                            .text("This copy matches its saved original.")
-                            .into(),
-                        Ok(difference) => vscode::difference_view(
-                            difference,
-                            "Local working-copy differences",
-                            TextWrapping::Wrap,
-                        ),
-                        Err(error) => TextBlock::new()
-                            .text(error)
-                            .text_wrapping(TextWrapping::Wrap)
-                            .into(),
-                    },
-                ));
+                if let Some(chooser) = self.baseline_picker(selected, opening, message, context) {
+                    rows.push(chooser);
+                } else {
+                    rows.push(KeyedView::new(
+                        "review-label",
+                        TextBlock::new().text("Changes from the original SSH file"),
+                    ));
+                }
+                let (difference, identical) = match &selected.comparison {
+                    Some(comparison) => (
+                        comparison.difference.as_deref().map(Ok),
+                        "The two saved copies are identical.",
+                    ),
+                    None => (
+                        Some(review.difference.as_ref()),
+                        "This copy matches its saved original.",
+                    ),
+                };
+                if let Some(difference) = difference {
+                    rows.push(KeyedView::new(
+                        "difference",
+                        match difference {
+                            Ok(difference) if difference.changes.is_empty() => {
+                                TextBlock::new().text(identical).into()
+                            }
+                            Ok(difference) => vscode::difference_view(
+                                difference,
+                                "Local working-copy differences",
+                                TextWrapping::Wrap,
+                            ),
+                            Err(error) => TextBlock::new()
+                                .text(error)
+                                .text_wrapping(TextWrapping::Wrap)
+                                .into(),
+                        },
+                    ));
+                }
             }
             return rows;
         }
@@ -496,6 +537,56 @@ impl LocalCopies {
             }
         }
         rows
+    }
+
+    fn baseline_picker(
+        &self,
+        selected: &LocalSelection,
+        opening: bool,
+        message: impl Fn(Action) -> Message + Copy + 'static,
+        context: &ViewContext<TerminalApp>,
+    ) -> Option<KeyedView> {
+        let catalog = self.catalog.as_ref()?;
+        let mut choices = vec![None];
+        let mut labels = vec![ORIGINAL_BASELINE];
+        for copy in &catalog.copies {
+            if copy.path != selected.path {
+                choices.push(Some(copy.path.clone()));
+                labels.push(&copy.label);
+            }
+        }
+        if choices.len() < 2 {
+            return None;
+        }
+        let baseline = selected.comparison.as_ref().map(|choice| &choice.baseline);
+        let index = choices
+            .iter()
+            .position(|choice| choice.as_ref() == baseline);
+        let ticket = self.ticket.clone();
+        let selected = selected.path.clone();
+        Some(KeyedView::new(
+            "comparison-baseline",
+            StackPanel::new().spacing(4.0).children((
+                TextBlock::new().text("Compare against"),
+                ComboBox::new()
+                    .automation_name("Compare against")
+                    .items_source(labels)
+                    .selected_index(index)
+                    .is_enabled(!opening)
+                    .on_selection_changed(context.callback(move |index: Option<usize>| {
+                        index.and_then(|index| choices.get(index)).map_or(
+                            Message::ControlIdle,
+                            |baseline| {
+                                message(Action::SelectBaseline(
+                                    ticket.clone(),
+                                    selected.clone(),
+                                    baseline.clone(),
+                                ))
+                            },
+                        )
+                    })),
+            )),
+        ))
     }
 }
 
@@ -541,7 +632,7 @@ impl FileDrawer {
                         && local
                             .selected
                             .as_ref()
-                            .and_then(|selected| selected.review.as_ref())
+                            .and_then(LocalSelection::restore_review)
                             .is_some_and(|selected| Arc::ptr_eq(selected, &review))
                 }) else {
                     return Ok(());
@@ -825,6 +916,7 @@ fn update_panel(
                         path: copy.clone(),
                         label: entry.label.clone(),
                         review: None,
+                        comparison: None,
                     });
                 }
                 LocalWork::Open | LocalWork::Save
@@ -856,6 +948,57 @@ fn update_panel(
                 }
             });
         }
+        Action::SelectBaseline(ticket, path, baseline) if !panel.opening => {
+            let Some(local) = panel
+                .local
+                .as_mut()
+                .filter(|local| Arc::ptr_eq(&local.ticket, &ticket))
+            else {
+                return;
+            };
+            let Some(selected) = local
+                .selected
+                .as_mut()
+                .filter(|selected| selected.path == path && selected.review.is_some())
+            else {
+                return;
+            };
+            if selected
+                .comparison
+                .as_ref()
+                .map(|comparison| &comparison.baseline)
+                == baseline.as_ref()
+            {
+                return;
+            }
+            let Some(baseline) = baseline else {
+                selected.comparison = None;
+                panel.status.clear();
+                return;
+            };
+            if baseline == path
+                || !local
+                    .catalog
+                    .as_ref()
+                    .is_some_and(|catalog| catalog.copies.iter().any(|copy| copy.path == baseline))
+            {
+                return;
+            }
+            selected.comparison = Some(SavedComparison {
+                baseline: baseline.clone(),
+                difference: None,
+            });
+            panel.opening = true;
+            panel.status = "Comparing saved copies…".into();
+            let target = local.target.clone();
+            queue_local(message, ticket, context, move || {
+                let (review, difference) = target.compare(&baseline, &path)?;
+                Ok(LocalUpdate::Compared {
+                    review: Arc::new(review),
+                    difference: Arc::new(difference),
+                })
+            });
+        }
         Action::LocalReady(ticket, result) => {
             let Some(local) = panel
                 .local
@@ -873,6 +1016,15 @@ fn update_panel(
                 Ok(LocalUpdate::Reviewed(review)) => {
                     if let Some(selected) = &mut local.selected {
                         selected.review = Some(review);
+                    }
+                    panel.status.clear();
+                }
+                Ok(LocalUpdate::Compared { review, difference }) => {
+                    if let Some(selected) = &mut local.selected
+                        && let Some(comparison) = &mut selected.comparison
+                    {
+                        selected.review = Some(review);
+                        comparison.difference = Some(difference);
                     }
                     panel.status.clear();
                 }

@@ -76,6 +76,23 @@ impl LocalTarget {
         Ok(LocalReview { text, difference })
     }
 
+    pub(in crate::app::file_drawer) fn compare(
+        &self,
+        baseline: &Path,
+        selected: &Path,
+    ) -> Result<(LocalReview, Difference)> {
+        ensure!(baseline != selected, "Choose two distinct saved copies");
+        self.validate(baseline)
+            .context("Checking the comparison baseline")?;
+        let baseline = w11term::sftp::local_preview_text(baseline, &TransferCancel::default())
+            .context("Could not read the comparison baseline")?;
+        let review = self
+            .review(selected)
+            .context("Could not read the selected copy")?;
+        let difference = Difference::compare_files(&baseline, &review.text);
+        Ok((review, difference))
+    }
+
     pub(in crate::app::file_drawer) fn reopen(&self, path: PathBuf) -> Result<()> {
         self.validate(&path)?;
         super::reopen(path)?;
@@ -501,6 +518,51 @@ mod tests {
         );
         assert!(target.validate(&copy).is_ok());
         assert_eq!(fs::read_to_string(&copy)?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn direct_comparison_reads_fresh_saved_bytes_even_without_the_original() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let endpoint = peer(22, "SHA256:host")?;
+        let remote = "/work/file.txt";
+        let (_baseline, baseline) = save(data.path(), &endpoint, remote)?;
+        let (draft, copy) = save(data.path(), &endpoint, remote)?;
+        let foreign = peer(22, "SHA256:different")?;
+        let (_different, different) = save(data.path(), &foreign, remote)?;
+        let old = "\u{feff}same\r\nold line\r\n";
+        let new = "same\nnew line\n";
+        fs::write(&baseline, old)?;
+        let target = LocalTarget::new(data.path(), &endpoint, remote)?;
+        assert_eq!(target.review(&copy)?.text, "modified");
+        fs::write(&copy, new)?;
+        fs::remove_file(draft.path().join(ORIGINAL_FILE))?;
+
+        let (review, diff) = target.compare(&baseline, &copy)?;
+        assert_eq!(review.text, new);
+        assert!(review.difference.is_err());
+        assert_eq!(
+            diff.changes
+                .iter()
+                .map(|change| change.text.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "[UTF-8 BOM] same [CRLF]",
+                "old line [CRLF]",
+                "same [LF]",
+                "new line [LF]"
+            ]
+        );
+        assert_eq!(fs::read_to_string(&baseline)?, old);
+        assert_eq!(fs::read_to_string(&copy)?, new);
+        assert!(target.compare(&copy, &copy).is_err());
+        assert!(target.compare(&different, &copy).is_err());
+        assert!(target.compare(&baseline, &different).is_err());
+
+        fs::write(&baseline, new)?;
+        assert!(target.compare(&baseline, &copy)?.1.changes.is_empty());
+        fs::write(&baseline, b"invalid\0text")?;
+        assert!(target.compare(&baseline, &copy).is_err());
         Ok(())
     }
 

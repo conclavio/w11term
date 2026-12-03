@@ -87,12 +87,16 @@ function Browse-WorkingCopy([string]$Path) {
     $null = Wait-Until 'choose the saved local working copy' { [FixtureDialog]::ClickButton($picker, 1) }
 }
 
-function Select-WorkingCopy([string]$Path, [switch]$Stale) {
+function WorkingCopy-Label([string]$Path) {
     $modified = [IO.File]::GetLastWriteTime($Path).ToString('yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
     $size = (Get-Item -LiteralPath $Path).Length
     $dot = ' ' + [char]0xb7 + ' '
-    $label = "${modified}${dot}$size B"
-    if ($Stale) { $label += "${dot}Remote file changed" }
+    "${modified}${dot}$size B"
+}
+
+function Select-WorkingCopy([string]$Path, [switch]$Stale) {
+    $label = WorkingCopy-Label $Path
+    if ($Stale) { $label += ' ' + [char]0xb7 + ' Remote file changed' }
     Select-NativeComboItem 'Saved VS Code copies' $label -Close
     $null = Wait-Until 'selected copy shows its exact local path' {
         Text-In 'Saved VS Code copy path' $Path
@@ -227,6 +231,17 @@ try {
     $null = Wait-Until 'offline review shows the captured original and the chosen local edits' {
         (Text-In 'Local working-copy differences' "Removed line 2 $dot old command") -and
             (Text-In 'Local working-copy differences' "Added line 2 $dot reviewed command")
+    }
+    Select-NativeComboItem 'Compare against' (WorkingCopy-Label $other) -Close
+    $null = Wait-Until 'offline draft comparison shows the other version as the baseline' {
+        (Text-In 'Local working-copy differences' "Removed line 2 $dot different newer edit") -and
+            (Text-In 'Local working-copy differences' "Added line 2 $dot reviewed command") -and
+            !(Text-In 'Local working-copy differences' 'old command')
+    }
+    Select-NativeComboItem 'Compare against' 'Original SSH file' -Close
+    $null = Wait-Until 'the comparison switches back to the captured SSH original' {
+        (Text-In 'Local working-copy differences' "Removed line 2 $dot old command") -and
+            !(Text-In 'Local working-copy differences' 'different newer edit')
     }
     if (Find-Element ('Restore to SSH' + [char]0x2026) $button) {
         throw 'Offline recovery offered to write to SSH'
@@ -363,6 +378,12 @@ try {
     $null = Wait-Until 'switching versions refreshes the comparison' {
         (Text-In 'Local working-copy differences' "Added line 2 $dot different newer edit") -and
             !(Text-In 'Local working-copy differences' "Added line 2 $dot reviewed command")
+    }
+    Select-NativeComboItem 'Compare against' (WorkingCopy-Label $copy) -Close
+    $null = Wait-Until 'the reviewed SSH restore version can be compared against an older local copy' {
+        (Text-In 'Local working-copy differences' "Removed line 2 $dot reviewed command") -and
+            (Text-In 'Local working-copy differences' "Added line 2 $dot different newer edit") -and
+            !(Text-In 'Local working-copy differences' 'old command')
     }
     Click-Work "Open local copy $other in VS Code"
     $null = Wait-Until 'the next local copy reopens independently' {
