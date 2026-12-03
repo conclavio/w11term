@@ -535,7 +535,17 @@ From **Edit**, choose **Open in VS Code** to open a local working copy of an exi
 
 To resume after closing w11term, reopen the same remote file in **Edit** and choose **Recover VS Code copy…**. Pick from the registered copies for that file, ordered by modification time in the Windows time zone. Selecting a copy shows its local path. Choose **Review copy** when the authenticated SSH destination, remote path, and original remote bytes match.
 
-If you only remember the host, open **Files → More folder actions → Saved VS Code copies…**. The list groups new handoffs by remote file for the current authenticated SSH destination and shows the most recently modified copies first. Select a file to read its current contents and go straight to the copy selector. Earlier handoffs without an index entry are still available from **Recover VS Code copy…** on the remote file.
+If you only remember the host, open **Files → More folder actions → Saved VS Code copies…**. The list groups new handoffs by remote file for the current authenticated SSH destination and shows the most recently modified copies first. From the filter, press **Tab** to reach the paths and use **Up** and **Down** to select one. Tab to **Local copies…** or **Open remote file…** and press **Enter** to review its local versions or open the current remote text. Earlier handoffs without an index entry are still available from **Recover VS Code copy…** on the remote file.
+
+Use **Filter saved file paths** to search the loaded index, including entries beyond the first 64 results. For example, `^/etc dply !archive` finds saved files whose names match `dply` under `/etc` and excludes archive paths. Returning from **Local copies…** keeps the filter.
+
+From a connected SSH pane, choose **Find saved SFTP copies…** in the command palette to open the picker before browsing any remote directory. The path filter is ready for typing when the picker opens.
+
+If the remote file was removed, renamed, or has become unreadable, choose **Local copies…** beside that file. Pick a saved version by its Windows-local modification time and size to see its changes against the SSH file captured at handoff. The review supports UTF-8 files up to 256 KiB and shows changes to the BOM and line endings.
+
+Choose **Open in VS Code** or **Save as…** from the selected version. Export copies the exact saved bytes to a new Windows file, keeps existing destinations intact, and applies the same Windows security marking as an SFTP download. The local review, open, and export actions work when the original remote file is unavailable.
+
+Choose **Restore to SSH…** and confirm the original directory, type another destination, or use **Browse folders…**. Select **Open restore draft** to review the saved UTF-8 snapshot and enter a filename. **Create file** writes it over the current authenticated connection and requires a free filename. When the saved baseline is missing, the restore editor still shows the full saved text.
 
 Copies made against older remote contents are marked **Remote file changed**. New handoffs keep the original remote text alongside the working copy in the local application data directory. Choose **Merge copy…** to combine separate edits and resolve overlaps inside w11term. Copies without the original text can be merged manually in VS Code using the displayed path. **Upload reviewed changes** checks the remote file again before replacing it.
 

@@ -8860,8 +8860,11 @@ async fn native_sftp_vscode_recovers_working_copy_and_uploads_only_the_reviewed_
         unreachable!()
     };
     fs::write(remote.path().join("posix-rename-version"), "1").unwrap();
+    fs::write(remote.path().join("transfer-trace"), "").unwrap();
+    fs::write(remote.path().join("listing-trace"), "").unwrap();
     let parent = remote.path().join("shell directory");
     fs::create_dir_all(&parent).unwrap();
+    fs::write(parent.join("notes.txt"), "another saved file\n").unwrap();
     let remote_path = parent.join("deploy [雪].sh");
     let original = "\u{feff}#!/bin/sh\r\nold command\nlast\r\n";
     let current = "\u{feff}#!/bin/sh\r\nold command\nlatest remote ending\r\n";
@@ -8885,9 +8888,11 @@ async fn native_sftp_vscode_recovers_working_copy_and_uploads_only_the_reviewed_
         b"#!/bin/sh\nlater unscreened edit\nlast\n"
     );
     let other = fs::read_to_string(state.path().join("code-trace")).unwrap();
+    let reviewed = b"\xef\xbb\xbf#!/bin/sh\r\ndifferent newer edit\nlast\r\n";
+    assert_eq!(fs::read(other).unwrap(), reviewed);
     assert_eq!(
-        fs::read(other).unwrap(),
-        b"#!/bin/sh\ndifferent newer edit\nlast\n"
+        fs::read(remote.path().join("recovery destination/restored [雪].sh")).unwrap(),
+        reviewed
     );
     assert_eq!(channels.load(Ordering::Relaxed), 4);
     server.abort();

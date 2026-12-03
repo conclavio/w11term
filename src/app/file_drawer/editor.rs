@@ -650,6 +650,21 @@ impl FileDrawer {
     }
 
     pub(super) fn open_editor(&mut self, parent: String, name: String, original: Option<String>) {
+        let draft = TextDraft::new(original.as_deref().unwrap_or_default());
+        self.open_editor_with_draft(parent, name, original, draft);
+    }
+
+    pub(super) fn open_recovered_editor(&mut self, parent: String, text: &str) {
+        self.open_editor_with_draft(parent, String::new(), None, TextDraft::new(text));
+    }
+
+    fn open_editor_with_draft(
+        &mut self,
+        parent: String,
+        name: String,
+        original: Option<String>,
+        draft: TextDraft,
+    ) {
         self.dialog_serial = self.dialog_serial.wrapping_add(1);
         self.editor = Some(Editor {
             id: self.dialog_serial,
@@ -657,7 +672,7 @@ impl FileDrawer {
             generation: self.generation,
             parent,
             name,
-            draft: TextDraft::new(original.as_deref().unwrap_or_default()),
+            draft,
             original,
             open: true,
             mode: Mode::Edit,

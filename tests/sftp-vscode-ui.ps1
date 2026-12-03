@@ -15,6 +15,9 @@ $refreshed = [IO.File]::ReadAllBytes((Join-Path $State 'refreshed-copy'))
 $refreshed64 = [Convert]::ToBase64String($refreshed)
 $utf8 = [Text.UTF8Encoding]::new($false)
 $name = 'deploy [' + [char]0x96ea + '].sh'
+$notes = 'notes.txt'
+$listItem = [System.Windows.Automation.ControlType]::ListItem
+$selectionItem = [System.Windows.Automation.SelectionItemPattern]::Pattern
 
 function Click-Work([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
@@ -40,22 +43,38 @@ function Start-EditorFixture([string]$Log) {
     Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State $Log)
 }
 
-function Open-EditorDrawer {
+function Wait-EditorConnection {
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $pane = (Control @('list')).sessions[0].id
     $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15','src/trace.rs')
+}
+
+function Open-EditorDrawer {
+    Wait-EditorConnection
     Run-Palette 'Open files here'
 }
 
-function Open-RemoteEditor {
-    Click-Work $name
+function Open-RemoteEditor([string]$FileName = $name) {
+    Click-Work $FileName
     Invoke-SftpEntryAction ('Preview text' + [char]0x2026)
     Click-Work 'Edit'
 }
 
-function Open-SavedCopies {
-    Invoke-SftpFolderAction ('Saved VS Code copies' + [char]0x2026)
-    Click-Work "Open saved copies for /shell directory/$name"
+function Choose-SavedPath([string]$FileName) {
+    $item = Wait-Until 'the saved path is in the list' {
+        Find-Element "/shell directory/$FileName" $listItem
+    }
+    $item.GetCurrentPattern($selectionItem).Select()
+}
+
+function Open-LocalCopies {
+    Choose-SavedPath $name
+    Click-Work ('Local copies' + [char]0x2026)
+}
+
+function Select-SavedFile {
+    Choose-SavedPath $name
+    Click-Work ('Open remote file' + [char]0x2026)
     $null = Wait-Until 'opening from the saved list lands in the working-copy selector' {
         Find-Element 'Saved VS Code copies' ([System.Windows.Automation.ControlType]::ComboBox)
     }
@@ -84,12 +103,23 @@ $app = Start-EditorFixture 'gui.log'
 try {
     $window = Wait-InputWindow
     Open-EditorDrawer
+    Open-RemoteEditor $notes
+    Click-Work 'Open in VS Code'
+    $notesCopy = Wait-Until 'the second remote path has its own saved copy' {
+        if (Test-Path -LiteralPath $trace) {
+            $path = [IO.File]::ReadAllText($trace)
+            if ([IO.Path]::GetFileName($path) -ceq $notes -and [IO.File]::Exists($path)) { $path }
+        }
+    }
+    Click-Work 'Back to editor'
+    Click-Work ('Discard draft' + [char]0x2026)
+    Click-Work 'Discard draft'
     Open-RemoteEditor
     Click-Work 'Open in VS Code'
     $copy = Wait-Until 'the VS Code launcher received a local working file' {
         if (Test-Path -LiteralPath $trace) {
             $path = [IO.File]::ReadAllText($trace)
-            if (Test-Path -LiteralPath $path -PathType Leaf) { $path }
+            if ($path -cne $notesCopy -and (Test-Path -LiteralPath $path -PathType Leaf)) { $path }
         }
     }
     if (![IO.Path]::GetFileName($copy).Equals($name) -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($copy)) -cne $original64) {
@@ -108,16 +138,75 @@ try {
         $path = [IO.File]::ReadAllText($trace)
         if ($path -cne $copy -and (Test-Path -LiteralPath $path -PathType Leaf)) { $path }
     }
-    [IO.File]::WriteAllText($other, "#!/bin/sh`ndifferent newer edit`nlast`n", $utf8)
+    $newerText = ([char]0xfeff).ToString() + "#!/bin/sh`r`ndifferent newer edit`nlast`r`n"
+    [IO.File]::WriteAllText($other, $newerText, $utf8)
     $now = [DateTime]::UtcNow
     [IO.File]::SetLastWriteTimeUtc($copy, $now.AddDays(-2))
     [IO.File]::SetLastWriteTimeUtc($other, $now.AddDays(-1))
+    [IO.File]::SetLastWriteTimeUtc($notesCopy, $now.AddDays(-3))
 
     Close-FixtureApp $app
     $app = $null
     [IO.File]::WriteAllText($remote, "competing edit before recovery`n", $utf8)
     $app = Start-EditorFixture 'gui-restarted.log'
     $window = Wait-InputWindow
+    Wait-EditorConnection
+    $listingTrace = Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($remote))) 'listing-trace'
+    $beforePalette = [IO.File]::ReadAllText($listingTrace)
+    Run-Palette ('Find saved SFTP copies' + [char]0x2026) -Enter
+    $paletteFilter = Wait-Until 'the saved-copy filter gains keyboard focus' {
+        $item = Find-Element 'Filter saved file paths' ([System.Windows.Automation.ControlType]::Edit)
+        if ($item -and $item.Current.HasKeyboardFocus) { $item }
+    }
+    $paletteFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('^/shell')
+    $null = Wait-Until 'both saved paths are available before listing a remote directory' {
+        (Find-Element "/shell directory/$name" $listItem) -and (Find-Element "/shell directory/$notes" $listItem)
+    }
+    Press-Key 9
+    $null = Wait-Until 'Tab takes focus to the most recent saved path' {
+        $item = Find-Element "/shell directory/$name" $listItem
+        $item -and $item.Current.HasKeyboardFocus
+    }
+    Press-Key 0x28
+    $null = Wait-Until 'the down arrow selects the second saved path' {
+        $item = Find-Element "/shell directory/$notes" $listItem
+        $item -and $item.GetCurrentPattern($selectionItem).Current.IsSelected
+    }
+    Press-Key 9
+    $null = Wait-Until 'Tab moves from the list to Local copies' {
+        $action = Find-Element ('Local copies' + [char]0x2026) $button
+        $action -and $action.Current.HasKeyboardFocus
+    }
+    $focusedWindow = Wait-Until 'the native action has a focused keyboard window' {
+        $target = [FixtureMessages]::FocusedWindow($window, $app.Id)
+        if ($target -ne [IntPtr]::Zero) { $target }
+    }
+    if (![FixtureMessages]::PostKey($focusedWindow, 0x100, 13) -or
+        ![FixtureMessages]::PostKey($focusedWindow, 0x101, 13)) {
+        throw 'Could not send Enter to the focused action'
+    }
+    try {
+        $null = Wait-Until 'Enter opens local copies for the keyboard-selected path' {
+            Find-Element "Review local copy $notesCopy" $button
+        }
+    } catch {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $visible = @($root.FindAll(
+            [System.Windows.Automation.TreeScope]::Descendants,
+            [System.Windows.Automation.Condition]::TrueCondition
+        ) | ForEach-Object { $_.Current.Name } | Where-Object {
+            $_ -match 'saved|Local copies|review|shell directory'
+        })
+        throw "$_ Saved-copy controls: $($visible -join ' | ')"
+    }
+    if ([IO.File]::ReadAllText($listingTrace) -cne $beforePalette) {
+        throw 'Opening saved copies from the palette listed a remote directory'
+    }
+    Click-Work 'Close saved copies'
+    $null = Wait-Until 'the saved-copy dialog releases the Files drawer' {
+        $go = Find-Element ('Go to folder' + [char]0x2026) $button
+        !(Find-Element 'Filter saved file paths') -and $go -and $go.Current.IsEnabled
+    }
     Open-EditorDrawer
     Click-Work ('Go to folder' + [char]0x2026)
     $folderPath = Wait-Until 'the folder navigation dialog accepts a path' {
@@ -128,7 +217,159 @@ try {
     $null = Wait-Until 'the Files drawer is outside the recovered file directory' {
         (Find-Element 'shell directory/' $button) -and !(Find-Element $name $button)
     }
-    Open-SavedCopies
+    $wire = Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($remote))) 'transfer-trace'
+    $wireBefore = [IO.File]::ReadAllText($wire)
+    [IO.File]::Delete($remote)
+    Invoke-SftpFolderAction ('Saved VS Code copies' + [char]0x2026)
+    $filterValue = [System.Windows.Automation.ValuePattern]::Pattern
+    $filter = Wait-Until 'saved paths can be filtered' {
+        Find-Element 'Filter saved file paths' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    $filter.GetCurrentPattern($filterValue).SetValue('^/missing')
+    $null = Wait-Until 'a filter with no matches hides the saved file' {
+        (Find-Element 'No matching saved files.') -and
+            !(Find-Element "/shell directory/$name" $listItem)
+    }
+    $filter.GetCurrentPattern($filterValue).SetValue('^/shell dply')
+    Open-LocalCopies
+    Click-Work 'Back to saved files'
+    $null = Wait-Until 'returning to the file list keeps the filter' {
+        $restoredFilter = Find-Element 'Filter saved file paths' ([System.Windows.Automation.ControlType]::Edit)
+        $restoredFilter -and $restoredFilter.GetCurrentPattern($filterValue).Current.Value -ceq '^/shell dply'
+    }
+    Open-LocalCopies
+    Click-Work "Review local copy $copy"
+    $dot = [char]0xb7
+    $null = Wait-Until 'the selected version is compared against its saved original' {
+        (Text-In 'Local working-copy differences' "Removed line 2 $dot old command") -and
+            (Text-In 'Local working-copy differences' "Added line 2 $dot reviewed command") -and
+            !(Text-In 'Local working-copy differences' 'different newer edit')
+    }
+    $exported = Join-Path $State 'recovered copy.sh'
+    $save = "Save local copy $copy as"
+    Click-Work $save
+    $exportDialog = Wait-OwnedDialog 'Save local editor copy'
+    Enter-OpenDialogPath $exportDialog $exported
+    $null = Wait-Until 'cancel the local export' { [FixtureDialog]::ClickButton($exportDialog, 2) }
+    $null = Wait-Until 'the cancelled export releases the save action' {
+        $action = Find-Element $save $button
+        !(Find-OwnedDialog 'Save local editor copy') -and $action -and $action.Current.IsEnabled
+    }
+    if ([IO.File]::Exists($exported)) { throw 'Cancelling created a destination file' }
+    Click-Work $save
+    $exportDialog = Wait-OwnedDialog 'Save local editor copy'
+    $null = Wait-Until 'enter the new path using the local working filename as the suggestion' {
+        [FixtureDialog]::SetCommonDialogFilename($exportDialog, $exported) -or
+            [FixtureDialog]::SetFilename($exportDialog, $exported, $name)
+    }
+    $null = Wait-Until 'confirm the local export' { [FixtureDialog]::ClickButton($exportDialog, 1) }
+    $statusId = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'sftp-saved-copy-status')
+    $observed = @{ Status = '(missing)' }
+    $savedPrefix = 'Saved local copy to '
+    try {
+        $null = Wait-Until 'the exported file is saved and reported' {
+            $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+            $status = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $statusId)
+            if (!$status) { return }
+            $observed.Status = $status.Current.Name
+            # The Shell may expand a short path or normalize its casing.
+            $observed.Status.StartsWith($savedPrefix, [StringComparison]::Ordinal) -and
+                [FixtureDialog]::SameFile($exported, $observed.Status.Substring($savedPrefix.Length))
+        }
+    } catch {
+        $exists = [IO.File]::Exists($exported)
+        $visible = [FixtureDialog]::DescribeWindows($app.Id)
+        throw "$_ Destination [$exported] exists [$exists]. Last status [$($observed.Status)]. Windows [$visible]."
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($exported)) -cne
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($copy))) {
+        throw 'The exported copy differs from the selected saved version'
+    }
+    Click-Work "Open local copy $copy in VS Code"
+    $null = Wait-Until 'the original local copy reopens even though the remote file is absent' {
+        [IO.File]::ReadAllText($trace) -ceq $copy
+    }
+    Click-Work 'Back to local copies'
+    Click-Work "Review local copy $other"
+    $null = Wait-Until 'switching versions refreshes the comparison' {
+        (Text-In 'Local working-copy differences' "Added line 2 $dot different newer edit") -and
+            !(Text-In 'Local working-copy differences' "Added line 2 $dot reviewed command")
+    }
+    Click-Work "Open local copy $other in VS Code"
+    $null = Wait-Until 'the next local copy reopens independently' {
+        [IO.File]::ReadAllText($trace) -ceq $other
+    }
+    if ([IO.File]::Exists($remote) -or [IO.File]::ReadAllText($wire) -cne $wireBefore) {
+        throw 'Using a local working copy contacted the remote file'
+    }
+
+    $reviewedBytes = [IO.File]::ReadAllBytes($other)
+    $originalDirectory = [IO.Path]::GetDirectoryName($remote)
+    $serverRoot = [IO.Path]::GetDirectoryName($originalDirectory)
+    $movedDirectory = Join-Path $serverRoot 'moved original'
+    [IO.Directory]::Move($originalDirectory, $movedDirectory)
+    $destination = Join-Path $serverRoot 'recovery destination'
+    $null = [IO.Directory]::CreateDirectory($destination)
+    $occupied = Join-Path $destination 'occupied-restore.sh'
+    $restoredName = 'restored [' + [char]0x96ea + '].sh'
+    $restored = Join-Path $destination $restoredName
+    [IO.File]::WriteAllText($occupied, 'keep these remote bytes', $utf8)
+    [IO.File]::WriteAllText($other, 'edited locally after review', $utf8)
+    Click-Work ('Restore to SSH' + [char]0x2026)
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $null = Wait-Until 'restore initially offers the original directory' {
+        $path = Find-Element 'Destination folder' ([System.Windows.Automation.ControlType]::Edit)
+        $path -and $path.GetCurrentPattern($value).Current.Value -ceq '/shell directory'
+    }
+    Click-Work ('Browse folders' + [char]0x2026)
+    $null = Wait-Until 'the folder picker reports the missing original directory' {
+        Find-Element 'Destination browsing error'
+    }
+    Click-Work 'Server root'
+    Click-Work 'Browse folder recovery destination'
+    Click-Work 'Use this folder'
+    $null = Wait-Until 'the selected folder is the restore destination' {
+        $path = Find-Element 'Destination folder' ([System.Windows.Automation.ControlType]::Edit)
+        $path -and $path.GetCurrentPattern($value).Current.Value -ceq '/recovery destination'
+    }
+    Click-Work 'Open restore draft'
+    $field = Wait-Until 'the new SSH editor opens with the reviewed snapshot' {
+        $text = Find-Element 'File text' ([System.Windows.Automation.ControlType]::Edit)
+        $nameField = Find-Element 'New filename' ([System.Windows.Automation.ControlType]::Edit)
+        if ($text -and $text.Current.IsEnabled -and $nameField) {
+            $draft = $text.GetCurrentPattern($value).Current.Value.Replace("`r`n", "`n").Replace("`r", "`n")
+            if ($draft -ceq "#!/bin/sh`ndifferent newer edit`nlast`n") { $nameField }
+        }
+    }
+    if ([IO.File]::Exists($remote) -or [IO.File]::Exists($restored) -or
+        [IO.File]::ReadAllText($wire) -cne $wireBefore) {
+        throw 'Opening the restore editor wrote to the remote server'
+    }
+    $field.GetCurrentPattern($value).SetValue('occupied-restore.sh')
+    Click-Work 'Create file'
+    $null = Wait-Until 'an occupied remote destination is refused' {
+        (Editor-Status) -like '*entry already exists*'
+    }
+    if ([IO.File]::ReadAllText($occupied) -cne 'keep these remote bytes') {
+        throw 'Restore changed an existing destination'
+    }
+    $field = Find-Element 'New filename' ([System.Windows.Automation.ControlType]::Edit)
+    $field.GetCurrentPattern($value).SetValue($restoredName)
+    Click-Work 'Create file'
+    $null = Wait-Until 'the reviewed draft is created under the new SSH name' {
+        (Find-Element "Created $restoredName") -and [IO.File]::Exists($restored)
+    }
+    if ([IO.File]::Exists($remote) -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($restored)) -cne [Convert]::ToBase64String($reviewedBytes) -or
+        [IO.File]::ReadAllText($other) -cne 'edited locally after review') {
+        throw 'Restore changed a source file or published bytes from after the review'
+    }
+    [IO.File]::WriteAllBytes($other, $reviewedBytes)
+    [IO.Directory]::Move($movedDirectory, $originalDirectory)
+    [IO.File]::WriteAllText($remote, "competing edit before recovery`n", $utf8)
+    Invoke-SftpFolderAction ('Saved VS Code copies' + [char]0x2026)
+    Select-SavedFile
     Select-WorkingCopy $copy -Stale
     Click-Work ('Merge copy' + [char]0x2026)
     $null = Wait-Until 'overlapping changes open the resolver for the saved copy' {
