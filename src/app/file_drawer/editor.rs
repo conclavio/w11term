@@ -55,6 +55,7 @@ pub enum Action {
     RecoverCode,
     SelectCodeCopy(Arc<vscode::Catalog>, usize),
     BrowseCodeCopy,
+    ImportCodeCopy,
     ReviewCode,
     UploadCode,
     ChooseConflict(Arc<MergePlan>, usize, Side),
@@ -526,6 +527,7 @@ impl Editor {
                         Action::ReviewCode,
                     ),
                     button("Browse…", can_read, Action::BrowseCodeCopy),
+                    button("Import local version…", can_read, Action::ImportCodeCopy),
                     button("Back to editor", available, Action::Back),
                 ]
             }
@@ -831,6 +833,7 @@ impl FileDrawer {
             | Action::OpenCode
             | Action::RecoverCode
             | Action::BrowseCodeCopy
+            | Action::ImportCodeCopy
             | Action::ReviewResolved
             | Action::ReviewCode => {}
         }
@@ -896,6 +899,22 @@ impl FileDrawer {
                     .context("Window is not ready");
                 Box::new(move || recovery?.pick(owner?))
             }
+            Action::ImportCodeCopy
+                if matches!(editor.mode, Mode::Recovery { .. })
+                    && editor.generation == self.generation =>
+            {
+                let recovery = editor.recovery(session, original);
+                let owner = crate::input::window()
+                    .map(|window| window.0 as usize)
+                    .context("Window is not ready");
+                Box::new(move || {
+                    let recovery = recovery?;
+                    let Some(text) = vscode::pick_import_text(owner?)? else {
+                        return Ok(vscode::Update::Cancelled);
+                    };
+                    recovery.import(&text)
+                })
+            }
             Action::ReviewCode if matches!(editor.mode, Mode::External) => {
                 let Some(copy) = editor.working_copy.clone() else {
                     return;
@@ -951,6 +970,7 @@ impl FileDrawer {
         let status = match action {
             Action::RecoverCode => "Finding saved working copies…",
             Action::BrowseCodeCopy => "Choosing a local working copy…",
+            Action::ImportCodeCopy => "Importing a local version…",
             Action::ReviewCode => "Reviewing saved changes…",
             Action::ReviewResolved => "Reviewing the resolved draft…",
             _ => "Opening the local working copy…",

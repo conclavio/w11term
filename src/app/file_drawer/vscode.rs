@@ -142,6 +142,15 @@ fn saved_copy_draft(mut base: TextDraft, saved: &str) -> TextDraft {
     base
 }
 
+pub(super) fn pick_import_text(owner: usize) -> Result<Option<String>> {
+    let Some(selection) = file_picker::pick(owner, file_picker::Purpose::ImportEditorCopy)? else {
+        return Ok(None);
+    };
+    let text = w11term::sftp::local_preview_text(&selection.path, &TransferCancel::default())
+        .context("Reading the local version to import")?;
+    Ok(Some(text))
+}
+
 #[derive(Clone)]
 pub enum Update {
     Opened(PathBuf),
@@ -292,6 +301,18 @@ impl Recovery {
             return Ok(Update::Cancelled);
         };
         self.review(copy.path)
+    }
+
+    pub(super) fn import(&self, text: &str) -> Result<Update> {
+        let index = self
+            .index
+            .as_ref()
+            .context("The working-copy index is unavailable")?;
+        let (folder, copy) = self.create(text)?;
+        let review = Arc::new(Review::snapshot(&self.original, text)?);
+        index.publish(&self.record.target_sha256, folder.path())?;
+        let _ = folder.keep();
+        Ok(Update::Reviewed { copy, review })
     }
 
     pub(super) fn review(self, copy: PathBuf) -> Result<Update> {
@@ -641,6 +662,35 @@ mod tests {
         assert_eq!(working_name("quoted name [雪].md"), "quoted name [雪].md");
         std::fs::write(&path, b"not\0text")?;
         assert!(Review::read(&path, TextDraft::new(original), original).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn importing_from_the_connected_editor_registers_an_exact_draft_for_that_ssh_file() -> Result<()>
+    {
+        let data = tempfile::tempdir()?;
+        let peer = peer("server", "alice", 22, "SHA256:key")?;
+        let remote = "/project/deploy.sh";
+        let original = "old command\n";
+        let imported = "\u{feff}first\r\n雪\nlast\r\n";
+        let recovery = Recovery::new(data.path(), &peer, remote, "deploy.sh", original)?;
+        assert!(recovery.import("contains\0binary").is_err());
+        assert!(recovery.catalog()?.copies.is_empty());
+
+        let Update::Reviewed { copy, review } = recovery.import(imported)? else {
+            panic!("expected a review of the imported draft");
+        };
+        assert!(review.changed);
+        assert_eq!(review.draft.contents(), imported);
+        assert_eq!(fs::read(&copy)?, imported.as_bytes());
+        assert_eq!(copy.file_name().unwrap(), "deploy.sh");
+        let files = recent::list(data.path(), &peer)?;
+        assert_eq!(files.paths.len(), 1);
+        assert_eq!(files.paths[0].path, remote);
+        assert_eq!(files.paths[0].copies[0].path, copy);
+        let reopened = files.paths[0].target.review(&copy)?;
+        assert_eq!(reopened.text, imported);
+        assert!(!reopened.difference.unwrap().changes.is_empty());
         Ok(())
     }
 

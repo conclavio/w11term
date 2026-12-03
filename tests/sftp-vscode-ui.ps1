@@ -110,6 +110,25 @@ function Browse-WorkingCopy([string]$Path) {
     $null = Wait-Until 'choose the saved local working copy' { [FixtureDialog]::ClickButton($picker, 1) }
 }
 
+function Complete-LocalVersionImport([string]$Path) {
+    $picker = Wait-OwnedDialog 'Import local version'
+    Enter-OpenDialogPath $picker $Path
+    $null = Wait-Until 'import the selected local file' { [FixtureDialog]::ClickButton($picker, 1) }
+}
+
+function Click-VersionAction([string]$Name) {
+    $toggle = Wait-Until 'version actions can be expanded' {
+        $item = Find-Element 'Version actions'
+        if ($item -and $item.Current.IsEnabled) {
+            $item.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+        }
+    }
+    if ($toggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) {
+        $toggle.Toggle()
+    }
+    Click-Work $Name
+}
+
 function WorkingCopy-Label([string]$Path) {
     $modified = [IO.File]::GetLastWriteTime($Path).ToString('yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
     $size = (Get-Item -LiteralPath $Path).Length
@@ -195,6 +214,37 @@ try {
         }
     }
     Click-Work 'Back to editor'
+    Click-Work ('Discard draft' + [char]0x2026)
+    Click-Work 'Discard draft'
+    Open-RemoteEditor
+    $connectedSource = Join-Path $State 'existing Windows file.txt'
+    $connectedText = ([char]0xfeff).ToString() + "#!/bin/sh`r`nconnected import from Windows`nlast`r`n"
+    $connectedBytes = $utf8.GetBytes($connectedText)
+    [IO.File]::WriteAllBytes($connectedSource, $connectedBytes)
+    Click-Work ('Recover VS Code copy' + [char]0x2026)
+    $null = Wait-Until 'the initial recovery list has no copy of this remote file' {
+        Find-Element 'No saved VS Code copies found for this file.'
+    }
+    Click-Work ('Import local version' + [char]0x2026)
+    Complete-LocalVersionImport $connectedSource
+    $connectedImport = Wait-Until 'the existing Windows file opens in SSH review as a new copy' {
+        if (Text-In 'Reviewed text differences' 'connected import from Windows') {
+            $local = Find-Element 'VS Code working copy'
+            if ($local) {
+                $path = $local.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+                if ([IO.File]::Exists($path)) { $path }
+            }
+        }
+    }
+    $connected64 = [Convert]::ToBase64String($connectedBytes)
+    if ($connectedImport -ceq $connectedSource -or [IO.Path]::GetFileName($connectedImport) -cne $name -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($connectedImport)) -cne $connected64 -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($connectedSource)) -cne $connected64 -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $original64 -or
+        [IO.File]::ReadAllText($trace) -cne $notesCopy) {
+        throw 'Connected import changed the source or remote file, lost the draft bytes, or launched VS Code'
+    }
+    Click-Work 'Use in editor'
     Click-Work ('Discard draft' + [char]0x2026)
     Click-Work 'Discard draft'
     Open-RemoteEditor
@@ -424,7 +474,7 @@ try {
     }
     $versionName = 'Before deploy [' + [char]0x96ea + ']'
     $versionLabel = $versionName + ' ' + $dot + ' ' + (WorkingCopy-Label $editedCopy)
-    Click-Work ('Name version' + [char]0x2026)
+    Click-VersionAction ('Name version' + [char]0x2026)
     $nameField = Wait-Until 'offline version name input' {
         Find-Element 'Version name' ([System.Windows.Automation.ControlType]::Edit)
     }
@@ -443,7 +493,7 @@ try {
     $null = Wait-Until 'named search opens the exact version directly' {
         Text-In 'Local working-copy differences' "Added line 2 $dot offline correction"
     }
-    Click-Work 'Archive version'
+    Click-VersionAction 'Archive version'
     $null = Wait-Until 'the version leaves active named results' {
         (Find-Element 'Version archived. Find it under Archived versions.') -and
             (Find-Element 'No matching named versions.')
@@ -453,7 +503,7 @@ try {
         (Find-Element $versionLabel) -and
             (Text-In 'Local working-copy differences' "Added line 2 $dot offline correction")
     }
-    Click-Work 'Return to active copies'
+    Click-VersionAction 'Return to active copies'
     $null = Wait-Until 'the returned version leaves the archive' {
         (Find-Element 'Version returned to active copies.') -and
             (Find-Element 'No matching archived versions.')
@@ -465,6 +515,33 @@ try {
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($editedCopy)) -cne
         [Convert]::ToBase64String($expectedBytes)) {
         throw 'Archiving or returning the version changed the saved bytes'
+    }
+    Click-VersionAction ('Import local version' + [char]0x2026)
+    $importPicker = Wait-OwnedDialog 'Import local version'
+    $null = Wait-Until 'cancel the local import' { [FixtureDialog]::ClickButton($importPicker, 2) }
+    $null = Wait-Until 'cancelling keeps the original saved version in review' {
+        $action = Find-Element ('Import local version' + [char]0x2026) $button
+        $action -and $action.Current.IsEnabled -and
+            (Text-In 'Local working-copy differences' "Added line 2 $dot offline correction")
+    }
+    $offlineSource = Join-Path $State 'offline Windows file.txt'
+    $offlineText = ([char]0xfeff).ToString() + "#!/bin/sh`r`nimported while disconnected`nlast`r`n"
+    $offlineBytes = $utf8.GetBytes($offlineText)
+    [IO.File]::WriteAllBytes($offlineSource, $offlineBytes)
+    Click-VersionAction ('Import local version' + [char]0x2026)
+    Complete-LocalVersionImport $offlineSource
+    $offlineImport = Wait-NewWorkingCopy 'Imported local version to '
+    $null = Wait-Until 'offline import uses the selected version captured SSH original' {
+        (Text-In 'Local working-copy differences' "Removed line 2 $dot old command") -and
+            (Text-In 'Local working-copy differences' "Added line 2 $dot imported while disconnected")
+    }
+    $offline64 = [Convert]::ToBase64String($offlineBytes)
+    if ($offlineImport -ceq $editedCopy -or $offlineImport -ceq $offlineSource -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($offlineImport)) -cne $offline64 -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($offlineSource)) -cne $offline64 -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($editedCopy)) -cne
+            [Convert]::ToBase64String($expectedBytes)) {
+        throw 'Offline import changed a source file or failed to preserve its bytes in the new draft'
     }
     Click-Work 'Close saved copies'
     $shortcut = @{ RetryAt = [DateTime]::MinValue }
@@ -578,7 +655,9 @@ try {
     Open-LocalCopies
     $null = Wait-Until 'the reconnected picker lists the drafts saved and edited offline' {
         (Find-Element "Review local copy $mergedCopy" $button) -and
-            (Find-Element "Review local copy $editedCopy" $button)
+            (Find-Element "Review local copy $editedCopy" $button) -and
+            (Find-Element "Review local copy $connectedImport" $button) -and
+            (Find-Element "Review local copy $offlineImport" $button)
     }
     Click-Work "Review local copy $copy"
     $dot = [char]0xb7
@@ -777,7 +856,14 @@ try {
         $text.Contains('offline correction') -and $text.Contains('newer remote ending') -and !$text.Contains('unscreened')
     }
 } catch {
-    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
+    $details = foreach ($log in 'gui.log','gui-offline.log','gui-restarted.log','data/startup.log') {
+        $path = Join-Path $State $log
+        if (Test-Path -LiteralPath $path) {
+            "$log"
+            Get-Content -LiteralPath $path -Tail 16
+        }
+    }
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)$($details -join [char]10)"
 } finally {
     if ($app) { Close-FixtureApp $app }
 }

@@ -25,6 +25,7 @@ pub enum Action {
     SelectBaseline(Arc<()>, PathBuf, Option<PathBuf>),
     Edit(Arc<()>, edit::Action),
     Name(Arc<()>, names::Action),
+    ShowVersionActions(Arc<()>, PathBuf, bool),
     SetArchived(Arc<()>, PathBuf, bool),
     Merge(Arc<()>, merge::Action),
     LocalReady(Arc<()>, Result<LocalUpdate, String>),
@@ -38,6 +39,7 @@ pub enum LocalWork {
     Review,
     Open,
     Save,
+    Import,
 }
 
 #[derive(Clone)]
@@ -85,6 +87,7 @@ struct LocalSelection {
     label: String,
     name: Option<String>,
     archived: bool,
+    show_actions: bool,
     review: Option<Arc<LocalReview>>,
     comparison: Option<SavedComparison>,
     merge: Option<merge::State>,
@@ -104,6 +107,7 @@ impl LocalSelection {
             label: entry.label.clone(),
             name: entry.name.clone(),
             archived: entry.archived,
+            show_actions: false,
             review: None,
             comparison: None,
             merge: None,
@@ -714,13 +718,45 @@ impl LocalCopies {
             let save =
                 Action::UseLocal(self.ticket.clone(), selected.path.clone(), LocalWork::Save);
             let edit_ticket = self.ticket.clone();
-            let name_ticket = self.ticket.clone();
-            let name_path = selected.path.clone();
-            let archive = Action::SetArchived(
-                self.ticket.clone(),
-                selected.path.clone(),
-                !selected.archived,
-            );
+            let actions_ticket = self.ticket.clone();
+            let actions_path = selected.path.clone();
+            let mut version_actions = vec![
+                (
+                    "name-version",
+                    "Name version…",
+                    Action::Name(
+                        self.ticket.clone(),
+                        names::Action::Show(selected.path.clone()),
+                    ),
+                ),
+                (
+                    "archive-version",
+                    if selected.archived {
+                        "Return to active copies"
+                    } else {
+                        "Archive version"
+                    },
+                    Action::SetArchived(
+                        self.ticket.clone(),
+                        selected.path.clone(),
+                        !selected.archived,
+                    ),
+                ),
+            ];
+            if !selected.archived {
+                version_actions.insert(
+                    0,
+                    (
+                        "import-version",
+                        "Import local version…",
+                        Action::UseLocal(
+                            self.ticket.clone(),
+                            selected.path.clone(),
+                            LocalWork::Import,
+                        ),
+                    ),
+                );
+            }
             rows.push(KeyedView::new(
                 "version",
                 Grid::new()
@@ -742,16 +778,19 @@ impl LocalCopies {
                                 }))
                                 .content("Edit copy…")
                         },
-                        Button::new()
+                        ToggleButton::new()
                             .grid_column(2)
+                            .automation_name("Version actions")
+                            .is_checked(selected.show_actions)
                             .is_enabled(!opening)
-                            .on_click(context.callback(move |_| {
-                                message(Action::Name(
-                                    name_ticket.clone(),
-                                    names::Action::Show(name_path.clone()),
+                            .on_is_checked_changed(context.callback(move |show| {
+                                message(Action::ShowVersionActions(
+                                    actions_ticket.clone(),
+                                    actions_path.clone(),
+                                    show,
                                 ))
                             }))
-                            .content("Name version…"),
+                            .content("Version actions"),
                     )),
             ));
             rows.push(KeyedView::new(
@@ -776,16 +815,25 @@ impl LocalCopies {
                             .is_enabled(!opening)
                             .on_click(context.callback(move |_| message(save.clone())))
                             .content("Save as…"),
-                        Button::new()
-                            .is_enabled(!opening)
-                            .on_click(context.callback(move |_| message(archive.clone())))
-                            .content(if selected.archived {
-                                "Return to active copies"
-                            } else {
-                                "Archive version"
-                            }),
                     )),
             ));
+            if selected.show_actions {
+                rows.push(KeyedView::new(
+                    "version-actions",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(6.0)
+                        .keyed_children(version_actions.into_iter().map(|(key, label, action)| {
+                            KeyedView::new(
+                                key,
+                                Button::new()
+                                    .is_enabled(!opening)
+                                    .on_click(context.callback(move |_| message(action.clone())))
+                                    .content(label),
+                            )
+                        })),
+                ));
+            }
             if let Some(review) = selected.restore_review().filter(|_| !offline) {
                 let button = |label: &str, action: Action| {
                     Button::new()
@@ -1433,9 +1481,12 @@ fn update_panel(
                     };
                     local.selected = Some(LocalSelection::from_entry(entry));
                 }
-                LocalWork::Open | LocalWork::Save
+                LocalWork::Open | LocalWork::Save | LocalWork::Import
                     if local.selected.as_ref().is_some_and(|selected| {
-                        selected.path == copy && selected.merge.is_none() && !selected.is_editing()
+                        selected.path == copy
+                            && selected.merge.is_none()
+                            && !selected.is_editing()
+                            && !(selected.archived && matches!(work, LocalWork::Import))
                     }) => {}
                 _ => return,
             }
@@ -1446,6 +1497,7 @@ fn update_panel(
                 LocalWork::Review => "Comparing the saved version…",
                 LocalWork::Open => "Opening the local copy…",
                 LocalWork::Save => "Saving the local copy…",
+                LocalWork::Import => "Importing a local version…",
             }
             .into();
             queue_local(message, ticket, context, move || match work {
@@ -1458,6 +1510,20 @@ fn update_panel(
                     let owner = owner.context("Window is not ready")?;
                     let saved = target.save_copy(&copy, owner)?;
                     Ok(saved.map_or(LocalUpdate::Cancelled, LocalUpdate::Saved))
+                }
+                LocalWork::Import => {
+                    let owner = owner.context("Window is not ready")?;
+                    let Some(text) = vscode::pick_import_text(owner)? else {
+                        return Ok(LocalUpdate::Cancelled);
+                    };
+                    let (entry, catalog, review) = target.import_version(&copy, text)?;
+                    Ok(LocalUpdate::NewVersion {
+                        path: entry.path,
+                        label: entry.label,
+                        catalog: Arc::new(catalog),
+                        review: Arc::new(review),
+                        saved: "Imported local version",
+                    })
                 }
             });
         }
@@ -1570,6 +1636,17 @@ fn update_panel(
         }
         Action::Name(ticket, action) if !panel.opening => {
             names::update(panel, ticket, action, message, context);
+        }
+        Action::ShowVersionActions(ticket, path, show) if !panel.opening => {
+            if let Some(selected) = panel
+                .local
+                .as_mut()
+                .filter(|local| Arc::ptr_eq(&local.ticket, &ticket))
+                .and_then(|local| local.selected.as_mut())
+                .filter(|selected| selected.path == path)
+            {
+                selected.show_actions = show;
+            }
         }
         Action::SetArchived(ticket, path, archived) if !panel.opening => {
             let Some(local) = panel.local.as_ref().filter(|local| {
@@ -1733,6 +1810,7 @@ fn update_panel(
                         label,
                         name: None,
                         archived: false,
+                        show_actions: false,
                         review: Some(review),
                         comparison: None,
                         merge: None,

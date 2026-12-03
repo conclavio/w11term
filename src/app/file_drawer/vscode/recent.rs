@@ -351,6 +351,26 @@ impl LocalTarget {
         ))
     }
 
+    pub(in crate::app::file_drawer) fn import_version(
+        &self,
+        baseline: &Path,
+        text: String,
+    ) -> Result<(CopyEntry, Catalog, LocalReview)> {
+        let (folder, record) = self.validate(baseline)?;
+        ensure!(
+            !archived_copy(folder)?,
+            "Return this version to active copies before importing"
+        );
+        working_metadata(baseline)?;
+        let original = CapturedOriginal::load(folder, &record);
+        let (entry, catalog) = self.save_version(
+            original.text.as_deref().ok(),
+            original.sha256.clone(),
+            &text,
+        )?;
+        Ok((entry, catalog, LocalReview::new(text, original)))
+    }
+
     fn save_version(
         &self,
         original: Option<&str>,
@@ -911,6 +931,57 @@ mod tests {
         assert_eq!(catalog.copies.len(), COPY_DISPLAY_LIMIT);
         assert!(catalog.copies.iter().any(|entry| entry.path == legacy));
         assert_eq!(file.target.review(&legacy)?.text, "legacy");
+        Ok(())
+    }
+
+    #[test]
+    fn importing_offline_inherits_the_selected_original_and_preserves_both_versions() -> Result<()>
+    {
+        let data = tempfile::tempdir()?;
+        let endpoint = peer(22, "SHA256:host")?;
+        let other_endpoint = peer(22, "SHA256:other")?;
+        let remote = "/work/start.sh";
+        let (draft, seed) = save(data.path(), &endpoint, remote)?;
+        let (_foreign, different) = save(data.path(), &other_endpoint, remote)?;
+        let target = list(data.path(), &endpoint)?.paths.remove(0).target;
+        let source = "\u{feff}keep\r\nchanged locally\nlast\r\n";
+        let original = fs::read(draft.path().join(ORIGINAL_FILE))?;
+        let seed_bytes = fs::read(&seed)?;
+        assert!(target.import_version(&different, source.into()).is_err());
+        assert!(target.import_version(&seed, "not\0text".into()).is_err());
+        assert!(
+            target
+                .import_version(&seed, "x".repeat(w11term::sftp::TEXT_PREVIEW_MAX_BYTES + 1))
+                .is_err()
+        );
+        assert_eq!(target.catalog()?.copies.len(), 1);
+        let (entry, catalog, review) = target.import_version(&seed, source.into())?;
+        assert_ne!(entry.path, seed);
+        assert_eq!(catalog.copies.len(), 2);
+        assert_eq!(catalog.copies[0].path, entry.path);
+        assert_eq!(fs::read(&entry.path)?, source.as_bytes());
+        assert_eq!(fs::read(&seed)?, seed_bytes);
+        assert_eq!(review.text, source);
+        assert_eq!(
+            review.original.text.as_deref().unwrap().as_bytes(),
+            original
+        );
+
+        let files = list_offline(data.path())?;
+        let destination = files
+            .paths
+            .iter()
+            .find(|file| file.copies.iter().any(|copy| copy.path == entry.path))
+            .unwrap();
+        assert_eq!(destination.target.digest, target.digest);
+        let reopened = destination.target.review(&entry.path)?;
+        assert_eq!(
+            reopened.original.sha256,
+            target.review(&seed)?.original.sha256
+        );
+        assert_eq!(reopened.text, source);
+        target.set_archived(seed.clone(), true)?;
+        assert!(target.import_version(&seed, source.into()).is_err());
         Ok(())
     }
 
