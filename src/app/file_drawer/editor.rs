@@ -1179,15 +1179,13 @@ impl FileDrawer {
         ticket: Arc<()>,
         result: Result<vscode::Update, String>,
     ) -> Option<(Save, Operation)> {
-        let Some(editor) = self.editor.as_mut().filter(|editor| {
+        let editor = self.editor.as_mut().filter(|editor| {
             editor.id == id
                 && editor
                     .work_pending
                     .as_ref()
                     .is_some_and(|pending| Arc::ptr_eq(&pending.ticket, &ticket))
-        }) else {
-            return None;
-        };
+        })?;
         let pending = editor.work_pending.take().unwrap();
         if pending
             .generation
