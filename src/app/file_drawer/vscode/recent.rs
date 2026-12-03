@@ -87,6 +87,13 @@ pub struct LocalReview {
     original: Arc<CapturedOriginal>,
 }
 
+pub struct LocalComparison {
+    pub(in crate::app::file_drawer) baseline: CopyEntry,
+    pub(in crate::app::file_drawer) difference: Difference,
+    text: String,
+    original: Arc<CapturedOriginal>,
+}
+
 pub(crate) struct EditSource {
     pub text: String,
     original: Arc<CapturedOriginal>,
@@ -168,6 +175,33 @@ impl LocalMerge {
     }
 }
 
+impl LocalComparison {
+    pub(in crate::app::file_drawer) fn plan_merge(
+        &self,
+        selected: &LocalReview,
+    ) -> Result<LocalMerge> {
+        ensure!(
+            selected.original.sha256 == self.original.sha256,
+            "These copies were made from different SSH originals"
+        );
+        let original = if selected.original.text.is_ok() {
+            &selected.original
+        } else {
+            &self.original
+        };
+        let base = original.text.as_deref().map_err(|error| {
+            anyhow!("The common original is unavailable for these saved copies. {error}")
+        })?;
+        let format = TextDraft::new(base);
+        let selected = saved_copy_draft(format.clone(), &selected.text).contents();
+        let other = saved_copy_draft(format, &self.text).contents();
+        Ok(LocalMerge {
+            plan: Arc::new(plan_file_merge(base, &other, &selected)?),
+            original: original.clone(),
+        })
+    }
+}
+
 impl LocalTarget {
     pub(in crate::app::file_drawer) fn new(
         data: &Path,
@@ -198,13 +232,7 @@ impl LocalTarget {
         archived: bool,
     ) -> Result<Catalog> {
         let (draft, record) = self.validate(&path)?;
-        ensure!(
-            archived_copy(draft)? == archived,
-            "This version moved between active and archived copies. Reopen the picker to refresh the list."
-        );
-        let metadata = working_metadata(&path)?;
-        let mut entry = CopyEntry::from_metadata(path, &metadata, CopyAction::Local, record.name);
-        entry.archived = archived;
+        let entry = snapshot_entry(&path, draft, &record, archived)?;
         let mut catalog = catalog(
             &self.directory,
             &self.digest,
@@ -243,49 +271,42 @@ impl LocalTarget {
     pub(in crate::app::file_drawer) fn compare(
         &self,
         baseline: &Path,
-        selected: &Path,
-    ) -> Result<(LocalReview, Difference)> {
-        ensure!(baseline != selected, "Choose two distinct saved copies");
-        self.validate(baseline)
-            .context("Checking the comparison baseline")?;
-        let baseline = w11term::sftp::local_preview_text(baseline, &TransferCancel::default())
+        selected_path: &Path,
+        selected: &LocalReview,
+    ) -> Result<LocalComparison> {
+        ensure!(
+            baseline != selected_path,
+            "Choose two distinct saved copies"
+        );
+        let (baseline, text, original) = self
+            .read_snapshot(baseline, false)
             .context("Could not read the comparison baseline")?;
-        let review = self
-            .review(selected)
-            .context("Could not read the selected copy")?;
-        let difference = Difference::compare_files(&baseline, &review.text);
-        Ok((review, difference))
+        Ok(LocalComparison {
+            difference: Difference::compare_files(&text, &selected.text),
+            baseline,
+            text,
+            original,
+        })
     }
 
-    pub(in crate::app::file_drawer) fn plan_merge(
+    pub(in crate::app::file_drawer) fn refresh_review(
         &self,
-        selected: &Path,
-        other: &Path,
-    ) -> Result<LocalMerge> {
-        ensure!(selected != other, "Choose two distinct saved copies");
-        let (selected_draft, selected_record) = self.validate(selected)?;
-        let (other_draft, other_record) = self.validate(other)?;
-        ensure!(
-            selected_record.original_sha256 == other_record.original_sha256,
-            "These copies were made from different SSH originals"
-        );
-        let original = read_original(selected_draft, &selected_record)
-            .or_else(|_| read_original(other_draft, &other_record))
-            .context("The common original is unavailable for these saved copies")?;
-        let format = TextDraft::new(&original);
-        let selected = read_saved_copy(selected, format.clone())
-            .context("Could not read the selected copy")?
-            .contents();
-        let other = read_saved_copy(other, format)
-            .context("Could not read the comparison copy")?
-            .contents();
-        Ok(LocalMerge {
-            plan: Arc::new(plan_file_merge(&original, &other, &selected)?),
-            original: Arc::new(CapturedOriginal {
-                text: Ok(original),
-                sha256: selected_record.original_sha256,
-            }),
-        })
+        path: &Path,
+        archived: bool,
+    ) -> Result<(CopyEntry, LocalReview)> {
+        let (entry, text, original) = self.read_snapshot(path, archived)?;
+        Ok((entry, LocalReview::new(text, original)))
+    }
+
+    fn read_snapshot(
+        &self,
+        path: &Path,
+        archived: bool,
+    ) -> Result<(CopyEntry, String, Arc<CapturedOriginal>)> {
+        let (draft, record) = self.validate(path)?;
+        let entry = snapshot_entry(path, draft, &record, archived)?;
+        let text = w11term::sftp::local_preview_text(path, &TransferCancel::default())?;
+        Ok((entry, text, CapturedOriginal::load(draft, &record)))
     }
 
     pub(in crate::app::file_drawer) fn save_merge(
@@ -661,6 +682,27 @@ fn working_metadata(path: &Path) -> Result<fs::Metadata> {
         "Choose a regular saved working copy"
     );
     Ok(meta)
+}
+
+fn snapshot_entry(
+    path: &Path,
+    draft: &Path,
+    record: &RecoveryRecord,
+    archived: bool,
+) -> Result<CopyEntry> {
+    ensure!(
+        archived_copy(draft)? == archived,
+        "This version moved between active and archived copies. Reopen the picker to refresh the list."
+    );
+    let metadata = working_metadata(path)?;
+    let mut entry = CopyEntry::from_metadata(
+        path.to_owned(),
+        &metadata,
+        CopyAction::Local,
+        record.name.clone(),
+    );
+    entry.archived = archived;
+    Ok(entry)
 }
 
 fn index_directory(data: &Path, peer: &BookmarkPeer) -> Result<PathBuf> {
@@ -1063,7 +1105,8 @@ mod tests {
     }
 
     #[test]
-    fn direct_comparison_reads_fresh_saved_bytes_even_without_the_original() -> Result<()> {
+    fn comparison_uses_the_review_snapshot_until_refreshed_even_without_the_original() -> Result<()>
+    {
         let data = tempfile::tempdir()?;
         let endpoint = peer(22, "SHA256:host")?;
         let remote = "/work/file.txt";
@@ -1075,15 +1118,35 @@ mod tests {
         let new = "same\nnew line\n";
         fs::write(&baseline, old)?;
         let target = LocalTarget::new(data.path(), &endpoint, remote)?;
-        assert_eq!(target.review(&copy)?.text, "modified");
+        let old_review = target.review(&copy)?;
+        assert_eq!(old_review.text, "modified");
         fs::write(&copy, new)?;
         fs::remove_file(draft.path().join(ORIGINAL_FILE))?;
 
-        let (review, diff) = target.compare(&baseline, &copy)?;
+        let old_comparison = target.compare(&baseline, &copy, &old_review)?;
+        assert!(
+            old_comparison
+                .difference
+                .changes
+                .iter()
+                .any(|line| line.text.contains("modified"))
+        );
+        assert!(
+            old_comparison
+                .difference
+                .changes
+                .iter()
+                .all(|line| !line.text.contains("new line"))
+        );
+        let (entry, review) = target.refresh_review(&copy, false)?;
+        assert_eq!(entry.path, copy);
         assert_eq!(review.text, new);
         assert!(review.difference.is_err());
+        let comparison = target.compare(&baseline, &copy, &review)?;
         assert_eq!(
-            diff.changes
+            comparison
+                .difference
+                .changes
                 .iter()
                 .map(|change| change.text.as_str())
                 .collect::<Vec<_>>(),
@@ -1096,19 +1159,27 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&baseline)?, old);
         assert_eq!(fs::read_to_string(&copy)?, new);
-        assert!(target.compare(&copy, &copy).is_err());
-        assert!(target.compare(&different, &copy).is_err());
-        assert!(target.compare(&baseline, &different).is_err());
+        assert!(target.compare(&copy, &copy, &review).is_err());
+        assert!(target.compare(&different, &copy, &review).is_err());
+        assert!(target.refresh_review(&different, false).is_err());
 
         fs::write(&baseline, new)?;
-        assert!(target.compare(&baseline, &copy)?.1.changes.is_empty());
+        assert!(
+            target
+                .compare(&baseline, &copy, &review)?
+                .difference
+                .changes
+                .is_empty()
+        );
         fs::write(&baseline, b"invalid\0text")?;
-        assert!(target.compare(&baseline, &copy).is_err());
+        assert!(target.compare(&baseline, &copy, &review).is_err());
+        assert!(!comparison.difference.changes.is_empty());
         Ok(())
     }
 
     #[test]
-    fn offline_merge_preserves_the_sources_and_registers_the_reviewed_result() -> Result<()> {
+    fn offline_merge_uses_both_compared_snapshots_and_registers_the_reviewed_result() -> Result<()>
+    {
         let data = tempfile::tempdir()?;
         let endpoint = peer(22, "SHA256:host")?;
         let remote = "/work/file.txt";
@@ -1131,9 +1202,18 @@ mod tests {
         let files = list_offline(data.path())?;
         let target = &files.paths[0].target;
         assert!(files.paths[0].origin.is_none());
-        assert!(target.plan_merge(&selected, &stale).is_err());
+        let selected_review = target.review(&selected)?;
+        assert!(
+            target
+                .compare(&stale, &selected, &selected_review)?
+                .plan_merge(&selected_review)
+                .is_err()
+        );
 
-        let merge = target.plan_merge(&selected, &other)?;
+        let comparison = target.compare(&other, &selected, &selected_review)?;
+        fs::write(&selected, "unreviewed selected edit")?;
+        fs::write(&other, "unreviewed comparison edit")?;
+        let merge = comparison.plan_merge(&selected_review)?;
         assert!(merge.plan.conflicts.is_empty());
         let review = merge.review(merge.plan.render(&[])?)?;
         let expected = "\u{feff}selected first\r\nsecond\ncomparison third\r\n";
@@ -1145,17 +1225,18 @@ mod tests {
         assert_ne!(saved.path, other);
         assert_eq!(fs::read_to_string(&saved.path)?, expected);
         assert_eq!(fs::read_to_string(&selected)?, "edited again after review");
-        assert_eq!(
-            fs::read_to_string(&other)?,
-            "first\nsecond\ncomparison third\n"
-        );
+        assert_eq!(fs::read_to_string(&other)?, "unreviewed comparison edit");
         assert!(!identity.exists());
         let files = list_offline(data.path())?;
         let persisted = &files.paths[0].target;
         assert_eq!(persisted.review(&saved.path)?.text, expected);
 
+        fs::write(&other, "first\nsecond\ncomparison third\n")?;
         fs::write(&selected, "first\nsecond\nselected third\n")?;
-        let conflict = persisted.plan_merge(&selected, &other)?;
+        let (_, changed) = persisted.refresh_review(&selected, false)?;
+        let conflict = persisted
+            .compare(&other, &selected, &changed)?
+            .plan_merge(&changed)?;
         assert_eq!(conflict.plan.conflicts.len(), 1);
         assert!(conflict.plan.render(&[None]).is_err());
         let choice = crate::app::text_diff::Side::Draft;
@@ -1190,7 +1271,12 @@ mod tests {
         assert!(review.difference.is_err());
         assert_eq!(fs::read_to_string(&entry.path)?, expected);
         assert_eq!(fs::read_to_string(&copy)?, initial);
-        assert!(target.plan_merge(&entry.path, &other).is_ok());
+        assert!(
+            target
+                .compare(&other, &entry.path, &review)?
+                .plan_merge(&review)
+                .is_ok()
+        );
         Ok(())
     }
 

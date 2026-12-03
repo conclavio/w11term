@@ -130,12 +130,16 @@ impl MergeCandidate {
     }
 }
 
-fn read_saved_copy(path: &Path, mut base: TextDraft) -> Result<TextDraft> {
+fn read_saved_copy(path: &Path, base: TextDraft) -> Result<TextDraft> {
     let saved = w11term::sftp::local_preview_text(path, &TransferCancel::default())?;
+    Ok(saved_copy_draft(base, &saved))
+}
+
+fn saved_copy_draft(mut base: TextDraft, saved: &str) -> TextDraft {
     // VS Code may normalize EOLs or drop the BOM on save. Apply changes using
     // the format of the remote file from which this copy was made.
-    base.edit(saved.strip_prefix('\u{feff}').unwrap_or(&saved));
-    Ok(base)
+    base.edit(saved.strip_prefix('\u{feff}').unwrap_or(saved));
+    base
 }
 
 #[derive(Clone)]

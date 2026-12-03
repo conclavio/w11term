@@ -547,7 +547,9 @@ If the remote file was removed, renamed, or has become unreadable, choose **Loca
 
 When several versions exist, use **Compare against** to choose a different saved copy as the baseline. Removed lines come from that baseline and added lines come from the selected version. Switch back to **Original SSH file** to see the changes since handoff. This comparison is also available in offline recovery.
 
-Choose **Merge these copies…** when both were made from the same captured SSH original. Independent line edits combine automatically. For overlaps, choose the selected or comparison copy for each conflict and review the result. **Save merged copy** creates a third working copy in the library, using the original file's BOM and line-ending format. Both source copies stay available.
+After saving in VS Code, choose **Refresh review** to load the latest bytes of the selected copy and any comparison copy. A failed refresh keeps the previous review visible.
+
+Choose **Merge these copies…** when both were made from the same captured SSH original. The merge uses the two snapshots shown in the comparison. Independent line edits combine automatically. For overlaps, choose the selected or comparison copy for each conflict and review the result. **Save merged copy** creates a third working copy in the library, using the original file's BOM and line-ending format. Both source copies stay available.
 
 Choose **Edit copy…** to make a change in w11term, including in offline recovery. **Save as new copy** adds another version to the library and opens its review. The editor preserves the selected copy's UTF-8 BOM and line endings and asks before discarding unsaved edits from the picker.
 

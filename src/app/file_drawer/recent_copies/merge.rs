@@ -128,17 +128,17 @@ pub(super) fn start(
             let Some(comparison) = selected
                 .comparison
                 .as_ref()
-                .filter(|pair| pair.difference.is_some())
+                .and_then(|pair| pair.snapshot.clone())
             else {
                 return;
             };
-            let other = comparison.baseline.clone();
-            let path = selected.path.clone();
-            let target = local.target.clone();
+            let Some(review) = selected.review.clone() else {
+                return;
+            };
             (
                 "Preparing the local merge…",
                 Box::new(move || {
-                    let merge = target.plan_merge(&path, &other)?;
+                    let merge = comparison.plan_merge(&review)?;
                     let preview = merge
                         .plan
                         .conflicts

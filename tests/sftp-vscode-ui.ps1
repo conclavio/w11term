@@ -266,11 +266,44 @@ try {
         (Text-In 'Local working-copy differences' "Removed line 2 $dot old command") -and
             (Text-In 'Local working-copy differences' "Added line 2 $dot reviewed command")
     }
+    $copyBytes = [IO.File]::ReadAllBytes($copy)
+    $otherBytes = [IO.File]::ReadAllBytes($other)
+    $copyTime = [IO.File]::GetLastWriteTimeUtc($copy)
+    $otherTime = [IO.File]::GetLastWriteTimeUtc($other)
+    [IO.File]::WriteAllText($copy, "#!/bin/sh`nsaved while review was open`nlast`n", $utf8)
     Select-NativeComboItem 'Compare against' (WorkingCopy-Label $other) -Close
-    $null = Wait-Until 'offline draft comparison shows the other version as the baseline' {
+    $null = Wait-Until 'switching the baseline preserves the reviewed selection' {
         (Text-In 'Local working-copy differences' "Removed line 2 $dot different newer edit") -and
             (Text-In 'Local working-copy differences' "Added line 2 $dot reviewed command") -and
-            !(Text-In 'Local working-copy differences' 'old command')
+            !(Text-In 'Local working-copy differences' 'saved while review was open')
+    }
+    [IO.File]::WriteAllText($other, "#!/bin/sh`nnew comparison save`nlast`n", $utf8)
+    Click-Work 'Refresh review'
+    $null = Wait-Until 'an explicit refresh adopts both saved versions' {
+        if (!(Find-Element 'Refreshed the review from the saved files.')) { return }
+        $picker = Find-Element 'Compare against' ([System.Windows.Automation.ControlType]::ComboBox)
+        if (!$picker) { return }
+        $selectedBaseline = $picker.GetCurrentPattern(
+            [System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+        ($selectedBaseline -and $selectedBaseline.Current.Name -ceq (WorkingCopy-Label $other)) -and
+            (Text-In 'Local working-copy differences' 'new comparison save') -and
+            (Text-In 'Local working-copy differences' 'saved while review was open')
+    }
+    [IO.File]::WriteAllBytes($other, [byte[]](65, 0, 66))
+    Click-Work 'Refresh review'
+    $null = Wait-Until 'a failed refresh keeps the previous pair visible' {
+        (Text-In 'Local working-copy differences' 'new comparison save') -and
+            (Text-In 'Local working-copy differences' 'saved while review was open') -and
+            ((Get-NativeTextLabels) -like 'Could not refresh the review. The previous snapshot is still shown.*')
+    }
+    [IO.File]::WriteAllBytes($copy, $copyBytes)
+    [IO.File]::WriteAllBytes($other, $otherBytes)
+    [IO.File]::SetLastWriteTimeUtc($copy, $copyTime)
+    [IO.File]::SetLastWriteTimeUtc($other, $otherTime)
+    Click-Work 'Refresh review'
+    $null = Wait-Until 'refresh returns to the restored files' {
+        (Text-In 'Local working-copy differences' "Removed line 2 $dot different newer edit") -and
+            (Text-In 'Local working-copy differences' "Added line 2 $dot reviewed command")
     }
     Select-NativeComboItem 'Compare against' 'Original SSH file' -Close
     $null = Wait-Until 'the comparison switches back to the captured SSH original' {
@@ -286,16 +319,45 @@ try {
     Export-WorkingCopy $copy (Join-Path $State 'offline working copy.sh')
     Click-Work "Open local copy $copy in VS Code"
     $null = Wait-Until 'the offline action opens the registered local file' {
-        [IO.File]::ReadAllText($trace) -ceq $copy
+        ([IO.File]::ReadAllText($trace) -ceq $copy) -and
+            (Find-Element 'Opened in VS Code. Choose Refresh review after saving.')
     }
     $copyBeforeMerge = [IO.File]::ReadAllText($copy)
     $otherBeforeMerge = [IO.File]::ReadAllText($other)
     Select-NativeComboItem 'Compare against' (WorkingCopy-Label $other) -Close
+    try {
+        $null = Wait-Until 'the two versions finish comparing before they change on disk' {
+            (Text-In 'Local working-copy differences' "Removed line 2 $dot different newer edit") -and
+                (Text-In 'Local working-copy differences' "Added line 2 $dot reviewed command")
+        }
+    } catch {
+        $labels = (Get-NativeTextLabels) -join ' | '
+        $picker = Find-Element 'Compare against' ([System.Windows.Automation.ControlType]::ComboBox)
+        $choice = if ($picker) {
+            $picker.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection() |
+                ForEach-Object { $_.Current.Name }
+        }
+        $diff = Find-Element 'Local working-copy differences'
+        $displayed = if ($diff) {
+            $diff.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(512)
+        }
+        throw "$_ Selected baseline [$choice]. GUI labels [$labels]. Diff [$displayed]."
+    }
+    [IO.File]::WriteAllText($copy, 'unreviewed selected edit', $utf8)
+    [IO.File]::WriteAllText($other, 'unreviewed comparison edit', $utf8)
     Click-Work ('Merge these copies' + [char]0x2026)
-    $null = Wait-Until 'the offline resolver shows both as local copies' {
+    $null = Wait-Until 'the offline resolver uses the two snapshots that were compared' {
         (Text-In 'Selected copy conflict text' 'reviewed command') -and
             (Text-In 'Comparison copy conflict text' 'different newer edit')
     }
+    if ([IO.File]::ReadAllText($copy) -cne 'unreviewed selected edit' -or
+        [IO.File]::ReadAllText($other) -cne 'unreviewed comparison edit') {
+        throw 'Planning the merge changed an input file'
+    }
+    [IO.File]::WriteAllBytes($copy, $copyBytes)
+    [IO.File]::WriteAllBytes($other, $otherBytes)
+    [IO.File]::SetLastWriteTimeUtc($copy, $copyTime)
+    [IO.File]::SetLastWriteTimeUtc($other, $otherTime)
     $reviewMerge = Find-Element 'Review merged copy' $button
     if (!$reviewMerge -or $reviewMerge.Current.IsEnabled) {
         throw 'The review action was enabled before choosing a conflict version'
