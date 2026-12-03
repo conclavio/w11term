@@ -16,8 +16,8 @@ pub enum Action {
     Close(Arc<()>),
     Listed(Arc<()>, Result<Arc<Files>, String>),
     Filter(Arc<()>, String),
-    SearchNamed(Arc<()>, bool),
-    SelectFile(Arc<()>, String, bool, Option<usize>),
+    Scope(Arc<()>, Scope),
+    SelectFile(Arc<()>, String, Scope, Option<usize>),
     Open(Arc<()>, Hit),
     BrowseLocal(Arc<()>, Hit),
     BackFromLocal(Arc<()>),
@@ -25,6 +25,7 @@ pub enum Action {
     SelectBaseline(Arc<()>, PathBuf, Option<PathBuf>),
     Edit(Arc<()>, edit::Action),
     Name(Arc<()>, names::Action),
+    SetArchived(Arc<()>, PathBuf, bool),
     Merge(Arc<()>, merge::Action),
     LocalReady(Arc<()>, Result<LocalUpdate, String>),
     ReviewOnSsh(Arc<()>, Arc<LocalReview>),
@@ -55,6 +56,7 @@ pub enum LocalUpdate {
     Merge(merge::Update),
     Editing(Arc<recent::EditSource>),
     Named(Arc<CopyEntry>),
+    ArchiveChanged(Arc<CopyEntry>),
     NewVersion {
         path: PathBuf,
         label: String,
@@ -80,6 +82,7 @@ struct LocalSelection {
     path: PathBuf,
     label: String,
     name: Option<String>,
+    archived: bool,
     review: Option<Arc<LocalReview>>,
     comparison: Option<SavedComparison>,
     merge: Option<merge::State>,
@@ -98,6 +101,7 @@ impl LocalSelection {
             path: entry.path.clone(),
             label: entry.label.clone(),
             name: entry.name.clone(),
+            archived: entry.archived,
             review: None,
             comparison: None,
             merge: None,
@@ -111,7 +115,8 @@ impl LocalSelection {
     }
 
     fn restore_review(&self) -> Option<&Arc<LocalReview>> {
-        if self.merge.is_some()
+        if self.archived
+            || self.merge.is_some()
             || self.is_editing()
             || self
                 .comparison
@@ -130,7 +135,7 @@ pub(in crate::app) struct Panel {
     revision: u64,
     files: Option<Result<Arc<Files>, String>>,
     query: String,
-    named_versions: bool,
+    scope: Scope,
     hits: SearchHits,
     selected_file: Option<usize>,
     opening: bool,
@@ -141,6 +146,33 @@ pub(in crate::app) struct Panel {
 const MAX_VISIBLE_FILES: usize = 64;
 const UNKNOWN_ORIGIN: &str = "Unknown SSH destination";
 const ORIGINAL_BASELINE: &str = "Original SSH file";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Scope {
+    Files,
+    Named,
+    Archived,
+}
+
+impl Scope {
+    const ALL: [Self; 3] = [Self::Files, Self::Named, Self::Archived];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Files => "Saved files",
+            Self::Named => "Named versions",
+            Self::Archived => "Archived versions",
+        }
+    }
+
+    fn list_name(self) -> &'static str {
+        match self {
+            Self::Files => "Saved file paths",
+            Self::Named => "Named version results",
+            Self::Archived => "Archived version results",
+        }
+    }
+}
 
 #[derive(Default)]
 struct SearchHits {
@@ -165,19 +197,15 @@ impl Hit {
 
 fn search_paths(files: &Files, query: &str) -> SearchHits {
     let pattern = Query::names_and_details(query);
-    if pattern.is_empty() {
-        return SearchHits {
-            indices: (0..files.paths.len().min(MAX_VISIBLE_FILES))
-                .map(Hit::file)
-                .collect(),
-            total: files.paths.len(),
-        };
-    }
     let mut ranked: Vec<_> = files
         .paths
         .iter()
         .enumerate()
+        .filter(|(_, file)| file.has_active_copy())
         .filter_map(|(index, file)| {
+            if pattern.is_empty() {
+                return Some((Default::default(), index));
+            }
             let path = &file.path;
             let name = path.rsplit('/').next().unwrap_or(path);
             let details = file.origin.as_ref().map_or_else(
@@ -199,17 +227,18 @@ fn search_paths(files: &Files, query: &str) -> SearchHits {
     }
 }
 
-fn search_versions(files: &Files, query: &str) -> SearchHits {
+fn search_versions(files: &Files, query: &str, archived: bool) -> SearchHits {
     let pattern = Query::names_and_details(query);
     let mut ranked = Vec::new();
     for (file_index, file) in files.paths.iter().enumerate() {
         let path = file.path.as_str();
         let basename = path.rsplit('/').next().unwrap_or(path);
         let origin = file.origin.as_deref().unwrap_or_default();
-        for (version, copy) in file.named.iter().enumerate() {
-            let Some(name) = copy.name.as_deref() else {
+        for (version, copy) in file.copies.iter().enumerate() {
+            if copy.archived != archived || (!archived && copy.name.is_none()) {
                 continue;
-            };
+            }
+            let name = copy.name.as_deref().unwrap_or_default();
             let fields = [
                 (name, true),
                 (basename, true),
@@ -254,7 +283,7 @@ impl Panel {
             revision: 0,
             files: None,
             query: String::new(),
-            named_versions: false,
+            scope: Scope::Files,
             hits: SearchHits::default(),
             selected_file: None,
             opening: false,
@@ -285,18 +314,17 @@ impl Panel {
         let mut content = Vec::new();
         if self.local.is_none() {
             let ticket = self.ticket.clone();
-            let filter = if self.named_versions {
-                "Filter named versions"
-            } else if self.offline {
-                "Filter by saved path or SSH destination"
-            } else {
-                "Filter saved file paths"
+            let filter = match self.scope {
+                Scope::Named => "Filter named versions",
+                Scope::Archived => "Filter archived versions",
+                Scope::Files if self.offline => "Filter by saved path or SSH destination",
+                Scope::Files => "Filter saved file paths",
             };
             content.push(KeyedView::new(
                 "filter",
                 TextBox::new()
                     .automation_name(filter)
-                    .placeholder_text(if self.named_versions {
+                    .placeholder_text(if self.scope != Scope::Files {
                         "Search by version name, path or SSH destination"
                     } else {
                         filter
@@ -375,25 +403,21 @@ impl Panel {
                 } else if self.hits.total == 0 {
                     rows.push(KeyedView::new(
                         "no-matches",
-                        TextBlock::new().text(if self.named_versions {
-                            "No matching named versions."
-                        } else {
-                            "No matching saved files."
+                        TextBlock::new().text(match self.scope {
+                            Scope::Named => "No matching named versions.",
+                            Scope::Archived => "No matching archived versions.",
+                            Scope::Files => "No matching saved files.",
                         }),
                     ));
                 }
                 if !self.hits.indices.is_empty() {
                     let ticket = self.ticket.clone();
                     let query = self.query.clone();
-                    let named = self.named_versions;
+                    let scope = self.scope;
                     rows.push(KeyedView::new(
-                        format!("file-list-{named}-{}", self.query),
+                        format!("file-list-{}-{}", scope.label(), self.query),
                         ListView::new()
-                            .automation_name(if named {
-                                "Named version results"
-                            } else {
-                                "Saved file paths"
-                            })
+                            .automation_name(scope.list_name())
                             .selection_mode(ListViewSelectionMode::Single)
                             .max_height(250.0)
                             .selected_index(self.selected_file)
@@ -401,7 +425,7 @@ impl Panel {
                                 message(Action::SelectFile(
                                     ticket.clone(),
                                     query.clone(),
-                                    named,
+                                    scope,
                                     index,
                                 ))
                             }))
@@ -409,7 +433,7 @@ impl Panel {
                                 ListViewSlot::Items,
                                 self.hits.indices.iter().map(|&hit| {
                                     let file = &files.paths[hit.file];
-                                    let version = hit.version.map(|index| &file.named[index]);
+                                    let version = hit.version.map(|index| &file.copies[index]);
                                     let title =
                                         version.and_then(|copy| copy.name.as_deref()).map_or_else(
                                             || file.path.clone(),
@@ -483,14 +507,14 @@ impl Panel {
                             .spacing(6.0)
                             .children((
                                 button(
-                                    if named {
+                                    if scope != Scope::Files {
                                         "Review version…"
                                     } else {
                                         "Local copies…"
                                     },
                                     Action::BrowseLocal,
                                 ),
-                                if self.offline || named {
+                                if self.offline || scope != Scope::Files {
                                     View::empty()
                                 } else {
                                     button("Open remote file…", Action::Open)
@@ -506,7 +530,7 @@ impl Panel {
                                 "Showing {} of {} {}. Refine the filter to see more.",
                                 self.hits.indices.len(),
                                 self.hits.total,
-                                if self.named_versions {
+                                if self.scope != Scope::Files {
                                     "versions"
                                 } else {
                                     "paths"
@@ -529,15 +553,19 @@ impl Panel {
                 }
                 let ticket = self.ticket.clone();
                 rows.push(KeyedView::new(
-                    "named-versions",
-                    CheckBox::new()
-                        .automation_name("Named versions")
-                        .is_checked(self.named_versions)
+                    "saved-copy-view",
+                    ComboBox::new()
+                        .automation_name("Saved copy view")
+                        .items_source(Scope::ALL.map(Scope::label))
+                        .selected_index(Scope::ALL.iter().position(|scope| *scope == self.scope))
                         .is_enabled(!self.opening)
-                        .on_is_checked_changed(context.callback(move |checked| {
-                            message(Action::SearchNamed(ticket.clone(), checked))
-                        }))
-                        .content("Named versions"),
+                        .on_selection_changed(context.callback(move |index: Option<usize>| {
+                            index
+                                .and_then(|index| Scope::ALL.get(index))
+                                .map_or(Message::ControlIdle, |scope| {
+                                    message(Action::Scope(ticket.clone(), *scope))
+                                })
+                        })),
                 ));
             }
         }
@@ -569,14 +597,19 @@ impl Panel {
             .files
             .as_ref()
             .and_then(|result| result.as_ref().ok())
-            .map_or_else(SearchHits::default, |files| {
-                if self.named_versions {
-                    search_versions(files, &self.query)
-                } else {
-                    search_paths(files, &self.query)
-                }
+            .map_or_else(SearchHits::default, |files| match self.scope {
+                Scope::Files => search_paths(files, &self.query),
+                Scope::Named => search_versions(files, &self.query, false),
+                Scope::Archived => search_versions(files, &self.query, true),
             });
         self.set_hits(hits);
+    }
+
+    fn update_index(&mut self, digest: &str, entry: &CopyEntry) {
+        if let Some(Ok(files)) = &mut self.files {
+            Arc::make_mut(files).update_version(digest, entry);
+        }
+        self.refresh_hits();
     }
 
     fn selected_result(
@@ -593,7 +626,7 @@ impl Panel {
         }
         let file = self.files.as_ref()?.as_ref().ok()?.paths.get(index.file)?;
         let version = match index.version {
-            Some(version) => Some(file.named.get(version)?),
+            Some(version) => Some(file.copies.get(version)?),
             None => None,
         };
         Some((file, version))
@@ -670,6 +703,11 @@ impl LocalCopies {
             let edit_ticket = self.ticket.clone();
             let name_ticket = self.ticket.clone();
             let name_path = selected.path.clone();
+            let archive = Action::SetArchived(
+                self.ticket.clone(),
+                selected.path.clone(),
+                !selected.archived,
+            );
             rows.push(KeyedView::new(
                 "version",
                 Grid::new()
@@ -680,13 +718,17 @@ impl LocalCopies {
                             .vertical_alignment(VerticalAlignment::Center)
                             .text_wrapping(TextWrapping::Wrap)
                             .text(&selected.label),
-                        Button::new()
-                            .grid_column(1)
-                            .is_enabled(!opening && selected.review.is_some())
-                            .on_click(context.callback(move |_| {
-                                message(Action::Edit(edit_ticket.clone(), edit::Action::Start))
-                            }))
-                            .content("Edit copy…"),
+                        if selected.archived {
+                            View::empty()
+                        } else {
+                            Button::new()
+                                .grid_column(1)
+                                .is_enabled(!opening && selected.review.is_some())
+                                .on_click(context.callback(move |_| {
+                                    message(Action::Edit(edit_ticket.clone(), edit::Action::Start))
+                                }))
+                                .content("Edit copy…")
+                        },
                         Button::new()
                             .grid_column(2)
                             .is_enabled(!opening)
@@ -721,6 +763,14 @@ impl LocalCopies {
                             .is_enabled(!opening)
                             .on_click(context.callback(move |_| message(save.clone())))
                             .content("Save as…"),
+                        Button::new()
+                            .is_enabled(!opening)
+                            .on_click(context.callback(move |_| message(archive.clone())))
+                            .content(if selected.archived {
+                                "Return to active copies"
+                            } else {
+                                "Archive version"
+                            }),
                     )),
             ));
             if let Some(review) = selected.restore_review().filter(|_| !offline) {
@@ -748,7 +798,9 @@ impl LocalCopies {
                 ));
             }
             if let Some(review) = &selected.review {
-                if let Some(chooser) = self.baseline_picker(selected, opening, message, context) {
+                if !selected.archived
+                    && let Some(chooser) = self.baseline_picker(selected, opening, message, context)
+                {
                     rows.push(chooser);
                 } else {
                     rows.push(KeyedView::new(
@@ -1244,21 +1296,21 @@ fn update_panel(
             panel.refresh_hits();
             panel.status.clear();
         }
-        Action::SearchNamed(ticket, checked)
+        Action::Scope(ticket, scope)
             if Arc::ptr_eq(&panel.ticket, &ticket)
                 && panel.local.is_none()
                 && !panel.opening
-                && panel.named_versions != checked =>
+                && panel.scope != scope =>
         {
-            panel.named_versions = checked;
+            panel.scope = scope;
             panel.refresh_hits();
             panel.status.clear();
         }
-        Action::SelectFile(ticket, query, named, index)
+        Action::SelectFile(ticket, query, scope, index)
             if Arc::ptr_eq(&panel.ticket, &ticket)
                 && panel.local.is_none()
                 && panel.query == query
-                && panel.named_versions == named
+                && panel.scope == scope
                 && panel.selected_file != index
                 && index.is_none_or(|index| index < panel.hits.indices.len()) =>
         {
@@ -1272,6 +1324,7 @@ fn update_panel(
                 return;
             };
             let exact = version.map(|copy| copy.path.clone());
+            let archived = panel.scope == Scope::Archived;
             let target = file.target.clone();
             let ticket = Arc::new(());
             panel.local = Some(LocalCopies {
@@ -1295,7 +1348,7 @@ fn update_panel(
                         .catalog()
                         .map(|catalog| LocalUpdate::Listed(Arc::new(catalog)));
                 };
-                let catalog = Arc::new(target.catalog_with(path.clone())?);
+                let catalog = Arc::new(target.catalog_with(path.clone(), archived)?);
                 let review = target
                     .review(&path)
                     .map(Arc::new)
@@ -1431,6 +1484,31 @@ fn update_panel(
         Action::Name(ticket, action) if !panel.opening => {
             names::update(panel, ticket, action, message, context);
         }
+        Action::SetArchived(ticket, path, archived) if !panel.opening => {
+            let Some(local) = panel.local.as_ref().filter(|local| {
+                Arc::ptr_eq(&local.ticket, &ticket)
+                    && local.selected.as_ref().is_some_and(|selected| {
+                        selected.path == path
+                            && selected.archived != archived
+                            && !selected.is_editing()
+                            && selected.merge.is_none()
+                    })
+            }) else {
+                return;
+            };
+            let target = local.target.clone();
+            panel.opening = true;
+            panel.status = if archived {
+                "Archiving the version…"
+            } else {
+                "Returning the version to active copies…"
+            }
+            .into();
+            queue_local(message, ticket, context, move || {
+                let entry = target.set_archived(path, archived)?;
+                Ok(LocalUpdate::ArchiveChanged(Arc::new(entry)))
+            });
+        }
         Action::LocalReady(ticket, result) => {
             let Some(local) = panel
                 .local
@@ -1516,20 +1594,19 @@ fn update_panel(
                     {
                         entry.clone_from(&named);
                     }
-                    if let Some(Ok(files)) = &mut panel.files
-                        && let Some(file) = Arc::make_mut(files)
-                            .paths
-                            .iter_mut()
-                            .find(|file| file.target.digest == local.target.digest)
-                    {
-                        file.named.retain(|copy| copy.path != named.path);
-                        if named.name.is_some() {
-                            file.named.push((*named).clone());
-                        }
-                        if panel.named_versions {
-                            panel.refresh_hits();
-                        }
+                    let digest = local.target.digest.clone();
+                    panel.update_index(&digest, &named);
+                }
+                Ok(LocalUpdate::ArchiveChanged(entry)) => {
+                    let digest = local.target.digest.clone();
+                    panel.local = None;
+                    panel.update_index(&digest, &entry);
+                    panel.status = if entry.archived {
+                        "Version archived. Find it under Archived versions."
+                    } else {
+                        "Version returned to active copies."
                     }
+                    .into();
                 }
                 Ok(LocalUpdate::NewVersion {
                     path,
@@ -1542,14 +1619,19 @@ fn update_panel(
                         path: path.clone(),
                         label,
                         name: None,
+                        archived: false,
                         review: Some(review),
                         comparison: None,
                         merge: None,
                         edit: None,
                         naming: None,
                     });
-                    local.catalog = Some(catalog);
+                    let digest = local.target.digest.clone();
+                    local.catalog = Some(catalog.clone());
                     panel.status = format!("{saved} to {}", path.display());
+                    if let Some(entry) = catalog.copies.iter().find(|copy| copy.path == path) {
+                        panel.update_index(&digest, entry);
+                    }
                 }
                 Ok(LocalUpdate::Opened) => {
                     panel.status = "Opened the local copy in VS Code.".into();
@@ -1609,7 +1691,14 @@ mod tests {
                 modified: None,
                 origin,
                 target,
-                named: Vec::new(),
+                copies: vec![CopyEntry {
+                    path: PathBuf::new(),
+                    action: vscode::CopyAction::Local,
+                    label: String::new(),
+                    name: None,
+                    modified: None,
+                    archived: false,
+                }],
             })
         };
         let mut files = Files {
@@ -1648,7 +1737,7 @@ mod tests {
 
     #[test]
     fn named_search_ranks_each_version_and_keeps_destinations_distinct() -> Result<()> {
-        let file = |host: &str, names: &[(&str, u64)]| -> Result<SavedFile> {
+        let file = |host: &str, names: &[(Option<&str>, u64, bool)]| -> Result<SavedFile> {
             let peer: BookmarkPeer = serde_json::from_value(serde_json::json!({
                 "host": host, "user": "alice", "port": 22, "fingerprint": "SHA256:host",
             }))?;
@@ -1658,14 +1747,15 @@ mod tests {
                 modified: None,
                 origin: Some(peer.destination_label().into()),
                 target: Arc::new(LocalTarget::new(Path::new("data"), &peer, path)?),
-                named: names
+                copies: names
                     .iter()
-                    .map(|&(name, time)| CopyEntry {
-                        path: PathBuf::from(name),
+                    .map(|&(name, time, archived)| CopyEntry {
+                        path: PathBuf::from(time.to_string()),
                         action: vscode::CopyAction::Local,
-                        label: name.into(),
-                        name: Some(name.into()),
+                        label: name.unwrap_or_default().into(),
+                        name: name.map(str::to_owned),
                         modified: Some(std::time::UNIX_EPOCH + Duration::from_secs(time)),
+                        archived,
                     })
                     .collect(),
             })
@@ -1674,9 +1764,14 @@ mod tests {
             paths: vec![
                 file(
                     "west.example",
-                    &[("First draft", 1), ("Before deploy 雪", 3)],
+                    &[
+                        (Some("First draft"), 1, false),
+                        (Some("Before deploy 雪"), 3, false),
+                        (None, 5, true),
+                    ],
                 )?,
-                file("east.example", &[("Before deploy 雪", 4)])?,
+                file("east.example", &[(Some("Before deploy 雪"), 4, false)])?,
+                file("archive.example", &[(Some("Before deploy 雪"), 6, true)])?,
             ],
             scan_limited: false,
         };
@@ -1685,18 +1780,30 @@ mod tests {
             version: Some(version),
         };
         assert_eq!(
-            search_versions(&files, "").indices,
+            search_versions(&files, "", false).indices,
             [version(1, 0), version(0, 1), version(0, 0)]
         );
         assert_eq!(
-            search_versions(&files, "^/etc west.example 雪").indices,
+            search_versions(&files, "^/etc west.example 雪", false).indices,
             [version(0, 1)]
         );
         assert_eq!(
-            search_versions(&files, "bef dply !west.example").indices,
+            search_versions(&files, "bef dply !west.example", false).indices,
             [version(1, 0)]
         );
-        assert_eq!(search_versions(&files, "unmatched").total, 0);
+        assert_eq!(search_versions(&files, "unmatched", false).total, 0);
+        assert_eq!(
+            search_versions(&files, "dply", true).indices,
+            [version(2, 0), version(0, 2)]
+        );
+        assert_eq!(
+            search_versions(&files, "west.example dply", true).indices,
+            [version(0, 2)]
+        );
+        assert_eq!(
+            search_paths(&files, "").indices,
+            [Hit::file(0), Hit::file(1)]
+        );
         Ok(())
     }
 }

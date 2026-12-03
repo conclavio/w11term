@@ -72,21 +72,18 @@ function Open-LocalCopies {
     Click-Work ('Local copies' + [char]0x2026)
 }
 
-function Review-NamedVersion {
-    $checkbox = Wait-Until 'named version search mode' {
-        Find-Element 'Named versions' ([System.Windows.Automation.ControlType]::CheckBox)
-    }
-    $checkbox.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
-    $filter = Wait-Until 'the named version search input' {
-        Find-Element 'Filter named versions' ([System.Windows.Automation.ControlType]::Edit)
+function Review-Version([ValidateSet('Named','Archived')][string]$Mode = 'Named') {
+    Select-NativeComboItem 'Saved copy view' "$Mode versions" -Close
+    $filter = Wait-Until "the $Mode version search input" {
+        Find-Element "Filter $($Mode.ToLowerInvariant()) versions" ([System.Windows.Automation.ControlType]::Edit)
     }
     $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue(
         ('^/shell bef ' + [char]0x96ea)
     )
     $byType = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $listItem)
-    $item = Wait-Until 'the named version and its remote path are among the results' {
-        $list = Find-Element 'Named version results' ([System.Windows.Automation.ControlType]::List)
+    $item = Wait-Until "the $Mode version and its remote path are among the results" {
+        $list = Find-Element "$Mode version results" ([System.Windows.Automation.ControlType]::List)
         if ($list) {
             $first = $list.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $byType)
             if ($first -and $first.Current.Name.StartsWith("$versionName $dot /shell directory/$name")) {
@@ -380,9 +377,32 @@ try {
     }
     Click-Work 'Back to local copies'
     Click-Work 'Back to saved files'
-    Review-NamedVersion
+    Review-Version
     $null = Wait-Until 'named search opens the exact version directly' {
         Text-In 'Local working-copy differences' "Added line 2 $dot offline correction"
+    }
+    Click-Work 'Archive version'
+    $null = Wait-Until 'the version leaves active named results' {
+        (Find-Element 'Version archived. Find it under Archived versions.') -and
+            (Find-Element 'No matching named versions.')
+    }
+    Review-Version Archived
+    $null = Wait-Until 'the archived copy still has its name and original diff' {
+        (Find-Element $versionLabel) -and
+            (Text-In 'Local working-copy differences' "Added line 2 $dot offline correction")
+    }
+    Click-Work 'Return to active copies'
+    $null = Wait-Until 'the returned version leaves the archive' {
+        (Find-Element 'Version returned to active copies.') -and
+            (Find-Element 'No matching archived versions.')
+    }
+    Review-Version
+    $null = Wait-Until 'the returned version is discoverable again' {
+        Text-In 'Local working-copy differences' "Added line 2 $dot offline correction"
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($editedCopy)) -cne
+        [Convert]::ToBase64String($expectedBytes)) {
+        throw 'Archiving or returning the version changed the saved bytes'
     }
     Click-Work 'Close saved copies'
     $shortcut = @{ RetryAt = [DateTime]::MinValue }
@@ -651,7 +671,7 @@ try {
     Click-Work ('Discard draft' + [char]0x2026)
     Click-Work 'Discard draft'
     Run-Palette ('Find saved SFTP copies' + [char]0x2026)
-    Review-NamedVersion
+    Review-Version
     $null = Wait-Until 'the working copy created offline is ready for SSH review' {
         Text-In 'Local working-copy differences' 'offline correction'
     }

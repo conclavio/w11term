@@ -26,13 +26,52 @@ pub struct Files {
     pub scan_limited: bool,
 }
 
+impl Files {
+    pub(in crate::app::file_drawer) fn update_version(&mut self, digest: &str, entry: &CopyEntry) {
+        if let Some(file) = self
+            .paths
+            .iter_mut()
+            .find(|file| file.target.digest == digest)
+        {
+            file.copies.retain(|copy| copy.path != entry.path);
+            file.copies.push(entry.clone());
+            file.refresh_modified();
+            self.sort_paths();
+        }
+    }
+
+    fn sort_paths(&mut self) {
+        self.paths.sort_unstable_by(|a, b| {
+            b.modified
+                .cmp(&a.modified)
+                .then_with(|| a.path.cmp(&b.path))
+                .then_with(|| a.target.digest.cmp(&b.target.digest))
+        });
+    }
+}
+
 #[derive(Clone)]
 pub(in crate::app::file_drawer) struct SavedFile {
     pub path: String,
     pub modified: Option<SystemTime>,
     pub origin: Option<Arc<str>>,
     pub target: Arc<LocalTarget>,
-    pub named: Vec<CopyEntry>,
+    pub copies: Vec<CopyEntry>,
+}
+
+impl SavedFile {
+    pub fn has_active_copy(&self) -> bool {
+        self.copies.iter().any(|copy| !copy.archived)
+    }
+
+    fn refresh_modified(&mut self) {
+        self.modified = self
+            .copies
+            .iter()
+            .filter(|copy| !copy.archived)
+            .filter_map(|copy| copy.modified)
+            .max();
+    }
 }
 
 pub(in crate::app::file_drawer) struct LocalTarget {
@@ -150,14 +189,29 @@ impl LocalTarget {
     }
 
     pub(in crate::app::file_drawer) fn catalog(&self) -> Result<Catalog> {
-        catalog(&self.directory, &self.digest, &self.filename, None)
+        catalog(&self.directory, &self.digest, &self.filename, None, false)
     }
 
-    pub(in crate::app::file_drawer) fn catalog_with(&self, path: PathBuf) -> Result<Catalog> {
-        let (_, record) = self.validate(&path)?;
+    pub(in crate::app::file_drawer) fn catalog_with(
+        &self,
+        path: PathBuf,
+        archived: bool,
+    ) -> Result<Catalog> {
+        let (draft, record) = self.validate(&path)?;
+        ensure!(
+            archived_copy(draft)? == archived,
+            "This version moved between active and archived copies. Reopen the picker to refresh the list."
+        );
         let metadata = working_metadata(&path)?;
-        let entry = CopyEntry::from_metadata(path, &metadata, CopyAction::Local, record.name);
-        let mut catalog = self.catalog()?;
+        let mut entry = CopyEntry::from_metadata(path, &metadata, CopyAction::Local, record.name);
+        entry.archived = archived;
+        let mut catalog = catalog(
+            &self.directory,
+            &self.digest,
+            &self.filename,
+            None,
+            archived,
+        )?;
         if let Some(existing) = catalog
             .copies
             .iter_mut()
@@ -317,6 +371,7 @@ impl LocalTarget {
         let name = valid_version_name(name)?.map(str::to_owned);
         let (draft, mut record) = self.validate(&path)?;
         let meta = working_metadata(&path)?;
+        let archived = archived_copy(draft)?;
         if name.is_some()
             && let Some((directory, remote)) = &self.index
         {
@@ -333,12 +388,53 @@ impl LocalTarget {
             temporary.as_file().sync_all()?;
             temporary.persist(draft.join(RECOVERY_RECORD))?;
         }
-        Ok(CopyEntry::from_metadata(
-            path,
-            &meta,
-            CopyAction::Local,
-            record.name,
-        ))
+        let mut entry = CopyEntry::from_metadata(path, &meta, CopyAction::Local, record.name);
+        entry.archived = archived;
+        Ok(entry)
+    }
+
+    pub(in crate::app::file_drawer) fn set_archived(
+        &self,
+        path: PathBuf,
+        archived: bool,
+    ) -> Result<CopyEntry> {
+        let (draft, record) = self.validate(&path)?;
+        let meta = working_metadata(&path)?;
+        if archived != archived_copy(draft)? {
+            let marker = draft.join(ARCHIVE_MARKER);
+            if archived {
+                let (index, remote) = self
+                    .index
+                    .as_ref()
+                    .context("The working-copy index is unavailable")?;
+                ensure!(
+                    regular_directory(index) && index.parent().is_some_and(regular_directory),
+                    "The working-copy index directory is unavailable"
+                );
+                publish_marker(index, remote, &self.digest, draft)?;
+                match fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&marker)
+                {
+                    Ok(_) => {}
+                    Err(error)
+                        if error.kind() == ErrorKind::AlreadyExists && archived_copy(draft)? => {}
+                    Err(error) => return Err(error).context("Archiving the working copy"),
+                }
+            } else {
+                match fs::remove_file(marker) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(error).context("Returning the working copy to active copies");
+                    }
+                }
+            }
+        }
+        let mut entry = CopyEntry::from_metadata(path, &meta, CopyAction::Local, record.name);
+        entry.archived = archived;
+        Ok(entry)
     }
 
     pub(in crate::app::file_drawer) fn reopen(&self, path: PathBuf) -> Result<()> {
@@ -488,12 +584,10 @@ fn insert_file(paths: &mut BTreeMap<String, SavedFile>, mut file: SavedFile) {
         std::collections::btree_map::Entry::Occupied(mut entry) => {
             let existing = entry.get_mut();
             if existing.origin.is_none() && file.origin.is_some() {
-                file.modified = file.modified.max(existing.modified);
-                file.named.append(&mut existing.named);
+                file.copies.append(&mut existing.copies);
                 *existing = file;
             } else {
-                existing.modified = existing.modified.max(file.modified);
-                existing.named.append(&mut file.named);
+                existing.copies.append(&mut file.copies);
             }
         }
     }
@@ -502,19 +596,16 @@ fn insert_file(paths: &mut BTreeMap<String, SavedFile>, mut file: SavedFile) {
 fn sorted_files(paths: BTreeMap<String, SavedFile>, scan_limited: bool) -> Files {
     let mut paths: Vec<_> = paths.into_values().collect();
     for file in &mut paths {
-        file.named.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-        file.named.dedup_by(|a, b| a.path == b.path);
+        file.copies.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        file.copies.dedup_by(|a, b| a.path == b.path);
+        file.refresh_modified();
     }
-    paths.sort_unstable_by(|a, b| {
-        b.modified
-            .cmp(&a.modified)
-            .then_with(|| a.path.cmp(&b.path))
-            .then_with(|| a.target.digest.cmp(&b.target.digest))
-    });
-    Files {
+    let mut files = Files {
         paths,
         scan_limited,
-    }
+    };
+    files.sort_paths();
+    files
 }
 
 fn read_record(marker: &Path) -> Result<Record> {
@@ -545,21 +636,21 @@ fn indexed_file(
     );
     let draft = target.directory.join(&record.draft);
     let record_for_copy = registered_record(&draft, &target.digest, &target.filename)?;
+    let archived = archived_copy(&draft)?;
     let local_path = draft.join(WORK_DIRECTORY).join(record_for_copy.filename);
     let meta = working_metadata(&local_path)?;
     target.index = marker
         .parent()
         .map(|directory| (directory.to_path_buf(), record.path.clone()));
+    let mut entry =
+        CopyEntry::from_metadata(local_path, &meta, CopyAction::Local, record_for_copy.name);
+    entry.archived = archived;
     Ok(SavedFile {
         path: record.path,
-        modified: meta.modified().ok(),
+        modified: None,
         origin,
         target: Arc::new(target),
-        named: record_for_copy
-            .name
-            .map(|name| CopyEntry::from_metadata(local_path, &meta, CopyAction::Local, Some(name)))
-            .into_iter()
-            .collect(),
+        copies: vec![entry],
     })
 }
 
@@ -715,7 +806,12 @@ mod tests {
         assert_eq!(fs::read(&selected)?, before);
         assert_eq!(fs::read(draft.path().join(ORIGINAL_FILE))?, original);
         let offline = list_offline(data.path())?;
-        let named: Vec<_> = offline.paths.iter().flat_map(|file| &file.named).collect();
+        let named: Vec<_> = offline
+            .paths
+            .iter()
+            .flat_map(|file| &file.copies)
+            .filter(|entry| entry.name.is_some())
+            .collect();
         assert_eq!(named.len(), 1);
         assert_eq!(named[0].path, selected);
         assert_eq!(named[0].name.as_deref(), Some("Before deploy 雪"));
@@ -727,7 +823,8 @@ mod tests {
             list_offline(data.path())?
                 .paths
                 .iter()
-                .all(|file| file.named.is_empty())
+                .flat_map(|file| &file.copies)
+                .all(|entry| entry.name.is_none())
         );
         assert_eq!(target.review(&selected)?.text.as_bytes(), &before);
         Ok(())
@@ -760,13 +857,75 @@ mod tests {
 
         let offline = list_offline(data.path())?;
         let file = &offline.paths[0];
-        assert_eq!(file.named.len(), 1);
-        assert_eq!(file.named[0].path, legacy);
-        let catalog = file.target.catalog_with(legacy.clone())?;
+        let named: Vec<_> = file
+            .copies
+            .iter()
+            .filter(|entry| entry.name.is_some())
+            .collect();
+        assert_eq!(named.len(), 1);
+        assert_eq!(named[0].path, legacy);
+        let catalog = file.target.catalog_with(legacy.clone(), false)?;
         assert!(catalog.limited);
         assert_eq!(catalog.copies.len(), COPY_DISPLAY_LIMIT);
         assert!(catalog.copies.iter().any(|entry| entry.path == legacy));
         assert_eq!(file.target.review(&legacy)?.text, "legacy");
+        Ok(())
+    }
+
+    #[test]
+    fn archive_preserves_exact_copies_and_keeps_other_ssh_destinations_active() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let endpoint = peer(22, "SHA256:host")?;
+        let other_endpoint = peer(22, "SHA256:other")?;
+        let remote = "/work/start.sh";
+        let recovery = Recovery::new(data.path(), &endpoint, remote, "start.sh", "original")?;
+        let (legacy, selected) = recovery.create("archived edits")?;
+        let (_sibling, sibling) = save(data.path(), &endpoint, remote)?;
+        let (_foreign, foreign) = save(data.path(), &other_endpoint, remote)?;
+        let target = list(data.path(), &endpoint)?.paths.remove(0).target;
+        assert!(target.set_archived(foreign.clone(), true).is_err());
+        let original = fs::read(legacy.path().join(ORIGINAL_FILE))?;
+        let modified = working_metadata(&selected)?.modified()?;
+        assert!(target.set_archived(selected.clone(), true)?.archived);
+        assert!(target.set_archived(selected.clone(), true)?.archived);
+        assert_eq!(recovery.catalog()?.copies[0].path, sibling);
+        assert!(recovery.read(&selected).is_err());
+        assert!(target.catalog_with(selected.clone(), false).is_err());
+
+        let offline = list_offline(data.path())?;
+        let archived: Vec<_> = offline
+            .paths
+            .iter()
+            .flat_map(|file| file.copies.iter().map(move |entry| (file, entry)))
+            .filter(|(_, entry)| entry.archived)
+            .collect();
+        assert_eq!(archived.len(), 1);
+        let (file, entry) = archived[0];
+        assert_eq!(entry.path, selected);
+        assert!(entry.name.is_none());
+        assert_eq!(
+            file.target
+                .catalog_with(selected.clone(), true)?
+                .copies
+                .len(),
+            1
+        );
+        assert_eq!(file.target.review(&selected)?.text, "archived edits");
+
+        assert!(!file.target.set_archived(selected.clone(), false)?.archived);
+        assert!(!file.target.set_archived(selected.clone(), false)?.archived);
+        assert!(recovery.read(&selected).is_ok());
+        assert_eq!(recovery.catalog()?.copies.len(), 2);
+        assert_eq!(working_metadata(&selected)?.modified()?, modified);
+        assert_eq!(fs::read_to_string(&selected)?, "archived edits");
+        assert_eq!(fs::read(legacy.path().join(ORIGINAL_FILE))?, original);
+        assert!(
+            list_offline(data.path())?
+                .paths
+                .iter()
+                .flat_map(|f| &f.copies)
+                .all(|entry| !entry.archived)
+        );
         Ok(())
     }
 

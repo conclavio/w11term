@@ -16,6 +16,7 @@ pub(super) mod recent;
 const RECOVERY_VERSION: u8 = 1;
 const RECOVERY_RECORD: &str = "recovery.json";
 const ORIGINAL_FILE: &str = "original.txt";
+const ARCHIVE_MARKER: &str = "archived";
 const WORK_DIRECTORY: &str = "work";
 const COPY_SCAN_LIMIT: usize = 1024;
 const COPY_DISPLAY_LIMIT: usize = 64;
@@ -176,6 +177,7 @@ pub(crate) struct CopyEntry {
     pub(super) label: String,
     pub(super) name: Option<String>,
     pub(super) modified: Option<SystemTime>,
+    pub(super) archived: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -218,6 +220,7 @@ impl CopyEntry {
             label,
             name,
             modified,
+            archived: false,
         }
     }
 }
@@ -306,6 +309,7 @@ impl Recovery {
             &self.record.target_sha256,
             &self.record.filename,
             Some(&self.record.original_sha256),
+            false,
         )
     }
 
@@ -328,6 +332,10 @@ impl Recovery {
             "Choose a VS Code working copy created for this SSH file"
         );
         let record = self.registered_record(draft)?;
+        ensure!(
+            !archived_copy(draft)?,
+            "Return this version to active copies from Archived versions before recovering it"
+        );
         if record.original_sha256 == self.record.original_sha256 {
             return Review::read(path, TextDraft::new(&self.original), &self.original)
                 .map(MergeCandidate::Ready);
@@ -397,6 +405,7 @@ fn catalog(
     target: &str,
     filename: &str,
     current_hash: Option<&str>,
+    archived: bool,
 ) -> Result<Catalog> {
     let meta = match fs::symlink_metadata(directory) {
         Ok(meta) => meta,
@@ -418,6 +427,9 @@ fn catalog(
         let Ok(record) = registered_record(&draft, target, filename) else {
             continue;
         };
+        if archived_copy(&draft).ok() != Some(archived) {
+            continue;
+        }
         let path = draft.join(WORK_DIRECTORY).join(&record.filename);
         if let Ok(meta) = fs::symlink_metadata(&path)
             && meta.is_file()
@@ -434,9 +446,9 @@ fn catalog(
                 }
                 Some(_) => CopyAction::Manual,
             };
-            catalog
-                .copies
-                .push(CopyEntry::from_metadata(path, &meta, action, record.name));
+            let mut entry = CopyEntry::from_metadata(path, &meta, action, record.name);
+            entry.archived = archived;
+            catalog.copies.push(entry);
         }
     }
     catalog.copies.sort_unstable_by(|a, b| {
@@ -447,6 +459,20 @@ fn catalog(
     catalog.limited |= catalog.copies.len() > COPY_DISPLAY_LIMIT;
     catalog.copies.truncate(COPY_DISPLAY_LIMIT);
     Ok(catalog)
+}
+
+fn archived_copy(draft: &Path) -> Result<bool> {
+    match fs::symlink_metadata(draft.join(ARCHIVE_MARKER)) {
+        Ok(meta) => {
+            ensure!(
+                meta.is_file() && !reparse_point(&meta),
+                "Invalid working-copy archive marker"
+            );
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).context("Checking the working-copy archive marker"),
+    }
 }
 
 fn registered_record(draft: &Path, target: &str, filename: &str) -> Result<RecoveryRecord> {
