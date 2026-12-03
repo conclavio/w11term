@@ -615,6 +615,8 @@ In an SSH host group, check the hosts you want to verify and choose **Roster act
 
 In that review, use **Deployment settings → Save settings…** to reuse the baseline, policy, remote folder, and timeout. **Load settings…** fills a fresh review so you can confirm the current hosts and choose an evidence destination before running. The same files work with the CLI. [Reusable deployment settings](CONTROL.md#reuse-deployment-check-settings)
 
+Use **Evidence output → Choose earlier deployment ZIP…** to compare each new check in the current roster review with that earlier run. The results show the regression gate and open the reports from both captures, including when you run without an evidence destination. [Compare a live roster check](CONTROL.md#compare-a-live-roster-check)
+
 For a portable record of a CLI batch, use `check-sftp-deployments --evidence-bundle` to save the target outcomes and their comparison reports in one ZIP. Choose **Open deployment evidence…** in the command palette to verify the ZIP and review its reports offline. The run time appears in Windows local time. Scripts can verify the same ZIP with `summarize-sftp-deployment-evidence`. [Portable deployment evidence](CONTROL.md#share-deployment-batch-evidence)
 
 Choose **Compare deployment evidence…** in the command palette to review two saved ZIPs side by side and open either run's captured reports. Scripts can run the same comparison with `compare-sftp-deployment-evidence BEFORE_ZIP AFTER_ZIP --changes-only --format text`. The comparison pairs exact SSH destinations and folders across pane IDs and checks that the baseline and policy match before classifying regressions or recoveries. [Compare saved deployment runs](CONTROL.md#compare-saved-deployment-runs)

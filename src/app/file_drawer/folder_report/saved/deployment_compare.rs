@@ -13,7 +13,7 @@ use w11term::{
 #[derive(Clone)]
 pub enum Action {
     Picked(u64, Result<Option<[PathBuf; 2]>, String>),
-    Loaded(u64, Result<Arc<OpenedComparison>, String>),
+    Loaded(u64, Result<Arc<CapturedComparison>, String>),
     ChangesOnly(u64, bool),
     Report(u64, Side, NonZeroU64),
     Back(u64),
@@ -22,15 +22,45 @@ pub enum Action {
 enum State {
     Picking,
     Verifying(TransferCancel),
-    Ready(Arc<OpenedComparison>),
+    Ready(Arc<CapturedComparison>),
     Failed(String),
 }
 
 pub(super) struct Panel {
     state: State,
-    filenames: [String; 2],
     changes_only: bool,
     pub(super) report_open: bool,
+}
+
+pub struct CapturedComparison {
+    pub opened: OpenedComparison,
+    names: [String; 2],
+    // Release the verified archive handles before removing the transient ZIP on Windows.
+    _temporary: Option<tempfile::TempDir>,
+}
+
+impl CapturedComparison {
+    pub(in crate::app) fn new(
+        opened: OpenedComparison,
+        before: &Path,
+        after: Option<&Path>,
+        temporary: Option<tempfile::TempDir>,
+    ) -> Self {
+        let label = |path: &Path| {
+            path.file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned()
+        };
+        Self {
+            opened,
+            names: [
+                label(before),
+                after.map_or_else(|| "Current roster check".into(), label),
+            ],
+            _temporary: temporary,
+        }
+    }
 }
 
 impl Drop for Panel {
@@ -54,7 +84,7 @@ impl Panel {
                 )));
             }
         };
-        let comparison = &source.comparison;
+        let comparison = &source.opened.comparison;
         let mut rows = Vec::new();
         for (index, row) in comparison.rows.iter().enumerate() {
             if self.changes_only && row.change == Change::Unchanged {
@@ -107,8 +137,8 @@ impl Panel {
                     .columns([GridLength::STAR, GridLength::STAR])
                     .column_spacing(12.0)
                     .children((
-                        run_summary(Side::Before, &self.filenames[0], &comparison.before),
-                        run_summary(Side::After, &self.filenames[1], &comparison.after),
+                        run_summary(Side::Before, &source.names[0], &comparison.before),
+                        run_summary(Side::After, &source.names[1], &comparison.after),
                     )),
                 text(format!(
                     "Baseline archive  {} · Policy criteria  {}",
@@ -251,20 +281,38 @@ fn pick_pair(owner: usize) -> Result<Option<[PathBuf; 2]>> {
 }
 
 impl TerminalApp {
-    pub(super) fn open_deployment_comparison(&mut self, context: &ComponentContext<Self>) {
+    fn show_deployment_comparison(
+        &mut self,
+        state: State,
+        context: &ComponentContext<Self>,
+    ) -> Option<u64> {
         if !self.can_show_offline_file_dialog() {
-            return;
+            return None;
         }
         let mut panel = SavedPanel::new(context);
         let ticket = panel.ticket;
         panel.deployment_comparison = Some(Panel {
-            state: State::Picking,
-            filenames: std::array::from_fn(|_| String::new()),
+            state,
             changes_only: true,
             report_open: false,
         });
         self.saved_folder_comparison = Some(panel);
         self.keyboard.set_modal(true);
+        Some(ticket)
+    }
+
+    pub(in crate::app) fn open_captured_deployment_comparison(
+        &mut self,
+        source: Arc<CapturedComparison>,
+        context: &ComponentContext<Self>,
+    ) {
+        self.show_deployment_comparison(State::Ready(source), context);
+    }
+
+    pub(super) fn open_deployment_comparison(&mut self, context: &ComponentContext<Self>) {
+        let Some(ticket) = self.show_deployment_comparison(State::Picking, context) else {
+            return;
+        };
         let owner = crate::input::window().map(|window| window.0 as usize);
         let ready = move |result| message(Action::Picked(ticket, result));
         context.spawn_background_with_rejection(
@@ -306,12 +354,6 @@ impl TerminalApp {
             Action::Picked(_, result) if matches!(comparison.state, State::Picking) => match result
             {
                 Ok(Some(paths)) => {
-                    comparison.filenames = paths.each_ref().map(|path| {
-                        path.file_name()
-                            .unwrap_or(path.as_os_str())
-                            .to_string_lossy()
-                            .into_owned()
-                    });
                     let cancel = TransferCancel::default();
                     comparison.state = State::Verifying(cancel.clone());
                     let [before, after] = paths;
@@ -320,7 +362,14 @@ impl TerminalApp {
                         move |_| {
                             ready(
                                 OpenedComparison::open(&before, &after, &cancel)
-                                    .map(Arc::new)
+                                    .map(|opened| {
+                                        Arc::new(CapturedComparison::new(
+                                            opened,
+                                            &before,
+                                            Some(&after),
+                                            None,
+                                        ))
+                                    })
                                     .map_err(|error| format!("{error:#}")),
                             )
                         },
@@ -345,7 +394,7 @@ impl TerminalApp {
                 };
                 let source = source.clone();
                 comparison.report_open = true;
-                panel.open_captured_report(move || source.report(side, pane), context);
+                panel.open_captured_report(move || source.opened.report(side, pane), context);
             }
             Action::Back(_)
                 if comparison.report_open

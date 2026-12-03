@@ -271,11 +271,30 @@ impl Export {
 
     /// Publish the exact reports written to this run's staging directory.
     pub fn publish(&self, result: &serde_json::Value, cancel: &TransferCancel) -> Result<()> {
-        ensure_running(cancel)?;
-        self.pack(result, cancel)
+        self.publish_from(result, self.directory(), cancel)
     }
 
-    fn pack(&self, result: &serde_json::Value, cancel: &TransferCancel) -> Result<()> {
+    /// Pack reports written directly to the batch's selected evidence directory.
+    pub fn publish_from(
+        &self,
+        result: &serde_json::Value,
+        report_directory: &Path,
+        cancel: &TransferCancel,
+    ) -> Result<()> {
+        ensure_running(cancel)?;
+        ensure!(
+            report_directory.is_absolute(),
+            "Choose an absolute deployment evidence directory"
+        );
+        self.pack(result, report_directory, cancel)
+    }
+
+    fn pack(
+        &self,
+        result: &serde_json::Value,
+        report_directory: &Path,
+        cancel: &TransferCancel,
+    ) -> Result<()> {
         let batch =
             BatchResult::deserialize(result).context("Reading the deployment batch reply")?;
         ensure!(
@@ -296,6 +315,11 @@ impl Export {
             roster: batch.roster.map(|roster| safe_text(&roster.label)),
             targets: Vec::with_capacity(batch.targets.len()),
         };
+        let redaction = if report_directory == self.directory() {
+            "temporary deployment evidence"
+        } else {
+            "deployment evidence directory"
+        };
         transcript::save_with_before_publish(
             self.destination(),
             false,
@@ -306,12 +330,12 @@ impl Export {
                         .compression_method(CompressionMethod::Deflated);
                     for source in batch.targets {
                         ensure_running(cancel)?;
-                        let mut target = target_from_reply(&source, self)?;
+                        let mut target = target_from_reply(&source, report_directory, redaction)?;
                         if let Some(path) = source.report_path {
                             let name = report_name(target.pane);
                             ensure!(
-                                path == self.directory().join(&name),
-                                "The deployment report for pane {} is outside this run's staging directory",
+                                path == report_directory.join(&name),
+                                "The deployment report for pane {} is outside this run's evidence directory",
                                 target.pane
                             );
                             let report = read_local_bytes(&path, &REPORT_LIMIT)?;
@@ -351,7 +375,11 @@ fn ensure_running(cancel: &TransferCancel) -> Result<()> {
     Ok(())
 }
 
-fn target_from_reply(source: &BatchTarget, export: &Export) -> Result<Target> {
+fn target_from_reply(
+    source: &BatchTarget,
+    report_directory: &Path,
+    redaction: &str,
+) -> Result<Target> {
     if let Some(current) = &source.current {
         ensure!(
             current.pane == source.pane
@@ -378,10 +406,9 @@ fn target_from_reply(source: &BatchTarget, export: &Export) -> Result<Target> {
             status: check.status,
             changed_path_count: check.changed_path_count,
         }),
-        error: source
-            .error
-            .as_deref()
-            .map(|error| safe_text(&export.redact_staging_path(error))),
+        error: source.error.as_deref().map(|error| {
+            safe_text(&error.replace(report_directory.to_string_lossy().as_ref(), redaction))
+        }),
         report: None,
     })
 }

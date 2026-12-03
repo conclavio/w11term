@@ -1446,6 +1446,12 @@ The summary verifies every bundled report's SHA-256 and replays its recorded pol
 
 In the SSH group deployment review, select **Evidence output → Choose evidence ZIP…** before running the check. Once the archive is saved, choose **Open evidence ZIP** in the results. For an existing archive, choose **Open deployment evidence…** in the command palette. The viewer verifies the bundle before showing its target outcomes in the original order and the completion time in your Windows time zone. Open a pane's captured report to see its findings with the recorded policy, then return to the batch summary. The viewer works offline and reads reports directly from the ZIP.
 
+### Compare a live roster check
+
+In **Check deployments**, choose **Evidence output → Choose earlier deployment ZIP…**. The earlier run stays selected for reruns in that review. The check verifies it before scanning the selected SSH hosts. When the check finishes, the roster shows the regression gate alongside the current policy outcome. Use **Review deployment comparison** to see which hosts regressed, recovered, or could not be paired, and open captured reports from either side.
+
+You can keep exporting the current run to a ZIP or folder. Without a ZIP destination, w11term keeps the current comparison evidence in temporary storage for that result. Use **Clear earlier deployment ZIP** to run without comparison.
+
 ### Compare saved deployment runs
 
 In the command palette, choose **Compare deployment evidence…** and select the before ZIP followed by the after ZIP. The comparison shows each run's completion time in your Windows time zone. **Changes only** hides matching verified results by default. Open a target's report from either run to review its recorded policy and file details offline.

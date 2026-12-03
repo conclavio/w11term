@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::file_drawer::folder_report::saved::deployment_compare::CapturedComparison;
 use std::{num::NonZeroU64, path::PathBuf};
 use w11term::{
     control::{
@@ -23,6 +24,7 @@ pub enum Input {
     Policy,
     EvidenceFolder,
     EvidenceZip,
+    EarlierEvidence,
     LoadSettings,
     SaveSettings,
 }
@@ -34,6 +36,7 @@ impl Input {
             Self::Policy => "Choose policy…",
             Self::EvidenceFolder => evidence::FOLDER,
             Self::EvidenceZip => evidence::ZIP,
+            Self::EarlierEvidence => evidence::EARLIER,
             Self::LoadSettings => LOAD_SETTINGS,
             Self::SaveSettings => SAVE_SETTINGS,
         }
@@ -45,6 +48,9 @@ impl Input {
             Self::Policy => file_picker::Purpose::OpenFolderCheckPolicy,
             Self::EvidenceFolder => file_picker::Purpose::DeploymentEvidenceFolder,
             Self::EvidenceZip => file_picker::Purpose::SaveDeploymentEvidence,
+            Self::EarlierEvidence => {
+                file_picker::Purpose::OpenDeploymentComparison { after: false }
+            }
             Self::LoadSettings => file_picker::Purpose::DeploymentSettings { save: false },
             Self::SaveSettings => file_picker::Purpose::DeploymentSettings { save: true },
         }
@@ -55,6 +61,7 @@ pub enum PickedInput {
     Baseline(PathBuf),
     Policy(PathBuf),
     Evidence(evidence::Output),
+    EarlierEvidence(PathBuf),
     Loaded(DeploymentCheckSettings),
     Saved(PathBuf),
 }
@@ -66,12 +73,14 @@ pub enum Action {
     Root(u64, String),
     Timeout(u64, String),
     ClearEvidence(u64),
+    ClearEarlierEvidence(u64),
     Run(u64),
     Finished(u64, Result<Completed, String>),
     ShowFindings(u64, NonZeroU64),
     BackToResults(u64),
     OpenEvidence(u64, NonZeroU64),
     OpenArchive(u64),
+    OpenComparison(u64),
     Back(u64),
 }
 
@@ -140,6 +149,7 @@ impl Component for SettingsMenu {
 pub struct Completed {
     batch: SftpDeploymentBatch,
     archive: Option<Result<PathBuf, String>>,
+    compared: Option<Result<Arc<CapturedComparison>, String>>,
 }
 
 struct Running {
@@ -160,6 +170,7 @@ struct Review {
     baseline: Option<PathBuf>,
     policy: Option<PathBuf>,
     evidence: Option<evidence::Output>,
+    earlier: Option<PathBuf>,
     picking: bool,
     running: Option<Running>,
     result: Option<Completed>,
@@ -176,6 +187,7 @@ impl Review {
             baseline: None,
             policy: None,
             evidence: None,
+            earlier: None,
             picking: false,
             running: None,
             result: None,
@@ -237,6 +249,7 @@ impl Review {
             PickedInput::Baseline(path) => self.baseline = Some(path),
             PickedInput::Policy(path) => self.policy = Some(path),
             PickedInput::Evidence(output) => self.evidence = Some(output),
+            PickedInput::EarlierEvidence(path) => self.earlier = Some(path),
             PickedInput::Loaded(settings) => {
                 self.baseline = Some(settings.reference_file);
                 self.policy = Some(settings.policy_file);
@@ -303,6 +316,43 @@ impl Review {
                 )
             })
             .collect()
+    }
+}
+
+impl Completed {
+    fn evidence_actions(&self, id: TabId, revision: u64, ctx: &ViewContext<TerminalApp>) -> View {
+        let archive = match self.archive.as_ref() {
+            Some(Ok(_)) => Button::new()
+                .style(ButtonStyle::Subtle)
+                .on_click(ctx.callback(move |_| message(id, Action::OpenArchive(revision))))
+                .content("Open evidence ZIP"),
+            Some(Err(error)) => text(format!("Could not save the evidence ZIP. {error}")),
+            None => View::empty(),
+        };
+        let (comparison, summary) = match self.compared.as_ref() {
+            Some(Ok(source)) => (
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .on_click(ctx.callback(move |_| message(id, Action::OpenComparison(revision))))
+                    .content("Review deployment comparison"),
+                text(source.opened.comparison.regression_gate.to_string()),
+            ),
+            Some(Err(error)) => (
+                View::empty(),
+                text(format!(
+                    "Could not compare with the earlier run. {}",
+                    w11term::diagnostic_text::safe_text(error)
+                )),
+            ),
+            None => (View::empty(), View::empty()),
+        };
+        StackPanel::new().spacing(4.0).children((
+            summary,
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .children((archive, comparison)),
+        ))
     }
 }
 
@@ -443,7 +493,14 @@ impl State {
                             review.policy.as_deref(),
                             "Saved deployment policy",
                         ),
-                        evidence::field(review.evidence.as_ref(), id, revision, enabled, ctx),
+                        evidence::field(
+                            review.evidence.as_ref(),
+                            review.earlier.as_deref(),
+                            id,
+                            revision,
+                            enabled,
+                            ctx,
+                        ),
                         StackPanel::new()
                             .orientation(Orientation::Horizontal)
                             .spacing(8.0)
@@ -470,24 +527,9 @@ impl State {
                         } else {
                             text(feedback)
                         },
-                        match review
-                            .result
-                            .as_ref()
-                            .and_then(|result| result.archive.as_ref())
-                        {
-                            Some(Ok(_)) => {
-                                Button::new()
-                                    .style(ButtonStyle::Subtle)
-                                    .on_click(ctx.callback(move |_| {
-                                        message(id, Action::OpenArchive(revision))
-                                    }))
-                                    .content("Open evidence ZIP")
-                            }
-                            Some(Err(error)) => {
-                                text(format!("Could not save the evidence ZIP. {error}"))
-                            }
-                            None => View::empty(),
-                        },
+                        review.result.as_ref().map_or_else(View::empty, |result| {
+                            result.evidence_actions(id, revision, ctx)
+                        }),
                     )),
                     ScrollViewer::new().grid_row(1).content(
                         StackPanel::new()
@@ -560,6 +602,14 @@ impl TerminalApp {
                     review.clear_result();
                 }
             }
+            Action::ClearEarlierEvidence(revision) => {
+                if let Some(review) = self.deployment_review(id, revision)
+                    && !review.busy()
+                {
+                    review.earlier = None;
+                    review.clear_result();
+                }
+            }
             Action::Run(revision) => self.run_host_group_deployment(id, revision, ctx),
             Action::Finished(revision, result) => {
                 if let Some(review) = self.deployment_review(id, revision)
@@ -613,6 +663,18 @@ impl TerminalApp {
                     .cloned();
                 if let Some(path) = path {
                     self.open_deployment_bundle_from_path(path, ctx);
+                }
+            }
+            Action::OpenComparison(revision) => {
+                let source = self
+                    .host_group_mut(id)
+                    .and_then(|page| page.deployment.review_mut(revision))
+                    .and_then(|review| review.result.as_ref())
+                    .and_then(|result| result.compared.as_ref())
+                    .and_then(|result| result.as_ref().ok())
+                    .cloned();
+                if let Some(source) = source {
+                    self.open_captured_deployment_comparison(source, ctx);
                 }
             }
             Action::Back(revision) => {
@@ -678,6 +740,7 @@ impl TerminalApp {
                         Input::EvidenceZip => {
                             PickedInput::Evidence(evidence::Output::Zip(file.path))
                         }
+                        Input::EarlierEvidence => PickedInput::EarlierEvidence(file.path),
                         Input::LoadSettings => {
                             PickedInput::Loaded(DeploymentCheckSettings::load(&file.path)?)
                         }
@@ -727,6 +790,7 @@ impl TerminalApp {
             return;
         };
         let evidence = review.evidence.clone();
+        let earlier = review.earlier.clone();
         let (stop, stopped) = oneshot::channel();
         let cancel = TransferCancel::default();
         review.clear_result();
@@ -741,7 +805,7 @@ impl TerminalApp {
                     let runtime = tokio::runtime::Builder::new_current_thread()
                         .enable_time()
                         .build()?;
-                    let evidence = evidence::Prepared::new(evidence)?;
+                    let evidence = evidence::Prepared::new(evidence, earlier, &cancel)?;
                     let directory = evidence.directory();
                     let batch = runtime.block_on(async move {
                         tokio::select! {

@@ -30,6 +30,13 @@ function Open-DeploymentComparison([string]$Before, [string]$After) {
         $null = Wait-Until "open the $($choice[0]) deployment archive" { [FixtureDialog]::ClickButton($dialog, 1) }
     }
 }
+function Choose-EarlierDeployment([string]$Path) {
+    Invoke-Button (Get-NativeMenuAction 'Evidence output' "Choose earlier deployment ZIP$ellipsis")
+    $dialog = Wait-OwnedDialog 'Choose before deployment evidence ZIP'
+    Enter-OpenDialogPath $dialog $Path
+    $null = Wait-Until 'accept the earlier rollout archive' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'display the selected earlier run' { Find-Element "Earlier run  $Path" }
+}
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'the fixture control pipe' {
@@ -229,11 +236,15 @@ try {
     $null = Wait-Until 'show the selected evidence folder' {
         (Get-NativeTextLabels) -like 'Folder *\gui evidence'
     }
+    Choose-EarlierDeployment $copiedBundle
+    $unresolvedGate = "Regression gate  Inconclusive${dot}Verified pairs  2${dot}Regressions  0${dot}Unresolved  1"
     Invoke-Button (Wait-Until 'deployment review is ready to run' {
         $run = Find-Element 'Run deployment check' $button -Visible
         if ($run -and $run.Current.IsEnabled) { $run }
     })
-    $null = Wait-Until 'native deployment policy outcome' { Find-Element 'Deployment policy exceeded' }
+    $null = Wait-Until 'the folder export and comparison settle together' {
+        (Find-Element 'Deployment policy exceeded') -and (Find-Element $unresolvedGate)
+    }
     $westHost = $ready.hosts | Where-Object pane_id -eq $west
     $eastHost = $ready.hosts | Where-Object pane_id -eq $east
     $westLabel = "$($westHost.name)$dot$($westHost.address)${dot}Pane $west"
@@ -294,7 +305,7 @@ try {
     }
     Invoke-Button (Find-Element 'Close deployment evidence' $button -Visible)
     $null = Wait-Until 'closing the ZIP restores the live results' {
-        !(Find-Element 'Close deployment evidence' $button) -and
+        !(Find-Element 'Close deployment evidence' $button) -and (Find-Element $unresolvedGate) -and
             (Find-Element "$eastLabel${dot}Policy exceeded" -Visible)
     }
     $guiSummary = & $Cli summarize-sftp-deployment-evidence $guiBundle | ConvertFrom-Json
@@ -302,6 +313,7 @@ try {
         ($guiSummary.targets.check.status -join ',') -cne 'passed,exceeded') {
         throw 'The CLI could not verify evidence written by the roster'
     }
+    Invoke-Button (Get-NativeMenuAction 'Evidence output' 'Clear earlier deployment ZIP')
     Invoke-Button (Get-NativeMenuAction 'Evidence output' 'Clear evidence destination')
     $null = Wait-Until 'the next run has no evidence destination' {
         Find-Element 'Optional evidence destination' -Visible
@@ -341,6 +353,79 @@ try {
     if ($LASTEXITCODE -ne 1 -or $empty.ok -or $empty.error -cnotlike '*No checked, shown SSH hosts*') {
         throw 'The batch should reject a roster with no checked hosts shown'
     }
+    $westRoot = [IO.Path]::GetDirectoryName([IO.File]::ReadAllText((Join-Path $State 'West-gate')))
+    $eastRoot = [IO.Path]::GetDirectoryName([IO.File]::ReadAllText((Join-Path $State 'East-gate')))
+    $westFile = Join-Path $westRoot 'deployment/verify.txt'
+    $eastFile = Join-Path $eastRoot 'deployment/verify.txt'
+    $baselineTime = [IO.File]::GetLastWriteTimeUtc($westFile)
+    [IO.File]::WriteAllText($westFile, 'new')
+    [IO.File]::WriteAllText($eastFile, 'old')
+    [IO.File]::SetLastWriteTimeUtc($westFile, $baselineTime)
+    [IO.File]::SetLastWriteTimeUtc($eastFile, $baselineTime)
+    foreach ($index in 0..65) {
+        [IO.File]::Delete((Join-Path $eastRoot ('deployment/extra-{0:00}.txt' -f $index)))
+    }
+
+    $filter = Wait-Until 'restore the complete roster filter' { Find-Element 'Host filter' $edit -Visible }
+    $filter.GetCurrentPattern($valuePattern).SetValue('')
+    $null = Wait-Until 'both hosts are shown again' {
+        $roster = (Control (@('get-ssh-group-roster') + $argsForGroup)).roster
+        $roster.counts.checked -eq 1 -and $roster.counts.ready_checked_shown -eq 1
+    }
+    Invoke-Button (Wait-Until 'select both shown hosts' { Find-Element 'Select shown' $button -Visible })
+    $null = Wait-Until 'both original hosts are checked and shown' {
+        $roster = (Control (@('get-ssh-group-roster') + $argsForGroup)).roster
+        $roster.counts.ready_checked_shown -eq 2
+    }
+    Invoke-Button (Get-NativeMenuAction 'Roster actions' "Check deployments$ellipsis")
+    Invoke-Button (Get-NativeMenuAction 'Deployment settings' "Load settings$ellipsis")
+    $dialog = Wait-OwnedDialog 'Open deployment check settings'
+    Enter-OpenDialogPath $dialog $cliSettings
+    $null = Wait-Until 'load settings for the live regression' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $invalidEarlier = Join-Path $State 'invalid earlier deployment.zip'
+    [IO.File]::WriteAllText($invalidEarlier, 'not a ZIP')
+    Choose-EarlierDeployment $invalidEarlier
+    Invoke-Button (Wait-Until 'the reviewed check can validate the selected archive' {
+        $run = Find-Element 'Run deployment check' $button -Visible
+        if ($run -and $run.Current.IsEnabled) { $run }
+    })
+    $null = Wait-Until 'reject invalid earlier evidence without publishing a gate' {
+        ((Get-NativeTextLabels) -like 'Opening the earlier deployment evidence*') -and
+            !(Find-Element 'Review deployment comparison' $button)
+    }
+    Choose-EarlierDeployment $guiBundle
+    Invoke-Button (Wait-Until 'check the latest roster against the earlier run' {
+        $run = Find-Element 'Run deployment check' $button -Visible
+        if ($run -and $run.Current.IsEnabled) { $run }
+    })
+    $liveGate = "Regression gate  Regressed${dot}Verified pairs  2${dot}Regressions  1${dot}Unresolved  0"
+    $null = Wait-Until 'show the live regression without a saved ZIP' {
+        (Find-Element $liveGate) -and !(Find-Element 'Open evidence ZIP' $button)
+    }
+    Invoke-Button (Wait-Until 'open both captured sides from the live comparison' {
+        Find-Element 'Review deployment comparison' $button -Visible
+    })
+    $null = Wait-Until 'identify the two live outcomes and the temporary capture' {
+        (Find-Element "Regressed$dot$($westHost.address)") -and
+            (Find-Element "Recovered$dot$($eastHost.address)") -and
+            (Find-Element "After${dot}Current roster check")
+    }
+    Invoke-Button (Wait-Until 'open the captured current West report' {
+        Find-Element "Open after deployment report for pane $west" $button
+    })
+    $null = Wait-Until 'the current report replays the failing policy' {
+        (Find-Element "Policy exceeded${dot}fleet policy.json") -and
+            (Find-Element "Current folder  $($westHost.address)$dot/deployment")
+    }
+    Invoke-Button (Wait-Until 'close the live comparison from the report' {
+        Find-Element 'Close deployment comparison' $button -Visible
+    })
+    $null = Wait-Until 'the same live result remains after comparison' {
+        !(Find-Element 'Close deployment comparison' $button) -and (Find-Element $liveGate)
+    }
+    Invoke-Button (Wait-Until 'return to the roster after the live check' {
+        Find-Element 'Back to host group' $button -Visible
+    })
     $null = Control @('focus-pane','--pane',"$($initial.id)")
     Wait-Focus $initial.id
     $foreground = [FixtureMessages]::GetForegroundWindow()
@@ -360,18 +445,6 @@ try {
         throw 'Opening the groups changed the active tab, changed Windows focus, or created panes in another window'
     }
 
-    $westRoot = [IO.Path]::GetDirectoryName([IO.File]::ReadAllText((Join-Path $State 'West-gate')))
-    $eastRoot = [IO.Path]::GetDirectoryName([IO.File]::ReadAllText((Join-Path $State 'East-gate')))
-    $westFile = Join-Path $westRoot 'deployment/verify.txt'
-    $eastFile = Join-Path $eastRoot 'deployment/verify.txt'
-    $baselineTime = [IO.File]::GetLastWriteTimeUtc($westFile)
-    [IO.File]::WriteAllText($westFile, 'new')
-    [IO.File]::WriteAllText($eastFile, 'old')
-    [IO.File]::SetLastWriteTimeUtc($westFile, $baselineTime)
-    [IO.File]::SetLastWriteTimeUtc($eastFile, $baselineTime)
-    foreach ($index in 0..65) {
-        [IO.File]::Delete((Join-Path $eastRoot ('deployment/extra-{0:00}.txt' -f $index)))
-    }
     $afterBundle = Join-Path $State 'later deployment.zip'
     $afterArgs = @('check-sftp-deployments','--settings',$cliSettings,'--window',$owner,
         '--tab',"$($again.tab_id)",'--evidence-bundle',$afterBundle)

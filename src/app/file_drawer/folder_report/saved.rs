@@ -5,7 +5,7 @@ use w11term::{
 };
 
 mod bundle;
-mod deployment_compare;
+pub(in crate::app) mod deployment_compare;
 mod editor;
 mod live;
 mod policy;

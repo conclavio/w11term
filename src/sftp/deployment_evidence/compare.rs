@@ -234,21 +234,22 @@ impl VerifiedArchive {
     }
 }
 
+fn open_archive(path: &Path, cancel: Option<&TransferCancel>) -> Result<VerifiedArchive> {
+    ensure!(
+        !cancel.is_some_and(TransferCancel::is_cancelled),
+        "Stopped comparing deployment evidence"
+    );
+    VerifiedArchive::open(path, cancel)
+}
+
 fn open_pair(
     before: &Path,
     after: &Path,
     cancel: Option<&TransferCancel>,
 ) -> Result<[VerifiedArchive; 2]> {
-    let open = |path: &Path| {
-        ensure!(
-            !cancel.is_some_and(TransferCancel::is_cancelled),
-            "Stopped comparing deployment evidence"
-        );
-        VerifiedArchive::open(path, cancel)
-    };
     Ok([
-        open(before).context("Opening the before deployment run")?,
-        open(after).context("Opening the after deployment run")?,
+        open_archive(before, cancel).context("Opening the before deployment run")?,
+        open_archive(after, cancel).context("Opening the after deployment run")?,
     ])
 }
 
@@ -274,15 +275,36 @@ pub struct OpenedComparison {
     after: OpenedDeploymentEvidence,
 }
 
+/// A verified earlier run kept open until a new deployment check completes.
+pub struct EarlierRun(VerifiedArchive);
+
+impl EarlierRun {
+    pub fn open(path: &Path, cancel: &TransferCancel) -> Result<Self> {
+        open_archive(path, Some(cancel))
+            .map(Self)
+            .context("Opening the earlier deployment evidence")
+    }
+
+    pub fn compare_with(self, after: &Path, cancel: &TransferCancel) -> Result<OpenedComparison> {
+        let after =
+            open_archive(after, Some(cancel)).context("Opening the new deployment evidence")?;
+        Ok(OpenedComparison::from_archives(self.0, after))
+    }
+}
+
 impl OpenedComparison {
     pub fn open(before: &Path, after: &Path, cancel: &TransferCancel) -> Result<Self> {
         let [before, after] = open_pair(before, after, Some(cancel))?;
+        Ok(Self::from_archives(before, after))
+    }
+
+    fn from_archives(before: VerifiedArchive, after: VerifiedArchive) -> Self {
         let comparison = Comparison::build(&before.run, &after.run, false);
-        Ok(Self {
+        Self {
             comparison,
             before: before.into_source(),
             after: after.into_source(),
-        })
+        }
     }
 
     pub fn report(&self, side: Side, pane: NonZeroU64) -> Result<FolderComparisonReport> {
