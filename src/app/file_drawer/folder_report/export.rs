@@ -2,7 +2,7 @@ use super::*;
 use serde::Serialize;
 use std::io::{self, Write};
 use text_export::{Export, FolderComparisonTarget, Subject};
-use w11term::sftp::{FolderChange, FolderDifference, FolderEntry};
+use w11term::sftp::{FolderChange, FolderDifference, FolderEntry, FolderReferenceSource};
 
 pub(super) fn controls(
     target: FolderComparisonTarget,
@@ -41,6 +41,8 @@ struct Endpoint<'a> {
 struct Root<'a> {
     origin: &'static str,
     path: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_source: Option<&'a FolderReferenceSource>,
 }
 
 #[derive(Serialize)]
@@ -135,10 +137,12 @@ fn write_report(
                 FolderOrigin::Windows => "windows",
             },
             path: &report.reference_root,
+            saved_source: report.reference_saved_source.as_ref(),
         },
         current: Root {
             origin: "remote",
             path: &report.current_root,
+            saved_source: None,
         },
         counts: Counts {
             reference_only: report.reference_only,
@@ -322,6 +326,37 @@ mod tests {
                 "reference":{"kind":"file","size_bytes":23,"modified_unix_seconds":null},
                 "current":null,
             }])
+        );
+    }
+
+    #[test]
+    fn json_distinguishes_the_saved_source_from_the_current_connection() {
+        let report = FolderComparison {
+            reference_root: "/srv/old".into(),
+            reference_origin: FolderOrigin::Remote,
+            reference_saved_source: Some(FolderReferenceSource {
+                endpoint: Some("ops@old.example:22".into()),
+                saved_unix_seconds: 1_700_000_010,
+            }),
+            ..report()
+        };
+        let mut bytes = Vec::new();
+        write_report(
+            &mut bytes,
+            Endpoint {
+                host: "new.example",
+                port: 22,
+                user: "ops",
+            },
+            &report,
+            &verify::Checks::default(),
+        )
+        .unwrap();
+        let data: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(data["ssh"]["host"], "new.example");
+        assert_eq!(
+            data["reference"]["saved_source"],
+            json!({"endpoint": "ops@old.example:22", "saved_unix_seconds": 1_700_000_010})
         );
     }
 

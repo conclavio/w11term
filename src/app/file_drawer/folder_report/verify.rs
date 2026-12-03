@@ -221,6 +221,9 @@ impl FileDrawer {
         let super::State::Loaded(Ok(Report::Comparison(report))) = &panel.state else {
             return None;
         };
+        if report.reference_saved_source.is_some() {
+            return None;
+        }
         let view = &mut panel.verification;
         let action = match action {
             Action::Open => {
@@ -418,6 +421,37 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn saved_folder_metadata_cannot_start_a_contents_check() {
+        let mut drawer = FileDrawer {
+            open: true,
+            generation: 7,
+            directory: Some("/live".into()),
+            ..Default::default()
+        };
+        let serial = drawer.begin_folder_report(Kind::Comparison, "/live".into());
+        let panel = drawer.folder_report.as_mut().unwrap();
+        panel.state =
+            super::super::State::Loaded(Ok(Report::Comparison(Arc::new(FolderComparison {
+                current_root: "/live".into(),
+                reference_saved_source: Some(w11term::sftp::FolderReferenceSource {
+                    endpoint: Some("test@host:22".into()),
+                    saved_unix_seconds: 100,
+                }),
+                ..Default::default()
+            }))));
+        drawer.comparison_verification_action(serial, Action::Open);
+        let verification = &mut drawer.folder_report.as_mut().unwrap().verification;
+        assert!(!verification.open);
+        verification.open = true;
+        verification.batch = Some(batch::Batch::new(vec!["a.txt".into()]));
+        assert!(
+            drawer
+                .comparison_verification_action(serial, Action::StartPage)
+                .is_none()
+        );
+    }
+
+    #[test]
     fn page_verification_advances_after_errors_and_stops_without_losing_results() {
         let mut drawer = FileDrawer {
             open: true,
@@ -469,6 +503,7 @@ mod tests {
             root: "/reference".into(),
             origin: FolderOrigin::Remote,
             entries: Default::default(),
+            saved_source: None,
         });
         let mut drawer = FileDrawer {
             open: true,

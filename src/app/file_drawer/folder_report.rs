@@ -2,6 +2,7 @@ use super::*;
 use russh_sftp::extensions::Statvfs;
 use w11term::sftp::{FolderComparison, FolderContents, FolderOrigin, capture_local_folder};
 
+pub(super) mod archive;
 mod comparison;
 mod export;
 mod reveal;
@@ -322,16 +323,19 @@ impl Panel {
                     revision: self.revision,
                 };
                 rows.extend(export::controls(target, export, context));
-                rows.push(KeyedView::new(
-                    "verify-contents",
-                    Button::new()
-                        .is_enabled(!self.reveal.checking())
-                        .on_click(
-                            context
-                                .callback(move |_| message(Action::Verify(verify::Action::Open))),
-                        )
-                        .content("Verify file contents…"),
-                ));
+                if comparison.reference_saved_source.is_none() {
+                    rows.push(KeyedView::new(
+                        "verify-contents",
+                        Button::new()
+                            .is_enabled(!self.reveal.checking())
+                            .on_click(
+                                context.callback(move |_| {
+                                    message(Action::Verify(verify::Action::Open))
+                                }),
+                            )
+                            .content("Verify file contents…"),
+                    ));
+                }
             }
         }
         if let Some(refresh) = refresh {
@@ -743,11 +747,13 @@ mod tests {
             root: "/previous".into(),
             origin: FolderOrigin::Remote,
             entries: Default::default(),
+            saved_source: None,
         });
         let replacement = Arc::new(FolderInventory {
             root: r"C:\local".into(),
             origin: FolderOrigin::Windows,
             entries: Default::default(),
+            saved_source: None,
         });
         let mut drawer = FileDrawer {
             folder_reference: Some(original.clone()),

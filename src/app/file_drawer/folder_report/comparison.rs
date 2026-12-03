@@ -164,6 +164,10 @@ impl Browser {
     }
 
     pub(super) fn index(&mut self, report: &FolderComparison, checks: &Checks) {
+        if report.reference_saved_source.is_some() && matches!(self.filter, Filter::Verification(_))
+        {
+            self.filter = Filter::default();
+        }
         self.page = 0;
         self.rebuild(report, checks);
     }
@@ -259,26 +263,46 @@ impl Browser {
         reveal_enabled: bool,
         checks: &Checks,
     ) -> Vec<KeyedView> {
+        let can_verify = report.reference_saved_source.is_none();
         let mut rows = vec![
             KeyedView::new(
                 "reference",
                 TextBlock::new()
                     .automation_id("sftp-folder-comparison-reference")
-                    .text(format!(
-                        "{}  {}",
-                        reference_label(report.reference_origin, true),
-                        report.reference_root,
+                    .text(archive::label(
+                        report.reference_origin,
+                        report.reference_saved_source.as_ref(),
+                        &report.reference_root,
+                        true,
                     ))
                     .text_wrapping(TextWrapping::Wrap),
             ),
             KeyedView::new(
                 "scope",
                 TextBlock::new()
-                    .text("Compares paths, entry types, and regular-file sizes and modification times. Use SHA-256 to check file contents separately.")
+                    .text(if can_verify {
+                        "Compares paths, entry types, and regular-file sizes and modification times. Use SHA-256 to check file contents separately."
+                    } else {
+                        "Compares live folder metadata with the saved reference."
+                    })
                     .text_wrapping(TextWrapping::Wrap),
             ),
             KeyedView::new("totals", totals(report)),
         ];
+        if let Some(source) = &report.reference_saved_source {
+            rows.insert(
+                1,
+                KeyedView::new(
+                    "reference-source",
+                    TextBlock::new()
+                        .automation_id("sftp-folder-reference-source")
+                        .text(archive::provenance(report.reference_origin, source))
+                        .text_wrapping(TextWrapping::Wrap)
+                        .max_lines(3)
+                        .text_trimming(TextTrimming::CharacterEllipsis),
+                ),
+            );
+        }
         if report.differences.is_empty() && report.matching_files.is_empty() {
             rows.push(KeyedView::new(
                 "empty",
@@ -287,6 +311,10 @@ impl Browser {
             return rows;
         }
         let dispatch = move |action| message(super::Action::Browse(action));
+        let filters: Vec<_> = FILTERS
+            .into_iter()
+            .filter(|filter| can_verify || !matches!(filter, Filter::Verification(_)))
+            .collect();
         rows.push(KeyedView::new(
             "filters",
             Grid::new()
@@ -304,11 +332,17 @@ impl Browser {
                     ComboBox::new()
                         .grid_column(1)
                         .automation_name("Folder comparison filter")
-                        .items_source(FILTERS.map(Filter::label))
-                        .selected_index(FILTERS.iter().position(|&filter| filter == self.filter))
+                        .items_source(
+                            filters
+                                .iter()
+                                .copied()
+                                .map(Filter::label)
+                                .collect::<Vec<_>>(),
+                        )
+                        .selected_index(filters.iter().position(|&filter| filter == self.filter))
                         .on_selection_changed(context.callback(move |index: Option<usize>| {
                             index
-                                .and_then(|i| FILTERS.get(i))
+                                .and_then(|i| filters.get(i))
                                 .map_or(Message::ControlIdle, |&filter| {
                                     dispatch(Action::Filter(filter))
                                 })
@@ -361,10 +395,11 @@ impl Browser {
             _ => format!("Showing {}–{end} of {total} {plural}", start + 1),
         };
         let viewport_revision = self.viewport_revision;
-        let can_verify_page = self
-            .page_rows()
-            .iter()
-            .any(|row| row.get(report).is_some_and(|row| row.can_verify()));
+        let can_verify_page = can_verify
+            && self
+                .page_rows()
+                .iter()
+                .any(|row| row.get(report).is_some_and(|row| row.can_verify()));
         rows.push(KeyedView::new(
             "range",
             Grid::new()
@@ -409,7 +444,7 @@ impl Browser {
                                 }))
                                 .content("Show in drawer")
                         });
-                        let verify = item.can_verify().then(|| {
+                        let verify = (can_verify && item.can_verify()).then(|| {
                             Button::new()
                                 .automation_name(format!("Verify contents of {}", item.path))
                                 .is_enabled(reveal_enabled)

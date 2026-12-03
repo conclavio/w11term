@@ -8,8 +8,10 @@ const SYMBOLIC_LINK: u32 = 0o120000;
 const WINDOWS_REPARSE: u32 = 1 << 31;
 const WINDOWS_SPECIAL: u32 = 1 << 30;
 
+mod archive;
 mod local;
 mod verify;
+pub use archive::{FolderReferenceSource, open_folder_reference, write_folder_reference};
 pub use local::capture_local_folder;
 pub use verify::{FILE_VERIFICATION_LIMIT, VerifiedFolderFile, valid_comparison_file_path};
 
@@ -63,6 +65,8 @@ pub struct FolderInventory {
     #[serde(default)]
     pub origin: FolderOrigin,
     pub entries: BTreeMap<String, FolderEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_source: Option<FolderReferenceSource>,
 }
 
 #[derive(Default)]
@@ -101,6 +105,7 @@ impl InventoryBuilder {
             root,
             origin,
             entries: self.entries,
+            saved_source: None,
         }
     }
 }
@@ -134,6 +139,8 @@ pub struct FolderComparison {
     pub reference_root: String,
     #[serde(default)]
     pub reference_origin: FolderOrigin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_saved_source: Option<FolderReferenceSource>,
     pub current_root: String,
     pub reference_only: usize,
     pub current_only: usize,
@@ -222,6 +229,7 @@ pub(super) fn compare(reference: &FolderInventory, current: FolderInventory) -> 
     let mut report = FolderComparison {
         reference_root: reference.root.clone(),
         reference_origin: reference.origin,
+        reference_saved_source: reference.saved_source.clone(),
         current_root: current.root,
         ..Default::default()
     };

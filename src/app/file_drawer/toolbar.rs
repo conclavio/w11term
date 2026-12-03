@@ -406,6 +406,32 @@ impl FileDrawer {
                         reports(Kind::Comparison),
                     ),
                     item(
+                        "save-reference",
+                        "Save folder reference…",
+                        can_report && has_reference,
+                        FolderReferenceArchive(
+                            pane,
+                            generation,
+                            folder_report::archive::Action::Choose {
+                                revision,
+                                save: true,
+                            },
+                        ),
+                    ),
+                    item(
+                        "open-reference",
+                        "Open saved folder reference…",
+                        can_report,
+                        FolderReferenceArchive(
+                            pane,
+                            generation,
+                            folder_report::archive::Action::Choose {
+                                revision,
+                                save: false,
+                            },
+                        ),
+                    ),
+                    item(
                         "clear-reference",
                         "Clear folder reference",
                         ready && has_reference,

@@ -599,6 +599,8 @@ To compare remote folders, open the first folder and go to **More folder actions
 
 Choose **Set Windows folder as reference…** to capture a folder from the Windows file picker. Then use **Compare folder with reference…** on a remote folder. The Windows snapshot stays in w11term and uses exact relative path spelling and timestamps at SFTP’s one-second resolution. Junctions and other reparse points appear as entries without traversing their targets. Choose the Windows folder again to capture later changes.
 
+Use **Save folder reference…** under **Compare folders** to keep a metadata baseline in a `.w11folder` file. On a later connection, choose **Open saved folder reference…** and **Compare folder with reference…** to compare the current folder against that baseline. The report identifies the saved source and shows when it was saved in your Windows time zone. Saved references compare metadata. File content verification requires a live reference.
+
 Choose **Save comparison as JSON…** to write the captured report to a file. The versioned report includes the SSH account and endpoint, both folder paths and their origins, the comparison totals, and every difference in path order regardless of the current filters. File sizes are in bytes and modification times are Unix seconds. A missing side or unavailable metadata is represented by JSON `null`.
 
 Choose **Show in drawer** beside a difference with a current remote entry to open its containing folder and select it. The drawer selects symbolic links themselves. If the entry is gone or its type or containing path has changed, the comparison stays open so you can scan again. When the action opens a subfolder, **Back** returns to the folder you compared.

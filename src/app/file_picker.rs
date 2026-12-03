@@ -30,6 +30,9 @@ pub(super) enum Purpose {
     FileComparisonArchive {
         save: bool,
     },
+    FolderReferenceArchive {
+        save: bool,
+    },
     SshConfig(PathBuf),
     DotfilesBundle(PathBuf),
     DotfileFragment(PathBuf),
@@ -351,6 +354,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::RecoverEditorCopy(_)
                 | Purpose::ImportEditorCopy
                 | Purpose::FileComparisonArchive { save: false }
+                | Purpose::FolderReferenceArchive { save: false }
                 | Purpose::OpenRecording
                 | Purpose::OpenDiagnostic { .. }
                 | Purpose::OpenLogTimelineSources(_)
@@ -1227,21 +1231,47 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE | FOS_DONTADDTORECENT;
                 None
             }
-            Purpose::FileComparisonArchive { save } => {
+            purpose @ (Purpose::FileComparisonArchive { save }
+            | Purpose::FolderReferenceArchive { save }) => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                let (name, pattern, extension, title, filename) =
+                    if matches!(purpose, Purpose::FolderReferenceArchive { .. }) {
+                        (
+                            w!("Saved folder references"),
+                            w!("*.w11folder"),
+                            w!("w11folder"),
+                            if save {
+                                w!("Save folder reference")
+                            } else {
+                                w!("Open saved folder reference")
+                            },
+                            w!("folder-reference.w11folder"),
+                        )
+                    } else {
+                        (
+                            w!("Saved file comparisons"),
+                            w!("*.w11diff"),
+                            w!("w11diff"),
+                            if save {
+                                w!("Save reopenable file comparison")
+                            } else {
+                                w!("Open saved file comparison")
+                            },
+                            w!("file-comparison.w11diff"),
+                        )
+                    };
                 dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
-                    pszName: w!("Saved file comparisons"),
-                    pszSpec: w!("*.w11diff"),
+                    pszName: name,
+                    pszSpec: pattern,
                 }])?;
-                dialog.SetDefaultExtension(w!("w11diff"))?;
+                dialog.SetDefaultExtension(extension)?;
+                dialog.SetTitle(title)?;
                 options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 if save {
-                    dialog.SetTitle(w!("Save reopenable file comparison"))?;
-                    dialog.SetFileName(w!("file-comparison.w11diff"))?;
+                    dialog.SetFileName(filename)?;
                     options &= !FOS_OVERWRITEPROMPT;
                     options |= FOS_NOTESTFILECREATE;
                 } else {
-                    dialog.SetTitle(w!("Open saved file comparison"))?;
                     options |= FOS_FILEMUSTEXIST;
                 }
                 None

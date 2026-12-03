@@ -61,8 +61,9 @@ mod find;
 mod folder_comparison;
 pub use folder_comparison::{
     FILE_VERIFICATION_LIMIT, FolderChange, FolderComparison, FolderDifference, FolderEntry,
-    FolderInventory, FolderMatchedFile, FolderOrigin, VerifiedFolderFile, capture_local_folder,
-    valid_comparison_file_path,
+    FolderInventory, FolderMatchedFile, FolderOrigin, FolderReferenceSource, VerifiedFolderFile,
+    capture_local_folder, open_folder_reference, valid_comparison_file_path,
+    write_folder_reference,
 };
 mod image_preview;
 pub(crate) use find::MAX_PATH_BYTES as MAX_SEARCH_PATH_BYTES;

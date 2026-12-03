@@ -6181,7 +6181,7 @@ async fn native_go_to_folder_recovers_and_preserves_the_listing_on_error() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "compares two remote folders using a captured inventory in the native SFTP drawer"]
 async fn native_sftp_compares_two_folders_against_captured_metadata() {
-    let (Source::Ssh(ssh), remote, opens, server) = fixture_server(false).await else {
+    let (Source::Ssh(ssh), remote, opens, server) = fixture_connections(false, 2).await else {
         unreachable!()
     };
     let root = remote.path();
@@ -6255,10 +6255,10 @@ async fn native_sftp_compares_two_folders_against_captured_metadata() {
             .lines()
             .filter(|line| *line == "OPENDIR /shell directory/live/nested")
             .count(),
-        3,
-        "only the two scans and the successful reveal list the nested folder"
+        4,
+        "only the three scans and the successful reveal list the nested folder"
     );
-    assert_eq!(opens.load(Ordering::Relaxed), 2);
+    assert_eq!(opens.load(Ordering::Relaxed), 4);
     server.abort();
 }
 

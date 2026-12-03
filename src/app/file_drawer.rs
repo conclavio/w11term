@@ -146,6 +146,7 @@ pub enum FileAction {
         Result<folder_report::ComparedListing, String>,
     ),
     ClearFolderReference(u64, u64, u64),
+    FolderReferenceArchive(u64, u64, folder_report::archive::Action),
     OpenEntry(u64, u64, ListedEntry),
     EditFilter(u64, u64, u64, bool),
     FocusFilter(u64, u64, u64, u8),
@@ -2474,10 +2475,11 @@ impl FileDrawer {
             controls.push(
                 TextBlock::new()
                     .automation_id("sftp-folder-reference")
-                    .text(format!(
-                        "{}  {}",
-                        folder_report::reference_label(reference.origin, false),
-                        reference.root
+                    .text(folder_report::archive::label(
+                        reference.origin,
+                        reference.saved_source.as_ref(),
+                        &reference.root,
+                        false,
                     ))
                     .text_wrapping(TextWrapping::Wrap)
                     .into(),
@@ -3623,6 +3625,7 @@ impl TerminalApp {
             | LocalFolderCaptured(id, ..)
             | ComparedEntryListed(id, ..)
             | ClearFolderReference(id, ..)
+            | FolderReferenceArchive(id, ..)
             | OpenEntry(id, ..)
             | EditFilter(id, ..)
             | FocusFilter(id, ..)
@@ -3767,6 +3770,7 @@ impl TerminalApp {
                 | PreviewComparisonExport(_, _, _, preview::ExportAction::Finished(..))
                 | EditorWorkReady(..)
                 | PreviewSnapshotSaved(..)
+                | FolderReferenceArchive(_, _, folder_report::archive::Action::Finished(..))
                 | RecentCopies(
                     _,
                     _,
@@ -4252,6 +4256,23 @@ impl TerminalApp {
                 ClearFolderReference(_, generation, revision) => {
                     if generation == files.generation && may_open_dialog {
                         files.clear_folder_reference(revision);
+                    }
+                }
+                FolderReferenceArchive(_, generation, action) => {
+                    if generation == files.generation {
+                        match action {
+                            folder_report::archive::Action::Choose { revision, save }
+                                if may_open_dialog =>
+                            {
+                                files.pick_folder_reference_archive(
+                                    pane, session, revision, save, context,
+                                )?;
+                            }
+                            folder_report::archive::Action::Finished(serial, result) => {
+                                files.finish_folder_reference_archive(serial, result);
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 OpenLinkTarget(_, _, serial) => {
