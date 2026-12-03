@@ -222,29 +222,16 @@ impl TerminalApp {
         context: &ComponentContext<Self>,
     ) {
         match action {
-            Action::Open if self.can_show_offline_file_dialog() => {
-                let panel = Panel::new(context);
-                let ticket = panel.ticket;
-                self.saved_folder_comparison = Some(panel);
-                self.keyboard.set_modal(true);
+            Action::Open => {
                 let owner = crate::input::window().map(|window| window.0 as usize);
-                let ready =
-                    move |result| Message::SavedFolderComparison(Action::Loaded(ticket, result));
-                let rejected = ready(Err("The folder comparison reader is unavailable.".into()));
-                context.spawn_background_with_rejection(
-                    move |_| {
-                        let opened = (|| -> Result<Option<LoadedReport>> {
-                            let owner = owner.context("The window is unavailable")?;
-                            file_picker::pick(
-                                owner,
-                                file_picker::Purpose::OpenFolderComparisonReport,
-                            )?
+                self.load_saved_folder_comparison(
+                    move || {
+                        let owner = owner.context("The window is unavailable")?;
+                        file_picker::pick(owner, file_picker::Purpose::OpenFolderComparisonReport)?
                             .map(|file| LoadedReport::open(&file.path))
                             .transpose()
-                        })();
-                        ready(opened.map_err(|error| format!("{error:#}")))
                     },
-                    rejected,
+                    context,
                 );
             }
             Action::Loaded(ticket, result) => {
@@ -352,6 +339,34 @@ impl TerminalApp {
             }
             _ => {}
         }
+    }
+
+    pub(in crate::app) fn open_saved_deployment_evidence(
+        &mut self,
+        path: std::path::PathBuf,
+        context: &ComponentContext<Self>,
+    ) {
+        self.load_saved_folder_comparison(move || LoadedReport::open(&path).map(Some), context);
+    }
+
+    fn load_saved_folder_comparison(
+        &mut self,
+        load: impl FnOnce() -> Result<Option<LoadedReport>> + Send + 'static,
+        context: &ComponentContext<Self>,
+    ) {
+        if !self.can_show_offline_file_dialog() {
+            return;
+        }
+        let panel = Panel::new(context);
+        let ticket = panel.ticket;
+        self.saved_folder_comparison = Some(panel);
+        self.keyboard.set_modal(true);
+        let ready = move |result| Message::SavedFolderComparison(Action::Loaded(ticket, result));
+        let rejected = ready(Err("The folder comparison reader is unavailable.".into()));
+        context.spawn_background_with_rejection(
+            move |_| ready(load().map_err(|error| format!("{error:#}"))),
+            rejected,
+        );
     }
 
     fn close_saved_folder_comparison(&mut self) {

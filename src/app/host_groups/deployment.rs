@@ -1,9 +1,13 @@
 use super::*;
-use std::path::PathBuf;
+use std::{num::NonZeroU64, path::PathBuf};
 use w11term::{
-    control::{SFTP_DEPLOYMENT_MAX_TARGETS, SftpDeploymentBatch, SftpRosterMember},
+    control::{
+        SFTP_DEPLOYMENT_MAX_TARGETS, SftpDeploymentBatch, SftpDeploymentTarget, SftpRosterMember,
+    },
     sftp::{DEFAULT_TIMEOUT, folder_check::Status, valid_comparison_file_path},
 };
+
+mod findings;
 
 pub(super) const MENU_LABEL: &str = "Check deployments…";
 
@@ -40,6 +44,9 @@ pub enum Action {
     ClearEvidence(u64),
     Run(u64),
     Finished(u64, Result<SftpDeploymentBatch, String>),
+    ShowFindings(u64, NonZeroU64),
+    BackToResults(u64),
+    OpenEvidence(u64, NonZeroU64),
     Back(u64),
 }
 
@@ -58,6 +65,7 @@ struct Review {
     picking: bool,
     running: Option<oneshot::Sender<()>>,
     result: Option<SftpDeploymentBatch>,
+    finding_pane: Option<NonZeroU64>,
     error: Option<String>,
 }
 
@@ -72,6 +80,7 @@ impl Review {
             picking: false,
             running: None,
             result: None,
+            finding_pane: None,
             error: None,
         }
     }
@@ -96,6 +105,7 @@ impl Review {
 
     fn clear_result(&mut self) {
         self.result = None;
+        self.finding_pane = None;
         self.error = None;
     }
 
@@ -107,14 +117,20 @@ impl Review {
         }
     }
 
-    fn hosts(&self) -> Vec<KeyedView> {
+    fn row(&self, pane: NonZeroU64) -> Option<&SftpDeploymentTarget> {
+        self.result
+            .as_ref()?
+            .targets
+            .iter()
+            .find(|row| row.pane == pane)
+    }
+
+    fn hosts(&self, id: TabId, revision: u64, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
         self.members
             .iter()
             .map(|member| {
-                let row = self
-                    .result
-                    .as_ref()
-                    .and_then(|batch| batch.targets.iter().find(|row| row.pane == member.pane));
+                let pane = member.pane;
+                let row = self.row(pane);
                 let check = row.and_then(|row| row.check.as_ref());
                 let status = if let Some(check) = check {
                     status_label(&check.status)
@@ -134,10 +150,20 @@ impl Review {
                         }),
                         row.and_then(|row| row.error.as_deref())
                             .map_or_else(View::empty, text),
-                        row.and_then(|row| row.report_path.as_ref())
-                            .map_or_else(View::empty, |path| {
-                                text(format!("Evidence  {}", path.display()))
-                            }),
+                        check.and_then(|check| check.findings.as_ref()).map_or_else(
+                            View::empty,
+                            |_| {
+                                Button::new()
+                                    .automation_name(format!(
+                                        "Review findings for {}",
+                                        member.label
+                                    ))
+                                    .on_click(ctx.callback(move |_| {
+                                        message(id, Action::ShowFindings(revision, pane))
+                                    }))
+                                    .content("Review findings")
+                            },
+                        ),
                     )),
                 )
             })
@@ -180,6 +206,14 @@ impl State {
     pub(super) fn view(&self, id: TabId, ctx: &ViewContext<TerminalApp>) -> Option<View> {
         let review = self.review.as_ref()?;
         let revision = self.revision;
+        if let Some(pane) = review.finding_pane
+            && let Some(batch) = &review.result
+            && let Some(member) = review.members.iter().find(|member| member.pane == pane)
+            && let Some(row) = review.row(pane)
+            && let Some(view) = findings::view(id, revision, &batch.policy, member, row, ctx)
+        {
+            return Some(view);
+        }
         let enabled = !review.busy();
         let path_field = |input: Input, path: Option<&Path>, prompt| {
             Grid::new()
@@ -288,7 +322,7 @@ impl State {
                     ScrollViewer::new().grid_row(1).content(
                         StackPanel::new()
                             .spacing(10.0)
-                            .keyed_children(review.hosts()),
+                            .keyed_children(review.hosts(id, revision, ctx)),
                     ),
                 )),
         )
@@ -359,6 +393,38 @@ impl TerminalApp {
                         Ok(batch) => review.result = Some(batch),
                         Err(error) => review.error = Some(error),
                     }
+                }
+            }
+            Action::ShowFindings(revision, pane) => {
+                if let Some(review) = self
+                    .host_group_mut(id)
+                    .and_then(|page| page.deployment.review_mut(revision))
+                    && !review.busy()
+                    && review
+                        .row(pane)
+                        .and_then(|row| row.check.as_ref())
+                        .is_some_and(|check| check.findings.is_some())
+                {
+                    review.finding_pane = Some(pane);
+                }
+            }
+            Action::BackToResults(revision) => {
+                if let Some(review) = self
+                    .host_group_mut(id)
+                    .and_then(|page| page.deployment.review_mut(revision))
+                {
+                    review.finding_pane = None;
+                }
+            }
+            Action::OpenEvidence(revision, pane) => {
+                let path = self
+                    .host_group_mut(id)
+                    .and_then(|page| page.deployment.review_mut(revision))
+                    .filter(|review| review.finding_pane == Some(pane))
+                    .and_then(|review| review.row(pane))
+                    .and_then(|row| row.report_path.clone());
+                if let Some(path) = path {
+                    self.open_saved_deployment_evidence(path, ctx);
                 }
             }
             Action::Back(revision) => {

@@ -3369,6 +3369,11 @@ async fn native_cli_opens_saved_ssh_groups_without_switching_tabs() {
             if name == "West" { b"old" } else { b"new" },
         )
         .unwrap();
+        if name == "East" {
+            for index in 0..66 {
+                fs::write(deployment.join(format!("extra-{index:02}.txt")), b"extra").unwrap();
+            }
+        }
         fs::write(
             root.path().join("copy-history.vt"),
             b"\x1b]133;A\x07ready$ \x1b]133;B\x07",

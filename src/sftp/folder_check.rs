@@ -109,6 +109,71 @@ pub struct CheckResult<'a> {
     pub required_sha256: BTreeMap<&'a str, RequiredSha256>,
 }
 
+impl CheckResult<'_> {
+    pub fn summary_line(&self) -> String {
+        format!(
+            "{} paths observed · {} changed · Limit {}",
+            self.observed_paths, self.changed_path_count, self.criteria.max_changed_paths
+        )
+    }
+
+    pub fn finding_lines(&self) -> impl Iterator<Item = String> + '_ {
+        let coverage = (!self.scope_covered)
+            .then(|| "The policy extends beyond the saved report’s scope.".into());
+        let sources = self.source_issues.iter().map(|issue| {
+            let source = if issue.side == "reference" {
+                "Reference"
+            } else {
+                "Current"
+            };
+            let field = if issue.field == "path" {
+                "folder"
+            } else {
+                "SSH destination"
+            };
+            let recorded = issue.recorded.as_deref().unwrap_or("missing");
+            format!(
+                "{source} {field} · Expected {} · Recorded {recorded}",
+                issue.expected
+            )
+        });
+        let failed_hashes = self.required_sha256.iter().filter_map(|(path, result)| {
+            let outcome = match result {
+                RequiredSha256::Mismatch => "SHA-256 differs",
+                RequiredSha256::Unavailable => "A regular file is missing",
+                RequiredSha256::Missing => "No recorded SHA-256 check",
+                RequiredSha256::Match => return None,
+            };
+            Some(format!("{outcome} · {path}"))
+        });
+        coverage
+            .into_iter()
+            .chain(sources)
+            .chain(failed_hashes)
+            .chain(
+                self.unobserved_path_prefixes
+                    .iter()
+                    .map(|path| format!("No recorded paths under · {path}")),
+            )
+            .chain(
+                self.needs_inspection_paths
+                    .iter()
+                    .map(|path| format!("Needs inspection · {path}")),
+            )
+            .chain(
+                self.changed_paths
+                    .iter()
+                    .map(|change| format!("Changed path · {}", change.path)),
+            )
+            .chain(
+                self.required_sha256
+                    .iter()
+                    .filter(|(_, result)| **result == RequiredSha256::Match)
+                    .map(|(path, _)| format!("SHA-256 matches · {path}")),
+            )
+    }
+}
+
 pub fn evaluate<'a>(report: &'a FolderComparisonReport, criteria: &'a Criteria) -> CheckResult<'a> {
     let comparison = &report.comparison;
     let report_inventory_scope = comparison.inventory_scope.as_ref();

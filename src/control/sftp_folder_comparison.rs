@@ -16,8 +16,9 @@ use tokio::time::Instant;
 
 mod batch;
 pub use batch::{
-    SFTP_DEPLOYMENT_MAX_TARGETS, SftpDeploymentBatch, SftpDeploymentSummary, SftpDeploymentTarget,
-    SftpRosterMember, SftpRosterSelection, SftpRosterSnapshot,
+    SFTP_DEPLOYMENT_MAX_TARGETS, SftpDeploymentBatch, SftpDeploymentFindings,
+    SftpDeploymentSummary, SftpDeploymentTarget, SftpRosterMember, SftpRosterSelection,
+    SftpRosterSnapshot,
 };
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

@@ -99,7 +99,7 @@ try {
     $evidence = Join-Path $State 'fleet evidence'
     $null = Control @('save-sftp-folder-reference','--pane',"$west",'--root','/deployment',
         '--verify-sha256','verify.txt','--output-file',$baseline)
-    $null = & $Cli save-sftp-folder-check-policy --path-prefix verify.txt --require-matching-sha256 verify.txt --output-file $policy
+    $null = & $Cli save-sftp-folder-check-policy --require-matching-sha256 verify.txt --output-file $policy
     if ($LASTEXITCODE -ne 0) { throw 'Could not save the fleet policy' }
     $null = [IO.Directory]::CreateDirectory($evidence)
     $batchArgs = @('check-sftp-deployments','--reference-file',$baseline,'--policy',$policy,
@@ -153,9 +153,11 @@ try {
     $null = Wait-Until 'native deployment policy outcome' { Find-Element 'Deployment policy exceeded' }
     $westHost = $ready.hosts | Where-Object pane_id -eq $west
     $eastHost = $ready.hosts | Where-Object pane_id -eq $east
+    $westLabel = "$($westHost.name)$dot$($westHost.address)${dot}Pane $west"
+    $eastLabel = "$($eastHost.name)$dot$($eastHost.address)${dot}Pane $east"
     $null = Wait-Until 'West passed and East exceeded the policy in roster order' {
-        $first = Find-Element "$($westHost.name)$dot$($westHost.address)${dot}Pane $west${dot}Passed" -Visible
-        $second = Find-Element "$($eastHost.name)$dot$($eastHost.address)${dot}Pane $east${dot}Policy exceeded" -Visible
+        $first = Find-Element "$westLabel${dot}Passed" -Visible
+        $second = Find-Element "$eastLabel${dot}Policy exceeded" -Visible
         $first -and $second -and $first.Current.BoundingRectangle.Y -lt $second.Current.BoundingRectangle.Y
     }
     foreach ($expected in @(@($west, 0, 'passed'), @($east, 2, 'exceeded'))) {
@@ -165,6 +167,44 @@ try {
             throw 'The native check did not save self-contained per-host evidence'
         }
     }
+    Invoke-Button (Wait-Until 'the East findings action' {
+        Find-Element "Review findings for $eastLabel" $button -Visible
+    })
+    $null = Wait-Until 'East findings prioritize a mismatch and bound the list' {
+        (Find-Element "SHA-256 differs${dot}verify.txt" -Visible) -and
+            (Find-Element 'Showing the first 64 findings.')
+    }
+    Invoke-Button (Wait-Until 'open the recorded evidence from East' {
+        Find-Element 'Open saved evidence' $button -Visible
+    })
+    $null = Wait-Until 'the full evidence opens for the original East destination' {
+        (Find-Element 'Close saved report' $button -Visible) -and
+            (Find-Element "Current folder  $($eastHost.address)$dot/deployment")
+    }
+    Invoke-Button (Find-Element 'Close saved report' $button -Visible)
+    $null = Wait-Until 'the same host findings remain after closing the full report' {
+        !(Find-Element 'Close saved report' $button) -and (Find-Element "SHA-256 differs${dot}verify.txt" -Visible)
+    }
+    Invoke-Button (Wait-Until 'return to results' {
+        Find-Element 'Back to deployment results' $button -Visible
+    })
+    Invoke-Button (Wait-Until 'clear the evidence destination' {
+        Find-Element 'Clear evidence folder' $button -Visible
+    })
+    Invoke-Button (Wait-Until 'run again without an evidence destination' {
+        $run = Find-Element 'Run deployment check' $button -Visible
+        if ($run -and $run.Current.IsEnabled) { $run }
+    })
+    Invoke-Button (Wait-Until 'West findings are available without exporting evidence' {
+        Find-Element "Review findings for $westLabel" $button -Visible
+    })
+    $null = Wait-Until 'West shows a matching digest without a saved evidence action' {
+        (Find-Element "SHA-256 matches${dot}verify.txt" -Visible) -and
+            !(Find-Element 'Open saved evidence' $button)
+    }
+    Invoke-Button (Wait-Until 'return to the unexported results' {
+        Find-Element 'Back to deployment results' $button -Visible
+    })
     Invoke-Button (Wait-Until 'return to the roster' { Find-Element 'Back to host group' $button -Visible })
     $filter = Wait-Until 'host filter editor' { Find-Element 'Host filter' $edit -Visible }
     $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('West')

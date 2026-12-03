@@ -4,6 +4,7 @@ use tokio::{sync::Semaphore, task::JoinSet};
 
 pub const SFTP_DEPLOYMENT_MAX_TARGETS: usize = 16;
 const PARALLEL_CHECKS: usize = 3;
+const MAX_REVIEW_FINDINGS: usize = 64;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -32,7 +33,7 @@ pub struct SftpDeploymentBatch {
     schema_version: u8,
     pub status: Status,
     reference: Value,
-    policy: String,
+    pub policy: String,
     pub targets: Vec<SftpDeploymentTarget>,
 }
 
@@ -51,6 +52,16 @@ struct Batch {
     deadline: Instant,
     parallel: Semaphore,
     cancel: TransferCancel,
+    retain_findings: bool,
+}
+
+enum Targets {
+    Panes(Vec<SftpFolderSelection>),
+    Roster {
+        members: Vec<SftpRosterMember>,
+        path: String,
+        retain_findings: bool,
+    },
 }
 
 #[derive(Serialize)]
@@ -78,6 +89,30 @@ pub struct SftpDeploymentSummary {
     needs_inspection_count: usize,
     unobserved_prefix_count: usize,
     required_sha256: DigestCounts,
+    #[serde(skip)]
+    pub findings: Option<SftpDeploymentFindings>,
+}
+
+pub struct SftpDeploymentFindings {
+    pub summary: String,
+    pub lines: Vec<String>,
+    pub has_more: bool,
+}
+
+impl SftpDeploymentFindings {
+    fn capture(check: &CheckResult<'_>) -> Self {
+        let mut lines = check
+            .finding_lines()
+            .take(MAX_REVIEW_FINDINGS + 1)
+            .collect::<Vec<_>>();
+        let has_more = lines.len() > MAX_REVIEW_FINDINGS;
+        lines.truncate(MAX_REVIEW_FINDINGS);
+        Self {
+            summary: check.summary_line(),
+            lines,
+            has_more,
+        }
+    }
 }
 
 #[derive(Default, Serialize)]
@@ -88,8 +123,8 @@ struct DigestCounts {
     missing: usize,
 }
 
-impl From<CheckResult<'_>> for SftpDeploymentSummary {
-    fn from(check: CheckResult<'_>) -> Self {
+impl SftpDeploymentSummary {
+    fn new(check: CheckResult<'_>, retain_findings: bool) -> Self {
         let mut digests = DigestCounts::default();
         for result in check.required_sha256.values() {
             *match result {
@@ -100,6 +135,7 @@ impl From<CheckResult<'_>> for SftpDeploymentSummary {
             } += 1;
         }
         Self {
+            findings: retain_findings.then(|| SftpDeploymentFindings::capture(&check)),
             status: check.status,
             scope_covered: check.scope_covered,
             observed_paths: check.observed_paths,
@@ -132,11 +168,14 @@ impl Registry {
             .context("The SSH group window closed during roster selection")?
             .map_err(anyhow::Error::msg)?;
         let batch = self
-            .check_selected_sftp_deployments(
+            .check_deployments(
                 reference_file,
                 policy_file,
-                snapshot.members,
-                roster.path,
+                Targets::Roster {
+                    members: snapshot.members,
+                    path: roster.path,
+                    retain_findings: false,
+                },
                 timeout_seconds,
                 report_directory,
             )
@@ -160,25 +199,16 @@ impl Registry {
         timeout_seconds: u64,
         report_directory: Option<PathBuf>,
     ) -> Result<SftpDeploymentBatch> {
-        ensure!(
-            !members.is_empty(),
-            "No checked, shown SSH hosts in this group"
-        );
-        let targets = members
-            .into_iter()
-            .map(|member| SftpFolderSelection {
-                pane: member.pane,
-                path: root.clone(),
-                connection_generation: member.connection_generation,
-            })
-            .collect();
         self.check_deployments(
             reference_file,
             policy_file,
-            targets,
+            Targets::Roster {
+                members,
+                path: root,
+                retain_findings: true,
+            },
             timeout_seconds,
             report_directory,
-            true,
         )
         .await
     }
@@ -194,10 +224,9 @@ impl Registry {
         self.check_deployments(
             reference_file,
             policy_file,
-            targets,
+            Targets::Panes(targets),
             timeout_seconds,
             report_directory,
-            false,
         )
         .await
         .map(|batch| json!(batch))
@@ -207,11 +236,32 @@ impl Registry {
         &self,
         reference_file: PathBuf,
         policy_file: PathBuf,
-        targets: Vec<SftpFolderSelection>,
+        selection: Targets,
         timeout_seconds: u64,
         report_directory: Option<PathBuf>,
-        pinned: bool,
     ) -> Result<SftpDeploymentBatch> {
+        let (targets, pinned, retain_findings) = match selection {
+            Targets::Panes(targets) => (targets, false, false),
+            Targets::Roster {
+                members,
+                path,
+                retain_findings,
+            } => {
+                ensure!(
+                    !members.is_empty(),
+                    "No checked, shown SSH hosts in this group"
+                );
+                let targets = members
+                    .into_iter()
+                    .map(|member| SftpFolderSelection {
+                        pane: member.pane,
+                        path: path.clone(),
+                        connection_generation: member.connection_generation,
+                    })
+                    .collect();
+                (targets, true, retain_findings)
+            }
+        };
         ensure!(
             (1..=SFTP_DEPLOYMENT_MAX_TARGETS).contains(&targets.len()),
             "Choose 1 to {SFTP_DEPLOYMENT_MAX_TARGETS} deployment panes"
@@ -232,6 +282,7 @@ impl Registry {
             deadline,
             parallel: Semaphore::new(PARALLEL_CHECKS),
             cancel: cancel.0.clone(),
+            retain_findings,
         });
 
         // Request every pane's generation before any worker starts scanning a folder.
@@ -341,7 +392,10 @@ impl Batch {
             after,
             current,
         )?;
-        let check = evaluate(&report, &self.policy.criteria).into();
+        let check = SftpDeploymentSummary::new(
+            evaluate(&report, &self.policy.criteria),
+            self.retain_findings,
+        );
         let saved = path
             .map(|path| {
                 ensure!(
