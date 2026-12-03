@@ -9,6 +9,7 @@ $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profilePath = Join-Path $State 'profiles.json'
 $profiles = ([IO.File]::ReadAllText($profilePath) | ConvertFrom-Json).profiles
 $baseline = Join-Path $State 'known good.w11folder'
+$guiBaseline = Join-Path $State 'known good from Files.w11folder'
 $reportPath = Join-Path $State 'deployment report.json'
 $root = '/shell directory'
 $source = $profiles.'baseline-ssh'
@@ -20,6 +21,20 @@ function Click([string]$Name) {
         $item = Find-Element $Name $button
         if ($item -and $item.Current.IsEnabled) { $item }
     })
+}
+
+function Select-Digest([string]$Path) {
+    $checkbox = [System.Windows.Automation.ControlType]::CheckBox
+    $control = Wait-Until "digest selection for '$Path'" { Find-Element "Include SHA-256 for $Path" $checkbox }
+    $toggle = $control.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+    if ($toggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) { $toggle.Toggle() }
+}
+
+function Set-DigestFilter([string]$Query) {
+    $field = Wait-Until 'path filter for the archive' {
+        Find-Element 'Filter captured paths' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profilePath + '"'),'--profile','baseline-ssh') -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $State 'gui.log')
@@ -37,6 +52,54 @@ try {
         throw 'The archive receipt should identify the original source and all four digests'
     }
 
+    Run-Palette 'Open files here'
+    Invoke-SftpFolderAction ('Set folder as comparison reference' + [char]0x2026) -Comparison
+    $null = Wait-Until 'the original remote inventory is captured' {
+        (Get-NativeTextLabels) -like 'Captured folder reference *'
+    }
+    Click 'Close folder reference'
+    Invoke-SftpFolderAction ('Save folder reference with SHA-256' + [char]0x2026) -Comparison
+    Select-Digest 'config.txt'
+    Select-Digest 'keep.txt'
+    Set-DigestFilter 'REMOVED'
+    Select-Digest 'removed.txt'
+    Set-DigestFilter 'type.txt'
+    Select-Digest 'type.txt'
+    $null = Wait-Until 'selections persist across filters' { Find-Element '4 files selected' }
+    $referenceConfig = [IO.File]::ReadAllText((Join-Path $State 'reference-config'))
+    $originalBytes = [IO.File]::ReadAllBytes($referenceConfig)
+    $originalTime = [IO.File]::GetLastWriteTimeUtc($referenceConfig)
+    try {
+        [IO.File]::WriteAllText($referenceConfig, 'updated after reference capture')
+        Click 'Calculate SHA-256'
+        $null = Wait-Until 'the source changed after capturing the inventory' {
+            (Get-NativeTextLabels) -like '*Remote file metadata changed after the folder scan*'
+        }
+        if ((Find-Element ('Save folder reference' + [char]0x2026) $button -Visible) -or
+            (Test-Path -LiteralPath $guiBaseline)) {
+            throw 'A changed file must not publish a partially hashed reference'
+        }
+    } finally {
+        [IO.File]::WriteAllBytes($referenceConfig, $originalBytes)
+        [IO.File]::SetLastWriteTimeUtc($referenceConfig, $originalTime)
+    }
+    Click 'Calculate SHA-256'
+    $null = Wait-Until 'the selected digests are ready to archive' { Find-Element '4 SHA-256 digests ready' }
+
+    Click ('Save folder reference' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save folder reference'
+    $null = Wait-Until 'cancel the first archive picker' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'the archive remains available after cancelling the picker' {
+        Find-Element '4 SHA-256 digests ready'
+    }
+    Click ('Save folder reference' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save folder reference'
+    Enter-OpenDialogPath $dialog $guiBaseline
+    $null = Wait-Until 'publish the reference from Files' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the saved folder reference is ready' {
+        (Get-NativeTextLabels) -like 'Saved folder reference to *known good from Files.w11folder'
+    }
+
     $current = (Control @('open','--profile','deployment-ssh','--activate')).pane
     $null = Control @('wait-for-text','--pane',"$current",'--timeout','15','src/trace.rs')
     $null = Control @('close-pane','--pane',"$before")
@@ -44,15 +107,15 @@ try {
         -not ((Control @('list')).sessions | Where-Object id -eq $before)
     }
     $generation = (Control @('inspect','--pane',"$current")).connection_generation
-    $comparison = @('compare-sftp-folders','--reference-file',$baseline,'--current-pane',"$current",
+    $comparison = @('compare-sftp-folders','--reference-file',$guiBaseline,'--current-pane',"$current",
         '--current-root',$root,'--current-connection-generation',"$generation")
     $captured = Control ($comparison + @('--output-file',$reportPath))
-    if ($captured.sha256_checks -ne 2 -or $captured.reference.ssh_destination -cne $sourceEndpoint -or
+    if ($captured.sha256_checks -ne 2 -or $captured.reference.ssh_destination -cnotlike "$sourceEndpoint *" -or
         $captured.current.pane -ne $current -or (-not $captured.reference.saved_unix_seconds)) {
         throw 'The capture should identify the saved reference and the live deployment'
     }
     $report = [IO.File]::ReadAllText($reportPath) | ConvertFrom-Json
-    if ($report.reference.saved_source.endpoint -cne $sourceEndpoint -or $report.counts.metadata_changed -ne 0 -or
+    if ($report.reference.saved_source.endpoint -cnotlike "$sourceEndpoint *" -or $report.counts.metadata_changed -ne 0 -or
         $report.counts.reference_only -ne 1 -or $report.counts.type_changed -ne 1 -or
         ($report.file_verifications | Where-Object path -ceq 'config.txt').result -cne 'different' -or
         ($report.file_verifications | Where-Object path -ceq 'keep.txt').result -cne 'match') {
@@ -80,7 +143,7 @@ try {
     Run-Palette 'Open files here'
     Invoke-SftpFolderAction ('Open saved folder reference' + [char]0x2026) -Comparison
     $dialog = Wait-OwnedDialog 'Open saved folder reference'
-    Enter-OpenDialogPath $dialog $baseline
+    Enter-OpenDialogPath $dialog $guiBaseline
     $null = Wait-Until 'choose the baseline' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'saved reference in the drawer' { Find-Element "Saved folder reference  $root" }
     Invoke-SftpFolderAction ('Compare folder with reference' + [char]0x2026) -Comparison

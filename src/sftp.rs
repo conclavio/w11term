@@ -500,6 +500,11 @@ pub enum Operation {
         allow_missing_hash_paths: bool,
     },
     #[serde(skip)]
+    HashFolderReference {
+        reference: Arc<FolderInventory>,
+        sha256_paths: Vec<String>,
+    },
+    #[serde(skip)]
     RevealComparedEntry {
         path: String,
         expected: FolderEntry,
@@ -1020,7 +1025,8 @@ pub(crate) async fn run(
                     Some("Missing SSH connection for folder contents")
                 }
                 Operation::InventoryFolder { .. }
-                | Operation::CaptureFolderComparisonSide { .. } => {
+                | Operation::CaptureFolderComparisonSide { .. }
+                | Operation::HashFolderReference { .. } => {
                     Some("Missing SSH connection for folder comparison")
                 }
                 Operation::RevealComparedEntry { .. } => {
@@ -1226,6 +1232,9 @@ pub(crate) async fn run(
                 Operation::InventoryFolder { .. }
                 | Operation::CaptureFolderComparisonSide { .. } => {
                     JobStage::Checking("Folder comparison scan did not finish")
+                }
+                Operation::HashFolderReference { .. } => {
+                    JobStage::Checking("Folder reference hashing did not finish")
                 }
                 Operation::RevealComparedEntry { .. } => {
                     JobStage::Checking("Compared entry lookup did not finish")
@@ -2110,6 +2119,21 @@ impl Engine {
                 )
                 .await?,
             )?,
+            HashFolderReference {
+                reference,
+                sha256_paths,
+            } => {
+                ensure!(
+                    reference.origin == FolderOrigin::Remote && reference.saved_source.is_none(),
+                    "Capturing folder digests requires a live SSH reference"
+                );
+                let sha256 = self
+                    .folder_inventory_sha256(&reference, &sha256_paths, false, cancel)
+                    .await?;
+                let mut reference = Arc::unwrap_or_clone(reference);
+                reference.sha256.extend(sha256);
+                serde_json::to_value(reference)?
+            }
             RevealComparedEntry { path, expected } => {
                 self.reveal_compared_entry(&path, expected, cancel).await?
             }

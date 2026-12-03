@@ -6403,11 +6403,25 @@ async fn native_sftp_saved_folder_baseline_checks_a_later_deployment() {
             .unwrap(),
     )
     .unwrap();
+    fs::write(
+        state.path().join("reference-config"),
+        reference.join("config.txt").to_str().unwrap(),
+    )
+    .unwrap();
     drive_gui("sftp-folder-baseline-ui.ps1", state.path());
     for (root, expected) in [
         (
             before_root.path(),
-            vec!["config.txt", "keep.txt", "removed.txt", "type.txt"],
+            vec![
+                "config.txt",
+                "keep.txt",
+                "removed.txt",
+                "type.txt",
+                "config.txt",
+                "keep.txt",
+                "removed.txt",
+                "type.txt",
+            ],
         ),
         (
             after_root.path(),

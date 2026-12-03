@@ -66,7 +66,7 @@ impl FolderEntry {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct FolderInventory {
     pub root: String,
     #[serde(default)]

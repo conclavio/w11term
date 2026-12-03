@@ -423,6 +423,19 @@ impl FileDrawer {
                         ),
                     ),
                     item(
+                        "save-reference-digests",
+                        "Save folder reference with SHA-256…",
+                        can_report && pinnable.is_some(),
+                        FolderReferenceArchive(
+                            pane,
+                            generation,
+                            folder_report::archive::Action::ChooseDigests {
+                                revision,
+                                expected: pinnable.clone().unwrap_or_default(),
+                            },
+                        ),
+                    ),
+                    item(
                         "open-reference",
                         "Open saved folder reference…",
                         can_report,

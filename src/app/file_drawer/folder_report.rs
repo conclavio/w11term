@@ -4,6 +4,7 @@ use w11term::sftp::{FolderComparison, FolderContents, FolderOrigin, capture_loca
 
 pub(super) mod archive;
 mod comparison;
+pub(super) mod digests;
 mod export;
 mod reveal;
 pub(in crate::app) mod saved;
@@ -22,6 +23,7 @@ pub enum Action {
     Browse(comparison::Action),
     Reveal { revision: u64, row: comparison::Row },
     Verify(verify::Action),
+    ArchiveDigests(digests::Action),
     Text(text::Action),
 }
 
@@ -98,6 +100,7 @@ pub(super) struct Panel {
     reveal: reveal::State,
     verification: verify::Verification,
     window: Option<window::WindowComparison>,
+    digest_archive: Option<digests::Capture>,
     pub(super) cancel: TransferCancel,
 }
 
@@ -167,6 +170,7 @@ impl Panel {
         generation: u64,
         progress: Option<&SearchProgress>,
         export: &text_export::Export,
+        picker_active: bool,
         context: &ViewContext<TerminalApp>,
     ) -> View {
         let serial = self.serial;
@@ -196,6 +200,9 @@ impl Panel {
         let message = move |action| {
             Message::Files(FileAction::FolderReport(pane, generation, serial, action))
         };
+        if let Some(capture) = &self.digest_archive {
+            return capture.dialog(context, message, self.cancel.is_cancelled(), picker_active);
+        }
         if self.verification.open {
             let saved_reference = matches!(
                 &self.state,
@@ -506,6 +513,7 @@ impl FileDrawer {
             reveal: reveal::State::default(),
             verification: verify::Verification::default(),
             window: None,
+            digest_archive: None,
             cancel: TransferCancel::default(),
         });
         serial
@@ -598,6 +606,10 @@ impl FileDrawer {
             .as_mut()
             .filter(|panel| panel.serial == serial)
         {
+            if let Some(capture) = &mut panel.digest_archive {
+                capture.finish(reply, panel.cancel.is_cancelled());
+                return;
+            }
             panel.state = State::Loaded(reply.and_then(|value| {
                 panel
                     .kind

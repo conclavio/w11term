@@ -1350,6 +1350,8 @@ The command saves a new version 1 folder comparison JSON file and returns `resul
 
 Use `save-sftp-folder-reference` to keep a known-good folder in a new `.w11folder` file. The archive holds the inventory, source endpoint, capture time, and any SHA-256 digests selected with `--verify-sha256`. It records no file contents. The source pane can close after the capture.
 
+In Files, capture a remote folder with **Set folder as comparison reference…**. Choose **Save folder reference with SHA-256…** under **Compare folders**, select the regular files to include, then calculate and save. The path filter keeps selections from other views. Each file is checked against the captured inventory before it is hashed. If a selected file has changed since the scan, capture a fresh reference before retrying.
+
 In Files, choose **Open saved folder reference…** and **Compare folder with reference…**. Select **Verify SHA-256…** on a paired file with a saved digest, or **Verify files on this page…** to check the eligible rows in the current view. A report saved with **Save comparison as JSON…** includes the completed digest checks. Use the offline viewer filters or `check-sftp-folder-comparison` to inspect those results.
 
 ```powershell
