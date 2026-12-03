@@ -123,3 +123,83 @@ try {
 } finally {
     Close-FixtureApp $app
 }
+
+function Open-SavedFolderComparison([string]$Path) {
+    $command = 'Open saved folder comparison' + [char]0x2026
+    $edit = [System.Windows.Automation.ControlType]::Edit
+    $retry = [Diagnostics.Stopwatch]::StartNew()
+    Press-Key 0x76
+    $field = Wait-Until 'the palette opens after the native report dialog closes' {
+        $item = Find-Element 'Search commands' $edit
+        if ($item) {
+            if ($item.Current.HasKeyboardFocus) { return $item }
+        } elseif ($retry.ElapsedMilliseconds -ge 300) {
+            # The disappearing Close button can precede WinUI's Closed notification.
+            Press-Key 0x76
+            $retry.Restart()
+        }
+    }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($command)
+    Invoke-PaletteResult $command
+    $dialog = Wait-OwnedDialog 'Open saved folder comparison'
+    Enter-OpenDialogPath $dialog $Path
+    $null = Wait-Until 'open the saved folder report' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the report identifies the recorded endpoints offline' {
+        $labels = Get-NativeTextLabels
+        ($labels -like "Reference folder  $beforeLabel* /shell directory") -and
+            ($labels -like "Current folder  $afterLabel* /shell directory")
+    }
+}
+
+function Wait-SavedCheck {
+    Select-NativeComboItem 'Folder comparison filter' 'SHA-256: Contents differ' -Close
+    $null = Wait-Until 'the saved check shows both digests in the offline viewer' {
+        $labels = Get-NativeTextLabels
+        (Find-Element '1 paired file') -and
+            ($labels -like "*Reference SHA-256  $($report.file_verifications[0].reference_sha256)*") -and
+            ($labels -like "*Current SHA-256  $($report.file_verifications[0].current_sha256)*")
+    }
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--demo','--profiles',('"' + $profilePath + '"')) -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $State 'offline-gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'offline control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $pane = ((Control @('list')).sessions | Select-Object -First 1).id
+    $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15','lab>')
+    Open-SavedFolderComparison $exported
+    $null = Wait-Until 'the saved differences still reflect the earlier scan' {
+        (Find-Element 'Only in reference  1') -and (Find-Element 'Only in current folder  1')
+    }
+    Select-NativeComboItem 'Folder comparison filter' 'Files with matching metadata' -Close
+    $null = Wait-Until 'the matching file row was saved' {
+        (Get-NativeTextLabels) -like 'Matching metadata*stable.txt*'
+    }
+    Wait-SavedCheck
+    if ((Find-Element 'Show remote entry config.txt' $button) -or
+        (Find-Element 'Compare contents of config.txt' $button) -or (Find-Element 'Compare again' $button)) {
+        throw 'The saved report exposed a live folder action'
+    }
+    Click 'Close saved report'
+    $null = Wait-Until 'the saved folder view closed' { !(Find-Element 'Close saved report' $button) }
+
+    $legacy = Join-Path $State 'earlier folder comparison.json'
+    $report.PSObject.Properties.Remove('matching_files')
+    [IO.File]::WriteAllText($legacy, ($report | ConvertTo-Json -Depth 12))
+    Open-SavedFolderComparison $legacy
+    $null = Wait-Until 'the earlier report retains the differences and identifies its matching data' {
+        (Find-Element 'This report was saved before matching-file rows were included.') -and
+            (Find-Element 'Only in current folder  1')
+    }
+    Wait-SavedCheck
+    Click 'Close saved report'
+} catch {
+    $failure = $_
+    $reader = Open-PeerTraceReader (Join-Path $State 'offline-gui.log')
+    try {
+        $log = [Text.Encoding]::UTF8.GetString((Read-PeerTrace $reader))
+    } finally { $reader.Dispose() }
+    throw "$($failure.Exception.Message)$([char]10)$($failure.ScriptStackTrace)$([char]10)$log"
+} finally {
+    Close-FixtureApp $app
+}

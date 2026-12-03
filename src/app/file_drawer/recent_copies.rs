@@ -1439,6 +1439,7 @@ impl TerminalApp {
     pub(in crate::app) fn can_show_offline_file_dialog(&self) -> bool {
         self.offline_copies.is_none()
             && self.saved_file_comparison.is_none()
+            && self.saved_folder_comparison.is_none()
             && self.title_editor.is_none()
             && self.disconnect_review.is_none()
             && !self.clipboard.is_open()

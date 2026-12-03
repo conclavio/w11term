@@ -29,7 +29,7 @@ mod entry_menu;
 pub(super) mod find;
 mod folder_batch;
 pub(super) mod folder_picker;
-mod folder_report;
+pub(super) mod folder_report;
 mod history;
 mod link_target;
 mod listing;

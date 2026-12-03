@@ -3,6 +3,7 @@ use std::{
     collections::BTreeMap,
     time::{SystemTime, UNIX_EPOCH},
 };
+pub(super) use w11term::sftp::FolderFileCheck as CompletedCheck;
 use w11term::sftp::{FILE_VERIFICATION_LIMIT, VerifiedFolderFile, valid_comparison_file_path};
 
 mod batch;
@@ -38,22 +39,6 @@ pub(super) struct Verification {
 }
 
 pub(super) type Checks = BTreeMap<String, CompletedCheck>;
-
-#[derive(Clone)]
-pub(super) struct CompletedCheck {
-    pub(super) completed_at_unix_seconds: Option<u64>,
-    pub(super) digests: VerifiedFolderFile,
-}
-
-impl CompletedCheck {
-    pub(super) fn label(&self) -> &'static str {
-        if self.digests.contents_match() {
-            "Last SHA-256 check found matching contents"
-        } else {
-            "Last SHA-256 check found different contents"
-        }
-    }
-}
 
 impl Drop for Verification {
     fn drop(&mut self) {

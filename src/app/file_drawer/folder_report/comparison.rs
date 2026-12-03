@@ -64,6 +64,7 @@ impl Filter {
 pub enum Row {
     Difference(usize),
     MatchingFile(usize),
+    RecordedCheck(usize),
 }
 
 impl Row {
@@ -81,6 +82,7 @@ impl Row {
                 reference: Some(row.reference),
                 current: Some(row.current),
             }),
+            Self::RecordedCheck(_) => None,
         }
     }
 }
@@ -114,14 +116,41 @@ pub(super) struct Browser {
     page: usize,
     matches: Vec<Row>,
     viewport_revision: u64,
+    saved: Option<SavedRows>,
 }
 
-pub(super) struct Controls<'a> {
-    pub(super) reveal_enabled: bool,
-    pub(super) window: Option<&'a window::WindowComparison>,
+struct SavedRows {
+    has_matching_files: bool,
+    check_paths: Vec<String>,
+}
+
+pub(super) enum Controls<'a> {
+    Live {
+        reveal_enabled: bool,
+        window: Option<&'a window::WindowComparison>,
+    },
+    Saved {
+        reference_label: &'a str,
+    },
 }
 
 impl Browser {
+    pub(super) fn saved(
+        report: &FolderComparison,
+        checks: &Checks,
+        has_matching_files: bool,
+    ) -> Self {
+        let mut browser = Self {
+            saved: Some(SavedRows {
+                has_matching_files,
+                check_paths: checks.keys().cloned().collect(),
+            }),
+            ..Self::default()
+        };
+        browser.index(report, checks);
+        browser
+    }
+
     fn page_rows(&self) -> &[Row] {
         let start = self.page * PAGE_SIZE;
         let end = (start + PAGE_SIZE).min(self.matches.len());
@@ -169,7 +198,9 @@ impl Browser {
     }
 
     pub(super) fn index(&mut self, report: &FolderComparison, checks: &Checks) {
-        if report.reference_saved_source.is_some() && matches!(self.filter, Filter::Verification(_))
+        if self.saved.is_none()
+            && report.reference_saved_source.is_some()
+            && matches!(self.filter, Filter::Verification(_))
         {
             self.filter = Filter::default();
         }
@@ -242,6 +273,22 @@ impl Browser {
                     )
             }
             Filter::Verification(status) => {
+                if let Some(saved) = &self.saved
+                    && status != VerificationFilter::Unchecked
+                {
+                    // Schema-1 exports can include a digest for a file without a metadata row.
+                    self.matches.extend(
+                        saved
+                            .check_paths
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, path)| {
+                                matches_path(path) && status.includes(checks.get(path.as_str()))
+                            })
+                            .map(|(index, path)| saved_check_row(report, path, index)),
+                    );
+                    return;
+                }
                 let mut files: Vec<_> = (0..report.differences.len())
                     .map(Row::Difference)
                     .chain((0..report.matching_files.len()).map(Row::MatchingFile))
@@ -268,23 +315,32 @@ impl Browser {
         controls: Controls<'_>,
         checks: &Checks,
     ) -> Vec<KeyedView> {
-        let can_filter_by_digest = report.reference_saved_source.is_none();
-        let can_verify = can_filter_by_digest
-            && controls
-                .window
-                .is_none_or(window::WindowComparison::reference_is_live);
-        let reveal_enabled = controls.reveal_enabled;
-        let reference_label = controls.window.map_or_else(
-            || {
-                archive::label(
-                    report.reference_origin,
-                    report.reference_saved_source.as_ref(),
-                    &report.reference_root,
-                    true,
-                )
-            },
-            |window| window.reference.label(),
-        );
+        let offline = self.saved.is_some();
+        let can_filter_by_digest = offline || report.reference_saved_source.is_none();
+        let (reveal_enabled, window, reference_label) = match controls {
+            Controls::Saved { reference_label } => (false, None, reference_label.to_owned()),
+            Controls::Live {
+                reveal_enabled,
+                window,
+            } => {
+                let label = window.map_or_else(
+                    || {
+                        archive::label(
+                            report.reference_origin,
+                            report.reference_saved_source.as_ref(),
+                            &report.reference_root,
+                            true,
+                        )
+                    },
+                    |window| window.reference.label(),
+                );
+                (reveal_enabled, window, label)
+            }
+        };
+        let can_verify = !offline
+            && can_filter_by_digest
+            && window.is_none_or(window::WindowComparison::reference_is_live);
+        let show_saved_digests = offline && matches!(self.filter, Filter::Verification(_));
         let mut rows = vec![
             KeyedView::new(
                 "reference",
@@ -296,9 +352,11 @@ impl Browser {
             KeyedView::new(
                 "scope",
                 TextBlock::new()
-                    .text(if report.reference_saved_source.is_some() {
+                    .text(if offline {
+                        "Saved paths, metadata and SHA-256 results."
+                    } else if report.reference_saved_source.is_some() {
                         "Compares live folder metadata with the saved reference."
-                    } else if controls.window.is_some() && !can_verify {
+                    } else if window.is_some() && !can_verify {
                         "The reference connection ended. The captured folder metadata is still available."
                     } else {
                         "Compares paths, entry types, and regular-file sizes and modification times. Open a paired file to compare its live contents."
@@ -321,7 +379,10 @@ impl Browser {
                 ),
             );
         }
-        if report.differences.is_empty() && report.matching_files.is_empty() {
+        if report.differences.is_empty()
+            && report.matching_files.is_empty()
+            && (!offline || checks.is_empty())
+        {
             rows.push(KeyedView::new(
                 "empty",
                 TextBlock::new().text("No differences in the reported metadata."),
@@ -332,6 +393,15 @@ impl Browser {
         let filters: Vec<_> = FILTERS
             .into_iter()
             .filter(|filter| can_filter_by_digest || !matches!(filter, Filter::Verification(_)))
+            .filter(|filter| {
+                self.saved
+                    .as_ref()
+                    .is_none_or(|saved| saved.has_matching_files)
+                    || !matches!(
+                        filter,
+                        Filter::MatchingFiles | Filter::Verification(VerificationFilter::Unchecked)
+                    )
+            })
             .collect();
         rows.push(KeyedView::new(
             "filters",
@@ -452,8 +522,20 @@ impl Browser {
                 .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
                 .content(StackPanel::new().spacing(6.0).keyed_children(
                     self.page_rows().iter().filter_map(|&row| {
+                        if let Row::RecordedCheck(index) = row {
+                            let path = self.saved.as_ref()?.check_paths.get(index)?;
+                            return Some(KeyedView::new(
+                                path.as_str(),
+                                StackPanel::new().spacing(4.0).children((
+                                    TextBlock::new()
+                                        .text(path)
+                                        .text_wrapping(TextWrapping::Wrap),
+                                    check_details(checks.get(path)?, true),
+                                )),
+                            ));
+                        }
                         let item = row.get(report)?;
-                        let reveal = item.current.map(|_| {
+                        let reveal = item.current.filter(|_| !offline).map(|_| {
                             Button::new()
                                 .automation_name(format!("Show remote entry {}", item.path))
                                 .is_enabled(reveal_enabled)
@@ -475,7 +557,7 @@ impl Browser {
                                 .content("Compare contents…")
                         });
                         let check = checks.get(item.path);
-                        Some(result_row(item, reveal, verify, check))
+                        Some(result_row(item, reveal, verify, check, show_saved_digests))
                     }),
                 )),
         ));
@@ -563,6 +645,7 @@ fn result_row(
     reveal: Option<View>,
     verify: Option<View>,
     check: Option<&CompletedCheck>,
+    show_saved_digests: bool,
 ) -> KeyedView {
     let label = item
         .change
@@ -587,14 +670,9 @@ fn result_row(
                     TextBlock::new()
                         .text(format!("{label} · {}\n{detail}", item.path))
                         .text_wrapping(TextWrapping::Wrap),
-                    check
-                        .map(|check| -> View {
-                            TextBlock::new()
-                                .text(check.label())
-                                .text_wrapping(TextWrapping::Wrap)
-                                .into()
-                        })
-                        .unwrap_or_else(View::empty),
+                    check.map_or_else(View::empty, |check| {
+                        check_details(check, show_saved_digests)
+                    }),
                 )),
                 StackPanel::new()
                     .grid_column(1)
@@ -606,6 +684,58 @@ fn result_row(
                     )),
             )),
     )
+}
+
+fn saved_check_row(report: &FolderComparison, path: &str, index: usize) -> Row {
+    if let Ok(row) = report
+        .differences
+        .binary_search_by(|row| row.path.as_str().cmp(path))
+    {
+        return Row::Difference(row);
+    }
+    match report
+        .matching_files
+        .binary_search_by(|row| row.path.as_str().cmp(path))
+    {
+        Ok(row) => Row::MatchingFile(row),
+        Err(_) => Row::RecordedCheck(index),
+    }
+}
+
+fn check_details(check: &CompletedCheck, show_saved_digests: bool) -> View {
+    let outcome = if check.digests.contents_match() {
+        "Last SHA-256 check found matching contents"
+    } else {
+        "Last SHA-256 check found different contents"
+    };
+    if !show_saved_digests {
+        return TextBlock::new()
+            .text(outcome)
+            .text_wrapping(TextWrapping::Wrap)
+            .into();
+    }
+    let time = check
+        .completed_at_unix_seconds
+        .and_then(|seconds| i64::try_from(seconds).ok())
+        .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0))
+        .map(|time| {
+            time.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S %:z")
+                .to_string()
+        });
+    let summary = time.map_or_else(|| outcome.to_owned(), |time| format!("{outcome} · {time}"));
+    StackPanel::new().spacing(3.0).children((
+        TextBlock::new()
+            .text(summary)
+            .text_wrapping(TextWrapping::Wrap),
+        TextBlock::new()
+            .text(format!(
+                "Reference SHA-256  {}\nCurrent SHA-256  {}",
+                check.digests.reference_sha256, check.digests.current_sha256,
+            ))
+            .text_wrapping(TextWrapping::Wrap)
+            .is_text_selection_enabled(true),
+    ))
 }
 
 fn entry_summary(entry: FolderEntry) -> String {
@@ -630,6 +760,30 @@ mod tests {
     use super::*;
     use serde_json::json;
     use w11term::sftp::{FolderDifference, FolderMatchedFile};
+
+    #[test]
+    fn saved_digest_filters_include_checks_without_metadata_rows() {
+        let report = FolderComparison::default();
+        let checks = Checks::from([(
+            "legacy.txt".into(),
+            CompletedCheck {
+                completed_at_unix_seconds: None,
+                digests: w11term::sftp::VerifiedFolderFile {
+                    reference_sha256: "a".repeat(64),
+                    current_sha256: "b".repeat(64),
+                },
+            },
+        )]);
+        let mut browser = Browser::saved(&report, &checks, false);
+        browser.update(
+            &report,
+            &checks,
+            Action::Filter(Filter::Verification(VerificationFilter::Different)),
+        );
+        assert_eq!(browser.matches, [Row::RecordedCheck(0)]);
+        browser.update(&report, &checks, Action::Query("other.txt".into()));
+        assert!(browser.matches.is_empty());
+    }
 
     #[test]
     fn paging_and_literal_path_filters_cover_the_complete_report() {

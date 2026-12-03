@@ -6289,6 +6289,17 @@ async fn native_sftp_window_folder_comparison_reads_each_original_connection() {
         fs::create_dir_all(&directory).unwrap();
         fs::write(directory.join("config.txt"), contents).unwrap();
         fs::write(directory.join(unique), []).unwrap();
+        let stable = directory.join("stable.txt");
+        fs::write(&stable, b"same").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(stable)
+            .unwrap()
+            .set_times(
+                fs::FileTimes::new()
+                    .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_409)),
+            )
+            .unwrap();
         fs::write(root.join("transfer-trace"), []).unwrap();
     }
     let state = tempfile::tempdir().unwrap();

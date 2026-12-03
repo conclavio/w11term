@@ -6,6 +6,7 @@ pub(super) mod archive;
 mod comparison;
 mod export;
 mod reveal;
+pub(in crate::app) mod saved;
 pub(super) mod text;
 mod verify;
 pub(super) mod window;
@@ -317,7 +318,7 @@ impl Panel {
                     context,
                     message,
                     self.revision,
-                    comparison::Controls {
+                    comparison::Controls::Live {
                         reveal_enabled: !self.reveal.checking(),
                         window: self.window.as_ref(),
                     },

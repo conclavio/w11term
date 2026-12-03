@@ -27,6 +27,7 @@ pub(super) enum Purpose {
     ImportEditorCopy,
     SaveEditorCopy(String),
     SaveEditorComparison,
+    OpenFolderComparisonReport,
     FileComparisonArchive {
         save: bool,
     },
@@ -355,6 +356,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::ImportEditorCopy
                 | Purpose::FileComparisonArchive { save: false }
                 | Purpose::FolderReferenceArchive { save: false }
+                | Purpose::OpenFolderComparisonReport
                 | Purpose::OpenRecording
                 | Purpose::OpenDiagnostic { .. }
                 | Purpose::OpenLogTimelineSources(_)
@@ -1229,6 +1231,16 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
                 options &= !FOS_OVERWRITEPROMPT;
                 options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE | FOS_DONTADDTORECENT;
+                None
+            }
+            Purpose::OpenFolderComparisonReport => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                dialog.SetTitle(w!("Open saved folder comparison"))?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("Folder comparison reports (*.json)"),
+                    pszSpec: w!("*.json"),
+                }])?;
+                options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 None
             }
             purpose @ (Purpose::FileComparisonArchive { save }

@@ -10,9 +10,13 @@ const WINDOWS_SPECIAL: u32 = 1 << 30;
 
 mod archive;
 mod local;
+mod report;
 mod verify;
 pub use archive::{FolderReferenceSource, open_folder_reference, write_folder_reference};
 pub use local::capture_local_folder;
+pub use report::{
+    FolderComparisonReport, FolderFileCheck, FolderReportEndpoint, write_folder_comparison_report,
+};
 pub use verify::{
     ComparedFolderText, ComparedRemoteContent, FILE_VERIFICATION_LIMIT, VerifiedFolderFile,
     valid_comparison_file_path,
