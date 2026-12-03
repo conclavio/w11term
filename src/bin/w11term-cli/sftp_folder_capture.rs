@@ -1,3 +1,4 @@
+use super::deployment_evidence::BatchOptions;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::BTreeMap,
@@ -33,7 +34,8 @@ pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] check-sftp-deployments ",
     "(--settings PATH | --reference-file PATH --policy PATH --current-root REMOTE [--timeout SECONDS]) ",
     "(--current-pane ID[:GENERATION]... | --window ID --tab ID) ",
-    "[--report-directory PATH | --evidence-bundle ZIP]"
+    "[--report-directory PATH | --evidence-bundle ZIP] ",
+    "[--compare-with EARLIER_ZIP [--require-no-regressions]]"
 );
 
 #[derive(Default)]
@@ -41,12 +43,19 @@ struct Arguments {
     options: BTreeMap<String, String>,
     sha256_paths: Vec<String>,
     batch_panes: Vec<(NonZeroU64, Option<NonZeroU64>)>,
+    require_no_regressions: bool,
 }
 
 fn read_arguments(verb: &str, args: impl Iterator<Item = String>) -> Result<Arguments> {
     let mut args = args.peekable();
     let mut parsed = Arguments::default();
     while let Some(flag) = args.next() {
+        if flag == "--require-no-regressions" {
+            ensure!(verb == BATCH_VERB, "Unknown option {flag} for {verb}");
+            ensure!(!parsed.require_no_regressions, "Specify {flag} only once");
+            parsed.require_no_regressions = true;
+            continue;
+        }
         let value = args
             .next_if(|value| !value.is_empty())
             .with_context(|| format!("{flag} requires a value"))?;
@@ -68,6 +77,7 @@ fn read_arguments(verb: &str, args: impl Iterator<Item = String>) -> Result<Argu
             | "--report-file"
             | "--report-directory"
             | "--evidence-bundle"
+            | "--compare-with"
             | "--settings"
             | "--window"
             | "--tab"
@@ -86,15 +96,16 @@ fn read_arguments(verb: &str, args: impl Iterator<Item = String>) -> Result<Argu
 pub(super) fn parse(
     verb: &str,
     args: impl Iterator<Item = String>,
-) -> Result<(Request, Option<PathBuf>)> {
+) -> Result<(Request, BatchOptions)> {
     let Arguments {
         mut options,
         sha256_paths,
         batch_panes,
+        require_no_regressions,
     } = read_arguments(verb, args)?;
     let timeout = timeout(&mut options)?;
     let timeout_seconds = timeout.unwrap_or(DEFAULT_TIMEOUT);
-    let mut evidence_bundle = None;
+    let mut evidence = BatchOptions::default();
     let request = match verb {
         SAVE_VERB => Request::SaveSftpFolderReference {
             source: source(&mut options, "")?,
@@ -149,14 +160,23 @@ pub(super) fn parse(
                 .remove("--report-directory")
                 .map(path::absolute)
                 .transpose()?;
-            evidence_bundle = options
+            evidence.bundle = options
                 .remove("--evidence-bundle")
                 .map(path::absolute)
                 .transpose()?;
             ensure!(
-                report_directory.is_none() || evidence_bundle.is_none(),
+                report_directory.is_none() || evidence.bundle.is_none(),
                 "Choose --report-directory or --evidence-bundle"
             );
+            evidence.compare_with = options
+                .remove("--compare-with")
+                .map(path::absolute)
+                .transpose()?;
+            ensure!(
+                !require_no_regressions || evidence.compare_with.is_some(),
+                "--require-no-regressions needs --compare-with EARLIER_ZIP"
+            );
+            evidence.require_no_regressions = require_no_regressions;
             match (options.remove("--window"), options.remove("--tab")) {
                 (Some(window), Some(tab)) => {
                     ensure!(
@@ -205,7 +225,7 @@ pub(super) fn parse(
         _ => bail!("Unknown SFTP folder command {verb}"),
     };
     require_no_options(&options, verb)?;
-    Ok((request, evidence_bundle))
+    Ok((request, evidence))
 }
 
 pub(super) fn save_settings(args: &[String], stdout: &mut dyn Write) -> Result<()> {

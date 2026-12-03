@@ -35,8 +35,6 @@ pub(super) struct Panel {
 pub struct CapturedComparison {
     pub opened: OpenedComparison,
     names: [String; 2],
-    // Release the verified archive handles before removing the transient ZIP on Windows.
-    _temporary: Option<tempfile::TempDir>,
 }
 
 impl CapturedComparison {
@@ -44,7 +42,6 @@ impl CapturedComparison {
         opened: OpenedComparison,
         before: &Path,
         after: Option<&Path>,
-        temporary: Option<tempfile::TempDir>,
     ) -> Self {
         let label = |path: &Path| {
             path.file_name()
@@ -58,7 +55,6 @@ impl CapturedComparison {
                 label(before),
                 after.map_or_else(|| "Current roster check".into(), label),
             ],
-            _temporary: temporary,
         }
     }
 }
@@ -367,7 +363,6 @@ impl TerminalApp {
                                             opened,
                                             &before,
                                             Some(&after),
-                                            None,
                                         ))
                                     })
                                     .map_err(|error| format!("{error:#}")),

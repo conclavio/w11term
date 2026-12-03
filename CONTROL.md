@@ -1452,6 +1452,16 @@ In **Check deployments**, choose **Evidence output → Choose earlier deployment
 
 You can keep exporting the current run to a ZIP or folder. Without a ZIP destination, w11term keeps the current comparison evidence in temporary storage for that result. Use **Clear earlier deployment ZIP** to run without comparison.
 
+Run the same comparison from a script in one command.
+
+```powershell
+w11term-cli --pid PID check-sftp-deployments --settings .\fleet.json --window WINDOW --tab TAB --compare-with .\before.zip --require-no-regressions --evidence-bundle .\after.zip
+```
+
+Both the roster and explicit `--current-pane` selectors support `--compare-with EARLIER_ZIP`. The CLI verifies the earlier ZIP before requesting the live scan. The reply includes the current policy status in `result.status` and the full comparison in `result.comparison`. If current evidence could not be packaged or verified, the reply includes `result.comparison_error` and the command exits 1. ZIP and folder output remain optional.
+
+`--require-no-regressions` bases the process exit on the regression gate. Exit 0 requires complete paired evidence and no newly exceeded policy, exit 2 indicates a verified regression, and exit 1 indicates inconclusive or failed verification. A violation present in both runs still appears in the current policy outcome. With `--compare-with` alone, a completed comparison uses the current policy's usual exit code.
+
 ### Compare saved deployment runs
 
 In the command palette, choose **Compare deployment evidence…** and select the before ZIP followed by the after ZIP. The comparison shows each run's completion time in your Windows time zone. **Changes only** hides matching verified results by default. Open a target's report from either run to review its recorded policy and file details offline.

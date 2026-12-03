@@ -313,6 +313,17 @@ try {
         ($guiSummary.targets.check.status -join ',') -cne 'passed,exceeded') {
         throw 'The CLI could not verify evidence written by the roster'
     }
+    $sameLive = & $Cli --pid $app.Id @settingsArgs --compare-with $guiBundle --require-no-regressions | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$sameLive.ok -or $sameLive.result.status -cne 'exceeded' -or
+        $sameLive.result.comparison.regression_gate.status -cne 'passed' -or
+        $sameLive.result.comparison.regression_gate.verified_pairs -ne 2 -or
+        @($sameLive.result.targets | Where-Object report_path).Count -or $sameLive.result.evidence_bundle) {
+        throw 'A complete live gate should exit 0 on unchanged policy outcomes and keep transient paths private'
+    }
+    $infoLive = & $Cli --pid $app.Id @settingsArgs --compare-with $guiBundle | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$infoLive.ok -or $infoLive.result.comparison.regression_gate.status -cne 'passed') {
+        throw 'An informational live comparison should preserve the batch policy exit code'
+    }
     Invoke-Button (Get-NativeMenuAction 'Evidence output' 'Clear earlier deployment ZIP')
     Invoke-Button (Get-NativeMenuAction 'Evidence output' 'Clear evidence destination')
     $null = Wait-Until 'the next run has no evidence destination' {
@@ -384,6 +395,13 @@ try {
     $null = Wait-Until 'load settings for the live regression' { [FixtureDialog]::ClickButton($dialog, 1) }
     $invalidEarlier = Join-Path $State 'invalid earlier deployment.zip'
     [IO.File]::WriteAllText($invalidEarlier, 'not a ZIP')
+    $invalidDestination = Join-Path $State 'should not capture deployment.zip'
+    $invalidCompare = & $Cli --pid $app.Id @settingsArgs --compare-with $invalidEarlier --evidence-bundle $invalidDestination | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $invalidCompare.ok -or
+        $invalidCompare.error -cnotlike '*Opening the earlier deployment evidence*' -or
+        (Test-Path -LiteralPath $invalidDestination)) {
+        throw 'Invalid earlier evidence should fail before the CLI captures a new bundle'
+    }
     Choose-EarlierDeployment $invalidEarlier
     Invoke-Button (Wait-Until 'the reviewed check can validate the selected archive' {
         $run = Find-Element 'Run deployment check' $button -Visible
@@ -448,12 +466,28 @@ try {
     $afterBundle = Join-Path $State 'later deployment.zip'
     $afterArgs = @('check-sftp-deployments','--settings',$cliSettings,'--window',$owner,
         '--tab',"$($again.tab_id)",'--evidence-bundle',$afterBundle)
-    $after = & $Cli --pid $app.Id @afterArgs | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 2 -or !$after.ok -or ($after.result.targets.check.status -join ',') -cne 'exceeded,passed') {
+    $after = & $Cli --pid $app.Id @afterArgs --compare-with $guiBundle --require-no-regressions | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$after.ok -or ($after.result.targets.check.status -join ',') -cne 'exceeded,passed' -or
+        $after.result.evidence_bundle -cne $afterBundle -or
+        $after.result.comparison.regression_gate.status -cne 'regressed' -or
+        $after.result.comparison.regression_gate.verified_pairs -ne 2 -or
+        $after.result.comparison.regression_gate.regressions -ne 1) {
         throw 'The later roster should record a West regression and an East recovery'
     }
     $laterWest = ($again.members | Where-Object profile -ceq 'West').pane_id
     $laterEast = ($again.members | Where-Object profile -ceq 'East').pane_id
+    $partialFolder = Join-Path $State 'partial live reports'
+    $null = [IO.Directory]::CreateDirectory($partialFolder)
+    $partialArgs = @('check-sftp-deployments','--settings',$cliSettings,'--current-pane',"$laterEast",
+        '--compare-with',$guiBundle,'--require-no-regressions','--report-directory',$partialFolder)
+    $partialLive = & $Cli --pid $app.Id @partialArgs | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or !$partialLive.ok -or $partialLive.result.status -cne 'passed' -or
+        $partialLive.result.comparison.regression_gate.status -cne 'inconclusive' -or
+        $partialLive.result.comparison.regression_gate.unresolved_entries -ne 1 -or
+        !(Test-Path -LiteralPath $partialLive.result.targets[0].report_path) -or
+        $partialLive.result.evidence_bundle) {
+        throw 'An incomplete live comparison should exit 1 and retain the explicit per-host report'
+    }
     foreach ($member in @($opened.members) + @($again.members)) {
         $pane = $sessions | Where-Object id -eq $member.pane_id
         if ($pane.tab_id -ne $member.tab_id -or $pane.label -cne $member.profile) {

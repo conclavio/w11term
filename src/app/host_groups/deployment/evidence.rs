@@ -1,6 +1,6 @@
 use super::*;
 use anyhow::Result;
-use w11term::sftp::deployment_evidence::{Export, compare::EarlierRun};
+use w11term::sftp::deployment_evidence::{BatchArchive, compare::EarlierRun};
 
 pub(super) const FOLDER: &str = "Choose evidence folder…";
 pub(super) const ZIP: &str = "Choose evidence ZIP…";
@@ -118,26 +118,10 @@ pub(super) fn field(
         ))
 }
 
-enum Destination {
-    None,
-    Folder(PathBuf),
-    Zip(Export),
-}
-
-struct TemporaryArchive {
-    export: Export,
-    directory: tempfile::TempDir,
-}
-
-struct PendingComparison {
-    before: EarlierRun,
-    path: PathBuf,
-    temporary: Option<TemporaryArchive>,
-}
-
 pub(super) struct Prepared {
-    destination: Destination,
-    comparison: Option<PendingComparison>,
+    folder: Option<PathBuf>,
+    capture: Option<BatchArchive>,
+    earlier: Option<(PathBuf, EarlierRun)>,
 }
 
 impl Prepared {
@@ -146,53 +130,30 @@ impl Prepared {
         earlier: Option<PathBuf>,
         cancel: &TransferCancel,
     ) -> Result<Self> {
-        let destination = match output {
-            None => Destination::None,
-            Some(Output::Folder(path)) => Destination::Folder(path),
-            Some(Output::Zip(path)) => Destination::Zip(Export::new(path)?),
+        let (zip, folder) = match output {
+            None => (None, None),
+            Some(Output::Folder(folder)) => (None, Some(folder)),
+            Some(Output::Zip(zip)) => (Some(zip), None),
         };
-        let comparison = earlier
-            .map(|path| -> Result<_> {
-                let before = EarlierRun::open(&path, cancel)?;
-                let temporary = if matches!(destination, Destination::Zip(_)) {
-                    None
-                } else {
-                    let directory = tempfile::Builder::new()
-                        .prefix("w11term-deployment-comparison-")
-                        .tempdir()
-                        .context("Creating temporary deployment comparison storage")?;
-                    let export = Export::new(directory.path().join("current.zip"))?;
-                    Some(TemporaryArchive { export, directory })
-                };
-                Ok(PendingComparison {
-                    before,
-                    path,
-                    temporary,
-                })
-            })
+        let earlier = earlier
+            .map(|path| -> Result<_> { Ok((path.clone(), EarlierRun::open(&path, cancel)?)) })
+            .transpose()?;
+        let capture = (zip.is_some() || earlier.is_some())
+            .then(|| BatchArchive::new(zip, folder.clone()))
             .transpose()?;
         Ok(Self {
-            destination,
-            comparison,
+            folder,
+            capture,
+            earlier,
         })
     }
 
     pub(super) fn directory(&self) -> Option<PathBuf> {
-        match &self.destination {
-            Destination::None => self
-                .private_export()
-                .map(|export| export.directory().to_owned()),
-            Destination::Folder(path) => Some(path.clone()),
-            Destination::Zip(export) => Some(export.directory().to_owned()),
-        }
-    }
-
-    fn private_export(&self) -> Option<&Export> {
-        match &self.destination {
-            Destination::Zip(export) => Some(export),
-            Destination::None => Some(&self.comparison.as_ref()?.temporary.as_ref()?.export),
-            Destination::Folder(_) => None,
-        }
+        self.capture
+            .as_ref()
+            .map(BatchArchive::directory)
+            .or(self.folder.as_deref())
+            .map(Path::to_owned)
     }
 
     pub(super) fn finish(
@@ -201,51 +162,46 @@ impl Prepared {
         roster: &str,
         cancel: &TransferCancel,
     ) -> Completed {
-        let archive = match &self.destination {
-            Destination::Zip(export) => {
-                Some(publish(export, export.directory(), &batch, roster, cancel))
-            }
-            Destination::None | Destination::Folder(_) => None,
+        let Some(capture) = self.capture else {
+            return Completed {
+                batch,
+                archive: None,
+                compared: None,
+            };
         };
-        let directory = self.directory();
-        let temporary_archive = self
-            .comparison
-            .as_ref()
-            .and_then(|comparison| comparison.temporary.as_ref())
-            .zip(directory.as_deref())
-            .map(|(temporary, directory)| {
-                publish(&temporary.export, directory, &batch, roster, cancel)
-            });
-        if let Some(export) = self.private_export() {
+        let packed = (|| -> Result<()> {
+            let mut reply = serde_json::to_value(&batch)?;
+            reply["roster"] = serde_json::json!({ "label": roster });
+            capture.publish(&reply, cancel)
+        })()
+        .map_err(|error| capture.redact_staging_path(&format!("{error:#}")));
+        if capture.private_reports() {
             for target in &mut batch.targets {
                 target.report_path = None;
                 if let Some(error) = &mut target.error {
-                    *error = export.redact_staging_path(error);
+                    *error = capture.redact_staging_path(error);
                 }
             }
         }
-        let compared = self.comparison.map(|comparison| {
-            let after = if let Some(temporary) = &temporary_archive {
-                temporary.as_ref().map_err(Clone::clone)?
-            } else {
-                archive
-                    .as_ref()
-                    .and_then(|result| result.as_ref().ok())
-                    .ok_or_else(|| "The new deployment evidence is unavailable.".to_owned())?
-            };
-            let opened = comparison
-                .before
-                .compare_with(after, cancel)
+        let published = capture.published_path().map(Path::to_owned);
+        let archive = published
+            .as_ref()
+            .map(|path| packed.clone().map(|()| path.clone()));
+        let compared = self.earlier.map(|(path, earlier)| {
+            packed.map_err(|error| {
+                if published.is_some() {
+                    "The new deployment evidence is unavailable.".to_owned()
+                } else {
+                    error
+                }
+            })?;
+            let opened = capture
+                .compare(earlier, cancel)
                 .map_err(|error| format!("{error:#}"))?;
             Ok(Arc::new(CapturedComparison::new(
                 opened,
-                &comparison.path,
-                if comparison.temporary.is_none() {
-                    Some(after)
-                } else {
-                    None
-                },
-                comparison.temporary.map(|temporary| temporary.directory),
+                &path,
+                published.as_deref(),
             )))
         });
         Completed {
@@ -254,20 +210,4 @@ impl Prepared {
             compared,
         }
     }
-}
-
-fn publish(
-    export: &Export,
-    directory: &Path,
-    batch: &SftpDeploymentBatch,
-    roster: &str,
-    cancel: &TransferCancel,
-) -> Result<PathBuf, String> {
-    let result = (|| -> Result<PathBuf> {
-        let mut reply = serde_json::to_value(batch)?;
-        reply["roster"] = serde_json::json!({ "label": roster });
-        export.publish_from(&reply, directory, cancel)?;
-        Ok(export.destination().to_owned())
-    })();
-    result.map_err(|error| export.redact_staging_path(&format!("{error:#}")))
 }

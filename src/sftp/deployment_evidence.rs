@@ -244,6 +244,69 @@ pub struct Export {
     destination: PathBuf,
 }
 
+/// Builds a published or transient ZIP from the reports produced by one batch.
+pub struct BatchArchive {
+    export: Export,
+    report_directory: Option<PathBuf>,
+    temporary: Option<tempfile::TempDir>,
+}
+
+impl BatchArchive {
+    pub fn new(destination: Option<PathBuf>, report_directory: Option<PathBuf>) -> Result<Self> {
+        ensure!(
+            destination.is_none() || report_directory.is_none(),
+            "Choose a ZIP or a report directory"
+        );
+        let (destination, temporary) = match destination {
+            Some(destination) => (destination, None),
+            None => {
+                let directory = tempfile::Builder::new()
+                    .prefix("w11term-deployment-comparison-")
+                    .tempdir()
+                    .context("Creating temporary deployment comparison storage")?;
+                (directory.path().join("current.zip"), Some(directory))
+            }
+        };
+        Ok(Self {
+            export: Export::new(destination)?,
+            report_directory,
+            temporary,
+        })
+    }
+
+    pub fn directory(&self) -> &Path {
+        self.report_directory
+            .as_deref()
+            .unwrap_or_else(|| self.export.directory())
+    }
+
+    pub fn published_path(&self) -> Option<&Path> {
+        self.temporary.is_none().then(|| self.export.destination())
+    }
+
+    pub fn private_reports(&self) -> bool {
+        self.report_directory.is_none()
+    }
+
+    pub fn redact_staging_path(&self, error: &str) -> String {
+        self.export.redact_staging_path(error)
+    }
+
+    pub fn publish(&self, result: &serde_json::Value, cancel: &TransferCancel) -> Result<()> {
+        self.export.publish_from(result, self.directory(), cancel)
+    }
+
+    pub fn compare(
+        self,
+        earlier: compare::EarlierRun,
+        cancel: &TransferCancel,
+    ) -> Result<compare::OpenedComparison> {
+        let mut opened = earlier.compare_with(self.export.destination(), cancel)?;
+        opened.keep_temporary(self.temporary);
+        Ok(opened)
+    }
+}
+
 impl Export {
     pub fn new(destination: PathBuf) -> Result<Self> {
         crate::ssh::triage::diagnostic_destination(&destination, "deployment evidence ZIP")?;

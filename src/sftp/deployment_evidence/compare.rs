@@ -112,7 +112,7 @@ pub struct Unidentified {
     pub after: Vec<Observation>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GateStatus {
     Passed,
@@ -273,6 +273,8 @@ pub struct OpenedComparison {
     pub comparison: Comparison,
     before: OpenedDeploymentEvidence,
     after: OpenedDeploymentEvidence,
+    // Windows must close the archive handle before its temporary directory can be removed.
+    _temporary: Option<tempfile::TempDir>,
 }
 
 /// A verified earlier run kept open until a new deployment check completes.
@@ -304,7 +306,12 @@ impl OpenedComparison {
             comparison,
             before: before.into_source(),
             after: after.into_source(),
+            _temporary: None,
         }
+    }
+
+    pub(super) fn keep_temporary(&mut self, directory: Option<tempfile::TempDir>) {
+        self._temporary = directory;
     }
 
     pub fn report(&self, side: Side, pane: NonZeroU64) -> Result<FolderComparisonReport> {
