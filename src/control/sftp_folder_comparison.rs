@@ -5,9 +5,8 @@ use crate::{
         FolderComparisonReport, FolderComparisonScope, FolderFileCheck, FolderInventory,
         FolderReportEndpoint, Job, Operation, TransferCancel, VerifiedFolderFile,
         compare_folder_inventories,
-        folder_check::{evaluate, open_policy},
-        open_folder_reference, valid_comparison_file_path, write_folder_comparison_report,
-        write_folder_reference,
+        folder_check::{Criteria, evaluate, open_policy},
+        open_folder_reference, valid_comparison_file_path, write_folder_reference,
     },
     ssh::triage::diagnostic_destination,
     transcript,
@@ -15,7 +14,7 @@ use crate::{
 use std::{collections::BTreeSet, io, num::NonZeroU64, time::SystemTime};
 use tokio::time::Instant;
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SftpFolderSelection {
     pub pane: NonZeroU64,
@@ -53,24 +52,7 @@ struct CompletedComparison {
 
 impl CompletedComparison {
     fn save(&self, path: &Path) -> Result<()> {
-        let (before, after) = (
-            self.report.reference_destination.as_deref(),
-            self.report.current_destination.as_deref(),
-        );
-        transcript::save_with(path, false, |file| {
-            let endpoint = &self.report.ssh;
-            write_folder_comparison_report(
-                file,
-                FolderReportEndpoint {
-                    host: endpoint.host.as_ref().into(),
-                    user: endpoint.user.as_ref().into(),
-                    port: endpoint.port,
-                },
-                &self.report.comparison,
-                &self.report.checks,
-                before.zip(after),
-            )
-        })
+        transcript::save_with(path, false, |file| self.report.write(file))
     }
 }
 
@@ -186,19 +168,14 @@ impl Registry {
         })
         .await
         .context("Loading the SFTP deployment check inputs")??;
-        let paths = reference
-            .inventory
-            .sha256
-            .keys()
-            .filter(|path| criteria.includes(path))
-            .cloned()
-            .collect();
-        let deadline = comparison_deadline(timeout_seconds)?;
-        let current = self.live_folder(current, deadline, "current").await?;
-        let scope = criteria.inventory_scope();
-        let scope = (!scope.is_full()).then_some(scope);
-        let after = current
-            .capture(paths, true, scope, TransferCancel::default(), deadline)
+        let (after, current) = self
+            .capture_deployment_inventory(
+                &reference.inventory,
+                &criteria,
+                current,
+                timeout_seconds,
+                TransferCancel::default(),
+            )
             .await?;
         tokio::task::spawn_blocking(move || {
             let capture = complete_comparison(reference, after, current)?;
@@ -215,6 +192,64 @@ impl Registry {
         })
         .await
         .context("Evaluating the SFTP deployment check")?
+    }
+
+    /// Capture evidence against an already loaded saved baseline.
+    pub async fn capture_sftp_deployment(
+        &self,
+        reference: Arc<FolderInventory>,
+        criteria: &Criteria,
+        current: SftpFolderSelection,
+        cancel: TransferCancel,
+    ) -> Result<FolderComparisonReport> {
+        criteria.validate()?;
+        let destination = reference
+            .saved_source
+            .as_ref()
+            .context("Load a saved folder reference before checking a deployment")?
+            .endpoint
+            .clone();
+        let (after, current) = self
+            .capture_deployment_inventory(
+                &reference,
+                criteria,
+                current,
+                crate::sftp::DEFAULT_TIMEOUT,
+                cancel,
+            )
+            .await?;
+        tokio::task::spawn_blocking(move || build_report(&reference, destination, after, current))
+            .await
+            .context("Comparing the SFTP deployment with the saved baseline")?
+    }
+
+    async fn capture_deployment_inventory(
+        &self,
+        reference: &FolderInventory,
+        criteria: &Criteria,
+        current: SftpFolderSelection,
+        timeout_seconds: u64,
+        cancel: TransferCancel,
+    ) -> Result<(FolderInventory, LiveFolder)> {
+        ensure!(!cancel.is_cancelled(), "The deployment check was stopped");
+        let paths = reference
+            .sha256
+            .keys()
+            .filter(|path| criteria.includes(path))
+            .cloned()
+            .collect();
+        let deadline = comparison_deadline(timeout_seconds)?;
+        let current = self.live_folder(current, deadline, "current").await?;
+        ensure!(!cancel.is_cancelled(), "The deployment check was stopped");
+        let scope = criteria.inventory_scope();
+        let scope = (!scope.is_full()).then_some(scope);
+        let after = current
+            .capture(paths, true, scope, cancel.clone(), deadline)
+            .await;
+        if after.is_err() {
+            cancel.cancel();
+        }
+        Ok((after?, current))
     }
 
     async fn live_folder(
@@ -386,6 +421,20 @@ fn complete_comparison(
     after: FolderInventory,
     current: LiveFolder,
 ) -> Result<CompletedComparison> {
+    let receipt = current.receipt();
+    Ok(CompletedComparison {
+        report: build_report(&reference.inventory, reference.destination, after, current)?,
+        reference: reference.receipt,
+        current: receipt,
+    })
+}
+
+fn build_report(
+    reference: &FolderInventory,
+    reference_destination: Option<String>,
+    after: FolderInventory,
+    current: LiveFolder,
+) -> Result<FolderComparisonReport> {
     let stamp = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .ok()
@@ -395,7 +444,6 @@ fn complete_comparison(
         .iter()
         .map(|(path, current_sha256)| {
             let reference_sha256 = reference
-                .inventory
                 .sha256
                 .get(path)
                 .context("Missing captured reference SHA-256")?;
@@ -411,19 +459,14 @@ fn complete_comparison(
             ))
         })
         .collect::<Result<BTreeMap<_, _>>>()?;
-    let comparison = compare_folder_inventories(&reference.inventory, after);
+    let comparison = compare_folder_inventories(reference, after);
     let destination = current.destination();
-    let receipt = current.receipt();
-    Ok(CompletedComparison {
-        report: FolderComparisonReport {
-            comparison,
-            ssh: current.endpoint,
-            reference_destination: reference.destination,
-            current_destination: Some(destination),
-            has_matching_file_rows: true,
-            checks,
-        },
-        reference: reference.receipt,
-        current: receipt,
+    Ok(FolderComparisonReport {
+        comparison,
+        ssh: current.endpoint,
+        reference_destination,
+        current_destination: Some(destination),
+        has_matching_file_rows: true,
+        checks,
     })
 }

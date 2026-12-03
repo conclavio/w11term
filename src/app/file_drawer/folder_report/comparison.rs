@@ -367,7 +367,7 @@ impl Browser {
                     .text(if offline && report.inventory_scope.is_some() {
                         "This report includes only the captured path scope."
                     } else if offline {
-                        "Saved paths, metadata and SHA-256 results."
+                        "Captured paths, metadata and SHA-256 results."
                     } else if saved_reference && can_filter_by_digest {
                         "Verify paired files that have a saved SHA-256 digest."
                     } else if saved_reference {

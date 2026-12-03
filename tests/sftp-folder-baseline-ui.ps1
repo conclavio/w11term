@@ -212,6 +212,42 @@ try {
     Enter-OpenDialogPath $dialog $guiBaseline
     $null = Wait-Until 'choose the baseline' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'saved reference in the drawer' { Find-Element "Saved folder reference  $root" }
+    Invoke-SftpFolderAction ('Check deployment policy' + [char]0x2026) -Comparison
+    $null = Wait-Until 'review shows the saved baseline and verified current folder' {
+        (Find-Element "Saved baseline  $root") -and
+            (Find-Element "Current folder  $destination $([char]0xb7) $root")
+    }
+    $runCheck = Find-Element 'Run check' $button
+    if ($runCheck.Current.IsEnabled) { throw 'A deployment check needs a reviewed policy' }
+    Click ('Choose policy' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Open folder check policy'
+    Enter-OpenDialogPath $dialog (Join-Path $State 'exceeded policy.json')
+    $null = Wait-Until 'choose the saved deployment policy' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Click 'Run check'
+    $null = Wait-Until 'the live check reports the changed deployment' {
+        (Get-NativeTextLabels) -like 'Policy exceeded*exceeded policy.json'
+    }
+    Click 'Show policy findings'
+    $null = Wait-Until 'the live result identifies the mismatched digest' {
+        (Get-NativeTextLabels) -like 'SHA-256 differs*config.txt'
+    }
+    Click 'Back to folder comparison'
+    $uiEvidence = Join-Path $State 'native checked deployment.json'
+    Click ('Save deployment evidence' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save folder comparison as JSON'
+    Enter-OpenDialogPath $dialog $uiEvidence
+    $null = Wait-Until 'write the native deployment evidence' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the native evidence has been saved' {
+        (Get-NativeTextLabels) -like 'Saved deployment evidence to *native checked deployment.json'
+    }
+    $checked = & $Cli check-sftp-folder-comparison $uiEvidence --policy (Join-Path $State 'exceeded policy.json') | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$checked.scope_covered -or $checked.required_sha256.'config.txt' -cne 'mismatch' -or
+        ($checked.report_inventory_scope.path_prefixes -join ',') -cne 'config.txt' -or
+        $checked.current.ssh_destination -cne $destination) {
+        throw 'The saved native result should replay with the same scope, destination, and digest outcome'
+    }
+    Click 'Close deployment check'
+    $null = Wait-Until 'close the live policy result' { !(Find-Element 'Close deployment check' $button) }
     Invoke-SftpFolderAction ('Compare folder with reference' + [char]0x2026) -Comparison
     $null = Wait-Until 'verification is available for the saved reference' {
         Find-Element 'Verify paired files that have a saved SHA-256 digest.'

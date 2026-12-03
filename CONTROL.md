@@ -1381,6 +1381,8 @@ For the save command, `--connection-generation` matches the generation from `ins
 
 Use `check-sftp-deployment` to compare a saved folder baseline with the current folder on an open SSH pane and evaluate a saved policy in one invocation.
 
+In Files, load a baseline with **Open saved folder reference…**. Open **Compare folders → Check deployment policy…**, select a policy, and review the reference and current SSH folder before choosing **Run check**. The check uses the selected connection and leaves a captured report you can inspect or export with **Save deployment evidence…**. Closing the dialog stops an in-progress scan.
+
 ```powershell
 w11term-cli --pid 12345 check-sftp-deployment --reference-file .\known-good.w11folder --policy .\deployment-policy.json --current-pane 9 --current-root /opt/releases/current --report-file .\deployment-evidence.json
 ```

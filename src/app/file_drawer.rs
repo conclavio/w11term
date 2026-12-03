@@ -147,6 +147,7 @@ pub enum FileAction {
         Result<folder_report::ComparedListing, String>,
     ),
     ClearFolderReference(u64, u64, u64),
+    CheckDeployment(u64, u64, u64),
     FolderReferenceArchive(u64, u64, folder_report::archive::Action),
     WindowFolderReference(u64, u64, folder_report::window::Action),
     OpenEntry(u64, u64, ListedEntry),
@@ -3671,6 +3672,7 @@ impl TerminalApp {
             | LocalFolderCaptured(id, ..)
             | ComparedEntryListed(id, ..)
             | ClearFolderReference(id, ..)
+            | CheckDeployment(id, ..)
             | FolderReferenceArchive(id, ..)
             | WindowFolderReference(id, ..)
             | OpenEntry(id, ..)
@@ -3929,6 +3931,7 @@ impl TerminalApp {
         let mut outcome = TransferOutcome::Failed;
         let mut dotfile_excerpt = None;
         let mut log_export = None;
+        let mut live_check = None;
         let result = (|| -> Result<()> {
             match action {
                 Search(_, generation, action)
@@ -4326,6 +4329,34 @@ impl TerminalApp {
                 ClearFolderReference(_, generation, revision) => {
                     if generation == files.generation && may_open_dialog {
                         files.clear_folder_reference(revision);
+                    }
+                }
+                CheckDeployment(_, generation, revision) => {
+                    if may_open_dialog
+                        && generation == files.generation
+                        && files.can_report_folder(revision)
+                        && let Some(link) = session.ssh_connection_at(generation)
+                        && let Some(reference) = files
+                            .folder_reference
+                            .as_ref()
+                            .filter(|reference| reference.saved_source.is_some())
+                        && let (Some(pane), Some(generation), Some(path)) = (
+                            std::num::NonZeroU64::new(pane),
+                            std::num::NonZeroU64::new(generation),
+                            files.directory.clone(),
+                        )
+                    {
+                        let (host, user, port, _) = link.verified_endpoint();
+                        live_check = Some((
+                            w11term::control::SftpFolderSelection {
+                                pane,
+                                path,
+                                connection_generation: Some(generation),
+                            },
+                            w11term::diagnostic_text::ssh_endpoint(user, host, port),
+                            reference.clone(),
+                        ));
+                        files.end_filter_edit();
                     }
                 }
                 FolderReferenceArchive(_, generation, action) => {
@@ -5306,6 +5337,9 @@ impl TerminalApp {
                 move |file| capture.write(file),
                 context,
             );
+        }
+        if let Some((target, destination, reference)) = live_check {
+            self.open_live_folder_check(target, destination, reference, context);
         }
     }
 

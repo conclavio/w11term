@@ -1,7 +1,10 @@
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
-use w11term::{diagnostic_text::ssh_endpoint, sftp::FolderComparisonReport};
+use w11term::{
+    control::SftpFolderSelection, diagnostic_text::ssh_endpoint, sftp::FolderComparisonReport,
+};
 
+mod live;
 mod policy;
 
 static NEXT_REPORT: AtomicU64 = AtomicU64::new(1);
@@ -12,6 +15,7 @@ pub enum Action {
     Loaded(u64, Result<Option<Arc<FolderComparisonReport>>, String>),
     Browse(u64, comparison::Action),
     Policy(u64, policy::Action),
+    Live(u64, live::Action),
     Close(u64),
 }
 
@@ -20,10 +24,35 @@ pub(in crate::app) struct Panel {
     report: Option<Result<Arc<FolderComparisonReport>, String>>,
     browser: comparison::Browser,
     policy: policy::Checker,
+    live: Option<live::Panel>,
     closed: Callback<ContentDialogResult>,
 }
 
 impl Panel {
+    fn new(context: &ComponentContext<TerminalApp>) -> Self {
+        let ticket = NEXT_REPORT.fetch_add(1, Ordering::Relaxed);
+        Self {
+            ticket,
+            report: None,
+            browser: comparison::Browser::default(),
+            policy: policy::Checker::default(),
+            live: None,
+            // WinUI keeps the original Closed subscription while the dialog is open.
+            closed: context
+                .sender()
+                .callback(move |_| Message::SavedFolderComparison(Action::Close(ticket))),
+        }
+    }
+
+    fn set_report(&mut self, report: Arc<FolderComparisonReport>) {
+        self.browser = comparison::Browser::saved(
+            &report.comparison,
+            &report.checks,
+            report.has_matching_file_rows,
+        );
+        self.report = Some(Ok(report));
+    }
+
     fn report_view(
         &self,
         report: &FolderComparisonReport,
@@ -57,6 +86,12 @@ impl Panel {
                     .text_wrapping(TextWrapping::Wrap),
             ),
         ];
+        if let Some(live) = &self.live {
+            rows.insert(
+                0,
+                KeyedView::new("live-evidence", live.export_controls(self.ticket, context)),
+            );
+        }
         if !report.has_matching_file_rows && comparison.matching > 0 {
             rows.push(KeyedView::new(
                 "earlier-format",
@@ -88,20 +123,28 @@ impl Panel {
     }
 
     pub(in crate::app) fn dialog(&self, context: &ViewContext<TerminalApp>) -> Option<View> {
-        let body = match self.report.as_ref()? {
-            Ok(_) if self.policy.showing_findings() => self.policy.findings(self.ticket, context),
-            Ok(report) => self.report_view(report, context),
-            Err(error) => TextBlock::new()
+        let body = match self.report.as_ref() {
+            Some(Ok(_)) if self.policy.showing_findings() => {
+                self.policy.findings(self.ticket, context)
+            }
+            Some(Ok(report)) => self.report_view(report, context),
+            Some(Err(error)) => TextBlock::new()
                 .text(format!(
                     "Could not open the saved folder comparison. {error}"
                 ))
                 .text_wrapping(TextWrapping::Wrap)
                 .into(),
+            None => self.live.as_ref()?.review(self.ticket, context),
+        };
+        let (title, close) = if self.live.is_some() {
+            ("Check live deployment", "Close deployment check")
+        } else {
+            ("Saved folder comparison", "Close saved report")
         };
         Some(
             ContentDialog::new()
-                .title("Saved folder comparison")
-                .close_button_text("Close saved report")
+                .title(title)
+                .close_button_text(close)
                 .is_open(true)
                 .on_closed(self.closed.clone())
                 .content(body),
@@ -110,6 +153,22 @@ impl Panel {
 }
 
 impl TerminalApp {
+    pub(in crate::app::file_drawer) fn open_live_folder_check(
+        &mut self,
+        target: SftpFolderSelection,
+        destination: String,
+        reference: Arc<FolderInventory>,
+        context: &ComponentContext<Self>,
+    ) {
+        if !self.can_show_offline_file_dialog() {
+            return;
+        }
+        let mut panel = Panel::new(context);
+        panel.live = Some(live::Panel::new(target, destination, reference));
+        self.saved_folder_comparison = Some(panel);
+        self.keyboard.set_modal(true);
+    }
+
     pub(in crate::app) fn saved_folder_comparison_action(
         &mut self,
         action: Action,
@@ -117,17 +176,9 @@ impl TerminalApp {
     ) {
         match action {
             Action::Open if self.can_show_offline_file_dialog() => {
-                let ticket = NEXT_REPORT.fetch_add(1, Ordering::Relaxed);
-                self.saved_folder_comparison = Some(Panel {
-                    ticket,
-                    report: None,
-                    browser: comparison::Browser::default(),
-                    policy: policy::Checker::default(),
-                    // WinUI keeps the original Closed subscription while the dialog is open.
-                    closed: context
-                        .sender()
-                        .callback(move |_| Message::SavedFolderComparison(Action::Close(ticket))),
-                });
+                let panel = Panel::new(context);
+                let ticket = panel.ticket;
+                self.saved_folder_comparison = Some(panel);
                 self.keyboard.set_modal(true);
                 let owner = crate::input::window().map(|window| window.0 as usize);
                 let ready =
@@ -159,12 +210,7 @@ impl TerminalApp {
                 };
                 match result {
                     Ok(Some(report)) => {
-                        panel.browser = comparison::Browser::saved(
-                            &report.comparison,
-                            &report.checks,
-                            report.has_matching_file_rows,
-                        );
-                        panel.report = Some(Ok(report));
+                        panel.set_report(report);
                     }
                     Ok(None) => self.close_saved_folder_comparison(),
                     Err(error) => panel.report = Some(Err(error)),
@@ -190,6 +236,27 @@ impl TerminalApp {
                     && let Some(Ok(report)) = &panel.report
                 {
                     panel.policy.update(ticket, report, action, context);
+                }
+            }
+            Action::Live(ticket, action) => {
+                if let Some(panel) = self
+                    .saved_folder_comparison
+                    .as_mut()
+                    .filter(|panel| panel.ticket == ticket)
+                    && let Some(live) = &mut panel.live
+                    && let Some(result) = live.update(
+                        ticket,
+                        panel
+                            .report
+                            .as_ref()
+                            .and_then(|report| report.as_ref().ok()),
+                        action,
+                        &self.registry,
+                        context,
+                    )
+                {
+                    panel.set_report(result.report.clone());
+                    panel.policy.set_outcome(result.outcome.clone());
                 }
             }
             Action::Close(ticket)

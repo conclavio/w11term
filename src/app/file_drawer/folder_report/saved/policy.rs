@@ -1,5 +1,5 @@
 use super::*;
-use w11term::sftp::folder_check::{RequiredSha256, Status, evaluate, open_policy};
+use w11term::sftp::folder_check::{Criteria, RequiredSha256, Status, evaluate, open_policy};
 
 const PAGE_SIZE: usize = 8;
 
@@ -22,7 +22,15 @@ impl Outcome {
     fn check(report: &FolderComparisonReport, path: &Path) -> Result<Self> {
         let criteria = open_policy(path)
             .with_context(|| format!("Opening folder check policy {}", path.display()))?;
-        let check = evaluate(report, &criteria);
+        Ok(Self::evaluate(report, path, &criteria))
+    }
+
+    pub(super) fn evaluate(
+        report: &FolderComparisonReport,
+        path: &Path,
+        criteria: &Criteria,
+    ) -> Self {
+        let check = evaluate(report, criteria);
         let mut findings = Vec::new();
         if !check.scope_covered {
             findings.push("The policy extends beyond the saved report’s scope.".into());
@@ -77,7 +85,7 @@ impl Outcome {
                 .filter(|(_, result)| **result == RequiredSha256::Match)
                 .map(|(path, _)| format!("SHA-256 matches · {path}")),
         );
-        Ok(Self {
+        Self {
             policy: path
                 .file_name()
                 .unwrap_or(path.as_os_str())
@@ -89,7 +97,7 @@ impl Outcome {
                 check.observed_paths, check.changed_path_count, criteria.max_changed_paths
             ),
             findings,
-        })
+        }
     }
 
     fn status_label(&self) -> &'static str {
@@ -129,6 +137,12 @@ fn label(key: impl Into<String>, text: impl Into<String>) -> KeyedView {
 }
 
 impl Checker {
+    pub(super) fn set_outcome(&mut self, outcome: Arc<Outcome>) {
+        self.outcome = Some(outcome);
+        self.showing_findings = false;
+        self.page = 0;
+    }
+
     pub(super) fn showing_findings(&self) -> bool {
         self.showing_findings
     }
@@ -280,8 +294,7 @@ impl Checker {
                 self.pending = false;
                 match result {
                     Ok(Some(outcome)) => {
-                        self.outcome = Some(outcome);
-                        self.page = 0;
+                        self.set_outcome(outcome);
                     }
                     Ok(None) => {}
                     Err(error) => self.error = Some(error),

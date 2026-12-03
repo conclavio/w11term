@@ -449,6 +449,16 @@ impl FileDrawer {
                         ),
                     ),
                     item(
+                        "check-deployment",
+                        "Check deployment policy…",
+                        can_report
+                            && self
+                                .folder_reference
+                                .as_ref()
+                                .is_some_and(|reference| reference.saved_source.is_some()),
+                        CheckDeployment(pane, generation, revision),
+                    ),
+                    item(
                         "clear-reference",
                         "Clear folder reference",
                         ready && has_reference,

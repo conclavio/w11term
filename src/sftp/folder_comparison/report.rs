@@ -168,6 +168,19 @@ pub fn write_folder_comparison_report(
     checks: &BTreeMap<String, FolderFileCheck>,
     window_destinations: Option<(&str, &str)>,
 ) -> io::Result<()> {
+    let destinations = window_destinations.map_or((None, None), |(reference, current)| {
+        (Some(reference), Some(current))
+    });
+    write_report(file, endpoint, comparison, checks, destinations)
+}
+
+fn write_report(
+    file: impl Write,
+    endpoint: FolderReportEndpoint<'_>,
+    comparison: &FolderComparison,
+    checks: &BTreeMap<String, FolderFileCheck>,
+    (reference_destination, current_destination): (Option<&str>, Option<&str>),
+) -> io::Result<()> {
     let report = Report {
         schema_version: if comparison.inventory_scope.is_some() {
             SCOPED_VERSION
@@ -187,13 +200,13 @@ pub fn write_folder_comparison_report(
                 .reference_saved_source
                 .as_ref()
                 .map(Cow::Borrowed),
-            ssh_destination: window_destinations.map(|(reference, _)| reference.into()),
+            ssh_destination: reference_destination.map(Into::into),
         },
         current: Root {
             origin: "remote".into(),
             path: comparison.current_root.as_str().into(),
             saved_source: None,
-            ssh_destination: window_destinations.map(|(_, current)| current.into()),
+            ssh_destination: current_destination.map(Into::into),
         },
         counts: Counts {
             reference_only: comparison.reference_only,
@@ -247,6 +260,23 @@ pub fn write_folder_comparison_report(
 }
 
 impl FolderComparisonReport {
+    pub fn write(&self, file: impl Write) -> io::Result<()> {
+        write_report(
+            file,
+            FolderReportEndpoint {
+                host: self.ssh.host.as_ref().into(),
+                user: self.ssh.user.as_ref().into(),
+                port: self.ssh.port,
+            },
+            &self.comparison,
+            &self.checks,
+            (
+                self.reference_destination.as_deref(),
+                self.current_destination.as_deref(),
+            ),
+        )
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         let bytes = read_local_bytes(path, &LIMIT)?;
         let wire: Report<'static> =
