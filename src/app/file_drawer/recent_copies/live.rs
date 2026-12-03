@@ -1,5 +1,10 @@
 use super::*;
 
+pub struct Snapshot {
+    pub(super) current: String,
+    pub(super) difference: Difference,
+}
+
 pub(in crate::app::file_drawer) struct Request {
     ticket: Arc<()>,
     generation: u64,
@@ -119,7 +124,10 @@ impl FileDrawer {
             context,
             move || {
                 let difference = Difference::compare_files(&request.review.text, &current);
-                Ok(LocalUpdate::LiveCompared(Arc::new(difference)))
+                Ok(LocalUpdate::LiveCompared(Arc::new(Snapshot {
+                    current,
+                    difference,
+                })))
             },
         );
     }

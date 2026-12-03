@@ -140,6 +140,10 @@ impl LocalReview {
         self.original.rollback
     }
 
+    pub(in crate::app::file_drawer) fn original_text(&self) -> Option<&str> {
+        self.original.text.as_deref().ok()
+    }
+
     #[cfg(test)]
     pub(in crate::app::file_drawer) fn for_restore_test(text: String) -> Self {
         Self::new(
@@ -190,6 +194,10 @@ impl LocalMerge {
 }
 
 impl LocalComparison {
+    pub(in crate::app::file_drawer) fn baseline_text(&self) -> &str {
+        &self.text
+    }
+
     pub(in crate::app::file_drawer) fn plan_merge(
         &self,
         selected: &LocalReview,

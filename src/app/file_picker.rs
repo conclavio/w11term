@@ -26,6 +26,7 @@ pub(super) enum Purpose {
     RecoverEditorCopy(PathBuf),
     ImportEditorCopy,
     SaveEditorCopy(String),
+    SaveEditorComparison,
     SshConfig(PathBuf),
     DotfilesBundle(PathBuf),
     DotfileFragment(PathBuf),
@@ -1208,10 +1209,16 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 dialog.SetFileName(PCWSTR(suggested.as_ptr()))?;
                 None
             }
-            Purpose::SaveEditorCopy(suggestion) => {
-                dialog.SetTitle(w!("Save local editor copy"))?;
-                let suggested: Vec<u16> = suggestion.encode_utf16().chain(Some(0)).collect();
-                dialog.SetFileName(PCWSTR(suggested.as_ptr()))?;
+            purpose @ (Purpose::SaveEditorCopy(_) | Purpose::SaveEditorComparison) => {
+                if let Purpose::SaveEditorCopy(suggestion) = purpose {
+                    dialog.SetTitle(w!("Save local editor copy"))?;
+                    let suggested: Vec<u16> = suggestion.encode_utf16().chain(Some(0)).collect();
+                    dialog.SetFileName(PCWSTR(suggested.as_ptr()))?;
+                } else {
+                    dialog.SetTitle(w!("Save SFTP comparison as text"))?;
+                    dialog.SetFileName(w!("sftp-comparison.txt"))?;
+                    dialog.SetDefaultExtension(w!("txt"))?;
+                }
                 options &= !FOS_OVERWRITEPROMPT;
                 options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE | FOS_DONTADDTORECENT;
                 None

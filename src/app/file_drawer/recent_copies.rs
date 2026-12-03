@@ -7,6 +7,7 @@ use vscode::{
 };
 
 mod edit;
+mod export;
 mod live;
 mod merge;
 mod names;
@@ -29,6 +30,7 @@ pub enum Action {
     RefreshReview(Arc<()>, PathBuf),
     SelectBaseline(Arc<()>, PathBuf, Option<PathBuf>),
     CompareLive(Arc<()>, PathBuf, bool),
+    SaveComparison(Arc<()>, PathBuf),
     Edit(Arc<()>, edit::Action),
     Name(Arc<()>, names::Action),
     ShowVersionActions(Arc<()>, PathBuf, bool),
@@ -58,7 +60,7 @@ pub enum LocalUpdate {
         review: Result<Arc<LocalReview>, String>,
     },
     Compared(Arc<LocalComparison>),
-    LiveCompared(Arc<Difference>),
+    LiveCompared(Arc<live::Snapshot>),
     Refreshed {
         entry: Arc<CopyEntry>,
         review: Arc<LocalReview>,
@@ -76,6 +78,7 @@ pub enum LocalUpdate {
     },
     Opened,
     Saved(PathBuf),
+    ComparisonSaved(PathBuf),
     Cancelled,
 }
 
@@ -109,7 +112,7 @@ struct SavedComparison {
 
 enum Comparison {
     Saved(SavedComparison),
-    Live(Option<Arc<Difference>>),
+    Live(Option<Arc<live::Snapshot>>),
 }
 
 #[derive(PartialEq, Eq)]
@@ -1004,8 +1007,8 @@ impl LocalCopies {
                         "The two saved copies are identical.",
                         "Local working-copy differences",
                     ),
-                    Some(Comparison::Live(difference)) => (
-                        difference.as_deref().map(Ok),
+                    Some(Comparison::Live(snapshot)) => (
+                        snapshot.as_ref().map(|snapshot| Ok(&snapshot.difference)),
                         "The current SSH file matches this saved version.",
                         "Changes from saved version to current SSH file",
                     ),
@@ -1016,6 +1019,18 @@ impl LocalCopies {
                     ),
                 };
                 if let Some(difference) = difference {
+                    if difference.is_ok() {
+                        let save =
+                            Action::SaveComparison(self.ticket.clone(), selected.path.clone());
+                        rows.push(KeyedView::new(
+                            "save-comparison",
+                            Button::new()
+                                .horizontal_alignment(HorizontalAlignment::Left)
+                                .is_enabled(!opening)
+                                .on_click(context.callback(move |_| message(save.clone())))
+                                .content("Save comparison as text…"),
+                        ));
+                    }
                     if live && difference.is_ok_and(|diff| !diff.changes.is_empty()) {
                         rows.push(KeyedView::new(
                             "ssh-difference-label",
@@ -1661,6 +1676,25 @@ fn update_panel(
                 }
             });
         }
+        Action::SaveComparison(ticket, path) if !panel.opening => {
+            let Some(report) = panel
+                .local
+                .as_ref()
+                .filter(|local| Arc::ptr_eq(&local.ticket, &ticket))
+                .and_then(|local| export::Report::capture(local, &path))
+            else {
+                return;
+            };
+            let owner = crate::input::window().map(|window| window.0 as usize);
+            panel.opening = true;
+            panel.status = "Saving the comparison…".into();
+            queue_local(message, ticket, context, move || {
+                let Some(path) = report.save(owner.context("Window is not ready")?)? else {
+                    return Ok(LocalUpdate::Cancelled);
+                };
+                Ok(LocalUpdate::ComparisonSaved(path))
+            });
+        }
         Action::CreateRollback(ticket, path) if !panel.opening => {
             let Some(local) = panel
                 .local
@@ -1893,11 +1927,11 @@ fn update_panel(
                     }
                     panel.status.clear();
                 }
-                Ok(LocalUpdate::LiveCompared(difference)) => {
+                Ok(LocalUpdate::LiveCompared(snapshot)) => {
                     if let Some(selected) = &mut local.selected
                         && let Some(Comparison::Live(current)) = &mut selected.comparison
                     {
-                        *current = Some(difference);
+                        *current = Some(snapshot);
                         panel.status.clear();
                     }
                 }
@@ -1992,6 +2026,9 @@ fn update_panel(
                 }
                 Ok(LocalUpdate::Saved(path)) => {
                     panel.status = format!("Saved local copy to {}", path.display());
+                }
+                Ok(LocalUpdate::ComparisonSaved(path)) => {
+                    panel.status = format!("Saved comparison to {}", path.display());
                 }
                 Ok(LocalUpdate::Cancelled) => panel.status.clear(),
                 Err(error) => panel.status = error,

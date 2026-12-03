@@ -569,6 +569,8 @@ Check **Keep deployed version** before choosing **Upload reviewed changes** to s
 
 From a connected saved-copy review, choose **Compare against → Current SSH file** to see changes from the selected saved snapshot to the live file. The comparison reads the file without opening an editor or writing to SSH. **Refresh SSH comparison** reads the live file again and keeps the prior comparison visible if the read fails.
 
+Choose **Save comparison as text…** to save all changed lines from the displayed snapshots, including lines omitted by the preview. The report identifies both sides and labels BOM and line-ending changes. It saves to a new Windows file and works with captured originals, pairs of saved versions, and live SSH comparisons.
+
 To undo a deployed version, open the saved review you uploaded and compare it against **Original SSH file**. Choose **Version actions → Create rollback version** to save the reverse change as a separate draft named **Rollback**. The draft uses the deployed version as its comparison baseline and restores the captured original. **Review on SSH…** merges unrelated edits made since deployment and shows overlapping edits for resolution. Approve **Upload reviewed changes** to apply the rollback.
 
 Choose **Restore to SSH…** and confirm the original directory, type another destination, or use **Browse folders…**. Select **Open restore draft** to review the saved UTF-8 snapshot and enter a filename. **Create file** writes it over the current authenticated connection and requires a free filename. When the saved baseline is missing, the restore editor still shows the full saved text.

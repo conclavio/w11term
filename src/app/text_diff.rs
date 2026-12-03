@@ -44,6 +44,26 @@ impl LineFormat {
             }
         }
     }
+
+    fn describe(self, line: usize, text: &str) -> (&str, &'static str, &'static str) {
+        let (mut text, mut ending) = line_parts(text);
+        let mut bom = "";
+        if matches!(self, Self::File) {
+            if ending.is_empty() {
+                ending = " [CRLF]";
+            } else if let Some(body) = text.strip_suffix('\r') {
+                text = body;
+                ending = " [CR]";
+            }
+            if line == 1
+                && let Some(body) = text.strip_prefix('\u{feff}')
+            {
+                bom = "[UTF-8 BOM] ";
+                text = body;
+            }
+        }
+        (text, bom, ending)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,22 +250,7 @@ impl Difference {
             self.limited = true;
             return Err(());
         }
-        let (mut text, mut ending) = line_parts(text);
-        let mut bom = "";
-        if matches!(format, LineFormat::File) {
-            if ending.is_empty() {
-                ending = " [CRLF]";
-            } else if let Some(body) = text.strip_suffix('\r') {
-                text = body;
-                ending = " [CR]";
-            }
-            if line == 1
-                && let Some(body) = text.strip_prefix('\u{feff}')
-            {
-                bom = "[UTF-8 BOM] ";
-                text = body;
-            }
-        }
+        let (text, bom, ending) = format.describe(line, text);
         let end = text.floor_char_boundary(text.len().min(MAX_LINE_BYTES));
         let clipped = if end < text.len() { "…" } else { "" };
         let trailing_spaces = text.len() - text.trim_end_matches(' ').len();
@@ -269,12 +274,32 @@ impl Difference {
 }
 
 pub(super) fn write_changes(
-    mut file: impl Write,
+    file: impl Write,
     before: &str,
     after: &str,
     identical: &str,
 ) -> io::Result<()> {
-    let sections = ChangedSections::new(before, after, LineFormat::Output);
+    write_changes_with(file, before, after, identical, LineFormat::Output)
+}
+
+pub(super) fn write_file_changes(file: impl Write, before: &str, after: &str) -> io::Result<()> {
+    write_changes_with(
+        file,
+        before,
+        after,
+        "The file snapshots are identical.",
+        LineFormat::File,
+    )
+}
+
+fn write_changes_with(
+    mut file: impl Write,
+    before: &str,
+    after: &str,
+    identical: &str,
+    format: LineFormat,
+) -> io::Result<()> {
+    let sections = ChangedSections::new(before, after, format);
     if sections.before().is_empty() && sections.after().is_empty() {
         return writeln!(file, "{identical}\r");
     }
@@ -285,8 +310,8 @@ pub(super) fn write_changes(
         )?;
     }
     sections.visit(|edit, line, text| {
-        let (body, ending) = line_parts(text);
-        writeln!(file, "{} line {line} · {body}{ending}\r", edit.verb())
+        let (body, bom, ending) = format.describe(line, text);
+        writeln!(file, "{} line {line} · {bom}{body}{ending}\r", edit.verb())
     })
 }
 
@@ -431,5 +456,27 @@ mod tests {
             String::from_utf8(bytes).unwrap(),
             "Removed line 1 · old \r\nAdded line 1 · new [LF]\r\n"
         );
+    }
+
+    #[test]
+    fn file_export_keeps_line_formats_and_changes_beyond_the_preview() {
+        let identical = "shared\r\n";
+        let base = format!("\u{feff}first \rsecond\r\n{identical}");
+        let long_line = "雪".repeat(MAX_LINE_BYTES);
+        let additions = "new\n".repeat(MAX_CHANGED_LINES + 1);
+        let current = format!("first \nsecond\r{identical}{additions}{long_line}");
+        let mut bytes = Vec::new();
+        write_file_changes(&mut bytes, &base, &current).unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.contains("Removed line 1 · [UTF-8 BOM] first  [CR]\r\n"));
+        assert!(text.contains("Removed line 2 · second [CRLF]\r\n"));
+        assert!(text.contains("Added line 1 · first  [LF]\r\n"));
+        assert!(text.contains("Added line 2 · second [CR]\r\n"));
+        assert!(!text.contains(identical));
+        assert_eq!(text.matches("Added line ").count(), MAX_CHANGED_LINES + 4);
+        assert!(text.ends_with(&format!(
+            "Added line {} · {long_line} [no newline]\r\n",
+            MAX_CHANGED_LINES + 5
+        )));
     }
 }

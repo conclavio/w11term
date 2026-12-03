@@ -171,6 +171,27 @@ function Find-CopyExportAction([string]$Copy) {
     }
 }
 
+function Wait-LocalExport([string]$Exported, [string]$SavedPrefix) {
+    $statusId = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'sftp-saved-copy-status')
+    $observed = @{ Status = '(missing)' }
+    try {
+        $null = Wait-Until 'the exported file is saved and reported' {
+            $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+            $status = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $statusId)
+            if (!$status) { return }
+            $observed.Status = $status.Current.Name
+            # The Shell may expand a short path or normalize its casing.
+            $observed.Status.StartsWith($savedPrefix, [StringComparison]::Ordinal) -and
+                [FixtureDialog]::SameFile($exported, $observed.Status.Substring($savedPrefix.Length))
+        }
+    } catch {
+        $exists = [IO.File]::Exists($exported)
+        $visible = [FixtureDialog]::DescribeWindows($app.Id)
+        throw "$_ Destination [$exported] exists [$exists]. Last status [$($observed.Status)]. Windows [$visible]."
+    }
+}
+
 function Export-WorkingCopy([string]$Copy, [string]$Exported, [switch]$CheckCancel, [string]$ExpectedBase64) {
     Invoke-Button (Wait-Until "the enabled Save as action for $Copy" { Find-CopyExportAction $Copy })
     $exportDialog = Wait-OwnedDialog 'Save local editor copy'
@@ -189,31 +210,20 @@ function Export-WorkingCopy([string]$Copy, [string]$Exported, [switch]$CheckCanc
             [FixtureDialog]::SetFilename($exportDialog, $exported, $name)
     }
     $null = Wait-Until 'confirm the local export' { [FixtureDialog]::ClickButton($exportDialog, 1) }
-    $statusId = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'sftp-saved-copy-status')
-    $observed = @{ Status = '(missing)' }
-    $savedPrefix = 'Saved local copy to '
-    try {
-        $null = Wait-Until 'the exported file is saved and reported' {
-            $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
-            $status = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $statusId)
-            if (!$status) { return }
-            $observed.Status = $status.Current.Name
-            # The Shell may expand a short path or normalize its casing.
-            $observed.Status.StartsWith($savedPrefix, [StringComparison]::Ordinal) -and
-                [FixtureDialog]::SameFile($exported, $observed.Status.Substring($savedPrefix.Length))
-        }
-    } catch {
-        $exists = [IO.File]::Exists($exported)
-        $visible = [FixtureDialog]::DescribeWindows($app.Id)
-        throw "$_ Destination [$exported] exists [$exists]. Last status [$($observed.Status)]. Windows [$visible]."
-    }
+    Wait-LocalExport $Exported 'Saved local copy to '
     if (!$PSBoundParameters.ContainsKey('ExpectedBase64')) {
         $ExpectedBase64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($copy))
     }
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($exported)) -cne $ExpectedBase64) {
         throw 'The exported copy differs from the selected saved version'
     }
+}
+
+function Save-Comparison([string]$Path) {
+    Click-Work ('Save comparison as text' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save SFTP comparison as text'
+    Enter-OpenDialogPath $dialog $Path
+    $null = Wait-Until 'confirm the comparison export' { [FixtureDialog]::ClickButton($dialog, 1) }
 }
 
 function Wait-NewWorkingCopy([string]$Prefix) {
@@ -388,6 +398,24 @@ try {
     if (Find-Element ('Review on SSH' + [char]0x2026) $button) {
         throw 'Offline recovery offered to read the SSH file'
     }
+    $originalDiff = Join-Path $State 'original comparison.txt'
+    Save-Comparison $originalDiff
+    Wait-LocalExport $originalDiff 'Saved comparison to '
+    $report = [IO.File]::ReadAllText($originalDiff)
+    if (!$report.Contains('Removed lines: "Original SSH file"') -or
+        !$report.Contains("Removed line 2 $dot old command") -or
+        !$report.Contains("Added line 2 $dot reviewed command")) {
+        throw 'The offline export did not compare the selected copy to its captured original'
+    }
+    $existingDiff = Join-Path $State 'existing comparison.txt'
+    [IO.File]::WriteAllText($existingDiff, 'preserve this file', $utf8)
+    Save-Comparison $existingDiff
+    $null = Wait-Until 'comparison export keeps an existing destination' {
+        Find-Element 'Choose a new file name. The existing file was kept.'
+    }
+    if ([IO.File]::ReadAllText($existingDiff) -cne 'preserve this file') {
+        throw 'Export overwrote an existing report'
+    }
     Export-WorkingCopy $copy (Join-Path $State 'offline working copy.sh')
     Click-Work "Open local copy $copy in VS Code"
     $null = Wait-Until 'the offline action opens the registered local file' {
@@ -417,6 +445,14 @@ try {
     }
     [IO.File]::WriteAllText($copy, 'unreviewed selected edit', $utf8)
     [IO.File]::WriteAllText($other, 'unreviewed comparison edit', $utf8)
+    $localDiffPath = Join-Path $State 'saved comparison.txt'
+    Save-Comparison $localDiffPath
+    Wait-LocalExport $localDiffPath 'Saved comparison to '
+    $report = [IO.File]::ReadAllText($localDiffPath)
+    if (!$report.Contains("Removed line 2 $dot different newer edit") -or
+        !$report.Contains("Added line 2 $dot reviewed command") -or $report.Contains('unreviewed')) {
+        throw 'Export read newer local bytes outside the displayed comparison'
+    }
     Click-Work ('Merge these copies' + [char]0x2026)
     $null = Wait-Until 'the offline resolver uses the two snapshots that were compared' {
         (Text-In 'Selected copy conflict text' 'reviewed command') -and
@@ -973,7 +1009,20 @@ try {
         [regex]::Matches([IO.File]::ReadAllText($wire), '(?m)^WRITE ').Count -ne $writeCount) {
         throw 'Live comparison wrote to the SSH file'
     }
+    $liveDiffPath = Join-Path $State 'live comparison.txt'
+    $wireBeforeExport = [IO.File]::ReadAllText($wire)
     [IO.File]::WriteAllBytes($remote, $reviewedBytes)
+    Save-Comparison $liveDiffPath
+    Wait-LocalExport $liveDiffPath 'Saved comparison to '
+    $report = [IO.File]::ReadAllText($liveDiffPath)
+    $zone = Get-Content -LiteralPath $liveDiffPath -Stream Zone.Identifier -Raw
+    if (!$report.Contains('Added lines: "SSH file captured for the comparison"') -or
+        !$report.Contains("Removed line 3 $dot newer remote ending") -or
+        !$report.Contains("Added line 3 $dot server ending after deployment") -or
+        !$zone.Contains('ZoneId=3') -or [IO.File]::ReadAllText($wire) -cne $wireBeforeExport -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $savedBytes) {
+        throw 'Live export should use the displayed snapshots and write only a marked Windows report'
+    }
     Select-NativeComboItem 'Compare against' 'Original SSH file' -Close
     $null = Wait-Until 'returning to the saved original restores the deployment review' {
         Text-In 'Local working-copy differences' "Added line 2 $dot offline correction"
