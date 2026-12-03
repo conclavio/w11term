@@ -1139,7 +1139,7 @@ try {
     Wait-RecordingStatus 'Recording live output to ' $secondRecording
     Click 'Stop recording'
     Wait-RecordingStatus 'Saved live output to ' $secondRecording
-    Select-ComboValue 'Saved recordings' $firstRecordedPath
+    Select-NativeComboItem 'Saved recordings' $firstRecordedPath -Close
     Wait-RecordingStatus 'Saved live output to ' $logFile
     Click 'Copy recording path'
     $null = Wait-Until 'copy the chosen older recording path' {
