@@ -8,6 +8,7 @@ mod export;
 mod reveal;
 pub(super) mod text;
 mod verify;
+pub(super) mod window;
 pub(super) use reveal::Listing as ComparedListing;
 
 const READ_ONLY: u64 = 1;
@@ -95,6 +96,7 @@ pub(super) struct Panel {
     comparison: comparison::Browser,
     reveal: reveal::State,
     verification: verify::Verification,
+    window: Option<window::WindowComparison>,
     pub(super) cancel: TransferCancel,
 }
 
@@ -205,7 +207,16 @@ impl Panel {
                     Kind::Reference | Kind::LocalReference => "sftp-reference-folder",
                     Kind::Comparison => "sftp-comparison-folder",
                 })
-                .text(&self.directory)
+                .text(self.window.as_ref().map_or_else(
+                    || self.directory.clone(),
+                    |window| {
+                        format!(
+                            "Current folder  {} · {}",
+                            window.current.destination_label(),
+                            self.directory
+                        )
+                    },
+                ))
                 .text_wrapping(TextWrapping::Wrap),
         )];
         match &self.state {
@@ -306,7 +317,10 @@ impl Panel {
                     context,
                     message,
                     self.revision,
-                    !self.reveal.checking(),
+                    comparison::Controls {
+                        reveal_enabled: !self.reveal.checking(),
+                        window: self.window.as_ref(),
+                    },
                     &self.verification.checks,
                 ));
                 if let Some(status) = self.reveal.text() {
@@ -325,7 +339,12 @@ impl Panel {
                     revision: self.revision,
                 };
                 rows.extend(export::controls(target, export, context));
-                if comparison.reference_saved_source.is_none() {
+                if comparison.reference_saved_source.is_none()
+                    && self
+                        .window
+                        .as_ref()
+                        .is_none_or(window::WindowComparison::reference_is_live)
+                {
                     rows.push(KeyedView::new(
                         "verify-contents",
                         Button::new()
@@ -481,6 +500,7 @@ impl FileDrawer {
             comparison: comparison::Browser::default(),
             reveal: reveal::State::default(),
             verification: verify::Verification::default(),
+            window: None,
             cancel: TransferCancel::default(),
         });
         serial
@@ -553,9 +573,12 @@ impl FileDrawer {
         {
             return None;
         }
-        let operation = panel
-            .kind
-            .operation(panel.directory.clone(), self.folder_reference.as_ref())?;
+        let inventory = panel
+            .window
+            .as_ref()
+            .map(|window| &window.reference.inventory)
+            .or(self.folder_reference.as_ref());
+        let operation = panel.kind.operation(panel.directory.clone(), inventory)?;
         panel.state = State::Loading;
         panel.reveal = reveal::State::default();
         panel.verification = verify::Verification::default();

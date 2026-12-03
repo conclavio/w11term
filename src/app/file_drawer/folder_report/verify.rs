@@ -318,10 +318,15 @@ impl FileDrawer {
                     && self.open
                     && self.directory.as_ref() == Some(&report.current_root) =>
             {
-                let reference = self.folder_reference.as_ref().filter(|reference| {
-                    reference.root == report.reference_root
-                        && reference.origin == report.reference_origin
-                })?;
+                let reference = panel
+                    .window
+                    .as_ref()
+                    .map(|window| &window.reference.inventory)
+                    .or(self.folder_reference.as_ref())
+                    .filter(|reference| {
+                        reference.root == report.reference_root
+                            && reference.origin == report.reference_origin
+                    })?;
                 if !valid_comparison_file_path(&view.path)
                     || !reference
                         .entries
@@ -418,7 +423,16 @@ impl FileDrawer {
         } else {
             Step::VerifyCompared(serial)
         };
-        if let Err(error) = self.job(pane, session, operation, step, context)
+        let window = self
+            .folder_report
+            .as_ref()
+            .is_some_and(|panel| panel.serial == serial && panel.window.is_some());
+        let queued = if window {
+            self.read_window_folder_pair(pane, session, serial, operation, step, context)
+        } else {
+            self.job(pane, session, operation, step, context)
+        };
+        if let Err(error) = queued
             && let Some(panel) = self
                 .folder_report
                 .as_mut()
@@ -429,6 +443,7 @@ impl FileDrawer {
                 text.finish(Err(format!(
                     "Could not start the text comparison. {error:#}"
                 )));
+                text.cancel.cancel();
                 return;
             }
             if let Some(cancel) = view.cancel.take() {

@@ -43,6 +43,8 @@ struct Root<'a> {
     path: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     saved_source: Option<&'a FolderReferenceSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ssh_destination: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -120,6 +122,7 @@ struct FileVerification<'a> {
 struct CapturedReport {
     report: Arc<FolderComparison>,
     checks: Arc<verify::Checks>,
+    window_destinations: Option<(String, String)>,
 }
 
 fn write_report(
@@ -127,6 +130,7 @@ fn write_report(
     endpoint: Endpoint<'_>,
     report: &FolderComparison,
     checks: &verify::Checks,
+    window_destinations: Option<(&str, &str)>,
 ) -> io::Result<()> {
     let report = JsonReport {
         schema_version: 1,
@@ -138,11 +142,13 @@ fn write_report(
             },
             path: &report.reference_root,
             saved_source: report.reference_saved_source.as_ref(),
+            ssh_destination: window_destinations.map(|(reference, _)| reference),
         },
         current: Root {
             origin: "remote",
             path: &report.current_root,
             saved_source: None,
+            ssh_destination: window_destinations.map(|(_, current)| current),
         },
         counts: Counts {
             reference_only: report.reference_only,
@@ -191,6 +197,12 @@ impl FileDrawer {
         Some(CapturedReport {
             report: report.clone(),
             checks: panel.verification.checks.clone(),
+            window_destinations: panel.window.as_ref().map(|window| {
+                (
+                    window.reference.peer.destination_label(),
+                    window.current.destination_label(),
+                )
+            }),
         })
     }
 }
@@ -236,6 +248,10 @@ impl TerminalApp {
                     },
                     &captured.report,
                     &captured.checks,
+                    captured
+                        .window_destinations
+                        .as_ref()
+                        .map(|(reference, current)| (reference.as_str(), current.as_str())),
                 )
             },
             context,
@@ -293,6 +309,7 @@ mod tests {
             },
             &report(),
             &checks,
+            None,
         )
         .unwrap();
         let data: Value = serde_json::from_slice(&bytes).unwrap();
@@ -350,6 +367,7 @@ mod tests {
             },
             &report,
             &verify::Checks::default(),
+            None,
         )
         .unwrap();
         let data: Value = serde_json::from_slice(&bytes).unwrap();

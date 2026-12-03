@@ -49,6 +49,7 @@ mod vscode;
 
 use folder_batch::{Kind as FolderBatchKind, Origin as FolderBatchOrigin};
 use folder_picker::FolderSource;
+pub(super) use folder_report::window::WindowFolderReference;
 use history::{FolderHistory, HistoryDirection};
 pub use preview::PreviewKind;
 pub(super) use preview::WindowReference;
@@ -147,6 +148,7 @@ pub enum FileAction {
     ),
     ClearFolderReference(u64, u64, u64),
     FolderReferenceArchive(u64, u64, folder_report::archive::Action),
+    WindowFolderReference(u64, u64, folder_report::window::Action),
     OpenEntry(u64, u64, ListedEntry),
     EditFilter(u64, u64, u64, bool),
     FocusFilter(u64, u64, u64, u8),
@@ -300,6 +302,7 @@ struct CachedPanel {
     shell_ready: bool,
     layout: DrawerLayout,
     window_reference: Option<Weak<WindowReference>>,
+    window_folder_reference: Option<Weak<WindowFolderReference>>,
     view: View,
 }
 
@@ -307,6 +310,7 @@ struct CachedPanel {
 struct DrawerViewport<'a> {
     layout: DrawerLayout,
     window_reference: Option<&'a Arc<WindowReference>>,
+    window_folder_reference: Option<&'a Arc<WindowFolderReference>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1036,6 +1040,31 @@ struct Pending {
     search_progress: Option<watch::Receiver<SearchProgress>>,
     destination: Rc<RefCell<LocalSender<Message>>>,
     _timer: crate::ui_timer::RetryTimer,
+}
+
+impl Pending {
+    fn new(
+        pane: u64,
+        step: Step,
+        reply: oneshot::Receiver<Result<Value, String>>,
+        transfer: Option<ActiveTransfer>,
+        search_progress: Option<watch::Receiver<SearchProgress>>,
+        context: &ComponentContext<TerminalApp>,
+    ) -> Result<Self> {
+        let destination = Rc::new(RefCell::new(context.sender()));
+        let tick = destination.clone();
+        let timer = crate::ui_timer::RetryTimer::new(move || {
+            tick.borrow().send(Message::Files(FileAction::Tick(pane)));
+        })?;
+        Ok(Self {
+            step,
+            reply,
+            transfer,
+            search_progress,
+            destination,
+            _timer: timer,
+        })
+    }
 }
 
 fn remote_child(directory: &str, name: &str) -> Result<String> {
@@ -2400,6 +2429,7 @@ impl FileDrawer {
         let DrawerViewport {
             layout,
             window_reference,
+            window_folder_reference,
         } = viewport;
         if let Some(cached) = self.cached.borrow().as_ref().filter(|saved| {
             saved.profile.as_deref() == profile
@@ -2407,6 +2437,8 @@ impl FileDrawer {
                 && saved.layout == layout
                 && saved.window_reference.as_ref().map(Weak::as_ptr)
                     == window_reference.map(Arc::as_ptr)
+                && saved.window_folder_reference.as_ref().map(Weak::as_ptr)
+                    == window_folder_reference.map(Arc::as_ptr)
         }) {
             return cached.view.clone();
         }
@@ -2416,6 +2448,7 @@ impl FileDrawer {
                 shell_ready,
                 layout,
                 window_reference: window_reference.map(Arc::downgrade),
+                window_folder_reference: window_folder_reference.map(Arc::downgrade),
                 view: view.clone(),
             });
             view
@@ -2472,6 +2505,17 @@ impl FileDrawer {
         let mut controls = Vec::new();
         controls.extend(self.reference_controls(pane, context));
         controls.extend(self.window_reference_status(pane, window_reference, context));
+        if let Some(reference) = window_folder_reference {
+            controls.push(
+                TextBlock::new()
+                    .automation_id("sftp-window-folder-reference")
+                    .text(reference.label())
+                    .text_wrapping(TextWrapping::Wrap)
+                    .max_lines(3)
+                    .text_trimming(TextTrimming::CharacterEllipsis)
+                    .into(),
+            );
+        }
         if let Some(reference) = &self.folder_reference {
             controls.push(
                 TextBlock::new()
@@ -2931,11 +2975,9 @@ impl FileDrawer {
             }
             _ => (None, None, None),
         };
-        let destination = Rc::new(RefCell::new(context.sender()));
-        let tick = destination.clone();
-        let timer = crate::ui_timer::RetryTimer::new(move || {
-            tick.borrow().send(Message::Files(FileAction::Tick(id)));
-        })?;
+        let pending = Pending::new(id, step, reply, transfer, search_progress, context)?;
+        let step = &pending.step;
+        let transfer = pending.transfer.as_ref();
         let move_picker = matches!(step, Step::MoveDestination(..));
         session
             .input
@@ -2951,7 +2993,7 @@ impl FileDrawer {
                         | Step::OpenLinkTarget(_)
                 ) {
                     self.preview.as_ref().map(|p| p.cancel.clone())
-                } else if let Step::RenamePreflight(batch) = &step {
+                } else if let Step::RenamePreflight(batch) = step {
                     batch.preflight_cancel()
                 } else if matches!(step, Step::Search(..)) {
                     self.search.as_ref().and_then(|p| p.cancel.clone())
@@ -2967,7 +3009,7 @@ impl FileDrawer {
                         .and_then(|d| d.destination_picker.as_ref())
                         .map(|p| p.cancel.clone())
                 } else {
-                    transfer.as_ref().map(|active| active.cancel.clone())
+                    transfer.map(|active| active.cancel.clone())
                 },
                 deadline: tokio::time::Instant::now()
                     + Duration::from_secs(if move_picker {
@@ -2980,21 +3022,13 @@ impl FileDrawer {
                 reply: tx,
             }))
             .map_err(|_| anyhow!("SSH session has closed"))?;
-        if let Some(transfer) = &transfer {
+        if let Some(transfer) = transfer {
             session.events.sftp_transfer_started(transfer.id);
         }
-        if matches!(&step, Step::Transfer(file) if file.is_download()) && self.queue.completed == 0
-        {
+        if matches!(step, Step::Transfer(file) if file.is_download()) && self.queue.completed == 0 {
             self.last_download = None;
         }
-        self.pending = Some(Pending {
-            step,
-            reply,
-            transfer,
-            search_progress,
-            destination,
-            _timer: timer,
-        });
+        self.pending = Some(pending);
         Ok(())
     }
 
@@ -3589,6 +3623,7 @@ impl TerminalApp {
                             DrawerViewport {
                                 layout,
                                 window_reference: self.window_file_reference.as_ref(),
+                                window_folder_reference: self.window_folder_reference.as_ref(),
                             },
                             context,
                         )),
@@ -3630,6 +3665,7 @@ impl TerminalApp {
             | ComparedEntryListed(id, ..)
             | ClearFolderReference(id, ..)
             | FolderReferenceArchive(id, ..)
+            | WindowFolderReference(id, ..)
             | OpenEntry(id, ..)
             | EditFilter(id, ..)
             | FocusFilter(id, ..)
@@ -4292,6 +4328,53 @@ impl TerminalApp {
                                 files.finish_folder_reference_archive(serial, result);
                             }
                             _ => {}
+                        }
+                    }
+                }
+                WindowFolderReference(_, generation, action) => {
+                    use folder_report::window::Action;
+                    if generation == files.generation && may_open_dialog {
+                        match action {
+                            Action::Pin { revision, expected } => {
+                                if let Some(reference) =
+                                    files.pin_window_folder_reference(session, revision, &expected)
+                                {
+                                    self.window_folder_reference = Some(reference);
+                                }
+                            }
+                            Action::Compare { revision, expected } => {
+                                if let Some(reference) = self
+                                    .window_folder_reference
+                                    .as_ref()
+                                    .filter(|reference| expected.as_ptr() == Arc::as_ptr(reference))
+                                    && let Some((serial, operation)) = files
+                                        .start_window_folder_comparison(
+                                            revision,
+                                            reference.clone(),
+                                            session,
+                                        )
+                                    && let Err(error) = files.job(
+                                        pane,
+                                        session,
+                                        operation,
+                                        Step::FolderReport(serial),
+                                        context,
+                                    )
+                                {
+                                    files.finish_folder_report(serial, Err(format!("{error:#}")));
+                                }
+                            }
+                            Action::Clear(expected) => {
+                                if self
+                                    .window_folder_reference
+                                    .as_ref()
+                                    .is_some_and(|reference| {
+                                        expected.as_ptr() == Arc::as_ptr(reference)
+                                    })
+                                {
+                                    self.window_folder_reference = None;
+                                }
+                            }
                         }
                     }
                 }

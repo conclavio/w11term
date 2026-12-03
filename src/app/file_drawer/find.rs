@@ -455,6 +455,7 @@ impl Panel {
         let DrawerViewport {
             layout,
             window_reference,
+            ..
         } = viewport;
         let generation = files.generation;
         let revision = files.listing_revision;

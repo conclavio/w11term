@@ -116,6 +116,11 @@ pub(super) struct Browser {
     viewport_revision: u64,
 }
 
+pub(super) struct Controls<'a> {
+    pub(super) reveal_enabled: bool,
+    pub(super) window: Option<&'a window::WindowComparison>,
+}
+
 impl Browser {
     fn page_rows(&self) -> &[Row] {
         let start = self.page * PAGE_SIZE;
@@ -260,30 +265,43 @@ impl Browser {
         context: &ViewContext<TerminalApp>,
         message: impl Fn(super::Action) -> Message + Copy + 'static,
         revision: u64,
-        reveal_enabled: bool,
+        controls: Controls<'_>,
         checks: &Checks,
     ) -> Vec<KeyedView> {
-        let can_verify = report.reference_saved_source.is_none();
+        let can_filter_by_digest = report.reference_saved_source.is_none();
+        let can_verify = can_filter_by_digest
+            && controls
+                .window
+                .is_none_or(window::WindowComparison::reference_is_live);
+        let reveal_enabled = controls.reveal_enabled;
+        let reference_label = controls.window.map_or_else(
+            || {
+                archive::label(
+                    report.reference_origin,
+                    report.reference_saved_source.as_ref(),
+                    &report.reference_root,
+                    true,
+                )
+            },
+            |window| window.reference.label(),
+        );
         let mut rows = vec![
             KeyedView::new(
                 "reference",
                 TextBlock::new()
                     .automation_id("sftp-folder-comparison-reference")
-                    .text(archive::label(
-                        report.reference_origin,
-                        report.reference_saved_source.as_ref(),
-                        &report.reference_root,
-                        true,
-                    ))
+                    .text(reference_label)
                     .text_wrapping(TextWrapping::Wrap),
             ),
             KeyedView::new(
                 "scope",
                 TextBlock::new()
-                    .text(if can_verify {
-                        "Compares paths, entry types, and regular-file sizes and modification times. Use SHA-256 to check file contents separately."
-                    } else {
+                    .text(if report.reference_saved_source.is_some() {
                         "Compares live folder metadata with the saved reference."
+                    } else if controls.window.is_some() && !can_verify {
+                        "The reference connection ended. The captured folder metadata is still available."
+                    } else {
+                        "Compares paths, entry types, and regular-file sizes and modification times. Open a paired file to compare its live contents."
                     })
                     .text_wrapping(TextWrapping::Wrap),
             ),
@@ -313,7 +331,7 @@ impl Browser {
         let dispatch = move |action| message(super::Action::Browse(action));
         let filters: Vec<_> = FILTERS
             .into_iter()
-            .filter(|filter| can_verify || !matches!(filter, Filter::Verification(_)))
+            .filter(|filter| can_filter_by_digest || !matches!(filter, Filter::Verification(_)))
             .collect();
         rows.push(KeyedView::new(
             "filters",

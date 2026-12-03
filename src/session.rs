@@ -15,11 +15,13 @@ use wezterm_term::{KeyCode, KeyModifiers, MouseEvent, TerminalSize};
 mod clear_scrollback_tests;
 mod clipboard;
 mod colors;
+mod folder_comparison;
 mod group_prompt;
 mod launch;
 #[cfg(test)]
 mod recording_tests;
 pub use clipboard::{ClipboardPaste, ClipboardReply, PendingPaste, history_text_allowed};
+pub use folder_comparison::{FolderComparisonSide, compare_remote_folder_sides};
 #[cfg(test)]
 mod pane_search_tests;
 mod presentation;

@@ -6265,6 +6265,78 @@ async fn native_sftp_compares_two_folders_against_captured_metadata() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "compares folders over two separately authenticated SSH panes"]
+async fn native_sftp_window_folder_comparison_reads_each_original_connection() {
+    let (Source::Ssh(before), before_root, before_channels, before_server) =
+        fixture_server(false).await
+    else {
+        unreachable!()
+    };
+    let (Source::Ssh(after), after_root, after_channels, after_server) =
+        fixture_server(false).await
+    else {
+        unreachable!()
+    };
+    for (root, contents, unique) in [
+        (before_root.path(), "old", "source-only.txt"),
+        (
+            after_root.path(),
+            "current from second host",
+            "current-only.txt",
+        ),
+    ] {
+        let directory = root.join("shell directory");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("config.txt"), contents).unwrap();
+        fs::write(directory.join(unique), []).unwrap();
+        fs::write(root.join("transfer-trace"), []).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "profiles": {"reference-ssh": before, "comparison-ssh": after},
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        state.path().join("source-file"),
+        before_root
+            .path()
+            .join("shell directory/config.txt")
+            .to_str()
+            .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        state.path().join("current-folder"),
+        after_root.path().join("shell directory").to_str().unwrap(),
+    )
+    .unwrap();
+    drive_gui("sftp-window-folder-comparison-ui.ps1", state.path());
+    for (root, channels, server) in [
+        (before_root.path(), before_channels, before_server),
+        (after_root.path(), after_channels, after_server),
+    ] {
+        let trace = fs::read_to_string(root.join("transfer-trace")).unwrap();
+        assert_eq!(
+            trace
+                .lines()
+                .filter(|line| line.starts_with("OPEN "))
+                .collect::<Vec<_>>(),
+            [
+                "OPEN /shell directory/config.txt",
+                "OPEN /shell directory/config.txt"
+            ],
+            "only the text and SHA-256 requests read a file on each SSH peer",
+        );
+        assert_eq!(channels.load(Ordering::Relaxed), 2);
+        server.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "compares a Windows folder selected in the native picker with a live SFTP inventory"]
 async fn native_sftp_compares_a_windows_folder_with_the_remote_listing() {
     let (Source::Ssh(ssh), remote, opens, server) = fixture_server(false).await else {

@@ -89,6 +89,7 @@ impl FileDrawer {
         let DrawerViewport {
             layout,
             window_reference,
+            window_folder_reference,
         } = viewport;
         let folder = self.directory.as_deref().unwrap_or(".");
         let ready = !self.busy();
@@ -179,7 +180,7 @@ impl FileDrawer {
                 ),
                 download,
                 self.selected_entry_menu(pane, selected.as_ref(), window_reference, context),
-                self.folder_menu(pane, profile, folder, context),
+                self.folder_menu(pane, profile, folder, window_folder_reference, context),
             ));
         let commands = if layout.content_width() >= SINGLE_ROW_WIDTH {
             Grid::new()
@@ -251,6 +252,7 @@ impl FileDrawer {
         pane: u64,
         profile: Option<&str>,
         folder: &str,
+        window_reference: Option<&Arc<WindowFolderReference>>,
         context: &ViewContext<TerminalApp>,
     ) -> View {
         use FileAction::*;
@@ -264,6 +266,8 @@ impl FileDrawer {
         let mut menu = ActionMenu::default();
         let mut item = |key, label, enabled, action| menu.item(key, label, enabled, action);
         let reports = |kind| ShowFolderReport(pane, generation, revision, kind);
+        let pinned = window_reference.map(Arc::downgrade);
+        let pinnable = self.pinnable_folder_reference().map(Arc::downgrade);
         let items = [
             item(
                 "bookmarks",
@@ -436,6 +440,48 @@ impl FileDrawer {
                         "Clear folder reference",
                         ready && has_reference,
                         ClearFolderReference(pane, generation, revision),
+                    ),
+                ],
+            ),
+            MenuItem::submenu(
+                "window-folder-reference",
+                "Window folder reference",
+                [
+                    item(
+                        "pin-window-folder",
+                        "Pin folder reference",
+                        can_report && pinnable.is_some(),
+                        WindowFolderReference(
+                            pane,
+                            generation,
+                            folder_report::window::Action::Pin {
+                                revision,
+                                expected: pinnable.unwrap_or_default(),
+                            },
+                        ),
+                    ),
+                    item(
+                        "compare-window-folder",
+                        "Compare with window folder reference…",
+                        can_report && pinned.is_some(),
+                        WindowFolderReference(
+                            pane,
+                            generation,
+                            folder_report::window::Action::Compare {
+                                revision,
+                                expected: pinned.clone().unwrap_or_default(),
+                            },
+                        ),
+                    ),
+                    item(
+                        "clear-window-folder",
+                        "Clear window folder reference",
+                        ready && pinned.is_some(),
+                        WindowFolderReference(
+                            pane,
+                            generation,
+                            folder_report::window::Action::Clear(pinned.unwrap_or_default()),
+                        ),
                     ),
                 ],
             ),

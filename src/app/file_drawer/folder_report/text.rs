@@ -145,15 +145,28 @@ impl FileDrawer {
             Ok(value) => value,
             Err(error) => {
                 preview.finish(Err(error));
+                preview.cancel.cancel();
                 return;
             }
         };
-        let remote = session
-            .ssh_connection_at(self.generation)
-            .map(|connection| BookmarkPeer::from_connection(&connection).destination_label());
-        let remote_label = |label, root: &str| {
+        let remote = panel
+            .window
+            .as_ref()
+            .map(|window| window.current.destination_label())
+            .or_else(|| {
+                session
+                    .ssh_connection_at(self.generation)
+                    .map(|connection| {
+                        BookmarkPeer::from_connection(&connection).destination_label()
+                    })
+            });
+        let reference_peer = panel
+            .window
+            .as_ref()
+            .map(|window| window.reference.peer.destination_label());
+        let remote_label = |label, root: &str, destination: Option<&str>| {
             let path = format!("{}/{}", root.trim_end_matches('/'), preview.relative);
-            match &remote {
+            match destination {
                 Some(peer) => format!("{label}  {peer} · {path}"),
                 None => format!("{label}  {path}"),
             }
@@ -165,9 +178,17 @@ impl FileDrawer {
                     .join(&preview.relative)
                     .display(),
             ),
-            FolderOrigin::Remote => remote_label("Live reference", &report.reference_root),
+            FolderOrigin::Remote => remote_label(
+                "Live reference",
+                &report.reference_root,
+                reference_peer.as_deref().or(remote.as_deref()),
+            ),
         };
-        let after = remote_label("Current remote file", &report.current_root);
+        let after = remote_label(
+            "Current remote file",
+            &report.current_root,
+            remote.as_deref(),
+        );
         let generation = self.generation;
         let ticket = preview.ticket.clone();
         let cancel = preview.cancel.clone();

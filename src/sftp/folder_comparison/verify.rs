@@ -16,6 +16,12 @@ pub struct ComparedFolderText {
     pub current: String,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum ComparedRemoteContent {
+    Text,
+    Sha256,
+}
+
 impl VerifiedFolderFile {
     pub fn contents_match(&self) -> bool {
         self.reference_sha256 == self.current_sha256
@@ -62,6 +68,26 @@ fn compared_remote_path(root: &str, relative: &str) -> Result<String> {
 }
 
 impl Engine {
+    pub(in crate::sftp) async fn read_compared_remote_content(
+        &self,
+        root: &str,
+        relative: &str,
+        mode: ComparedRemoteContent,
+        cancel: Option<&TransferCancel>,
+    ) -> Result<String> {
+        ensure!(
+            valid_comparison_file_path(relative),
+            "Enter a relative file path from the comparison"
+        );
+        match mode {
+            ComparedRemoteContent::Text => {
+                let path = compared_remote_path(root, relative)?;
+                self.read_scoped_preview_text(&path, cancel).await
+            }
+            ComparedRemoteContent::Sha256 => self.folder_file_digest(root, relative, cancel).await,
+        }
+    }
+
     async fn folder_file_digest(
         &self,
         root: &str,
