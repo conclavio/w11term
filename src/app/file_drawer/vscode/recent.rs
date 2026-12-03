@@ -45,6 +45,12 @@ pub struct LocalReview {
     pub(in crate::app::file_drawer) difference: Result<Difference, String>,
 }
 
+pub(crate) struct EditSource {
+    pub text: String,
+    original: Result<String, String>,
+    original_sha256: String,
+}
+
 pub(crate) struct LocalMerge {
     pub plan: Arc<MergePlan>,
     original: String,
@@ -147,6 +153,52 @@ impl LocalTarget {
         merge: &LocalMerge,
         review: &LocalReview,
     ) -> Result<(CopyEntry, Catalog)> {
+        self.save_version(
+            Some(&merge.original),
+            sha256(merge.original.as_bytes()),
+            &review.text,
+        )
+    }
+
+    pub(in crate::app::file_drawer) fn edit_source(&self, path: &Path) -> Result<EditSource> {
+        let (draft, record) = self.validate(path)?;
+        let text = w11term::sftp::local_preview_text(path, &TransferCancel::default())?;
+        let original = read_original(draft, &record).map_err(|error| format!("{error:#}"));
+        Ok(EditSource {
+            text,
+            original,
+            original_sha256: record.original_sha256,
+        })
+    }
+
+    pub(in crate::app::file_drawer) fn save_edit(
+        &self,
+        source: &EditSource,
+        text: String,
+    ) -> Result<(CopyEntry, Catalog, LocalReview)> {
+        ensure!(
+            text != source.text,
+            "Make a change before saving a new copy"
+        );
+        let (entry, catalog) = self.save_version(
+            source.original.as_deref().ok(),
+            source.original_sha256.clone(),
+            &text,
+        )?;
+        let difference = source
+            .original
+            .as_ref()
+            .map(|original| Difference::compare_files(original, &text))
+            .map_err(Clone::clone);
+        Ok((entry, catalog, LocalReview { text, difference }))
+    }
+
+    fn save_version(
+        &self,
+        original: Option<&str>,
+        original_sha256: String,
+        text: &str,
+    ) -> Result<(CopyEntry, Catalog)> {
         let (index, path) = self
             .index
             .as_ref()
@@ -156,18 +208,13 @@ impl LocalTarget {
             "The working-copy index directory is unavailable"
         );
         let mut catalog = self.catalog()?;
-        let recovery = Recovery {
-            directory: self.directory.clone(),
-            original: merge.original.clone(),
-            record: RecoveryRecord {
-                version: RECOVERY_VERSION,
-                target_sha256: self.digest.clone(),
-                original_sha256: sha256(merge.original.as_bytes()),
-                filename: self.filename.clone(),
-            },
-            index: None,
+        let record = RecoveryRecord {
+            version: RECOVERY_VERSION,
+            target_sha256: self.digest.clone(),
+            original_sha256,
+            filename: self.filename.clone(),
         };
-        let (folder, saved) = recovery.create(&review.text)?;
+        let (folder, saved) = create_working_copy(&self.directory, &record, original, text)?;
         let meta = fs::symlink_metadata(&saved)?;
         let entry = CopyEntry::from_metadata(saved, &meta, CopyAction::Local);
         publish_marker(index, path, &self.digest, folder.path())?;
@@ -714,6 +761,35 @@ mod tests {
         let review = conflict.review(conflict.plan.render(&[Some(choice)])?)?;
         assert!(review.text.contains("selected third"));
         assert!(!review.text.contains("comparison third"));
+        Ok(())
+    }
+
+    #[test]
+    fn editing_without_the_captured_original_keeps_the_existing_lineage() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let endpoint = peer(22, "SHA256:host")?;
+        let remote = "/work/file.txt";
+        let (draft, copy) = save(data.path(), &endpoint, remote)?;
+        let (_other_draft, other) = save(data.path(), &endpoint, remote)?;
+        let initial = "\u{feff}first\r\nsecond\nthird\r\n";
+        let expected = "\u{feff}first\r\nnew second\nthird\r\n";
+        fs::write(&copy, initial)?;
+        fs::remove_file(draft.path().join(ORIGINAL_FILE))?;
+
+        let target = list_offline(data.path())?.paths.remove(0).target;
+        let source = target.edit_source(&copy)?;
+        assert_eq!(source.text, initial);
+        assert!(target.save_edit(&source, initial.into()).is_err());
+        let mut editor = TextDraft::new(&source.text);
+        editor.edit("first\rnew second\rthird\r");
+        let (entry, catalog, review) = target.save_edit(&source, editor.contents())?;
+        assert_eq!(catalog.copies.len(), 3);
+        assert_ne!(entry.path, copy);
+        assert_eq!(review.text, expected);
+        assert!(review.difference.is_err());
+        assert_eq!(fs::read_to_string(&entry.path)?, expected);
+        assert_eq!(fs::read_to_string(&copy)?, initial);
+        assert!(target.plan_merge(&entry.path, &other).is_ok());
         Ok(())
     }
 

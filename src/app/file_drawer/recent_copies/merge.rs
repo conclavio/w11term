@@ -16,11 +16,6 @@ pub enum Action {
 pub enum Update {
     Planned(Arc<LocalMerge>, Option<Arc<LocalReview>>),
     Reviewed(Arc<LocalReview>),
-    Saved {
-        path: PathBuf,
-        label: String,
-        catalog: Arc<Catalog>,
-    },
 }
 
 pub(super) struct State {
@@ -120,10 +115,14 @@ pub(super) fn start(
     else {
         return;
     };
-    let Some(selected) = &mut local.selected else {
+    let Some(selected) = local
+        .selected
+        .as_mut()
+        .filter(|selected| selected.edit.is_none())
+    else {
         return;
     };
-    type Work = Box<dyn FnOnce() -> Result<Update> + Send>;
+    type Work = Box<dyn FnOnce() -> Result<LocalUpdate> + Send>;
     let (status, work): (&str, Work) = match action {
         Action::Start if selected.merge.is_none() => {
             let Some(comparison) = selected
@@ -146,7 +145,10 @@ pub(super) fn start(
                         .is_empty()
                         .then(|| merge.review(merge.plan.render(&[])?).map(Arc::new))
                         .transpose()?;
-                    Ok(Update::Planned(Arc::new(merge), preview))
+                    Ok(LocalUpdate::Merge(Update::Planned(
+                        Arc::new(merge),
+                        preview,
+                    )))
                 }),
             )
         }
@@ -172,7 +174,11 @@ pub(super) fn start(
             let choices = state.choices.clone();
             (
                 "Reviewing merged changes…",
-                Box::new(move || Ok(Update::Reviewed(Arc::new(merge.review(choices.render()?)?)))),
+                Box::new(move || {
+                    Ok(LocalUpdate::Merge(Update::Reviewed(Arc::new(
+                        merge.review(choices.render()?)?,
+                    ))))
+                }),
             )
         }
         Action::BackToConflicts => {
@@ -201,10 +207,12 @@ pub(super) fn start(
                 "Saving a new local copy…",
                 Box::new(move || {
                     let (entry, catalog) = target.save_merge(&merge, &preview)?;
-                    Ok(Update::Saved {
+                    Ok(LocalUpdate::NewVersion {
                         path: entry.path,
                         label: entry.label,
                         catalog: Arc::new(catalog),
+                        review: preview,
+                        saved: "Saved merged copy",
                     })
                 }),
             )
@@ -218,9 +226,7 @@ pub(super) fn start(
     };
     panel.opening = true;
     panel.status = status.into();
-    queue_local(message, ticket, context, move || {
-        work().map(LocalUpdate::Merge)
-    });
+    queue_local(message, ticket, context, work);
 }
 
 pub(super) fn finish(local: &mut LocalCopies, status: &mut String, update: Update) {
@@ -239,20 +245,6 @@ pub(super) fn finish(local: &mut LocalCopies, status: &mut String, update: Updat
         Update::Reviewed(preview) => {
             if let Some(state) = &mut selected.merge {
                 state.preview = Some(preview);
-            }
-        }
-        Update::Saved {
-            path,
-            label,
-            catalog,
-        } => {
-            if let Some(preview) = selected.merge.take().and_then(|state| state.preview) {
-                selected.review = Some(preview);
-                selected.path = path;
-                selected.label = label;
-                selected.comparison = None;
-                local.catalog = Some(catalog);
-                *status = format!("Saved merged copy to {}", selected.path.display());
             }
         }
     }

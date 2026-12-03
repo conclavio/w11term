@@ -549,6 +549,8 @@ When several versions exist, use **Compare against** to choose a different saved
 
 Choose **Merge these copies…** when both were made from the same captured SSH original. Independent line edits combine automatically. For overlaps, choose the selected or comparison copy for each conflict and review the result. **Save merged copy** creates a third working copy in the library, using the original file's BOM and line-ending format. Both source copies stay available.
 
+Choose **Edit copy…** to make a change in w11term, including in offline recovery. **Save as new copy** adds another version to the library and opens its review. The editor preserves the selected copy's UTF-8 BOM and line endings and asks before discarding unsaved edits from the picker.
+
 Choose **Open in VS Code** or **Save as…** from the selected version. Export copies the exact saved bytes to a new Windows file, keeps existing destinations intact, and applies the same Windows security marking as an SFTP download. The local review, open, and export actions work when the original remote file is unavailable.
 
 Choose **Restore to SSH…** and confirm the original directory, type another destination, or use **Browse folders…**. Select **Open restore draft** to review the saved UTF-8 snapshot and enter a filename. **Create file** writes it over the current authenticated connection and requires a free filename. When the saved baseline is missing, the restore editor still shows the full saved text.

@@ -148,6 +148,17 @@ function Export-WorkingCopy([string]$Copy, [string]$Exported, [switch]$CheckCanc
     }
 }
 
+function Wait-NewWorkingCopy([string]$Prefix) {
+    Wait-Until 'the new working copy is registered' {
+        foreach ($label in Get-NativeTextLabels) {
+            if ($label.StartsWith($Prefix, [StringComparison]::Ordinal)) {
+                $path = $label.Substring($Prefix.Length)
+                if ([IO.File]::Exists($path)) { return $path }
+            }
+        }
+    }
+}
+
 $app = Start-EditorFixture 'gui.log'
 try {
     $window = Wait-InputWindow
@@ -276,20 +287,52 @@ try {
     }
     Click-Work 'Review merged copy'
     Click-Work 'Save merged copy'
-    $mergedCopy = Wait-Until 'the reviewed merge is registered as a third copy' {
-        $prefix = 'Saved merged copy to '
-        foreach ($label in Get-NativeTextLabels) {
-            if ($label.StartsWith($prefix, [StringComparison]::Ordinal)) {
-                $path = $label.Substring($prefix.Length)
-                if ([IO.File]::Exists($path)) { return $path }
-            }
-        }
-    }
+    $mergedCopy = Wait-NewWorkingCopy 'Saved merged copy to '
     if ($mergedCopy -ceq $copy -or $mergedCopy -ceq $other -or
         [IO.File]::ReadAllText($mergedCopy) -cne $otherBeforeMerge -or
         [IO.File]::ReadAllText($copy) -cne $copyBeforeMerge -or
         [IO.File]::ReadAllText($other) -cne $otherBeforeMerge) {
         throw 'The offline merge changed a source copy or saved the wrong resolution'
+    }
+    Click-Work ('Edit copy' + [char]0x2026)
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $expectedText = "#!/bin/sh`ndifferent newer edit`nlast`n"
+    $field = Wait-Until 'the local editor loads all lines of the selected copy offline' {
+        $input = Find-Element 'Local copy text' ([System.Windows.Automation.ControlType]::Edit)
+        if ($input -and $input.Current.IsEnabled -and
+            $input.GetCurrentPattern($value).Current.Value.Replace("`r`n", "`n").Replace("`r", "`n") -ceq $expectedText) {
+            $input
+        }
+    }
+    $save = Find-Element 'Save as new copy' $button
+    if (!$save -or $save.Current.IsEnabled) { throw 'An unchanged copy could already be saved as an edit' }
+    $changedText = $expectedText.Replace('different newer edit', 'offline correction')
+    $field.GetCurrentPattern($value).SetValue($changedText.Replace("`n", "`r"))
+    $null = Wait-Until 'the editor receives the working-copy edit' {
+        $save = Find-Element 'Save as new copy' $button
+        $save -and $save.Current.IsEnabled
+    }
+    Click-Work 'Close saved copies'
+    $null = Wait-Until 'closing the picker asks before discarding the edited copy' {
+        Find-Element 'Discard the changes to this draft?'
+    }
+    Click-Work 'Keep editing'
+    $null = Wait-Until 'the saved-copy editor retains the unsaved text after declining to discard' {
+        $input = Find-Element 'Local copy text' ([System.Windows.Automation.ControlType]::Edit)
+        $input -and $input.Current.IsEnabled -and
+            $input.GetCurrentPattern($value).Current.Value.Replace("`r`n", "`n").Replace("`r", "`n") -ceq $changedText
+    }
+    Click-Work 'Save as new copy'
+    $editedCopy = Wait-NewWorkingCopy 'Saved edited copy to '
+    $expectedBytes = [Text.Encoding]::UTF8.GetBytes($newerText.Replace('different newer edit', 'offline correction'))
+    if ($editedCopy -ceq $mergedCopy -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($editedCopy)) -cne [Convert]::ToBase64String($expectedBytes) -or
+        [IO.File]::ReadAllText($mergedCopy) -cne $otherBeforeMerge) {
+        throw 'Offline editing changed the source or lost the selected BOM and line endings'
+    }
+    $null = Wait-Until 'the new version is reviewed against the original SSH file' {
+        (Text-In 'Local working-copy differences' "Removed line 2 $dot old command") -and
+            (Text-In 'Local working-copy differences' "Added line 2 $dot offline correction")
     }
     Click-Work 'Close saved copies'
     $shortcut = @{ RetryAt = [DateTime]::MinValue }
@@ -401,8 +444,9 @@ try {
         $restoredFilter -and $restoredFilter.GetCurrentPattern($filterValue).Current.Value -ceq '^/shell dply'
     }
     Open-LocalCopies
-    $null = Wait-Until 'the reconnected picker lists the merged draft saved offline' {
-        Find-Element "Review local copy $mergedCopy" $button
+    $null = Wait-Until 'the reconnected picker lists the drafts saved and edited offline' {
+        (Find-Element "Review local copy $mergedCopy" $button) -and
+            (Find-Element "Review local copy $editedCopy" $button)
     }
     Click-Work "Review local copy $copy"
     $dot = [char]0xb7

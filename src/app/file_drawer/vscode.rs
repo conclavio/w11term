@@ -250,35 +250,7 @@ impl Recovery {
     }
 
     fn create(&self, text: &str) -> Result<(tempfile::TempDir, PathBuf)> {
-        ensure!(
-            text.len() <= w11term::sftp::TEXT_PREVIEW_MAX_BYTES && !text.contains('\0'),
-            "Open in VS Code supports UTF-8 text up to 256 KiB without NUL bytes"
-        );
-        fs::create_dir_all(&self.directory)
-            .context("Creating the local editor working directory")?;
-        ensure!(
-            regular_directory(&self.directory),
-            "The local editor working directory must be a regular directory"
-        );
-        let prefix = format!(
-            "draft-{}-",
-            chrono::Local::now().format("%Y-%m-%d_%H-%M-%S")
-        );
-        let folder = tempfile::Builder::new()
-            .prefix(&prefix)
-            .tempdir_in(&self.directory)?;
-        let work = folder.path().join(WORK_DIRECTORY);
-        fs::create_dir(&work)?;
-        let path = work.join(&self.record.filename);
-        write_new(&path, text.as_bytes()).context("Saving the initial VS Code copy")?;
-        write_new(&folder.path().join(ORIGINAL_FILE), self.original.as_bytes())
-            .context("Saving the original remote text for VS Code recovery")?;
-        write_new(
-            &folder.path().join(RECOVERY_RECORD),
-            &serde_json::to_vec(&self.record)?,
-        )
-        .context("Saving the VS Code recovery record")?;
-        Ok((folder, path))
+        create_working_copy(&self.directory, &self.record, Some(&self.original), text)
     }
 
     pub(super) fn pick(self, owner: usize) -> Result<Update> {
@@ -350,6 +322,44 @@ impl Recovery {
     fn registered_record(&self, draft: &Path) -> Result<RecoveryRecord> {
         registered_record(draft, &self.record.target_sha256, &self.record.filename)
     }
+}
+
+fn create_working_copy(
+    directory: &Path,
+    record: &RecoveryRecord,
+    original: Option<&str>,
+    text: &str,
+) -> Result<(tempfile::TempDir, PathBuf)> {
+    ensure!(
+        text.len() <= w11term::sftp::TEXT_PREVIEW_MAX_BYTES && !text.contains('\0'),
+        "Working copies support UTF-8 text up to 256 KiB without NUL bytes"
+    );
+    fs::create_dir_all(directory).context("Creating the local editor working directory")?;
+    ensure!(
+        regular_directory(directory),
+        "The local editor working directory must be a regular directory"
+    );
+    let prefix = format!(
+        "draft-{}-",
+        chrono::Local::now().format("%Y-%m-%d_%H-%M-%S")
+    );
+    let folder = tempfile::Builder::new()
+        .prefix(&prefix)
+        .tempdir_in(directory)?;
+    let work = folder.path().join(WORK_DIRECTORY);
+    fs::create_dir(&work)?;
+    let path = work.join(&record.filename);
+    write_new(&path, text.as_bytes()).context("Saving the local working copy")?;
+    if let Some(original) = original {
+        write_new(&folder.path().join(ORIGINAL_FILE), original.as_bytes())
+            .context("Saving the original remote text for working-copy recovery")?;
+    }
+    write_new(
+        &folder.path().join(RECOVERY_RECORD),
+        &serde_json::to_vec(record)?,
+    )
+    .context("Saving the working-copy recovery record")?;
+    Ok((folder, path))
 }
 
 fn read_original(draft: &Path, record: &RecoveryRecord) -> Result<String> {

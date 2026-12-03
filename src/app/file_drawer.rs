@@ -1309,16 +1309,19 @@ impl FileDrawer {
             || self.editor.as_ref().is_some_and(editor::Editor::is_open)
     }
 
-    pub(super) fn entry_dialog_key(&self) -> &'static str {
+    pub(super) fn entry_dialog_key(&self) -> String {
+        if let Some(recent) = &self.recent_copies {
+            return recent.dialog_key("sftp-name-editor");
+        }
         if self
             .dialog
             .as_ref()
             .is_some_and(|dialog| matches!(dialog.action, EditAction::RestoreCopy(_)))
         {
             // The primary button closes the chooser before the editor opens.
-            "sftp-restore-destination"
+            "sftp-restore-destination".into()
         } else {
-            "sftp-name-editor"
+            "sftp-name-editor".into()
         }
     }
 

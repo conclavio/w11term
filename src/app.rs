@@ -8983,7 +8983,7 @@ impl Component for TerminalApp {
         }
         if let Some(panel) = &self.offline_copies {
             views.push(KeyedView::new(
-                "offline-sftp-copies",
+                panel.dialog_key("offline-sftp-copies"),
                 panel.dialog(Message::OfflineSftpCopies, context),
             ));
         } else if let Some(AppTab {

@@ -6,6 +6,7 @@ use vscode::{
     recent::{self, Files, LocalReview, LocalTarget, SavedFile},
 };
 
+mod edit;
 mod merge;
 
 #[derive(Clone)]
@@ -20,6 +21,7 @@ pub enum Action {
     BackFromLocal(Arc<()>),
     UseLocal(Arc<()>, PathBuf, LocalWork),
     SelectBaseline(Arc<()>, PathBuf, Option<PathBuf>),
+    Edit(Arc<()>, edit::Action),
     Merge(Arc<()>, merge::Action),
     LocalReady(Arc<()>, Result<LocalUpdate, String>),
     Restore(Arc<()>, Arc<LocalReview>),
@@ -41,6 +43,14 @@ pub enum LocalUpdate {
         difference: Arc<Difference>,
     },
     Merge(merge::Update),
+    Editing(Arc<recent::EditSource>),
+    NewVersion {
+        path: PathBuf,
+        label: String,
+        catalog: Arc<Catalog>,
+        review: Arc<LocalReview>,
+        saved: &'static str,
+    },
     Opened,
     Saved(PathBuf),
     Cancelled,
@@ -61,6 +71,7 @@ struct LocalSelection {
     review: Option<Arc<LocalReview>>,
     comparison: Option<SavedComparison>,
     merge: Option<merge::State>,
+    edit: Option<edit::State>,
 }
 
 struct SavedComparison {
@@ -71,6 +82,7 @@ struct SavedComparison {
 impl LocalSelection {
     fn restore_review(&self) -> Option<&Arc<LocalReview>> {
         if self.merge.is_some()
+            || self.edit.is_some()
             || self
                 .comparison
                 .as_ref()
@@ -85,6 +97,7 @@ impl LocalSelection {
 pub(in crate::app) struct Panel {
     offline: bool,
     ticket: Arc<()>,
+    revision: u64,
     files: Option<Result<Arc<Files>, String>>,
     query: String,
     hits: SearchHits,
@@ -149,6 +162,7 @@ impl Panel {
         Self {
             offline,
             ticket: Arc::new(()),
+            revision: 0,
             files: None,
             query: String::new(),
             hits: SearchHits::default(),
@@ -156,6 +170,14 @@ impl Panel {
             opening: false,
             status: String::new(),
             local: None,
+        }
+    }
+
+    pub(in crate::app) fn dialog_key(&self, base: &str) -> String {
+        if self.revision == 0 {
+            base.to_owned()
+        } else {
+            format!("{base}-{}", self.revision)
         }
     }
 
@@ -403,8 +425,13 @@ impl LocalCopies {
         } else {
             "Back to saved files"
         };
-        let mut rows = vec![
-            KeyedView::new(
+        let mut rows = Vec::new();
+        if self
+            .selected
+            .as_ref()
+            .is_none_or(|selected| selected.edit.is_none())
+        {
+            rows.push(KeyedView::new(
                 "back",
                 Button::new()
                     .is_enabled(!opening)
@@ -412,14 +439,14 @@ impl LocalCopies {
                         context.callback(move |_| message(Action::BackFromLocal(ticket.clone()))),
                     )
                     .content(back),
-            ),
-            KeyedView::new(
-                "remote-path",
-                TextBlock::new()
-                    .text(&self.remote)
-                    .text_wrapping(TextWrapping::Wrap),
-            ),
-        ];
+            ));
+        }
+        rows.push(KeyedView::new(
+            "remote-path",
+            TextBlock::new()
+                .text(&self.remote)
+                .text_wrapping(TextWrapping::Wrap),
+        ));
         if offline {
             rows.push(KeyedView::new(
                 "ssh-destination",
@@ -429,6 +456,10 @@ impl LocalCopies {
             ));
         }
         if let Some(selected) = &self.selected {
+            if let Some(edit) = &selected.edit {
+                rows.extend(edit.rows(&self.ticket, opening, message, context));
+                return rows;
+            }
             if let Some(merge) = &selected.merge {
                 rows.extend(merge.rows(&self.ticket, opening, message, context));
                 return rows;
@@ -448,9 +479,23 @@ impl LocalCopies {
                             .on_click(context.callback(move |_| message(action.clone())))
                             .content("Restore to SSH…")
                     });
+            let edit_ticket = self.ticket.clone();
             rows.push(KeyedView::new(
                 "version",
-                TextBlock::new().text(&selected.label),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        TextBlock::new()
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .text(&selected.label),
+                        Button::new()
+                            .is_enabled(!opening && selected.review.is_some())
+                            .on_click(context.callback(move |_| {
+                                message(Action::Edit(edit_ticket.clone(), edit::Action::Start))
+                            }))
+                            .content("Edit copy…"),
+                    )),
             ));
             rows.push(KeyedView::new(
                 "local-options",
@@ -849,7 +894,17 @@ fn update_panel(
     context: &ComponentContext<TerminalApp>,
 ) {
     if let Action::Close(ticket) = &action {
-        current.take_if(|panel| Arc::ptr_eq(&panel.ticket, ticket));
+        if let Some(panel) = current
+            .as_mut()
+            .filter(|panel| Arc::ptr_eq(&panel.ticket, ticket))
+        {
+            if edit::reopen_after_close(panel) {
+                panel.revision += 1;
+                panel.ticket = Arc::new(());
+            } else {
+                *current = None;
+            }
+        }
         return;
     }
     let Some(panel) = current.as_mut() else {
@@ -910,11 +965,13 @@ fn update_panel(
             });
         }
         Action::BackFromLocal(ticket) if !panel.opening => {
-            if let Some(local) = panel
-                .local
-                .as_mut()
-                .filter(|local| Arc::ptr_eq(&local.ticket, &ticket))
-            {
+            if let Some(local) = panel.local.as_mut().filter(|local| {
+                Arc::ptr_eq(&local.ticket, &ticket)
+                    && local
+                        .selected
+                        .as_ref()
+                        .is_none_or(|selected| selected.edit.is_none())
+            }) {
                 if local.selected.take().is_none() {
                     panel.local = None;
                 }
@@ -944,11 +1001,12 @@ fn update_panel(
                         review: None,
                         comparison: None,
                         merge: None,
+                        edit: None,
                     });
                 }
                 LocalWork::Open | LocalWork::Save
                     if local.selected.as_ref().is_some_and(|selected| {
-                        selected.path == copy && selected.merge.is_none()
+                        selected.path == copy && selected.merge.is_none() && selected.edit.is_none()
                     }) => {}
                 _ => return,
             }
@@ -983,7 +1041,10 @@ fn update_panel(
                 return;
             };
             let Some(selected) = local.selected.as_mut().filter(|selected| {
-                selected.path == path && selected.review.is_some() && selected.merge.is_none()
+                selected.path == path
+                    && selected.review.is_some()
+                    && selected.merge.is_none()
+                    && selected.edit.is_none()
             }) else {
                 return;
             };
@@ -1026,6 +1087,11 @@ fn update_panel(
         Action::Merge(ticket, action) if !panel.opening => {
             merge::start(panel, ticket, action, message, context);
         }
+        Action::Edit(ticket, action) if !panel.opening => {
+            if edit::start(panel, ticket, action, message, context) {
+                *current = None;
+            }
+        }
         Action::LocalReady(ticket, result) => {
             let Some(local) = panel
                 .local
@@ -1035,6 +1101,13 @@ fn update_panel(
                 return;
             };
             panel.opening = false;
+            if let Some(edit) = local
+                .selected
+                .as_mut()
+                .and_then(|selected| selected.edit.as_mut())
+            {
+                edit.work_finished();
+            }
             match result {
                 Ok(LocalUpdate::Listed(catalog)) => {
                     local.catalog = Some(catalog);
@@ -1056,6 +1129,30 @@ fn update_panel(
                     panel.status.clear();
                 }
                 Ok(LocalUpdate::Merge(update)) => merge::finish(local, &mut panel.status, update),
+                Ok(LocalUpdate::Editing(source)) => {
+                    if let Some(selected) = &mut local.selected {
+                        selected.edit = Some(edit::State::new(source));
+                    }
+                    panel.status.clear();
+                }
+                Ok(LocalUpdate::NewVersion {
+                    path,
+                    label,
+                    catalog,
+                    review,
+                    saved,
+                }) => {
+                    local.selected = Some(LocalSelection {
+                        path: path.clone(),
+                        label,
+                        review: Some(review),
+                        comparison: None,
+                        merge: None,
+                        edit: None,
+                    });
+                    local.catalog = Some(catalog);
+                    panel.status = format!("{saved} to {}", path.display());
+                }
                 Ok(LocalUpdate::Opened) => {
                     panel.status = "Opened the local copy in VS Code.".into();
                 }
