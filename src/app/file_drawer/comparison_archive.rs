@@ -12,29 +12,31 @@ pub enum Action {
 }
 
 pub struct Review {
-    archive: ComparisonArchive,
+    pub(super) archive: ComparisonArchive,
     difference: Difference,
 }
 
 impl Review {
     fn open(path: &Path) -> Result<Arc<Self>> {
-        let archive = ComparisonArchive::open(path)?;
-        let difference = Difference::compare_files(archive.before().1, archive.after().1);
-        Ok(Arc::new(Self {
-            archive,
-            difference,
-        }))
+        ComparisonArchive::open(path).map(Self::new)
     }
 
-    fn view(&self, panel: &Panel, context: &ViewContext<TerminalApp>) -> View {
-        let ticket = panel.ticket.clone();
+    pub(super) fn new(archive: ComparisonArchive) -> Arc<Self> {
+        let difference = Difference::compare_files(archive.before().1, archive.after().1);
+        Arc::new(Self {
+            archive,
+            difference,
+        })
+    }
+
+    pub(super) fn contents(&self, identical: &str) -> View {
         let label = |text: &str| {
             TextBlock::new()
                 .text(text)
                 .text_wrapping(TextWrapping::Wrap)
         };
         let changes = if self.difference.changes.is_empty() {
-            label("The saved file snapshots are identical.").into()
+            label(identical).into()
         } else {
             ScrollViewer::new()
                 .max_height(350.0)
@@ -53,6 +55,13 @@ impl Review {
                 .max_lines(3)
                 .text_trimming(TextTrimming::CharacterEllipsis),
             changes,
+        ))
+    }
+
+    fn view(&self, panel: &Panel, context: &ViewContext<TerminalApp>) -> View {
+        let ticket = panel.ticket.clone();
+        StackPanel::new().spacing(6.0).children((
+            self.contents("The saved file snapshots are identical."),
             Button::new()
                 .horizontal_alignment(HorizontalAlignment::Left)
                 .is_enabled(!panel.saving)
@@ -60,10 +69,12 @@ impl Review {
                     Message::SavedFileComparison(Action::Export(ticket.clone()))
                 }))
                 .content("Save full differences…"),
-            panel
-                .status
-                .as_ref()
-                .map_or_else(View::empty, |status| label(status).into()),
+            panel.status.as_ref().map_or_else(View::empty, |status| {
+                TextBlock::new()
+                    .text(status)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into()
+            }),
         ))
     }
 }

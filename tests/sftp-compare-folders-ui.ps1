@@ -199,7 +199,42 @@ try {
         Find-Element 'No files with matching metadata fit the path filter.'
     }
     Set-Query 'SAME-METADATA'
-    Click 'Verify contents of same-metadata.txt'
+    Click 'Compare contents of same-metadata.txt'
+    Click 'Compare text'
+    $null = Wait-Until 'the live text diff reads both sides with matching metadata' {
+        $item = Find-Element 'Text differences'
+        if ($item) {
+            $contents = $item.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+            $contents.Contains('old') -and $contents.Contains('new')
+        }
+    }
+    $fileArchive = Join-Path $State 'folder file differences.w11diff'
+    Click ('Save reopenable comparison' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save reopenable file comparison'
+    Enter-OpenDialogPath $dialog $fileArchive
+    $null = Wait-Until 'confirm the file comparison archive' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the file comparison archive is saved' {
+        foreach ($label in Get-NativeTextLabels) {
+            $prefix = 'Saved comparison to '
+            if ($label.StartsWith($prefix) -and [FixtureDialog]::SameFile($fileArchive, $label.Substring($prefix.Length))) {
+                return $true
+            }
+        }
+    }
+    $fileComparison = [IO.File]::ReadAllText($fileArchive) | ConvertFrom-Json
+    if ($fileComparison.before.text -cne 'old' -or $fileComparison.after.text -cne 'new' -or
+        $fileComparison.before.label -cnotlike 'Live reference  test@127.0.0.1:* /shell directory/archive/same-metadata.txt' -or
+        $fileComparison.after.label -cnotlike 'Current remote file  test@127.0.0.1:* /shell directory/live/same-metadata.txt') {
+        throw 'The exported file comparison did not preserve both live text captures and source labels'
+    }
+    Click 'Back to comparison'
+    $null = Wait-Until 'return from text preserves the matching-file filter and query' {
+        $query = Find-Element 'Filter relative paths' $edit
+        $query -and $query.GetCurrentPattern($value).Current.Value -ceq 'SAME-METADATA' -and
+            (Find-Element '1 file with matching metadata')
+    }
+    Click 'Compare contents of same-metadata.txt'
+    Click 'Compare SHA-256'
     $null = Wait-Until 'SHA-256 finds different content despite matching metadata' {
         $relative = Find-Element 'Relative file path' $edit
         $relative -and $relative.GetCurrentPattern($value).Current.Value -ceq 'same-metadata.txt' -and
@@ -232,19 +267,19 @@ try {
     }
     Select-DifferenceType 'SHA-256: Contents differ'
     $null = Wait-Until 'the different-contents filter finds the verified mismatch' {
-        (Find-Element '1 paired file') -and (Find-Element 'Verify contents of same-metadata.txt' $button) -and
-            !(Find-Element 'Verify contents of same-other.txt' $button)
+        (Find-Element '1 paired file') -and (Find-Element 'Compare contents of same-metadata.txt' $button) -and
+            !(Find-Element 'Compare contents of same-other.txt' $button)
     }
     Select-DifferenceType 'SHA-256: Contents match'
     $null = Wait-Until 'the matching-contents filter finds the verified match' {
-        (Find-Element '1 paired file') -and (Find-Element 'Verify contents of same-other.txt' $button) -and
-            !(Find-Element 'Verify contents of same-metadata.txt' $button)
+        (Find-Element '1 paired file') -and (Find-Element 'Compare contents of same-other.txt' $button) -and
+            !(Find-Element 'Compare contents of same-metadata.txt' $button)
     }
     Set-Query 'SAME-'
     Select-DifferenceType 'SHA-256: Unchecked paired files'
     $null = Wait-Until 'an unsuccessful check remains in the filtered unchecked files' {
-        (Find-Element '1 paired file') -and (Find-Element 'Verify contents of same-missing.txt' $button) -and
-            !(Find-Element 'Verify contents of same-other.txt' $button)
+        (Find-Element '1 paired file') -and (Find-Element 'Compare contents of same-missing.txt' $button) -and
+            !(Find-Element 'Compare contents of same-other.txt' $button)
     }
     Set-Query ''
     [IO.File]::WriteAllBytes($missing, [Text.Encoding]::ASCII.GetBytes('same'))
@@ -363,9 +398,9 @@ try {
             }
         }
     }
-    if ((Find-Element ('Verify file contents' + [char]0x2026) $button) -or
+    if ((Find-Element ('Compare file contents' + [char]0x2026) $button) -or
         (Find-Element ('Verify files on this page' + [char]0x2026) $button) -or
-        (Find-Element 'Verify contents of nested/data.txt' $button)) {
+        (Find-Element 'Compare contents of nested/data.txt' $button)) {
         throw 'The saved metadata reference offered to verify current bytes as historical contents'
     }
     if (@([IO.File]::ReadAllLines($listingTrace) -like "OPENDIR $reference*").Count -ne $referenceScans.Count) {

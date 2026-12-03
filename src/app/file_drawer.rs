@@ -710,6 +710,7 @@ enum Step {
     FolderReport(u64),
     RevealCompared(u64, u64),
     VerifyCompared(u64),
+    ReadComparedText(u64),
     Permissions(u64, u32),
     MoveDestination(u64, u64),
     FolderBatch(folder_batch::Batch),
@@ -2958,7 +2959,7 @@ impl FileDrawer {
                     self.folder_report
                         .as_ref()
                         .map(|panel| panel.cancel.clone())
-                } else if matches!(step, Step::VerifyCompared(_)) {
+                } else if matches!(step, Step::VerifyCompared(_) | Step::ReadComparedText(_)) {
                     self.comparison_verification_cancel()
                 } else if move_picker {
                     self.dialog
@@ -3128,6 +3129,9 @@ impl FileDrawer {
                 if let Some(operation) = self.finish_compared_verification(serial, reply) {
                     self.queue_compared_verification(id, session, serial, operation, context);
                 }
+            }
+            (Step::ReadComparedText(serial), reply) => {
+                self.prepare_compared_text(id, session, serial, reply, context);
             }
             (Step::OpenLinkTarget(serial), reply) => {
                 self.finish_link_target(id, serial, reply, context)
@@ -3771,6 +3775,15 @@ impl TerminalApp {
                 | EditorWorkReady(..)
                 | PreviewSnapshotSaved(..)
                 | FolderReferenceArchive(_, _, folder_report::archive::Action::Finished(..))
+                | FolderReport(
+                    _,
+                    _,
+                    _,
+                    folder_report::Action::Text(
+                        folder_report::text::Action::Prepared(..)
+                            | folder_report::text::Action::Exported(..)
+                    )
+                )
                 | RecentCopies(
                     _,
                     _,
@@ -4227,6 +4240,13 @@ impl TerminalApp {
                     {
                         files
                             .queue_compared_verification(pane, session, serial, operation, context);
+                    }
+                }
+                FolderReport(_, _, serial, folder_report::Action::Text(action)) => {
+                    if may_open_dialog
+                        || !matches!(&action, folder_report::text::Action::Export(..))
+                    {
+                        files.compared_text_action(pane, serial, action, context);
                     }
                 }
                 FolderReport(_, _, serial, folder_report::Action::Reveal { revision, row }) => {

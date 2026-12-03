@@ -1,6 +1,35 @@
 use super::*;
 use crate::app::text_diff::write_file_changes;
 use std::io::{BufWriter, Write};
+use w11term::sftp::ComparisonArchive;
+
+#[derive(Clone, Copy)]
+pub enum Format {
+    TextReport,
+    Archive,
+}
+
+pub(super) fn save_snapshots(
+    owner: usize,
+    format: Format,
+    before: (&str, &str),
+    after: (&str, &str),
+) -> Result<Option<PathBuf>> {
+    match format {
+        Format::TextReport => save(owner, |output| write_preview_report(output, before, after)),
+        Format::Archive => {
+            let archive = ComparisonArchive::new(
+                (before.0.into(), before.1.into()),
+                (after.0.into(), after.1.into()),
+            )?;
+            save_as(
+                owner,
+                file_picker::Purpose::FileComparisonArchive { save: true },
+                |output| archive.write(output),
+            )
+        }
+    }
+}
 
 pub(super) fn save(
     owner: usize,

@@ -1,4 +1,5 @@
 use super::*;
+use std::fs::File;
 use upload_directory::{Source, open_child, source_root};
 
 pub const FILE_VERIFICATION_LIMIT: u64 = 32 * 1024 * 1024;
@@ -7,6 +8,12 @@ pub const FILE_VERIFICATION_LIMIT: u64 = 32 * 1024 * 1024;
 pub struct VerifiedFolderFile {
     pub reference_sha256: String,
     pub current_sha256: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ComparedFolderText {
+    pub reference: String,
+    pub current: String,
 }
 
 impl VerifiedFolderFile {
@@ -24,7 +31,11 @@ pub fn valid_comparison_file_path(path: &str) -> bool {
         })
 }
 
-fn hash_windows_reference(root: &Path, relative: &str, cancel: &TransferCancel) -> Result<String> {
+fn open_windows_reference(
+    root: &Path,
+    relative: &str,
+    cancel: &TransferCancel,
+) -> Result<(File, u64)> {
     ensure!(!cancel.is_cancelled(), "File comparison cancelled");
     let (parent, name) = relative.rsplit_once('/').unwrap_or(("", relative));
     let mut directory = source_root(root)?;
@@ -38,7 +49,16 @@ fn hash_windows_reference(root: &Path, relative: &str, cancel: &TransferCancel) 
     let Source::File(file, size) = open_child(&directory, name)? else {
         bail!("The Windows reference is no longer a regular file");
     };
-    checksum::hash_local_handle(file, size, Some(FILE_VERIFICATION_LIMIT), cancel)
+    Ok((file, size))
+}
+
+fn compared_remote_path(root: &str, relative: &str) -> Result<String> {
+    let path = format!("{}/{}", root.trim_end_matches('/'), relative);
+    ensure!(
+        root.starts_with('/') && path.len() <= find::MAX_PATH_BYTES,
+        "The remote file path is invalid or too long"
+    );
+    Ok(path)
 }
 
 impl Engine {
@@ -48,11 +68,7 @@ impl Engine {
         relative: &str,
         cancel: Option<&TransferCancel>,
     ) -> Result<String> {
-        let path = format!("{}/{}", root.trim_end_matches('/'), relative);
-        ensure!(
-            root.starts_with('/') && path.len() <= find::MAX_PATH_BYTES,
-            "The remote file path is invalid or too long"
-        );
+        let path = compared_remote_path(root, relative)?;
         let reply = self
             .remote_sha256(&path, Some(FILE_VERIFICATION_LIMIT), cancel, true)
             .await?;
@@ -84,7 +100,8 @@ impl Engine {
                 let relative = relative.to_owned();
                 let cancel = cancel.cloned().unwrap_or_default();
                 tokio::task::spawn_blocking(move || {
-                    hash_windows_reference(&root, &relative, &cancel)
+                    let (file, size) = open_windows_reference(&root, &relative, &cancel)?;
+                    checksum::hash_local_handle(file, size, Some(FILE_VERIFICATION_LIMIT), &cancel)
                 })
                 .await?
             }
@@ -98,5 +115,42 @@ impl Engine {
             reference_sha256,
             current_sha256,
         })
+    }
+
+    pub(in crate::sftp) async fn read_compared_folder_text(
+        &self,
+        reference_root: &str,
+        reference_origin: FolderOrigin,
+        current_root: &str,
+        relative: &str,
+        cancel: Option<&TransferCancel>,
+    ) -> Result<ComparedFolderText> {
+        ensure!(
+            valid_comparison_file_path(relative),
+            "Enter a relative file path from the comparison"
+        );
+        let current_path = compared_remote_path(current_root, relative)?;
+        let reference = match reference_origin {
+            FolderOrigin::Remote => {
+                let path = compared_remote_path(reference_root, relative)?;
+                self.read_scoped_preview_text(&path, cancel).await
+            }
+            FolderOrigin::Windows => {
+                let root = PathBuf::from(reference_root);
+                let relative = relative.to_owned();
+                let cancel = cancel.cloned().unwrap_or_default();
+                tokio::task::spawn_blocking(move || {
+                    let (file, size) = open_windows_reference(&root, &relative, &cancel)?;
+                    text_preview::preview_local_handle(file, size, &cancel)
+                })
+                .await?
+            }
+        }
+        .context("Could not read the live reference file")?;
+        let current = self
+            .read_scoped_preview_text(&current_path, cancel)
+            .await
+            .context("Could not read the current remote file")?;
+        Ok(ComparedFolderText { reference, current })
     }
 }

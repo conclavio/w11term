@@ -24,10 +24,25 @@ pub fn local_preview_text(path: &Path, cancel: &TransferCancel) -> Result<String
     decode_preview_text(bytes)
 }
 
+pub(super) fn preview_local_handle(
+    file: std::fs::File,
+    size: u64,
+    cancel: &TransferCancel,
+) -> Result<String> {
+    check_preview_cancel(Some(cancel), "Text comparison")?;
+    let bytes = read_local_handle(file, size, &TEXT)?;
+    check_preview_cancel(Some(cancel), "Text comparison")?;
+    decode_preview_text(bytes)
+}
+
 pub(super) fn read_local_bytes(path: &Path, limit: &PreviewLimit) -> Result<Vec<u8>> {
     let Source::File(file, size) = open_source(path, FILE_READ_DATA, FILE_SHARE_READ)? else {
         bail!("{} requires a regular local file", limit.name);
     };
+    read_local_handle(file, size, limit)
+}
+
+fn read_local_handle(file: std::fs::File, size: u64, limit: &PreviewLimit) -> Result<Vec<u8>> {
     limit.check_size(Some(size))?;
     let mut bytes = Vec::with_capacity(size as usize);
     file.take(limit.bytes + 1)
@@ -64,8 +79,36 @@ impl Engine {
         cancel: Option<&TransferCancel>,
         limit: &PreviewLimit,
     ) -> Result<Vec<u8>> {
-        let (handle, _) = self
-            .open_preview_file(path, limit.name, Some(limit), cancel)
+        self.read_preview_bytes_with_scope(path, cancel, limit, false)
+            .await
+    }
+
+    pub(super) async fn read_scoped_preview_text(
+        &self,
+        path: &str,
+        cancel: Option<&TransferCancel>,
+    ) -> Result<String> {
+        let bytes = self
+            .read_preview_bytes_with_scope(path, cancel, &TEXT, true)
+            .await?;
+        decode_preview_text(bytes)
+    }
+
+    async fn read_preview_bytes_with_scope(
+        &self,
+        path: &str,
+        cancel: Option<&TransferCancel>,
+        limit: &PreviewLimit,
+        require_canonical_parent: bool,
+    ) -> Result<Vec<u8>> {
+        let (handle, opened_size) = self
+            .open_preview_file_with_scope(
+                path,
+                limit.name,
+                Some(limit),
+                cancel,
+                require_canonical_parent,
+            )
             .await?;
         let mut bytes = Vec::new();
         let read = self
@@ -82,6 +125,18 @@ impl Engine {
         self.raw.close(handle).await?;
         check_preview_cancel(cancel, limit.name)?;
         read?;
+        if require_canonical_parent {
+            let final_size = self
+                .check_preview_entry(path, limit.name, Some(limit), true)
+                .await?;
+            ensure!(
+                [opened_size, final_size]
+                    .into_iter()
+                    .flatten()
+                    .all(|size| size == bytes.len() as u64),
+                "The compared file changed size while reading"
+            );
+        }
         Ok(bytes)
     }
 
@@ -92,6 +147,18 @@ impl Engine {
         limit: Option<&PreviewLimit>,
         cancel: Option<&TransferCancel>,
     ) -> Result<(String, Option<u64>)> {
+        self.open_preview_file_with_scope(path, name, limit, cancel, false)
+            .await
+    }
+
+    async fn open_preview_file_with_scope(
+        &self,
+        path: &str,
+        name: &str,
+        limit: Option<&PreviewLimit>,
+        cancel: Option<&TransferCancel>,
+        require_canonical_parent: bool,
+    ) -> Result<(String, Option<u64>)> {
         ensure!(
             path.starts_with('/')
                 && !path.contains('\0')
@@ -99,7 +166,8 @@ impl Engine {
             "{name} requires an absolute remote file path"
         );
         check_preview_cancel(cancel, name)?;
-        self.check_preview_entry(path, name, limit).await?;
+        self.check_preview_entry(path, name, limit, require_canonical_parent)
+            .await?;
         check_preview_cancel(cancel, name)?;
         let handle = self
             .raw
@@ -110,7 +178,9 @@ impl Engine {
             check_preview_cancel(cancel, name)?;
             // SFTP v3 has no no-follow OPEN. Recheck the directory entry and
             // verify the opened handle's type when its server supplies one.
-            let path_size = self.check_preview_entry(path, name, limit).await?;
+            let path_size = self
+                .check_preview_entry(path, name, limit, require_canonical_parent)
+                .await?;
             let size = match self.raw.fstat(&handle).await {
                 Ok(reply) => {
                     if let Some(mode) = reply.attrs.permissions
@@ -154,7 +224,11 @@ impl Engine {
         path: &str,
         name: &str,
         limit: Option<&PreviewLimit>,
+        require_canonical_parent: bool,
     ) -> Result<Option<u64>> {
+        if require_canonical_parent {
+            self.checked_source_folder(path).await?;
+        }
         let attrs = self.raw.lstat(path).await?.attrs;
         ensure!(
             EntryKind::from_permissions(attrs.permissions) == Some(EntryKind::File),

@@ -60,9 +60,9 @@ pub use log_snapshot::{LogChange, LogOutput, LogReport, LogVersion};
 mod find;
 mod folder_comparison;
 pub use folder_comparison::{
-    FILE_VERIFICATION_LIMIT, FolderChange, FolderComparison, FolderDifference, FolderEntry,
-    FolderInventory, FolderMatchedFile, FolderOrigin, FolderReferenceSource, VerifiedFolderFile,
-    capture_local_folder, open_folder_reference, valid_comparison_file_path,
+    ComparedFolderText, FILE_VERIFICATION_LIMIT, FolderChange, FolderComparison, FolderDifference,
+    FolderEntry, FolderInventory, FolderMatchedFile, FolderOrigin, FolderReferenceSource,
+    VerifiedFolderFile, capture_local_folder, open_folder_reference, valid_comparison_file_path,
     write_folder_reference,
 };
 mod image_preview;
@@ -498,6 +498,12 @@ pub enum Operation {
     },
     #[serde(skip)]
     VerifyComparedFile {
+        reference_root: String,
+        reference_origin: FolderOrigin,
+        current_root: String,
+        relative: String,
+    },
+    ReadComparedFolderText {
         reference_root: String,
         reference_origin: FolderOrigin,
         current_root: String,
@@ -1000,6 +1006,9 @@ pub(crate) async fn run(
                 Operation::VerifyComparedFile { .. } => {
                     Some("Missing SSH connection for file comparison")
                 }
+                Operation::ReadComparedFolderText { .. } => {
+                    Some("Missing SSH connection for the file text comparison")
+                }
                 Operation::OpenLinkTarget { .. } => {
                     Some("Missing SSH connection for opening the link target")
                 }
@@ -1197,6 +1206,9 @@ pub(crate) async fn run(
                 }
                 Operation::VerifyComparedFile { .. } => {
                     JobStage::Checking("File comparison did not finish")
+                }
+                Operation::ReadComparedFolderText { .. } => {
+                    JobStage::Checking("File text comparison did not finish")
                 }
                 Operation::GetDir { .. } | Operation::GetSearch { .. } => {
                     JobStage::DirectoryDownload {
@@ -2067,6 +2079,21 @@ impl Engine {
                 relative,
             } => serde_json::to_value(
                 self.verify_compared_file(
+                    &reference_root,
+                    reference_origin,
+                    &current_root,
+                    &relative,
+                    cancel,
+                )
+                .await?,
+            )?,
+            ReadComparedFolderText {
+                reference_root,
+                reference_origin,
+                current_root,
+                relative,
+            } => serde_json::to_value(
+                self.read_compared_folder_text(
                     &reference_root,
                     reference_origin,
                     &current_root,

@@ -6,6 +6,7 @@ pub(super) mod archive;
 mod comparison;
 mod export;
 mod reveal;
+pub(super) mod text;
 mod verify;
 pub(super) use reveal::Listing as ComparedListing;
 
@@ -19,6 +20,7 @@ pub enum Action {
     Browse(comparison::Action),
     Reveal { revision: u64, row: comparison::Row },
     Verify(verify::Action),
+    Text(text::Action),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -333,7 +335,7 @@ impl Panel {
                                     message(Action::Verify(verify::Action::Open))
                                 }),
                             )
-                            .content("Verify file contents…"),
+                            .content("Compare file contents…"),
                     ));
                 }
             }
@@ -620,7 +622,7 @@ impl FileDrawer {
             if matches!(
                 self.pending.as_ref().map(|pending| &pending.step),
                 Some(Step::FolderReport(_) | Step::RevealCompared(..))
-                    | Some(Step::VerifyCompared(_))
+                    | Some(Step::VerifyCompared(_) | Step::ReadComparedText(_))
             ) {
                 self.pending.take();
             }

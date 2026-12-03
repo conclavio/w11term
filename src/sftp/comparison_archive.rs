@@ -4,12 +4,12 @@ use std::io::Write;
 
 const FORMAT: &str = "w11term-file-comparison";
 const VERSION: u32 = 1;
-const MAX_LABEL_BYTES: usize = 64 * 1024;
+const MAX_LABEL_BYTES: usize = 128 * 1024;
 // JSON can expand each byte by a factor of six when escaping a control character.
 const LIMIT: PreviewLimit = PreviewLimit {
-    bytes: 4 * 1024 * 1024,
+    bytes: 5 * 1024 * 1024,
     name: "File comparison",
-    limit: "the 4 MiB file comparison limit",
+    limit: "the 5 MiB file comparison limit",
 };
 
 /// Two captured text previews and their display labels in a self-contained file.
@@ -149,7 +149,7 @@ mod tests {
             ComparisonArchive::open(&path)
                 .unwrap_err()
                 .to_string()
-                .contains("4 MiB")
+                .contains("5 MiB")
         );
         Ok(())
     }

@@ -6237,11 +6237,13 @@ async fn native_sftp_compares_two_folders_against_captured_metadata() {
             "OPEN /shell directory/live/same-metadata.txt",
             "OPEN /shell directory/archive/same-metadata.txt",
             "OPEN /shell directory/live/same-metadata.txt",
+            "OPEN /shell directory/archive/same-metadata.txt",
+            "OPEN /shell directory/live/same-metadata.txt",
             "OPEN /shell directory/archive/same-missing.txt",
             "OPEN /shell directory/archive/same-other.txt",
             "OPEN /shell directory/live/same-other.txt",
         ],
-        "only explicit verification read file data"
+        "only explicit text comparison and SHA-256 verification read file data"
     );
     let scans = fs::read_to_string(listing).unwrap();
     assert!(
@@ -6297,9 +6299,14 @@ async fn native_sftp_compares_a_windows_folder_with_the_remote_listing() {
     )
     .unwrap();
     drive_mixed_gui("sftp-compare-windows-folder-ui.ps1", &ssh, state.path());
-    assert!(
-        fs::read(trace).unwrap().is_empty(),
-        "comparison opened remote files"
+    let reads = fs::read_to_string(trace).unwrap();
+    assert_eq!(
+        reads
+            .lines()
+            .filter(|line| line.starts_with("OPEN "))
+            .collect::<Vec<_>>(),
+        ["OPEN /shell directory/nested/config.txt"],
+        "only the explicit text comparison opened remote files"
     );
     assert!(
         !fs::read_to_string(listing)

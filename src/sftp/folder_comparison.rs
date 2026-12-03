@@ -13,7 +13,9 @@ mod local;
 mod verify;
 pub use archive::{FolderReferenceSource, open_folder_reference, write_folder_reference};
 pub use local::capture_local_folder;
-pub use verify::{FILE_VERIFICATION_LIMIT, VerifiedFolderFile, valid_comparison_file_path};
+pub use verify::{
+    ComparedFolderText, FILE_VERIFICATION_LIMIT, VerifiedFolderFile, valid_comparison_file_path,
+};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub enum FolderOrigin {

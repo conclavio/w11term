@@ -446,7 +446,7 @@ impl Browser {
                         });
                         let verify = (can_verify && item.can_verify()).then(|| {
                             Button::new()
-                                .automation_name(format!("Verify contents of {}", item.path))
+                                .automation_name(format!("Compare contents of {}", item.path))
                                 .is_enabled(reveal_enabled)
                                 .on_click(context.callback(move |_| {
                                     message(super::Action::Verify(super::verify::Action::Row {
@@ -454,7 +454,7 @@ impl Browser {
                                         row,
                                     }))
                                 }))
-                                .content("Verify contents")
+                                .content("Compare contents…")
                         });
                         let check = checks.get(item.path);
                         Some(result_row(item, reveal, verify, check))

@@ -605,9 +605,9 @@ Choose **Save comparison as JSON…** to write the captured report to a file. Th
 
 Choose **Show in drawer** beside a difference with a current remote entry to open its containing folder and select it. The drawer selects symbolic links themselves. If the entry is gone or its type or containing path has changed, the comparison stays open so you can scan again. When the action opens a subfolder, **Back** returns to the folder you compared.
 
-Choose **Verify file contents…** and enter an exact relative path from the reference to compare the live files by SHA-256. This works with a Windows or remote reference and can find byte changes even when the file size and modification time match. Each file may be up to 32 MiB. The result describes the bytes read during verification, independently of the captured metadata report.
+Choose **Compare contents…** on a paired file, or use **Compare file contents…** and enter its exact relative path. **Compare text** reads both live files and shows their line differences. Each file can be up to 256 KiB of UTF-8 text. Save the full differences as text or keep both snapshots in a reopenable `.w11diff` file. **Compare SHA-256** can find byte changes even when the file size and modification time match. Each file may be up to 32 MiB for that check. Both actions accept live Windows and remote references.
 
-Select **Files with matching metadata** in the comparison filter to browse regular files with equal reported size and modification time. Use **Verify contents** on any row with regular files on both sides to start a SHA-256 check for that exact path. **Back to comparison** restores the filter and page.
+Select **Files with matching metadata** in the comparison filter to browse regular files with equal reported size and modification time. **Back to comparison** restores the filter and page after a per-file comparison.
 
 The comparison remembers the last completed SHA-256 check for each path until you choose **Compare again** or close the report. The JSON export lists those checks separately from the metadata differences, with both digests, a result, and the completion time in Unix seconds.
 
