@@ -2,8 +2,9 @@ use super::*;
 use crate::sftp::folder_check::{CheckResult, RequiredSha256, Status};
 use tokio::{sync::Semaphore, task::JoinSet};
 
-const MAX_TARGETS: usize = 16;
+pub const SFTP_DEPLOYMENT_MAX_TARGETS: usize = crate::sftp::DEPLOYMENT_TARGET_LIMIT;
 const PARALLEL_CHECKS: usize = 3;
+const MAX_REVIEW_FINDINGS: usize = 64;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -19,17 +20,21 @@ pub struct SftpRosterSnapshot {
     pub members: Vec<SftpRosterMember>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SftpRosterMember {
     pub pane: NonZeroU64,
     pub connection_generation: Option<NonZeroU64>,
+    pub label: String,
 }
 
 #[derive(Serialize)]
-struct RosterSource {
-    window_id: NonZeroU64,
-    tab_id: NonZeroU64,
-    label: String,
+pub struct SftpDeploymentBatch {
+    format: &'static str,
+    schema_version: u8,
+    pub status: Status,
+    reference: Value,
+    pub policy: String,
+    pub targets: Vec<SftpDeploymentTarget>,
 }
 
 struct CancelBatch(TransferCancel);
@@ -47,33 +52,67 @@ struct Batch {
     deadline: Instant,
     parallel: Semaphore,
     cancel: TransferCancel,
+    retain_findings: bool,
+}
+
+enum Targets {
+    Panes(Vec<SftpFolderSelection>),
+    Roster {
+        members: Vec<SftpRosterMember>,
+        path: String,
+        retain_findings: bool,
+    },
 }
 
 #[derive(Serialize)]
-struct TargetResult {
-    pane: NonZeroU64,
+pub struct SftpDeploymentTarget {
+    pub pane: NonZeroU64,
     path: String,
     requested_generation: Option<NonZeroU64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     current: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    check: Option<CheckSummary>,
+    pub check: Option<SftpDeploymentSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    report_path: Option<PathBuf>,
+    pub report_path: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
+    pub error: Option<String>,
 }
 
 #[derive(Serialize)]
-struct CheckSummary {
-    status: Status,
+pub struct SftpDeploymentSummary {
+    pub status: Status,
     scope_covered: bool,
     observed_paths: usize,
-    changed_path_count: usize,
+    pub changed_path_count: usize,
     source_issue_count: usize,
     needs_inspection_count: usize,
     unobserved_prefix_count: usize,
     required_sha256: DigestCounts,
+    #[serde(skip)]
+    pub findings: Option<SftpDeploymentFindings>,
+}
+
+pub struct SftpDeploymentFindings {
+    pub summary: String,
+    pub lines: Vec<String>,
+    pub has_more: bool,
+}
+
+impl SftpDeploymentFindings {
+    fn capture(check: &CheckResult<'_>) -> Self {
+        let mut lines = check
+            .finding_lines()
+            .take(MAX_REVIEW_FINDINGS + 1)
+            .collect::<Vec<_>>();
+        let has_more = lines.len() > MAX_REVIEW_FINDINGS;
+        lines.truncate(MAX_REVIEW_FINDINGS);
+        Self {
+            summary: check.summary_line(),
+            lines,
+            has_more,
+        }
+    }
 }
 
 #[derive(Default, Serialize)]
@@ -84,8 +123,8 @@ struct DigestCounts {
     missing: usize,
 }
 
-impl From<CheckResult<'_>> for CheckSummary {
-    fn from(check: CheckResult<'_>) -> Self {
+impl SftpDeploymentSummary {
+    fn new(check: CheckResult<'_>, retain_findings: bool) -> Self {
         let mut digests = DigestCounts::default();
         for result in check.required_sha256.values() {
             *match result {
@@ -96,6 +135,7 @@ impl From<CheckResult<'_>> for CheckSummary {
             } += 1;
         }
         Self {
+            findings: retain_findings.then(|| SftpDeploymentFindings::capture(&check)),
             status: check.status,
             scope_covered: check.scope_covered,
             observed_paths: check.observed_paths,
@@ -127,31 +167,48 @@ impl Registry {
             .context("Timed out reading the SSH deployment roster")?
             .context("The SSH group window closed during roster selection")?
             .map_err(anyhow::Error::msg)?;
-        ensure!(
-            !snapshot.members.is_empty(),
-            "No checked, shown SSH hosts in this group"
-        );
-        let targets = snapshot
-            .members
-            .into_iter()
-            .map(|member| SftpFolderSelection {
-                pane: member.pane,
-                path: roster.path.clone(),
-                connection_generation: member.connection_generation,
-            })
-            .collect();
-        let source = RosterSource {
-            window_id: roster.window_id,
-            tab_id: roster.tab_id,
-            label: snapshot.label,
-        };
+        let batch = self
+            .check_deployments(
+                reference_file,
+                policy_file,
+                Targets::Roster {
+                    members: snapshot.members,
+                    path: roster.path,
+                    retain_findings: false,
+                },
+                timeout_seconds,
+                report_directory,
+            )
+            .await?;
+        let mut result = json!(batch);
+        result["roster"] = json!({
+            "window_id": roster.window_id,
+            "tab_id": roster.tab_id,
+            "label": snapshot.label,
+        });
+        Ok(result)
+    }
+
+    /// Check the original connections of a reviewed SSH roster.
+    pub async fn check_selected_sftp_deployments(
+        &self,
+        reference_file: PathBuf,
+        policy_file: PathBuf,
+        members: Vec<SftpRosterMember>,
+        root: String,
+        timeout_seconds: u64,
+        report_directory: Option<PathBuf>,
+    ) -> Result<SftpDeploymentBatch> {
         self.check_deployments(
             reference_file,
             policy_file,
-            targets,
+            Targets::Roster {
+                members,
+                path: root,
+                retain_findings: true,
+            },
             timeout_seconds,
             report_directory,
-            Some(source),
         )
         .await
     }
@@ -167,26 +224,47 @@ impl Registry {
         self.check_deployments(
             reference_file,
             policy_file,
-            targets,
+            Targets::Panes(targets),
             timeout_seconds,
             report_directory,
-            None,
         )
         .await
+        .map(|batch| json!(batch))
     }
 
     async fn check_deployments(
         &self,
         reference_file: PathBuf,
         policy_file: PathBuf,
-        targets: Vec<SftpFolderSelection>,
+        selection: Targets,
         timeout_seconds: u64,
         report_directory: Option<PathBuf>,
-        roster: Option<RosterSource>,
-    ) -> Result<Value> {
+    ) -> Result<SftpDeploymentBatch> {
+        let (targets, pinned, retain_findings) = match selection {
+            Targets::Panes(targets) => (targets, false, false),
+            Targets::Roster {
+                members,
+                path,
+                retain_findings,
+            } => {
+                ensure!(
+                    !members.is_empty(),
+                    "No checked, shown SSH hosts in this group"
+                );
+                let targets = members
+                    .into_iter()
+                    .map(|member| SftpFolderSelection {
+                        pane: member.pane,
+                        path: path.clone(),
+                        connection_generation: member.connection_generation,
+                    })
+                    .collect();
+                (targets, true, retain_findings)
+            }
+        };
         ensure!(
-            (1..=MAX_TARGETS).contains(&targets.len()),
-            "Choose 1 to {MAX_TARGETS} deployment panes"
+            (1..=SFTP_DEPLOYMENT_MAX_TARGETS).contains(&targets.len()),
+            "Choose 1 to {SFTP_DEPLOYMENT_MAX_TARGETS} deployment panes"
         );
         let panes: BTreeSet<_> = targets.iter().map(|target| target.pane).collect();
         ensure!(
@@ -204,6 +282,7 @@ impl Registry {
             deadline,
             parallel: Semaphore::new(PARALLEL_CHECKS),
             cancel: cancel.0.clone(),
+            retain_findings,
         });
 
         // Request every pane's generation before any worker starts scanning a folder.
@@ -211,7 +290,7 @@ impl Registry {
             .into_iter()
             .zip(destinations)
             .map(|(target, path)| {
-                let probe = if roster.is_some() && target.connection_generation.is_none() {
+                let probe = if pinned && target.connection_generation.is_none() {
                     Err(anyhow::anyhow!(
                         "The selected SSH pane was disconnected when the roster was read"
                     ))
@@ -250,18 +329,18 @@ impl Registry {
         } else {
             Status::Inconclusive
         };
-        let mut result = json!({
-            "format": "w11term-sftp-deployment-batch",
-            "schema_version": 1,
-            "status": status,
-            "reference": batch.reference.receipt,
-            "policy": batch.policy.name(),
-            "targets": targets,
-        });
-        if let Some(roster) = roster {
-            result["roster"] = json!(roster);
+        let mut reference = batch.reference.receipt.clone();
+        if let Some(digest) = &batch.reference.archive_sha256 {
+            reference["archive_sha256"] = json!(digest);
         }
-        Ok(result)
+        Ok(SftpDeploymentBatch {
+            format: "w11term-sftp-deployment-batch",
+            schema_version: 1,
+            status,
+            reference,
+            policy: batch.policy.name().to_owned(),
+            targets,
+        })
     }
 }
 
@@ -271,8 +350,8 @@ impl Batch {
         target: SftpFolderSelection,
         path: Option<PathBuf>,
         probe: Result<FolderProbe>,
-    ) -> TargetResult {
-        let mut row = TargetResult {
+    ) -> SftpDeploymentTarget {
+        let mut row = SftpDeploymentTarget {
             pane: target.pane,
             path: target.path,
             requested_generation: target.connection_generation,
@@ -310,14 +389,17 @@ impl Batch {
         after: FolderInventory,
         current: LiveFolder,
         path: Option<PathBuf>,
-    ) -> Result<(CheckSummary, Result<Option<PathBuf>>)> {
+    ) -> Result<(SftpDeploymentSummary, Result<Option<PathBuf>>)> {
         let mut report = build_report(
             &self.reference.inventory,
             self.reference.destination.clone(),
             after,
             current,
         )?;
-        let check = evaluate(&report, &self.policy.criteria).into();
+        let check = SftpDeploymentSummary::new(
+            evaluate(&report, &self.policy.criteria),
+            self.retain_findings,
+        );
         let saved = path
             .map(|path| {
                 ensure!(

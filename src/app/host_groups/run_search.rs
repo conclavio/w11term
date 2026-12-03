@@ -24,6 +24,7 @@ impl HostGroup {
             && !self.saved.reuse.is_open()
             && !self.prompt_setup.is_open()
             && !self.transfer.is_open()
+            && !self.deployment.is_open()
             && !self.environment.is_open()
     }
 

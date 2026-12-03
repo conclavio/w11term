@@ -1421,6 +1421,43 @@ Direct pipe clients can use `"verb":"check-sftp-deployments"` with `reference_fi
 
 For an SSH group, use `"verb":"check-ssh-group-deployments"` with a `roster` object containing `window_id`, `tab_id`, and the shared SFTP folder `path` in place of `targets`. The batch reply includes `result.roster` with those window and tab IDs and the group's `label`.
 
+### Reuse deployment check settings
+
+Save the local baseline and policy paths, remote folder, and timeout together. Both `check-sftp-deployment` and `check-sftp-deployments` accept `--settings PATH` in place of `--reference-file`, `--policy`, `--current-root`, and `--timeout`. Choose the live panes or roster and any evidence output on each invocation.
+
+```powershell
+w11term-cli save-sftp-deployment-settings --reference-file .\known-good.w11folder --policy .\deployment-policy.json --current-root /opt/releases/current --timeout 90 --output-file .\rollout-settings.json
+w11term-cli --pid 12345 check-sftp-deployments --settings .\rollout-settings.json --window 1 --tab 9 --report-directory .\rollout-evidence
+```
+
+The versioned JSON file resolves relative baseline and policy paths from its own directory. The writer uses relative paths for inputs under that directory and keeps other inputs absolute. Use the SSH group review's **Deployment settings** menu to load or save the same format. Loading fills the review for the currently selected hosts. Choose **Run deployment check** to start.
+
+### Share deployment batch evidence
+
+Use `--evidence-bundle ZIP` on `check-sftp-deployments` to save the batch as one portable ZIP. The manifest records the ordered outcomes, including panes that could not be checked. The archive contains the original comparison report for each captured pane. The destination must be new. Choose either `--evidence-bundle` or `--report-directory` for a run.
+
+```powershell
+w11term-cli --pid 12345 check-sftp-deployments --settings .\rollout-settings.json --window 1 --tab 9 --evidence-bundle .\rollout.zip
+w11term-cli summarize-sftp-deployment-evidence .\rollout.zip
+w11term-cli extract-sftp-deployment-report .\rollout.zip --pane 9 --output-file .\pane-9.json
+```
+
+The summary verifies every bundled report's SHA-256 and replays its recorded policy and outcome. It exits 0 when verification succeeds and reports the original batch status in JSON. Extraction verifies the selected report before writing it to a new local file. The live batch retains its normal exit codes. A ZIP publication error appears as `result.evidence_bundle_error` and changes an otherwise successful exit to 1.
+
+In the SSH group deployment review, select **Evidence output → Choose evidence ZIP…** before running the check. Once the archive is saved, choose **Open evidence ZIP** in the results. For an existing archive, choose **Open deployment evidence…** in the command palette. The viewer verifies the bundle before showing its target outcomes in the original order and the completion time in your Windows time zone. Open a pane's captured report to see its findings with the recorded policy, then return to the batch summary. The viewer works offline and reads reports directly from the ZIP.
+
+### Compare saved deployment runs
+
+In the command palette, choose **Compare deployment evidence…** and select the before ZIP followed by the after ZIP. The comparison shows each run's completion time in your Windows time zone. **Changes only** hides matching verified results by default. Open a target's report from either run to review its recorded policy and file details offline.
+
+```powershell
+w11term-cli compare-sftp-deployment-evidence .\before.zip .\after.zip --changes-only --format text
+```
+
+The comparison verifies the reports in both ZIPs and pairs targets by the exact recorded SSH destination and SFTP folder. It includes pane IDs from both runs. A passing check that now exceeds the policy is a regression when both runs recorded the same baseline archive SHA-256 and used the same policy criteria. The reverse is a recovery. Reports with different inputs, older ZIPs without a baseline digest, duplicate destinations for the same folder, and incomplete checks have separate outcomes. A pane whose destination was unavailable is listed with its original run.
+
+JSON is the default format. Use `--format text` for a table, `--changes-only` to omit matching verified check results, and `--output-file PATH` to save the comparison to a new file. Both formats report the original run outcomes. The command exits 0 for a successfully verified comparison.
+
 ### Preview and apply SSH dotfiles
 
 From a connected SSH pane, open **More → Command reference → Apply SSH dotfiles**. The panel starts with the profile's bundle and shell if set. You can also choose a local bundle and Bash, Zsh, or Fish as the target. Zsh accepts an optional startup directory. Select **Review dotfiles changes** to see the account, resolved SFTP home, planned file changes, and any conflicts. Check that the resolved directory is the shell account's home, then select **Apply reviewed dotfiles** on the same connection. A changed bundle or remote startup file requires another review. Applying updates the managed startup files for future shells and leaves the profile's login-sync settings in place.

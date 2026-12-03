@@ -37,6 +37,13 @@ pub fn valid_comparison_file_path(path: &str) -> bool {
         })
 }
 
+pub fn valid_folder_comparison_root(root: &str) -> bool {
+    root.len() <= find::MAX_PATH_BYTES
+        && root
+            .strip_prefix('/')
+            .is_some_and(|path| path.is_empty() || valid_comparison_file_path(path))
+}
+
 fn open_windows_reference(
     root: &Path,
     relative: &str,

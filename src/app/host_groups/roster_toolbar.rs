@@ -115,6 +115,9 @@ impl Scope {
             DOWNLOAD if self.download => {
                 Action::Transfer(id, transfer::Action::Open(transfer::Direction::Download))
             }
+            deployment::MENU_LABEL if !self.checked.is_empty() => {
+                Action::Deployment(id, deployment::Action::Open)
+            }
             EXPORT_VARIABLES if self.export_variables => {
                 Action::Environment(id, environment::Action::Open)
             }
@@ -147,6 +150,11 @@ impl Component for RosterMenu {
             MenuItem::separator("selection-end"),
             command_menu_item("upload", UPLOAD, scope.upload),
             command_menu_item("download", DOWNLOAD, scope.download),
+            command_menu_item(
+                "deployment",
+                deployment::MENU_LABEL,
+                !scope.checked.is_empty(),
+            ),
             MenuItem::separator("transfer-end"),
             command_menu_item("variables", EXPORT_VARIABLES, scope.export_variables),
             command_menu_item("hosts", host_list_export::LABEL, !scope.checked.is_empty()),

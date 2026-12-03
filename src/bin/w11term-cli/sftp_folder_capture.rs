@@ -1,18 +1,24 @@
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::BTreeMap,
+    io::Write,
     num::NonZeroU64,
     path::{self, PathBuf},
 };
 use w11term::{
     control::{Request, SftpFolderReference, SftpFolderSelection, SftpRosterSelection},
-    sftp::DEFAULT_TIMEOUT,
+    sftp::{DEFAULT_TIMEOUT, DeploymentCheckSettings},
 };
 
 pub(super) const VERB: &str = "compare-sftp-folders";
 pub(super) const SAVE_VERB: &str = "save-sftp-folder-reference";
 pub(super) const CHECK_VERB: &str = "check-sftp-deployment";
 pub(super) const BATCH_VERB: &str = "check-sftp-deployments";
+pub(super) const SAVE_SETTINGS_VERB: &str = "save-sftp-deployment-settings";
+pub(super) const SAVE_SETTINGS_HELP: &str = concat!(
+    "w11term-cli save-sftp-deployment-settings --reference-file PATH --policy PATH ",
+    "--current-root REMOTE [--timeout SECONDS] --output-file PATH"
+);
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] save-sftp-folder-reference --pane ID --root REMOTE --output-file PATH ",
     "[--connection-generation N] [--verify-sha256 RELATIVE]... [--timeout SECONDS]\n",
@@ -21,26 +27,32 @@ pub(super) const HELP: &str = concat!(
     "--current-pane ID --current-root REMOTE --output-file PATH ",
     "[--current-connection-generation N] ",
     "[--verify-sha256 RELATIVE]... [--timeout SECONDS]\n",
-    "w11term-cli [--pid PID] check-sftp-deployment --reference-file PATH --policy PATH ",
-    "--current-pane ID --current-root REMOTE ",
-    "[--current-connection-generation N] [--report-file PATH] [--timeout SECONDS]\n",
-    "w11term-cli [--pid PID] check-sftp-deployments --reference-file PATH --policy PATH ",
-    "--current-root REMOTE (--current-pane ID[:GENERATION]... | --window ID --tab ID) ",
-    "[--report-directory PATH] [--timeout SECONDS]"
+    "w11term-cli [--pid PID] check-sftp-deployment ",
+    "(--settings PATH | --reference-file PATH --policy PATH --current-root REMOTE [--timeout SECONDS]) ",
+    "--current-pane ID [--current-connection-generation N] [--report-file PATH]\n",
+    "w11term-cli [--pid PID] check-sftp-deployments ",
+    "(--settings PATH | --reference-file PATH --policy PATH --current-root REMOTE [--timeout SECONDS]) ",
+    "(--current-pane ID[:GENERATION]... | --window ID --tab ID) ",
+    "[--report-directory PATH | --evidence-bundle ZIP]"
 );
 
-pub(super) fn parse(verb: &str, args: impl Iterator<Item = String>) -> Result<Request> {
+#[derive(Default)]
+struct Arguments {
+    options: BTreeMap<String, String>,
+    sha256_paths: Vec<String>,
+    batch_panes: Vec<(NonZeroU64, Option<NonZeroU64>)>,
+}
+
+fn read_arguments(verb: &str, args: impl Iterator<Item = String>) -> Result<Arguments> {
     let mut args = args.peekable();
-    let mut options = BTreeMap::new();
-    let mut sha256_paths = Vec::new();
-    let mut batch_panes = Vec::new();
+    let mut parsed = Arguments::default();
     while let Some(flag) = args.next() {
         let value = args
             .next_if(|value| !value.is_empty())
             .with_context(|| format!("{flag} requires a value"))?;
         match flag.as_str() {
-            "--verify-sha256" => sha256_paths.push(value),
-            "--current-pane" if verb == BATCH_VERB => batch_panes.push(batch_pane(&value)?),
+            "--verify-sha256" => parsed.sha256_paths.push(value),
+            "--current-pane" if verb == BATCH_VERB => parsed.batch_panes.push(batch_pane(&value)?),
             "--pane"
             | "--root"
             | "--connection-generation"
@@ -55,22 +67,34 @@ pub(super) fn parse(verb: &str, args: impl Iterator<Item = String>) -> Result<Re
             | "--policy"
             | "--report-file"
             | "--report-directory"
+            | "--evidence-bundle"
+            | "--settings"
             | "--window"
             | "--tab"
             | "--output-file" => {
                 ensure!(
-                    options.insert(flag.clone(), value).is_none(),
+                    parsed.options.insert(flag.clone(), value).is_none(),
                     "Specify {flag} only once"
                 );
             }
             _ => bail!("Unknown option {flag} for {verb}"),
         }
     }
-    let timeout_seconds = options
-        .remove("--timeout")
-        .map_or(Ok(DEFAULT_TIMEOUT), |timeout| {
-            timeout.parse().context("Invalid --timeout in seconds")
-        })?;
+    Ok(parsed)
+}
+
+pub(super) fn parse(
+    verb: &str,
+    args: impl Iterator<Item = String>,
+) -> Result<(Request, Option<PathBuf>)> {
+    let Arguments {
+        mut options,
+        sha256_paths,
+        batch_panes,
+    } = read_arguments(verb, args)?;
+    let timeout = timeout(&mut options)?;
+    let timeout_seconds = timeout.unwrap_or(DEFAULT_TIMEOUT);
+    let mut evidence_bundle = None;
     let request = match verb {
         SAVE_VERB => Request::SaveSftpFolderReference {
             source: source(&mut options, "")?,
@@ -98,15 +122,16 @@ pub(super) fn parse(verb: &str, args: impl Iterator<Item = String>) -> Result<Re
                 sha256_paths.is_empty(),
                 "The policy selects files to verify for {CHECK_VERB}"
             );
+            let settings = check_settings(&mut options, timeout)?;
             Request::CheckSftpDeployment {
-                reference_file: required_path(&mut options, "--reference-file")?,
-                policy_file: required_path(&mut options, "--policy")?,
-                current: source(&mut options, "current-")?,
+                reference_file: settings.reference_file,
+                policy_file: settings.policy_file,
+                current: source_at(&mut options, "current-", settings.current_root)?,
                 report_file: options
                     .remove("--report-file")
                     .map(path::absolute)
                     .transpose()?,
-                timeout_seconds,
+                timeout_seconds: settings.timeout_seconds,
             }
         }
         BATCH_VERB => {
@@ -114,15 +139,24 @@ pub(super) fn parse(verb: &str, args: impl Iterator<Item = String>) -> Result<Re
                 sha256_paths.is_empty(),
                 "The policy selects files to verify for {BATCH_VERB}"
             );
-            let root = options
-                .remove("--current-root")
-                .context("Provide --current-root")?;
-            let reference_file = required_path(&mut options, "--reference-file")?;
-            let policy_file = required_path(&mut options, "--policy")?;
+            let DeploymentCheckSettings {
+                reference_file,
+                policy_file,
+                current_root: root,
+                timeout_seconds,
+            } = check_settings(&mut options, timeout)?;
             let report_directory = options
                 .remove("--report-directory")
                 .map(path::absolute)
                 .transpose()?;
+            evidence_bundle = options
+                .remove("--evidence-bundle")
+                .map(path::absolute)
+                .transpose()?;
+            ensure!(
+                report_directory.is_none() || evidence_bundle.is_none(),
+                "Choose --report-directory or --evidence-bundle"
+            );
             match (options.remove("--window"), options.remove("--tab")) {
                 (Some(window), Some(tab)) => {
                     ensure!(
@@ -170,10 +204,74 @@ pub(super) fn parse(verb: &str, args: impl Iterator<Item = String>) -> Result<Re
         }
         _ => bail!("Unknown SFTP folder command {verb}"),
     };
+    require_no_options(&options, verb)?;
+    Ok((request, evidence_bundle))
+}
+
+pub(super) fn save_settings(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let Arguments {
+        mut options,
+        sha256_paths,
+        ..
+    } = read_arguments(SAVE_SETTINGS_VERB, args.iter().cloned())?;
+    ensure!(
+        sha256_paths.is_empty(),
+        "The saved policy selects files to verify"
+    );
+    let output = required_path(&mut options, "--output-file")?;
+    let timeout_seconds = timeout(&mut options)?.unwrap_or(DEFAULT_TIMEOUT);
+    let settings = manual_settings(&mut options, timeout_seconds)?;
+    require_no_options(&options, SAVE_SETTINGS_VERB)?;
+    settings.save(&output)?;
+    serde_json::to_writer_pretty(&mut *stdout, &serde_json::json!({ "file": output }))?;
+    writeln!(stdout)?;
+    Ok(())
+}
+
+fn check_settings(
+    options: &mut BTreeMap<String, String>,
+    timeout: Option<u64>,
+) -> Result<DeploymentCheckSettings> {
+    if let Some(file) = options.remove("--settings") {
+        ensure!(
+            timeout.is_none()
+                && !["--reference-file", "--policy", "--current-root"]
+                    .iter()
+                    .any(|flag| options.contains_key(*flag)),
+            "Use --settings or specify the baseline, policy, root, and optional timeout"
+        );
+        DeploymentCheckSettings::load(&path::absolute(file)?)
+    } else {
+        manual_settings(options, timeout.unwrap_or(DEFAULT_TIMEOUT))
+    }
+}
+
+fn manual_settings(
+    options: &mut BTreeMap<String, String>,
+    timeout_seconds: u64,
+) -> Result<DeploymentCheckSettings> {
+    Ok(DeploymentCheckSettings {
+        reference_file: required_path(options, "--reference-file")?,
+        policy_file: required_path(options, "--policy")?,
+        current_root: options
+            .remove("--current-root")
+            .context("Provide --current-root")?,
+        timeout_seconds,
+    })
+}
+
+fn timeout(options: &mut BTreeMap<String, String>) -> Result<Option<u64>> {
+    options
+        .remove("--timeout")
+        .map(|value| value.parse().context("Invalid --timeout in seconds"))
+        .transpose()
+}
+
+fn require_no_options(options: &BTreeMap<String, String>, verb: &str) -> Result<()> {
     if let Some((flag, _)) = options.first_key_value() {
         bail!("{flag} does not apply to this {verb} invocation");
     }
-    Ok(request)
+    Ok(())
 }
 
 fn batch_pane(value: &str) -> Result<(NonZeroU64, Option<NonZeroU64>)> {
@@ -201,16 +299,24 @@ fn required_path(options: &mut BTreeMap<String, String>, flag: &str) -> Result<P
 }
 
 fn source(options: &mut BTreeMap<String, String>, prefix: &str) -> Result<SftpFolderSelection> {
-    let pane_flag = format!("--{prefix}pane");
     let root_flag = format!("--{prefix}root");
+    let path = options
+        .remove(&root_flag)
+        .with_context(|| format!("Provide {root_flag}"))?;
+    source_at(options, prefix, path)
+}
+
+fn source_at(
+    options: &mut BTreeMap<String, String>,
+    prefix: &str,
+    path: String,
+) -> Result<SftpFolderSelection> {
+    let pane_flag = format!("--{prefix}pane");
     let pane = options
         .remove(&pane_flag)
         .with_context(|| format!("Provide {pane_flag}"))?
         .parse()
         .with_context(|| format!("{pane_flag} requires a positive pane ID"))?;
-    let path = options
-        .remove(&root_flag)
-        .with_context(|| format!("Provide {root_flag}"))?;
     let generation_flag = format!("--{prefix}connection-generation");
     let connection_generation = options
         .remove(&generation_flag)
@@ -225,4 +331,35 @@ fn source(options: &mut BTreeMap<String, String>, prefix: &str) -> Result<SftpFo
         path,
         connection_generation,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deployment_settings_reject_conflicting_inputs_before_opening_the_file() {
+        for (flag, value) in [
+            ("--reference-file", "ref.w11folder"),
+            ("--policy", "policy.json"),
+            ("--current-root", "/deployment"),
+            ("--timeout", "15"),
+        ] {
+            let error = parse(
+                BATCH_VERB,
+                [
+                    "--current-pane",
+                    "1",
+                    "--settings",
+                    "absent.json",
+                    flag,
+                    value,
+                ]
+                .into_iter()
+                .map(str::to_owned),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("Use --settings"), "{flag}");
+        }
+    }
 }

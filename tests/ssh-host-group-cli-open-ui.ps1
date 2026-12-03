@@ -3,12 +3,33 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$env:W11TERM_SFTP_PICKER_SMOKE_DIR = Join-Path $State 'picker'
+$guiEvidence = Join-Path $env:W11TERM_SFTP_PICKER_SMOKE_DIR 'gui evidence'
+$null = [IO.Directory]::CreateDirectory($guiEvidence)
 $profiles = Join-Path $State 'profiles.json'
 $launch = @('--profiles',('"' + $profiles + '"'),'--demo','--cols','95','--rows','32')
 $app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -PassThru `
     -RedirectStandardError (Join-Path $State 'gui.log')
+function Choose-DeploymentFile([string]$ButtonName, [string]$DialogTitle, [string]$Path) {
+    Invoke-Button (Wait-Until $ButtonName {
+        $choose = Find-Element $ButtonName ([System.Windows.Automation.ControlType]::Button) -Visible
+        if ($choose -and $choose.Current.IsEnabled) { $choose }
+    })
+    $dialog = Wait-OwnedDialog $DialogTitle
+    Enter-OpenDialogPath $dialog $Path
+    $null = Wait-Until "accept '$Path'" { [FixtureDialog]::ClickButton($dialog, 1) }
+}
+function Open-DeploymentComparison([string]$Before, [string]$After) {
+    Run-PaletteAfterDialog "Compare deployment evidence$ellipsis"
+    foreach ($choice in @(@('before', $Before), @('after', $After))) {
+        $dialog = Wait-OwnedDialog "Choose $($choice[0]) deployment evidence ZIP"
+        Enter-OpenDialogPath $dialog $choice[1]
+        $null = Wait-Until "open the $($choice[0]) deployment archive" { [FixtureDialog]::ClickButton($dialog, 1) }
+    }
+}
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'the fixture control pipe' {
@@ -83,15 +104,20 @@ try {
     $east = ($opened.members | Where-Object profile -ceq 'East').pane_id
     $baseline = Join-Path $State 'fleet baseline.w11folder'
     $policy = Join-Path $State 'fleet policy.json'
+    $cliSettings = Join-Path $State 'fleet settings.json'
+    $guiSettings = Join-Path $State 'gui deployment settings.json'
     $evidence = Join-Path $State 'fleet evidence'
     $null = Control @('save-sftp-folder-reference','--pane',"$west",'--root','/deployment',
         '--verify-sha256','verify.txt','--output-file',$baseline)
-    $null = & $Cli save-sftp-folder-check-policy --path-prefix verify.txt --require-matching-sha256 verify.txt --output-file $policy
+    $null = & $Cli save-sftp-folder-check-policy --require-matching-sha256 verify.txt --output-file $policy
     if ($LASTEXITCODE -ne 0) { throw 'Could not save the fleet policy' }
+    $null = & $Cli save-sftp-deployment-settings --reference-file $baseline --policy $policy --current-root /deployment --timeout 15 --output-file $cliSettings
+    if ($LASTEXITCODE -ne 0) { throw 'Could not save deployment settings from the CLI' }
     $null = [IO.Directory]::CreateDirectory($evidence)
     $batchArgs = @('check-sftp-deployments','--reference-file',$baseline,'--policy',$policy,
         '--current-root','/deployment','--timeout','15') + $argsForGroup
-    $batch = & $Cli --pid $app.Id @batchArgs --report-directory $evidence | ConvertFrom-Json
+    $settingsArgs = @('check-sftp-deployments','--settings',$cliSettings) + $argsForGroup
+    $batch = & $Cli --pid $app.Id @settingsArgs --report-directory $evidence | ConvertFrom-Json
     $rows = $batch.result.targets
     if ($LASTEXITCODE -ne 2 -or !$batch.ok -or $batch.result.status -cne 'exceeded' -or
         $batch.result.roster.window_id -ne $owner -or $batch.result.roster.tab_id -ne $opened.tab_id -or
@@ -111,11 +137,190 @@ try {
         throw 'The fleet check changed the active tab or foreground window'
     }
 
+    $bundlePath = Join-Path $State 'deployment evidence.zip'
+    $missingPane = 900001
+    $bundleArgs = @('check-sftp-deployments','--settings',$cliSettings,
+        '--current-pane',"$missingPane",'--current-pane',"$west",'--current-pane',"$east",
+        '--evidence-bundle',$bundlePath)
+    $bundled = & $Cli --pid $app.Id @bundleArgs | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$bundled.ok -or $bundled.result.evidence_bundle -cne $bundlePath -or
+        $bundled.result.evidence_bundle_error -or @($bundled.result.targets | Where-Object report_path).Count) {
+        throw "The bundled check should publish one ZIP without returning temporary report paths: $($bundled | ConvertTo-Json -Depth 12 -Compress)"
+    }
+    $copiedBundle = Join-Path $State 'copied deployment evidence.zip'
+    [IO.File]::Copy($bundlePath, $copiedBundle)
+    $summary = & $Cli summarize-sftp-deployment-evidence $copiedBundle | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $summary.status -cne 'exceeded' -or
+        ($summary.targets.pane -join ',') -cne "$missingPane,$west,$east" -or
+        !$summary.targets[0].error -or $null -ne $summary.targets[0].report -or
+        ($summary.targets[1..2].check.status -join ',') -cne 'passed,exceeded' -or
+        $summary.reference.PSObject.Properties.Name -contains 'file') {
+        throw 'The portable evidence must retain target order, unavailable panes, and verified outcomes'
+    }
+    $originalReport = Join-Path $evidence "pane-$east.json"
+    $extracted = Join-Path $State 'extracted East deployment.json'
+    $null = & $Cli extract-sftp-deployment-report $copiedBundle --pane $east --output-file $extracted
+    if ($LASTEXITCODE -ne 0) { throw 'Could not extract the verified deployment report' }
+    $replayed = & $Cli check-sftp-folder-comparison $extracted | ConvertFrom-Json
+    $replayExit = $LASTEXITCODE
+    $original = [IO.File]::ReadAllText($originalReport) | ConvertFrom-Json
+    $copy = [IO.File]::ReadAllText($extracted) | ConvertFrom-Json
+    $recorded = $summary.targets[2].report.sha256
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    try { $actual = [BitConverter]::ToString($sha256.ComputeHash([IO.File]::ReadAllBytes($extracted))).Replace('-', '').ToLowerInvariant() }
+    finally { $sha256.Dispose() }
+    if ($replayExit -ne 2 -or $replayed.status -cne 'exceeded' -or $recorded -cne $actual -or
+        $copy.current.ssh_destination -cne $original.current.ssh_destination) {
+        throw 'The extracted report must match its archived digest, destination, and recorded policy'
+    }
+
     $tabItem = [System.Windows.Automation.ControlType]::TabItem
     $edit = [System.Windows.Automation.ControlType]::Edit
     $button = [System.Windows.Automation.ControlType]::Button
     $groupTab = Wait-Until 'Fleet Ops tab' { Find-Element $ready.label $tabItem }
     $groupTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $ellipsis = [char]0x2026
+    $dot = ' ' + [char]0xb7 + ' '
+    Invoke-Button (Get-NativeMenuAction 'Roster actions' "Check deployments$ellipsis")
+    $remote = Wait-Until 'deployment review' { Find-Element 'Deployment remote folder' $edit -Visible }
+    $remote.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('/deployment')
+    Choose-DeploymentFile "Choose baseline$ellipsis" 'Open saved folder reference' $baseline
+    Choose-DeploymentFile "Choose policy$ellipsis" 'Open folder check policy' $policy
+    $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
+    $timeout = Wait-Until 'deployment timeout is editable after choosing the policy' {
+        $field = Find-Element 'Deployment timeout' $edit -Visible
+        if ($field -and $field.Current.IsEnabled) { $field }
+    }
+    $timeout.GetCurrentPattern($valuePattern).SetValue('27')
+    Invoke-Button (Get-NativeMenuAction 'Deployment settings' "Save settings$ellipsis")
+    $dialog = Wait-OwnedDialog 'Save deployment check settings'
+    Enter-OpenDialogPath $dialog $guiSettings
+    $null = Wait-Until 'save the settings file' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the roster saved deployment settings' { Test-Path -LiteralPath $guiSettings }
+    $settings = ([IO.File]::ReadAllText($guiSettings) | ConvertFrom-Json).options
+    if ($settings.timeout_seconds -ne 27 -or $settings.current_root -cne '/deployment' -or
+        $settings.reference_file -cne 'fleet baseline.w11folder' -or $settings.policy_file -cne 'fleet policy.json') {
+        throw 'The GUI should save the reviewed timeout, root, and colocated inputs'
+    }
+    $fromGui = Control @('check-sftp-deployment','--settings',$guiSettings,'--current-pane',"$west")
+    if ($fromGui.check.status -cne 'passed') { throw 'The CLI did not apply the settings saved by the GUI' }
+    Invoke-Button (Wait-Until 'return to the roster before loading settings' {
+        Find-Element 'Back to host group' $button -Visible
+    })
+    Invoke-Button (Get-NativeMenuAction 'Roster actions' "Check deployments$ellipsis")
+    Invoke-Button (Get-NativeMenuAction 'Deployment settings' "Load settings$ellipsis")
+    $dialog = Wait-OwnedDialog 'Open deployment check settings'
+    Enter-OpenDialogPath $dialog $cliSettings
+    $null = Wait-Until 'load the settings created in the CLI' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'settings populate a fresh review without submitting it' {
+        $rootField = Find-Element 'Deployment remote folder' $edit -Visible
+        $timeoutField = Find-Element 'Deployment timeout' $edit -Visible
+        $run = Find-Element 'Run deployment check' $button -Visible
+        $rootField -and $timeoutField -and $run -and $run.Current.IsEnabled -and
+            $rootField.GetCurrentPattern($valuePattern).Current.Value -ceq '/deployment' -and
+            $timeoutField.GetCurrentPattern($valuePattern).Current.Value -ceq '15' -and
+            (Find-Element 'Settings loaded. Review the hosts and inputs before running.') -and
+            !(Find-Element 'Deployment policy exceeded')
+    }
+    Invoke-Button (Get-NativeMenuAction 'Evidence output' "Choose evidence folder$ellipsis")
+    $dialog = Wait-OwnedDialog 'Choose a folder for deployment evidence'
+    Select-DialogItem $dialog 'gui evidence'
+    $null = Wait-Until 'accept the evidence folder' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'show the selected evidence folder' {
+        (Get-NativeTextLabels) -like 'Folder *\gui evidence'
+    }
+    Invoke-Button (Wait-Until 'deployment review is ready to run' {
+        $run = Find-Element 'Run deployment check' $button -Visible
+        if ($run -and $run.Current.IsEnabled) { $run }
+    })
+    $null = Wait-Until 'native deployment policy outcome' { Find-Element 'Deployment policy exceeded' }
+    $westHost = $ready.hosts | Where-Object pane_id -eq $west
+    $eastHost = $ready.hosts | Where-Object pane_id -eq $east
+    $westLabel = "$($westHost.name)$dot$($westHost.address)${dot}Pane $west"
+    $eastLabel = "$($eastHost.name)$dot$($eastHost.address)${dot}Pane $east"
+    $null = Wait-Until 'West passed and East exceeded the policy in roster order' {
+        $first = Find-Element "$westLabel${dot}Passed" -Visible
+        $second = Find-Element "$eastLabel${dot}Policy exceeded" -Visible
+        $first -and $second -and $first.Current.BoundingRectangle.Y -lt $second.Current.BoundingRectangle.Y
+    }
+    foreach ($expected in @(@($west, 0, 'passed'), @($east, 2, 'exceeded'))) {
+        $report = Join-Path $guiEvidence "pane-$($expected[0]).json"
+        $replay = & $Cli check-sftp-folder-comparison $report | ConvertFrom-Json
+        if ($LASTEXITCODE -ne $expected[1] -or $replay.status -cne $expected[2]) {
+            throw 'The native check did not save self-contained per-host evidence'
+        }
+    }
+    Invoke-Button (Wait-Until 'the East findings action' {
+        Find-Element "Review findings for $eastLabel" $button -Visible
+    })
+    $null = Wait-Until 'East findings prioritize a mismatch and bound the list' {
+        (Find-Element "SHA-256 differs${dot}verify.txt" -Visible) -and
+            (Find-Element 'Showing the first 64 findings.')
+    }
+    Invoke-Button (Wait-Until 'open the recorded evidence from East' {
+        Find-Element 'Open saved evidence' $button -Visible
+    })
+    $null = Wait-Until 'the full evidence opens for the original East destination' {
+        (Find-Element 'Close saved report' $button -Visible) -and
+            (Find-Element "Current folder  $($eastHost.address)$dot/deployment")
+    }
+    Invoke-Button (Find-Element 'Close saved report' $button -Visible)
+    $null = Wait-Until 'the same host findings remain after closing the full report' {
+        !(Find-Element 'Close saved report' $button) -and (Find-Element "SHA-256 differs${dot}verify.txt" -Visible)
+    }
+    Invoke-Button (Wait-Until 'return to results' {
+        Find-Element 'Back to deployment results' $button -Visible
+    })
+    $guiBundle = Join-Path $State 'native rollout.zip'
+    Invoke-Button (Get-NativeMenuAction 'Evidence output' "Choose evidence ZIP$ellipsis")
+    $dialog = Wait-OwnedDialog 'Save deployment evidence ZIP'
+    Enter-OpenDialogPath $dialog $guiBundle
+    $null = Wait-Until 'choose a destination for the ZIP' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'show the ZIP destination for the reviewed run' {
+        (Get-NativeTextLabels) -like 'ZIP *\native rollout.zip'
+    }
+    Invoke-Button (Wait-Until 'run with the ZIP instead of the report folder' {
+        $run = Find-Element 'Run deployment check' $button -Visible
+        if ($run -and $run.Current.IsEnabled) { $run }
+    })
+    Invoke-Button (Wait-Until 'the roster ZIP was published' {
+        Find-Element 'Open evidence ZIP' $button -Visible
+    })
+    $null = Wait-Until 'show the same roster and both outcomes in the captured ZIP' {
+        (Find-Element $ready.label -Visible) -and
+            (Find-Element "Pane $west${dot}Passed" -Visible) -and
+            (Find-Element "Pane $east${dot}Policy exceeded" -Visible) -and
+            (Find-Element 'Close deployment evidence' $button -Visible)
+    }
+    Invoke-Button (Find-Element 'Close deployment evidence' $button -Visible)
+    $null = Wait-Until 'closing the ZIP restores the live results' {
+        !(Find-Element 'Close deployment evidence' $button) -and
+            (Find-Element "$eastLabel${dot}Policy exceeded" -Visible)
+    }
+    $guiSummary = & $Cli summarize-sftp-deployment-evidence $guiBundle | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $guiSummary.roster -cne $ready.label -or
+        ($guiSummary.targets.check.status -join ',') -cne 'passed,exceeded') {
+        throw 'The CLI could not verify evidence written by the roster'
+    }
+    Invoke-Button (Get-NativeMenuAction 'Evidence output' 'Clear evidence destination')
+    $null = Wait-Until 'the next run has no evidence destination' {
+        Find-Element 'Optional evidence destination' -Visible
+    }
+    Invoke-Button (Wait-Until 'run again without an evidence destination' {
+        $run = Find-Element 'Run deployment check' $button -Visible
+        if ($run -and $run.Current.IsEnabled) { $run }
+    })
+    Invoke-Button (Wait-Until 'West findings are available without exporting evidence' {
+        Find-Element "Review findings for $westLabel" $button -Visible
+    })
+    $null = Wait-Until 'West shows a matching digest without a saved evidence action' {
+        (Find-Element "SHA-256 matches${dot}verify.txt" -Visible) -and
+            !(Find-Element 'Open saved evidence' $button)
+    }
+    Invoke-Button (Wait-Until 'return to the unexported results' {
+        Find-Element 'Back to deployment results' $button -Visible
+    })
+    Invoke-Button (Wait-Until 'return to the roster' { Find-Element 'Back to host group' $button -Visible })
     $filter = Wait-Until 'host filter editor' { Find-Element 'Host filter' $edit -Visible }
     $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('West')
     $null = Wait-Until 'only West matches the roster filter' {
@@ -154,12 +359,142 @@ try {
         [FixtureMessages]::GetForegroundWindow() -ne $foreground) {
         throw 'Opening the groups changed the active tab, changed Windows focus, or created panes in another window'
     }
+
+    $westRoot = [IO.Path]::GetDirectoryName([IO.File]::ReadAllText((Join-Path $State 'West-gate')))
+    $eastRoot = [IO.Path]::GetDirectoryName([IO.File]::ReadAllText((Join-Path $State 'East-gate')))
+    $westFile = Join-Path $westRoot 'deployment/verify.txt'
+    $eastFile = Join-Path $eastRoot 'deployment/verify.txt'
+    $baselineTime = [IO.File]::GetLastWriteTimeUtc($westFile)
+    [IO.File]::WriteAllText($westFile, 'new')
+    [IO.File]::WriteAllText($eastFile, 'old')
+    [IO.File]::SetLastWriteTimeUtc($westFile, $baselineTime)
+    [IO.File]::SetLastWriteTimeUtc($eastFile, $baselineTime)
+    foreach ($index in 0..65) {
+        [IO.File]::Delete((Join-Path $eastRoot ('deployment/extra-{0:00}.txt' -f $index)))
+    }
+    $afterBundle = Join-Path $State 'later deployment.zip'
+    $afterArgs = @('check-sftp-deployments','--settings',$cliSettings,'--window',$owner,
+        '--tab',"$($again.tab_id)",'--evidence-bundle',$afterBundle)
+    $after = & $Cli --pid $app.Id @afterArgs | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$after.ok -or ($after.result.targets.check.status -join ',') -cne 'exceeded,passed') {
+        throw 'The later roster should record a West regression and an East recovery'
+    }
+    $laterWest = ($again.members | Where-Object profile -ceq 'West').pane_id
+    $laterEast = ($again.members | Where-Object profile -ceq 'East').pane_id
     foreach ($member in @($opened.members) + @($again.members)) {
         $pane = $sessions | Where-Object id -eq $member.pane_id
         if ($pane.tab_id -ne $member.tab_id -or $pane.label -cne $member.profile) {
             throw 'A returned member ID did not match the published terminal tab'
         }
+        $null = Control @('close-pane','--pane',"$($member.pane_id)")
     }
+    $null = Wait-Until 'the demo is the only pane before opening evidence' {
+        $remaining = @((Control @('list')).sessions)
+        $remaining.Count -eq 1 -and $remaining[0].id -eq $initial.id
+    }
+    $comparison = & $Cli compare-sftp-deployment-evidence $copiedBundle $afterBundle --changes-only | ConvertFrom-Json
+    $regressed = $comparison.rows | Where-Object change -ceq 'regressed'
+    $recovered = $comparison.rows | Where-Object change -ceq 'recovered'
+    if ($LASTEXITCODE -ne 0 -or $comparison.baseline_match -cne 'same' -or $comparison.policy_match -cne 'same' -or
+        @($comparison.rows).Count -ne 2 -or $regressed.ssh_destination -cne $westHost.address -or
+        $regressed.before[0].pane -ne $west -or $regressed.after[0].pane -ne $laterWest -or
+        $recovered.ssh_destination -cne $eastHost.address -or
+        $recovered.before[0].pane -ne $east -or $recovered.after[0].pane -ne $laterEast -or
+        $comparison.unidentified.before[0].pane -ne $missingPane) {
+        throw 'The offline comparison must pair verified destinations across pane IDs and keep unknown hosts separate'
+    }
+    $comparisonText = & $Cli compare-sftp-deployment-evidence $copiedBundle $afterBundle --format text
+    if ($LASTEXITCODE -ne 0 -or !($comparisonText -like "Regressed*$($westHost.address)*") -or
+        !($comparisonText -like "Recovered*$($eastHost.address)*")) {
+        throw 'The text report should identify West and East by their recorded destinations'
+    }
+    Wait-Focus $initial.id
+    Run-Palette "Open deployment evidence$ellipsis"
+    $dialog = Wait-OwnedDialog 'Open deployment evidence ZIP'
+    Enter-OpenDialogPath $dialog $copiedBundle
+    $null = Wait-Until 'open the copied ZIP offline' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $completed = [DateTimeOffset]::FromUnixTimeSeconds([long]$summary.completed_unix_seconds).ToLocalTime()
+    $expectedTime = $completed.ToString('yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    $null = Wait-Until 'the evidence shows local time and preserves all outcome rows in order' {
+        $unavailable = Find-Element "Pane $missingPane${dot}Could not check" -Visible
+        $passed = Find-Element "Pane $west${dot}Passed" -Visible
+        $exceeded = Find-Element "Pane $east${dot}Policy exceeded" -Visible
+        $unavailable -and $passed -and $exceeded -and
+            $unavailable.Current.BoundingRectangle.Y -lt $passed.Current.BoundingRectangle.Y -and
+            $passed.Current.BoundingRectangle.Y -lt $exceeded.Current.BoundingRectangle.Y -and
+            (Find-Element "Completed  $expectedTime") -and
+            !(Find-Element "Open deployment report for pane $missingPane" $button)
+    }
+    Invoke-Button (Wait-Until 'open the captured East report from the ZIP' {
+        Find-Element "Open deployment report for pane $east" $button -Visible
+    })
+    $null = Wait-Until 'East report shows the recorded policy and SSH destination' {
+        (Find-Element "Policy exceeded${dot}fleet policy.json") -and
+            (Find-Element "Current folder  $($eastHost.address)$dot/deployment")
+    }
+    Invoke-Button (Wait-Until 'return to saved deployment evidence' {
+        Find-Element 'Back to deployment evidence' $button -Visible
+    })
+    Invoke-Button (Wait-Until 'open the captured West report after returning' {
+        Find-Element "Open deployment report for pane $west" $button -Visible
+    })
+    $null = Wait-Until 'West report replays its own passing policy' {
+        (Find-Element "Policy passed${dot}fleet policy.json") -and
+            (Find-Element "Current folder  $($westHost.address)$dot/deployment")
+    }
+    Invoke-Button (Wait-Until 'close the evidence dialog from the report' {
+        Find-Element 'Close deployment evidence' $button -Visible
+    })
+    $null = Wait-Until 'closing the report dismissed its evidence dialog' {
+        !(Find-Element 'Close deployment evidence' $button)
+    }
+    Wait-Focus $initial.id
+    Open-DeploymentComparison $copiedBundle $afterBundle
+    $null = Wait-Until 'the offline comparison pairs targets and identifies the inputs' {
+        (Find-Element "Regressed$dot$($westHost.address)") -and
+            (Find-Element "Recovered$dot$($eastHost.address)") -and
+            (Find-Element "Before pane $missingPane${dot}Destination unavailable") -and
+            (Find-Element "Baseline archive  Same${dot}Policy criteria  Same") -and
+            (Find-Element $expectedTime)
+    }
+    Invoke-Button (Wait-Until 'open the after report for East' {
+        Find-Element "Open after deployment report for pane $laterEast" $button
+    })
+    $null = Wait-Until 'the after report shows the recovered policy' {
+        (Find-Element "Policy passed${dot}fleet policy.json") -and
+            (Find-Element "Current folder  $($eastHost.address)$dot/deployment")
+    }
+    Invoke-Button (Wait-Until 'return to the comparison' {
+        Find-Element 'Back to deployment comparison' $button -Visible
+    })
+    Invoke-Button (Wait-Until 'open the before report for East' {
+        Find-Element "Open before deployment report for pane $east" $button
+    })
+    $null = Wait-Until 'the before report shows the original failed policy' {
+        Find-Element "Policy exceeded${dot}fleet policy.json"
+    }
+    Invoke-Button (Wait-Until 'close the comparison from the captured report' {
+        Find-Element 'Close deployment comparison' $button -Visible
+    })
+    $null = Wait-Until 'closing the report dismissed the deployment comparison' {
+        !(Find-Element 'Close deployment comparison' $button)
+    }
+    Wait-Focus $initial.id
+    Open-DeploymentComparison $copiedBundle $copiedBundle
+    $changesOnly = Wait-Until 'Changes only hides unchanged targets by default' {
+        $toggle = Find-Element 'Changes only' ([System.Windows.Automation.ControlType]::CheckBox) -Visible
+        if ($toggle -and (Find-Element "Before pane $missingPane${dot}Destination unavailable") -and
+            !(Find-Element "Unchanged$dot$($westHost.address)")) { $toggle }
+    }
+    $togglePattern = $changesOnly.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+    $togglePattern.Toggle()
+    $null = Wait-Until 'turning Changes only off restores unchanged targets' {
+        Find-Element "Unchanged$dot$($westHost.address)"
+    }
+    Invoke-Button (Wait-Until 'close the unchanged comparison' {
+        Find-Element 'Close deployment comparison' $button -Visible
+    })
+    Wait-Focus $initial.id
 } catch {
     throw "$($_.Exception.Message)`n$($_.ScriptStackTrace)"
 } finally {

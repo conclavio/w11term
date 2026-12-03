@@ -13,14 +13,16 @@ mod local;
 mod report;
 pub(super) mod scope;
 mod verify;
+pub(crate) use archive::open_folder_reference_with_digest;
 pub use archive::{FolderReferenceSource, open_folder_reference, write_folder_reference};
 pub use local::capture_local_folder;
+pub(super) use report::REPORT_LIMIT;
 pub use report::{
     FolderComparisonReport, FolderFileCheck, FolderReportEndpoint, write_folder_comparison_report,
 };
 pub use verify::{
     ComparedFolderText, ComparedRemoteContent, FILE_VERIFICATION_LIMIT, VerifiedFolderFile,
-    valid_comparison_file_path,
+    valid_comparison_file_path, valid_folder_comparison_root,
 };
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

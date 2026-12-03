@@ -1,6 +1,6 @@
 use super::*;
 pub(super) use w11term::sftp::folder_check::DeploymentPolicy as Selection;
-use w11term::sftp::folder_check::{RequiredSha256, Status, evaluate, open_policy};
+use w11term::sftp::folder_check::{Status, evaluate, open_policy};
 
 const PAGE_SIZE: usize = 8;
 
@@ -27,68 +27,12 @@ pub struct Outcome {
 
 impl Outcome {
     pub(super) fn evaluate(report: &FolderComparisonReport, selection: Arc<Selection>) -> Self {
-        let criteria = &selection.criteria;
-        let check = evaluate(report, criteria);
-        let mut findings = Vec::new();
-        if !check.scope_covered {
-            findings.push("The policy extends beyond the saved report’s scope.".into());
-        }
-        for issue in check.source_issues {
-            let source = match issue.side {
-                "reference" => "Reference",
-                _ => "Current",
-            };
-            let field = if issue.field == "path" {
-                "folder"
-            } else {
-                "SSH destination"
-            };
-            let recorded = issue.recorded.as_deref().unwrap_or("missing");
-            findings.push(format!(
-                "{source} {field} · Expected {} · Recorded {recorded}",
-                issue.expected
-            ));
-        }
-        for (path, result) in &check.required_sha256 {
-            let outcome = match result {
-                RequiredSha256::Mismatch => "SHA-256 differs",
-                RequiredSha256::Unavailable => "A regular file is missing",
-                RequiredSha256::Missing => "No recorded SHA-256 check",
-                RequiredSha256::Match => continue,
-            };
-            findings.push(format!("{outcome} · {path}"));
-        }
-        findings.extend(
-            check
-                .unobserved_path_prefixes
-                .iter()
-                .map(|path| format!("No recorded paths under · {path}")),
-        );
-        findings.extend(
-            check
-                .needs_inspection_paths
-                .iter()
-                .map(|path| format!("Needs inspection · {path}")),
-        );
-        findings.extend(
-            check
-                .changed_paths
-                .iter()
-                .map(|change| format!("Changed path · {}", change.path)),
-        );
-        findings.extend(
-            check
-                .required_sha256
-                .iter()
-                .filter(|(_, result)| **result == RequiredSha256::Match)
-                .map(|(path, _)| format!("SHA-256 matches · {path}")),
-        );
+        let check = evaluate(report, &selection.criteria);
+        let summary = check.summary_line();
+        let findings = check.finding_lines().collect();
         Self {
             status: check.status,
-            summary: format!(
-                "{} paths observed · {} changed · Limit {}",
-                check.observed_paths, check.changed_path_count, criteria.max_changed_paths
-            ),
+            summary,
             findings,
             selection,
         }

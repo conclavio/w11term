@@ -28,8 +28,16 @@ pub(super) enum Purpose {
     SaveEditorCopy(String),
     SaveEditorComparison,
     OpenFolderComparisonReport,
+    OpenDeploymentEvidence,
+    OpenDeploymentComparison {
+        after: bool,
+    },
+    SaveDeploymentEvidence,
     OpenFolderCheckPolicy,
     SaveFolderCheckPolicy,
+    DeploymentSettings {
+        save: bool,
+    },
     FileComparisonArchive {
         save: bool,
     },
@@ -69,6 +77,7 @@ pub(super) enum Purpose {
     Folder,
     SftpStartFolder(SftpStartFolder),
     DownloadFolder,
+    DeploymentEvidenceFolder,
     Save(String),
     SaveWindowsZip(String),
     SaveSearchResults,
@@ -359,7 +368,10 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::FileComparisonArchive { save: false }
                 | Purpose::FolderReferenceArchive { save: false }
                 | Purpose::OpenFolderComparisonReport
+                | Purpose::OpenDeploymentEvidence
+                | Purpose::OpenDeploymentComparison { .. }
                 | Purpose::OpenFolderCheckPolicy
+                | Purpose::DeploymentSettings { save: false }
                 | Purpose::OpenRecording
                 | Purpose::OpenDiagnostic { .. }
                 | Purpose::OpenLogTimelineSources(_)
@@ -395,6 +407,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::Folder
                 | Purpose::SftpStartFolder(_)
                 | Purpose::DownloadFolder
+                | Purpose::DeploymentEvidenceFolder
         ) {
             FileOpenDialog
         } else {
@@ -1187,6 +1200,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             Purpose::Folder
             | Purpose::SftpStartFolder(_)
             | Purpose::DownloadFolder
+            | Purpose::DeploymentEvidenceFolder
             | Purpose::UploadFolder
             | Purpose::CompareLocalFolder => {
                 dialog.SetTitle(match purpose {
@@ -1197,6 +1211,9 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         w!("Choose the default SFTP download folder")
                     }
                     Purpose::DownloadFolder => w!("Choose a download destination folder"),
+                    Purpose::DeploymentEvidenceFolder => {
+                        w!("Choose a folder for deployment evidence")
+                    }
                     Purpose::UploadFolder => w!("Choose a folder to upload"),
                     Purpose::CompareLocalFolder => w!("Choose a Windows folder for comparison"),
                     _ => w!("Choose a folder to share"),
@@ -1236,22 +1253,66 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE | FOS_DONTADDTORECENT;
                 None
             }
+            purpose @ (Purpose::OpenDeploymentEvidence
+            | Purpose::OpenDeploymentComparison { .. }
+            | Purpose::SaveDeploymentEvidence) => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                let save = matches!(purpose, Purpose::SaveDeploymentEvidence);
+                dialog.SetTitle(match purpose {
+                    Purpose::SaveDeploymentEvidence => w!("Save deployment evidence ZIP"),
+                    Purpose::OpenDeploymentComparison { after: false } => {
+                        w!("Choose before deployment evidence ZIP")
+                    }
+                    Purpose::OpenDeploymentComparison { after: true } => {
+                        w!("Choose after deployment evidence ZIP")
+                    }
+                    _ => w!("Open deployment evidence ZIP"),
+                })?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("Deployment evidence ZIPs (*.zip)"),
+                    pszSpec: w!("*.zip"),
+                }])?;
+                options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                if save {
+                    dialog.SetDefaultExtension(w!("zip"))?;
+                    dialog.SetFileName(w!("deployment-evidence.zip"))?;
+                    options &= !FOS_OVERWRITEPROMPT;
+                    options |= FOS_NOTESTFILECREATE;
+                } else {
+                    options |= FOS_FILEMUSTEXIST;
+                }
+                None
+            }
             purpose @ (Purpose::OpenFolderComparisonReport
             | Purpose::OpenFolderCheckPolicy
-            | Purpose::SaveFolderCheckPolicy) => {
+            | Purpose::SaveFolderCheckPolicy
+            | Purpose::DeploymentSettings { .. }) => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-                let (title, filter) = match purpose {
+                let (title, filter, suggested) = match purpose {
                     Purpose::OpenFolderCheckPolicy => (
                         w!("Open folder check policy"),
                         w!("Folder check policies (*.json)"),
+                        None,
                     ),
                     Purpose::SaveFolderCheckPolicy => (
                         w!("Save folder check policy"),
                         w!("Folder check policies (*.json)"),
+                        Some(w!("folder-policy.json")),
+                    ),
+                    Purpose::DeploymentSettings { save: false } => (
+                        w!("Open deployment check settings"),
+                        w!("Deployment check settings (*.json)"),
+                        None,
+                    ),
+                    Purpose::DeploymentSettings { save: true } => (
+                        w!("Save deployment check settings"),
+                        w!("Deployment check settings (*.json)"),
+                        Some(w!("deployment-check-settings.json")),
                     ),
                     _ => (
                         w!("Open saved folder comparison"),
                         w!("Folder comparison reports (*.json)"),
+                        None,
                     ),
                 };
                 dialog.SetTitle(title)?;
@@ -1260,8 +1321,8 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     pszSpec: w!("*.json"),
                 }])?;
                 options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
-                if matches!(purpose, Purpose::SaveFolderCheckPolicy) {
-                    dialog.SetFileName(w!("folder-policy.json"))?;
+                if let Some(suggested) = suggested {
+                    dialog.SetFileName(suggested)?;
                     dialog.SetDefaultExtension(w!("json"))?;
                     options &= !FOS_OVERWRITEPROMPT;
                     options |= FOS_NOTESTFILECREATE;

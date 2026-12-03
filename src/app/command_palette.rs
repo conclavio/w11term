@@ -202,6 +202,8 @@ pub enum CommandId {
     RecoverOfflineSftpCopies,
     OpenSavedFileComparison,
     OpenSavedFolderComparison,
+    OpenDeploymentEvidence,
+    CompareDeploymentEvidence,
     FindSavedSftpSearch(Option<clipboard_paste::Origin>),
     RunSavedSftpSearch(clipboard_paste::Origin, file_drawer::find::saved::Choice),
     Menu(String),
@@ -922,6 +924,18 @@ impl TerminalApp {
             chord: String::new(),
             enabled: self.can_show_offline_file_dialog(),
         });
+        rows.push(Row {
+            id: CommandId::OpenDeploymentEvidence,
+            label: "Open deployment evidence…".into(),
+            chord: String::new(),
+            enabled: self.can_show_offline_file_dialog(),
+        });
+        rows.push(Row {
+            id: CommandId::CompareDeploymentEvidence,
+            label: "Compare deployment evidence…".into(),
+            chord: String::new(),
+            enabled: self.can_show_offline_file_dialog(),
+        });
         let saved_search_origin = self.sftp_saved_search_origin();
         rows.push(Row {
             id: CommandId::FindSavedSftpSearch(saved_search_origin),
@@ -1476,6 +1490,12 @@ impl TerminalApp {
             CommandId::OpenSavedFolderComparison => {
                 Message::SavedFolderComparison(file_drawer::folder_report::saved::Action::Open)
             }
+            CommandId::OpenDeploymentEvidence => Message::SavedFolderComparison(
+                file_drawer::folder_report::saved::Action::OpenBundle,
+            ),
+            CommandId::CompareDeploymentEvidence => Message::SavedFolderComparison(
+                file_drawer::folder_report::saved::Action::CompareBundles,
+            ),
             CommandId::FindSavedSftpSearch(Some(origin)) => {
                 return self.open_saved_sftp_search_picker(origin, ctx);
             }

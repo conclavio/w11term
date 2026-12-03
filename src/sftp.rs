@@ -28,6 +28,9 @@ use tokio::{
 mod atomic_upload;
 mod comparison_archive;
 pub use comparison_archive::ComparisonArchive;
+pub mod deployment_evidence;
+mod deployment_settings;
+pub use deployment_settings::{DeploymentCheckSettings, valid_deployment_timeout};
 mod directory;
 mod dotfiles;
 mod utilities;
@@ -60,14 +63,16 @@ pub use log_snapshot::{LogChange, LogOutput, LogReport, LogVersion};
 mod find;
 pub mod folder_check;
 mod folder_comparison;
-pub(crate) use folder_comparison::compare as compare_folder_inventories;
 pub use folder_comparison::scope::FolderComparisonScope;
 pub use folder_comparison::{
     ComparedFolderText, ComparedRemoteContent, FILE_VERIFICATION_LIMIT, FolderChange,
     FolderComparison, FolderComparisonReport, FolderDifference, FolderEntry, FolderFileCheck,
     FolderInventory, FolderMatchedFile, FolderOrigin, FolderReferenceSource, FolderReportEndpoint,
     VerifiedFolderFile, capture_local_folder, open_folder_reference, valid_comparison_file_path,
-    write_folder_comparison_report, write_folder_reference,
+    valid_folder_comparison_root, write_folder_comparison_report, write_folder_reference,
+};
+pub(crate) use folder_comparison::{
+    compare as compare_folder_inventories, open_folder_reference_with_digest,
 };
 mod image_preview;
 pub(crate) use find::MAX_PATH_BYTES as MAX_SEARCH_PATH_BYTES;
@@ -99,6 +104,7 @@ pub use drop_source::{DropSource, classify_drop};
 pub const CHUNK: usize = 32 * 1024;
 pub const TEXT_PREVIEW_MAX_BYTES: usize = 256 * 1024;
 pub const DEFAULT_TIMEOUT: u64 = 600;
+pub(crate) const DEPLOYMENT_TARGET_LIMIT: usize = 16;
 /// Ceiling for interactive transfers, which the user can stop at any time.
 ///
 /// Every SFTP request already has its own reply timeout, so a stalled link is

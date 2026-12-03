@@ -16,6 +16,15 @@ pub fn save_with(
     overwrite: bool,
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> Result<()> {
+    save_with_before_publish(path, overwrite, write, || Ok(()))
+}
+
+pub(crate) fn save_with_before_publish(
+    path: &Path,
+    overwrite: bool,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+    before_publish: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     ensure!(path.file_name().is_some(), "Choose a file name");
     let directory = path
         .parent()
@@ -25,6 +34,7 @@ pub fn save_with(
         .with_context(|| format!("Creating a temporary file in {}", directory.display()))?;
     write(file.as_file_mut()).context("Writing export")?;
     file.as_file().sync_all()?;
+    before_publish()?;
     let result = if overwrite {
         file.persist(path)
     } else {
@@ -40,6 +50,22 @@ pub fn save_with(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn cancellation_after_staging_keeps_the_previous_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("evidence.zip");
+        fs::write(&path, "previous archive").unwrap();
+        let result = save_with_before_publish(
+            &path,
+            true,
+            |file| file.write_all(b"complete replacement"),
+            || anyhow::bail!("Cancelled before publication"),
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"previous archive");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn preserves_exact_bytes_and_requires_permission_to_replace() {

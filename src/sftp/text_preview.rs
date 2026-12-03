@@ -250,7 +250,7 @@ pub(super) fn check_preview_cancel(cancel: Option<&TransferCancel>, name: &str) 
 }
 
 impl PreviewLimit {
-    fn check_size(&self, size: Option<u64>) -> Result<()> {
+    pub(super) fn check_size(&self, size: Option<u64>) -> Result<()> {
         ensure!(
             size.is_none_or(|size| size <= self.bytes),
             "This file exceeds {}",

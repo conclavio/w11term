@@ -1,0 +1,767 @@
+use super::*;
+use std::{num::NonZeroU64, path::PathBuf};
+use w11term::{
+    control::{
+        SFTP_DEPLOYMENT_MAX_TARGETS, SftpDeploymentBatch, SftpDeploymentTarget, SftpRosterMember,
+    },
+    sftp::{
+        DEFAULT_TIMEOUT, DeploymentCheckSettings, TransferCancel, folder_check::Status,
+        valid_deployment_timeout, valid_folder_comparison_root,
+    },
+};
+
+mod evidence;
+mod findings;
+
+pub(super) const MENU_LABEL: &str = "Check deployments…";
+const LOAD_SETTINGS: &str = "Load settings…";
+const SAVE_SETTINGS: &str = "Save settings…";
+
+#[derive(Clone, Copy)]
+pub enum Input {
+    Baseline,
+    Policy,
+    EvidenceFolder,
+    EvidenceZip,
+    LoadSettings,
+    SaveSettings,
+}
+
+impl Input {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Baseline => "Choose baseline…",
+            Self::Policy => "Choose policy…",
+            Self::EvidenceFolder => evidence::FOLDER,
+            Self::EvidenceZip => evidence::ZIP,
+            Self::LoadSettings => LOAD_SETTINGS,
+            Self::SaveSettings => SAVE_SETTINGS,
+        }
+    }
+
+    fn purpose(self) -> file_picker::Purpose {
+        match self {
+            Self::Baseline => file_picker::Purpose::FolderReferenceArchive { save: false },
+            Self::Policy => file_picker::Purpose::OpenFolderCheckPolicy,
+            Self::EvidenceFolder => file_picker::Purpose::DeploymentEvidenceFolder,
+            Self::EvidenceZip => file_picker::Purpose::SaveDeploymentEvidence,
+            Self::LoadSettings => file_picker::Purpose::DeploymentSettings { save: false },
+            Self::SaveSettings => file_picker::Purpose::DeploymentSettings { save: true },
+        }
+    }
+}
+
+pub enum PickedInput {
+    Baseline(PathBuf),
+    Policy(PathBuf),
+    Evidence(evidence::Output),
+    Loaded(DeploymentCheckSettings),
+    Saved(PathBuf),
+}
+
+pub enum Action {
+    Open,
+    Pick(u64, Input),
+    Picked(u64, Result<Option<PickedInput>, String>),
+    Root(u64, String),
+    Timeout(u64, String),
+    ClearEvidence(u64),
+    Run(u64),
+    Finished(u64, Result<Completed, String>),
+    ShowFindings(u64, NonZeroU64),
+    BackToResults(u64),
+    OpenEvidence(u64, NonZeroU64),
+    OpenArchive(u64),
+    Back(u64),
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    revision: u64,
+    review: Option<Box<Review>>,
+}
+
+struct SettingsMenu(LocalSender<Message>);
+
+#[derive(Clone)]
+struct MenuInput {
+    sender: LocalSender<Message>,
+    id: TabId,
+    revision: u64,
+    enabled: bool,
+    can_save: bool,
+}
+
+impl PartialEq for MenuInput {
+    fn eq(&self, other: &Self) -> bool {
+        (self.id, self.revision, self.enabled, self.can_save)
+            == (other.id, other.revision, other.enabled, other.can_save)
+    }
+}
+
+impl Component for SettingsMenu {
+    type Input = MenuInput;
+    type Message = ();
+
+    fn create(input: &MenuInput, _: &ComponentContext<Self>) -> Self {
+        Self(input.sender.clone())
+    }
+
+    fn view(&self, input: &MenuInput, _: &mut ViewContext<Self>) -> View {
+        let MenuInput {
+            id,
+            revision,
+            enabled,
+            can_save,
+            ..
+        } = *input;
+        title_tools::button("Deployment settings")
+            .grid_column(1)
+            .is_enabled(enabled)
+            .content(
+                FontIcon::new()
+                    .glyph("\u{e713}")
+                    .tooltip_with(title_tools::below("Deployment settings")),
+            )
+            .menu(Menu::new(
+                [
+                    MenuItem::item("load", LOAD_SETTINGS),
+                    command_menu_item("save", SAVE_SETTINGS, can_save),
+                ],
+                self.0.callback(move |label: String| match label.as_str() {
+                    LOAD_SETTINGS => message(id, Action::Pick(revision, Input::LoadSettings)),
+                    SAVE_SETTINGS => message(id, Action::Pick(revision, Input::SaveSettings)),
+                    _ => Message::ControlIdle,
+                }),
+            ))
+    }
+}
+
+pub struct Completed {
+    batch: SftpDeploymentBatch,
+    archive: Option<Result<PathBuf, String>>,
+}
+
+struct Running {
+    _stop: oneshot::Sender<()>,
+    cancel: TransferCancel,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+struct Review {
+    members: Vec<SftpRosterMember>,
+    root: String,
+    timeout: String,
+    baseline: Option<PathBuf>,
+    policy: Option<PathBuf>,
+    evidence: Option<evidence::Output>,
+    picking: bool,
+    running: Option<Running>,
+    result: Option<Completed>,
+    finding_pane: Option<NonZeroU64>,
+    feedback: Option<String>,
+}
+
+impl Review {
+    fn new(members: Vec<SftpRosterMember>) -> Self {
+        Self {
+            members,
+            root: String::new(),
+            timeout: DEFAULT_TIMEOUT.to_string(),
+            baseline: None,
+            policy: None,
+            evidence: None,
+            picking: false,
+            running: None,
+            result: None,
+            finding_pane: None,
+            feedback: None,
+        }
+    }
+
+    fn busy(&self) -> bool {
+        self.picking || self.running.is_some()
+    }
+
+    fn valid_root(&self) -> bool {
+        valid_folder_comparison_root(&self.root)
+    }
+
+    fn timeout_seconds(&self) -> Option<u64> {
+        self.timeout
+            .trim()
+            .parse()
+            .ok()
+            .filter(|&seconds| valid_deployment_timeout(seconds))
+    }
+
+    fn has_inputs(&self) -> bool {
+        self.valid_root()
+            && self.baseline.is_some()
+            && self.policy.is_some()
+            && self.timeout_seconds().is_some()
+    }
+
+    fn ready(&self) -> bool {
+        !self.busy() && self.members.len() <= SFTP_DEPLOYMENT_MAX_TARGETS && self.has_inputs()
+    }
+
+    fn settings(&self) -> Option<DeploymentCheckSettings> {
+        if !self.valid_root() {
+            return None;
+        }
+        Some(DeploymentCheckSettings {
+            reference_file: self.baseline.clone()?,
+            policy_file: self.policy.clone()?,
+            current_root: self.root.clone(),
+            timeout_seconds: self.timeout_seconds()?,
+        })
+    }
+
+    fn clear_result(&mut self) {
+        self.result = None;
+        self.finding_pane = None;
+        self.feedback = None;
+    }
+
+    fn apply_picked(&mut self, picked: PickedInput) {
+        if !matches!(picked, PickedInput::Saved(_)) {
+            self.clear_result();
+        }
+        match picked {
+            PickedInput::Baseline(path) => self.baseline = Some(path),
+            PickedInput::Policy(path) => self.policy = Some(path),
+            PickedInput::Evidence(output) => self.evidence = Some(output),
+            PickedInput::Loaded(settings) => {
+                self.baseline = Some(settings.reference_file);
+                self.policy = Some(settings.policy_file);
+                self.root = settings.current_root;
+                self.timeout = settings.timeout_seconds.to_string();
+                self.feedback =
+                    Some("Settings loaded. Review the hosts and inputs before running.".into());
+            }
+            PickedInput::Saved(path) => {
+                self.feedback = Some(format!("Saved settings  {}", path.display()));
+            }
+        }
+    }
+
+    fn row(&self, pane: NonZeroU64) -> Option<&SftpDeploymentTarget> {
+        self.result
+            .as_ref()?
+            .batch
+            .targets
+            .iter()
+            .find(|row| row.pane == pane)
+    }
+
+    fn hosts(&self, id: TabId, revision: u64, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
+        self.members
+            .iter()
+            .map(|member| {
+                let pane = member.pane;
+                let row = self.row(pane);
+                let check = row.and_then(|row| row.check.as_ref());
+                let status = if let Some(check) = check {
+                    status_label(&check.status)
+                } else if row.is_some() {
+                    "Could not check"
+                } else if member.connection_generation.is_none() {
+                    "Disconnected"
+                } else {
+                    "Selected"
+                };
+                KeyedView::new(
+                    member.pane.to_string(),
+                    StackPanel::new().spacing(4.0).children((
+                        text(format!("{} · {status}", member.label)),
+                        check.map_or_else(View::empty, |check| {
+                            text(format!("Changed paths  {}", check.changed_path_count))
+                        }),
+                        row.and_then(|row| row.error.as_deref())
+                            .map_or_else(View::empty, text),
+                        check.and_then(|check| check.findings.as_ref()).map_or_else(
+                            View::empty,
+                            |_| {
+                                Button::new()
+                                    .automation_name(format!(
+                                        "Review findings for {}",
+                                        member.label
+                                    ))
+                                    .on_click(ctx.callback(move |_| {
+                                        message(id, Action::ShowFindings(revision, pane))
+                                    }))
+                                    .content("Review findings")
+                            },
+                        ),
+                    )),
+                )
+            })
+            .collect()
+    }
+}
+
+fn text(value: impl Into<String>) -> View {
+    TextBlock::new()
+        .text(value.into())
+        .text_wrapping(TextWrapping::Wrap)
+        .into()
+}
+
+fn status_label(status: &Status) -> &'static str {
+    match status {
+        Status::Passed => "Passed",
+        Status::Exceeded => "Policy exceeded",
+        Status::Inconclusive => "Inconclusive",
+    }
+}
+
+fn message(id: TabId, action: Action) -> Message {
+    Message::HostGroup(super::Action::Deployment(id, action))
+}
+
+impl State {
+    pub(super) fn is_open(&self) -> bool {
+        self.review.is_some()
+    }
+
+    fn review_mut(&mut self, revision: u64) -> Option<&mut Review> {
+        if self.revision == revision {
+            self.review.as_deref_mut()
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn view(&self, id: TabId, ctx: &ViewContext<TerminalApp>) -> Option<View> {
+        let review = self.review.as_ref()?;
+        let revision = self.revision;
+        if let Some(pane) = review.finding_pane
+            && let Some(result) = &review.result
+            && let Some(member) = review.members.iter().find(|member| member.pane == pane)
+            && let Some(row) = review.row(pane)
+            && let Some(view) = findings::view(id, revision, &result.batch.policy, member, row, ctx)
+        {
+            return Some(view);
+        }
+        let enabled = !review.busy();
+        let path_field = |input: Input, path: Option<&Path>, prompt| {
+            Grid::new()
+                .columns([GridLength::Auto, GridLength::STAR])
+                .column_spacing(8.0)
+                .children((
+                    Button::new()
+                        .is_enabled(enabled)
+                        .on_click(ctx.callback(move |_| message(id, Action::Pick(revision, input))))
+                        .content(input.label()),
+                    TextBlock::new()
+                        .grid_column(1)
+                        .text(path.map_or_else(
+                            || String::from(prompt),
+                            |path| path.display().to_string(),
+                        ))
+                        .text_wrapping(TextWrapping::Wrap),
+                ))
+        };
+        let feedback = if review.running.is_some() {
+            "Checking deployments…"
+        } else if let Some(feedback) = &review.feedback {
+            feedback
+        } else if review.members.len() > SFTP_DEPLOYMENT_MAX_TARGETS {
+            "Return to the roster and check up to 16 hosts."
+        } else if !review.root.is_empty() && !review.valid_root() {
+            "Enter a canonical absolute SFTP folder path."
+        } else if review.timeout_seconds().is_none() {
+            "Enter a timeout from 1 to 3600 seconds."
+        } else if let Some(result) = &review.result {
+            match result.batch.status {
+                Status::Passed => "Deployment check passed",
+                Status::Exceeded => "Deployment policy exceeded",
+                Status::Inconclusive => "Deployment check inconclusive",
+            }
+        } else {
+            ""
+        };
+        Some(
+            Grid::new()
+                .margin(16.0)
+                .row_spacing(12.0)
+                .rows([GridLength::Auto, GridLength::STAR])
+                .children((
+                    StackPanel::new().spacing(8.0).children((
+                        Grid::new()
+                            .columns([GridLength::STAR, GridLength::Auto])
+                            .column_spacing(8.0)
+                            .children((
+                                TextBlock::new().font_size(24.0).text("Check deployments"),
+                                View::component::<SettingsMenu>(MenuInput {
+                                    sender: ctx.sender(),
+                                    id,
+                                    revision,
+                                    enabled,
+                                    can_save: review.has_inputs(),
+                                }),
+                            )),
+                        Grid::new()
+                            .columns([GridLength::STAR, GridLength::Auto])
+                            .column_spacing(8.0)
+                            .children((
+                                StackPanel::new().spacing(4.0).children((
+                                    text("Remote folder on each host"),
+                                    TextBox::new()
+                                        .automation_name("Deployment remote folder")
+                                        .placeholder_text("/opt/releases/current")
+                                        .is_enabled(enabled)
+                                        .text(&review.root)
+                                        .on_text_changed(ctx.callback(move |root| {
+                                            message(id, Action::Root(revision, root))
+                                        })),
+                                )),
+                                StackPanel::new().grid_column(1).spacing(4.0).children((
+                                    text("Timeout (seconds)"),
+                                    TextBox::new()
+                                        .automation_name("Deployment timeout")
+                                        .is_enabled(enabled)
+                                        .text(&review.timeout)
+                                        .on_text_changed(ctx.callback(move |timeout| {
+                                            message(id, Action::Timeout(revision, timeout))
+                                        })),
+                                )),
+                            )),
+                        path_field(
+                            Input::Baseline,
+                            review.baseline.as_deref(),
+                            "Saved SFTP baseline",
+                        ),
+                        path_field(
+                            Input::Policy,
+                            review.policy.as_deref(),
+                            "Saved deployment policy",
+                        ),
+                        evidence::field(review.evidence.as_ref(), id, revision, enabled, ctx),
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(8.0)
+                            .children((
+                                Button::new()
+                                    .style(ButtonStyle::Accent)
+                                    .is_enabled(review.ready())
+                                    .on_click(
+                                        ctx.callback(move |_| message(id, Action::Run(revision))),
+                                    )
+                                    .content("Run deployment check"),
+                                Button::new()
+                                    .on_click(
+                                        ctx.callback(move |_| message(id, Action::Back(revision))),
+                                    )
+                                    .content(if review.running.is_some() {
+                                        "Cancel check"
+                                    } else {
+                                        "Back to host group"
+                                    }),
+                            )),
+                        if feedback.is_empty() {
+                            View::empty()
+                        } else {
+                            text(feedback)
+                        },
+                        match review
+                            .result
+                            .as_ref()
+                            .and_then(|result| result.archive.as_ref())
+                        {
+                            Some(Ok(_)) => {
+                                Button::new()
+                                    .style(ButtonStyle::Subtle)
+                                    .on_click(ctx.callback(move |_| {
+                                        message(id, Action::OpenArchive(revision))
+                                    }))
+                                    .content("Open evidence ZIP")
+                            }
+                            Some(Err(error)) => {
+                                text(format!("Could not save the evidence ZIP. {error}"))
+                            }
+                            None => View::empty(),
+                        },
+                    )),
+                    ScrollViewer::new().grid_row(1).content(
+                        StackPanel::new()
+                            .spacing(10.0)
+                            .keyed_children(review.hosts(id, revision, ctx)),
+                    ),
+                )),
+        )
+    }
+}
+
+impl TerminalApp {
+    pub(super) fn handle_host_group_deployment(
+        &mut self,
+        id: TabId,
+        action: Action,
+        ctx: &ComponentContext<Self>,
+    ) {
+        match action {
+            Action::Open => {
+                if self.host_group_command_target() != Some(id) {
+                    return;
+                }
+                let Ok(snapshot) = self.control_sftp_deployment_roster(id) else {
+                    return;
+                };
+                if !snapshot.members.is_empty()
+                    && let Some(page) = self.host_group_mut(id)
+                {
+                    page.deployment.revision += 1;
+                    page.deployment.review = Some(Box::new(Review::new(snapshot.members)));
+                }
+            }
+            Action::Pick(revision, input) => self.pick_deployment_input(id, revision, input, ctx),
+            Action::Picked(revision, result) => {
+                if let Some(review) = self.deployment_review(id, revision)
+                    && review.picking
+                {
+                    review.picking = false;
+                    match result {
+                        Ok(Some(picked)) => review.apply_picked(picked),
+                        Ok(None) => {}
+                        Err(error) => review.feedback = Some(error),
+                    }
+                }
+            }
+            Action::Root(revision, root) => {
+                if let Some(review) = self.deployment_review(id, revision)
+                    && !review.busy()
+                    && review.root != root
+                {
+                    review.root = root;
+                    review.clear_result();
+                }
+            }
+            Action::Timeout(revision, timeout) => {
+                if let Some(review) = self.deployment_review(id, revision)
+                    && !review.busy()
+                    && review.timeout != timeout
+                {
+                    review.timeout = timeout;
+                    review.clear_result();
+                }
+            }
+            Action::ClearEvidence(revision) => {
+                if let Some(review) = self.deployment_review(id, revision)
+                    && !review.busy()
+                {
+                    review.evidence = None;
+                    review.clear_result();
+                }
+            }
+            Action::Run(revision) => self.run_host_group_deployment(id, revision, ctx),
+            Action::Finished(revision, result) => {
+                if let Some(review) = self.deployment_review(id, revision)
+                    && review.running.take().is_some()
+                {
+                    match result {
+                        Ok(batch) => review.result = Some(batch),
+                        Err(error) => review.feedback = Some(error),
+                    }
+                }
+            }
+            Action::ShowFindings(revision, pane) => {
+                if let Some(review) = self
+                    .host_group_mut(id)
+                    .and_then(|page| page.deployment.review_mut(revision))
+                    && !review.busy()
+                    && review
+                        .row(pane)
+                        .and_then(|row| row.check.as_ref())
+                        .is_some_and(|check| check.findings.is_some())
+                {
+                    review.finding_pane = Some(pane);
+                }
+            }
+            Action::BackToResults(revision) => {
+                if let Some(review) = self
+                    .host_group_mut(id)
+                    .and_then(|page| page.deployment.review_mut(revision))
+                {
+                    review.finding_pane = None;
+                }
+            }
+            Action::OpenEvidence(revision, pane) => {
+                let path = self
+                    .host_group_mut(id)
+                    .and_then(|page| page.deployment.review_mut(revision))
+                    .filter(|review| review.finding_pane == Some(pane))
+                    .and_then(|review| review.row(pane))
+                    .and_then(|row| row.report_path.clone());
+                if let Some(path) = path {
+                    self.open_saved_deployment_evidence(path, ctx);
+                }
+            }
+            Action::OpenArchive(revision) => {
+                let path = self
+                    .host_group_mut(id)
+                    .and_then(|page| page.deployment.review_mut(revision))
+                    .and_then(|review| review.result.as_ref())
+                    .and_then(|result| result.archive.as_ref())
+                    .and_then(|archive| archive.as_ref().ok())
+                    .cloned();
+                if let Some(path) = path {
+                    self.open_deployment_bundle_from_path(path, ctx);
+                }
+            }
+            Action::Back(revision) => {
+                if let Some(page) = self.host_group_mut(id)
+                    && page.deployment.revision == revision
+                {
+                    page.deployment.review = None;
+                }
+            }
+        }
+    }
+
+    fn deployment_review(&mut self, id: TabId, revision: u64) -> Option<&mut Review> {
+        self.host_group_by_id_mut(id)?
+            .deployment
+            .review_mut(revision)
+    }
+
+    fn pick_deployment_input(
+        &mut self,
+        id: TabId,
+        revision: u64,
+        input: Input,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.tabs.active_id() != Some(id) {
+            return;
+        }
+        let owner = self.keyboard.hwnd();
+        let Some(review) = self
+            .deployment_review(id, revision)
+            .filter(|review| !review.busy())
+        else {
+            return;
+        };
+        let Some(owner) = owner else {
+            review.feedback = Some("The window is unavailable.".into());
+            return;
+        };
+        let owner = owner.0 as usize;
+        let settings = if matches!(input, Input::SaveSettings) {
+            let Some(settings) = review.settings() else {
+                return;
+            };
+            Some(settings)
+        } else {
+            None
+        };
+        review.picking = true;
+        let finished = move |result| message(id, Action::Picked(revision, result));
+        ctx.spawn_background_with_rejection(
+            move |_| {
+                let picked = (|| -> anyhow::Result<Option<PickedInput>> {
+                    let Some(file) = file_picker::pick(owner, input.purpose())? else {
+                        return Ok(None);
+                    };
+                    let picked = match input {
+                        Input::Baseline => PickedInput::Baseline(file.path),
+                        Input::Policy => PickedInput::Policy(file.path),
+                        Input::EvidenceFolder => {
+                            PickedInput::Evidence(evidence::Output::Folder(file.path))
+                        }
+                        Input::EvidenceZip => {
+                            PickedInput::Evidence(evidence::Output::Zip(file.path))
+                        }
+                        Input::LoadSettings => {
+                            PickedInput::Loaded(DeploymentCheckSettings::load(&file.path)?)
+                        }
+                        Input::SaveSettings => {
+                            settings
+                                .context("Choose deployment inputs to save")?
+                                .save(&file.path)?;
+                            PickedInput::Saved(file.path)
+                        }
+                    };
+                    Ok(Some(picked))
+                })();
+                finished(picked.map_err(|error| format!("{error:#}")))
+            },
+            finished(Err("The file picker is unavailable.".into())),
+        );
+    }
+
+    fn run_host_group_deployment(
+        &mut self,
+        id: TabId,
+        revision: u64,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.tabs.active_id() != Some(id) {
+            return;
+        }
+        let snapshot = self.control_sftp_deployment_roster(id);
+        let registry = self.registry.clone();
+        let Some(review) = self
+            .deployment_review(id, revision)
+            .filter(|review| review.ready())
+        else {
+            return;
+        };
+        let Some(snapshot) = snapshot
+            .ok()
+            .filter(|snapshot| snapshot.members == review.members)
+        else {
+            review.feedback = Some(
+                "The roster or SSH connections changed. Return to the host group and review again."
+                    .into(),
+            );
+            return;
+        };
+        let Some(settings) = review.settings() else {
+            return;
+        };
+        let evidence = review.evidence.clone();
+        let (stop, stopped) = oneshot::channel();
+        let cancel = TransferCancel::default();
+        review.clear_result();
+        review.running = Some(Running {
+            _stop: stop,
+            cancel: cancel.clone(),
+        });
+        let finished = move |result| message(id, Action::Finished(revision, result));
+        ctx.spawn_background_with_rejection(
+            move |_| {
+                let result = (|| -> anyhow::Result<Completed> {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_time()
+                        .build()?;
+                    let evidence = evidence::Prepared::new(evidence)?;
+                    let directory = evidence.directory();
+                    let batch = runtime.block_on(async move {
+                        tokio::select! {
+                            biased;
+                            _ = stopped => anyhow::bail!("The deployment check was cancelled"),
+                            result = registry.check_selected_sftp_deployments(
+                                settings.reference_file,
+                                settings.policy_file,
+                                snapshot.members,
+                                settings.current_root,
+                                settings.timeout_seconds,
+                                directory,
+                            ) => result,
+                        }
+                    })?;
+                    Ok(evidence.finish(batch, &snapshot.label, &cancel))
+                })();
+                finished(result.map_err(|error| format!("{error:#}")))
+            },
+            finished(Err("The deployment worker is unavailable.".into())),
+        );
+    }
+}

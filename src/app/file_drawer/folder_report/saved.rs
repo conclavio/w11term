@@ -4,6 +4,8 @@ use w11term::{
     control::SftpFolderSelection, diagnostic_text::ssh_endpoint, sftp::FolderComparisonReport,
 };
 
+mod bundle;
+mod deployment_compare;
 mod editor;
 mod live;
 mod policy;
@@ -13,6 +15,10 @@ static NEXT_REPORT: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone)]
 pub enum Action {
     Open,
+    OpenBundle,
+    CompareBundles,
+    Bundle(bundle::Action),
+    Compare(deployment_compare::Action),
     Loaded(u64, Result<Option<LoadedReport>, String>),
     Browse(u64, comparison::Action),
     Policy(u64, policy::Action),
@@ -30,24 +36,30 @@ pub struct LoadedReport {
 
 impl LoadedReport {
     fn open(path: &Path) -> Result<Self> {
-        let report = FolderComparisonReport::open(path)?;
+        Ok(Self::from_report(FolderComparisonReport::open(path)?))
+    }
+
+    fn from_report(report: FolderComparisonReport) -> Self {
         let outcome = report
             .deployment_policy
             .as_ref()
             .map(|policy| Arc::new(policy::Outcome::evaluate(&report, Arc::new(policy.clone()))));
-        Ok(Self {
+        Self {
             report: Arc::new(report),
             outcome,
-        })
+        }
     }
 }
 
 pub(in crate::app) struct Panel {
     ticket: u64,
+    close_ticket: u64,
     report: Option<Result<Arc<FolderComparisonReport>, String>>,
     browser: comparison::Browser,
     policy: policy::Checker,
     live: Option<live::Panel>,
+    bundle: Option<bundle::Panel>,
+    deployment_comparison: Option<deployment_compare::Panel>,
     editor: Option<editor::Panel>,
     closed: Callback<ContentDialogResult>,
 }
@@ -57,10 +69,13 @@ impl Panel {
         let ticket = NEXT_REPORT.fetch_add(1, Ordering::Relaxed);
         Self {
             ticket,
+            close_ticket: ticket,
             report: None,
             browser: comparison::Browser::default(),
             policy: policy::Checker::default(),
             live: None,
+            bundle: None,
+            deployment_comparison: None,
             editor: None,
             // WinUI keeps the original Closed subscription while the dialog is open.
             closed: context
@@ -76,6 +91,35 @@ impl Panel {
             report.has_matching_file_rows,
         );
         self.report = Some(Ok(report));
+    }
+
+    fn reset_report(&mut self) {
+        self.ticket = NEXT_REPORT.fetch_add(1, Ordering::Relaxed);
+        self.report = None;
+        self.browser = comparison::Browser::default();
+        self.policy = policy::Checker::default();
+        self.editor = None;
+    }
+
+    fn open_captured_report(
+        &mut self,
+        read: impl FnOnce() -> Result<FolderComparisonReport> + Send + 'static,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        self.reset_report();
+        let ticket = self.ticket;
+        let ready = move |result| Message::SavedFolderComparison(Action::Loaded(ticket, result));
+        context.spawn_background_with_rejection(
+            move |_| {
+                ready(
+                    read()
+                        .map(LoadedReport::from_report)
+                        .map(Some)
+                        .map_err(|error| format!("{error:#}")),
+                )
+            },
+            ready(Err("The captured report reader is unavailable.".into())),
+        );
     }
 
     fn open_editor(&mut self) {
@@ -166,7 +210,15 @@ impl Panel {
     }
 
     pub(in crate::app) fn dialog(&self, context: &ViewContext<TerminalApp>) -> Option<View> {
-        let body = if let Some(editor) = &self.editor {
+        let body = if let Some(panel) = &self.deployment_comparison
+            && !panel.report_open
+        {
+            panel.view(self.ticket, context)?
+        } else if let Some(bundle) = &self.bundle
+            && !bundle.report_open
+        {
+            bundle.summary(self.ticket, context)?
+        } else if let Some(editor) = &self.editor {
             editor.view(self.ticket, context)
         } else {
             match self.report.as_ref() {
@@ -180,10 +232,33 @@ impl Panel {
                     ))
                     .text_wrapping(TextWrapping::Wrap)
                     .into(),
+                None if self.bundle.is_some() || self.deployment_comparison.is_some() => {
+                    TextBlock::new().text("Opening captured report…").into()
+                }
                 None => self.live.as_ref()?.review(self.ticket, context),
             }
         };
-        let (title, close) = if self.live.is_some() {
+        let can_go_back = self.editor.as_ref().is_none_or(|editor| !editor.saving());
+        let body = if self
+            .deployment_comparison
+            .as_ref()
+            .is_some_and(|panel| panel.report_open)
+        {
+            deployment_compare::with_back(self.ticket, can_go_back, body, context)
+        } else if self
+            .bundle
+            .as_ref()
+            .is_some_and(|bundle| bundle.report_open)
+        {
+            bundle::with_back(self.ticket, can_go_back, body, context)
+        } else {
+            body
+        };
+        let (title, close) = if self.deployment_comparison.is_some() {
+            ("Deployment comparison", "Close deployment comparison")
+        } else if self.bundle.is_some() {
+            ("Saved deployment evidence", "Close deployment evidence")
+        } else if self.live.is_some() {
             ("Check live deployment", "Close deployment check")
         } else {
             ("Saved folder comparison", "Close saved report")
@@ -222,29 +297,20 @@ impl TerminalApp {
         context: &ComponentContext<Self>,
     ) {
         match action {
-            Action::Open if self.can_show_offline_file_dialog() => {
-                let panel = Panel::new(context);
-                let ticket = panel.ticket;
-                self.saved_folder_comparison = Some(panel);
-                self.keyboard.set_modal(true);
+            Action::OpenBundle => self.open_deployment_bundle(context),
+            Action::CompareBundles => self.open_deployment_comparison(context),
+            Action::Bundle(action) => self.deployment_bundle_action(action, context),
+            Action::Compare(action) => self.deployment_comparison_action(action, context),
+            Action::Open => {
                 let owner = crate::input::window().map(|window| window.0 as usize);
-                let ready =
-                    move |result| Message::SavedFolderComparison(Action::Loaded(ticket, result));
-                let rejected = ready(Err("The folder comparison reader is unavailable.".into()));
-                context.spawn_background_with_rejection(
-                    move |_| {
-                        let opened = (|| -> Result<Option<LoadedReport>> {
-                            let owner = owner.context("The window is unavailable")?;
-                            file_picker::pick(
-                                owner,
-                                file_picker::Purpose::OpenFolderComparisonReport,
-                            )?
+                self.load_saved_folder_comparison(
+                    move || {
+                        let owner = owner.context("The window is unavailable")?;
+                        file_picker::pick(owner, file_picker::Purpose::OpenFolderComparisonReport)?
                             .map(|file| LoadedReport::open(&file.path))
                             .transpose()
-                        })();
-                        ready(opened.map_err(|error| format!("{error:#}")))
                     },
-                    rejected,
+                    context,
                 );
             }
             Action::Loaded(ticket, result) => {
@@ -346,12 +412,40 @@ impl TerminalApp {
                 if self
                     .saved_folder_comparison
                     .as_ref()
-                    .is_some_and(|panel| panel.ticket == ticket) =>
+                    .is_some_and(|panel| panel.close_ticket == ticket) =>
             {
                 self.close_saved_folder_comparison();
             }
             _ => {}
         }
+    }
+
+    pub(in crate::app) fn open_saved_deployment_evidence(
+        &mut self,
+        path: std::path::PathBuf,
+        context: &ComponentContext<Self>,
+    ) {
+        self.load_saved_folder_comparison(move || LoadedReport::open(&path).map(Some), context);
+    }
+
+    fn load_saved_folder_comparison(
+        &mut self,
+        load: impl FnOnce() -> Result<Option<LoadedReport>> + Send + 'static,
+        context: &ComponentContext<Self>,
+    ) {
+        if !self.can_show_offline_file_dialog() {
+            return;
+        }
+        let panel = Panel::new(context);
+        let ticket = panel.ticket;
+        self.saved_folder_comparison = Some(panel);
+        self.keyboard.set_modal(true);
+        let ready = move |result| Message::SavedFolderComparison(Action::Loaded(ticket, result));
+        let rejected = ready(Err("The folder comparison reader is unavailable.".into()));
+        context.spawn_background_with_rejection(
+            move |_| ready(load().map_err(|error| format!("{error:#}"))),
+            rejected,
+        );
     }
 
     fn close_saved_folder_comparison(&mut self) {
