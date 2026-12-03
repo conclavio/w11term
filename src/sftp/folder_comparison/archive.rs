@@ -78,6 +78,7 @@ pub fn open_folder_reference(path: &Path) -> Result<FolderInventory> {
         entries,
         saved_source: Some(archive.source),
         sha256,
+        inventory_scope: None,
     })
 }
 
@@ -120,6 +121,10 @@ pub fn write_folder_reference(
     inventory: &FolderInventory,
     endpoint: Option<String>,
 ) -> Result<()> {
+    ensure!(
+        inventory.inventory_scope.is_none(),
+        "A saved folder reference needs a complete inventory"
+    );
     let source = match &inventory.saved_source {
         Some(source) => source.clone(),
         None => FolderReferenceSource {

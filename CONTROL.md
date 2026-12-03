@@ -1383,7 +1383,9 @@ Use `check-sftp-deployment` to compare a saved folder baseline with the current 
 w11term-cli --pid 12345 check-sftp-deployment --reference-file .\known-good.w11folder --policy .\deployment-policy.json --current-pane 9 --current-root /opt/releases/current --report-file .\deployment-evidence.json
 ```
 
-The command binds the read to the current pane's authenticated connection. Pass `--current-connection-generation` from `inspect` to require that generation. The scan captures the full metadata inventory and hashes only stored baseline paths within the policy scope. If a required digest was omitted from the baseline, the check reports missing evidence or a known missing or retyped file.
+The command binds the read to the current pane's authenticated connection. Pass `--current-connection-generation` from `inspect` to require that generation. The metadata scan follows the policy's path prefixes and skips excluded subtrees. With no path filters it scans the full inventory. It hashes only stored baseline paths within the policy scope. If a required digest was omitted from the baseline, the check reports missing evidence or a known missing or retyped file.
+
+Scoped comparison reports use schema version 2 and record the scanned include and exclude prefixes in `inventory_scope`. When checking saved evidence, `scope_covered` reports whether it covers the requested policy. A request that extends beyond the saved scope is inconclusive unless the observed evidence already proves a violation. Full comparison reports still use schema version 1.
 
 The reply includes the regular policy result in `result.check`. Exit code 0 means the policy passed, 2 means a violation, and 1 means inconclusive evidence or a capture error. With `--report-file`, a completed capture publishes a new comparison JSON file even when the policy fails. Reopen that file in Files or pass it to `check-sftp-folder-comparison --policy` to replay the result.
 

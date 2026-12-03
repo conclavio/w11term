@@ -1,4 +1,7 @@
-use super::{FolderChange, FolderComparisonReport, FolderOrigin, VerifiedFolderFile};
+use super::{
+    FolderChange, FolderComparisonReport, FolderComparisonScope, FolderOrigin, VerifiedFolderFile,
+    folder_comparison::scope::path_prefixes,
+};
 use crate::diagnostic_text::ssh_endpoint;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -7,7 +10,6 @@ use std::{
 };
 
 mod policy;
-use policy::path_prefixes;
 pub use policy::{Criteria, SourcePolicy, open_policy, write_policy};
 
 #[derive(Default)]
@@ -96,6 +98,9 @@ pub struct CheckResult<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     source_issues: Vec<SourceIssue<'a>>,
     report_has_matching_file_rows: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    report_inventory_scope: Option<&'a FolderComparisonScope>,
+    scope_covered: bool,
     observed_paths: usize,
     changed_path_count: usize,
     changed_paths: Vec<ChangedPath<'a>>,
@@ -106,6 +111,9 @@ pub struct CheckResult<'a> {
 
 pub fn evaluate<'a>(report: &'a FolderComparisonReport, criteria: &'a Criteria) -> CheckResult<'a> {
     let comparison = &report.comparison;
+    let report_inventory_scope = comparison.inventory_scope.as_ref();
+    let scope_covered =
+        report_inventory_scope.is_none_or(|scope| scope.covers(&criteria.inventory_scope()));
     let mut evidence = BTreeMap::<&str, Evidence>::new();
     for row in &comparison.differences {
         evidence.entry(&row.path).or_default().metadata = Some(row.change);
@@ -172,7 +180,8 @@ pub fn evaluate<'a>(report: &'a FolderComparisonReport, criteria: &'a Criteria) 
             )
         }) {
         Status::Exceeded
-    } else if !source_issues.is_empty()
+    } else if !scope_covered
+        || !source_issues.is_empty()
         || !needs_inspection_paths.is_empty()
         || !unobserved_path_prefixes.is_empty()
         || required_sha256
@@ -193,6 +202,8 @@ pub fn evaluate<'a>(report: &'a FolderComparisonReport, criteria: &'a Criteria) 
         current,
         source_issues,
         report_has_matching_file_rows: report.has_matching_file_rows,
+        report_inventory_scope,
+        scope_covered,
         observed_paths,
         changed_path_count: changed_paths.len(),
         changed_paths,

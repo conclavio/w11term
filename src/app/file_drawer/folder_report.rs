@@ -791,6 +791,7 @@ mod tests {
             entries: Default::default(),
             saved_source: None,
             sha256: Default::default(),
+            inventory_scope: None,
         });
         let replacement = Arc::new(FolderInventory {
             root: r"C:\local".into(),
@@ -798,6 +799,7 @@ mod tests {
             entries: Default::default(),
             saved_source: None,
             sha256: Default::default(),
+            inventory_scope: None,
         });
         let mut drawer = FileDrawer {
             folder_reference: Some(original.clone()),

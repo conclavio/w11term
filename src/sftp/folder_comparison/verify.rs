@@ -73,9 +73,10 @@ impl Engine {
         root: &str,
         sha256_paths: &[String],
         allow_missing_hash_paths: bool,
+        scope: Option<&scope::FolderComparisonScope>,
         cancel: Option<&TransferCancel>,
     ) -> Result<FolderInventory> {
-        let mut inventory = self.inventory_folder(root, cancel, None).await?;
+        let mut inventory = self.inventory_folder(root, scope, cancel, None).await?;
         inventory.sha256 = self
             .folder_inventory_sha256(&inventory, sha256_paths, allow_missing_hash_paths, cancel)
             .await?;

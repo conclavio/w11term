@@ -2,8 +2,9 @@ use super::*;
 use crate::{
     diagnostic_text::ssh_endpoint,
     sftp::{
-        FolderComparisonReport, FolderFileCheck, FolderInventory, FolderReportEndpoint, Job,
-        Operation, TransferCancel, VerifiedFolderFile, compare_folder_inventories,
+        FolderComparisonReport, FolderComparisonScope, FolderFileCheck, FolderInventory,
+        FolderReportEndpoint, Job, Operation, TransferCancel, VerifiedFolderFile,
+        compare_folder_inventories,
         folder_check::{evaluate, open_policy},
         open_folder_reference, valid_comparison_file_path, write_folder_comparison_report,
         write_folder_reference,
@@ -86,7 +87,7 @@ impl Registry {
         let deadline = comparison_deadline(timeout_seconds)?;
         let source = self.live_folder(source, deadline, "reference").await?;
         let inventory = source
-            .capture(paths, false, TransferCancel::default(), deadline)
+            .capture(paths, false, None, TransferCancel::default(), deadline)
             .await?;
         tokio::task::spawn_blocking(move || {
             let destination = source.destination();
@@ -128,8 +129,8 @@ impl Registry {
                 );
                 let cancel = TransferCancel::default();
                 let captures = tokio::try_join!(
-                    reference.capture(paths.clone(), false, cancel.clone(), deadline),
-                    current.capture(paths, false, cancel.clone(), deadline),
+                    reference.capture(paths.clone(), false, None, cancel.clone(), deadline),
+                    current.capture(paths, false, None, cancel.clone(), deadline),
                 );
                 // A failed side should also stop the other inventory or hash in progress.
                 cancel.cancel();
@@ -149,7 +150,7 @@ impl Registry {
                 let deadline = comparison_deadline(timeout_seconds)?;
                 let current = self.live_folder(current, deadline, "current").await?;
                 let after = current
-                    .capture(paths, true, TransferCancel::default(), deadline)
+                    .capture(paths, true, None, TransferCancel::default(), deadline)
                     .await?;
                 (reference, after, current)
             }
@@ -194,8 +195,10 @@ impl Registry {
             .collect();
         let deadline = comparison_deadline(timeout_seconds)?;
         let current = self.live_folder(current, deadline, "current").await?;
+        let scope = criteria.inventory_scope();
+        let scope = (!scope.is_full()).then_some(scope);
         let after = current
-            .capture(paths, true, TransferCancel::default(), deadline)
+            .capture(paths, true, scope, TransferCancel::default(), deadline)
             .await?;
         tokio::task::spawn_blocking(move || {
             let capture = complete_comparison(reference, after, current)?;
@@ -279,6 +282,7 @@ impl LiveFolder {
         &self,
         sha256_paths: Arc<[String]>,
         allow_missing_hash_paths: bool,
+        scope: Option<FolderComparisonScope>,
         cancel: TransferCancel,
         deadline: Instant,
     ) -> Result<FolderInventory> {
@@ -292,6 +296,7 @@ impl LiveFolder {
                     path: self.path.clone(),
                     sha256_paths,
                     allow_missing_hash_paths,
+                    scope,
                 },
                 deadline,
                 reply,

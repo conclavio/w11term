@@ -1,3 +1,4 @@
+use super::scope::FolderComparisonScope;
 use super::*;
 use crate::sftp::text_preview::{PreviewLimit, read_local_bytes};
 use std::{
@@ -6,6 +7,7 @@ use std::{
 };
 
 const VERSION: u32 = 1;
+const SCOPED_VERSION: u32 = 2;
 const LIMIT: PreviewLimit = PreviewLimit {
     bytes: 64 * 1024 * 1024,
     name: "Folder comparison report",
@@ -37,6 +39,8 @@ pub struct FolderComparisonReport {
 #[derive(Deserialize, Serialize)]
 struct Report<'a> {
     schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inventory_scope: Option<Cow<'a, FolderComparisonScope>>,
     ssh: FolderReportEndpoint<'a>,
     reference: Root<'a>,
     current: Root<'a>,
@@ -165,7 +169,12 @@ pub fn write_folder_comparison_report(
     window_destinations: Option<(&str, &str)>,
 ) -> io::Result<()> {
     let report = Report {
-        schema_version: VERSION,
+        schema_version: if comparison.inventory_scope.is_some() {
+            SCOPED_VERSION
+        } else {
+            VERSION
+        },
+        inventory_scope: comparison.inventory_scope.as_ref().map(Cow::Borrowed),
         ssh: endpoint,
         reference: Root {
             origin: match comparison.reference_origin {
@@ -249,10 +258,26 @@ impl FolderComparisonReport {
 impl Report<'static> {
     fn decode(self) -> Result<FolderComparisonReport> {
         ensure!(
-            self.schema_version == VERSION,
+            matches!(self.schema_version, VERSION | SCOPED_VERSION),
             "Unsupported folder comparison report version {}",
             self.schema_version
         );
+        let inventory_scope = self.inventory_scope.map(Cow::into_owned);
+        ensure!(
+            match self.schema_version {
+                VERSION => inventory_scope.is_none(),
+                _ =>
+                    self.matching_files.is_some()
+                        && inventory_scope
+                            .as_ref()
+                            .is_some_and(|scope| !scope.is_full()),
+            },
+            "Invalid inventory scope for folder comparison report version {}",
+            self.schema_version
+        );
+        if let Some(scope) = &inventory_scope {
+            scope.validate()?;
+        }
         ensure!(
             self.ssh.port > 0
                 && valid_label(&self.ssh.host, find::MAX_PATH_BYTES)
@@ -309,12 +334,22 @@ impl Report<'static> {
         };
         let mut seen = BTreeSet::new();
         let mut path_bytes = 0;
+        let validate_scope = |path: &str| {
+            ensure!(
+                inventory_scope
+                    .as_ref()
+                    .is_none_or(|scope| scope.includes(path)),
+                "Path {path:?} is outside the recorded inventory scope"
+            );
+            Ok(())
+        };
         let mut add_path = |path: String| -> Result<String> {
             path_bytes += path.len();
             ensure!(
                 path_bytes <= directory::MAX_NAME_BYTES * 2 && valid_comparison_file_path(&path),
                 "Invalid relative path in folder comparison report"
             );
+            validate_scope(&path)?;
             ensure!(
                 seen.insert(path.clone()),
                 "Duplicate path in folder comparison report"
@@ -394,6 +429,7 @@ impl Report<'static> {
                 check_path_bytes <= directory::MAX_NAME_BYTES && valid_comparison_file_path(&path),
                 "Invalid file check path in folder comparison report"
             );
+            validate_scope(&path)?;
             let digests = VerifiedFolderFile {
                 reference_sha256: normalize_sha256(&row.reference_sha256)?,
                 current_sha256: normalize_sha256(&row.current_sha256)?,
@@ -420,6 +456,7 @@ impl Report<'static> {
                 "Duplicate file check in folder comparison report"
             );
         }
+        report.inventory_scope = inventory_scope;
         Ok(FolderComparisonReport {
             comparison: report,
             ssh: self.ssh,
@@ -531,6 +568,48 @@ mod tests {
         assert!(legacy.comparison.matching_files.is_empty());
         assert_eq!(legacy.comparison.matching, 1);
         assert!(legacy.checks.contains_key("same-metadata.txt"));
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_unversioned_scope_and_paths_outside_scope() -> Result<()> {
+        let mut document: Value = serde_json::from_slice(&encoded()?)?;
+        document["inventory_scope"] = json!({
+            "path_prefixes": ["Changed"],
+            "exclude_path_prefixes": []
+        });
+        let decode = |document: &Value| -> Result<FolderComparisonReport> {
+            serde_json::from_value::<Report<'static>>(document.clone())?.decode()
+        };
+        assert!(decode(&document).is_err());
+        document["schema_version"] = json!(2);
+        let Err(error) = decode(&document) else {
+            panic!("accepted out-of-scope matching row")
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("outside the recorded inventory scope")
+        );
+        document["matching_files"] = json!([]);
+        document["counts"]["matching"] = json!(0);
+        let Err(error) = decode(&document) else {
+            panic!("accepted out-of-scope digest")
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("outside the recorded inventory scope")
+        );
+        document["file_verifications"] = json!([]);
+        let report = decode(&document)?;
+        assert!(
+            report
+                .comparison
+                .inventory_scope
+                .unwrap()
+                .includes("Changed/雪.txt")
+        );
         Ok(())
     }
 

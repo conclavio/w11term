@@ -6361,10 +6361,13 @@ async fn native_sftp_saved_folder_baseline_checks_a_later_deployment() {
     for (root, changed) in [(before_root.path(), "old"), (after_root.path(), "new")] {
         let directory = root.join("shell directory");
         fs::create_dir_all(&directory).unwrap();
+        fs::create_dir_all(directory.join("nested/kept/generated")).unwrap();
+        fs::create_dir(directory.join("nested/outside")).unwrap();
         for (name, contents) in [
             ("config.txt", changed),
             ("keep.txt", "unchanged"),
             ("plain.txt", "metadata only"),
+            ("nested/kept/sample.txt", "unchanged"),
         ] {
             let path = directory.join(name);
             fs::write(&path, contents).unwrap();
@@ -6406,6 +6409,13 @@ async fn native_sftp_saved_folder_baseline_checks_a_later_deployment() {
     fs::write(
         state.path().join("reference-config"),
         reference.join("config.txt").to_str().unwrap(),
+    )
+    .unwrap();
+    let listing = after_root.path().join("listing-trace");
+    fs::write(&listing, []).unwrap();
+    fs::write(
+        state.path().join("deployment-listing-trace"),
+        listing.to_str().unwrap(),
     )
     .unwrap();
     drive_gui("sftp-folder-baseline-ui.ps1", state.path());

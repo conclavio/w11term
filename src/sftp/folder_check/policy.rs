@@ -1,11 +1,12 @@
-use crate::sftp::valid_comparison_file_path;
+use crate::sftp::{
+    FolderComparisonScope, folder_comparison::scope::includes_path, valid_comparison_file_path,
+};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
     fs::File,
     io::{Read, Write},
-    iter,
     path::Path,
 };
 
@@ -70,16 +71,15 @@ impl Criteria {
     }
 
     pub fn includes(&self, path: &str) -> bool {
-        (self.path_prefixes.is_empty()
-            || path_prefixes(path).any(|prefix| self.path_prefixes.contains(prefix)))
-            && !path_prefixes(path).any(|prefix| self.exclude_path_prefixes.contains(prefix))
+        includes_path(&self.path_prefixes, &self.exclude_path_prefixes, path)
     }
-}
 
-pub(super) fn path_prefixes(path: &str) -> impl Iterator<Item = &str> {
-    path.match_indices('/')
-        .map(move |(index, _)| &path[..index])
-        .chain(iter::once(path))
+    pub(crate) fn inventory_scope(&self) -> FolderComparisonScope {
+        FolderComparisonScope {
+            path_prefixes: self.path_prefixes.clone(),
+            exclude_path_prefixes: self.exclude_path_prefixes.clone(),
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]

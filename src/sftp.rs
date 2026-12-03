@@ -61,6 +61,7 @@ mod find;
 pub mod folder_check;
 mod folder_comparison;
 pub(crate) use folder_comparison::compare as compare_folder_inventories;
+pub use folder_comparison::scope::FolderComparisonScope;
 pub use folder_comparison::{
     ComparedFolderText, ComparedRemoteContent, FILE_VERIFICATION_LIMIT, FolderChange,
     FolderComparison, FolderComparisonReport, FolderDifference, FolderEntry, FolderFileCheck,
@@ -499,6 +500,7 @@ pub enum Operation {
         path: String,
         sha256_paths: Arc<[String]>,
         allow_missing_hash_paths: bool,
+        scope: Option<FolderComparisonScope>,
     },
     #[serde(skip)]
     HashFolderReference {
@@ -2100,7 +2102,7 @@ impl Engine {
                     Some(JobProgress::Search(sender)) => Some(sender),
                     _ => None,
                 };
-                let current = self.inventory_folder(&path, cancel, progress).await?;
+                let current = self.inventory_folder(&path, None, cancel, progress).await?;
                 if let Some(reference) = reference {
                     serde_json::to_value(folder_comparison::compare(&reference, current))?
                 } else {
@@ -2111,11 +2113,13 @@ impl Engine {
                 path,
                 sha256_paths,
                 allow_missing_hash_paths,
+                scope,
             } => serde_json::to_value(
                 self.capture_folder_comparison_side(
                     &path,
                     &sha256_paths,
                     allow_missing_hash_paths,
+                    scope.as_ref(),
                     cancel,
                 )
                 .await?,

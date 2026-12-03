@@ -620,6 +620,7 @@ mod tests {
             entries: Default::default(),
             saved_source: None,
             sha256: Default::default(),
+            inventory_scope: None,
         });
         let mut drawer = FileDrawer {
             open: true,

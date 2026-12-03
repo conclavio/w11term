@@ -163,9 +163,11 @@ try {
         }
         if ($expected.Status -ceq 'passed') {
             $document = [IO.File]::ReadAllText($evidence) | ConvertFrom-Json
-            if ($document.counts.reference_only -ne 1 -or @($document.file_verifications).Count -ne 1 -or
+            if ($document.schema_version -ne 2 -or
+                ($document.inventory_scope.path_prefixes -join ',') -cne 'keep.txt' -or
+                $document.counts.reference_only -ne 0 -or @($document.file_verifications).Count -ne 1 -or
                 $document.file_verifications[0].path -cne 'keep.txt') {
-                throw 'Evidence should keep full metadata and only hash the policy scope'
+                throw 'Evidence should only include metadata and hashes from the scanned policy scope'
             }
             $offline = & $Cli check-sftp-folder-comparison $evidence --policy $policy | ConvertFrom-Json
             if ($LASTEXITCODE -ne 0 -or $offline.status -cne $live.result.check.status -or
@@ -179,6 +181,28 @@ try {
         } elseif ($null -ne $live.result.report_path) {
             throw 'A report path should be returned only when requested'
         }
+    }
+    $listing = [IO.File]::ReadAllText((Join-Path $State 'deployment-listing-trace'))
+    [IO.File]::WriteAllText($listing, '')
+    $scopedEvidence = Join-Path $State 'nested deployment scope.json'
+    $nestedPolicy = Join-Path $State 'nested deployment policy.json'
+    $null = & $Cli save-sftp-folder-check-policy --path-prefix nested/kept --exclude-path-prefix nested/kept/generated --output-file $nestedPolicy
+    if ($LASTEXITCODE -ne 0) { throw 'Could not save the nested deployment policy' }
+    $nested = & $Cli --pid $app.Id @liveCheck --policy $nestedPolicy --report-file $scopedEvidence | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$nested.ok -or !$nested.result.check.scope_covered) {
+        throw 'The scoped deployment should pass'
+    }
+    $opens = @([IO.File]::ReadAllLines($listing) | Where-Object { $_ -clike 'OPENDIR *' })
+    if (($opens -join '|') -cne "OPENDIR $root|OPENDIR $root/nested|OPENDIR $root/nested/kept") {
+        throw "The scan should open only included directories and their ancestors: $opens"
+    }
+    $narrower = & $Cli check-sftp-folder-comparison $scopedEvidence --path-prefix nested/kept/sample.txt | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$narrower.scope_covered -or $narrower.status -cne 'passed') {
+        throw 'Saved scoped evidence should cover a narrower request'
+    }
+    $broader = & $Cli check-sftp-folder-comparison $scopedEvidence --path-prefix nested/kept | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $broader.scope_covered -or $broader.status -cne 'inconclusive') {
+        throw 'Saved scoped evidence should show that excluded directories were not checked'
     }
     Wait-Focus $current
 

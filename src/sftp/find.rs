@@ -415,6 +415,7 @@ struct Search<'a> {
     result: FilenameSearch,
     measurement: Option<Measurement>,
     inventory: Option<InventoryBuilder>,
+    inventory_scope: Option<&'a FolderComparisonScope>,
 }
 
 fn unavailable(error: &anyhow::Error) -> bool {
@@ -517,6 +518,7 @@ impl<'a> Search<'a> {
             },
             measurement: None,
             inventory: None,
+            inventory_scope: None,
         }
     }
 
@@ -710,11 +712,34 @@ impl<'a> Search<'a> {
                         continue;
                     }
                     let prefix = path.trim_end_matches('/');
-                    if prefix.len() + 1 + name.len() > MAX_PATH_BYTES {
+                    let too_long = prefix.len() + 1 + name.len() > MAX_PATH_BYTES;
+                    if too_long && self.inventory_scope.is_none() {
                         self.result.truncated = true;
                         continue;
                     }
                     let child = format!("{prefix}/{name}");
+                    let relative_path = if self.match_path || self.exclude_dirs.is_some() {
+                        child
+                            .strip_prefix(self.result.root.trim_end_matches('/'))
+                            .and_then(|suffix| suffix.strip_prefix('/'))
+                            .context("SFTP search entry is outside the requested root")?
+                    } else {
+                        &name
+                    };
+                    let included = self
+                        .inventory_scope
+                        .is_none_or(|scope| scope.includes(relative_path));
+                    if !included
+                        && self
+                            .inventory_scope
+                            .is_some_and(|scope| !scope.has_included_descendants(relative_path))
+                    {
+                        continue;
+                    }
+                    if too_long {
+                        self.result.truncated = true;
+                        continue;
+                    }
                     // READDIR may omit the type. Resolve it without following links.
                     let mut attrs = entry.attrs;
                     let missing_type = !attrs.permissions.is_some_and(|mode| mode & 0o170000 != 0);
@@ -731,15 +756,6 @@ impl<'a> Search<'a> {
                     }
                     let kind = EntryKind::from_permissions(attrs.permissions);
                     let directory = kind == Some(EntryKind::Directory);
-                    let relative_path =
-                        if self.match_path || (directory && self.exclude_dirs.is_some()) {
-                            child
-                                .strip_prefix(self.result.root.trim_end_matches('/'))
-                                .and_then(|suffix| suffix.strip_prefix('/'))
-                                .context("SFTP search entry is outside the requested root")?
-                        } else {
-                            &name
-                        };
                     if directory
                         && self
                             .exclude_dirs
@@ -755,7 +771,14 @@ impl<'a> Search<'a> {
                         &name
                     };
                     if let Some(inventory) = &mut self.inventory {
-                        inventory.insert(relative_path, &attrs)?;
+                        if included {
+                            inventory.insert(relative_path, &attrs)?;
+                        } else {
+                            ensure!(
+                                attrs.permissions.is_some_and(|mode| mode & 0o170000 != 0),
+                                "The server did not report the type of {relative_path}"
+                            );
+                        }
                     } else if self.measurement.is_some() {
                         if !directory && self.matched.insert(child.clone()) {
                             self.measure_entry(&child, &attrs, missing_type).await?;
@@ -902,6 +925,7 @@ impl Engine {
     pub(super) async fn inventory_folder(
         &self,
         path: &str,
+        scope: Option<&FolderComparisonScope>,
         cancel: Option<&TransferCancel>,
         progress: Option<&watch::Sender<SearchProgress>>,
     ) -> Result<FolderInventory> {
@@ -913,6 +937,7 @@ impl Engine {
         ensure!(root.len() <= MAX_PATH_BYTES, "The folder path is too long");
         let mut scan = Search {
             inventory: Some(InventoryBuilder::default()),
+            inventory_scope: scope,
             match_path: true,
             ..Search::new(self, root, cancel, progress)
         };
@@ -926,9 +951,11 @@ impl Engine {
             scan.result.skipped_directories == 0,
             "Some folders could not be listed. A complete inventory is required"
         );
-        Ok(scan
+        let mut inventory = scan
             .inventory
             .unwrap()
-            .finish(scan.result.root, FolderOrigin::Remote))
+            .finish(scan.result.root, FolderOrigin::Remote);
+        inventory.inventory_scope = scope.cloned();
+        Ok(inventory)
     }
 }
