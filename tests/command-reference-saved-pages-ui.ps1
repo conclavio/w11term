@@ -174,10 +174,16 @@ try {
         (Find-Element 'Team rg notes') -and (Find-Element 'Save page' $button)
     }
     Show-Saved
-    Click "Remove unavailable saved page team-only${dot}Linux"
-    $null = Wait-Until 'only the Common manual remains saved on disk' {
-        $entries = ([IO.File]::ReadAllText($saved) | ConvertFrom-Json).pages
-        $entries.Count -eq 1 -and $entries[0].platform -ceq 'common' -and $entries[0].name -ceq 'rg'
+    $unavailable = "Remove unavailable saved page team-only${dot}Linux"
+    Click $unavailable
+    # Reading the JSON during the save can block Windows from replacing it.
+    $null = Wait-Until 'the unavailable shortcut has been removed' {
+        $common = Find-Element "Open saved page rg${dot}Common" $button
+        $common -and $common.Current.IsEnabled -and !(Find-Element $unavailable $button)
+    }
+    $entries = ([IO.File]::ReadAllText($saved) | ConvertFrom-Json).pages
+    if ($entries.Count -ne 1 -or $entries[0].platform -cne 'common' -or $entries[0].name -cne 'rg') {
+        throw 'Only the Common manual should remain saved on disk'
     }
     if (![IO.File]::Exists((Join-Path $private 'rg.md'))) { throw 'Removing a shortcut deleted its manual' }
 } finally {
