@@ -541,6 +541,8 @@ Use **Filter saved file paths** to search the loaded index, including entries be
 
 From a connected SSH pane, choose **Find saved SFTP copies…** in the command palette to open the picker before browsing any remote directory. The path filter is ready for typing when the picker opens.
 
+Choose **Recover SFTP copies offline…** in the command palette to search indexed working copies after a restart, including from a local PowerShell pane. Search by remote path or saved SSH destination, then review a version, reopen it in VS Code, or export it with **Save as…**. Older indexed copies with no saved host identity appear under **Unknown SSH destination**. Opening the connected picker for that destination supplies the identity for future offline searches.
+
 If the remote file was removed, renamed, or has become unreadable, choose **Local copies…** beside that file. Pick a saved version by its Windows-local modification time and size to see its changes against the SSH file captured at handoff. The review supports UTF-8 files up to 256 KiB and shows changes to the BOM and line endings.
 
 Choose **Open in VS Code** or **Save as…** from the selected version. Export copies the exact saved bytes to a new Windows file, keeps existing destinations intact, and applies the same Windows security marking as an SFTP download. The local review, open, and export actions work when the original remote file is unavailable.

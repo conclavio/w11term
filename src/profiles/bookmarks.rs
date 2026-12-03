@@ -43,6 +43,19 @@ impl BookmarkPeer {
         )
     }
 
+    pub fn destination_label(&self) -> String {
+        let host = if self.host.contains(':') && !self.host.starts_with('[') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        let address = format!("{}@{}:{}", self.user, host, self.port);
+        match &self.host_key_alias {
+            Some(alias) => format!("{address} · {alias} · {}", self.fingerprint),
+            None => format!("{address} · {}", self.fingerprint),
+        }
+    }
+
     pub(super) fn check_profile(&self, options: &SshOptions) -> Result<()> {
         ensure!(
             matches_profile(

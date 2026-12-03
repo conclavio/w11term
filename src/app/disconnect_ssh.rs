@@ -77,6 +77,7 @@ impl TerminalApp {
             Action::Review(target) => {
                 if self.disconnect_target() != Some(target)
                     || self.disconnect_review.is_some()
+                    || self.offline_copies.is_some()
                     || self.title_editor.is_some()
                     || self.clipboard.is_open()
                 {

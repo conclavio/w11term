@@ -39,8 +39,8 @@ function Editor-Status {
     if ($item) { $item.Current.Name }
 }
 
-function Start-EditorFixture([string]$Log) {
-    Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State $Log)
+function Start-EditorFixture([string]$Log, [string]$Profile = 'palette-ssh') {
+    Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile',('"' + $Profile + '"')) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State $Log)
 }
 
 function Wait-EditorConnection {
@@ -99,6 +99,51 @@ function Select-WorkingCopy([string]$Path, [switch]$Stale) {
     }
 }
 
+function Export-WorkingCopy([string]$Copy, [string]$Exported, [switch]$CheckCancel) {
+    $save = "Save local copy $copy as"
+    Click-Work $save
+    $exportDialog = Wait-OwnedDialog 'Save local editor copy'
+    if ($CheckCancel) {
+        Enter-OpenDialogPath $exportDialog $exported
+        $null = Wait-Until 'cancel the local export' { [FixtureDialog]::ClickButton($exportDialog, 2) }
+        $null = Wait-Until 'the cancelled export releases the save action' {
+            $action = Find-Element $save $button
+            !(Find-OwnedDialog 'Save local editor copy') -and $action -and $action.Current.IsEnabled
+        }
+        if ([IO.File]::Exists($exported)) { throw 'Cancelling created a destination file' }
+        Click-Work $save
+        $exportDialog = Wait-OwnedDialog 'Save local editor copy'
+    }
+    $null = Wait-Until 'enter the new path using the local working filename as the suggestion' {
+        [FixtureDialog]::SetCommonDialogFilename($exportDialog, $exported) -or
+            [FixtureDialog]::SetFilename($exportDialog, $exported, $name)
+    }
+    $null = Wait-Until 'confirm the local export' { [FixtureDialog]::ClickButton($exportDialog, 1) }
+    $statusId = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'sftp-saved-copy-status')
+    $observed = @{ Status = '(missing)' }
+    $savedPrefix = 'Saved local copy to '
+    try {
+        $null = Wait-Until 'the exported file is saved and reported' {
+            $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+            $status = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $statusId)
+            if (!$status) { return }
+            $observed.Status = $status.Current.Name
+            # The Shell may expand a short path or normalize its casing.
+            $observed.Status.StartsWith($savedPrefix, [StringComparison]::Ordinal) -and
+                [FixtureDialog]::SameFile($exported, $observed.Status.Substring($savedPrefix.Length))
+        }
+    } catch {
+        $exists = [IO.File]::Exists($exported)
+        $visible = [FixtureDialog]::DescribeWindows($app.Id)
+        throw "$_ Destination [$exported] exists [$exists]. Last status [$($observed.Status)]. Windows [$visible]."
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($exported)) -cne
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($copy))) {
+        throw 'The exported copy differs from the selected saved version'
+    }
+}
+
 $app = Start-EditorFixture 'gui.log'
 try {
     $window = Wait-InputWindow
@@ -147,11 +192,75 @@ try {
 
     Close-FixtureApp $app
     $app = $null
+    $fixture = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'
+    $wire = Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($remote))) 'transfer-trace'
+    $listingTrace = Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($remote))) 'listing-trace'
+    $offlineTransfers = [IO.File]::ReadAllText($wire)
+    $offlineListings = [IO.File]::ReadAllText($listingTrace)
+    $app = Start-EditorFixture 'gui-offline.log' 'Palette PowerShell'
+    $window = Wait-InputWindow
+    $null = Wait-Until 'local control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $localPane = (Sessions | Where-Object label -ceq 'Palette PowerShell').id
+    Wait-Text $localPane 'PS '
+    Run-Palette ('Recover SFTP copies offline' + [char]0x2026) -Enter
+    $offlineFilter = Wait-Until 'the offline filter gains keyboard focus' {
+        $item = Find-Element 'Filter by saved path or SSH destination' ([System.Windows.Automation.ControlType]::Edit)
+        if ($item -and $item.Current.HasKeyboardFocus) { $item }
+    }
+    $null = Wait-Until 'the offline list loads copies from the previous process' {
+        $texts = @(Get-NativeTextLabels)
+        $texts -ccontains "/shell directory/$name" -and $texts -ccontains "/shell directory/$notes"
+    }
+    $offlineFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue("$($fixture.host) dply")
+    $null = Wait-Until 'offline search matches both destination and path' {
+        $texts = @(Get-NativeTextLabels)
+        ($texts -ccontains "/shell directory/$name") -and
+            !($texts -ccontains "/shell directory/$notes") -and
+            ($texts -like "$($fixture.user)@$($fixture.host):$($fixture.port)*")
+    }
+    if (Find-Element ('Open remote file' + [char]0x2026) $button) {
+        throw 'Offline recovery offered to open the remote file'
+    }
+    Click-Work ('Local copies' + [char]0x2026)
+    Click-Work "Review local copy $copy"
+    $dot = [char]0xb7
+    $null = Wait-Until 'offline review shows the captured original and the chosen local edits' {
+        (Text-In 'Local working-copy differences' "Removed line 2 $dot old command") -and
+            (Text-In 'Local working-copy differences' "Added line 2 $dot reviewed command")
+    }
+    if (Find-Element ('Restore to SSH' + [char]0x2026) $button) {
+        throw 'Offline recovery offered to write to SSH'
+    }
+    Export-WorkingCopy $copy (Join-Path $State 'offline working copy.sh')
+    Click-Work "Open local copy $copy in VS Code"
+    $null = Wait-Until 'the offline action opens the registered local file' {
+        [IO.File]::ReadAllText($trace) -ceq $copy
+    }
+    Click-Work 'Close saved copies'
+    $shortcut = @{ RetryAt = [DateTime]::MinValue }
+    $null = Wait-Until 'keyboard shortcuts return when the offline picker finishes closing' {
+        $field = Find-Element 'Search commands' ([System.Windows.Automation.ControlType]::Edit)
+        if ($field -and $field.Current.HasKeyboardFocus) { return $true }
+        # The Close button can disappear before WinUI delivers the Closed event.
+        if (!$field -and [DateTime]::UtcNow -ge $shortcut.RetryAt) {
+            Press-Key 0x76
+            $shortcut.RetryAt = [DateTime]::UtcNow.AddMilliseconds(700)
+        }
+    }
+    Press-Key 0x1b
+    $null = Wait-Until 'the command palette closes after Escape' {
+        !(Find-Element 'Search commands')
+    }
+    if ([IO.File]::ReadAllText($wire) -cne $offlineTransfers -or
+        [IO.File]::ReadAllText($listingTrace) -cne $offlineListings) {
+        throw 'Offline recovery used the SFTP connection'
+    }
+    Close-FixtureApp $app
+    $app = $null
     [IO.File]::WriteAllText($remote, "competing edit before recovery`n", $utf8)
     $app = Start-EditorFixture 'gui-restarted.log'
     $window = Wait-InputWindow
     Wait-EditorConnection
-    $listingTrace = Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($remote))) 'listing-trace'
     $beforePalette = [IO.File]::ReadAllText($listingTrace)
     Run-Palette ('Find saved SFTP copies' + [char]0x2026) -Enter
     $paletteFilter = Wait-Until 'the saved-copy filter gains keyboard focus' {
@@ -217,7 +326,6 @@ try {
     $null = Wait-Until 'the Files drawer is outside the recovered file directory' {
         (Find-Element 'shell directory/' $button) -and !(Find-Element $name $button)
     }
-    $wire = Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($remote))) 'transfer-trace'
     $wireBefore = [IO.File]::ReadAllText($wire)
     [IO.File]::Delete($remote)
     Invoke-SftpFolderAction ('Saved VS Code copies' + [char]0x2026)
@@ -245,47 +353,7 @@ try {
             (Text-In 'Local working-copy differences' "Added line 2 $dot reviewed command") -and
             !(Text-In 'Local working-copy differences' 'different newer edit')
     }
-    $exported = Join-Path $State 'recovered copy.sh'
-    $save = "Save local copy $copy as"
-    Click-Work $save
-    $exportDialog = Wait-OwnedDialog 'Save local editor copy'
-    Enter-OpenDialogPath $exportDialog $exported
-    $null = Wait-Until 'cancel the local export' { [FixtureDialog]::ClickButton($exportDialog, 2) }
-    $null = Wait-Until 'the cancelled export releases the save action' {
-        $action = Find-Element $save $button
-        !(Find-OwnedDialog 'Save local editor copy') -and $action -and $action.Current.IsEnabled
-    }
-    if ([IO.File]::Exists($exported)) { throw 'Cancelling created a destination file' }
-    Click-Work $save
-    $exportDialog = Wait-OwnedDialog 'Save local editor copy'
-    $null = Wait-Until 'enter the new path using the local working filename as the suggestion' {
-        [FixtureDialog]::SetCommonDialogFilename($exportDialog, $exported) -or
-            [FixtureDialog]::SetFilename($exportDialog, $exported, $name)
-    }
-    $null = Wait-Until 'confirm the local export' { [FixtureDialog]::ClickButton($exportDialog, 1) }
-    $statusId = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'sftp-saved-copy-status')
-    $observed = @{ Status = '(missing)' }
-    $savedPrefix = 'Saved local copy to '
-    try {
-        $null = Wait-Until 'the exported file is saved and reported' {
-            $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
-            $status = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $statusId)
-            if (!$status) { return }
-            $observed.Status = $status.Current.Name
-            # The Shell may expand a short path or normalize its casing.
-            $observed.Status.StartsWith($savedPrefix, [StringComparison]::Ordinal) -and
-                [FixtureDialog]::SameFile($exported, $observed.Status.Substring($savedPrefix.Length))
-        }
-    } catch {
-        $exists = [IO.File]::Exists($exported)
-        $visible = [FixtureDialog]::DescribeWindows($app.Id)
-        throw "$_ Destination [$exported] exists [$exists]. Last status [$($observed.Status)]. Windows [$visible]."
-    }
-    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($exported)) -cne
-        [Convert]::ToBase64String([IO.File]::ReadAllBytes($copy))) {
-        throw 'The exported copy differs from the selected saved version'
-    }
+    Export-WorkingCopy $copy (Join-Path $State 'recovered copy.sh') -CheckCancel
     Click-Work "Open local copy $copy in VS Code"
     $null = Wait-Until 'the original local copy reopens even though the remote file is absent' {
         [IO.File]::ReadAllText($trace) -ceq $copy

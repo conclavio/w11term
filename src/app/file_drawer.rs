@@ -35,7 +35,7 @@ mod markdown;
 mod options;
 mod preview;
 mod properties;
-mod recent_copies;
+pub(super) mod recent_copies;
 mod rename_batch;
 mod sort;
 mod text_draft;
@@ -1778,7 +1778,7 @@ impl FileDrawer {
             return Some(editor.dialog(pane, self.generation, context));
         }
         if let Some(recent) = &self.recent_copies {
-            return Some(recent.dialog(pane, self.generation, context));
+            return Some(recent.dialog(recent_copies::connected(pane, self.generation), context));
         }
         if let Some(preview) = &self.preview {
             return Some(preview.dialog(pane, self, ssh, named_profile, context));
