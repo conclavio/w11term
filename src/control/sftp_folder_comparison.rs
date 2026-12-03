@@ -15,6 +15,7 @@ use std::{collections::BTreeSet, io, num::NonZeroU64, time::SystemTime};
 use tokio::time::Instant;
 
 mod batch;
+pub use batch::{SftpRosterMember, SftpRosterSelection, SftpRosterSnapshot};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

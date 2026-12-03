@@ -5,6 +5,33 @@ use tokio::{sync::Semaphore, task::JoinSet};
 const MAX_TARGETS: usize = 16;
 const PARALLEL_CHECKS: usize = 3;
 
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SftpRosterSelection {
+    pub window_id: NonZeroU64,
+    pub tab_id: NonZeroU64,
+    pub path: String,
+}
+
+#[derive(Debug)]
+pub struct SftpRosterSnapshot {
+    pub label: String,
+    pub members: Vec<SftpRosterMember>,
+}
+
+#[derive(Debug)]
+pub struct SftpRosterMember {
+    pub pane: NonZeroU64,
+    pub connection_generation: Option<NonZeroU64>,
+}
+
+#[derive(Serialize)]
+struct RosterSource {
+    window_id: NonZeroU64,
+    tab_id: NonZeroU64,
+    label: String,
+}
+
 struct CancelBatch(TransferCancel);
 
 impl Drop for CancelBatch {
@@ -82,6 +109,53 @@ impl From<CheckResult<'_>> for CheckSummary {
 }
 
 impl Registry {
+    pub(in crate::control) async fn check_ssh_group_deployments(
+        &self,
+        reference_file: PathBuf,
+        policy_file: PathBuf,
+        roster: SftpRosterSelection,
+        timeout_seconds: u64,
+        report_directory: Option<PathBuf>,
+    ) -> Result<Value> {
+        let (reply, response) = oneshot::channel();
+        self.window_ui(roster.window_id.get())?(UiRequest::GetSftpDeploymentRoster {
+            tab_id: roster.tab_id.get(),
+            reply,
+        });
+        let snapshot = tokio::time::timeout(TIMEOUT, response)
+            .await
+            .context("Timed out reading the SSH deployment roster")?
+            .context("The SSH group window closed during roster selection")?
+            .map_err(anyhow::Error::msg)?;
+        ensure!(
+            !snapshot.members.is_empty(),
+            "No checked, shown SSH hosts in this group"
+        );
+        let targets = snapshot
+            .members
+            .into_iter()
+            .map(|member| SftpFolderSelection {
+                pane: member.pane,
+                path: roster.path.clone(),
+                connection_generation: member.connection_generation,
+            })
+            .collect();
+        let source = RosterSource {
+            window_id: roster.window_id,
+            tab_id: roster.tab_id,
+            label: snapshot.label,
+        };
+        self.check_deployments(
+            reference_file,
+            policy_file,
+            targets,
+            timeout_seconds,
+            report_directory,
+            Some(source),
+        )
+        .await
+    }
+
     pub(in crate::control) async fn check_sftp_deployments(
         &self,
         reference_file: PathBuf,
@@ -89,6 +163,26 @@ impl Registry {
         targets: Vec<SftpFolderSelection>,
         timeout_seconds: u64,
         report_directory: Option<PathBuf>,
+    ) -> Result<Value> {
+        self.check_deployments(
+            reference_file,
+            policy_file,
+            targets,
+            timeout_seconds,
+            report_directory,
+            None,
+        )
+        .await
+    }
+
+    async fn check_deployments(
+        &self,
+        reference_file: PathBuf,
+        policy_file: PathBuf,
+        targets: Vec<SftpFolderSelection>,
+        timeout_seconds: u64,
+        report_directory: Option<PathBuf>,
+        roster: Option<RosterSource>,
     ) -> Result<Value> {
         ensure!(
             (1..=MAX_TARGETS).contains(&targets.len()),
@@ -117,7 +211,13 @@ impl Registry {
             .into_iter()
             .zip(destinations)
             .map(|(target, path)| {
-                let probe = self.probe_folder(target.clone(), "current");
+                let probe = if roster.is_some() && target.connection_generation.is_none() {
+                    Err(anyhow::anyhow!(
+                        "The selected SSH pane was disconnected when the roster was read"
+                    ))
+                } else {
+                    self.probe_folder(target.clone(), "current")
+                };
                 (target, path, probe)
             })
             .collect::<Vec<_>>();
@@ -150,14 +250,18 @@ impl Registry {
         } else {
             Status::Inconclusive
         };
-        Ok(json!({
+        let mut result = json!({
             "format": "w11term-sftp-deployment-batch",
             "schema_version": 1,
             "status": status,
             "reference": batch.reference.receipt,
             "policy": batch.policy.name(),
             "targets": targets,
-        }))
+        });
+        if let Some(roster) = roster {
+            result["roster"] = json!(roster);
+        }
+        Ok(result)
     }
 }
 

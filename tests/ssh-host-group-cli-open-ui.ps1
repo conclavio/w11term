@@ -79,6 +79,67 @@ try {
         throw 'The returned group ID or pane IDs did not resolve to the verified ready roster'
     }
 
+    $west = ($opened.members | Where-Object profile -ceq 'West').pane_id
+    $east = ($opened.members | Where-Object profile -ceq 'East').pane_id
+    $baseline = Join-Path $State 'fleet baseline.w11folder'
+    $policy = Join-Path $State 'fleet policy.json'
+    $evidence = Join-Path $State 'fleet evidence'
+    $null = Control @('save-sftp-folder-reference','--pane',"$west",'--root','/deployment',
+        '--verify-sha256','verify.txt','--output-file',$baseline)
+    $null = & $Cli save-sftp-folder-check-policy --path-prefix verify.txt --require-matching-sha256 verify.txt --output-file $policy
+    if ($LASTEXITCODE -ne 0) { throw 'Could not save the fleet policy' }
+    $null = [IO.Directory]::CreateDirectory($evidence)
+    $batchArgs = @('check-sftp-deployments','--reference-file',$baseline,'--policy',$policy,
+        '--current-root','/deployment','--timeout','15') + $argsForGroup
+    $batch = & $Cli --pid $app.Id @batchArgs --report-directory $evidence | ConvertFrom-Json
+    $rows = $batch.result.targets
+    if ($LASTEXITCODE -ne 2 -or !$batch.ok -or $batch.result.status -cne 'exceeded' -or
+        $batch.result.roster.window_id -ne $owner -or $batch.result.roster.tab_id -ne $opened.tab_id -or
+        $batch.result.roster.label -cne $ready.label -or
+        ($rows.pane -join ',') -cne "$west,$east" -or
+        ($rows.check.status -join ',') -cne 'passed,exceeded') {
+        throw "The fleet check lost the selected roster, member order, or policy outcomes: $($batch | ConvertTo-Json -Depth 12 -Compress)"
+    }
+    foreach ($row in $rows) {
+        if (!$row.requested_generation -or $row.current.connection_generation -ne $row.requested_generation -or
+            ![IO.File]::Exists((Join-Path $evidence "pane-$($row.pane).json"))) {
+            throw 'The fleet check should pin each SSH connection and save its evidence'
+        }
+    }
+    if (((Control @('list')).sessions | Where-Object active).id -ne $initial.id -or
+        [FixtureMessages]::GetForegroundWindow() -ne $foreground) {
+        throw 'The fleet check changed the active tab or foreground window'
+    }
+
+    $tabItem = [System.Windows.Automation.ControlType]::TabItem
+    $edit = [System.Windows.Automation.ControlType]::Edit
+    $button = [System.Windows.Automation.ControlType]::Button
+    $groupTab = Wait-Until 'Fleet Ops tab' { Find-Element $ready.label $tabItem }
+    $groupTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $filter = Wait-Until 'host filter editor' { Find-Element 'Host filter' $edit -Visible }
+    $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('West')
+    $null = Wait-Until 'only West matches the roster filter' {
+        $roster = (Control (@('get-ssh-group-roster') + $argsForGroup)).roster
+        $roster.counts.checked -eq 2 -and $roster.counts.ready_checked_shown -eq 1
+    }
+    $filtered = Control $batchArgs
+    if (@($filtered.targets).Count -ne 1 -or $filtered.targets[0].pane -ne $west -or
+        $filtered.status -cne 'passed') {
+        throw 'A checked host hidden by the roster filter must be excluded from the batch'
+    }
+    Invoke-Button (Wait-Until 'Deselect shown button' { Find-Element 'Deselect shown' $button -Visible })
+    $null = Wait-Until 'only the hidden host is still checked' {
+        $roster = (Control (@('get-ssh-group-roster') + $argsForGroup)).roster
+        $roster.counts.checked -eq 1 -and $roster.counts.ready_checked_shown -eq 0
+    }
+    $empty = & $Cli --pid $app.Id @batchArgs | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $empty.ok -or $empty.error -cnotlike '*No checked, shown SSH hosts*') {
+        throw 'The batch should reject a roster with no checked hosts shown'
+    }
+    $null = Control @('focus-pane','--pane',"$($initial.id)")
+    Wait-Focus $initial.id
+    $foreground = [FixtureMessages]::GetForegroundWindow()
+
     $again = Control ($openArgs + @('Fleet Ops'))
     if ($again.tab_id -eq $opened.tab_id -or
         @($again.members | Where-Object { $_.pane_id -in $opened.members.pane_id }).Count) {

@@ -5,7 +5,7 @@ use std::{
     path::{self, PathBuf},
 };
 use w11term::{
-    control::{Request, SftpFolderReference, SftpFolderSelection},
+    control::{Request, SftpFolderReference, SftpFolderSelection, SftpRosterSelection},
     sftp::DEFAULT_TIMEOUT,
 };
 
@@ -25,7 +25,8 @@ pub(super) const HELP: &str = concat!(
     "--current-pane ID --current-root REMOTE ",
     "[--current-connection-generation N] [--report-file PATH] [--timeout SECONDS]\n",
     "w11term-cli [--pid PID] check-sftp-deployments --reference-file PATH --policy PATH ",
-    "--current-root REMOTE --current-pane ID[:GENERATION]... [--report-directory PATH] [--timeout SECONDS]"
+    "--current-root REMOTE (--current-pane ID[:GENERATION]... | --window ID --tab ID) ",
+    "[--report-directory PATH] [--timeout SECONDS]"
 );
 
 pub(super) fn parse(verb: &str, args: impl Iterator<Item = String>) -> Result<Request> {
@@ -54,6 +55,8 @@ pub(super) fn parse(verb: &str, args: impl Iterator<Item = String>) -> Result<Re
             | "--policy"
             | "--report-file"
             | "--report-directory"
+            | "--window"
+            | "--tab"
             | "--output-file" => {
                 ensure!(
                     options.insert(flag.clone(), value).is_none(),
@@ -111,30 +114,58 @@ pub(super) fn parse(verb: &str, args: impl Iterator<Item = String>) -> Result<Re
                 sha256_paths.is_empty(),
                 "The policy selects files to verify for {BATCH_VERB}"
             );
-            ensure!(
-                !batch_panes.is_empty(),
-                "Provide at least one --current-pane"
-            );
             let root = options
                 .remove("--current-root")
                 .context("Provide --current-root")?;
-            let targets = batch_panes
-                .into_iter()
-                .map(|(pane, connection_generation)| SftpFolderSelection {
-                    pane,
-                    path: root.clone(),
-                    connection_generation,
-                })
-                .collect();
-            Request::CheckSftpDeployments {
-                reference_file: required_path(&mut options, "--reference-file")?,
-                policy_file: required_path(&mut options, "--policy")?,
-                targets,
-                report_directory: options
-                    .remove("--report-directory")
-                    .map(path::absolute)
-                    .transpose()?,
-                timeout_seconds,
+            let reference_file = required_path(&mut options, "--reference-file")?;
+            let policy_file = required_path(&mut options, "--policy")?;
+            let report_directory = options
+                .remove("--report-directory")
+                .map(path::absolute)
+                .transpose()?;
+            match (options.remove("--window"), options.remove("--tab")) {
+                (Some(window), Some(tab)) => {
+                    ensure!(
+                        batch_panes.is_empty(),
+                        "Use --current-pane or a checked roster, not both"
+                    );
+                    let roster = SftpRosterSelection {
+                        window_id: window
+                            .parse()
+                            .context("--window needs a positive window ID")?,
+                        tab_id: tab.parse().context("--tab needs a positive group tab ID")?,
+                        path: root,
+                    };
+                    Request::CheckSshGroupDeployments {
+                        reference_file,
+                        policy_file,
+                        roster,
+                        report_directory,
+                        timeout_seconds,
+                    }
+                }
+                (None, None) => {
+                    ensure!(
+                        !batch_panes.is_empty(),
+                        "Provide --current-pane or both --window and --tab"
+                    );
+                    let targets = batch_panes
+                        .into_iter()
+                        .map(|(pane, connection_generation)| SftpFolderSelection {
+                            pane,
+                            path: root.clone(),
+                            connection_generation,
+                        })
+                        .collect();
+                    Request::CheckSftpDeployments {
+                        reference_file,
+                        policy_file,
+                        targets,
+                        report_directory,
+                        timeout_seconds,
+                    }
+                }
+                _ => bail!("Provide both --window and --tab to check a roster"),
             }
         }
         _ => bail!("Unknown SFTP folder command {verb}"),

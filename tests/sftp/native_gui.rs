@@ -3362,6 +3362,13 @@ async fn native_cli_opens_saved_ssh_groups_without_switching_tabs() {
         else {
             unreachable!()
         };
+        let deployment = root.path().join("deployment");
+        fs::create_dir(&deployment).unwrap();
+        fs::write(
+            deployment.join("verify.txt"),
+            if name == "West" { b"old" } else { b"new" },
+        )
+        .unwrap();
         fs::write(
             root.path().join("copy-history.vt"),
             b"\x1b]133;A\x07ready$ \x1b]133;B\x07",

@@ -1407,11 +1407,19 @@ Use `check-sftp-deployments` to apply one baseline and policy to a shared folder
 w11term-cli --pid 12345 check-sftp-deployments --reference-file .\known-good.w11folder --policy .\deployment-policy.json --current-root /opt/releases/current --current-pane 9:2 --current-pane 11 --report-directory .\rollout-evidence
 ```
 
+To check an SSH group, use `list-ssh-groups` to find its window and tab IDs. Pass both `--window` and `--tab` in place of `--current-pane`. The batch snapshots the checked hosts shown by the roster's current scope and filter, in its current sort order. A selected host disconnected at the time of the snapshot produces an error row. Connected targets stay bound to the captured connection generations, even if the selection later changes. Reading the roster leaves the active tab and window focus in place.
+
+```powershell
+w11term-cli --pid 12345 check-sftp-deployments --reference-file .\known-good.w11folder --policy .\deployment-policy.json --current-root /opt/releases/current --window 1 --tab 9
+```
+
 The reply includes a compact check or an error for each target in the requested order. Exit code 2 takes precedence when any target exceeds the policy. Exit code 1 covers inconclusive evidence and check or export failures. Exit code 0 means every target passed and the requested evidence was saved. Pane errors leave the other checks running.
 
 With `--report-directory`, use an existing directory. The command checks for name collisions before scanning and writes a new `pane-ID.json` for each completed capture. Open a report in Files or pass it to `check-sftp-folder-comparison` to inspect the individual findings and replay the recorded policy. Use a policy without a current SSH destination expectation to allow different destinations across the batch.
 
 Direct pipe clients can use `"verb":"check-sftp-deployments"` with `reference_file`, `policy_file`, optional `report_directory`, and a `targets` array. Each target carries a `pane`, its canonical SFTP folder `path`, and an optional `connection_generation`. All local paths are absolute.
+
+For an SSH group, use `"verb":"check-ssh-group-deployments"` with a `roster` object containing `window_id`, `tab_id`, and the shared SFTP folder `path` in place of `targets`. The batch reply includes `result.roster` with those window and tab IDs and the group's `label`.
 
 ### Preview and apply SSH dotfiles
 

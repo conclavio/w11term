@@ -49,7 +49,10 @@ pub use crate::ssh::triage::syscall_capture::{SyscallFilter, SyscallOptions};
 pub use command_history::{CommandOutputFile, CommandStatus};
 pub use registry::{PaneTransfer, Registry, WindowId, native_window_matches};
 use security::PipeSecurity;
-pub use sftp_folder_comparison::{SftpFolderReference, SftpFolderSelection};
+pub use sftp_folder_comparison::{
+    SftpFolderReference, SftpFolderSelection, SftpRosterMember, SftpRosterSelection,
+    SftpRosterSnapshot,
+};
 pub use sftp_transfers::{SftpCancelState, SftpTransferStatus};
 
 pub const VERSION: u32 = 1;
@@ -435,6 +438,15 @@ pub enum Request {
         reference_file: PathBuf,
         policy_file: PathBuf,
         targets: Vec<SftpFolderSelection>,
+        #[serde(default = "sftp_default_timeout")]
+        timeout_seconds: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        report_directory: Option<PathBuf>,
+    },
+    CheckSshGroupDeployments {
+        reference_file: PathBuf,
+        policy_file: PathBuf,
+        roster: SftpRosterSelection,
         #[serde(default = "sftp_default_timeout")]
         timeout_seconds: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -845,6 +857,10 @@ pub enum UiRequest {
         readiness: Option<SshGroupReadiness>,
         reply: oneshot::Sender<Result<Value, String>>,
     },
+    GetSftpDeploymentRoster {
+        tab_id: u64,
+        reply: oneshot::Sender<Result<SftpRosterSnapshot, String>>,
+    },
     SubmitSshGroupCommand {
         tab_id: u64,
         pane_ids: Vec<u64>,
@@ -1001,6 +1017,10 @@ impl UiRequest {
                 return;
             }
             Self::CheckWorkspaceProfiles { reply, .. } => {
+                let _ = reply.send(Err(message.into()));
+                return;
+            }
+            Self::GetSftpDeploymentRoster { reply, .. } => {
                 let _ = reply.send(Err(message.into()));
                 return;
             }
@@ -2131,6 +2151,22 @@ impl Registry {
                 )
                 .await
             }
+            Request::CheckSshGroupDeployments {
+                reference_file,
+                policy_file,
+                roster,
+                timeout_seconds,
+                report_directory,
+            } => {
+                self.check_ssh_group_deployments(
+                    reference_file,
+                    policy_file,
+                    roster,
+                    timeout_seconds,
+                    report_directory,
+                )
+                .await
+            }
             Request::SaveSftpFolderReference {
                 source,
                 sha256_paths,
@@ -3059,6 +3095,7 @@ async fn serve(
                         | Request::CompareSshServiceRuns { .. }
                         | Request::CheckSftpDeployment { .. }
                         | Request::CheckSftpDeployments { .. }
+                        | Request::CheckSshGroupDeployments { .. }
                         | Request::SshHealthRecord { .. }
                         | Request::SshDescriptorRecord { .. }
                         | Request::SshProcessStorageRecord { .. }
@@ -3518,6 +3555,9 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
             Request::CheckSftpDeployments {
                 timeout_seconds, ..
             } => (*timeout_seconds).clamp(1, 3600) + 30,
+            Request::CheckSshGroupDeployments {
+                timeout_seconds, ..
+            } => (*timeout_seconds).clamp(1, 3600) + 40,
             Request::WaitForText {
                 timeout_seconds, ..
             }
