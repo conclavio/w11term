@@ -62,6 +62,7 @@ pub(super) struct EntryPreview {
     tail: Option<TailView>,
     log: Option<log_document::Document>,
     status: Option<String>,
+    saving_snapshot: bool,
     pub(super) cancel: TransferCancel,
     // Terminal output can re-render the window while the user selects text.
     view: OnceCell<View>,
@@ -734,6 +735,17 @@ impl EntryPreview {
                 }
                 if self.editable() {
                     fields.push(KeyedView::new(
+                        "save-ssh-snapshot",
+                        Button::new()
+                            .is_enabled(!picking && !self.saving_snapshot)
+                            .on_click(context.callback(move |_| {
+                                Message::Files(FileAction::SavePreviewSnapshot(
+                                    pane, generation, serial,
+                                ))
+                            }))
+                            .content("Save SSH snapshot"),
+                    ));
+                    fields.push(KeyedView::new(
                         "set-reference",
                         Button::new()
                             .is_enabled(!picking)
@@ -1078,6 +1090,7 @@ impl FileDrawer {
             tail: (kind == PreviewKind::Tail).then(TailView::default),
             log,
             status: None,
+            saving_snapshot: false,
             cancel: TransferCancel::default(),
             view: OnceCell::new(),
         });
@@ -1180,6 +1193,61 @@ impl FileDrawer {
             .and_then(|preview| preview.log.as_mut())
         {
             log.copy_entry(endpoint);
+        }
+    }
+
+    pub(super) fn save_preview_snapshot(
+        &mut self,
+        pane: u64,
+        serial: u64,
+        peer: BookmarkPeer,
+        context: &ComponentContext<TerminalApp>,
+    ) -> Result<()> {
+        let Some(preview) = self.preview.as_ref().filter(|preview| {
+            preview.serial == serial && preview.editable() && !preview.saving_snapshot
+        }) else {
+            return Ok(());
+        };
+        let Contents::Ready(text) = &preview.content else {
+            return Ok(());
+        };
+        let path = self.checked_target_path(&preview.target)?;
+        let text = text.clone();
+        let preview = self.preview.as_mut().unwrap();
+        preview.saving_snapshot = true;
+        preview.status = Some("Saving the SSH snapshot…".into());
+        preview.view.take();
+        let generation = self.generation;
+        let ready = move |result| {
+            Message::Files(FileAction::PreviewSnapshotSaved(
+                pane, generation, serial, result,
+            ))
+        };
+        context.spawn_background_with_rejection(
+            move |_| {
+                let save = w11term::keys::data_dir()
+                    .and_then(|data| vscode::recent::save_ssh_snapshot(&data, &peer, &path, text))
+                    .map(|(entry, _, _)| entry.path)
+                    .map_err(|error| format!("{error:#}"));
+                ready(save)
+            },
+            ready(Err("The working-copy writer is unavailable.".into())),
+        );
+        Ok(())
+    }
+
+    pub(super) fn finish_preview_snapshot(&mut self, serial: u64, result: Result<PathBuf, String>) {
+        if let Some(preview) = self
+            .preview
+            .as_mut()
+            .filter(|preview| preview.serial == serial && preview.saving_snapshot)
+        {
+            preview.saving_snapshot = false;
+            preview.status = Some(match result {
+                Ok(path) => format!("Saved SSH snapshot to {}", path.display()),
+                Err(error) => format!("Could not save the SSH snapshot. {error}"),
+            });
+            preview.view.take();
         }
     }
 

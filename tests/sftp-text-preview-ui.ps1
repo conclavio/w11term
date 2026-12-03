@@ -97,6 +97,25 @@ try {
     }
     $null = Press-FocusedKey 0x4b
     $null = Wait-Preview $outer
+    $wire = [IO.File]::ReadAllText((Join-Path $State 'preview-transfer-trace'))
+    $beforeSnapshot = [IO.File]::ReadAllText($wire)
+    Click 'Save SSH snapshot'
+    $snapshot = Wait-Until 'the first SSH snapshot is saved from the preview' {
+        $prefix = 'Saved SSH snapshot to '
+        foreach ($label in Get-NativeTextLabels) {
+            if ($label.StartsWith($prefix, [StringComparison]::Ordinal)) {
+                $path = $label.Substring($prefix.Length)
+                if ([IO.File]::Exists($path)) { return $path }
+            }
+        }
+    }
+    $expected = [Text.Encoding]::UTF8.GetBytes($outer.Replace("`n", "`r`n"))
+    $baseline = Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($snapshot))) 'original.txt'
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($snapshot)) -cne [Convert]::ToBase64String($expected) -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($baseline)) -cne [Convert]::ToBase64String($expected) -or
+        [IO.File]::ReadAllText($wire) -cne $beforeSnapshot) {
+        throw 'Saving the first snapshot should keep the already previewed bytes and make no SSH requests'
+    }
     Close-Preview
     # A second preview without clicking a row proves the drawer kept its selection.
     Invoke-SftpEntryAction $preview

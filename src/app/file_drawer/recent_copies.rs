@@ -31,6 +31,7 @@ pub enum Action {
     SelectBaseline(Arc<()>, PathBuf, Option<PathBuf>),
     CompareLive(Arc<()>, PathBuf, bool),
     OpenMatchingDeployment(Arc<()>, Arc<live::Snapshot>),
+    SaveLiveSnapshot(Arc<()>, Arc<live::Snapshot>),
     SaveComparison(Arc<()>, PathBuf),
     Edit(Arc<()>, edit::Action),
     Name(Arc<()>, names::Action),
@@ -1033,13 +1034,29 @@ impl LocalCopies {
                     if difference.is_ok() {
                         let save =
                             Action::SaveComparison(self.ticket.clone(), selected.path.clone());
+                        let save_snapshot = match &selected.comparison {
+                            Some(Comparison::Live(Some(snapshot))) => {
+                                let save =
+                                    Action::SaveLiveSnapshot(self.ticket.clone(), snapshot.clone());
+                                Button::new()
+                                    .is_enabled(!opening)
+                                    .on_click(context.callback(move |_| message(save.clone())))
+                                    .content("Save SSH snapshot")
+                            }
+                            _ => View::empty(),
+                        };
                         rows.push(KeyedView::new(
                             "save-comparison",
-                            Button::new()
-                                .horizontal_alignment(HorizontalAlignment::Left)
-                                .is_enabled(!opening)
-                                .on_click(context.callback(move |_| message(save.clone())))
-                                .content("Save comparison as text…"),
+                            StackPanel::new()
+                                .orientation(Orientation::Horizontal)
+                                .spacing(6.0)
+                                .children((
+                                    Button::new()
+                                        .is_enabled(!opening)
+                                        .on_click(context.callback(move |_| message(save.clone())))
+                                        .content("Save comparison as text…"),
+                                    save_snapshot,
+                                )),
                         ));
                     }
                     if live && difference.is_ok_and(|diff| !diff.changes.is_empty()) {
@@ -1689,6 +1706,9 @@ fn update_panel(
         }
         Action::OpenMatchingDeployment(ticket, snapshot) if !panel.opening => {
             live::open_matching(panel, ticket, snapshot, message, context);
+        }
+        Action::SaveLiveSnapshot(ticket, snapshot) if !panel.opening => {
+            live::save_snapshot(panel, ticket, snapshot, message, context);
         }
         Action::SaveComparison(ticket, path) if !panel.opening => {
             let Some(report) = panel

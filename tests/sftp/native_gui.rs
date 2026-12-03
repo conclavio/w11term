@@ -4752,6 +4752,11 @@ async fn native_sftp_text_preview_follows_selection_and_keeps_both_shells_live()
     let keys = remote.path().join("keyboard-input.bin");
     fs::write(&keys, []).unwrap();
     let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join("preview-transfer-trace"),
+        trace.to_str().unwrap(),
+    )
+    .unwrap();
     drive_mixed_gui("sftp-text-preview-ui.ps1", &ssh, state.path());
     assert_eq!(fs::read(parent.join(name)).unwrap(), outer.as_bytes());
     assert_eq!(

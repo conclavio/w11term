@@ -1046,7 +1046,20 @@ try {
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $savedBytes) {
         throw 'Live export should use the displayed snapshots and write only a marked Windows report'
     }
-    Select-NativeComboItem 'Compare against' 'Original SSH file' -Close
+    Click-Work 'Save SSH snapshot'
+    $captured = Wait-NewWorkingCopy 'Saved SSH snapshot to '
+    $captureFolder = [IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($captured))
+    $captureBytes = [Convert]::ToBase64String($liveAfterDeployBytes)
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($captured)) -cne $captureBytes -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $captureFolder 'original.txt'))) -cne $captureBytes -or
+        [IO.File]::Exists((Join-Path $captureFolder 'deployed.json')) -or
+        [IO.File]::ReadAllText($wire) -cne $wireBeforeExport -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $savedBytes) {
+        throw 'Saving the SSH snapshot should keep the last captured bytes as an ordinary local version'
+    }
+    Click-Work 'Back to local copies'
+    Click-Work 'Back to saved files'
+    Click-Work ('Review version' + [char]0x2026)
     $null = Wait-Until 'returning to the saved original restores the deployment review' {
         Text-In 'Local working-copy differences' "Added line 2 $dot offline correction"
     }

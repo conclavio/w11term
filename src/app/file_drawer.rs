@@ -161,6 +161,8 @@ pub enum FileAction {
     Log(u64, u64, u64, log_document::Action),
     Markdown(u64, u64, u64, markdown::Action),
     ClosePreview(u64, u64, u64),
+    SavePreviewSnapshot(u64, u64, u64),
+    PreviewSnapshotSaved(u64, u64, u64, Result<PathBuf, String>),
     OpenLinkTarget(u64, u64, u64),
     LinkTargetListed(u64, u64, u64, Result<link_target::Listing, String>),
     ShowFullPreview(u64, u64, u64, bool),
@@ -3616,6 +3618,8 @@ impl TerminalApp {
             | Log(id, ..)
             | Markdown(id, ..)
             | ClosePreview(id, ..)
+            | SavePreviewSnapshot(id, ..)
+            | PreviewSnapshotSaved(id, ..)
             | OpenLinkTarget(id, ..)
             | LinkTargetListed(id, ..)
             | ShowFullPreview(id, ..)
@@ -3736,6 +3740,7 @@ impl TerminalApp {
                 | Picked(..)
                 | ComparisonReady(..)
                 | EditorWorkReady(..)
+                | PreviewSnapshotSaved(..)
                 | RecentCopies(
                     _,
                     _,
@@ -4002,6 +4007,24 @@ impl TerminalApp {
                     outcome = TransferOutcome::Cancelled;
                 }
                 ClosePreview(_, _, serial) => files.close_preview(serial),
+                SavePreviewSnapshot(_, generation, serial) => {
+                    if generation == files.generation
+                        && may_open_dialog
+                        && let Some(connection) = session.ssh_connection_at(generation)
+                    {
+                        files.save_preview_snapshot(
+                            pane,
+                            serial,
+                            BookmarkPeer::from_connection(&connection),
+                            context,
+                        )?;
+                    }
+                }
+                PreviewSnapshotSaved(_, generation, serial, result) => {
+                    if generation == files.generation {
+                        files.finish_preview_snapshot(serial, result);
+                    }
+                }
                 Log(_, generation, serial, log_document::Action::CopyEntry)
                     if generation == files.generation && may_open_dialog =>
                 {

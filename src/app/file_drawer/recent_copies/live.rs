@@ -4,6 +4,7 @@ pub struct Snapshot {
     pub(super) current: String,
     pub(super) difference: Difference,
     deployments: Result<recent::DeploymentMatch, String>,
+    peer: BookmarkPeer,
 }
 
 impl Snapshot {
@@ -61,6 +62,26 @@ pub(in crate::app::file_drawer) struct Request {
     generation: u64,
     review: Arc<LocalReview>,
     target: Arc<LocalTarget>,
+    peer: BookmarkPeer,
+}
+
+fn shown_snapshot<'a>(
+    panel: &'a Panel,
+    ticket: &Arc<()>,
+    snapshot: &Arc<Snapshot>,
+) -> Option<&'a LocalCopies> {
+    let local = panel.local.as_ref()?;
+    (!panel.opening
+        && Arc::ptr_eq(&local.ticket, ticket)
+        && local.selected.as_ref().is_some_and(|selected| {
+            !selected.is_editing()
+                && selected.merge.is_none()
+                && matches!(
+                    &selected.comparison,
+                    Some(Comparison::Live(Some(current))) if Arc::ptr_eq(current, snapshot)
+                )
+        }))
+    .then_some(local)
 }
 
 pub(super) fn open_matching(
@@ -70,23 +91,14 @@ pub(super) fn open_matching(
     message: impl Fn(Action) -> Message + Copy + Send + 'static,
     context: &ComponentContext<TerminalApp>,
 ) {
-    let Some(local) = panel
-        .local
-        .as_ref()
-        .filter(|local| Arc::ptr_eq(&local.ticket, &ticket))
-    else {
+    let Some(local) = shown_snapshot(panel, &ticket, &snapshot) else {
         return;
     };
     let Some(entry) = snapshot.matched_version().filter(|entry| {
-        local.selected.as_ref().is_some_and(|selected| {
-            selected.path != entry.path
-                && !selected.is_editing()
-                && selected.merge.is_none()
-                && matches!(
-                    &selected.comparison,
-                    Some(Comparison::Live(Some(current))) if Arc::ptr_eq(current, &snapshot)
-                )
-        })
+        local
+            .selected
+            .as_ref()
+            .is_some_and(|selected| selected.path != entry.path)
     }) else {
         return;
     };
@@ -108,6 +120,32 @@ pub(super) fn open_matching(
             catalog: Arc::new(catalog),
             path: entry.path,
             review: Ok(Arc::new(review)),
+        })
+    });
+}
+
+pub(super) fn save_snapshot(
+    panel: &mut Panel,
+    ticket: Arc<()>,
+    snapshot: Arc<Snapshot>,
+    message: impl Fn(Action) -> Message + Copy + Send + 'static,
+    context: &ComponentContext<TerminalApp>,
+) {
+    let Some(path) = shown_snapshot(panel, &ticket, &snapshot).map(|local| local.remote.clone())
+    else {
+        return;
+    };
+    panel.opening = true;
+    panel.status = "Saving the SSH snapshot…".into();
+    queue_local(message, ticket, context, move || {
+        let data = w11term::keys::data_dir()?;
+        let (entry, catalog, review) =
+            recent::save_ssh_snapshot(&data, &snapshot.peer, &path, snapshot.current.clone())?;
+        Ok(LocalUpdate::NewVersion {
+            entry: Arc::new(entry),
+            catalog: Arc::new(catalog),
+            review: Arc::new(review),
+            saved: "Saved SSH snapshot",
         })
     });
 }
@@ -146,15 +184,14 @@ impl FileDrawer {
         if !refresh {
             selected.comparison = Some(Comparison::Live(None));
         }
-        if self.pending.is_some()
-            || self.parsing
-            || self.editor.is_some()
-            || session.ssh_connection_at(self.generation).is_none()
-        {
+        let Some(connection) = session
+            .ssh_connection_at(self.generation)
+            .filter(|_| self.pending.is_none() && !self.parsing && self.editor.is_none())
+        else {
             panel.status =
                 "The current SSH file is unavailable. Try refreshing the comparison.".into();
             return;
-        }
+        };
         panel.opening = true;
         panel.status = "Reading the current SSH file…".into();
         let path = local.remote.clone();
@@ -163,6 +200,7 @@ impl FileDrawer {
             generation: self.generation,
             review,
             target: local.target.clone(),
+            peer: BookmarkPeer::from_connection(&connection),
         };
         if let Err(error) = self.job(
             pane,
@@ -234,6 +272,7 @@ impl FileDrawer {
                     current,
                     difference,
                     deployments,
+                    peer: request.peer,
                 })))
             },
         );
