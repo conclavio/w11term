@@ -154,19 +154,34 @@ function Select-WorkingCopy([string]$Path, [switch]$Stale) {
     }
 }
 
+function Find-CopyExportAction([string]$Copy) {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $buttons = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+    $prefix = 'Save local copy '
+    $suffix = ' as'
+    foreach ($action in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons)) {
+        $label = $action.Current.Name
+        if ($label.StartsWith($prefix, [StringComparison]::Ordinal) -and
+            $label.EndsWith($suffix, [StringComparison]::Ordinal) -and $action.Current.IsEnabled) {
+            # Windows can spell the indexed working copy and the enumerated file differently.
+            $source = $label.Substring($prefix.Length, $label.Length - $prefix.Length - $suffix.Length)
+            if ([FixtureDialog]::SameFile($Copy, $source)) { return $action }
+        }
+    }
+}
+
 function Export-WorkingCopy([string]$Copy, [string]$Exported, [switch]$CheckCancel, [string]$ExpectedBase64) {
-    $save = "Save local copy $copy as"
-    Click-Work $save
+    Invoke-Button (Wait-Until "the enabled Save as action for $Copy" { Find-CopyExportAction $Copy })
     $exportDialog = Wait-OwnedDialog 'Save local editor copy'
     if ($CheckCancel) {
         Enter-OpenDialogPath $exportDialog $exported
         $null = Wait-Until 'cancel the local export' { [FixtureDialog]::ClickButton($exportDialog, 2) }
         $null = Wait-Until 'the cancelled export releases the save action' {
-            $action = Find-Element $save $button
-            !(Find-OwnedDialog 'Save local editor copy') -and $action -and $action.Current.IsEnabled
+            !(Find-OwnedDialog 'Save local editor copy') -and (Find-CopyExportAction $Copy)
         }
         if ([IO.File]::Exists($exported)) { throw 'Cancelling created a destination file' }
-        Click-Work $save
+        Invoke-Button (Find-CopyExportAction $Copy)
         $exportDialog = Wait-OwnedDialog 'Save local editor copy'
     }
     $null = Wait-Until 'enter the new path using the local working filename as the suggestion' {
