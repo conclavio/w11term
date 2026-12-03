@@ -242,6 +242,15 @@ fn observed_sources(report: &FolderComparisonReport) -> (Source<'_>, Source<'_>)
     )
 }
 
+pub fn recorded_sources(report: &FolderComparisonReport) -> (SourcePolicy, SourcePolicy) {
+    let (reference, current) = observed_sources(report);
+    let expectation = |source: Source<'_>| SourcePolicy {
+        root: Some(source.path.into()),
+        destination: source.ssh_destination,
+    };
+    (expectation(reference), expectation(current))
+}
+
 fn check_sources<'a>(
     reference: &Source<'a>,
     current: &Source<'a>,

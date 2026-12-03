@@ -250,14 +250,26 @@ try {
     }
     $stablePolicy = Join-Path $State 'stable policy.json'
     $digestPolicy = Join-Path $State 'digest policy.json'
-    $null = & $Cli save-sftp-folder-check-policy --path-prefix stable.txt --output-file $stablePolicy
-    if ($LASTEXITCODE -ne 0) { throw 'Could not save the stable-path policy' }
-    $null = & $Cli save-sftp-folder-check-policy --path-prefix config.txt --max-changed-paths 1 --require-matching-sha256 config.txt --output-file $digestPolicy
-    if ($LASTEXITCODE -ne 0) { throw 'Could not save the required-digest policy' }
-    Check-SavedFolderPolicy $stablePolicy
-    $null = Wait-Until 'the report passes the stable-path policy' {
+    Click ('New policy' + [char]0x2026)
+    $edit = [System.Windows.Automation.ControlType]::Edit
+    $field = Wait-Until 'policy path input is ready' {
+        $item = Find-Element 'Included paths' $edit
+        if ($item -and $item.Current.IsEnabled) { $item }
+    }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('stable.txt')
+    Click ('Save policy as' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save folder check policy'
+    Enter-OpenDialogPath $dialog $stablePolicy
+    $null = Wait-Until 'save the new offline policy' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the saved policy is applied to the offline report' {
         (Get-NativeTextLabels) -like 'Policy passed*stable policy.json'
     }
+    $cliCheck = & $Cli check-sftp-folder-comparison $exported --policy $stablePolicy | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $cliCheck.status -cne 'passed' -or $cliCheck.observed_paths -ne 1) {
+        throw 'The native policy should be usable by the offline CLI'
+    }
+    $null = & $Cli save-sftp-folder-check-policy --path-prefix config.txt --max-changed-paths 1 --require-matching-sha256 config.txt --output-file $digestPolicy
+    if ($LASTEXITCODE -ne 0) { throw 'Could not save the required-digest policy' }
     Check-SavedFolderPolicy $digestPolicy
     $null = Wait-Until 'the required digest fails within the allowed change count' {
         (Get-NativeTextLabels) -like 'Policy exceeded*digest policy.json'

@@ -1,8 +1,6 @@
+use super::policy::Selection;
 use super::*;
-use w11term::{
-    control::Registry,
-    sftp::folder_check::{Criteria, open_policy},
-};
+use w11term::{control::Registry, sftp::folder_check::SourcePolicy};
 
 #[derive(Clone)]
 pub enum Action {
@@ -12,11 +10,6 @@ pub enum Action {
     Finished(Result<Arc<Completed>, String>),
     Save,
     Saved(Result<Option<PathBuf>, String>),
-}
-
-pub struct Selection {
-    file: PathBuf,
-    criteria: Criteria,
 }
 
 pub struct Completed {
@@ -57,6 +50,36 @@ fn label(key: &'static str, text: impl Into<String>) -> KeyedView {
 }
 
 impl Panel {
+    pub(super) fn ready(&self) -> bool {
+        !self.choosing && self.capture.is_none() && !self.saving
+    }
+
+    pub(super) fn selection(&self) -> Option<&Selection> {
+        self.selected.as_deref()
+    }
+
+    pub(super) fn use_selection(&mut self, selection: Arc<Selection>) {
+        self.selected = Some(selection);
+        self.status = None;
+    }
+
+    pub(super) fn sources(&self) -> (SourcePolicy, SourcePolicy) {
+        (
+            SourcePolicy {
+                root: Some(self.reference.root.clone()),
+                destination: self
+                    .reference
+                    .saved_source
+                    .as_ref()
+                    .and_then(|source| source.endpoint.clone()),
+            },
+            SourcePolicy {
+                root: Some(self.target.path.clone()),
+                destination: Some(self.destination.clone()),
+            },
+        )
+    }
+
     pub(super) fn new(
         target: SftpFolderSelection,
         destination: String,
@@ -105,17 +128,7 @@ impl Panel {
             } else {
                 format!("{} include prefixes", criteria.path_prefixes.len())
             };
-            rows.push(label(
-                "policy",
-                format!(
-                    "Policy  {}",
-                    policy
-                        .file
-                        .file_name()
-                        .unwrap_or(policy.file.as_os_str())
-                        .to_string_lossy()
-                ),
-            ));
+            rows.push(label("policy", format!("Policy  {}", policy.name())));
             rows.push(label(
                 "limits",
                 format!(
@@ -136,6 +149,7 @@ impl Panel {
                         .is_enabled(!busy)
                         .on_click(context.callback(move |_| message(ticket, Action::ChoosePolicy)))
                         .content("Choose policy…"),
+                    super::editor::open_button(ticket, !busy, self.selected.is_some(), context),
                     Button::new()
                         .is_enabled(!busy && self.selected.is_some())
                         .on_click(context.callback(move |_| message(ticket, Action::Run)))
@@ -189,22 +203,12 @@ impl Panel {
                 let ready = move |result| message(ticket, Action::PolicyLoaded(result));
                 context.spawn_background_with_rejection(
                     move |_| {
-                        let selected = (|| -> Result<Option<Arc<Selection>>> {
-                            let Some(file) = file_picker::pick(
-                                owner,
-                                file_picker::Purpose::OpenFolderCheckPolicy,
-                            )?
-                            else {
-                                return Ok(None);
-                            };
-                            let criteria = open_policy(&file.path).with_context(|| {
-                                format!("Opening folder check policy {}", file.path.display())
-                            })?;
-                            Ok(Some(Arc::new(Selection {
-                                file: file.path,
-                                criteria,
-                            })))
-                        })();
+                        let selected =
+                            file_picker::pick(owner, file_picker::Purpose::OpenFolderCheckPolicy)
+                                .and_then(|file| {
+                                    file.map(|file| Selection::open(file.path).map(Arc::new))
+                                        .transpose()
+                                });
                         ready(selected.map_err(|error| format!("{error:#}")))
                     },
                     ready(Err("The policy reader is unavailable.".into())),
@@ -242,8 +246,7 @@ impl Panel {
                                 current,
                                 cancel,
                             ))?;
-                            let outcome =
-                                policy::Outcome::evaluate(&report, &policy.file, &policy.criteria);
+                            let outcome = policy::Outcome::evaluate(&report, policy);
                             Ok(Arc::new(Completed {
                                 report: Arc::new(report),
                                 outcome: Arc::new(outcome),

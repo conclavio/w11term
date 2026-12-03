@@ -1319,7 +1319,7 @@ Direct pipe clients send
 
 Export a folder comparison with **Save comparison as JSON…** in Files or capture one with [`compare-sftp-folders`](#capture-a-live-sftp-folder-comparison). Run a check against that file from Windows PowerShell or another shell. The command reads the captured report offline.
 
-In the app, open **Open saved folder comparison…** from the command palette and choose **Check policy…** in the report. Select a policy created with [`save-sftp-folder-check-policy`](#reuse-a-folder-comparison-policy). The viewer shows whether the policy passed, exceeded its limits, or had inconclusive evidence. Use **Show policy findings** to inspect changed paths, missing evidence, source expectations, or SHA-256 results. The comparison and check use the saved files locally.
+In the app, open **Open saved folder comparison…** from the command palette and choose **Check policy…** in the report. Select a [folder comparison policy](#reuse-a-folder-comparison-policy). The viewer shows whether the policy passed, exceeded its limits, or had inconclusive evidence. Use **Show policy findings** to inspect changed paths, missing evidence, source expectations, or SHA-256 results. The comparison and check use the saved files locally.
 
 ```powershell
 w11term-cli check-sftp-folder-comparison .\comparison.json --path-prefix config --exclude-path-prefix config/generated --require-matching-sha256 config/service.toml
@@ -1335,7 +1335,9 @@ The version 1 `w11term-sftp-folder-comparison-check` JSON includes the sources, 
 
 ### Reuse a folder comparison policy
 
-Use `save-sftp-folder-check-policy` to write the criteria to a new file. Pass `--policy` on later checks in place of inline criteria. The policy uses the version 1 `w11term-sftp-folder-check-policy` JSON format and holds only the criteria.
+Use **New policy…** in the saved folder comparison or live deployment review to set the changed path limit, included and excluded prefixes, and required SHA-256 checks. **Use displayed sources** adds exact expectations for the recorded roots and SSH destinations. To revise an existing policy, select it and choose **Edit policy…**. **Save policy as…** writes a new file and selects it for the live check or applies it to the saved report.
+
+Use `save-sftp-folder-check-policy` to write the same criteria from the CLI. Pass `--policy` on later checks in place of inline criteria. The policy uses the version 1 `w11term-sftp-folder-check-policy` JSON format and holds only the criteria.
 
 ```powershell
 w11term-cli save-sftp-folder-check-policy --path-prefix config --exclude-path-prefix config/generated --require-matching-sha256 config/service.toml --current-destination 'ops@deploy.example:22' --output-file .\deployment-policy.json

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
     fs::File,
-    io::{Read, Write},
+    io::{self, Read, Write},
     path::Path,
 };
 
@@ -14,7 +14,7 @@ const FORMAT: &str = "w11term-sftp-folder-check-policy";
 const VERSION: u32 = 1;
 const MAX_POLICY_BYTES: u64 = 1024 * 1024;
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SourcePolicy {
     pub root: Option<String>,
@@ -27,7 +27,7 @@ impl SourcePolicy {
     }
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Criteria {
     pub max_changed_paths: usize,
@@ -122,12 +122,44 @@ pub fn open_policy(path: &Path) -> Result<Criteria> {
     Ok(policy.criteria)
 }
 
-pub fn write_policy(criteria: Criteria, mut output: &mut dyn Write) -> std::io::Result<()> {
+pub fn write_policy(criteria: Criteria, output: &mut dyn Write) -> io::Result<()> {
+    criteria.validate().map_err(io::Error::other)?;
     let policy = Policy {
         format: FORMAT.into(),
         schema_version: VERSION,
         criteria,
     };
-    serde_json::to_writer_pretty(&mut output, &policy)?;
-    writeln!(output)
+    let mut bytes = serde_json::to_vec_pretty(&policy)?;
+    bytes.push(b'\n');
+    if bytes.len() as u64 > MAX_POLICY_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Folder check policy exceeds 1 MiB",
+        ));
+    }
+    output.write_all(&bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn policy_writer_rejects_unreadable_policies_before_writing() {
+        let mut output = Vec::new();
+        let invalid = Criteria {
+            path_prefixes: BTreeSet::from(["../outside".into()]),
+            ..Default::default()
+        };
+        assert!(write_policy(invalid, &mut output).is_err());
+        let too_large = Criteria {
+            current: SourcePolicy {
+                destination: Some("x".repeat(MAX_POLICY_BYTES as usize)),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(write_policy(too_large, &mut output).is_err());
+        assert!(output.is_empty());
+    }
 }

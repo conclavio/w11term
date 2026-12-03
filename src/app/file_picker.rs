@@ -29,6 +29,7 @@ pub(super) enum Purpose {
     SaveEditorComparison,
     OpenFolderComparisonReport,
     OpenFolderCheckPolicy,
+    SaveFolderCheckPolicy,
     FileComparisonArchive {
         save: bool,
     },
@@ -1235,11 +1236,17 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE | FOS_DONTADDTORECENT;
                 None
             }
-            purpose @ (Purpose::OpenFolderComparisonReport | Purpose::OpenFolderCheckPolicy) => {
+            purpose @ (Purpose::OpenFolderComparisonReport
+            | Purpose::OpenFolderCheckPolicy
+            | Purpose::SaveFolderCheckPolicy) => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                 let (title, filter) = match purpose {
                     Purpose::OpenFolderCheckPolicy => (
                         w!("Open folder check policy"),
+                        w!("Folder check policies (*.json)"),
+                    ),
+                    Purpose::SaveFolderCheckPolicy => (
+                        w!("Save folder check policy"),
                         w!("Folder check policies (*.json)"),
                     ),
                     _ => (
@@ -1252,7 +1259,15 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     pszName: filter,
                     pszSpec: w!("*.json"),
                 }])?;
-                options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                if matches!(purpose, Purpose::SaveFolderCheckPolicy) {
+                    dialog.SetFileName(w!("folder-policy.json"))?;
+                    dialog.SetDefaultExtension(w!("json"))?;
+                    options &= !FOS_OVERWRITEPROMPT;
+                    options |= FOS_NOTESTFILECREATE;
+                } else {
+                    options |= FOS_FILEMUSTEXIST;
+                }
                 None
             }
             purpose @ (Purpose::FileComparisonArchive { save }

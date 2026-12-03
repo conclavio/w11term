@@ -37,6 +37,14 @@ function Set-DigestFilter([string]$Query) {
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
 }
 
+function Policy-Field([string]$Name) {
+    $field = Wait-Until "enabled policy field '$Name'" {
+        $item = Find-Element $Name ([System.Windows.Automation.ControlType]::Edit)
+        if ($item -and $item.Current.IsEnabled) { $item }
+    }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profilePath + '"'),'--profile','baseline-ssh') -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -223,9 +231,45 @@ try {
     $dialog = Wait-OwnedDialog 'Open folder check policy'
     Enter-OpenDialogPath $dialog (Join-Path $State 'exceeded policy.json')
     $null = Wait-Until 'choose the saved deployment policy' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Click ('Edit policy' + [char]0x2026)
+    if ((Policy-Field 'Included paths').Current.Value -cne 'config.txt') {
+        throw 'The editor should load the reviewed policy'
+    }
+    (Policy-Field 'Changed path limit').SetValue('1')
+    (Policy-Field 'Included paths').SetValue("config.txt`r`nnested/kept")
+    (Policy-Field 'Excluded paths').SetValue('nested/kept/generated')
+    (Policy-Field 'Required SHA-256 paths').SetValue('keep.txt')
+    Click ('Save policy as' + [char]0x2026)
+    $null = Wait-Until 'a digest path outside the selected scope cannot be saved' {
+        (Get-NativeTextLabels) -like '*Required SHA-256 path*keep.txt*falls outside the selected scope*'
+    }
+    (Policy-Field 'Required SHA-256 paths').SetValue('config.txt')
+    Click 'Use displayed sources'
+    $editedPolicy = Join-Path $State 'edited deployment policy.json'
+    Click ('Save policy as' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save folder check policy'
+    Enter-OpenDialogPath $dialog $editedPolicy
+    $null = Wait-Until 'write the edited policy as a new file' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the saved policy is ready for the live check' {
+        (Get-NativeTextLabels) -like 'Policy  edited deployment policy.json'
+    }
+    $edited = [IO.File]::ReadAllText($editedPolicy) | ConvertFrom-Json
+    if ($edited.criteria.max_changed_paths -ne 1 -or
+        ($edited.criteria.path_prefixes -join ',') -cne 'config.txt,nested/kept' -or
+        ($edited.criteria.exclude_path_prefixes -join ',') -cne 'nested/kept/generated' -or
+        ($edited.criteria.require_matching_sha256 -join ',') -cne 'config.txt' -or
+        $edited.criteria.reference.root -cne $root -or $edited.criteria.reference.destination -cnotlike "$sourceEndpoint *" -or
+        $edited.criteria.current.root -cne $root -or $edited.criteria.current.destination -cne $destination) {
+        throw 'The policy should preserve the edited scope, digest and source expectations'
+    }
+    Click ('Edit policy' + [char]0x2026)
+    if (((Policy-Field 'Included paths').Current.Value -split '[\r\n]+' -join ',') -cne 'config.txt,nested/kept') {
+        throw 'The editor should retain multiline fields when reopening a saved policy'
+    }
+    Click 'Back'
     Click 'Run check'
     $null = Wait-Until 'the live check reports the changed deployment' {
-        (Get-NativeTextLabels) -like 'Policy exceeded*exceeded policy.json'
+        (Get-NativeTextLabels) -like 'Policy exceeded*edited deployment policy.json'
     }
     Click 'Show policy findings'
     $null = Wait-Until 'the live result identifies the mismatched digest' {
@@ -240,9 +284,9 @@ try {
     $null = Wait-Until 'the native evidence has been saved' {
         (Get-NativeTextLabels) -like 'Saved deployment evidence to *native checked deployment.json'
     }
-    $checked = & $Cli check-sftp-folder-comparison $uiEvidence --policy (Join-Path $State 'exceeded policy.json') | ConvertFrom-Json
+    $checked = & $Cli check-sftp-folder-comparison $uiEvidence --policy $editedPolicy | ConvertFrom-Json
     if ($LASTEXITCODE -ne 2 -or !$checked.scope_covered -or $checked.required_sha256.'config.txt' -cne 'mismatch' -or
-        ($checked.report_inventory_scope.path_prefixes -join ',') -cne 'config.txt' -or
+        ($checked.report_inventory_scope.path_prefixes -join ',') -cne 'config.txt,nested/kept' -or
         $checked.current.ssh_destination -cne $destination) {
         throw 'The saved native result should replay with the same scope, destination, and digest outcome'
     }
