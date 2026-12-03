@@ -1,6 +1,6 @@
 use super::{
     command_reference, cpu_profile, dotfile_profiles, dotfiles, health, logs, packet_capture,
-    sftp_folder_check, syscall_capture, tool_bundles, triage, workspace_file,
+    sftp_folder_capture, sftp_folder_check, syscall_capture, tool_bundles, triage, workspace_file,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -140,6 +140,10 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         sftp_folder_check::SAVE_POLICY_VERB => (
             sftp_folder_check::SAVE_POLICY_HELP,
             sftp_folder_check::save_policy,
+        ),
+        sftp_folder_capture::SAVE_SETTINGS_VERB => (
+            sftp_folder_capture::SAVE_SETTINGS_HELP,
+            sftp_folder_capture::save_settings,
         ),
         dotfiles::VERB => (dotfiles::HELP, dotfiles::save),
         dotfiles::INSPECT_VERB => (dotfiles::INSPECT_HELP, dotfiles::inspect),

@@ -30,6 +30,9 @@ pub(super) enum Purpose {
     OpenFolderComparisonReport,
     OpenFolderCheckPolicy,
     SaveFolderCheckPolicy,
+    DeploymentSettings {
+        save: bool,
+    },
     FileComparisonArchive {
         save: bool,
     },
@@ -361,6 +364,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::FolderReferenceArchive { save: false }
                 | Purpose::OpenFolderComparisonReport
                 | Purpose::OpenFolderCheckPolicy
+                | Purpose::DeploymentSettings { save: false }
                 | Purpose::OpenRecording
                 | Purpose::OpenDiagnostic { .. }
                 | Purpose::OpenLogTimelineSources(_)
@@ -1244,20 +1248,34 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             }
             purpose @ (Purpose::OpenFolderComparisonReport
             | Purpose::OpenFolderCheckPolicy
-            | Purpose::SaveFolderCheckPolicy) => {
+            | Purpose::SaveFolderCheckPolicy
+            | Purpose::DeploymentSettings { .. }) => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-                let (title, filter) = match purpose {
+                let (title, filter, suggested) = match purpose {
                     Purpose::OpenFolderCheckPolicy => (
                         w!("Open folder check policy"),
                         w!("Folder check policies (*.json)"),
+                        None,
                     ),
                     Purpose::SaveFolderCheckPolicy => (
                         w!("Save folder check policy"),
                         w!("Folder check policies (*.json)"),
+                        Some(w!("folder-policy.json")),
+                    ),
+                    Purpose::DeploymentSettings { save: false } => (
+                        w!("Open deployment check settings"),
+                        w!("Deployment check settings (*.json)"),
+                        None,
+                    ),
+                    Purpose::DeploymentSettings { save: true } => (
+                        w!("Save deployment check settings"),
+                        w!("Deployment check settings (*.json)"),
+                        Some(w!("deployment-check-settings.json")),
                     ),
                     _ => (
                         w!("Open saved folder comparison"),
                         w!("Folder comparison reports (*.json)"),
+                        None,
                     ),
                 };
                 dialog.SetTitle(title)?;
@@ -1266,8 +1284,8 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     pszSpec: w!("*.json"),
                 }])?;
                 options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
-                if matches!(purpose, Purpose::SaveFolderCheckPolicy) {
-                    dialog.SetFileName(w!("folder-policy.json"))?;
+                if let Some(suggested) = suggested {
+                    dialog.SetFileName(suggested)?;
                     dialog.SetDefaultExtension(w!("json"))?;
                     options &= !FOS_OVERWRITEPROMPT;
                     options |= FOS_NOTESTFILECREATE;

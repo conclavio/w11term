@@ -20,7 +20,7 @@ pub use report::{
 };
 pub use verify::{
     ComparedFolderText, ComparedRemoteContent, FILE_VERIFICATION_LIMIT, VerifiedFolderFile,
-    valid_comparison_file_path,
+    valid_comparison_file_path, valid_folder_comparison_root,
 };
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

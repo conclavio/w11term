@@ -1421,6 +1421,17 @@ Direct pipe clients can use `"verb":"check-sftp-deployments"` with `reference_fi
 
 For an SSH group, use `"verb":"check-ssh-group-deployments"` with a `roster` object containing `window_id`, `tab_id`, and the shared SFTP folder `path` in place of `targets`. The batch reply includes `result.roster` with those window and tab IDs and the group's `label`.
 
+### Reuse deployment check settings
+
+Save the local baseline and policy paths, remote folder, and timeout together. Both `check-sftp-deployment` and `check-sftp-deployments` accept `--settings PATH` in place of `--reference-file`, `--policy`, `--current-root`, and `--timeout`. Choose the live panes or roster and any evidence output on each invocation.
+
+```powershell
+w11term-cli save-sftp-deployment-settings --reference-file .\known-good.w11folder --policy .\deployment-policy.json --current-root /opt/releases/current --timeout 90 --output-file .\rollout-settings.json
+w11term-cli --pid 12345 check-sftp-deployments --settings .\rollout-settings.json --window 1 --tab 9 --report-directory .\rollout-evidence
+```
+
+The versioned JSON file resolves relative baseline and policy paths from its own directory. The writer uses relative paths for inputs under that directory and keeps other inputs absolute. Use the SSH group review's **Deployment settings** menu to load or save the same format. Loading fills the review for the currently selected hosts. Choose **Run deployment check** to start.
+
 ### Preview and apply SSH dotfiles
 
 From a connected SSH pane, open **More → Command reference → Apply SSH dotfiles**. The panel starts with the profile's bundle and shell if set. You can also choose a local bundle and Bash, Zsh, or Fish as the target. Zsh accepts an optional startup directory. Select **Review dotfiles changes** to see the account, resolved SFTP home, planned file changes, and any conflicts. Check that the resolved directory is the shell account's home, then select **Apply reviewed dotfiles** on the same connection. A changed bundle or remote startup file requires another review. Applying updates the managed startup files for future shells and leaves the profile's login-sync settings in place.

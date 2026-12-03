@@ -4,18 +4,25 @@ use w11term::{
     control::{
         SFTP_DEPLOYMENT_MAX_TARGETS, SftpDeploymentBatch, SftpDeploymentTarget, SftpRosterMember,
     },
-    sftp::{DEFAULT_TIMEOUT, folder_check::Status, valid_comparison_file_path},
+    sftp::{
+        DEFAULT_TIMEOUT, DeploymentCheckSettings, folder_check::Status, valid_deployment_timeout,
+        valid_folder_comparison_root,
+    },
 };
 
 mod findings;
 
 pub(super) const MENU_LABEL: &str = "Check deployments…";
+const LOAD_SETTINGS: &str = "Load settings…";
+const SAVE_SETTINGS: &str = "Save settings…";
 
 #[derive(Clone, Copy)]
 pub enum Input {
     Baseline,
     Policy,
     Evidence,
+    LoadSettings,
+    SaveSettings,
 }
 
 impl Input {
@@ -24,6 +31,8 @@ impl Input {
             Self::Baseline => "Choose baseline…",
             Self::Policy => "Choose policy…",
             Self::Evidence => "Choose evidence folder…",
+            Self::LoadSettings => LOAD_SETTINGS,
+            Self::SaveSettings => SAVE_SETTINGS,
         }
     }
 
@@ -32,15 +41,26 @@ impl Input {
             Self::Baseline => file_picker::Purpose::FolderReferenceArchive { save: false },
             Self::Policy => file_picker::Purpose::OpenFolderCheckPolicy,
             Self::Evidence => file_picker::Purpose::DeploymentEvidenceFolder,
+            Self::LoadSettings => file_picker::Purpose::DeploymentSettings { save: false },
+            Self::SaveSettings => file_picker::Purpose::DeploymentSettings { save: true },
         }
     }
+}
+
+pub enum PickedInput {
+    Baseline(PathBuf),
+    Policy(PathBuf),
+    Evidence(PathBuf),
+    Loaded(DeploymentCheckSettings),
+    Saved(PathBuf),
 }
 
 pub enum Action {
     Open,
     Pick(u64, Input),
-    Picked(u64, Input, Result<Option<PathBuf>, String>),
+    Picked(u64, Result<Option<PickedInput>, String>),
     Root(u64, String),
+    Timeout(u64, String),
     ClearEvidence(u64),
     Run(u64),
     Finished(u64, Result<SftpDeploymentBatch, String>),
@@ -56,9 +76,66 @@ pub(super) struct State {
     review: Option<Box<Review>>,
 }
 
+struct SettingsMenu(LocalSender<Message>);
+
+#[derive(Clone)]
+struct MenuInput {
+    sender: LocalSender<Message>,
+    id: TabId,
+    revision: u64,
+    enabled: bool,
+    can_save: bool,
+}
+
+impl PartialEq for MenuInput {
+    fn eq(&self, other: &Self) -> bool {
+        (self.id, self.revision, self.enabled, self.can_save)
+            == (other.id, other.revision, other.enabled, other.can_save)
+    }
+}
+
+impl Component for SettingsMenu {
+    type Input = MenuInput;
+    type Message = ();
+
+    fn create(input: &MenuInput, _: &ComponentContext<Self>) -> Self {
+        Self(input.sender.clone())
+    }
+
+    fn view(&self, input: &MenuInput, _: &mut ViewContext<Self>) -> View {
+        let MenuInput {
+            id,
+            revision,
+            enabled,
+            can_save,
+            ..
+        } = *input;
+        title_tools::button("Deployment settings")
+            .grid_column(1)
+            .is_enabled(enabled)
+            .content(
+                FontIcon::new()
+                    .glyph("\u{e713}")
+                    .tooltip_with(title_tools::below("Deployment settings")),
+            )
+            .menu(Menu::new(
+                [
+                    MenuItem::item("load", LOAD_SETTINGS),
+                    command_menu_item("save", SAVE_SETTINGS, can_save),
+                ],
+                self.0.callback(move |label: String| match label.as_str() {
+                    LOAD_SETTINGS => message(id, Action::Pick(revision, Input::LoadSettings)),
+                    SAVE_SETTINGS => message(id, Action::Pick(revision, Input::SaveSettings)),
+                    _ => Message::ControlIdle,
+                }),
+            ))
+    }
+}
+
 struct Review {
     members: Vec<SftpRosterMember>,
     root: String,
+    timeout: String,
     baseline: Option<PathBuf>,
     policy: Option<PathBuf>,
     evidence: Option<PathBuf>,
@@ -66,7 +143,7 @@ struct Review {
     running: Option<oneshot::Sender<()>>,
     result: Option<SftpDeploymentBatch>,
     finding_pane: Option<NonZeroU64>,
-    error: Option<String>,
+    feedback: Option<String>,
 }
 
 impl Review {
@@ -74,6 +151,7 @@ impl Review {
         Self {
             members,
             root: String::new(),
+            timeout: DEFAULT_TIMEOUT.to_string(),
             baseline: None,
             policy: None,
             evidence: None,
@@ -81,7 +159,7 @@ impl Review {
             running: None,
             result: None,
             finding_pane: None,
-            error: None,
+            feedback: None,
         }
     }
 
@@ -90,30 +168,65 @@ impl Review {
     }
 
     fn valid_root(&self) -> bool {
-        self.root
-            .strip_prefix('/')
-            .is_some_and(|relative| relative.is_empty() || valid_comparison_file_path(relative))
+        valid_folder_comparison_root(&self.root)
+    }
+
+    fn timeout_seconds(&self) -> Option<u64> {
+        self.timeout
+            .trim()
+            .parse()
+            .ok()
+            .filter(|&seconds| valid_deployment_timeout(seconds))
+    }
+
+    fn has_inputs(&self) -> bool {
+        self.valid_root()
+            && self.baseline.is_some()
+            && self.policy.is_some()
+            && self.timeout_seconds().is_some()
     }
 
     fn ready(&self) -> bool {
-        !self.busy()
-            && self.members.len() <= SFTP_DEPLOYMENT_MAX_TARGETS
-            && self.valid_root()
-            && self.baseline.is_some()
-            && self.policy.is_some()
+        !self.busy() && self.members.len() <= SFTP_DEPLOYMENT_MAX_TARGETS && self.has_inputs()
+    }
+
+    fn settings(&self) -> Option<DeploymentCheckSettings> {
+        if !self.valid_root() {
+            return None;
+        }
+        Some(DeploymentCheckSettings {
+            reference_file: self.baseline.clone()?,
+            policy_file: self.policy.clone()?,
+            current_root: self.root.clone(),
+            timeout_seconds: self.timeout_seconds()?,
+        })
     }
 
     fn clear_result(&mut self) {
         self.result = None;
         self.finding_pane = None;
-        self.error = None;
+        self.feedback = None;
     }
 
-    fn selected_path(&mut self, input: Input) -> &mut Option<PathBuf> {
-        match input {
-            Input::Baseline => &mut self.baseline,
-            Input::Policy => &mut self.policy,
-            Input::Evidence => &mut self.evidence,
+    fn apply_picked(&mut self, picked: PickedInput) {
+        if !matches!(picked, PickedInput::Saved(_)) {
+            self.clear_result();
+        }
+        match picked {
+            PickedInput::Baseline(path) => self.baseline = Some(path),
+            PickedInput::Policy(path) => self.policy = Some(path),
+            PickedInput::Evidence(path) => self.evidence = Some(path),
+            PickedInput::Loaded(settings) => {
+                self.baseline = Some(settings.reference_file);
+                self.policy = Some(settings.policy_file);
+                self.root = settings.current_root;
+                self.timeout = settings.timeout_seconds.to_string();
+                self.feedback =
+                    Some("Settings loaded. Review the hosts and inputs before running.".into());
+            }
+            PickedInput::Saved(path) => {
+                self.feedback = Some(format!("Saved settings  {}", path.display()));
+            }
         }
     }
 
@@ -235,12 +348,14 @@ impl State {
         };
         let feedback = if review.running.is_some() {
             "Checking deployments over SFTP…"
-        } else if let Some(error) = &review.error {
-            error
+        } else if let Some(feedback) = &review.feedback {
+            feedback
         } else if review.members.len() > SFTP_DEPLOYMENT_MAX_TARGETS {
             "Return to the roster and check up to 16 hosts."
         } else if !review.root.is_empty() && !review.valid_root() {
             "Enter a canonical absolute SFTP folder path."
+        } else if review.timeout_seconds().is_none() {
+            "Enter a timeout from 1 to 3600 seconds."
         } else if let Some(result) = &review.result {
             match result.status {
                 Status::Passed => "Deployment check passed",
@@ -257,16 +372,45 @@ impl State {
                 .rows([GridLength::Auto, GridLength::STAR])
                 .children((
                     StackPanel::new().spacing(8.0).children((
-                        TextBlock::new().font_size(24.0).text("Check deployments"),
-                        text("Remote folder on each host"),
-                        TextBox::new()
-                            .automation_name("Deployment remote folder")
-                            .placeholder_text("/opt/releases/current")
-                            .is_enabled(enabled)
-                            .text(&review.root)
-                            .on_text_changed(
-                                ctx.callback(move |root| message(id, Action::Root(revision, root))),
-                            ),
+                        Grid::new()
+                            .columns([GridLength::STAR, GridLength::Auto])
+                            .column_spacing(8.0)
+                            .children((
+                                TextBlock::new().font_size(24.0).text("Check deployments"),
+                                View::component::<SettingsMenu>(MenuInput {
+                                    sender: ctx.sender(),
+                                    id,
+                                    revision,
+                                    enabled,
+                                    can_save: review.has_inputs(),
+                                }),
+                            )),
+                        Grid::new()
+                            .columns([GridLength::STAR, GridLength::Auto])
+                            .column_spacing(8.0)
+                            .children((
+                                StackPanel::new().spacing(4.0).children((
+                                    text("Remote folder on each host"),
+                                    TextBox::new()
+                                        .automation_name("Deployment remote folder")
+                                        .placeholder_text("/opt/releases/current")
+                                        .is_enabled(enabled)
+                                        .text(&review.root)
+                                        .on_text_changed(ctx.callback(move |root| {
+                                            message(id, Action::Root(revision, root))
+                                        })),
+                                )),
+                                StackPanel::new().grid_column(1).spacing(4.0).children((
+                                    text("Timeout (seconds)"),
+                                    TextBox::new()
+                                        .automation_name("Deployment timeout")
+                                        .is_enabled(enabled)
+                                        .text(&review.timeout)
+                                        .on_text_changed(ctx.callback(move |timeout| {
+                                            message(id, Action::Timeout(revision, timeout))
+                                        })),
+                                )),
+                            )),
                         path_field(
                             Input::Baseline,
                             review.baseline.as_deref(),
@@ -352,18 +496,15 @@ impl TerminalApp {
                 }
             }
             Action::Pick(revision, input) => self.pick_deployment_input(id, revision, input, ctx),
-            Action::Picked(revision, input, result) => {
+            Action::Picked(revision, result) => {
                 if let Some(review) = self.deployment_review(id, revision)
                     && review.picking
                 {
                     review.picking = false;
                     match result {
-                        Ok(Some(path)) => {
-                            *review.selected_path(input) = Some(path);
-                            review.clear_result();
-                        }
+                        Ok(Some(picked)) => review.apply_picked(picked),
                         Ok(None) => {}
-                        Err(error) => review.error = Some(error),
+                        Err(error) => review.feedback = Some(error),
                     }
                 }
             }
@@ -373,6 +514,15 @@ impl TerminalApp {
                     && review.root != root
                 {
                     review.root = root;
+                    review.clear_result();
+                }
+            }
+            Action::Timeout(revision, timeout) => {
+                if let Some(review) = self.deployment_review(id, revision)
+                    && !review.busy()
+                    && review.timeout != timeout
+                {
+                    review.timeout = timeout;
                     review.clear_result();
                 }
             }
@@ -391,7 +541,7 @@ impl TerminalApp {
                 {
                     match result {
                         Ok(batch) => review.result = Some(batch),
-                        Err(error) => review.error = Some(error),
+                        Err(error) => review.feedback = Some(error),
                     }
                 }
             }
@@ -461,19 +611,43 @@ impl TerminalApp {
             return;
         };
         let Some(owner) = owner else {
-            review.error = Some("The window is unavailable.".into());
+            review.feedback = Some("The window is unavailable.".into());
             return;
         };
         let owner = owner.0 as usize;
+        let settings = if matches!(input, Input::SaveSettings) {
+            let Some(settings) = review.settings() else {
+                return;
+            };
+            Some(settings)
+        } else {
+            None
+        };
         review.picking = true;
-        let finished = move |result| message(id, Action::Picked(revision, input, result));
+        let finished = move |result| message(id, Action::Picked(revision, result));
         ctx.spawn_background_with_rejection(
             move |_| {
-                finished(
-                    file_picker::pick(owner, input.purpose())
-                        .map(|file| file.map(|file| file.path))
-                        .map_err(|error| format!("{error:#}")),
-                )
+                let picked = (|| -> anyhow::Result<Option<PickedInput>> {
+                    let Some(file) = file_picker::pick(owner, input.purpose())? else {
+                        return Ok(None);
+                    };
+                    let picked = match input {
+                        Input::Baseline => PickedInput::Baseline(file.path),
+                        Input::Policy => PickedInput::Policy(file.path),
+                        Input::Evidence => PickedInput::Evidence(file.path),
+                        Input::LoadSettings => {
+                            PickedInput::Loaded(DeploymentCheckSettings::load(&file.path)?)
+                        }
+                        Input::SaveSettings => {
+                            settings
+                                .context("Choose deployment inputs to save")?
+                                .save(&file.path)?;
+                            PickedInput::Saved(file.path)
+                        }
+                    };
+                    Ok(Some(picked))
+                })();
+                finished(picked.map_err(|error| format!("{error:#}")))
             },
             finished(Err("The file picker is unavailable.".into())),
         );
@@ -497,18 +671,16 @@ impl TerminalApp {
             return;
         };
         if !snapshot.is_ok_and(|snapshot| snapshot.members == review.members) {
-            review.error = Some(
+            review.feedback = Some(
                 "The roster or SSH connections changed. Return to the host group and review again."
                     .into(),
             );
             return;
         }
-        let (Some(baseline), Some(policy)) = (review.baseline.clone(), review.policy.clone())
-        else {
+        let Some(settings) = review.settings() else {
             return;
         };
         let members = review.members.clone();
-        let root = review.root.clone();
         let evidence = review.evidence.clone();
         let (stop, stopped) = oneshot::channel();
         review.clear_result();
@@ -525,11 +697,11 @@ impl TerminalApp {
                             biased;
                             _ = stopped => anyhow::bail!("The deployment check was cancelled"),
                             result = registry.check_selected_sftp_deployments(
-                                baseline,
-                                policy,
+                                settings.reference_file,
+                                settings.policy_file,
                                 members,
-                                root,
-                                DEFAULT_TIMEOUT,
+                                settings.current_root,
+                                settings.timeout_seconds,
                                 evidence,
                             ) => result,
                         }

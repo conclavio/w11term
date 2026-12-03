@@ -96,15 +96,20 @@ try {
     $east = ($opened.members | Where-Object profile -ceq 'East').pane_id
     $baseline = Join-Path $State 'fleet baseline.w11folder'
     $policy = Join-Path $State 'fleet policy.json'
+    $cliSettings = Join-Path $State 'fleet settings.json'
+    $guiSettings = Join-Path $State 'gui deployment settings.json'
     $evidence = Join-Path $State 'fleet evidence'
     $null = Control @('save-sftp-folder-reference','--pane',"$west",'--root','/deployment',
         '--verify-sha256','verify.txt','--output-file',$baseline)
     $null = & $Cli save-sftp-folder-check-policy --require-matching-sha256 verify.txt --output-file $policy
     if ($LASTEXITCODE -ne 0) { throw 'Could not save the fleet policy' }
+    $null = & $Cli save-sftp-deployment-settings --reference-file $baseline --policy $policy --current-root /deployment --timeout 15 --output-file $cliSettings
+    if ($LASTEXITCODE -ne 0) { throw 'Could not save deployment settings from the CLI' }
     $null = [IO.Directory]::CreateDirectory($evidence)
     $batchArgs = @('check-sftp-deployments','--reference-file',$baseline,'--policy',$policy,
         '--current-root','/deployment','--timeout','15') + $argsForGroup
-    $batch = & $Cli --pid $app.Id @batchArgs --report-directory $evidence | ConvertFrom-Json
+    $settingsArgs = @('check-sftp-deployments','--settings',$cliSettings) + $argsForGroup
+    $batch = & $Cli --pid $app.Id @settingsArgs --report-directory $evidence | ConvertFrom-Json
     $rows = $batch.result.targets
     if ($LASTEXITCODE -ne 2 -or !$batch.ok -or $batch.result.status -cne 'exceeded' -or
         $batch.result.roster.window_id -ne $owner -or $batch.result.roster.tab_id -ne $opened.tab_id -or
@@ -136,6 +141,42 @@ try {
     $remote.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('/deployment')
     Choose-DeploymentFile "Choose baseline$ellipsis" 'Open saved folder reference' $baseline
     Choose-DeploymentFile "Choose policy$ellipsis" 'Open folder check policy' $policy
+    $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
+    $timeout = Wait-Until 'deployment timeout is editable after choosing the policy' {
+        $field = Find-Element 'Deployment timeout' $edit -Visible
+        if ($field -and $field.Current.IsEnabled) { $field }
+    }
+    $timeout.GetCurrentPattern($valuePattern).SetValue('27')
+    Invoke-Button (Get-NativeMenuAction 'Deployment settings' "Save settings$ellipsis")
+    $dialog = Wait-OwnedDialog 'Save deployment check settings'
+    Enter-OpenDialogPath $dialog $guiSettings
+    $null = Wait-Until 'save the settings file' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the roster saved deployment settings' { Test-Path -LiteralPath $guiSettings }
+    $settings = ([IO.File]::ReadAllText($guiSettings) | ConvertFrom-Json).options
+    if ($settings.timeout_seconds -ne 27 -or $settings.current_root -cne '/deployment' -or
+        $settings.reference_file -cne 'fleet baseline.w11folder' -or $settings.policy_file -cne 'fleet policy.json') {
+        throw 'The GUI should save the reviewed timeout, root, and colocated inputs'
+    }
+    $fromGui = Control @('check-sftp-deployment','--settings',$guiSettings,'--current-pane',"$west")
+    if ($fromGui.check.status -cne 'passed') { throw 'The CLI did not apply the settings saved by the GUI' }
+    Invoke-Button (Wait-Until 'return to the roster before loading settings' {
+        Find-Element 'Back to host group' $button -Visible
+    })
+    Invoke-Button (Get-NativeMenuAction 'Roster actions' "Check deployments$ellipsis")
+    Invoke-Button (Get-NativeMenuAction 'Deployment settings' "Load settings$ellipsis")
+    $dialog = Wait-OwnedDialog 'Open deployment check settings'
+    Enter-OpenDialogPath $dialog $cliSettings
+    $null = Wait-Until 'load the settings created in the CLI' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'settings populate a fresh review without submitting it' {
+        $rootField = Find-Element 'Deployment remote folder' $edit -Visible
+        $timeoutField = Find-Element 'Deployment timeout' $edit -Visible
+        $run = Find-Element 'Run deployment check' $button -Visible
+        $rootField -and $timeoutField -and $run -and $run.Current.IsEnabled -and
+            $rootField.GetCurrentPattern($valuePattern).Current.Value -ceq '/deployment' -and
+            $timeoutField.GetCurrentPattern($valuePattern).Current.Value -ceq '15' -and
+            (Find-Element 'Settings loaded. Review the hosts and inputs before running.') -and
+            !(Find-Element 'Deployment policy exceeded')
+    }
     Invoke-Button (Wait-Until 'the evidence folder picker is enabled' {
         $choose = Find-Element "Choose evidence folder$ellipsis" $button -Visible
         if ($choose -and $choose.Current.IsEnabled) { $choose }

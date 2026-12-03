@@ -6,7 +6,8 @@ use crate::{
         FolderReportEndpoint, Job, Operation, TransferCancel, VerifiedFolderFile,
         compare_folder_inventories,
         folder_check::{Criteria, DeploymentPolicy, evaluate, open_policy},
-        open_folder_reference, valid_comparison_file_path, write_folder_reference,
+        open_folder_reference, valid_comparison_file_path, valid_deployment_timeout,
+        valid_folder_comparison_root, write_folder_reference,
     },
     ssh::triage::diagnostic_destination,
     transcript,
@@ -309,10 +310,7 @@ impl Registry {
         side: &'static str,
     ) -> Result<FolderProbe> {
         ensure!(
-            selection
-                .path
-                .strip_prefix('/')
-                .is_some_and(|path| path.is_empty() || valid_comparison_file_path(path)),
+            valid_folder_comparison_root(&selection.path),
             "Use canonical absolute SFTP folder paths as shown by realpath"
         );
         let pane = self.pane(selection.pane.get())?;
@@ -430,7 +428,7 @@ impl LiveFolder {
 
 fn comparison_deadline(seconds: u64) -> Result<Instant> {
     ensure!(
-        (1..=3600).contains(&seconds),
+        valid_deployment_timeout(seconds),
         "SFTP timeout must be 1..=3600 seconds"
     );
     Ok(Instant::now() + Duration::from_secs(seconds))
