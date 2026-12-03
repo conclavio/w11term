@@ -31,6 +31,10 @@ mod offline;
 mod packet_capture;
 #[path = "w11term-cli/sftp.rs"]
 mod sftp_args;
+#[path = "w11term-cli/sftp_folder_capture.rs"]
+mod sftp_folder_capture;
+#[path = "w11term-cli/sftp_folder_check.rs"]
+mod sftp_folder_check;
 #[path = "w11term-cli/syscall_capture.rs"]
 mod syscall_capture;
 #[path = "w11term-cli/tool_bundles.rs"]
@@ -55,6 +59,7 @@ enum SuccessCheck {
     Command,
     SshGroup,
     OomEvidence,
+    SftpDeployment,
 }
 
 impl Invocation {
@@ -167,6 +172,25 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                     "open-diagnostic accepts --pid before the command"
                 );
                 return Ok(Invocation::new(pid, diagnostics::parse(args)?));
+            }
+            sftp_folder_capture::VERB
+            | sftp_folder_capture::SAVE_VERB
+            | sftp_folder_capture::CHECK_VERB
+                if verb.is_none() =>
+            {
+                ensure!(
+                    pane.is_none()
+                        && payload.is_none()
+                        && path.is_none()
+                        && !no_paste
+                        && connection_generation.is_none(),
+                    "{arg} accepts --pid before the command"
+                );
+                let mut invocation = Invocation::new(pid, sftp_folder_capture::parse(&arg, args)?);
+                if arg == sftp_folder_capture::CHECK_VERB {
+                    invocation.success_check = Some(SuccessCheck::SftpDeployment);
+                }
+                return Ok(invocation);
             }
             log_capture::VERB
             | log_capture::OOM_VERB
@@ -441,6 +465,9 @@ async fn main() -> ExitCode {
         println!("{}", health::oom_bundle::COMPARE_HELP);
         println!("{}", health::descriptor::HELP);
         println!("{}", health::process_storage_history::HELP);
+        println!("{}", sftp_folder_capture::HELP);
+        println!("{}", sftp_folder_check::HELP);
+        println!("{}", sftp_folder_check::SAVE_POLICY_HELP);
         println!("{}", triage::COMPARE_HELP);
         println!("{}", triage::CHECK_HELP);
         println!("{}", triage::SAVE_SETTINGS_HELP);
@@ -512,6 +539,14 @@ async fn main() -> ExitCode {
     }
     if args == ["open-diagnostic", "--help"] || args == ["open-diagnostic", "-h"] {
         println!("{}", diagnostics::HELP);
+        return ExitCode::SUCCESS;
+    }
+    if matches!(
+        args.as_slice(),
+        [verb, help] if matches!(verb.as_str(), sftp_folder_capture::VERB | sftp_folder_capture::SAVE_VERB | sftp_folder_capture::CHECK_VERB)
+            && matches!(help.as_str(), "--help" | "-h")
+    ) {
+        println!("{}", sftp_folder_capture::HELP);
         return ExitCode::SUCCESS;
     }
     if args == [log_capture::OOM_VERB, "--help"] || args == [log_capture::OOM_VERB, "-h"] {
@@ -607,6 +642,15 @@ fn cli_exit_code(reply: &Reply, success_check: Option<SuccessCheck>) -> ExitCode
             Some("saved" | "no-recorded-increase") => ExitCode::SUCCESS,
             _ => ExitCode::FAILURE,
         };
+    }
+    if success_check == SuccessCheck::SftpDeployment {
+        use serde::Deserialize;
+        use w11term::sftp::folder_check::Status;
+        return result
+            .get("check")
+            .and_then(|check| check.get("status"))
+            .and_then(|status| Status::deserialize(status).ok())
+            .map_or(ExitCode::FAILURE, |status| status.exit_code());
     }
     let Some(run) = result.get("run") else {
         return ExitCode::FAILURE;

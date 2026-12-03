@@ -1,6 +1,6 @@
 use super::{
     command_reference, cpu_profile, dotfile_profiles, dotfiles, health, logs, packet_capture,
-    syscall_capture, tool_bundles, triage, workspace_file,
+    sftp_folder_check, syscall_capture, tool_bundles, triage, workspace_file,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -51,6 +51,13 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
     }
     if verb == health::CHECK_VERB {
         return Some(run_command(args, health::CHECK_HELP, health::check_files));
+    }
+    if verb == sftp_folder_check::VERB {
+        return Some(run_command(
+            args,
+            sftp_folder_check::HELP,
+            sftp_folder_check::check,
+        ));
     }
     if verb == triage::CHECK_VERB {
         return Some(run_command(args, triage::CHECK_HELP, triage::check_files));
@@ -130,6 +137,10 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
     }
     let (help, command): (&str, OfflineCommand) = match verb.as_str() {
         command_reference::VERB => (command_reference::HELP, command_reference::lookup),
+        sftp_folder_check::SAVE_POLICY_VERB => (
+            sftp_folder_check::SAVE_POLICY_HELP,
+            sftp_folder_check::save_policy,
+        ),
         dotfiles::VERB => (dotfiles::HELP, dotfiles::save),
         dotfiles::INSPECT_VERB => (dotfiles::INSPECT_HELP, dotfiles::inspect),
         dotfiles::COMPARE_VERB => (dotfiles::COMPARE_HELP, dotfiles::compare),

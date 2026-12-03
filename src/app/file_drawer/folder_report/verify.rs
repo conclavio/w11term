@@ -53,6 +53,7 @@ impl Verification {
         &self,
         context: &ViewContext<TerminalApp>,
         message: impl Fn(super::Action) -> Message + Copy + 'static,
+        saved_reference: bool,
     ) -> View {
         if let Some(text) = &self.text {
             return text.dialog(context, message);
@@ -62,41 +63,73 @@ impl Verification {
                 .cancel
                 .as_ref()
                 .is_some_and(TransferCancel::is_cancelled);
-            return batch.dialog(context, message, stopping);
+            return batch.dialog(context, message, stopping, saved_reference);
         }
         let event = move |action| message(super::Action::Verify(action));
         let busy = self.cancel.is_some();
+        let limit = FILE_VERIFICATION_LIMIT / (1024 * 1024);
+        let scope = if saved_reference {
+            format!(
+                "Compare a saved SHA-256 digest with up to {limit} MiB from the current regular file."
+            )
+        } else {
+            format!(
+                "Text comparison reads UTF-8 files up to 256 KiB. SHA-256 compares files up to {limit} MiB."
+            )
+        };
         let button = |label: &'static str, enabled, action: Action| {
             Button::new()
                 .is_enabled(enabled)
                 .on_click(context.callback(move |_| event(action.clone())))
                 .content(label)
         };
+        let path: View = if saved_reference {
+            TextBlock::new()
+                .text(&self.path)
+                .text_wrapping(TextWrapping::Wrap)
+                .into()
+        } else {
+            TextBox::new()
+                .automation_name("Relative file path")
+                .placeholder_text("Relative file path")
+                .text(&self.path)
+                .is_enabled(!busy)
+                .on_text_changed(context.callback(move |path| event(Action::Path(path))))
+                .into()
+        };
         let mut fields = vec![
             KeyedView::new(
                 "scope",
                 TextBlock::new()
-                    .text(format!(
-                        "Text comparison reads UTF-8 files up to 256 KiB. SHA-256 compares files up to {} MiB.",
-                        FILE_VERIFICATION_LIMIT / (1024 * 1024),
-                    ))
+                    .text(scope)
                     .text_wrapping(TextWrapping::Wrap),
             ),
-            KeyedView::new(
-                "path",
-                TextBox::new()
-                    .automation_name("Relative file path")
-                    .placeholder_text("Relative file path")
-                    .text(&self.path)
-                    .is_enabled(!busy)
-                    .on_text_changed(context.callback(move |path| event(Action::Path(path)))),
-            ),
+            KeyedView::new("path", path),
             KeyedView::new(
                 "verify",
-                StackPanel::new().orientation(Orientation::Horizontal).spacing(6.0).children((
-                    button("Compare text", !busy && !self.path.is_empty(), Action::StartText),
-                    button("Compare SHA-256", !busy && !self.path.is_empty(), Action::Start),
-                )),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .children((
+                        if saved_reference {
+                            View::empty()
+                        } else {
+                            button(
+                                "Compare text",
+                                !busy && !self.path.is_empty(),
+                                Action::StartText,
+                            )
+                        },
+                        button(
+                            if saved_reference {
+                                "Verify saved SHA-256"
+                            } else {
+                                "Compare SHA-256"
+                            },
+                            !busy && !self.path.is_empty(),
+                            Action::Start,
+                        ),
+                    )),
             ),
         ];
         if let Some(cancel) = &self.cancel {
@@ -150,7 +183,11 @@ impl Verification {
             button("Back to comparison", true, Action::Back),
         ));
         ContentDialog::new()
-            .title("Compare file contents")
+            .title(if saved_reference {
+                "Verify saved SHA-256"
+            } else {
+                "Compare file contents"
+            })
             .close_button_text("Close folder comparison")
             .is_open(true)
             .on_closed(context.callback(move |_| message(super::Action::Close)))
@@ -164,8 +201,9 @@ impl Verification {
 
     fn next_batch_operation(&mut self, report: &FolderComparison) -> Option<Operation> {
         let path = self.batch.as_ref()?.current()?;
+        let operation = compared_operation(report, path)?;
         self.cancel = Some(TransferCancel::default());
-        Some(compared_operation(report, path))
+        Some(operation)
     }
 
     fn record(&mut self, path: String, digests: &VerifiedFolderFile) {
@@ -182,13 +220,39 @@ impl Verification {
     }
 }
 
-fn compared_operation(report: &FolderComparison, path: &str) -> Operation {
-    Operation::VerifyComparedFile {
+pub(super) fn supports_checks(report: &FolderComparison) -> bool {
+    report.reference_saved_source.is_none() || !report.reference_sha256.is_empty()
+}
+
+fn compared_operation(report: &FolderComparison, path: &str) -> Option<Operation> {
+    if report.reference_saved_source.is_some() {
+        let reference_sha256 = report.reference_sha256.get(path)?.clone();
+        let expected_current = report
+            .differences
+            .binary_search_by(|row| row.path.as_str().cmp(path))
+            .ok()
+            .and_then(|index| report.differences[index].current)
+            .or_else(|| {
+                report
+                    .matching_files
+                    .binary_search_by(|row| row.path.as_str().cmp(path))
+                    .ok()
+                    .map(|index| report.matching_files[index].current)
+            })
+            .filter(|entry| entry.is_file())?;
+        return Some(Operation::VerifySavedComparedFile {
+            current_root: report.current_root.clone(),
+            relative: path.into(),
+            reference_sha256,
+            expected_current,
+        });
+    }
+    Some(Operation::VerifyComparedFile {
         reference_root: report.reference_root.clone(),
         reference_origin: report.reference_origin,
         current_root: report.current_root.clone(),
         relative: path.into(),
-    }
+    })
 }
 
 impl FileDrawer {
@@ -214,13 +278,16 @@ impl FileDrawer {
         let super::State::Loaded(Ok(Report::Comparison(report))) = &panel.state else {
             return None;
         };
-        if report.reference_saved_source.is_some() {
+        if !supports_checks(report) {
             return None;
         }
         let view = &mut panel.verification;
         let action = match action {
             Action::Open => {
-                if self.pending.is_none() && !panel.reveal.checking() {
+                if report.reference_saved_source.is_none()
+                    && self.pending.is_none()
+                    && !panel.reveal.checking()
+                {
                     view.open = true;
                 }
                 return None;
@@ -233,7 +300,7 @@ impl FileDrawer {
                 {
                     return None;
                 }
-                let row = row.get(report).filter(|row| row.can_verify())?;
+                let row = row.get(report).filter(|row| row.can_verify_in(report))?;
                 view.path = row.path.into();
                 view.result = None;
                 view.open = true;
@@ -267,7 +334,11 @@ impl FileDrawer {
             return None;
         }
         match action {
-            Action::Path(path) if view.cancel.is_none() && view.path != path => {
+            Action::Path(path)
+                if report.reference_saved_source.is_none()
+                    && view.cancel.is_none()
+                    && view.path != path =>
+            {
                 view.path = path;
                 view.result = None;
             }
@@ -303,6 +374,20 @@ impl FileDrawer {
                     && self.open
                     && self.directory.as_ref() == Some(&report.current_root) =>
             {
+                if report.reference_saved_source.is_some() {
+                    if matches!(action, Action::StartText) {
+                        return None;
+                    }
+                    let Some(operation) = compared_operation(report, &view.path) else {
+                        view.result = Some(Err(
+                            "Choose a paired regular file with a saved SHA-256 digest.".into(),
+                        ));
+                        return None;
+                    };
+                    view.result = None;
+                    view.cancel = Some(TransferCancel::default());
+                    return Some(operation);
+                }
                 let reference = panel
                     .window
                     .as_ref()
@@ -334,7 +419,7 @@ impl FileDrawer {
                     });
                 }
                 view.cancel = Some(TransferCancel::default());
-                return Some(compared_operation(report, &view.path));
+                return compared_operation(report, &view.path);
             }
             Action::StartPage
                 if view.cancel.is_none()
@@ -534,6 +619,8 @@ mod tests {
             origin: FolderOrigin::Remote,
             entries: Default::default(),
             saved_source: None,
+            sha256: Default::default(),
+            inventory_scope: None,
         });
         let mut drawer = FileDrawer {
             open: true,

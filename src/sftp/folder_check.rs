@@ -1,0 +1,276 @@
+use super::{
+    FolderChange, FolderComparisonReport, FolderComparisonScope, FolderOrigin, VerifiedFolderFile,
+    folder_comparison::scope::path_prefixes,
+};
+use crate::diagnostic_text::ssh_endpoint;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    process::ExitCode,
+};
+
+mod policy;
+pub use policy::{Criteria, SourcePolicy, open_policy, write_policy};
+
+#[derive(Default)]
+struct Evidence<'a> {
+    metadata: Option<FolderChange>,
+    sha256: Option<&'a VerifiedFolderFile>,
+}
+
+#[derive(Serialize)]
+struct ChangedPath<'a> {
+    path: &'a str,
+    metadata_change: Option<&'static str>,
+    sha256: Option<&'a VerifiedFolderFile>,
+}
+
+impl<'a> Evidence<'a> {
+    fn changed_path(self, path: &'a str) -> Option<ChangedPath<'a>> {
+        let metadata_change = self.metadata.map(|change| match change {
+            FolderChange::ReferenceOnly => "reference_only",
+            FolderChange::CurrentOnly => "current_only",
+            FolderChange::Type => "type_changed",
+            FolderChange::Metadata => "metadata_changed",
+            FolderChange::Unknown => "needs_inspection",
+        });
+        let changed_metadata =
+            matches!(self.metadata, Some(change) if change != FolderChange::Unknown);
+        let changed_content = self.sha256.is_some_and(|digests| !digests.contents_match());
+        (changed_metadata || changed_content).then_some(ChangedPath {
+            path,
+            metadata_change,
+            sha256: self.sha256,
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RequiredSha256 {
+    Match,
+    Mismatch,
+    Unavailable,
+    Missing,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Passed,
+    Exceeded,
+    Inconclusive,
+}
+
+impl Status {
+    pub fn exit_code(&self) -> ExitCode {
+        match self {
+            Self::Passed => ExitCode::SUCCESS,
+            Self::Exceeded => ExitCode::from(2),
+            Self::Inconclusive => ExitCode::FAILURE,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Source<'a> {
+    origin: &'static str,
+    path: &'a str,
+    ssh_destination: Option<String>,
+}
+
+#[derive(Serialize)]
+struct SourceIssue<'a> {
+    side: &'static str,
+    field: &'static str,
+    expected: &'a str,
+    recorded: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct CheckResult<'a> {
+    format: &'static str,
+    schema_version: u32,
+    pub status: Status,
+    criteria: &'a Criteria,
+    reference: Source<'a>,
+    current: Source<'a>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    source_issues: Vec<SourceIssue<'a>>,
+    report_has_matching_file_rows: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    report_inventory_scope: Option<&'a FolderComparisonScope>,
+    scope_covered: bool,
+    observed_paths: usize,
+    changed_path_count: usize,
+    changed_paths: Vec<ChangedPath<'a>>,
+    needs_inspection_paths: Vec<&'a str>,
+    unobserved_path_prefixes: BTreeSet<&'a str>,
+    required_sha256: BTreeMap<&'a str, RequiredSha256>,
+}
+
+pub fn evaluate<'a>(report: &'a FolderComparisonReport, criteria: &'a Criteria) -> CheckResult<'a> {
+    let comparison = &report.comparison;
+    let report_inventory_scope = comparison.inventory_scope.as_ref();
+    let scope_covered =
+        report_inventory_scope.is_none_or(|scope| scope.covers(&criteria.inventory_scope()));
+    let mut evidence = BTreeMap::<&str, Evidence>::new();
+    for row in &comparison.differences {
+        evidence.entry(&row.path).or_default().metadata = Some(row.change);
+    }
+    for row in &comparison.matching_files {
+        evidence.entry(&row.path).or_default();
+    }
+    for (path, check) in &report.checks {
+        evidence.entry(path).or_default().sha256 = Some(&check.digests);
+    }
+
+    let mut unobserved_path_prefixes: BTreeSet<_> =
+        criteria.path_prefixes.iter().map(String::as_str).collect();
+    let mut changed_paths = Vec::new();
+    let mut needs_inspection_paths = Vec::new();
+    let mut observed_paths = 0;
+    for (path, evidence) in evidence
+        .into_iter()
+        .filter(|(path, _)| criteria.includes(path))
+    {
+        observed_paths += 1;
+        for prefix in path_prefixes(path) {
+            unobserved_path_prefixes.remove(prefix);
+        }
+        let unknown = evidence.metadata == Some(FolderChange::Unknown);
+        if let Some(changed) = evidence.changed_path(path) {
+            changed_paths.push(changed);
+        } else if unknown {
+            needs_inspection_paths.push(path);
+        }
+    }
+    let required_sha256: BTreeMap<_, _> = criteria
+        .require_matching_sha256
+        .iter()
+        .map(|path| {
+            let path = path.as_str();
+            let outcome = match report.checks.get(path) {
+                Some(check) if check.digests.contents_match() => RequiredSha256::Match,
+                Some(_) => RequiredSha256::Mismatch,
+                None if comparison
+                    .differences
+                    .binary_search_by(|row| row.path.as_str().cmp(path))
+                    .is_ok_and(|index| {
+                        let row = &comparison.differences[index];
+                        row.reference.is_none_or(|entry| !entry.is_file())
+                            || row.current.is_none_or(|entry| !entry.is_file())
+                    }) =>
+                {
+                    RequiredSha256::Unavailable
+                }
+                None => RequiredSha256::Missing,
+            };
+            (path, outcome)
+        })
+        .collect();
+    let (reference, current) = observed_sources(report);
+    let source_issues = check_sources(&reference, &current, criteria);
+    let status = if source_issues.iter().any(|issue| issue.recorded.is_some())
+        || changed_paths.len() > criteria.max_changed_paths
+        || required_sha256.values().any(|result| {
+            matches!(
+                result,
+                RequiredSha256::Mismatch | RequiredSha256::Unavailable
+            )
+        }) {
+        Status::Exceeded
+    } else if !scope_covered
+        || !source_issues.is_empty()
+        || !needs_inspection_paths.is_empty()
+        || !unobserved_path_prefixes.is_empty()
+        || required_sha256
+            .values()
+            .any(|result| *result == RequiredSha256::Missing)
+    {
+        Status::Inconclusive
+    } else {
+        Status::Passed
+    };
+
+    CheckResult {
+        format: "w11term-sftp-folder-comparison-check",
+        schema_version: 1,
+        status,
+        criteria,
+        reference,
+        current,
+        source_issues,
+        report_has_matching_file_rows: report.has_matching_file_rows,
+        report_inventory_scope,
+        scope_covered,
+        observed_paths,
+        changed_path_count: changed_paths.len(),
+        changed_paths,
+        needs_inspection_paths,
+        unobserved_path_prefixes,
+        required_sha256,
+    }
+}
+
+fn observed_sources(report: &FolderComparisonReport) -> (Source<'_>, Source<'_>) {
+    let comparison = &report.comparison;
+    let reference_is_remote = comparison.reference_origin == FolderOrigin::Remote;
+    let endpoint = ssh_endpoint(&report.ssh.user, &report.ssh.host, report.ssh.port);
+    let reference_destination = report
+        .reference_destination
+        .clone()
+        .or_else(|| match &comparison.reference_saved_source {
+            Some(source) => source.endpoint.clone(),
+            None => reference_is_remote.then(|| endpoint.clone()),
+        });
+    (
+        Source {
+            origin: if reference_is_remote {
+                "remote"
+            } else {
+                "windows"
+            },
+            path: &comparison.reference_root,
+            ssh_destination: reference_destination,
+        },
+        Source {
+            origin: "remote",
+            path: &comparison.current_root,
+            ssh_destination: report.current_destination.clone().or(Some(endpoint)),
+        },
+    )
+}
+
+fn check_sources<'a>(
+    reference: &Source<'a>,
+    current: &Source<'a>,
+    criteria: &'a Criteria,
+) -> Vec<SourceIssue<'a>> {
+    let mut issues = Vec::new();
+    for (side, observed, expected) in [
+        ("reference", reference, &criteria.reference),
+        ("current", current, &criteria.current),
+    ] {
+        for (field, expected, recorded) in [
+            ("path", expected.root.as_deref(), Some(observed.path)),
+            (
+                "ssh_destination",
+                expected.destination.as_deref(),
+                observed.ssh_destination.as_deref(),
+            ),
+        ] {
+            if let Some(expected) = expected
+                && Some(expected) != recorded
+            {
+                issues.push(SourceIssue {
+                    side,
+                    field,
+                    expected,
+                    recorded: recorded.map(str::to_owned),
+                });
+            }
+        }
+    }
+    issues
+}

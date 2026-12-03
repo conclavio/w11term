@@ -36,6 +36,7 @@ mod find;
 mod registry;
 pub(crate) mod security;
 pub use security::is_elevated;
+mod sftp_folder_comparison;
 mod sftp_transfers;
 mod ssh_groups;
 mod triage;
@@ -48,6 +49,7 @@ pub use crate::ssh::triage::syscall_capture::{SyscallFilter, SyscallOptions};
 pub use command_history::{CommandOutputFile, CommandStatus};
 pub use registry::{PaneTransfer, Registry, WindowId, native_window_matches};
 use security::PipeSecurity;
+pub use sftp_folder_comparison::{SftpFolderReference, SftpFolderSelection};
 pub use sftp_transfers::{SftpCancelState, SftpTransferStatus};
 
 pub const VERSION: u32 = 1;
@@ -410,6 +412,32 @@ pub enum Request {
         #[serde(default = "sftp_default_timeout")]
         timeout_seconds: u64,
         operation: crate::sftp::Operation,
+    },
+    CompareSftpFolders {
+        reference: SftpFolderReference,
+        current: SftpFolderSelection,
+        #[serde(default)]
+        sha256_paths: Vec<String>,
+        #[serde(default = "sftp_default_timeout")]
+        timeout_seconds: u64,
+        output_file: PathBuf,
+    },
+    CheckSftpDeployment {
+        reference_file: PathBuf,
+        policy_file: PathBuf,
+        current: SftpFolderSelection,
+        #[serde(default = "sftp_default_timeout")]
+        timeout_seconds: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        report_file: Option<PathBuf>,
+    },
+    SaveSftpFolderReference {
+        source: SftpFolderSelection,
+        #[serde(default)]
+        sha256_paths: Vec<String>,
+        #[serde(default = "sftp_default_timeout")]
+        timeout_seconds: u64,
+        output_file: PathBuf,
     },
     ListSftpTransfers {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2046,6 +2074,47 @@ impl Registry {
                     .map_err(anyhow::Error::msg)?;
                 Ok(json!({"pane":pane,"sftp":result}))
             }
+            Request::CompareSftpFolders {
+                reference,
+                current,
+                sha256_paths,
+                timeout_seconds,
+                output_file,
+            } => {
+                self.compare_sftp_folders(
+                    reference,
+                    current,
+                    sha256_paths,
+                    timeout_seconds,
+                    output_file,
+                )
+                .await
+            }
+            Request::CheckSftpDeployment {
+                reference_file,
+                policy_file,
+                current,
+                timeout_seconds,
+                report_file,
+            } => {
+                self.check_sftp_deployment(
+                    reference_file,
+                    policy_file,
+                    current,
+                    timeout_seconds,
+                    report_file,
+                )
+                .await
+            }
+            Request::SaveSftpFolderReference {
+                source,
+                sha256_paths,
+                timeout_seconds,
+                output_file,
+            } => {
+                self.save_sftp_folder_reference(source, sha256_paths, timeout_seconds, output_file)
+                    .await
+            }
             Request::ListSftpTransfers { pane } => self.list_sftp_transfers(pane).await,
             Request::CancelSftpTransfer { transfer_id } => {
                 let (reply, response) = oneshot::channel();
@@ -2963,6 +3032,7 @@ async fn serve(
                         | Request::SshHealthOomLog { .. }
                         | Request::SshHealthServiceRuns { .. }
                         | Request::CompareSshServiceRuns { .. }
+                        | Request::CheckSftpDeployment { .. }
                         | Request::SshHealthRecord { .. }
                         | Request::SshDescriptorRecord { .. }
                         | Request::SshProcessStorageRecord { .. }
@@ -3345,7 +3415,13 @@ pub async fn follow(
 
 async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> {
     write_request(&mut pipe, request).await?;
-    let mut read = BufReader::new(pipe).take(32 * 1024 * 1024);
+    // A full deployment check can report paths from both bounded folder inventories.
+    let reply_limit = if matches!(request, Request::CheckSftpDeployment { .. }) {
+        64 * 1024 * 1024
+    } else {
+        32 * 1024 * 1024
+    };
+    let mut read = BufReader::new(pipe).take(reply_limit);
     let mut response = Vec::new();
     tokio::time::timeout(
         Duration::from_secs(match request {
@@ -3403,7 +3479,16 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
             }
             Request::Sftp {
                 timeout_seconds, ..
+            }
+            | Request::CompareSftpFolders {
+                timeout_seconds, ..
+            }
+            | Request::SaveSftpFolderReference {
+                timeout_seconds, ..
             } => (*timeout_seconds).clamp(1, 3600) + 5,
+            Request::CheckSftpDeployment {
+                timeout_seconds, ..
+            } => (*timeout_seconds).clamp(1, 3600) + 15,
             Request::WaitForText {
                 timeout_seconds, ..
             }

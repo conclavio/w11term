@@ -1839,7 +1839,14 @@ impl FileDrawer {
                 .as_ref()
                 .and_then(|pending| pending.search_progress.as_ref())
                 .map(|progress| progress.borrow().clone());
-            return Some(space.dialog(pane, self.generation, progress.as_ref(), export, context));
+            return Some(space.dialog(
+                pane,
+                self.generation,
+                progress.as_ref(),
+                export,
+                self.picking.is_some(),
+                context,
+            ));
         }
         let dialog = self.dialog.as_ref()?;
         let serial = dialog.serial;
@@ -4278,6 +4285,13 @@ impl TerminalApp {
                             .queue_compared_verification(pane, session, serial, operation, context);
                     }
                 }
+                FolderReport(_, _, serial, folder_report::Action::ArchiveDigests(action)) => {
+                    if may_open_dialog {
+                        files.folder_reference_digest_action(
+                            pane, session, serial, action, context,
+                        )?;
+                    }
+                }
                 FolderReport(_, _, serial, folder_report::Action::Text(action)) => {
                     if may_open_dialog
                         || !matches!(&action, folder_report::text::Action::Export(..))
@@ -4326,6 +4340,12 @@ impl TerminalApp {
                             }
                             folder_report::archive::Action::Finished(serial, result) => {
                                 files.finish_folder_reference_archive(serial, result);
+                            }
+                            folder_report::archive::Action::ChooseDigests {
+                                revision,
+                                expected,
+                            } if may_open_dialog => {
+                                files.start_folder_digest_archive(session, revision, &expected)?;
                             }
                             _ => {}
                         }

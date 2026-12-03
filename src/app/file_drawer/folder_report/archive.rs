@@ -4,7 +4,14 @@ use w11term::sftp::{FolderReferenceSource, open_folder_reference, write_folder_r
 
 #[derive(Clone)]
 pub enum Action {
-    Choose { revision: u64, save: bool },
+    Choose {
+        revision: u64,
+        save: bool,
+    },
+    ChooseDigests {
+        revision: u64,
+        expected: Weak<FolderInventory>,
+    },
     Finished(u64, Result<Option<Outcome>, String>),
 }
 
@@ -76,6 +83,16 @@ impl FileDrawer {
         } else {
             None
         };
+        self.launch_folder_reference_picker(pane, reference, context)
+    }
+
+    pub(super) fn launch_folder_reference_picker(
+        &mut self,
+        pane: u64,
+        reference: Option<(Arc<FolderInventory>, Option<String>)>,
+        context: &ComponentContext<TerminalApp>,
+    ) -> Result<()> {
+        let save = reference.is_some();
         let owner = crate::input::window()
             .map(|window| window.0 as usize)
             .context("The window is unavailable")?;
@@ -123,6 +140,13 @@ impl FileDrawer {
         }
         match result {
             Ok(Some(Outcome::Saved(path))) => {
+                if self
+                    .folder_report
+                    .as_ref()
+                    .is_some_and(|panel| panel.digest_archive.is_some())
+                {
+                    self.cancel_folder_report();
+                }
                 self.status = format!("Saved folder reference to {}", path.display());
             }
             Ok(Some(Outcome::Loaded(inventory))) => {
@@ -134,7 +158,16 @@ impl FileDrawer {
             }
             Ok(None) => {}
             Err(error) => {
-                self.status = format!("Could not open or save the folder reference. {error}")
+                let error = format!("Could not open or save the folder reference. {error}");
+                if let Some(capture) = self
+                    .folder_report
+                    .as_mut()
+                    .and_then(|panel| panel.digest_archive.as_mut())
+                {
+                    capture.save_failed(error);
+                } else {
+                    self.status = error;
+                }
             }
         }
     }

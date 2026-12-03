@@ -58,7 +58,10 @@ mod log_snapshot;
 pub use file_tail::FileTail;
 pub use log_snapshot::{LogChange, LogOutput, LogReport, LogVersion};
 mod find;
+pub mod folder_check;
 mod folder_comparison;
+pub(crate) use folder_comparison::compare as compare_folder_inventories;
+pub use folder_comparison::scope::FolderComparisonScope;
 pub use folder_comparison::{
     ComparedFolderText, ComparedRemoteContent, FILE_VERIFICATION_LIMIT, FolderChange,
     FolderComparison, FolderComparisonReport, FolderDifference, FolderEntry, FolderFileCheck,
@@ -493,6 +496,18 @@ pub enum Operation {
         reference: Option<Arc<FolderInventory>>,
     },
     #[serde(skip)]
+    CaptureFolderComparisonSide {
+        path: String,
+        sha256_paths: Arc<[String]>,
+        allow_missing_hash_paths: bool,
+        scope: Option<FolderComparisonScope>,
+    },
+    #[serde(skip)]
+    HashFolderReference {
+        reference: Arc<FolderInventory>,
+        sha256_paths: Vec<String>,
+    },
+    #[serde(skip)]
     RevealComparedEntry {
         path: String,
         expected: FolderEntry,
@@ -503,6 +518,13 @@ pub enum Operation {
         reference_origin: FolderOrigin,
         current_root: String,
         relative: String,
+    },
+    #[serde(skip)]
+    VerifySavedComparedFile {
+        current_root: String,
+        relative: String,
+        reference_sha256: String,
+        expected_current: FolderEntry,
     },
     #[serde(skip)]
     ReadComparedFolderText {
@@ -1005,13 +1027,16 @@ pub(crate) async fn run(
                 Operation::MeasureFolder { .. } => {
                     Some("Missing SSH connection for folder contents")
                 }
-                Operation::InventoryFolder { .. } => {
+                Operation::InventoryFolder { .. }
+                | Operation::CaptureFolderComparisonSide { .. }
+                | Operation::HashFolderReference { .. } => {
                     Some("Missing SSH connection for folder comparison")
                 }
                 Operation::RevealComparedEntry { .. } => {
                     Some("Missing SSH connection for the compared entry")
                 }
-                Operation::VerifyComparedFile { .. } => {
+                Operation::VerifyComparedFile { .. }
+                | Operation::VerifySavedComparedFile { .. } => {
                     Some("Missing SSH connection for file comparison")
                 }
                 Operation::ReadComparedFolderText { .. }
@@ -1207,13 +1232,18 @@ pub(crate) async fn run(
                 }
                 Operation::Find { .. } => JobStage::Checking("Filename search did not finish"),
                 Operation::MeasureFolder { .. } => JobStage::Checking("Folder scan did not finish"),
-                Operation::InventoryFolder { .. } => {
+                Operation::InventoryFolder { .. }
+                | Operation::CaptureFolderComparisonSide { .. } => {
                     JobStage::Checking("Folder comparison scan did not finish")
+                }
+                Operation::HashFolderReference { .. } => {
+                    JobStage::Checking("Folder reference hashing did not finish")
                 }
                 Operation::RevealComparedEntry { .. } => {
                     JobStage::Checking("Compared entry lookup did not finish")
                 }
-                Operation::VerifyComparedFile { .. } => {
+                Operation::VerifyComparedFile { .. }
+                | Operation::VerifySavedComparedFile { .. } => {
                     JobStage::Checking("File comparison did not finish")
                 }
                 Operation::ReadComparedFolderText { .. }
@@ -2072,12 +2102,42 @@ impl Engine {
                     Some(JobProgress::Search(sender)) => Some(sender),
                     _ => None,
                 };
-                let current = self.inventory_folder(&path, cancel, progress).await?;
+                let current = self.inventory_folder(&path, None, cancel, progress).await?;
                 if let Some(reference) = reference {
                     serde_json::to_value(folder_comparison::compare(&reference, current))?
                 } else {
                     serde_json::to_value(current)?
                 }
+            }
+            CaptureFolderComparisonSide {
+                path,
+                sha256_paths,
+                allow_missing_hash_paths,
+                scope,
+            } => serde_json::to_value(
+                self.capture_folder_comparison_side(
+                    &path,
+                    &sha256_paths,
+                    allow_missing_hash_paths,
+                    scope.as_ref(),
+                    cancel,
+                )
+                .await?,
+            )?,
+            HashFolderReference {
+                reference,
+                sha256_paths,
+            } => {
+                ensure!(
+                    reference.origin == FolderOrigin::Remote && reference.saved_source.is_none(),
+                    "Capturing folder digests requires a live SSH reference"
+                );
+                let sha256 = self
+                    .folder_inventory_sha256(&reference, &sha256_paths, false, cancel)
+                    .await?;
+                let mut reference = Arc::unwrap_or_clone(reference);
+                reference.sha256.extend(sha256);
+                serde_json::to_value(reference)?
             }
             RevealComparedEntry { path, expected } => {
                 self.reveal_compared_entry(&path, expected, cancel).await?
@@ -2093,6 +2153,21 @@ impl Engine {
                     reference_origin,
                     &current_root,
                     &relative,
+                    cancel,
+                )
+                .await?,
+            )?,
+            VerifySavedComparedFile {
+                current_root,
+                relative,
+                reference_sha256,
+                expected_current,
+            } => serde_json::to_value(
+                self.verify_saved_compared_file(
+                    &current_root,
+                    &relative,
+                    &reference_sha256,
+                    expected_current,
                     cancel,
                 )
                 .await?,

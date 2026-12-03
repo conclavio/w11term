@@ -1,0 +1,142 @@
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    collections::BTreeMap,
+    path::{self, PathBuf},
+};
+use w11term::{
+    control::{Request, SftpFolderReference, SftpFolderSelection},
+    sftp::DEFAULT_TIMEOUT,
+};
+
+pub(super) const VERB: &str = "compare-sftp-folders";
+pub(super) const SAVE_VERB: &str = "save-sftp-folder-reference";
+pub(super) const CHECK_VERB: &str = "check-sftp-deployment";
+pub(super) const HELP: &str = concat!(
+    "w11term-cli [--pid PID] save-sftp-folder-reference --pane ID --root REMOTE --output-file PATH ",
+    "[--connection-generation N] [--verify-sha256 RELATIVE]... [--timeout SECONDS]\n",
+    "w11term-cli [--pid PID] compare-sftp-folders ",
+    "(--reference-pane ID --reference-root REMOTE [--reference-connection-generation N] | --reference-file PATH) ",
+    "--current-pane ID --current-root REMOTE --output-file PATH ",
+    "[--current-connection-generation N] ",
+    "[--verify-sha256 RELATIVE]... [--timeout SECONDS]\n",
+    "w11term-cli [--pid PID] check-sftp-deployment --reference-file PATH --policy PATH ",
+    "--current-pane ID --current-root REMOTE ",
+    "[--current-connection-generation N] [--report-file PATH] [--timeout SECONDS]"
+);
+
+pub(super) fn parse(verb: &str, args: impl Iterator<Item = String>) -> Result<Request> {
+    let mut args = args.peekable();
+    let mut options = BTreeMap::new();
+    let mut sha256_paths = Vec::new();
+    while let Some(flag) = args.next() {
+        let value = args
+            .next_if(|value| !value.is_empty())
+            .with_context(|| format!("{flag} requires a value"))?;
+        match flag.as_str() {
+            "--verify-sha256" => sha256_paths.push(value),
+            "--pane"
+            | "--root"
+            | "--connection-generation"
+            | "--reference-pane"
+            | "--reference-root"
+            | "--reference-file"
+            | "--reference-connection-generation"
+            | "--current-pane"
+            | "--current-root"
+            | "--current-connection-generation"
+            | "--timeout"
+            | "--policy"
+            | "--report-file"
+            | "--output-file" => {
+                ensure!(
+                    options.insert(flag.clone(), value).is_none(),
+                    "Specify {flag} only once"
+                );
+            }
+            _ => bail!("Unknown option {flag} for {verb}"),
+        }
+    }
+    let timeout_seconds = options
+        .remove("--timeout")
+        .map_or(Ok(DEFAULT_TIMEOUT), |timeout| {
+            timeout.parse().context("Invalid --timeout in seconds")
+        })?;
+    let request = match verb {
+        SAVE_VERB => Request::SaveSftpFolderReference {
+            source: source(&mut options, "")?,
+            output_file: required_path(&mut options, "--output-file")?,
+            sha256_paths,
+            timeout_seconds,
+        },
+        VERB => {
+            let reference = match options.remove("--reference-file") {
+                Some(file) => SftpFolderReference::Saved {
+                    file: path::absolute(file)?,
+                },
+                None => SftpFolderReference::Live(source(&mut options, "reference-")?),
+            };
+            Request::CompareSftpFolders {
+                reference,
+                current: source(&mut options, "current-")?,
+                output_file: required_path(&mut options, "--output-file")?,
+                sha256_paths,
+                timeout_seconds,
+            }
+        }
+        CHECK_VERB => {
+            ensure!(
+                sha256_paths.is_empty(),
+                "The policy selects files to verify for {CHECK_VERB}"
+            );
+            Request::CheckSftpDeployment {
+                reference_file: required_path(&mut options, "--reference-file")?,
+                policy_file: required_path(&mut options, "--policy")?,
+                current: source(&mut options, "current-")?,
+                report_file: options
+                    .remove("--report-file")
+                    .map(path::absolute)
+                    .transpose()?,
+                timeout_seconds,
+            }
+        }
+        _ => bail!("Unknown SFTP folder command {verb}"),
+    };
+    if let Some((flag, _)) = options.first_key_value() {
+        bail!("{flag} does not apply to this {verb} invocation");
+    }
+    Ok(request)
+}
+
+fn required_path(options: &mut BTreeMap<String, String>, flag: &str) -> Result<PathBuf> {
+    let value = options
+        .remove(flag)
+        .with_context(|| format!("Provide {flag}"))?;
+    Ok(path::absolute(value)?)
+}
+
+fn source(options: &mut BTreeMap<String, String>, prefix: &str) -> Result<SftpFolderSelection> {
+    let pane_flag = format!("--{prefix}pane");
+    let root_flag = format!("--{prefix}root");
+    let pane = options
+        .remove(&pane_flag)
+        .with_context(|| format!("Provide {pane_flag}"))?
+        .parse()
+        .with_context(|| format!("{pane_flag} requires a positive pane ID"))?;
+    let path = options
+        .remove(&root_flag)
+        .with_context(|| format!("Provide {root_flag}"))?;
+    let generation_flag = format!("--{prefix}connection-generation");
+    let connection_generation = options
+        .remove(&generation_flag)
+        .map(|generation| {
+            generation
+                .parse()
+                .with_context(|| format!("{generation_flag} requires a positive generation"))
+        })
+        .transpose()?;
+    Ok(SftpFolderSelection {
+        pane,
+        path,
+        connection_generation,
+    })
+}

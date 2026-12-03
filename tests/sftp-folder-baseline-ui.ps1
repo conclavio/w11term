@@ -1,0 +1,269 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_DATA_DIR = Join-Path $State 'data'
+$env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$profilePath = Join-Path $State 'profiles.json'
+$profiles = ([IO.File]::ReadAllText($profilePath) | ConvertFrom-Json).profiles
+$baseline = Join-Path $State 'known good.w11folder'
+$guiBaseline = Join-Path $State 'known good from Files.w11folder'
+$reportPath = Join-Path $State 'deployment report.json'
+$root = '/shell directory'
+$source = $profiles.'baseline-ssh'
+$sourceEndpoint = "$($source.user)@$($source.host):$($source.port)"
+$button = [System.Windows.Automation.ControlType]::Button
+
+function Click([string]$Name) {
+    Invoke-Button (Wait-Until "enabled '$Name'" {
+        $item = Find-Element $Name $button
+        if ($item -and $item.Current.IsEnabled) { $item }
+    })
+}
+
+function Select-Digest([string]$Path) {
+    $checkbox = [System.Windows.Automation.ControlType]::CheckBox
+    $control = Wait-Until "digest selection for '$Path'" { Find-Element "Include SHA-256 for $Path" $checkbox }
+    $toggle = $control.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+    if ($toggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) { $toggle.Toggle() }
+}
+
+function Set-DigestFilter([string]$Query) {
+    $field = Wait-Until 'path filter for the archive' {
+        Find-Element 'Filter captured paths' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profilePath + '"'),'--profile','baseline-ssh') -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $before = ((Control @('list')).sessions | Where-Object label -eq 'baseline-ssh').id
+    $null = Control @('wait-for-text','--pane',"$before",'--timeout','15','src/trace.rs')
+    $generation = (Control @('inspect','--pane',"$before")).connection_generation
+    $saved = Control @('save-sftp-folder-reference','--pane',"$before",'--root',$root,
+        '--connection-generation',"$generation",'--verify-sha256','config.txt','--verify-sha256','keep.txt',
+        '--verify-sha256','removed.txt','--verify-sha256','type.txt','--output-file',$baseline)
+    if ($saved.sha256_files -ne 4 -or $saved.reference.ssh_destination -cne $sourceEndpoint -or
+        $saved.reference.connection_generation -ne $generation) {
+        throw 'The archive receipt should identify the original source and all four digests'
+    }
+
+    Run-Palette 'Open files here'
+    Invoke-SftpFolderAction ('Set folder as comparison reference' + [char]0x2026) -Comparison
+    $null = Wait-Until 'the original remote inventory is captured' {
+        (Get-NativeTextLabels) -like 'Captured folder reference *'
+    }
+    Click 'Close folder reference'
+    Invoke-SftpFolderAction ('Save folder reference with SHA-256' + [char]0x2026) -Comparison
+    Select-Digest 'config.txt'
+    Select-Digest 'keep.txt'
+    Set-DigestFilter 'REMOVED'
+    Select-Digest 'removed.txt'
+    Set-DigestFilter 'type.txt'
+    Select-Digest 'type.txt'
+    $null = Wait-Until 'selections persist across filters' { Find-Element '4 files selected' }
+    $referenceConfig = [IO.File]::ReadAllText((Join-Path $State 'reference-config'))
+    $originalBytes = [IO.File]::ReadAllBytes($referenceConfig)
+    $originalTime = [IO.File]::GetLastWriteTimeUtc($referenceConfig)
+    try {
+        [IO.File]::WriteAllText($referenceConfig, 'updated after reference capture')
+        Click 'Calculate SHA-256'
+        $null = Wait-Until 'the source changed after capturing the inventory' {
+            (Get-NativeTextLabels) -like '*Remote file metadata changed after the folder scan*'
+        }
+        if ((Find-Element ('Save folder reference' + [char]0x2026) $button -Visible) -or
+            (Test-Path -LiteralPath $guiBaseline)) {
+            throw 'A changed file must not publish a partially hashed reference'
+        }
+    } finally {
+        [IO.File]::WriteAllBytes($referenceConfig, $originalBytes)
+        [IO.File]::SetLastWriteTimeUtc($referenceConfig, $originalTime)
+    }
+    Click 'Calculate SHA-256'
+    $null = Wait-Until 'the selected digests are ready to archive' { Find-Element '4 SHA-256 digests ready' }
+
+    Click ('Save folder reference' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save folder reference'
+    $null = Wait-Until 'cancel the first archive picker' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'the archive remains available after cancelling the picker' {
+        Find-Element '4 SHA-256 digests ready'
+    }
+    Click ('Save folder reference' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save folder reference'
+    Enter-OpenDialogPath $dialog $guiBaseline
+    $null = Wait-Until 'publish the reference from Files' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the saved folder reference is ready' {
+        (Get-NativeTextLabels) -like 'Saved folder reference to *known good from Files.w11folder'
+    }
+
+    $current = (Control @('open','--profile','deployment-ssh','--activate')).pane
+    $null = Control @('wait-for-text','--pane',"$current",'--timeout','15','src/trace.rs')
+    $null = Control @('close-pane','--pane',"$before")
+    $null = Wait-Until 'the original baseline pane has closed' {
+        -not ((Control @('list')).sessions | Where-Object id -eq $before)
+    }
+    $generation = (Control @('inspect','--pane',"$current")).connection_generation
+    $comparison = @('compare-sftp-folders','--reference-file',$guiBaseline,'--current-pane',"$current",
+        '--current-root',$root,'--current-connection-generation',"$generation")
+    $captured = Control ($comparison + @('--output-file',$reportPath))
+    if ($captured.sha256_checks -ne 2 -or $captured.reference.ssh_destination -cnotlike "$sourceEndpoint *" -or
+        $captured.current.pane -ne $current -or (-not $captured.reference.saved_unix_seconds)) {
+        throw 'The capture should identify the saved reference and the live deployment'
+    }
+    $report = [IO.File]::ReadAllText($reportPath) | ConvertFrom-Json
+    if ($report.reference.saved_source.endpoint -cnotlike "$sourceEndpoint *" -or $report.counts.metadata_changed -ne 0 -or
+        $report.counts.reference_only -ne 1 -or $report.counts.type_changed -ne 1 -or
+        ($report.file_verifications | Where-Object path -ceq 'config.txt').result -cne 'different' -or
+        ($report.file_verifications | Where-Object path -ceq 'keep.txt').result -cne 'match') {
+        throw 'The report should preserve provenance and detect changed bytes despite matching metadata'
+    }
+    $check = & $Cli check-sftp-folder-comparison $reportPath --max-changed-paths 10 --require-matching-sha256 'removed.txt' --require-matching-sha256 'type.txt' | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or $check.changed_path_count -ne 3 -or
+        $check.required_sha256.'removed.txt' -cne 'unavailable' -or
+        $check.required_sha256.'type.txt' -cne 'unavailable') {
+        throw 'A missing or nonregular file should fail a digest requirement independently of the change budget'
+    }
+
+    $selectedReport = Join-Path $State 'selected digest report.json'
+    $rejected = & $Cli --pid $app.Id @comparison --verify-sha256 not-captured.txt --output-file $selectedReport | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $rejected.ok -or $rejected.error -cnotlike '*No saved SHA-256*' -or
+        (Test-Path -LiteralPath $selectedReport)) {
+        throw 'A requested digest must have been stored in the baseline'
+    }
+    $selected = Control ($comparison + @('--verify-sha256','keep.txt','--output-file',$selectedReport))
+    if ($selected.sha256_checks -ne 1) { throw 'Only the selected digest should be compared' }
+    $check = & $Cli check-sftp-folder-comparison $selectedReport --path-prefix keep.txt --require-matching-sha256 keep.txt | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $check.status -cne 'passed') { throw 'The stored matching digest should pass' }
+
+    $deployment = $profiles.'deployment-ssh'
+    $destination = "$($deployment.user)@$($deployment.host):$($deployment.port)"
+    $liveCheck = @('check-sftp-deployment','--reference-file',$guiBaseline,'--current-pane',"$current",
+        '--current-root',$root,'--current-connection-generation',"$generation",'--timeout','15')
+    foreach ($expected in @(
+        @{Path='keep.txt'; Status='passed'; Digest='match'; ExitCode=0},
+        @{Path='config.txt'; Status='exceeded'; Digest='mismatch'; ExitCode=2},
+        @{Path='plain.txt'; Status='inconclusive'; Digest='missing'; ExitCode=1}
+    )) {
+        $policy = Join-Path $State "$($expected.Status) policy.json"
+        $null = & $Cli save-sftp-folder-check-policy --path-prefix $expected.Path --require-matching-sha256 $expected.Path --current-destination $destination --output-file $policy
+        if ($LASTEXITCODE -ne 0) { throw 'Could not save a fixture deployment policy' }
+        $inputs = $liveCheck + @('--policy',$policy)
+        $evidence = Join-Path $State 'live checked deployment.json'
+        if ($expected.Status -ceq 'passed') { $inputs += @('--report-file',$evidence) }
+        $live = & $Cli --pid $app.Id @inputs | ConvertFrom-Json
+        $exitCode = $LASTEXITCODE
+        $digest = $live.result.check.required_sha256.PSObject.Properties[$expected.Path].Value
+        if (!$live.ok -or $exitCode -ne $expected.ExitCode -or $live.result.check.status -cne $expected.Status -or
+            $digest -cne $expected.Digest -or $live.result.current.connection_generation -ne $generation) {
+            throw "Unexpected live check result for $($expected.Path): $($live | ConvertTo-Json -Depth 8 -Compress)"
+        }
+        if ($expected.Status -ceq 'passed') {
+            $document = [IO.File]::ReadAllText($evidence) | ConvertFrom-Json
+            if ($document.schema_version -ne 2 -or
+                ($document.inventory_scope.path_prefixes -join ',') -cne 'keep.txt' -or
+                $document.counts.reference_only -ne 0 -or @($document.file_verifications).Count -ne 1 -or
+                $document.file_verifications[0].path -cne 'keep.txt') {
+                throw 'Evidence should only include metadata and hashes from the scanned policy scope'
+            }
+            $offline = & $Cli check-sftp-folder-comparison $evidence --policy $policy | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or $offline.status -cne $live.result.check.status -or
+                $offline.required_sha256.'keep.txt' -cne 'match') {
+                throw 'The saved evidence should replay the live check result'
+            }
+            $duplicate = & $Cli --pid $app.Id @inputs | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 1 -or $duplicate.ok -or $duplicate.error -cnotlike '*destination already exists*') {
+                throw 'A live deployment check should refuse to replace evidence'
+            }
+        } elseif ($null -ne $live.result.report_path) {
+            throw 'A report path should be returned only when requested'
+        }
+    }
+    $listing = [IO.File]::ReadAllText((Join-Path $State 'deployment-listing-trace'))
+    [IO.File]::WriteAllText($listing, '')
+    $scopedEvidence = Join-Path $State 'nested deployment scope.json'
+    $nestedPolicy = Join-Path $State 'nested deployment policy.json'
+    $null = & $Cli save-sftp-folder-check-policy --path-prefix nested/kept --exclude-path-prefix nested/kept/generated --output-file $nestedPolicy
+    if ($LASTEXITCODE -ne 0) { throw 'Could not save the nested deployment policy' }
+    $nested = & $Cli --pid $app.Id @liveCheck --policy $nestedPolicy --report-file $scopedEvidence | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$nested.ok -or !$nested.result.check.scope_covered) {
+        throw 'The scoped deployment should pass'
+    }
+    $opens = @([IO.File]::ReadAllLines($listing) | Where-Object { $_ -clike 'OPENDIR *' })
+    if (($opens -join '|') -cne "OPENDIR $root|OPENDIR $root/nested|OPENDIR $root/nested/kept") {
+        throw "The scan should open only included directories and their ancestors: $opens"
+    }
+    $narrower = & $Cli check-sftp-folder-comparison $scopedEvidence --path-prefix nested/kept/sample.txt | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$narrower.scope_covered -or $narrower.status -cne 'passed') {
+        throw 'Saved scoped evidence should cover a narrower request'
+    }
+    $broader = & $Cli check-sftp-folder-comparison $scopedEvidence --path-prefix nested/kept | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $broader.scope_covered -or $broader.status -cne 'inconclusive') {
+        throw 'Saved scoped evidence should show that excluded directories were not checked'
+    }
+    Wait-Focus $current
+
+    Run-Palette 'Open files here'
+    Invoke-SftpFolderAction ('Open saved folder reference' + [char]0x2026) -Comparison
+    $dialog = Wait-OwnedDialog 'Open saved folder reference'
+    Enter-OpenDialogPath $dialog $guiBaseline
+    $null = Wait-Until 'choose the baseline' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'saved reference in the drawer' { Find-Element "Saved folder reference  $root" }
+    Invoke-SftpFolderAction ('Compare folder with reference' + [char]0x2026) -Comparison
+    $null = Wait-Until 'verification is available for the saved reference' {
+        Find-Element 'Verify paired files that have a saved SHA-256 digest.'
+    }
+    Select-NativeComboItem 'Folder comparison filter' 'Files with matching metadata' -Close
+    $null = Wait-Until 'matching metadata includes the file without a digest' {
+        (Get-NativeTextLabels) -like '*plain.txt*'
+    }
+    if (Find-Element 'Verify saved SHA-256 of plain.txt' $button) {
+        throw 'A file without a saved digest should have no verification action'
+    }
+    Click 'Verify saved SHA-256 of config.txt'
+    if (Find-Element 'Compare text' $button) {
+        throw 'A saved digest cannot supply reference text'
+    }
+    Click 'Verify saved SHA-256'
+    $null = Wait-Until 'the GUI detects the same-metadata content change' { Find-Element 'File contents differ' }
+    Click 'Back to comparison'
+    Click ('Verify files on this page' + [char]0x2026)
+    Click 'Start page verification'
+    $null = Wait-Until 'the saved batch verifies the two files with digests' {
+        (Find-Element 'Page verification complete') -and (Find-Element 'Processed 2 of 2 files')
+    }
+    Click 'Back to comparison'
+    Select-NativeComboItem 'Folder comparison filter' 'SHA-256: Contents differ' -Close
+    $null = Wait-Until 'the comparison can filter by the saved verification result' {
+        (Find-Element 'Verify saved SHA-256 of config.txt' $button) -and
+            !(Find-Element 'Verify saved SHA-256 of keep.txt' $button)
+    }
+
+    $guiReport = Join-Path $State 'GUI digest report.json'
+    Click ('Save comparison as JSON' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save folder comparison as JSON'
+    Enter-OpenDialogPath $dialog $guiReport
+    $null = Wait-Until 'save both GUI digest checks' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the GUI published the report' {
+        (Get-NativeTextLabels) -like 'Saved folder comparison to *GUI digest report.json'
+    }
+    $guiCheck = & $Cli check-sftp-folder-comparison $guiReport --path-prefix config.txt --max-changed-paths 1 --require-matching-sha256 config.txt | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or $guiCheck.required_sha256.'config.txt' -cne 'mismatch') {
+        throw 'The exported GUI report should retain the digest comparison'
+    }
+
+    $deployedConfig = [IO.File]::ReadAllText((Join-Path $State 'deployed-config'))
+    [IO.File]::WriteAllText($deployedConfig, 'updated after the scan')
+    Click 'Verify saved SHA-256 of config.txt'
+    Click 'Verify saved SHA-256'
+    $null = Wait-Until 'the GUI rejects metadata changed after the scan' {
+        (Get-NativeTextLabels) -like '*Remote file metadata changed after the folder scan*'
+    }
+} catch {
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
+} finally {
+    Close-FixtureApp $app
+}

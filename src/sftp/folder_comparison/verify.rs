@@ -68,6 +68,53 @@ fn compared_remote_path(root: &str, relative: &str) -> Result<String> {
 }
 
 impl Engine {
+    pub(in crate::sftp) async fn capture_folder_comparison_side(
+        &self,
+        root: &str,
+        sha256_paths: &[String],
+        allow_missing_hash_paths: bool,
+        scope: Option<&scope::FolderComparisonScope>,
+        cancel: Option<&TransferCancel>,
+    ) -> Result<FolderInventory> {
+        let mut inventory = self.inventory_folder(root, scope, cancel, None).await?;
+        inventory.sha256 = self
+            .folder_inventory_sha256(&inventory, sha256_paths, allow_missing_hash_paths, cancel)
+            .await?;
+        Ok(inventory)
+    }
+
+    pub(in crate::sftp) async fn folder_inventory_sha256(
+        &self,
+        inventory: &FolderInventory,
+        sha256_paths: &[String],
+        allow_missing_hash_paths: bool,
+        cancel: Option<&TransferCancel>,
+    ) -> Result<BTreeMap<String, String>> {
+        let mut sha256 = BTreeMap::new();
+        for relative in sha256_paths {
+            ensure!(
+                valid_comparison_file_path(relative),
+                "Choose a relative file path from the inventory"
+            );
+            let Some(expected) = inventory
+                .entries
+                .get(relative)
+                .filter(|entry| entry.is_file())
+            else {
+                if allow_missing_hash_paths {
+                    continue;
+                }
+                bail!("No regular file at {relative:?} in the captured folder");
+            };
+            let digest = self
+                .folder_file_digest(&inventory.root, relative, cancel, Some(*expected))
+                .await
+                .with_context(|| format!("Could not verify SHA-256 of {relative:?}"))?;
+            sha256.insert(relative.clone(), digest);
+        }
+        Ok(sha256)
+    }
+
     pub(in crate::sftp) async fn read_compared_remote_content(
         &self,
         root: &str,
@@ -84,7 +131,9 @@ impl Engine {
                 let path = compared_remote_path(root, relative)?;
                 self.read_scoped_preview_text(&path, cancel).await
             }
-            ComparedRemoteContent::Sha256 => self.folder_file_digest(root, relative, cancel).await,
+            ComparedRemoteContent::Sha256 => {
+                self.folder_file_digest(root, relative, cancel, None).await
+            }
         }
     }
 
@@ -93,10 +142,17 @@ impl Engine {
         root: &str,
         relative: &str,
         cancel: Option<&TransferCancel>,
+        expected: Option<FolderEntry>,
     ) -> Result<String> {
         let path = compared_remote_path(root, relative)?;
         let reply = self
-            .remote_sha256(&path, Some(FILE_VERIFICATION_LIMIT), cancel, true)
+            .remote_sha256_with_expected(
+                &path,
+                Some(FILE_VERIFICATION_LIMIT),
+                cancel,
+                true,
+                expected,
+            )
             .await?;
         reply["sha256"]
             .as_str()
@@ -118,7 +174,7 @@ impl Engine {
         );
         let reference_sha256 = match reference_origin {
             FolderOrigin::Remote => {
-                self.folder_file_digest(reference_root, relative, cancel)
+                self.folder_file_digest(reference_root, relative, cancel, None)
                     .await
             }
             FolderOrigin::Windows => {
@@ -134,7 +190,30 @@ impl Engine {
         }
         .context("Could not hash the reference file")?;
         let current_sha256 = self
-            .folder_file_digest(current_root, relative, cancel)
+            .folder_file_digest(current_root, relative, cancel, None)
+            .await
+            .context("Could not hash the current remote file")?;
+        Ok(VerifiedFolderFile {
+            reference_sha256,
+            current_sha256,
+        })
+    }
+
+    pub(in crate::sftp) async fn verify_saved_compared_file(
+        &self,
+        current_root: &str,
+        relative: &str,
+        reference_sha256: &str,
+        expected_current: FolderEntry,
+        cancel: Option<&TransferCancel>,
+    ) -> Result<VerifiedFolderFile> {
+        ensure!(
+            valid_comparison_file_path(relative) && expected_current.is_file(),
+            "Choose a paired regular file from the comparison"
+        );
+        let reference_sha256 = normalize_sha256(reference_sha256)?;
+        let current_sha256 = self
+            .folder_file_digest(current_root, relative, cancel, Some(expected_current))
             .await
             .context("Could not hash the current remote file")?;
         Ok(VerifiedFolderFile {

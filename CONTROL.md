@@ -1315,6 +1315,82 @@ Direct pipe clients send
 `{"verb":"cancel-sftp-transfer","transfer_id":"7:2:11"}`. To wait, send
 `{"verb":"wait-sftp-transfer","transfer_id":"7:2:11","timeout_seconds":30}`.
 
+### Check a saved SFTP folder comparison
+
+Export a folder comparison with **Save comparison as JSON…** in Files or capture one with [`compare-sftp-folders`](#capture-a-live-sftp-folder-comparison). Run a check against that file from Windows PowerShell or another shell. The command reads the captured report offline.
+
+```powershell
+w11term-cli check-sftp-folder-comparison .\comparison.json --path-prefix config --exclude-path-prefix config/generated --require-matching-sha256 config/service.toml
+```
+
+The default budget allows zero changed paths. Set `--max-changed-paths N` to allow up to N. A path counts once if it has a recorded metadata change, is present on only one side, has a different type, or has differing SHA-256 digests. A metadata change still counts when the captured bytes match.
+
+Repeat `--path-prefix` to include several paths or subtrees and `--exclude-path-prefix` to omit paths or subtrees. Each prefix matches the full path or a descendant on a `/` boundary. Use case-sensitive paths relative to the compared roots, without a trailing slash. Each include needs at least one recorded difference, matching file, or SHA-256 check in the selected scope. Earlier schema 1 reports omit individual matching files, and equal directories have no separate rows.
+
+Repeat `--require-matching-sha256` for exact file paths that need a recorded SHA-256 match. A digest mismatch or evidence that either side lacks a regular file fails the requirement independently of the path budget. A missing check with no such evidence is inconclusive, even when the metadata matches.
+
+The version 1 `w11term-sftp-folder-comparison-check` JSON includes the sources, criteria, changed paths, paths needing inspection, unobserved include prefixes, and required SHA-256 outcomes. Exit code 0 means the check passed. Exit code 2 means at least one limit or requirement was exceeded. Exit code 1 means the evidence was inconclusive or the command failed. Add `--output-file PATH` to write the JSON to a new file and return its path on standard output.
+
+### Reuse a folder comparison policy
+
+Use `save-sftp-folder-check-policy` to write the criteria to a new file. Pass `--policy` on later checks in place of inline criteria. The policy uses the version 1 `w11term-sftp-folder-check-policy` JSON format and holds only the criteria.
+
+```powershell
+w11term-cli save-sftp-folder-check-policy --path-prefix config --exclude-path-prefix config/generated --require-matching-sha256 config/service.toml --current-destination 'ops@deploy.example:22' --output-file .\deployment-policy.json
+w11term-cli check-sftp-folder-comparison .\comparison.json --policy .\deployment-policy.json
+```
+
+Use `--reference-root` and `--current-root` to require exact captured folder paths. Use `--reference-destination` and `--current-destination` to require exact `ssh_destination` labels from a comparison result, including any host-key details present in the label. These options also work in inline checks. A mismatching source fails the check with exit code 2. A required destination absent from the report is inconclusive unless another requirement already fails. Any source issues appear in `source_issues` with their expected and recorded values.
+
+### Capture a live SFTP folder comparison
+
+Use two folders on open SSH panes in the same w11term process. The panes can be in the background or use the same connection. Use `sftp realpath` on each pane to find the canonical absolute remote paths.
+
+```powershell
+w11term-cli --pid 12345 compare-sftp-folders --reference-pane 7 --reference-root /opt/releases/before --current-pane 9 --current-root /opt/releases/current --verify-sha256 config/service.toml --output-file .\comparison.json
+w11term-cli check-sftp-folder-comparison .\comparison.json --require-matching-sha256 config/service.toml
+```
+
+The capture reads each inventory on its original authenticated SFTP connection and leaves the terminal focus alone. Pass `--reference-connection-generation` or `--current-connection-generation` to require an exact generation from `inspect`. Otherwise the command captures both generations when it starts.
+
+Repeat `--verify-sha256` for exact relative paths with `/` separators. Each must be a regular file on both sides and fit the 32 MiB per-file limit. The report records both digests even if they differ. Missing files, changed metadata during verification, incomplete scans, and connection failures abort the capture. Both remote scans and all hash reads share the `--timeout` budget of 1 to 3600 seconds, which defaults to 600.
+
+The command saves a new version 1 folder comparison JSON file and returns `result.report_path`, the two captured sources and generations, and the number of digest checks. Open the file with **Open saved folder comparison…** or evaluate it with the offline checker. Direct pipe clients use `"verb":"compare-sftp-folders"` with `reference` and `current` objects containing `pane`, `path`, and optional `connection_generation`. Pass the absolute Windows path as `output_file`, the relative paths as `sha256_paths`, and the optional deadline as `timeout_seconds`.
+
+### Compare against a saved SFTP folder baseline
+
+Use `save-sftp-folder-reference` to keep a known-good folder in a new `.w11folder` file. The archive holds the inventory, source endpoint, capture time, and any SHA-256 digests selected with `--verify-sha256`. It records no file contents. The source pane can close after the capture.
+
+In Files, capture a remote folder with **Set folder as comparison reference…**. Choose **Save folder reference with SHA-256…** under **Compare folders**, select the regular files to include, then calculate and save. The path filter keeps selections from other views. Each file is checked against the captured inventory before it is hashed. If a selected file has changed since the scan, capture a fresh reference before retrying.
+
+In Files, choose **Open saved folder reference…** and **Compare folder with reference…**. Select **Verify SHA-256…** on a paired file with a saved digest, or **Verify files on this page…** to check the eligible rows in the current view. A report saved with **Save comparison as JSON…** includes the completed digest checks. Use the offline viewer filters or `check-sftp-folder-comparison` to inspect those results.
+
+```powershell
+w11term-cli --pid 12345 save-sftp-folder-reference --pane 7 --root /opt/releases/current --verify-sha256 config/service.toml --output-file .\known-good.w11folder
+w11term-cli --pid 12345 compare-sftp-folders --reference-file .\known-good.w11folder --current-pane 9 --current-root /opt/releases/current --output-file .\comparison.json
+w11term-cli check-sftp-folder-comparison .\comparison.json --require-matching-sha256 config/service.toml
+```
+
+With `--reference-file`, the comparison scans the current pane and checks every stored digest by default. Repeat `--verify-sha256` to select a subset of the stored paths. Earlier references and references saved without digests support metadata comparisons. When a previously hashed file is missing or has become a different entry type, the report records the metadata change. If a selected regular file cannot be hashed, the command fails without publishing a report.
+
+For the save command, `--connection-generation` matches the generation from `inspect`. The comparison accepts `--current-connection-generation` as usual. Direct pipe clients use `"verb":"save-sftp-folder-reference"` with a `source` object and the same `output_file`, `sha256_paths`, and `timeout_seconds` fields. The reply includes `result.reference_path`, the captured source, and `result.sha256_files`. To compare through the pipe, use `"reference":{"file":"ABSOLUTE_WINDOWS_PATH"}` with `"verb":"compare-sftp-folders"`.
+
+### Check a live SFTP deployment
+
+Use `check-sftp-deployment` to compare a saved folder baseline with the current folder on an open SSH pane and evaluate a saved policy in one invocation.
+
+```powershell
+w11term-cli --pid 12345 check-sftp-deployment --reference-file .\known-good.w11folder --policy .\deployment-policy.json --current-pane 9 --current-root /opt/releases/current --report-file .\deployment-evidence.json
+```
+
+The command binds the read to the current pane's authenticated connection. Pass `--current-connection-generation` from `inspect` to require that generation. The metadata scan follows the policy's path prefixes and skips excluded subtrees. With no path filters it scans the full inventory. It hashes only stored baseline paths within the policy scope. If a required digest was omitted from the baseline, the check reports missing evidence or a known missing or retyped file.
+
+Scoped comparison reports use schema version 2 and record the scanned include and exclude prefixes in `inventory_scope`. When checking saved evidence, `scope_covered` reports whether it covers the requested policy. A request that extends beyond the saved scope is inconclusive unless the observed evidence already proves a violation. Full comparison reports still use schema version 1.
+
+The reply includes the regular policy result in `result.check`. Exit code 0 means the policy passed, 2 means a violation, and 1 means inconclusive evidence or a capture error. With `--report-file`, a completed capture publishes a new comparison JSON file even when the policy fails. Reopen that file in Files or pass it to `check-sftp-folder-comparison --policy` to replay the result.
+
+Direct pipe clients use `"verb":"check-sftp-deployment"` with absolute Windows paths in `reference_file`, `policy_file`, and optional `report_file`. The `current` selection accepts `pane`, canonical absolute remote `path`, and optional `connection_generation`. Use `timeout_seconds` for the shared SFTP timeout.
+
 ### Preview and apply SSH dotfiles
 
 From a connected SSH pane, open **More → Command reference → Apply SSH dotfiles**. The panel starts with the profile's bundle and shell if set. You can also choose a local bundle and Bash, Zsh, or Fish as the target. Zsh accepts an optional startup directory. Select **Review dotfiles changes** to see the account, resolved SFTP home, planned file changes, and any conflicts. Check that the resolved directory is the shell account's home, then select **Apply reviewed dotfiles** on the same connection. A changed bundle or remote startup file requires another review. Applying updates the managed startup files for future shells and leaves the profile's login-sync settings in place.

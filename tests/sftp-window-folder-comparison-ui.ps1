@@ -102,6 +102,67 @@ try {
         throw 'The report did not preserve both SSH destinations and the captured metadata'
     }
 
+    $captured = Join-Path $State 'scripted folder comparison.json'
+    $referenceGeneration = (Control @('inspect','--pane',"$source")).connection_generation
+    $currentGeneration = (Control @('inspect','--pane',"$target")).connection_generation
+    $captureArgs = @('compare-sftp-folders',
+        '--reference-pane',"$source",'--reference-root','/shell directory',
+        '--current-pane',"$target",'--current-root','/shell directory',
+        '--current-connection-generation',"$currentGeneration",
+        '--verify-sha256','config.txt','--verify-sha256','stable.txt','--timeout','15',
+        '--output-file',$captured)
+    $staleGeneration = $referenceGeneration + 1
+    $stale = & $Cli --pid $app.Id @captureArgs --reference-connection-generation "$staleGeneration" | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $stale.ok -or $stale.error -cnotlike '*reference SSH connection*' -or
+        (Test-Path -LiteralPath $captured)) {
+        throw "A stale source generation should fail without publishing a report: $($stale.error)"
+    }
+    $captureArgs += @('--reference-connection-generation',"$referenceGeneration")
+    $receipt = Control $captureArgs
+    if ($receipt.reference.pane -ne $source -or $receipt.current.pane -ne $target -or
+        $receipt.reference.connection_generation -ne $referenceGeneration -or
+        $receipt.current.connection_generation -ne $currentGeneration -or $receipt.sha256_checks -ne 2) {
+        throw 'The scripted comparison receipt did not identify the two captured connections'
+    }
+    Wait-Focus $target
+    $capturedReport = [IO.File]::ReadAllText($captured) | ConvertFrom-Json
+    $currentRow = $capturedReport.differences | Where-Object path -ceq 'config.txt'
+    if ($capturedReport.reference.ssh_destination -cne $beforeLabel -or
+        $capturedReport.current.ssh_destination -cne $afterLabel -or
+        $currentRow.reference.size_bytes -ne (Get-Item -LiteralPath $sourceFile).Length -or
+        $capturedReport.file_verifications[0].result -cne 'different' -or
+        $capturedReport.file_verifications[1].result -cne 'match') {
+        throw 'The scripted comparison omitted live metadata or the selected digests'
+    }
+    $check = & $Cli check-sftp-folder-comparison $captured --path-prefix stable.txt --require-matching-sha256 stable.txt | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $check.status -cne 'passed') {
+        throw 'The offline checker could not confirm the captured matching digest'
+    }
+    $check = & $Cli check-sftp-folder-comparison $captured --path-prefix config.txt --max-changed-paths 1 --require-matching-sha256 config.txt | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or $check.required_sha256.'config.txt' -cne 'mismatch') {
+        throw 'The offline checker did not report the captured digest mismatch'
+    }
+    $existing = & $Cli --pid $app.Id @captureArgs | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $existing.ok -or $existing.error -cnotlike '*already exists*') {
+        throw 'The scripted comparison should refuse to overwrite a report'
+    }
+    $samePane = Join-Path $State 'same pane comparison.json'
+    $samePaneArgs = @('compare-sftp-folders',
+        '--reference-pane',"$target",'--reference-root','/shell directory',
+        '--current-pane',"$target",'--current-root','/shell directory',
+        '--timeout','15','--output-file',$samePane)
+    $missing = & $Cli --pid $app.Id @samePaneArgs --verify-sha256 absent.txt | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $missing.ok -or $missing.error -cnotlike '*No regular file*absent.txt*' -or
+        (Test-Path -LiteralPath $samePane)) {
+        throw "A missing selected hash should prevent publication: $($missing.error)"
+    }
+    $samePaneReceipt = Control $samePaneArgs
+    $samePaneReport = [IO.File]::ReadAllText($samePane) | ConvertFrom-Json
+    if ($samePaneReceipt.reference.pane -ne $target -or $samePaneReceipt.current.pane -ne $target -or
+        @($samePaneReport.differences).Count -ne 0 -or $samePaneReport.counts.matching -lt 2) {
+        throw 'A single pane should be able to capture both folders'
+    }
+
     $null = Control @('close-pane','--pane',"$source")
     $null = Wait-Until 'the captured metadata stays available after the SSH source ends' {
         (Find-Element 'The reference connection ended. The captured folder metadata is still available.') -and

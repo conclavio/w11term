@@ -11,6 +11,7 @@ const WINDOWS_SPECIAL: u32 = 1 << 30;
 mod archive;
 mod local;
 mod report;
+pub(super) mod scope;
 mod verify;
 pub use archive::{FolderReferenceSource, open_folder_reference, write_folder_reference};
 pub use local::capture_local_folder;
@@ -66,7 +67,7 @@ impl FolderEntry {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct FolderInventory {
     pub root: String,
     #[serde(default)]
@@ -74,6 +75,10 @@ pub struct FolderInventory {
     pub entries: BTreeMap<String, FolderEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_source: Option<FolderReferenceSource>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sha256: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inventory_scope: Option<scope::FolderComparisonScope>,
 }
 
 #[derive(Default)]
@@ -113,6 +118,8 @@ impl InventoryBuilder {
             origin,
             entries: self.entries,
             saved_source: None,
+            sha256: BTreeMap::new(),
+            inventory_scope: None,
         }
     }
 }
@@ -148,7 +155,11 @@ pub struct FolderComparison {
     pub reference_origin: FolderOrigin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_saved_source: Option<FolderReferenceSource>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reference_sha256: BTreeMap<String, String>,
     pub current_root: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inventory_scope: Option<scope::FolderComparisonScope>,
     pub reference_only: usize,
     pub current_only: usize,
     pub types_changed: usize,
@@ -232,12 +243,14 @@ impl Engine {
     }
 }
 
-pub(super) fn compare(reference: &FolderInventory, current: FolderInventory) -> FolderComparison {
+pub(crate) fn compare(reference: &FolderInventory, current: FolderInventory) -> FolderComparison {
     let mut report = FolderComparison {
         reference_root: reference.root.clone(),
         reference_origin: reference.origin,
         reference_saved_source: reference.saved_source.clone(),
+        reference_sha256: reference.sha256.clone(),
         current_root: current.root,
+        inventory_scope: current.inventory_scope,
         ..Default::default()
     };
     let paths: BTreeSet<_> = reference
@@ -246,6 +259,13 @@ pub(super) fn compare(reference: &FolderInventory, current: FolderInventory) -> 
         .chain(current.entries.keys())
         .collect();
     for path in paths {
+        if report
+            .inventory_scope
+            .as_ref()
+            .is_some_and(|scope| !scope.includes(path))
+        {
+            continue;
+        }
         let before = reference.entries.get(path).copied();
         let after = current.entries.get(path).copied();
         let change = match (before, after) {
