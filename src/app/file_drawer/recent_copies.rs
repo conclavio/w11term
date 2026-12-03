@@ -21,6 +21,7 @@ pub enum Action {
     BrowseLocal(Arc<()>, Hit),
     BackFromLocal(Arc<()>),
     UseLocal(Arc<()>, PathBuf, LocalWork),
+    CreateRollback(Arc<()>, PathBuf),
     RefreshReview(Arc<()>, PathBuf),
     SelectBaseline(Arc<()>, PathBuf, Option<PathBuf>),
     Edit(Arc<()>, edit::Action),
@@ -62,8 +63,7 @@ pub enum LocalUpdate {
     Named(Arc<CopyEntry>),
     ArchiveChanged(Arc<CopyEntry>),
     NewVersion {
-        path: PathBuf,
-        label: String,
+        entry: Arc<CopyEntry>,
         catalog: Arc<Catalog>,
         review: Arc<LocalReview>,
         saved: &'static str,
@@ -133,6 +133,11 @@ impl LocalSelection {
         }
         self.review.as_ref()
     }
+
+    fn rollback_source(&self) -> Option<&Arc<LocalReview>> {
+        self.restore_review()
+            .filter(|review| self.comparison.is_none() && review.can_create_rollback())
+    }
 }
 
 pub(in crate::app) struct Panel {
@@ -152,6 +157,7 @@ pub(in crate::app) struct Panel {
 const MAX_VISIBLE_FILES: usize = 64;
 const UNKNOWN_ORIGIN: &str = "Unknown SSH destination";
 const ORIGINAL_BASELINE: &str = "Original SSH file";
+const ROLLBACK_BASELINE: &str = "Version to roll back";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Scope {
@@ -833,6 +839,18 @@ impl LocalCopies {
                             )
                         })),
                 ));
+                if !selected.archived {
+                    let rollback =
+                        Action::CreateRollback(self.ticket.clone(), selected.path.clone());
+                    rows.push(KeyedView::new(
+                        "create-rollback",
+                        Button::new()
+                            .horizontal_alignment(HorizontalAlignment::Left)
+                            .is_enabled(!opening && selected.rollback_source().is_some())
+                            .on_click(context.callback(move |_| message(rollback.clone())))
+                            .content("Create rollback version"),
+                    ));
+                }
             }
             if let Some(review) = selected.restore_review().filter(|_| !offline) {
                 let button = |label: &str, action: Action| {
@@ -862,11 +880,27 @@ impl LocalCopies {
                 .review
                 .as_ref()
                 .filter(|_| !selected.archived)
-                .and_then(|_| self.baseline_picker(selected, opening, message, context))
+                .and_then(|review| {
+                    self.baseline_picker(
+                        selected,
+                        if review.uses_rollback_baseline() {
+                            ROLLBACK_BASELINE
+                        } else {
+                            ORIGINAL_BASELINE
+                        },
+                        opening,
+                        message,
+                        context,
+                    )
+                })
                 .unwrap_or_else(|| {
-                    if selected.review.is_some() {
+                    if let Some(review) = &selected.review {
                         TextBlock::new()
-                            .text("Changes from the original SSH file")
+                            .text(if review.uses_rollback_baseline() {
+                                "Changes from the version to roll back"
+                            } else {
+                                "Changes from the original SSH file"
+                            })
                             .into()
                     } else {
                         View::empty()
@@ -978,13 +1012,14 @@ impl LocalCopies {
     fn baseline_picker(
         &self,
         selected: &LocalSelection,
+        baseline_label: &str,
         opening: bool,
         message: impl Fn(Action) -> Message + Copy + 'static,
         context: &ViewContext<TerminalApp>,
     ) -> Option<View> {
         let catalog = self.catalog.as_ref()?;
         let mut choices = vec![None];
-        let mut labels = vec![ORIGINAL_BASELINE];
+        let mut labels = vec![baseline_label];
         for copy in &catalog.copies {
             if copy.path != selected.path {
                 choices.push(Some(copy.path.clone()));
@@ -1529,13 +1564,42 @@ fn update_panel(
                     };
                     let (entry, catalog, review) = target.import_version(&copy, text)?;
                     Ok(LocalUpdate::NewVersion {
-                        path: entry.path,
-                        label: entry.label,
+                        entry: Arc::new(entry),
                         catalog: Arc::new(catalog),
                         review: Arc::new(review),
                         saved: "Imported local version",
                     })
                 }
+            });
+        }
+        Action::CreateRollback(ticket, path) if !panel.opening => {
+            let Some(local) = panel
+                .local
+                .as_ref()
+                .filter(|local| Arc::ptr_eq(&local.ticket, &ticket))
+            else {
+                return;
+            };
+            let Some(review) = local
+                .selected
+                .as_ref()
+                .filter(|selected| selected.path == path)
+                .and_then(LocalSelection::rollback_source)
+                .cloned()
+            else {
+                return;
+            };
+            let target = local.target.clone();
+            panel.opening = true;
+            panel.status = "Saving a rollback version…".into();
+            queue_local(message, ticket, context, move || {
+                let (entry, catalog, review) = target.create_rollback(&path, &review)?;
+                Ok(LocalUpdate::NewVersion {
+                    entry: Arc::new(entry),
+                    catalog: Arc::new(catalog),
+                    review: Arc::new(review),
+                    saved: "Saved rollback copy",
+                })
             });
         }
         Action::RefreshReview(ticket, path) if !panel.opening => {
@@ -1810,30 +1874,18 @@ fn update_panel(
                     .into();
                 }
                 Ok(LocalUpdate::NewVersion {
-                    path,
-                    label,
+                    entry,
                     catalog,
                     review,
                     saved,
                 }) => {
-                    local.selected = Some(LocalSelection {
-                        path: path.clone(),
-                        label,
-                        name: None,
-                        archived: false,
-                        show_actions: false,
-                        review: Some(review),
-                        comparison: None,
-                        merge: None,
-                        edit: None,
-                        naming: None,
-                    });
+                    let mut selected = LocalSelection::from_entry(&entry);
+                    selected.review = Some(review);
+                    local.selected = Some(selected);
                     let digest = local.target.digest.clone();
-                    local.catalog = Some(catalog.clone());
-                    panel.status = format!("{saved} to {}", path.display());
-                    if let Some(entry) = catalog.copies.iter().find(|copy| copy.path == path) {
-                        panel.update_index(&digest, entry);
-                    }
+                    local.catalog = Some(catalog);
+                    panel.status = format!("{saved} to {}", entry.path.display());
+                    panel.update_index(&digest, &entry);
                 }
                 Ok(LocalUpdate::Opened) => {
                     panel.status = "Opened in VS Code. Choose Refresh review after saving.".into();

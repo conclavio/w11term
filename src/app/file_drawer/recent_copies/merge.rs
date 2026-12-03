@@ -208,8 +208,7 @@ pub(super) fn start(
                 Box::new(move || {
                     let (entry, catalog) = target.save_merge(&merge, &preview)?;
                     Ok(LocalUpdate::NewVersion {
-                        path: entry.path,
-                        label: entry.label,
+                        entry: Arc::new(entry),
                         catalog: Arc::new(catalog),
                         review: preview,
                         saved: "Saved merged copy",

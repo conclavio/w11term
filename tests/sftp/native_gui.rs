@@ -8869,7 +8869,7 @@ async fn native_sftp_vscode_recovers_working_copy_and_uploads_only_the_reviewed_
     let original = "\u{feff}#!/bin/sh\r\nold command\nlast\r\n";
     let current = "\u{feff}#!/bin/sh\r\nold command\nlatest remote ending\r\n";
     let refreshed = "\u{feff}#!/bin/sh\r\nold command\nnewer remote ending\r\n";
-    let expected = "\u{feff}#!/bin/sh\r\noffline correction\nnewer remote ending\r\n";
+    let expected = "\u{feff}#!/bin/sh\r\nold command\nserver ending after deployment\r\n";
     fs::write(&remote_path, original).unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(

@@ -235,8 +235,7 @@ pub(super) fn start(
                     queue_local(message, ticket, context, move || {
                         let (entry, catalog, review) = target.save_edit(&source, text)?;
                         Ok(LocalUpdate::NewVersion {
-                            path: entry.path,
-                            label: entry.label,
+                            entry: Arc::new(entry),
                             catalog: Arc::new(catalog),
                             review: Arc::new(review),
                             saved: "Saved edited copy",

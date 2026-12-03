@@ -102,6 +102,7 @@ pub(crate) struct EditSource {
 struct CapturedOriginal {
     text: Result<String, String>,
     sha256: String,
+    rollback: bool,
 }
 
 impl CapturedOriginal {
@@ -109,6 +110,7 @@ impl CapturedOriginal {
         Arc::new(Self {
             text: read_original(draft, record).map_err(|error| format!("{error:#}")),
             sha256: record.original_sha256.clone(),
+            rollback: record.rollback,
         })
     }
 }
@@ -127,6 +129,17 @@ impl LocalReview {
         }
     }
 
+    pub(in crate::app::file_drawer) fn can_create_rollback(&self) -> bool {
+        self.original
+            .text
+            .as_deref()
+            .is_ok_and(|text| text != self.text)
+    }
+
+    pub(in crate::app::file_drawer) fn uses_rollback_baseline(&self) -> bool {
+        self.original.rollback
+    }
+
     #[cfg(test)]
     pub(in crate::app::file_drawer) fn for_restore_test(text: String) -> Self {
         Self::new(
@@ -134,6 +147,7 @@ impl LocalReview {
             Arc::new(CapturedOriginal {
                 text: Ok(String::new()),
                 sha256: sha256(b""),
+                rollback: false,
             }),
         )
     }
@@ -314,11 +328,7 @@ impl LocalTarget {
         merge: &LocalMerge,
         review: &LocalReview,
     ) -> Result<(CopyEntry, Catalog)> {
-        self.save_version(
-            merge.original.text.as_deref().ok(),
-            merge.original.sha256.clone(),
-            &review.text,
-        )
+        self.save_version(&merge.original, &review.text, None)
     }
 
     pub(in crate::app::file_drawer) fn edit_source(&self, path: &Path) -> Result<EditSource> {
@@ -339,11 +349,7 @@ impl LocalTarget {
             text != source.text,
             "Make a change before saving a new copy"
         );
-        let (entry, catalog) = self.save_version(
-            source.original.text.as_deref().ok(),
-            source.original.sha256.clone(),
-            &text,
-        )?;
+        let (entry, catalog) = self.save_version(&source.original, &text, None)?;
         Ok((
             entry,
             catalog,
@@ -363,19 +369,51 @@ impl LocalTarget {
         );
         working_metadata(baseline)?;
         let original = CapturedOriginal::load(folder, &record);
-        let (entry, catalog) = self.save_version(
-            original.text.as_deref().ok(),
-            original.sha256.clone(),
-            &text,
-        )?;
+        let (entry, catalog) = self.save_version(&original, &text, None)?;
         Ok((entry, catalog, LocalReview::new(text, original)))
+    }
+
+    pub(in crate::app::file_drawer) fn create_rollback(
+        &self,
+        path: &Path,
+        reviewed: &LocalReview,
+    ) -> Result<(CopyEntry, Catalog, LocalReview)> {
+        let (folder, record) = self.validate(path)?;
+        ensure!(
+            !archived_copy(folder)?,
+            "Return this version to active copies before creating a rollback"
+        );
+        ensure!(
+            record.original_sha256 == reviewed.original.sha256,
+            "Refresh the selected review before creating a rollback"
+        );
+        let original = reviewed
+            .original
+            .text
+            .as_deref()
+            .map_err(|error| anyhow!("The captured SSH original is unavailable. {error}"))?;
+        ensure!(
+            original != reviewed.text,
+            "This review has no changes to roll back"
+        );
+        let baseline = Arc::new(CapturedOriginal {
+            text: Ok(reviewed.text.clone()),
+            sha256: sha256(reviewed.text.as_bytes()),
+            rollback: true,
+        });
+        let (entry, catalog) = self.save_version(&baseline, original, Some("Rollback".into()))?;
+        Ok((
+            entry,
+            catalog,
+            LocalReview::new(original.to_owned(), baseline),
+        ))
     }
 
     fn save_version(
         &self,
-        original: Option<&str>,
-        original_sha256: String,
+        original: &CapturedOriginal,
         text: &str,
+        name: Option<String>,
     ) -> Result<(CopyEntry, Catalog)> {
         let (index, path) = self
             .index
@@ -389,13 +427,19 @@ impl LocalTarget {
         let record = RecoveryRecord {
             version: RECOVERY_VERSION,
             target_sha256: self.digest.clone(),
-            original_sha256,
+            original_sha256: original.sha256.clone(),
             filename: self.filename.clone(),
-            name: None,
+            rollback: original.rollback,
+            name,
         };
-        let (folder, saved) = create_working_copy(&self.directory, &record, original, text)?;
+        let (folder, saved) = create_working_copy(
+            &self.directory,
+            &record,
+            original.text.as_deref().ok(),
+            text,
+        )?;
         let meta = fs::symlink_metadata(&saved)?;
-        let entry = CopyEntry::from_metadata(saved, &meta, CopyAction::Local, None);
+        let entry = CopyEntry::from_metadata(saved, &meta, CopyAction::Local, record.name);
         publish_marker(index, path, &self.digest, folder.path())?;
         let _ = folder.keep();
         catalog.limited |= catalog.copies.len() == COPY_DISPLAY_LIMIT;
@@ -982,6 +1026,112 @@ mod tests {
         assert_eq!(reopened.text, source);
         target.set_archived(seed.clone(), true)?;
         assert!(target.import_version(&seed, source.into()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rollback_reverses_the_reviewed_snapshots_and_preserves_later_ssh_changes() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let endpoint = peer(22, "SHA256:host")?;
+        let other_endpoint = peer(22, "SHA256:other")?;
+        let remote = "/work/deploy.sh";
+        let before = "\u{feff}start\r\nold command\nlast\r\n";
+        let deployed = "\u{feff}start\r\nnew command\nlast\r\n";
+        let recovery = Recovery::new(data.path(), &endpoint, remote, "deploy.sh", before)?;
+        let source = recovery.save_local_copy(deployed)?;
+        let (_unrelated, unrelated) = save(data.path(), &other_endpoint, remote)?;
+        let target = list(data.path(), &endpoint)?.paths.remove(0).target;
+        let reviewed = target.review(&source)?;
+        assert!(reviewed.can_create_rollback());
+        assert!(target.create_rollback(&unrelated, &reviewed).is_err());
+        fs::write(&source, "not in the reviewed snapshot")?;
+
+        let (entry, catalog, rollback) = target.create_rollback(&source, &reviewed)?;
+        assert_eq!(entry.name.as_deref(), Some("Rollback"));
+        assert_eq!(catalog.copies.len(), 2);
+        assert_eq!(fs::read_to_string(&source)?, "not in the reviewed snapshot");
+        assert_eq!(fs::read(&entry.path)?, before.as_bytes());
+        assert!(rollback.uses_rollback_baseline());
+
+        let reopened = list(data.path(), &endpoint)?
+            .paths
+            .remove(0)
+            .target
+            .review(&entry.path)?;
+        assert!(reopened.uses_rollback_baseline());
+        assert_eq!(reopened.original.text.as_deref().unwrap(), deployed);
+        let current = deployed.replace("last", "server added this later");
+        let Update::Refreshed { review, .. } = reopened.review_on_ssh(current)? else {
+            panic!("independent edits should merge");
+        };
+        assert_eq!(
+            review.draft.contents(),
+            before.replace("last", "server added this later")
+        );
+        let Update::Refreshed { review, .. } = reopened.review_on_ssh(before.into())? else {
+            panic!("a version that was never applied needs no rollback");
+        };
+        assert!(!review.changed);
+        assert!(matches!(
+            reopened.review_on_ssh(deployed.replace("new command", "conflicting command"))?,
+            Update::Conflicts { .. }
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn a_rollback_merges_its_bom_change_independently_of_later_ssh_text_edits() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let endpoint = peer(22, "SHA256:host")?;
+        let remote = "/work/deploy.sh";
+        let recovery =
+            |current: &str| Recovery::new(data.path(), &endpoint, remote, "deploy.sh", current);
+        for (before_bom, deployed_bom) in [("\u{feff}", ""), ("", "\u{feff}")] {
+            let before = format!("{before_bom}start\r\nlast\n");
+            let deployed = format!("{deployed_bom}start\r\nlast\n");
+            let source = recovery(&before)?.save_local_copy(&deployed)?;
+            let target = list(data.path(), &endpoint)?.paths.remove(0).target;
+            let (entry, _, rollback) = target.create_rollback(&source, &target.review(&source)?)?;
+            let MergeCandidate::Ready(direct) = recovery(&deployed)?.read(&entry.path)? else {
+                panic!("the rollback should be directly reviewable");
+            };
+            assert_eq!(direct.draft.contents(), before);
+
+            let current = format!("{deployed_bom}start\r\nserver edit\n");
+            let expected = format!("{before_bom}start\r\nserver edit\n");
+            let MergeCandidate::Ready(recovered) = recovery(&current)?.read(&entry.path)? else {
+                panic!("a BOM change and an independent text edit should merge");
+            };
+            assert_eq!(recovered.draft.contents(), expected);
+            let Update::Refreshed { review, .. } = rollback.review_on_ssh(current)? else {
+                panic!("library and editor recovery should agree for the rollback");
+            };
+            assert_eq!(review.draft.contents(), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rollback_requires_a_changed_active_review_with_a_verified_original() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let endpoint = peer(22, "SHA256:host")?;
+        let remote = "/work/deploy.sh";
+        let (folder, source) = save(data.path(), &endpoint, remote)?;
+        let target = list(data.path(), &endpoint)?.paths.remove(0).target;
+        let reviewed = target.review(&source)?;
+        target.set_archived(source.clone(), true)?;
+        assert!(target.create_rollback(&source, &reviewed).is_err());
+        target.set_archived(source.clone(), false)?;
+
+        fs::write(&source, "original")?;
+        let identical = target.review(&source)?;
+        assert!(!identical.can_create_rollback());
+        assert!(target.create_rollback(&source, &identical).is_err());
+        fs::remove_file(folder.path().join(ORIGINAL_FILE))?;
+        let missing = target.review(&source)?;
+        assert!(!missing.can_create_rollback());
+        assert!(target.create_rollback(&source, &missing).is_err());
+        assert_eq!(target.catalog()?.copies.len(), 1);
         Ok(())
     }
 

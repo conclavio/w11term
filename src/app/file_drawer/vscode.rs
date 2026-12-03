@@ -245,6 +245,8 @@ struct RecoveryRecord {
     target_sha256: String,
     original_sha256: String,
     filename: String,
+    #[serde(default)]
+    rollback: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
 }
@@ -267,6 +269,7 @@ impl Recovery {
                 target_sha256,
                 original_sha256: sha256(original.as_bytes()),
                 filename: working_name(name),
+                rollback: false,
                 name: None,
             },
         })
@@ -367,7 +370,18 @@ impl Recovery {
             !archived_copy(draft)?,
             "Return this version to active copies from Archived versions before recovering it"
         );
-        if record.original_sha256 == self.record.original_sha256 {
+        let same_baseline = record.original_sha256 == self.record.original_sha256;
+        if record.rollback {
+            // The rollback may deliberately change the BOM or line endings.
+            let saved = w11term::sftp::local_preview_text(path, &TransferCancel::default())?;
+            return if same_baseline {
+                Review::snapshot(&self.original, &saved).map(MergeCandidate::Ready)
+            } else {
+                let base = read_original(draft, &record)?;
+                MergeCandidate::prepare(&base, &self.original, &saved)
+            };
+        }
+        if same_baseline {
             return Review::read(path, TextDraft::new(&self.original), &self.original)
                 .map(MergeCandidate::Ready);
         }

@@ -858,8 +858,9 @@ try {
         if ($action -and $action.Current.IsEnabled) { $action }
     })
     $savedReview = Wait-NewWorkingCopy 'Saved reviewed copy to '
-    $savedText = [IO.File]::ReadAllText($savedReview)
-    $savedBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($savedReview))
+    $reviewedBytes = [IO.File]::ReadAllBytes($savedReview)
+    $savedText = $utf8.GetString($reviewedBytes)
+    $savedBytes = [Convert]::ToBase64String($reviewedBytes)
     $draftFolder = [IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($savedReview))
     $savedOriginal = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $draftFolder 'original.txt')))
     if ($savedReview -ceq $editedCopy -or !$savedText.Contains('offline correction') -or
@@ -888,7 +889,61 @@ try {
     }
     Click-Work 'Upload reviewed changes'
     $null = Wait-Until 'explicit upload commits the reviewed snapshot' {
-        [Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -ceq $savedBytes
+        ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -ceq $savedBytes) -and
+            !(Find-Element 'Close editor' $button)
+    }
+    Run-Palette ('Find saved SFTP copies' + [char]0x2026)
+    Open-LocalCopies
+    Click-Work "Review local copy $savedReview"
+    $null = Wait-Until 'the deployed version is reviewed from the local library' {
+        Text-In 'Local working-copy differences' "Added line 2 $dot offline correction"
+    }
+    $wireBeforeRollback = [IO.File]::ReadAllText($wire)
+    [IO.File]::WriteAllText($savedReview, 'edited after reviewing the deployed snapshot', $utf8)
+    Click-VersionAction 'Create rollback version'
+    $rollback = Wait-NewWorkingCopy 'Saved rollback copy to '
+    $rollbackOriginal = Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($rollback))) 'original.txt'
+    if ($rollback -ceq $savedReview -or
+        [IO.File]::ReadAllText($savedReview) -cne 'edited after reviewing the deployed snapshot' -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($rollback)) -cne $refreshed64 -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($rollbackOriginal)) -cne $savedBytes -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $savedBytes -or
+        [IO.File]::ReadAllText($wire) -cne $wireBeforeRollback) {
+        throw 'A rollback must register the reversed review locally without writing either source or SSH'
+    }
+    $null = Wait-Until 'the rollback reverses the exact reviewed change' {
+        (Text-In 'Local working-copy differences' "Removed line 2 $dot offline correction") -and
+            (Text-In 'Local working-copy differences' "Added line 2 $dot old command")
+    }
+    Click-Work 'Back to local copies'
+    Click-Work "Review local copy $rollback"
+    $null = Wait-Until 'the reopened rollback identifies the saved baseline' {
+        $picker = Find-Element 'Compare against' ([System.Windows.Automation.ControlType]::ComboBox)
+        if (!$picker) { return }
+        $selection = $picker.GetCurrentPattern(
+            [System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+        $selection -and $selection.Current.Name -ceq 'Version to roll back'
+    }
+    $liveAfterDeploy = $savedText.Replace('newer remote ending', 'server ending after deployment')
+    $liveAfterDeployBytes = $utf8.GetBytes($liveAfterDeploy)
+    [IO.File]::WriteAllBytes($remote, $liveAfterDeployBytes)
+    Click-Work ('Review on SSH' + [char]0x2026)
+    $null = Wait-Until 'SSH rollback review preserves an independent change after deployment' {
+        (Editor-Status) -like 'Merged changes*' -and
+            (Text-In 'Reviewed text differences' "Removed line 2 $dot offline correction") -and
+            (Text-In 'Reviewed text differences' "Added line 2 $dot old command") -and
+            !(Text-In 'Reviewed text differences' 'server ending after deployment')
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne
+        [Convert]::ToBase64String($liveAfterDeployBytes)) {
+        throw 'Reviewing the rollback modified the remote file'
+    }
+    $expectedRollback = $liveAfterDeploy.Replace('offline correction', 'old command')
+    Click-Work 'Upload reviewed changes'
+    $null = Wait-Until 'the approved rollback reverses the deployment and keeps the newer remote edit' {
+        ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -ceq
+            [Convert]::ToBase64String($utf8.GetBytes($expectedRollback))) -and
+            !(Find-Element 'Close editor' $button)
     }
 } catch {
     $details = foreach ($log in 'gui.log','gui-offline.log','gui-restarted.log','gui-review-saved.log','data/startup.log') {
