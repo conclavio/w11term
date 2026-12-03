@@ -1,8 +1,10 @@
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 use w11term::sftp::{
-    FolderChange, FolderComparison, FolderDifference, FolderEntry, FolderFileCheck,
-    FolderMatchedFile, FolderReportEndpoint, VerifiedFolderFile, write_folder_comparison_report,
+    FolderChange, FolderComparison, FolderComparisonReport, FolderDifference, FolderEntry,
+    FolderFileCheck, FolderMatchedFile, FolderReportEndpoint, VerifiedFolderFile,
+    folder_check::{Criteria, DeploymentPolicy},
+    write_folder_comparison_report,
 };
 
 fn fixture(directory: &Path) {
@@ -155,6 +157,46 @@ fn counts_scoped_changes_once_and_enforces_the_budget() {
         cli(temp.path()).args(&args).output().unwrap().status.code(),
         Some(1)
     );
+}
+
+#[test]
+fn deployment_report_replays_the_recorded_policy_unless_criteria_are_explicit() {
+    let temp = tempfile::tempdir().unwrap();
+    fixture(temp.path());
+    let mut report = FolderComparisonReport::open(&temp.path().join("report.json")).unwrap();
+    report
+        .comparison
+        .differences
+        .retain(|row| row.change != FolderChange::Unknown);
+    report.comparison.unknown = 0;
+    report.deployment_policy = Some(DeploymentPolicy::new(
+        &temp.path().join("external-policy.json"),
+        Criteria {
+            max_changed_paths: 4,
+            ..Default::default()
+        },
+    ));
+    let output = fs::File::create(temp.path().join("deployment.json")).unwrap();
+    report.write(output).unwrap();
+
+    let replay = run(temp.path(), &["deployment.json"], 0);
+    assert_eq!(replay["changed_path_count"], 4);
+    assert_eq!(replay["criteria"]["max_changed_paths"], 4);
+    let explicit = run(
+        temp.path(),
+        &["deployment.json", "--max-changed-paths", "0"],
+        2,
+    );
+    assert_eq!(explicit["criteria"]["max_changed_paths"], 0);
+    let saved = run(
+        temp.path(),
+        &["deployment.json", "--output-file", "outcome.json"],
+        0,
+    );
+    assert_eq!(saved["ok"], true);
+    let written: Value =
+        serde_json::from_slice(&fs::read(temp.path().join("outcome.json")).unwrap()).unwrap();
+    assert_eq!(written, replay);
 }
 
 #[test]

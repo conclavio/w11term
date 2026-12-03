@@ -6924,6 +6924,14 @@ impl Component for TerminalApp {
                     }
                 }
             }
+            Message::Control(w11term::control::UiRequest::GetSftpDeploymentRoster {
+                tab_id,
+                reply,
+            }) => {
+                if !reply.is_closed() {
+                    let _ = reply.send(self.control_sftp_deployment_roster(tab_id));
+                }
+            }
             Message::Control(w11term::control::UiRequest::GetSshGroupRun {
                 tab_id,
                 run_id,

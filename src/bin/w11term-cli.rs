@@ -60,6 +60,7 @@ enum SuccessCheck {
     SshGroup,
     OomEvidence,
     SftpDeployment,
+    SftpDeploymentBatch,
 }
 
 impl Invocation {
@@ -176,6 +177,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
             sftp_folder_capture::VERB
             | sftp_folder_capture::SAVE_VERB
             | sftp_folder_capture::CHECK_VERB
+            | sftp_folder_capture::BATCH_VERB
                 if verb.is_none() =>
             {
                 ensure!(
@@ -187,9 +189,11 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                     "{arg} accepts --pid before the command"
                 );
                 let mut invocation = Invocation::new(pid, sftp_folder_capture::parse(&arg, args)?);
-                if arg == sftp_folder_capture::CHECK_VERB {
-                    invocation.success_check = Some(SuccessCheck::SftpDeployment);
-                }
+                invocation.success_check = match arg.as_str() {
+                    sftp_folder_capture::CHECK_VERB => Some(SuccessCheck::SftpDeployment),
+                    sftp_folder_capture::BATCH_VERB => Some(SuccessCheck::SftpDeploymentBatch),
+                    _ => None,
+                };
                 return Ok(invocation);
             }
             log_capture::VERB
@@ -543,7 +547,7 @@ async fn main() -> ExitCode {
     }
     if matches!(
         args.as_slice(),
-        [verb, help] if matches!(verb.as_str(), sftp_folder_capture::VERB | sftp_folder_capture::SAVE_VERB | sftp_folder_capture::CHECK_VERB)
+        [verb, help] if matches!(verb.as_str(), sftp_folder_capture::VERB | sftp_folder_capture::SAVE_VERB | sftp_folder_capture::CHECK_VERB | sftp_folder_capture::BATCH_VERB)
             && matches!(help.as_str(), "--help" | "-h")
     ) {
         println!("{}", sftp_folder_capture::HELP);
@@ -643,12 +647,18 @@ fn cli_exit_code(reply: &Reply, success_check: Option<SuccessCheck>) -> ExitCode
             _ => ExitCode::FAILURE,
         };
     }
-    if success_check == SuccessCheck::SftpDeployment {
+    if matches!(
+        success_check,
+        SuccessCheck::SftpDeployment | SuccessCheck::SftpDeploymentBatch
+    ) {
         use serde::Deserialize;
         use w11term::sftp::folder_check::Status;
-        return result
-            .get("check")
-            .and_then(|check| check.get("status"))
+        let status = if success_check == SuccessCheck::SftpDeploymentBatch {
+            result.get("status")
+        } else {
+            result.get("check").and_then(|check| check.get("status"))
+        };
+        return status
             .and_then(|status| Status::deserialize(status).ok())
             .map_or(ExitCode::FAILURE, |status| status.exit_code());
     }

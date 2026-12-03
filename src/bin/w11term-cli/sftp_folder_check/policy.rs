@@ -31,6 +31,7 @@ pub(super) struct Options<'a> {
     pub output_file: Option<&'a str>,
     policy_file: Option<&'a str>,
     criteria: Criteria,
+    inline: bool,
 }
 
 impl<'a> Options<'a> {
@@ -74,12 +75,17 @@ impl<'a> Options<'a> {
             output_file,
             policy_file,
             criteria,
+            inline,
         })
     }
 
-    pub(super) fn check_criteria(self) -> Result<Criteria> {
+    pub(super) fn check_criteria(self, recorded: Option<&Criteria>) -> Result<Criteria> {
         if let Some(file) = self.policy_file {
             open_policy(&path::absolute(file)?)
+        } else if !self.inline
+            && let Some(criteria) = recorded
+        {
+            Ok(criteria.clone())
         } else {
             self.criteria.validate()?;
             Ok(self.criteria)

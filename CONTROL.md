@@ -1319,6 +1319,8 @@ Direct pipe clients send
 
 Export a folder comparison with **Save comparison as JSON…** in Files or capture one with [`compare-sftp-folders`](#capture-a-live-sftp-folder-comparison). Run a check against that file from Windows PowerShell or another shell. The command reads the captured report offline.
 
+In the app, open **Open saved folder comparison…** from the command palette and choose **Check policy…** in the report. Select a [folder comparison policy](#reuse-a-folder-comparison-policy). The viewer shows whether the policy passed, exceeded its limits, or had inconclusive evidence. Use **Show policy findings** to inspect changed paths, missing evidence, source expectations, or SHA-256 results. The comparison and check use the saved files locally.
+
 ```powershell
 w11term-cli check-sftp-folder-comparison .\comparison.json --path-prefix config --exclude-path-prefix config/generated --require-matching-sha256 config/service.toml
 ```
@@ -1331,9 +1333,13 @@ Repeat `--require-matching-sha256` for exact file paths that need a recorded SHA
 
 The version 1 `w11term-sftp-folder-comparison-check` JSON includes the sources, criteria, changed paths, paths needing inspection, unobserved include prefixes, and required SHA-256 outcomes. Exit code 0 means the check passed. Exit code 2 means at least one limit or requirement was exceeded. Exit code 1 means the evidence was inconclusive or the command failed. Add `--output-file PATH` to write the JSON to a new file and return its path on standard output.
 
+Deployment evidence with a recorded policy uses that policy when you open the report in Files or run `check-sftp-folder-comparison REPORT` without criteria. Pass `--policy` or inline criteria to apply a different policy to the same capture.
+
 ### Reuse a folder comparison policy
 
-Use `save-sftp-folder-check-policy` to write the criteria to a new file. Pass `--policy` on later checks in place of inline criteria. The policy uses the version 1 `w11term-sftp-folder-check-policy` JSON format and holds only the criteria.
+Use **New policy…** in the saved folder comparison or live deployment review to set the changed path limit, included and excluded prefixes, and required SHA-256 checks. **Use displayed sources** adds exact expectations for the recorded roots and SSH destinations. To revise an existing policy, select it and choose **Edit policy…**. **Save policy as…** writes a new file and selects it for the live check or applies it to the saved report.
+
+Use `save-sftp-folder-check-policy` to write the same criteria from the CLI. Pass `--policy` on later checks in place of inline criteria. The policy uses the version 1 `w11term-sftp-folder-check-policy` JSON format and holds only the criteria.
 
 ```powershell
 w11term-cli save-sftp-folder-check-policy --path-prefix config --exclude-path-prefix config/generated --require-matching-sha256 config/service.toml --current-destination 'ops@deploy.example:22' --output-file .\deployment-policy.json
@@ -1379,17 +1385,41 @@ For the save command, `--connection-generation` matches the generation from `ins
 
 Use `check-sftp-deployment` to compare a saved folder baseline with the current folder on an open SSH pane and evaluate a saved policy in one invocation.
 
+In Files, load a baseline with **Open saved folder reference…**. Open **Compare folders → Check deployment policy…**, select a policy, and review the reference and current SSH folder before choosing **Run check**. The check uses the selected connection and leaves a captured report you can inspect or export with **Save deployment evidence…**. Closing the dialog stops an in-progress scan.
+
 ```powershell
 w11term-cli --pid 12345 check-sftp-deployment --reference-file .\known-good.w11folder --policy .\deployment-policy.json --current-pane 9 --current-root /opt/releases/current --report-file .\deployment-evidence.json
 ```
 
 The command binds the read to the current pane's authenticated connection. Pass `--current-connection-generation` from `inspect` to require that generation. The metadata scan follows the policy's path prefixes and skips excluded subtrees. With no path filters it scans the full inventory. It hashes only stored baseline paths within the policy scope. If a required digest was omitted from the baseline, the check reports missing evidence or a known missing or retyped file.
 
-Scoped comparison reports use schema version 2 and record the scanned include and exclude prefixes in `inventory_scope`. When checking saved evidence, `scope_covered` reports whether it covers the requested policy. A request that extends beyond the saved scope is inconclusive unless the observed evidence already proves a violation. Full comparison reports still use schema version 1.
+Deployment evidence uses schema version 3 and includes the policy filename and criteria in `deployment_policy`. Scoped scans also record the scanned include and exclude prefixes in `inventory_scope`. When checking saved evidence, `scope_covered` reports whether it covers the requested policy. A request that extends beyond the saved scope is inconclusive unless the observed evidence already proves a violation. The viewer and CLI still accept schema 1 full comparison reports and schema 2 scoped reports.
 
-The reply includes the regular policy result in `result.check`. Exit code 0 means the policy passed, 2 means a violation, and 1 means inconclusive evidence or a capture error. With `--report-file`, a completed capture publishes a new comparison JSON file even when the policy fails. Reopen that file in Files or pass it to `check-sftp-folder-comparison --policy` to replay the result.
+The reply includes the regular policy result in `result.check`. Exit code 0 means the policy passed, 2 means a violation, and 1 means inconclusive evidence or a capture error. With `--report-file`, a completed capture publishes a new comparison JSON file even when the policy fails. Reopen that file in Files or pass it to `check-sftp-folder-comparison` to replay the result from the evidence alone.
 
 Direct pipe clients use `"verb":"check-sftp-deployment"` with absolute Windows paths in `reference_file`, `policy_file`, and optional `report_file`. The `current` selection accepts `pane`, canonical absolute remote `path`, and optional `connection_generation`. Use `timeout_seconds` for the shared SFTP timeout.
+
+### Check several SFTP deployments
+
+Use `check-sftp-deployments` to apply one baseline and policy to a shared folder path on up to 16 open SSH panes in the same w11term process. Repeat `--current-pane ID` for each target or use `ID:GENERATION` to require the generation from `inspect`. The command captures the selected generations up front, checks up to three folders at a time, and uses one `--timeout` for the batch.
+
+```powershell
+w11term-cli --pid 12345 check-sftp-deployments --reference-file .\known-good.w11folder --policy .\deployment-policy.json --current-root /opt/releases/current --current-pane 9:2 --current-pane 11 --report-directory .\rollout-evidence
+```
+
+To check an SSH group, use `list-ssh-groups` to find its window and tab IDs. Pass both `--window` and `--tab` in place of `--current-pane`. The batch snapshots the checked hosts shown by the roster's current scope and filter, in its current sort order. A selected host disconnected at the time of the snapshot produces an error row. Connected targets stay bound to the captured connection generations, even if the selection later changes. Reading the roster leaves the active tab and window focus in place.
+
+```powershell
+w11term-cli --pid 12345 check-sftp-deployments --reference-file .\known-good.w11folder --policy .\deployment-policy.json --current-root /opt/releases/current --window 1 --tab 9
+```
+
+The reply includes a compact check or an error for each target in the requested order. Exit code 2 takes precedence when any target exceeds the policy. Exit code 1 covers inconclusive evidence and check or export failures. Exit code 0 means every target passed and the requested evidence was saved. Pane errors leave the other checks running.
+
+With `--report-directory`, use an existing directory. The command checks for name collisions before scanning and writes a new `pane-ID.json` for each completed capture. Open a report in Files or pass it to `check-sftp-folder-comparison` to inspect the individual findings and replay the recorded policy. Use a policy without a current SSH destination expectation to allow different destinations across the batch.
+
+Direct pipe clients can use `"verb":"check-sftp-deployments"` with `reference_file`, `policy_file`, optional `report_directory`, and a `targets` array. Each target carries a `pane`, its canonical SFTP folder `path`, and an optional `connection_generation`. All local paths are absolute.
+
+For an SSH group, use `"verb":"check-ssh-group-deployments"` with a `roster` object containing `window_id`, `tab_id`, and the shared SFTP folder `path` in place of `targets`. The batch reply includes `result.roster` with those window and tab IDs and the group's `label`.
 
 ### Preview and apply SSH dotfiles
 

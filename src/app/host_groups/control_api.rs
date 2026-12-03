@@ -1,8 +1,8 @@
 use super::*;
 use serde_json::{Value, json};
 use w11term::control::{
-    SshGroupCommandOptions, SshGroupDispatchOverrides, SshGroupOutput, SshGroupReadiness,
-    SshGroupReportFormat, SshGroupReportWriter, SshGroupRunWait,
+    SftpRosterMember, SftpRosterSnapshot, SshGroupCommandOptions, SshGroupDispatchOverrides,
+    SshGroupOutput, SshGroupReadiness, SshGroupReportFormat, SshGroupReportWriter, SshGroupRunWait,
 };
 use w11term::events::GroupCompletionState;
 
@@ -434,6 +434,44 @@ impl TerminalApp {
         } else {
             let _ = reply.send(Ok(roster_report::roster_json(label, page, &targets)));
         }
+    }
+
+    pub(in crate::app) fn control_sftp_deployment_roster(
+        &self,
+        tab: TabId,
+    ) -> Result<SftpRosterSnapshot, String> {
+        let Some(AppTab {
+            label,
+            page: Page::HostGroup(page),
+        }) = self.tabs.get(tab)
+        else {
+            return Err(format!("unknown SSH group tab {tab} in this window"));
+        };
+        let targets = self.host_group_targets();
+        let mut selected: Vec<_> = page
+            .shown(&targets)
+            .filter(|target| page.selected.contains(&target.pane))
+            .collect();
+        page.sort_shown(&mut selected);
+        let members = selected
+            .into_iter()
+            .map(|target| {
+                let pane = std::num::NonZeroU64::new(target.pane)
+                    .ok_or_else(|| "The SSH group has an invalid pane ID".to_owned())?;
+                let connection_generation = self
+                    .direct_ssh_session(target.pane)
+                    .and_then(Session::ssh_connection_generation)
+                    .and_then(std::num::NonZeroU64::new);
+                Ok(SftpRosterMember {
+                    pane,
+                    connection_generation,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(SftpRosterSnapshot {
+            label: label.clone(),
+            members,
+        })
     }
 
     fn ssh_group_tab_ids(&self, include: impl Fn(&HostGroup) -> bool) -> Vec<TabId> {

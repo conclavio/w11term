@@ -37,6 +37,14 @@ function Set-DigestFilter([string]$Query) {
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
 }
 
+function Policy-Field([string]$Name) {
+    $field = Wait-Until "enabled policy field '$Name'" {
+        $item = Find-Element $Name ([System.Windows.Automation.ControlType]::Edit)
+        if ($item -and $item.Current.IsEnabled) { $item }
+    }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profilePath + '"'),'--profile','baseline-ssh') -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -102,11 +110,68 @@ try {
 
     $current = (Control @('open','--profile','deployment-ssh','--activate')).pane
     $null = Control @('wait-for-text','--pane',"$current",'--timeout','15','src/trace.rs')
+    $generation = (Control @('inspect','--pane',"$current")).connection_generation
+    $batchPolicy = Join-Path $State 'multi-pane policy.json'
+    $null = & $Cli save-sftp-folder-check-policy --path-prefix config.txt --require-matching-sha256 config.txt --output-file $batchPolicy
+    if ($LASTEXITCODE -ne 0) { throw 'Could not save the batch policy' }
+    $evidenceDirectory = Join-Path $State 'batch evidence'
+    $null = [IO.Directory]::CreateDirectory($evidenceDirectory)
+    $missingPane = 900001
+    $batchArgs = @('check-sftp-deployments','--reference-file',$guiBaseline,'--policy',$batchPolicy,
+        '--current-root',$root,'--current-pane',"$missingPane",'--current-pane',"$before",
+        '--current-pane',"${current}:$generation",'--report-directory',$evidenceDirectory,'--timeout','15')
+    $batch = & $Cli --pid $app.Id @batchArgs | ConvertFrom-Json
+    $targets = $batch.result.targets
+    if ($LASTEXITCODE -ne 2 -or !$batch.ok -or $batch.result.status -cne 'exceeded' -or
+        ($targets.pane -join ',') -cne "$missingPane,$before,$current" -or
+        !$targets[0].error -or $null -ne $targets[0].check -or
+        $targets[1].current.ssh_destination -cne $sourceEndpoint -or $targets[1].check.status -cne 'passed' -or
+        $targets[1].check.required_sha256.matched -ne 1 -or
+        $targets[2].current.connection_generation -ne $generation -or $targets[2].check.status -cne 'exceeded' -or
+        $targets[2].check.required_sha256.mismatched -ne 1) {
+        throw "The batch should preserve order, continue past the missing pane, and report each outcome: $($batch | ConvertTo-Json -Depth 10 -Compress)"
+    }
+    foreach ($row in $targets[1..2]) {
+        if (![IO.File]::Exists($row.report_path) -or [IO.Path]::GetFileName($row.report_path) -cne "pane-$($row.pane).json") {
+            throw 'Each captured pane should have its own evidence file'
+        }
+        $expectedExit = if ($row.check.status -ceq 'passed') { 0 } else { 2 }
+        $replay = & $Cli check-sftp-folder-comparison $row.report_path | ConvertFrom-Json
+        if ($LASTEXITCODE -ne $expectedExit -or $replay.status -cne $row.check.status) {
+            throw 'Each batch report should replay its recorded policy'
+        }
+    }
+    if (Test-Path -LiteralPath (Join-Path $evidenceDirectory "pane-$missingPane.json")) {
+        throw 'The missing pane must not publish evidence'
+    }
+    $collision = & $Cli --pid $app.Id @batchArgs | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $collision.ok -or $collision.error -cnotlike '*already exists*') {
+        throw 'A batch should reject an existing evidence destination before scanning'
+    }
+    $staleGeneration = $generation + 1
+    $stale = & $Cli --pid $app.Id check-sftp-deployments --reference-file $guiBaseline --policy $batchPolicy --current-root $root --current-pane "${current}:$staleGeneration" --timeout 15 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or !$stale.ok -or $stale.result.status -cne 'inconclusive' -or
+        $stale.result.targets[0].error -cnotlike '*connection changed*') {
+        throw 'The batch must reject a stale pane generation without reading that connection'
+    }
+    $metadataPolicy = Join-Path $State 'matching batch policy.json'
+    $null = & $Cli save-sftp-folder-check-policy --path-prefix plain.txt --output-file $metadataPolicy
+    if ($LASTEXITCODE -ne 0) { throw 'Could not save the matching batch policy' }
+    $passArgs = @('check-sftp-deployments','--reference-file',$guiBaseline,'--policy',$metadataPolicy,
+        '--current-root',$root,'--current-pane',"$before",'--current-pane',"$current",'--timeout','15')
+    $passed = & $Cli --pid $app.Id @passArgs | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$passed.ok -or $passed.result.status -cne 'passed' -or
+        ($passed.result.targets.check.status -join ',') -cne 'passed,passed') {
+        throw 'A batch of matching panes should pass'
+    }
+    $repeated = & $Cli --pid $app.Id @passArgs --current-pane "$before" | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $repeated.ok -or $repeated.error -cnotlike '*only be selected once*') {
+        throw 'The batch must reject duplicate panes before scanning'
+    }
     $null = Control @('close-pane','--pane',"$before")
     $null = Wait-Until 'the original baseline pane has closed' {
         -not ((Control @('list')).sessions | Where-Object id -eq $before)
     }
-    $generation = (Control @('inspect','--pane',"$current")).connection_generation
     $comparison = @('compare-sftp-folders','--reference-file',$guiBaseline,'--current-pane',"$current",
         '--current-root',$root,'--current-connection-generation',"$generation")
     $captured = Control ($comparison + @('--output-file',$reportPath))
@@ -163,13 +228,14 @@ try {
         }
         if ($expected.Status -ceq 'passed') {
             $document = [IO.File]::ReadAllText($evidence) | ConvertFrom-Json
-            if ($document.schema_version -ne 2 -or
+            if ($document.schema_version -ne 3 -or $document.deployment_policy.name -cne 'passed policy.json' -or
+                ($document.deployment_policy.criteria.require_matching_sha256 -join ',') -cne 'keep.txt' -or
                 ($document.inventory_scope.path_prefixes -join ',') -cne 'keep.txt' -or
                 $document.counts.reference_only -ne 0 -or @($document.file_verifications).Count -ne 1 -or
                 $document.file_verifications[0].path -cne 'keep.txt') {
                 throw 'Evidence should only include metadata and hashes from the scanned policy scope'
             }
-            $offline = & $Cli check-sftp-folder-comparison $evidence --policy $policy | ConvertFrom-Json
+            $offline = & $Cli check-sftp-folder-comparison $evidence | ConvertFrom-Json
             if ($LASTEXITCODE -ne 0 -or $offline.status -cne $live.result.check.status -or
                 $offline.required_sha256.'keep.txt' -cne 'match') {
                 throw 'The saved evidence should replay the live check result'
@@ -212,6 +278,91 @@ try {
     Enter-OpenDialogPath $dialog $guiBaseline
     $null = Wait-Until 'choose the baseline' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'saved reference in the drawer' { Find-Element "Saved folder reference  $root" }
+    Invoke-SftpFolderAction ('Check deployment policy' + [char]0x2026) -Comparison
+    $null = Wait-Until 'review shows the saved baseline and verified current folder' {
+        (Find-Element "Saved baseline  $root") -and
+            (Find-Element "Current folder  $destination $([char]0xb7) $root")
+    }
+    $runCheck = Find-Element 'Run check' $button
+    if ($runCheck.Current.IsEnabled) { throw 'A deployment check needs a reviewed policy' }
+    Click ('Choose policy' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Open folder check policy'
+    Enter-OpenDialogPath $dialog (Join-Path $State 'exceeded policy.json')
+    $null = Wait-Until 'choose the saved deployment policy' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Click ('Edit policy' + [char]0x2026)
+    if ((Policy-Field 'Included paths').Current.Value -cne 'config.txt') {
+        throw 'The editor should load the reviewed policy'
+    }
+    (Policy-Field 'Changed path limit').SetValue('1')
+    (Policy-Field 'Included paths').SetValue("config.txt`r`nnested/kept")
+    (Policy-Field 'Excluded paths').SetValue('nested/kept/generated')
+    (Policy-Field 'Required SHA-256 paths').SetValue('keep.txt')
+    Click ('Save policy as' + [char]0x2026)
+    $null = Wait-Until 'a digest path outside the selected scope cannot be saved' {
+        (Get-NativeTextLabels) -like '*Required SHA-256 path*keep.txt*falls outside the selected scope*'
+    }
+    (Policy-Field 'Required SHA-256 paths').SetValue('config.txt')
+    Click 'Use displayed sources'
+    $editedPolicy = Join-Path $State 'edited deployment policy.json'
+    Click ('Save policy as' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save folder check policy'
+    Enter-OpenDialogPath $dialog $editedPolicy
+    $null = Wait-Until 'write the edited policy as a new file' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the saved policy is ready for the live check' {
+        (Get-NativeTextLabels) -like 'Policy  edited deployment policy.json'
+    }
+    $edited = [IO.File]::ReadAllText($editedPolicy) | ConvertFrom-Json
+    if ($edited.criteria.max_changed_paths -ne 1 -or
+        ($edited.criteria.path_prefixes -join ',') -cne 'config.txt,nested/kept' -or
+        ($edited.criteria.exclude_path_prefixes -join ',') -cne 'nested/kept/generated' -or
+        ($edited.criteria.require_matching_sha256 -join ',') -cne 'config.txt' -or
+        $edited.criteria.reference.root -cne $root -or $edited.criteria.reference.destination -cnotlike "$sourceEndpoint *" -or
+        $edited.criteria.current.root -cne $root -or $edited.criteria.current.destination -cne $destination) {
+        throw 'The policy should preserve the edited scope, digest and source expectations'
+    }
+    Click ('Edit policy' + [char]0x2026)
+    if (((Policy-Field 'Included paths').Current.Value -split '[\r\n]+' -join ',') -cne 'config.txt,nested/kept') {
+        throw 'The editor should retain multiline fields when reopening a saved policy'
+    }
+    Click 'Back'
+    Click 'Run check'
+    $null = Wait-Until 'the live check reports the changed deployment' {
+        (Get-NativeTextLabels) -like 'Policy exceeded*edited deployment policy.json'
+    }
+    Click 'Show policy findings'
+    $null = Wait-Until 'the live result identifies the mismatched digest' {
+        (Get-NativeTextLabels) -like 'SHA-256 differs*config.txt'
+    }
+    Click 'Back to folder comparison'
+    $uiEvidence = Join-Path $State 'native checked deployment.json'
+    Click ('Save deployment evidence' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save folder comparison as JSON'
+    Enter-OpenDialogPath $dialog $uiEvidence
+    $null = Wait-Until 'write the native deployment evidence' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the native evidence has been saved' {
+        (Get-NativeTextLabels) -like 'Saved deployment evidence to *native checked deployment.json'
+    }
+    [IO.File]::Delete($editedPolicy)
+    $checked = & $Cli check-sftp-folder-comparison $uiEvidence | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$checked.scope_covered -or $checked.required_sha256.'config.txt' -cne 'mismatch' -or
+        ($checked.report_inventory_scope.path_prefixes -join ',') -cne 'config.txt,nested/kept' -or
+        $checked.criteria.max_changed_paths -ne 1 -or
+        $checked.current.ssh_destination -cne $destination) {
+        throw 'The saved native result should replay with the same scope, destination, and digest outcome'
+    }
+    Click 'Close deployment check'
+    $null = Wait-Until 'close the live policy result' { !(Find-Element 'Close deployment check' $button) }
+    Wait-Focus $current
+    Run-PaletteAfterDialog ('Open saved folder comparison' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Open saved folder comparison'
+    Enter-OpenDialogPath $dialog $uiEvidence
+    $null = Wait-Until 'reopen self-contained deployment evidence' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the viewer automatically applies the recorded policy' {
+        (Get-NativeTextLabels) -like 'Policy exceeded*edited deployment policy.json'
+    }
+    Click 'Close saved report'
+    $null = Wait-Until 'close the recorded policy result' { !(Find-Element 'Close saved report' $button) }
+    Wait-Focus $current
     Invoke-SftpFolderAction ('Compare folder with reference' + [char]0x2026) -Comparison
     $null = Wait-Until 'verification is available for the saved reference' {
         Find-Element 'Verify paired files that have a saved SHA-256 digest.'

@@ -573,6 +573,23 @@ function Open-Palette([string]$Command) {
     Press-Key 0x76 # F7 in the fixture's keymap
     Wait-PickerEditor 'Search commands' "F7 for '$Command'"
 }
+function Run-PaletteAfterDialog([string]$Command) {
+    $edit = [System.Windows.Automation.ControlType]::Edit
+    $retry = [Diagnostics.Stopwatch]::StartNew()
+    Press-Key 0x76
+    $field = Wait-Until "open the palette for '$Command' after the dialog closes" {
+        $item = Find-Element 'Search commands' $edit
+        if ($item) {
+            if ($item.Current.HasKeyboardFocus) { return $item }
+        } elseif ($retry.ElapsedMilliseconds -ge 300) {
+            # The disappearing Close button can precede WinUI's Closed notification.
+            Press-Key 0x76
+            $retry.Restart()
+        }
+    }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Command)
+    Invoke-PaletteResult $Command
+}
 function Run-Palette([string]$Command, [switch]$Enter) {
     $field = Open-Palette $Command
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Command)

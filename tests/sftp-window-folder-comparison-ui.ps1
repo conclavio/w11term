@@ -187,21 +187,7 @@ try {
 
 function Open-SavedFolderComparison([string]$Path) {
     $command = 'Open saved folder comparison' + [char]0x2026
-    $edit = [System.Windows.Automation.ControlType]::Edit
-    $retry = [Diagnostics.Stopwatch]::StartNew()
-    Press-Key 0x76
-    $field = Wait-Until 'the palette opens after the native report dialog closes' {
-        $item = Find-Element 'Search commands' $edit
-        if ($item) {
-            if ($item.Current.HasKeyboardFocus) { return $item }
-        } elseif ($retry.ElapsedMilliseconds -ge 300) {
-            # The disappearing Close button can precede WinUI's Closed notification.
-            Press-Key 0x76
-            $retry.Restart()
-        }
-    }
-    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($command)
-    Invoke-PaletteResult $command
+    Run-PaletteAfterDialog $command
     $dialog = Wait-OwnedDialog 'Open saved folder comparison'
     Enter-OpenDialogPath $dialog $Path
     $null = Wait-Until 'open the saved folder report' { [FixtureDialog]::ClickButton($dialog, 1) }
@@ -220,6 +206,13 @@ function Wait-SavedCheck {
             ($labels -like "*Reference SHA-256  $($report.file_verifications[0].reference_sha256)*") -and
             ($labels -like "*Current SHA-256  $($report.file_verifications[0].current_sha256)*")
     }
+}
+
+function Check-SavedFolderPolicy([string]$Path) {
+    Click ('Check policy' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Open folder check policy'
+    Enter-OpenDialogPath $dialog $Path
+    $null = Wait-Until 'choose the saved policy' { [FixtureDialog]::ClickButton($dialog, 1) }
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--demo','--profiles',('"' + $profilePath + '"')) -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $State 'offline-gui.log')
@@ -241,8 +234,74 @@ try {
         (Find-Element 'Compare contents of config.txt' $button) -or (Find-Element 'Compare again' $button)) {
         throw 'The saved report exposed a live folder action'
     }
+    $stablePolicy = Join-Path $State 'stable policy.json'
+    $digestPolicy = Join-Path $State 'digest policy.json'
+    Click ('New policy' + [char]0x2026)
+    $edit = [System.Windows.Automation.ControlType]::Edit
+    $field = Wait-Until 'policy path input is ready' {
+        $item = Find-Element 'Included paths' $edit
+        if ($item -and $item.Current.IsEnabled) { $item }
+    }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('stable.txt')
+    Click ('Save policy as' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save folder check policy'
+    Enter-OpenDialogPath $dialog $stablePolicy
+    $null = Wait-Until 'save the new offline policy' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the saved policy is applied to the offline report' {
+        (Get-NativeTextLabels) -like 'Policy passed*stable policy.json'
+    }
+    $cliCheck = & $Cli check-sftp-folder-comparison $exported --policy $stablePolicy | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $cliCheck.status -cne 'passed' -or $cliCheck.observed_paths -ne 1) {
+        throw 'The native policy should be usable by the offline CLI'
+    }
+    $null = & $Cli save-sftp-folder-check-policy --path-prefix config.txt --max-changed-paths 1 --require-matching-sha256 config.txt --output-file $digestPolicy
+    if ($LASTEXITCODE -ne 0) { throw 'Could not save the required-digest policy' }
+    Check-SavedFolderPolicy $digestPolicy
+    $null = Wait-Until 'the required digest fails within the allowed change count' {
+        (Get-NativeTextLabels) -like 'Policy exceeded*digest policy.json'
+    }
+    Click 'Show policy findings'
+    $null = Wait-Until 'the saved SHA-256 mismatch identifies the file' {
+        (Get-NativeTextLabels) -like 'SHA-256 differs*config.txt'
+    }
+    Click 'Back to folder comparison'
+    $badPolicy = Join-Path $State 'invalid policy.json'
+    [IO.File]::WriteAllText($badPolicy, '{}')
+    Check-SavedFolderPolicy $badPolicy
+    $null = Wait-Until 'an invalid policy reports the error and preserves the latest evaluation' {
+        $labels = Get-NativeTextLabels
+        ($labels -like 'Could not check the folder policy.*') -and
+            ($labels -like 'Policy exceeded*digest policy.json')
+    }
     Click 'Close saved report'
     $null = Wait-Until 'the saved folder view closed' { !(Find-Element 'Close saved report' $button) }
+
+    $scoped = Join-Path $State 'scoped folder comparison.json'
+    $scopeReport = [IO.File]::ReadAllText($exported) | ConvertFrom-Json
+    $scopeReport.schema_version = 2
+    $scopeReport | Add-Member -NotePropertyName inventory_scope -NotePropertyValue @{
+        path_prefixes = @('stable.txt'); exclude_path_prefixes = @()
+    }
+    $scopeReport.differences = @()
+    $scopeReport.matching_files = @($scopeReport.matching_files | Where-Object path -ceq 'stable.txt')
+    $scopeReport.file_verifications = @()
+    foreach ($property in $scopeReport.counts.PSObject.Properties) { $property.Value = 0 }
+    $scopeReport.counts.matching = 1
+    [IO.File]::WriteAllText($scoped, ($scopeReport | ConvertTo-Json -Depth 12))
+    $fullPolicy = Join-Path $State 'whole folder policy.json'
+    $null = & $Cli save-sftp-folder-check-policy --output-file $fullPolicy
+    if ($LASTEXITCODE -ne 0) { throw 'Could not save the full-folder policy' }
+    Open-SavedFolderComparison $scoped
+    Check-SavedFolderPolicy $fullPolicy
+    $null = Wait-Until 'a scoped report cannot prove the whole-folder policy' {
+        (Get-NativeTextLabels) -like 'Policy inconclusive*whole folder policy.json'
+    }
+    Click 'Show policy findings'
+    $null = Wait-Until 'the findings explain the missing coverage' {
+        (Get-NativeTextLabels) -like 'The policy extends beyond the saved report*scope.'
+    }
+    Click 'Close saved report'
+    $null = Wait-Until 'the scoped report closed' { !(Find-Element 'Close saved report' $button) }
 
     $legacy = Join-Path $State 'earlier folder comparison.json'
     $report.PSObject.Properties.Remove('matching_files')

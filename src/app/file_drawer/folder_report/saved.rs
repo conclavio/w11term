@@ -1,25 +1,101 @@
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
-use w11term::{diagnostic_text::ssh_endpoint, sftp::FolderComparisonReport};
+use w11term::{
+    control::SftpFolderSelection, diagnostic_text::ssh_endpoint, sftp::FolderComparisonReport,
+};
+
+mod editor;
+mod live;
+mod policy;
 
 static NEXT_REPORT: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone)]
 pub enum Action {
     Open,
-    Loaded(u64, Result<Option<Arc<FolderComparisonReport>>, String>),
+    Loaded(u64, Result<Option<LoadedReport>, String>),
     Browse(u64, comparison::Action),
+    Policy(u64, policy::Action),
+    Live(u64, live::Action),
+    OpenEditor(u64),
+    Editor(u64, u64, editor::Action),
     Close(u64),
+}
+
+#[derive(Clone)]
+pub struct LoadedReport {
+    report: Arc<FolderComparisonReport>,
+    outcome: Option<Arc<policy::Outcome>>,
+}
+
+impl LoadedReport {
+    fn open(path: &Path) -> Result<Self> {
+        let report = FolderComparisonReport::open(path)?;
+        let outcome = report
+            .deployment_policy
+            .as_ref()
+            .map(|policy| Arc::new(policy::Outcome::evaluate(&report, Arc::new(policy.clone()))));
+        Ok(Self {
+            report: Arc::new(report),
+            outcome,
+        })
+    }
 }
 
 pub(in crate::app) struct Panel {
     ticket: u64,
     report: Option<Result<Arc<FolderComparisonReport>, String>>,
     browser: comparison::Browser,
+    policy: policy::Checker,
+    live: Option<live::Panel>,
+    editor: Option<editor::Panel>,
     closed: Callback<ContentDialogResult>,
 }
 
 impl Panel {
+    fn new(context: &ComponentContext<TerminalApp>) -> Self {
+        let ticket = NEXT_REPORT.fetch_add(1, Ordering::Relaxed);
+        Self {
+            ticket,
+            report: None,
+            browser: comparison::Browser::default(),
+            policy: policy::Checker::default(),
+            live: None,
+            editor: None,
+            // WinUI keeps the original Closed subscription while the dialog is open.
+            closed: context
+                .sender()
+                .callback(move |_| Message::SavedFolderComparison(Action::Close(ticket))),
+        }
+    }
+
+    fn set_report(&mut self, report: Arc<FolderComparisonReport>) {
+        self.browser = comparison::Browser::saved(
+            &report.comparison,
+            &report.checks,
+            report.has_matching_file_rows,
+        );
+        self.report = Some(Ok(report));
+    }
+
+    fn open_editor(&mut self) {
+        if self.editor.is_some()
+            || !self.policy.ready()
+            || self.live.as_ref().is_some_and(|live| !live.ready())
+        {
+            return;
+        }
+        let (selection, sources) = match &self.report {
+            Some(Ok(report)) => (
+                self.policy.selection(),
+                w11term::sftp::folder_check::recorded_sources(report),
+            ),
+            None if let Some(live) = &self.live => (live.selection(), live.sources()),
+            _ => return,
+        };
+        self.editor = Some(editor::Panel::new(selection, sources));
+    }
+
     fn report_view(
         &self,
         report: &FolderComparisonReport,
@@ -41,15 +117,24 @@ impl Panel {
                 comparison.reference_root,
             ),
         };
-        let mut rows = vec![KeyedView::new(
-            "current-folder",
-            TextBlock::new()
-                .text(format!(
-                    "Current folder  {current} · {}",
-                    comparison.current_root
-                ))
-                .text_wrapping(TextWrapping::Wrap),
-        )];
+        let mut rows = vec![
+            KeyedView::new("policy-checker", self.policy.controls(self.ticket, context)),
+            KeyedView::new(
+                "current-folder",
+                TextBlock::new()
+                    .text(format!(
+                        "Current folder  {current} · {}",
+                        comparison.current_root
+                    ))
+                    .text_wrapping(TextWrapping::Wrap),
+            ),
+        ];
+        if let Some(live) = &self.live {
+            rows.insert(
+                0,
+                KeyedView::new("live-evidence", live.export_controls(self.ticket, context)),
+            );
+        }
         if !report.has_matching_file_rows && comparison.matching > 0 {
             rows.push(KeyedView::new(
                 "earlier-format",
@@ -81,19 +166,32 @@ impl Panel {
     }
 
     pub(in crate::app) fn dialog(&self, context: &ViewContext<TerminalApp>) -> Option<View> {
-        let body = match self.report.as_ref()? {
-            Ok(report) => self.report_view(report, context),
-            Err(error) => TextBlock::new()
-                .text(format!(
-                    "Could not open the saved folder comparison. {error}"
-                ))
-                .text_wrapping(TextWrapping::Wrap)
-                .into(),
+        let body = if let Some(editor) = &self.editor {
+            editor.view(self.ticket, context)
+        } else {
+            match self.report.as_ref() {
+                Some(Ok(_)) if self.policy.showing_findings() => {
+                    self.policy.findings(self.ticket, context)
+                }
+                Some(Ok(report)) => self.report_view(report, context),
+                Some(Err(error)) => TextBlock::new()
+                    .text(format!(
+                        "Could not open the saved folder comparison. {error}"
+                    ))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+                None => self.live.as_ref()?.review(self.ticket, context),
+            }
+        };
+        let (title, close) = if self.live.is_some() {
+            ("Check live deployment", "Close deployment check")
+        } else {
+            ("Saved folder comparison", "Close saved report")
         };
         Some(
             ContentDialog::new()
-                .title("Saved folder comparison")
-                .close_button_text("Close saved report")
+                .title(title)
+                .close_button_text(close)
                 .is_open(true)
                 .on_closed(self.closed.clone())
                 .content(body),
@@ -102,6 +200,22 @@ impl Panel {
 }
 
 impl TerminalApp {
+    pub(in crate::app::file_drawer) fn open_live_folder_check(
+        &mut self,
+        target: SftpFolderSelection,
+        destination: String,
+        reference: Arc<FolderInventory>,
+        context: &ComponentContext<Self>,
+    ) {
+        if !self.can_show_offline_file_dialog() {
+            return;
+        }
+        let mut panel = Panel::new(context);
+        panel.live = Some(live::Panel::new(target, destination, reference));
+        self.saved_folder_comparison = Some(panel);
+        self.keyboard.set_modal(true);
+    }
+
     pub(in crate::app) fn saved_folder_comparison_action(
         &mut self,
         action: Action,
@@ -109,16 +223,9 @@ impl TerminalApp {
     ) {
         match action {
             Action::Open if self.can_show_offline_file_dialog() => {
-                let ticket = NEXT_REPORT.fetch_add(1, Ordering::Relaxed);
-                self.saved_folder_comparison = Some(Panel {
-                    ticket,
-                    report: None,
-                    browser: comparison::Browser::default(),
-                    // WinUI keeps the original Closed subscription while the dialog is open.
-                    closed: context
-                        .sender()
-                        .callback(move |_| Message::SavedFolderComparison(Action::Close(ticket))),
-                });
+                let panel = Panel::new(context);
+                let ticket = panel.ticket;
+                self.saved_folder_comparison = Some(panel);
                 self.keyboard.set_modal(true);
                 let owner = crate::input::window().map(|window| window.0 as usize);
                 let ready =
@@ -126,13 +233,13 @@ impl TerminalApp {
                 let rejected = ready(Err("The folder comparison reader is unavailable.".into()));
                 context.spawn_background_with_rejection(
                     move |_| {
-                        let opened = (|| -> Result<Option<Arc<FolderComparisonReport>>> {
+                        let opened = (|| -> Result<Option<LoadedReport>> {
                             let owner = owner.context("The window is unavailable")?;
                             file_picker::pick(
                                 owner,
                                 file_picker::Purpose::OpenFolderComparisonReport,
                             )?
-                            .map(|file| FolderComparisonReport::open(&file.path).map(Arc::new))
+                            .map(|file| LoadedReport::open(&file.path))
                             .transpose()
                         })();
                         ready(opened.map_err(|error| format!("{error:#}")))
@@ -149,13 +256,11 @@ impl TerminalApp {
                     return;
                 };
                 match result {
-                    Ok(Some(report)) => {
-                        panel.browser = comparison::Browser::saved(
-                            &report.comparison,
-                            &report.checks,
-                            report.has_matching_file_rows,
-                        );
-                        panel.report = Some(Ok(report));
+                    Ok(Some(loaded)) => {
+                        panel.set_report(loaded.report);
+                        if let Some(outcome) = loaded.outcome {
+                            panel.policy.set_outcome(outcome);
+                        }
                     }
                     Ok(None) => self.close_saved_folder_comparison(),
                     Err(error) => panel.report = Some(Err(error)),
@@ -171,6 +276,70 @@ impl TerminalApp {
                     panel
                         .browser
                         .update(&report.comparison, &report.checks, action);
+                }
+            }
+            Action::Policy(ticket, action) => {
+                if let Some(panel) = self
+                    .saved_folder_comparison
+                    .as_mut()
+                    .filter(|panel| panel.ticket == ticket)
+                    && let Some(Ok(report)) = &panel.report
+                {
+                    panel.policy.update(ticket, report, action, context);
+                }
+            }
+            Action::Live(ticket, action) => {
+                if let Some(panel) = self
+                    .saved_folder_comparison
+                    .as_mut()
+                    .filter(|panel| panel.ticket == ticket)
+                    && let Some(live) = &mut panel.live
+                    && let Some(result) = live.update(
+                        ticket,
+                        panel
+                            .report
+                            .as_ref()
+                            .and_then(|report| report.as_ref().ok()),
+                        action,
+                        &self.registry,
+                        context,
+                    )
+                {
+                    panel.set_report(result.report.clone());
+                    panel.policy.set_outcome(result.outcome.clone());
+                }
+            }
+            Action::OpenEditor(ticket) => {
+                if let Some(panel) = self
+                    .saved_folder_comparison
+                    .as_mut()
+                    .filter(|panel| panel.ticket == ticket)
+                {
+                    panel.open_editor();
+                }
+            }
+            Action::Editor(ticket, id, action) => {
+                let Some(panel) = self
+                    .saved_folder_comparison
+                    .as_mut()
+                    .filter(|panel| panel.ticket == ticket)
+                else {
+                    return;
+                };
+                let Some(editor) = panel.editor.as_mut().filter(|editor| editor.id == id) else {
+                    return;
+                };
+                if matches!(action, editor::Action::Back) && !editor.saving() {
+                    panel.editor = None;
+                } else if let Some(selection) = editor.update(ticket, action, context) {
+                    panel.editor = None;
+                    if let Some(Ok(report)) = &panel.report {
+                        panel
+                            .policy
+                            .apply_selection(ticket, report, selection, context);
+                    } else if let Some(live) = &mut panel.live {
+                        live.use_selection(selection);
+                    }
                 }
             }
             Action::Close(ticket)

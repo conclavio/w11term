@@ -1,6 +1,9 @@
 use super::scope::FolderComparisonScope;
 use super::*;
-use crate::sftp::text_preview::{PreviewLimit, read_local_bytes};
+use crate::sftp::{
+    folder_check::DeploymentPolicy,
+    text_preview::{PreviewLimit, read_local_bytes},
+};
 use std::{
     borrow::Cow,
     io::{self, Write},
@@ -8,6 +11,7 @@ use std::{
 
 const VERSION: u32 = 1;
 const SCOPED_VERSION: u32 = 2;
+const DEPLOYMENT_VERSION: u32 = 3;
 const LIMIT: PreviewLimit = PreviewLimit {
     bytes: 64 * 1024 * 1024,
     name: "Folder comparison report",
@@ -29,6 +33,7 @@ pub struct FolderReportEndpoint<'a> {
 
 pub struct FolderComparisonReport {
     pub comparison: FolderComparison,
+    pub deployment_policy: Option<DeploymentPolicy>,
     pub ssh: FolderReportEndpoint<'static>,
     pub reference_destination: Option<String>,
     pub current_destination: Option<String>,
@@ -41,6 +46,8 @@ struct Report<'a> {
     schema_version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     inventory_scope: Option<Cow<'a, FolderComparisonScope>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deployment_policy: Option<Cow<'a, DeploymentPolicy>>,
     ssh: FolderReportEndpoint<'a>,
     reference: Root<'a>,
     current: Root<'a>,
@@ -168,13 +175,34 @@ pub fn write_folder_comparison_report(
     checks: &BTreeMap<String, FolderFileCheck>,
     window_destinations: Option<(&str, &str)>,
 ) -> io::Result<()> {
+    let destinations = window_destinations.map_or((None, None), |(reference, current)| {
+        (Some(reference), Some(current))
+    });
+    write_report(file, endpoint, comparison, checks, destinations, None)
+}
+
+fn write_report(
+    file: impl Write,
+    endpoint: FolderReportEndpoint<'_>,
+    comparison: &FolderComparison,
+    checks: &BTreeMap<String, FolderFileCheck>,
+    (reference_destination, current_destination): (Option<&str>, Option<&str>),
+    deployment_policy: Option<&DeploymentPolicy>,
+) -> io::Result<()> {
+    if let Some(policy) = deployment_policy {
+        validate_deployment_policy(policy, comparison.inventory_scope.as_ref())
+            .map_err(io::Error::other)?;
+    }
     let report = Report {
-        schema_version: if comparison.inventory_scope.is_some() {
+        schema_version: if deployment_policy.is_some() {
+            DEPLOYMENT_VERSION
+        } else if comparison.inventory_scope.is_some() {
             SCOPED_VERSION
         } else {
             VERSION
         },
         inventory_scope: comparison.inventory_scope.as_ref().map(Cow::Borrowed),
+        deployment_policy: deployment_policy.map(Cow::Borrowed),
         ssh: endpoint,
         reference: Root {
             origin: match comparison.reference_origin {
@@ -187,13 +215,13 @@ pub fn write_folder_comparison_report(
                 .reference_saved_source
                 .as_ref()
                 .map(Cow::Borrowed),
-            ssh_destination: window_destinations.map(|(reference, _)| reference.into()),
+            ssh_destination: reference_destination.map(Into::into),
         },
         current: Root {
             origin: "remote".into(),
             path: comparison.current_root.as_str().into(),
             saved_source: None,
-            ssh_destination: window_destinations.map(|(_, current)| current.into()),
+            ssh_destination: current_destination.map(Into::into),
         },
         counts: Counts {
             reference_only: comparison.reference_only,
@@ -247,6 +275,24 @@ pub fn write_folder_comparison_report(
 }
 
 impl FolderComparisonReport {
+    pub fn write(&self, file: impl Write) -> io::Result<()> {
+        write_report(
+            file,
+            FolderReportEndpoint {
+                host: self.ssh.host.as_ref().into(),
+                user: self.ssh.user.as_ref().into(),
+                port: self.ssh.port,
+            },
+            &self.comparison,
+            &self.checks,
+            (
+                self.reference_destination.as_deref(),
+                self.current_destination.as_deref(),
+            ),
+            self.deployment_policy.as_ref(),
+        )
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         let bytes = read_local_bytes(path, &LIMIT)?;
         let wire: Report<'static> =
@@ -258,25 +304,36 @@ impl FolderComparisonReport {
 impl Report<'static> {
     fn decode(self) -> Result<FolderComparisonReport> {
         ensure!(
-            matches!(self.schema_version, VERSION | SCOPED_VERSION),
+            matches!(
+                self.schema_version,
+                VERSION | SCOPED_VERSION | DEPLOYMENT_VERSION
+            ),
             "Unsupported folder comparison report version {}",
             self.schema_version
         );
         let inventory_scope = self.inventory_scope.map(Cow::into_owned);
+        let deployment_policy = self.deployment_policy.map(Cow::into_owned);
         ensure!(
             match self.schema_version {
-                VERSION => inventory_scope.is_none(),
-                _ =>
+                VERSION => inventory_scope.is_none() && deployment_policy.is_none(),
+                SCOPED_VERSION =>
                     self.matching_files.is_some()
-                        && inventory_scope
-                            .as_ref()
-                            .is_some_and(|scope| !scope.is_full()),
+                        && inventory_scope.is_some()
+                        && deployment_policy.is_none(),
+                _ => self.matching_files.is_some() && deployment_policy.is_some(),
             },
-            "Invalid inventory scope for folder comparison report version {}",
+            "Invalid scope or policy for folder comparison report version {}",
             self.schema_version
         );
         if let Some(scope) = &inventory_scope {
+            ensure!(
+                !scope.is_full(),
+                "A full inventory must omit its path scope"
+            );
             scope.validate()?;
+        }
+        if let Some(policy) = &deployment_policy {
+            validate_deployment_policy(policy, inventory_scope.as_ref())?;
         }
         ensure!(
             self.ssh.port > 0
@@ -459,6 +516,7 @@ impl Report<'static> {
         report.inventory_scope = inventory_scope;
         Ok(FolderComparisonReport {
             comparison: report,
+            deployment_policy,
             ssh: self.ssh,
             reference_destination: self.reference.ssh_destination.map(Cow::into_owned),
             current_destination: self.current.ssh_destination.map(Cow::into_owned),
@@ -466,6 +524,19 @@ impl Report<'static> {
             checks,
         })
     }
+}
+
+fn validate_deployment_policy(
+    policy: &DeploymentPolicy,
+    inventory_scope: Option<&FolderComparisonScope>,
+) -> Result<()> {
+    policy.validate()?;
+    let policy_scope = policy.criteria.inventory_scope();
+    ensure!(
+        inventory_scope.map_or_else(|| policy_scope.is_full(), |scope| scope == &policy_scope),
+        "Recorded deployment policy scope differs from the captured scope"
+    );
+    Ok(())
 }
 
 fn valid_label(text: &str, limit: usize) -> bool {
@@ -638,6 +709,44 @@ mod tests {
                 .to_string()
                 .contains("64 MiB")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn deployment_schema_requires_the_policy_and_its_exact_capture_scope() -> Result<()> {
+        let decode = |document: &Value| -> Result<FolderComparisonReport> {
+            serde_json::from_value::<Report<'static>>(document.clone())?.decode()
+        };
+        let mut document: Value = serde_json::from_slice(&encoded()?)?;
+        document["schema_version"] = json!(3);
+        assert!(decode(&document).is_err());
+        document["deployment_policy"] = json!({
+            "name": "approved.json",
+            "criteria": {"max_changed_paths": 2}
+        });
+        let report = decode(&document)?;
+        assert!(report.comparison.inventory_scope.is_none());
+        let policy = report.deployment_policy.as_ref().unwrap();
+        assert_eq!(policy.name(), "approved.json");
+        assert_eq!(policy.criteria.max_changed_paths, 2);
+
+        let mut bytes = Vec::new();
+        report.write(&mut bytes)?;
+        let round_trip: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(round_trip["schema_version"], 3);
+        assert_eq!(
+            round_trip["deployment_policy"]["criteria"]["max_changed_paths"],
+            2
+        );
+
+        document["deployment_policy"]["criteria"]["path_prefixes"] = json!(["Changed"]);
+        let Err(error) = decode(&document) else {
+            panic!("accepted a policy for a different scope")
+        };
+        assert!(error.to_string().contains("policy scope differs"));
+        document["deployment_policy"]["criteria"]["path_prefixes"] = json!([]);
+        document["schema_version"] = json!(1);
+        assert!(decode(&document).is_err());
         Ok(())
     }
 }

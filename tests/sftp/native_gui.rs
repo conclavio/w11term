@@ -3362,6 +3362,13 @@ async fn native_cli_opens_saved_ssh_groups_without_switching_tabs() {
         else {
             unreachable!()
         };
+        let deployment = root.path().join("deployment");
+        fs::create_dir(&deployment).unwrap();
+        fs::write(
+            deployment.join("verify.txt"),
+            if name == "West" { b"old" } else { b"new" },
+        )
+        .unwrap();
         fs::write(
             root.path().join("copy-history.vt"),
             b"\x1b]133;A\x07ready$ \x1b]133;B\x07",
@@ -6431,15 +6438,18 @@ async fn native_sftp_saved_folder_baseline_checks_a_later_deployment() {
                 "keep.txt",
                 "removed.txt",
                 "type.txt",
+                "config.txt",
             ],
         ),
         (
             after_root.path(),
             vec![
                 "config.txt",
+                "config.txt",
                 "keep.txt",
                 "keep.txt",
                 "keep.txt",
+                "config.txt",
                 "config.txt",
                 "config.txt",
                 "config.txt",

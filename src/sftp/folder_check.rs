@@ -10,7 +10,7 @@ use std::{
 };
 
 mod policy;
-pub use policy::{Criteria, SourcePolicy, open_policy, write_policy};
+pub use policy::{Criteria, DeploymentPolicy, SourcePolicy, open_policy, write_policy};
 
 #[derive(Default)]
 struct Evidence<'a> {
@@ -19,8 +19,8 @@ struct Evidence<'a> {
 }
 
 #[derive(Serialize)]
-struct ChangedPath<'a> {
-    path: &'a str,
+pub struct ChangedPath<'a> {
+    pub path: &'a str,
     metadata_change: Option<&'static str>,
     sha256: Option<&'a VerifiedFolderFile>,
 }
@@ -47,7 +47,7 @@ impl<'a> Evidence<'a> {
 
 #[derive(Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum RequiredSha256 {
+pub enum RequiredSha256 {
     Match,
     Mismatch,
     Unavailable,
@@ -80,11 +80,11 @@ struct Source<'a> {
 }
 
 #[derive(Serialize)]
-struct SourceIssue<'a> {
-    side: &'static str,
-    field: &'static str,
-    expected: &'a str,
-    recorded: Option<String>,
+pub struct SourceIssue<'a> {
+    pub side: &'static str,
+    pub field: &'static str,
+    pub expected: &'a str,
+    pub recorded: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -96,17 +96,17 @@ pub struct CheckResult<'a> {
     reference: Source<'a>,
     current: Source<'a>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    source_issues: Vec<SourceIssue<'a>>,
+    pub source_issues: Vec<SourceIssue<'a>>,
     report_has_matching_file_rows: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     report_inventory_scope: Option<&'a FolderComparisonScope>,
-    scope_covered: bool,
-    observed_paths: usize,
-    changed_path_count: usize,
-    changed_paths: Vec<ChangedPath<'a>>,
-    needs_inspection_paths: Vec<&'a str>,
-    unobserved_path_prefixes: BTreeSet<&'a str>,
-    required_sha256: BTreeMap<&'a str, RequiredSha256>,
+    pub scope_covered: bool,
+    pub observed_paths: usize,
+    pub changed_path_count: usize,
+    pub changed_paths: Vec<ChangedPath<'a>>,
+    pub needs_inspection_paths: Vec<&'a str>,
+    pub unobserved_path_prefixes: BTreeSet<&'a str>,
+    pub required_sha256: BTreeMap<&'a str, RequiredSha256>,
 }
 
 pub fn evaluate<'a>(report: &'a FolderComparisonReport, criteria: &'a Criteria) -> CheckResult<'a> {
@@ -240,6 +240,15 @@ fn observed_sources(report: &FolderComparisonReport) -> (Source<'_>, Source<'_>)
             ssh_destination: report.current_destination.clone().or(Some(endpoint)),
         },
     )
+}
+
+pub fn recorded_sources(report: &FolderComparisonReport) -> (SourcePolicy, SourcePolicy) {
+    let (reference, current) = observed_sources(report);
+    let expectation = |source: Source<'_>| SourcePolicy {
+        root: Some(source.path.into()),
+        destination: source.ssh_destination,
+    };
+    (expectation(reference), expectation(current))
 }
 
 fn check_sources<'a>(
