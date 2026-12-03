@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profilePath = Join-Path $State 'profiles.json'
@@ -15,6 +16,7 @@ $afterLabel = "$($after.user)@$($after.host):$($after.port)"
 $beforeWire = [IO.File]::ReadAllText((Join-Path $State 'before-wire'))
 $afterWire = [IO.File]::ReadAllText((Join-Path $State 'after-wire'))
 $beforeFile = [IO.File]::ReadAllText((Join-Path $State 'before-file'))
+$afterFile = [IO.File]::ReadAllText((Join-Path $State 'after-file'))
 
 function Click([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
@@ -80,6 +82,37 @@ try {
     Click 'config.txt'
     Invoke-SftpEntryAction ('Compare with window reference' + [char]0x2026)
     Wait-WindowDifference
+    if (Text-In 'Text differences' 'captured past the preview limit') {
+        throw 'The fixture did not exceed the preview line limit'
+    }
+    $afterBytes = [IO.File]::ReadAllBytes($afterFile)
+    $wireAtExport = [IO.File]::ReadAllText($afterWire)
+    $exported = Join-Path $State 'window differences.txt'
+    [IO.File]::WriteAllText($afterFile, 'changed on the second host')
+    try {
+        Click ('Save full differences' + [char]0x2026)
+        $dialog = Wait-OwnedDialog 'Save SFTP comparison as text'
+        Enter-OpenDialogPath $dialog $exported
+        $null = Wait-Until 'confirm the full comparison export' { [FixtureDialog]::ClickButton($dialog, 1) }
+        $null = Wait-Until 'the full comparison is saved and reported' {
+            $prefix = 'Saved comparison to '
+            foreach ($label in Get-NativeTextLabels) {
+                if ($label.StartsWith($prefix, [StringComparison]::Ordinal) -and
+                    [FixtureDialog]::SameFile($exported, $label.Substring($prefix.Length))) { return $true }
+            }
+        }
+    } finally {
+        [IO.File]::WriteAllBytes($afterFile, $afterBytes)
+    }
+    $report = [IO.File]::ReadAllText($exported)
+    $zone = Get-Content -LiteralPath $exported -Stream Zone.Identifier -Raw
+    if (!$report.Contains("Reference  $beforeLabel") -or !$report.Contains("Current preview  $afterLabel") -or
+        !$report.Contains('pinned on first host [CRLF]') -or !$report.Contains('live on second host [LF]') -or
+        !$report.Contains((('x' * 2300) + 'captured past the preview limit [LF]')) -or
+        $report.Contains('changed on the first host') -or $report.Contains('changed on the second host') -or
+        !$zone.Contains('ZoneId=3') -or [IO.File]::ReadAllText($afterWire) -cne $wireAtExport) {
+        throw 'The report did not preserve the full captured comparison and its source labels'
+    }
     Click 'Return to preview'
     $null = Wait-Until 'the directly compared file is still available as a preview' {
         Text-In 'File contents' 'live on second host'

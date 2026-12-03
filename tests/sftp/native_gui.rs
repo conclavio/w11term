@@ -4964,9 +4964,13 @@ async fn native_sftp_window_reference_compares_two_ssh_panes() {
         .join("shell directory")
         .join("config.txt");
     let after_file = after_root.path().join("shell directory").join("config.txt");
+    let current = format!(
+        "header\r\nlive on second host\n{}captured past the preview limit\n",
+        "x".repeat(2300)
+    );
     for (path, contents) in [
         (&before_file, "header\r\npinned on first host\r\n"),
-        (&after_file, "header\r\nlive on second host\n"),
+        (&after_file, current.as_str()),
     ] {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, contents).unwrap();
@@ -4986,16 +4990,14 @@ async fn native_sftp_window_reference_compares_two_ssh_panes() {
     .unwrap();
     for (name, path) in [
         ("before-file", &before_file),
+        ("after-file", &after_file),
         ("before-wire", &before_wire),
         ("after-wire", &after_wire),
     ] {
         fs::write(state.path().join(name), path.to_str().unwrap()).unwrap();
     }
     drive_gui("sftp-window-reference-ui.ps1", state.path());
-    assert_eq!(
-        fs::read(after_file).unwrap(),
-        b"header\r\nlive on second host\n"
-    );
+    assert_eq!(fs::read(after_file).unwrap(), current.as_bytes());
     for (path, reads) in [(before_wire, 1), (after_wire, 3)] {
         let trace = fs::read_to_string(path).unwrap();
         assert_eq!(

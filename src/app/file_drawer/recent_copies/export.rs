@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::text_diff::write_file_changes;
-use std::io::{BufWriter, Write};
+use std::io::Write;
 
 pub(super) struct Report {
     remote: String,
@@ -40,16 +40,10 @@ impl Report {
     }
 
     pub(super) fn save(&self, owner: usize) -> Result<Option<PathBuf>> {
-        let Some(file) = file_picker::pick(owner, file_picker::Purpose::SaveEditorComparison)?
-        else {
-            return Ok(None);
-        };
-        w11term::sftp::export_editor_file(&file.path, |output| self.write(output))?;
-        Ok(Some(file.path))
+        comparison_export::save(owner, |output| self.write(output))
     }
 
-    fn write(&self, output: &mut std::fs::File) -> Result<()> {
-        let mut output = BufWriter::new(output);
+    fn write(&self, output: &mut dyn Write) -> Result<()> {
         writeln!(output, "SFTP comparison\r\nFile: {:?}\r", self.remote)?;
         if let Some(origin) = &self.origin {
             writeln!(output, "SSH destination: {origin:?}\r")?;
@@ -92,8 +86,7 @@ impl Report {
             writeln!(output, "Matching deployment: {:?}\r", entry.label)?;
         }
         writeln!(output, "\r")?;
-        write_file_changes(&mut output, before, after)?;
-        output.flush()?;
+        write_file_changes(output, before, after)?;
         Ok(())
     }
 }

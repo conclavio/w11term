@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::{
     log_text::TimestampFormat,
-    text_diff::{Difference, Edit},
+    text_diff::{Difference, Edit, write_file_changes},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::borrow::Cow;
@@ -229,8 +229,23 @@ pub struct WindowReference {
 }
 
 enum ComparisonFiles {
-    Local(String),
+    Local { name: String, remote: String },
     Remote { reference: String, current: String },
+}
+
+impl ComparisonFiles {
+    fn labels(&self) -> (String, String) {
+        match self {
+            Self::Local { name, remote } => (
+                format!("Remote preview  {remote}"),
+                format!("Local file  {name}"),
+            ),
+            Self::Remote { reference, current } => (
+                format!("Reference  {reference}"),
+                format!("Current preview  {current}"),
+            ),
+        }
+    }
 }
 
 struct Comparison {
@@ -238,12 +253,35 @@ struct Comparison {
     files: ComparisonFiles,
     result: Option<Result<ComparisonOutput, String>>,
     cancel: TransferCancel,
+    saving: bool,
+}
+
+pub struct ComparedText {
+    before: Arc<str>,
+    after: String,
+    difference: Difference,
+}
+
+impl ComparedText {
+    fn new(before: Arc<str>, after: String) -> Arc<Self> {
+        Arc::new(Self {
+            difference: Difference::compare_files(&before, &after),
+            before,
+            after,
+        })
+    }
 }
 
 #[derive(Clone)]
 pub enum ComparisonOutput {
     Checksum(String),
-    Text(Arc<Difference>),
+    Text(Arc<ComparedText>),
+}
+
+#[derive(Clone)]
+pub enum ExportAction {
+    Save(u64),
+    Finished(u64, Result<Option<PathBuf>, String>),
 }
 
 impl Drop for Comparison {
@@ -254,7 +292,7 @@ impl Drop for Comparison {
 
 impl Comparison {
     fn summary(&self, remote: &str) -> String {
-        let ComparisonFiles::Local(name) = &self.files else {
+        let ComparisonFiles::Local { name, .. } = &self.files else {
             return String::new();
         };
         match &self.result {
@@ -267,24 +305,21 @@ impl Comparison {
         }
     }
 
-    fn text_view(&self, remote: &str) -> View {
+    fn text_view(&self) -> View {
         let summary = |text: &str| {
             TextBlock::new()
                 .automation_id("sftp-text-comparison-status")
                 .text(text)
                 .text_wrapping(TextWrapping::Wrap)
         };
-        let (before, after, before_line, after_line, identical) = match &self.files {
-            ComparisonFiles::Local(name) => (
-                format!("Remote preview  {remote}"),
-                format!("Local file  {name}"),
+        let (before, after) = self.files.labels();
+        let (before_line, after_line, identical) = match &self.files {
+            ComparisonFiles::Local { .. } => (
                 "− Remote",
                 "+ Local",
                 "The local file matches the remote preview.",
             ),
-            ComparisonFiles::Remote { reference, current } => (
-                format!("Reference  {reference}"),
-                format!("Current preview  {current}"),
+            ComparisonFiles::Remote { .. } => (
                 "− Reference",
                 "+ Current",
                 "The current preview matches the reference.",
@@ -295,10 +330,11 @@ impl Comparison {
             Some(Err(error)) => {
                 summary(&format!("Could not compare the selected file. {error}")).into()
             }
-            Some(Ok(ComparisonOutput::Text(diff))) if diff.changes.is_empty() => {
+            Some(Ok(ComparisonOutput::Text(text))) if text.difference.changes.is_empty() => {
                 summary(identical).into()
             }
-            Some(Ok(ComparisonOutput::Text(diff))) => {
+            Some(Ok(ComparisonOutput::Text(comparison))) => {
+                let diff = &comparison.difference;
                 let mut text = String::new();
                 for change in &diff.changes {
                     let side = match change.edit {
@@ -526,7 +562,7 @@ impl EntryPreview {
                             .into()
                     }
                     Contents::Ready(_) if let Some(comparison) = text_compare => {
-                        comparison.text_view(self.target.name())
+                        comparison.text_view()
                     }
                     Contents::Ready(text) => {
                         let match_view = matches.filter(|_| !self.full_text).and_then(|hits| {
@@ -629,17 +665,40 @@ impl EntryPreview {
                             .content("Compare with local file…"),
                     ));
                 }
-                if text_compare.is_some() {
+                if let Some(comparison) = text_compare {
+                    let export: View =
+                        if matches!(comparison.result, Some(Ok(ComparisonOutput::Text(_)))) {
+                            let id = comparison.id;
+                            Button::new()
+                                .is_enabled(!picking && !comparison.saving)
+                                .on_click(context.callback(move |_| {
+                                    Message::Files(FileAction::PreviewComparisonExport(
+                                        pane,
+                                        generation,
+                                        serial,
+                                        ExportAction::Save(id),
+                                    ))
+                                }))
+                                .content("Save full differences…")
+                        } else {
+                            View::empty()
+                        };
                     fields.push(KeyedView::new(
-                        "return-to-preview",
-                        Button::new()
-                            .is_enabled(!picking)
-                            .on_click(context.callback(move |_| {
-                                Message::Files(FileAction::DismissComparison(
-                                    pane, generation, serial,
-                                ))
-                            }))
-                            .content("Return to preview"),
+                        "comparison-actions",
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(6.0)
+                            .children((
+                                Button::new()
+                                    .is_enabled(!picking)
+                                    .on_click(context.callback(move |_| {
+                                        Message::Files(FileAction::DismissComparison(
+                                            pane, generation, serial,
+                                        ))
+                                    }))
+                                    .content("Return to preview"),
+                                export,
+                            )),
                     ));
                 }
                 if let Some(tail) = &self.tail {
@@ -2065,9 +2124,7 @@ impl FileDrawer {
             context,
             move |cancel| {
                 ensure!(!cancel.is_cancelled(), "Text comparison cancelled");
-                Ok(ComparisonOutput::Text(Arc::new(Difference::compare_files(
-                    &before, &after,
-                ))))
+                Ok(ComparisonOutput::Text(ComparedText::new(before, after)))
             },
         );
     }
@@ -2086,20 +2143,23 @@ impl FileDrawer {
         else {
             return;
         };
-        let remote = (preview.kind == PreviewKind::Text).then(|| content.to_owned());
-        let files = ComparisonFiles::Local(
-            path.file_name()
+        let Ok(remote_path) = self.checked_target_path(&preview.target) else {
+            return;
+        };
+        let remote = (preview.kind == PreviewKind::Text).then(|| Arc::from(content));
+        let files = ComparisonFiles::Local {
+            name: path
+                .file_name()
                 .unwrap_or(path.as_os_str())
                 .to_string_lossy()
                 .into_owned(),
-        );
+            remote: remote_path,
+        };
         self.start_comparison(pane, serial, id, files, context, move |cancel| {
             if let Some(remote) = remote {
                 w11term::sftp::local_preview_text(&path, cancel).and_then(|local| {
                     ensure!(!cancel.is_cancelled(), "Text comparison cancelled");
-                    Ok(ComparisonOutput::Text(Arc::new(Difference::compare_files(
-                        &remote, &local,
-                    ))))
+                    Ok(ComparisonOutput::Text(ComparedText::new(remote, local)))
                 })
             } else {
                 w11term::sftp::local_sha256(&path, cancel).map(ComparisonOutput::Checksum)
@@ -2124,6 +2184,7 @@ impl FileDrawer {
             files,
             result: None,
             cancel: cancel.clone(),
+            saving: false,
         });
         preview.status = None;
         preview.view.take();
@@ -2160,6 +2221,88 @@ impl FileDrawer {
             && comparison.result.is_none()
         {
             comparison.result = Some(result);
+            preview.view.take();
+        }
+    }
+
+    pub(super) fn save_preview_comparison(
+        &mut self,
+        pane: u64,
+        serial: u64,
+        id: u64,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        if self.picking.is_some() {
+            return;
+        }
+        let Some(preview) = self
+            .preview
+            .as_mut()
+            .filter(|preview| preview.serial == serial)
+        else {
+            return;
+        };
+        let Some(comparison) = preview
+            .comparison
+            .as_mut()
+            .filter(|comparison| comparison.id == id && !comparison.saving)
+        else {
+            return;
+        };
+        let Some(Ok(ComparisonOutput::Text(text))) = &comparison.result else {
+            return;
+        };
+        let text = text.clone();
+        let (before, after) = comparison.files.labels();
+        let owner = crate::input::window().map(|window| window.0 as usize);
+        comparison.saving = true;
+        preview.status = Some("Saving the comparison…".into());
+        preview.view.take();
+        let generation = self.generation;
+        let ready = move |result| {
+            Message::Files(FileAction::PreviewComparisonExport(
+                pane,
+                generation,
+                serial,
+                ExportAction::Finished(id, result),
+            ))
+        };
+        context.spawn_background_with_rejection(
+            move |_| {
+                let save = owner.context("The window is unavailable").and_then(|owner| {
+                    comparison_export::save(owner, |output| {
+                        writeln!(output, "SFTP comparison\r\nRemoved lines: {before:?}\r\nAdded lines: {after:?}\r\n\r")?;
+                        write_file_changes(output, &text.before, &text.after)?;
+                        Ok(())
+                    })
+                });
+                ready(save.map_err(|error| format!("{error:#}")))
+            },
+            ready(Err("The comparison writer is unavailable.".into())),
+        );
+    }
+
+    pub(super) fn finish_preview_comparison_export(
+        &mut self,
+        serial: u64,
+        id: u64,
+        result: Result<Option<PathBuf>, String>,
+    ) {
+        if let Some(preview) = self
+            .preview
+            .as_mut()
+            .filter(|preview| preview.serial == serial)
+            && let Some(comparison) = preview
+                .comparison
+                .as_mut()
+                .filter(|comparison| comparison.id == id && comparison.saving)
+        {
+            comparison.saving = false;
+            preview.status = match result {
+                Ok(Some(path)) => Some(format!("Saved comparison to {}", path.display())),
+                Ok(None) => None,
+                Err(error) => Some(format!("Could not save the comparison. {error}")),
+            };
             preview.view.take();
         }
     }
@@ -2369,9 +2512,13 @@ mod tests {
         let cancel = TransferCancel::default();
         files.preview.as_mut().unwrap().comparison = Some(Comparison {
             id: 17,
-            files: ComparisonFiles::Local("local.bin".into()),
+            files: ComparisonFiles::Local {
+                name: "local.bin".into(),
+                remote: "/remote.bin".into(),
+            },
             result: None,
             cancel: cancel.clone(),
+            saving: false,
         });
 
         files.finish_comparison(
@@ -2402,9 +2549,13 @@ mod tests {
         assert!(files.can_compare_local(serial));
         let task = |id| Comparison {
             id,
-            files: ComparisonFiles::Local("local.txt".into()),
+            files: ComparisonFiles::Local {
+                name: "local.txt".into(),
+                remote: "/remote.txt".into(),
+            },
             result: None,
             cancel: TransferCancel::default(),
+            saving: false,
         };
         let old = task(20);
         let cancel = old.cancel.clone();
@@ -2419,10 +2570,10 @@ mod tests {
         files.finish_comparison(
             serial,
             21,
-            Ok(ComparisonOutput::Text(Arc::new(Difference::compare_files(
-                "remote text\n",
-                "new local\n",
-            )))),
+            Ok(ComparisonOutput::Text(ComparedText::new(
+                Arc::from("remote text\n"),
+                "new local\n".into(),
+            ))),
         );
         assert!(!files.preview.as_ref().unwrap().comparing());
         files.dismiss_comparison(serial);

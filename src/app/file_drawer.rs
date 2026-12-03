@@ -20,6 +20,7 @@ use w11term::sftp::{
 };
 
 mod bookmarks;
+mod comparison_export;
 mod destination;
 mod downloads;
 mod editor;
@@ -179,6 +180,7 @@ pub enum FileAction {
         Result<preview::ComparisonOutput, String>,
     ),
     DismissComparison(u64, u64, u64),
+    PreviewComparisonExport(u64, u64, u64, preview::ExportAction),
     TextReference(u64, u64, preview::ReferenceAction),
     UseDotfilePreview(u64, u64, u64),
     Permissions(u64, u64, u64, preview::PermissionsAction),
@@ -3649,6 +3651,7 @@ impl TerminalApp {
             | VerifyChecksum(id, ..)
             | ComparisonReady(id, ..)
             | DismissComparison(id, ..)
+            | PreviewComparisonExport(id, ..)
             | TextReference(id, ..)
             | UseDotfilePreview(id, ..)
             | Permissions(id, ..)
@@ -3760,6 +3763,7 @@ impl TerminalApp {
             Tick(_)
                 | Picked(..)
                 | ComparisonReady(..)
+                | PreviewComparisonExport(_, _, _, preview::ExportAction::Finished(..))
                 | EditorWorkReady(..)
                 | PreviewSnapshotSaved(..)
                 | RecentCopies(
@@ -4389,6 +4393,19 @@ impl TerminalApp {
                 LinkTargetListed(_, _, serial, result) => files.accept_link_target(serial, result),
                 ComparisonReady(_, _, serial, id, result) => {
                     files.finish_comparison(serial, id, result);
+                }
+                PreviewComparisonExport(_, generation, serial, action) => {
+                    if generation == files.generation {
+                        match action {
+                            preview::ExportAction::Save(id) if may_open_dialog => {
+                                files.save_preview_comparison(pane, serial, id, context);
+                            }
+                            preview::ExportAction::Finished(id, result) => {
+                                files.finish_preview_comparison_export(serial, id, result);
+                            }
+                            preview::ExportAction::Save(..) => {}
+                        }
+                    }
                 }
                 DismissComparison(_, generation, serial) => {
                     if may_open_dialog && generation == files.generation {
