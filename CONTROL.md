@@ -1319,6 +1319,8 @@ Direct pipe clients send
 
 Export a folder comparison with **Save comparison as JSON…** in Files or capture one with [`compare-sftp-folders`](#capture-a-live-sftp-folder-comparison). Run a check against that file from Windows PowerShell or another shell. The command reads the captured report offline.
 
+In the app, open **Open saved folder comparison…** from the command palette and choose **Check policy…** in the report. Select a policy created with [`save-sftp-folder-check-policy`](#reuse-a-folder-comparison-policy). The viewer shows whether the policy passed, exceeded its limits, or had inconclusive evidence. Use **Show policy findings** to inspect changed paths, missing evidence, source expectations, or SHA-256 results. The comparison and check use the saved files locally.
+
 ```powershell
 w11term-cli check-sftp-folder-comparison .\comparison.json --path-prefix config --exclude-path-prefix config/generated --require-matching-sha256 config/service.toml
 ```

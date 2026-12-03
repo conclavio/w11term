@@ -28,6 +28,7 @@ pub(super) enum Purpose {
     SaveEditorCopy(String),
     SaveEditorComparison,
     OpenFolderComparisonReport,
+    OpenFolderCheckPolicy,
     FileComparisonArchive {
         save: bool,
     },
@@ -357,6 +358,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::FileComparisonArchive { save: false }
                 | Purpose::FolderReferenceArchive { save: false }
                 | Purpose::OpenFolderComparisonReport
+                | Purpose::OpenFolderCheckPolicy
                 | Purpose::OpenRecording
                 | Purpose::OpenDiagnostic { .. }
                 | Purpose::OpenLogTimelineSources(_)
@@ -1233,11 +1235,21 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE | FOS_DONTADDTORECENT;
                 None
             }
-            Purpose::OpenFolderComparisonReport => {
+            purpose @ (Purpose::OpenFolderComparisonReport | Purpose::OpenFolderCheckPolicy) => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-                dialog.SetTitle(w!("Open saved folder comparison"))?;
+                let (title, filter) = match purpose {
+                    Purpose::OpenFolderCheckPolicy => (
+                        w!("Open folder check policy"),
+                        w!("Folder check policies (*.json)"),
+                    ),
+                    _ => (
+                        w!("Open saved folder comparison"),
+                        w!("Folder comparison reports (*.json)"),
+                    ),
+                };
+                dialog.SetTitle(title)?;
                 dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
-                    pszName: w!("Folder comparison reports (*.json)"),
+                    pszName: filter,
                     pszSpec: w!("*.json"),
                 }])?;
                 options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;

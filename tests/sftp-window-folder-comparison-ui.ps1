@@ -222,6 +222,13 @@ function Wait-SavedCheck {
     }
 }
 
+function Check-SavedFolderPolicy([string]$Path) {
+    Click ('Check policy' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Open folder check policy'
+    Enter-OpenDialogPath $dialog $Path
+    $null = Wait-Until 'choose the saved policy' { [FixtureDialog]::ClickButton($dialog, 1) }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--demo','--profiles',('"' + $profilePath + '"')) -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $State 'offline-gui.log')
 try {
     $window = Wait-InputWindow
@@ -241,8 +248,62 @@ try {
         (Find-Element 'Compare contents of config.txt' $button) -or (Find-Element 'Compare again' $button)) {
         throw 'The saved report exposed a live folder action'
     }
+    $stablePolicy = Join-Path $State 'stable policy.json'
+    $digestPolicy = Join-Path $State 'digest policy.json'
+    $null = & $Cli save-sftp-folder-check-policy --path-prefix stable.txt --output-file $stablePolicy
+    if ($LASTEXITCODE -ne 0) { throw 'Could not save the stable-path policy' }
+    $null = & $Cli save-sftp-folder-check-policy --path-prefix config.txt --max-changed-paths 1 --require-matching-sha256 config.txt --output-file $digestPolicy
+    if ($LASTEXITCODE -ne 0) { throw 'Could not save the required-digest policy' }
+    Check-SavedFolderPolicy $stablePolicy
+    $null = Wait-Until 'the report passes the stable-path policy' {
+        (Get-NativeTextLabels) -like 'Policy passed*stable policy.json'
+    }
+    Check-SavedFolderPolicy $digestPolicy
+    $null = Wait-Until 'the required digest fails within the allowed change count' {
+        (Get-NativeTextLabels) -like 'Policy exceeded*digest policy.json'
+    }
+    Click 'Show policy findings'
+    $null = Wait-Until 'the saved SHA-256 mismatch identifies the file' {
+        (Get-NativeTextLabels) -like 'SHA-256 differs*config.txt'
+    }
+    Click 'Back to folder comparison'
+    $badPolicy = Join-Path $State 'invalid policy.json'
+    [IO.File]::WriteAllText($badPolicy, '{}')
+    Check-SavedFolderPolicy $badPolicy
+    $null = Wait-Until 'an invalid policy reports the error and preserves the latest evaluation' {
+        $labels = Get-NativeTextLabels
+        ($labels -like 'Could not check the folder policy.*') -and
+            ($labels -like 'Policy exceeded*digest policy.json')
+    }
     Click 'Close saved report'
     $null = Wait-Until 'the saved folder view closed' { !(Find-Element 'Close saved report' $button) }
+
+    $scoped = Join-Path $State 'scoped folder comparison.json'
+    $scopeReport = [IO.File]::ReadAllText($exported) | ConvertFrom-Json
+    $scopeReport.schema_version = 2
+    $scopeReport | Add-Member -NotePropertyName inventory_scope -NotePropertyValue @{
+        path_prefixes = @('stable.txt'); exclude_path_prefixes = @()
+    }
+    $scopeReport.differences = @()
+    $scopeReport.matching_files = @($scopeReport.matching_files | Where-Object path -ceq 'stable.txt')
+    $scopeReport.file_verifications = @()
+    foreach ($property in $scopeReport.counts.PSObject.Properties) { $property.Value = 0 }
+    $scopeReport.counts.matching = 1
+    [IO.File]::WriteAllText($scoped, ($scopeReport | ConvertTo-Json -Depth 12))
+    $fullPolicy = Join-Path $State 'whole folder policy.json'
+    $null = & $Cli save-sftp-folder-check-policy --output-file $fullPolicy
+    if ($LASTEXITCODE -ne 0) { throw 'Could not save the full-folder policy' }
+    Open-SavedFolderComparison $scoped
+    Check-SavedFolderPolicy $fullPolicy
+    $null = Wait-Until 'a scoped report cannot prove the whole-folder policy' {
+        (Get-NativeTextLabels) -like 'Policy inconclusive*whole folder policy.json'
+    }
+    Click 'Show policy findings'
+    $null = Wait-Until 'the findings explain the missing coverage' {
+        (Get-NativeTextLabels) -like 'The policy extends beyond the saved report*scope.'
+    }
+    Click 'Close saved report'
+    $null = Wait-Until 'the scoped report closed' { !(Find-Element 'Close saved report' $button) }
 
     $legacy = Join-Path $State 'earlier folder comparison.json'
     $report.PSObject.Properties.Remove('matching_files')

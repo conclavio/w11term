@@ -2,6 +2,8 @@ use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 use w11term::{diagnostic_text::ssh_endpoint, sftp::FolderComparisonReport};
 
+mod policy;
+
 static NEXT_REPORT: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone)]
@@ -9,6 +11,7 @@ pub enum Action {
     Open,
     Loaded(u64, Result<Option<Arc<FolderComparisonReport>>, String>),
     Browse(u64, comparison::Action),
+    Policy(u64, policy::Action),
     Close(u64),
 }
 
@@ -16,6 +19,7 @@ pub(in crate::app) struct Panel {
     ticket: u64,
     report: Option<Result<Arc<FolderComparisonReport>, String>>,
     browser: comparison::Browser,
+    policy: policy::Checker,
     closed: Callback<ContentDialogResult>,
 }
 
@@ -41,15 +45,18 @@ impl Panel {
                 comparison.reference_root,
             ),
         };
-        let mut rows = vec![KeyedView::new(
-            "current-folder",
-            TextBlock::new()
-                .text(format!(
-                    "Current folder  {current} · {}",
-                    comparison.current_root
-                ))
-                .text_wrapping(TextWrapping::Wrap),
-        )];
+        let mut rows = vec![
+            KeyedView::new("policy-checker", self.policy.controls(self.ticket, context)),
+            KeyedView::new(
+                "current-folder",
+                TextBlock::new()
+                    .text(format!(
+                        "Current folder  {current} · {}",
+                        comparison.current_root
+                    ))
+                    .text_wrapping(TextWrapping::Wrap),
+            ),
+        ];
         if !report.has_matching_file_rows && comparison.matching > 0 {
             rows.push(KeyedView::new(
                 "earlier-format",
@@ -82,6 +89,7 @@ impl Panel {
 
     pub(in crate::app) fn dialog(&self, context: &ViewContext<TerminalApp>) -> Option<View> {
         let body = match self.report.as_ref()? {
+            Ok(_) if self.policy.showing_findings() => self.policy.findings(self.ticket, context),
             Ok(report) => self.report_view(report, context),
             Err(error) => TextBlock::new()
                 .text(format!(
@@ -114,6 +122,7 @@ impl TerminalApp {
                     ticket,
                     report: None,
                     browser: comparison::Browser::default(),
+                    policy: policy::Checker::default(),
                     // WinUI keeps the original Closed subscription while the dialog is open.
                     closed: context
                         .sender()
@@ -171,6 +180,16 @@ impl TerminalApp {
                     panel
                         .browser
                         .update(&report.comparison, &report.checks, action);
+                }
+            }
+            Action::Policy(ticket, action) => {
+                if let Some(panel) = self
+                    .saved_folder_comparison
+                    .as_mut()
+                    .filter(|panel| panel.ticket == ticket)
+                    && let Some(Ok(report)) = &panel.report
+                {
+                    panel.policy.update(ticket, report, action, context);
                 }
             }
             Action::Close(ticket)
