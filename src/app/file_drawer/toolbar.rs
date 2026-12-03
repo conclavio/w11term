@@ -82,10 +82,14 @@ impl FileDrawer {
         ssh: &SshOptions,
         profile: Option<&str>,
         selected: Option<ListedEntry>,
-        layout: DrawerLayout,
+        viewport: DrawerViewport<'_>,
         context: &ViewContext<TerminalApp>,
     ) -> View {
         use FileAction::*;
+        let DrawerViewport {
+            layout,
+            window_reference,
+        } = viewport;
         let folder = self.directory.as_deref().unwrap_or(".");
         let ready = !self.busy();
         let writable = ready && self.directory.is_some();
@@ -174,7 +178,7 @@ impl FileDrawer {
                     ),
                 ),
                 download,
-                self.selected_entry_menu(pane, selected.as_ref(), context),
+                self.selected_entry_menu(pane, selected.as_ref(), window_reference, context),
                 self.folder_menu(pane, profile, folder, context),
             ));
         let commands = if layout.content_width() >= SINGLE_ROW_WIDTH {

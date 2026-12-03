@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::{
     collections::{BTreeSet, VecDeque},
     path::{Path, PathBuf},
+    sync::Weak,
 };
 use tokio::sync::{oneshot, watch};
 use w11term::control::SftpCancelState;
@@ -294,7 +295,14 @@ struct CachedPanel {
     profile: Option<String>,
     shell_ready: bool,
     layout: DrawerLayout,
+    window_reference: Option<Weak<WindowReference>>,
     view: View,
+}
+
+#[derive(Clone, Copy)]
+struct DrawerViewport<'a> {
+    layout: DrawerLayout,
+    window_reference: Option<&'a Arc<WindowReference>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -693,7 +701,7 @@ enum Step {
     IdentifyDelete(ListedEntry),
     Preview(u64),
     Log(u64),
-    CompareReference(u64, u64),
+    CompareReference(u64, preview::ComparisonReference),
     OpenLinkTarget(u64),
     FolderReport(u64),
     RevealCompared(u64, u64),
@@ -2381,13 +2389,19 @@ impl FileDrawer {
         ssh: &SshOptions,
         profile: Option<&str>,
         shell_ready: bool,
-        layout: DrawerLayout,
+        viewport: DrawerViewport<'_>,
         context: &ViewContext<TerminalApp>,
     ) -> View {
+        let DrawerViewport {
+            layout,
+            window_reference,
+        } = viewport;
         if let Some(cached) = self.cached.borrow().as_ref().filter(|saved| {
             saved.profile.as_deref() == profile
                 && saved.shell_ready == shell_ready
                 && saved.layout == layout
+                && saved.window_reference.as_ref().map(Weak::as_ptr)
+                    == window_reference.map(Arc::as_ptr)
         }) {
             return cached.view.clone();
         }
@@ -2396,12 +2410,13 @@ impl FileDrawer {
                 profile: profile.map(str::to_owned),
                 shell_ready,
                 layout,
+                window_reference: window_reference.map(Arc::downgrade),
                 view: view.clone(),
             });
             view
         };
         if let Some(search) = &self.search {
-            return cache(search.view(self, pane, shell_ready, layout, profile, context));
+            return cache(search.view(self, pane, shell_ready, viewport, profile, context));
         }
         if let Some(list) = &self.bookmarks
             && Some(list.profile.as_str()) == profile
@@ -2446,11 +2461,12 @@ impl FileDrawer {
             ssh,
             profile,
             selected.map(|entry| listed(Some(entry))),
-            layout,
+            viewport,
             context,
         );
         let mut controls = Vec::new();
         controls.extend(self.reference_controls(pane, context));
+        controls.extend(self.window_reference_status(pane, window_reference, context));
         if let Some(reference) = &self.folder_reference {
             controls.push(
                 TextBlock::new()
@@ -3096,7 +3112,7 @@ impl FileDrawer {
             (Step::CompareReference(serial, reference), reply) => {
                 self.finish_preview(serial, reply);
                 if may_open_dialog {
-                    self.compare_reference(id, serial, reference, context);
+                    self.compare_requested_reference(id, serial, reference, context);
                 }
             }
             (Step::FolderReport(serial), reply) => self.finish_folder_report(serial, reply),
@@ -3561,7 +3577,10 @@ impl TerminalApp {
                             ssh,
                             bookmark_profile,
                             shell_ready,
-                            layout,
+                            DrawerViewport {
+                                layout,
+                                window_reference: self.window_file_reference.as_ref(),
+                            },
                             context,
                         )),
                 ),
@@ -4090,9 +4109,30 @@ impl TerminalApp {
                                         pane,
                                         serial,
                                         reference,
-                                        &BookmarkPeer::from_connection(&connection),
+                                        BookmarkPeer::from_connection(&connection)
+                                            .destination_label(),
                                         context,
                                     );
+                                }
+                            }
+                            preview::ReferenceAction::OpenWindow(target, expected) => {
+                                if let Some(reference) = self
+                                    .window_file_reference
+                                    .as_ref()
+                                    .filter(|reference| expected.as_ptr() == Arc::as_ptr(reference))
+                                    && let Some(connection) = session.ssh_connection_at(generation)
+                                {
+                                    files.open_reference_target(
+                                        pane,
+                                        target,
+                                        session,
+                                        preview::ComparisonReference::Window {
+                                            reference: reference.clone(),
+                                            endpoint: BookmarkPeer::from_connection(&connection)
+                                                .destination_label(),
+                                        },
+                                        context,
+                                    )?;
                                 }
                             }
                             preview::ReferenceAction::ClearWindow(expected) => {

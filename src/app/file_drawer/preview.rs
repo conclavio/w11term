@@ -205,7 +205,16 @@ pub enum ReferenceAction {
     Compare(u64, u64),
     SetWindow(u64),
     CompareWindow(u64, Weak<WindowReference>),
+    OpenWindow(FileTarget, Weak<WindowReference>),
     ClearWindow(Weak<WindowReference>),
+}
+
+pub(super) enum ComparisonReference {
+    Pane(u64),
+    Window {
+        reference: Arc<WindowReference>,
+        endpoint: String,
+    },
 }
 
 pub(super) struct TextReference {
@@ -1833,6 +1842,40 @@ impl FileDrawer {
         )
     }
 
+    pub(super) fn window_reference_status(
+        &self,
+        pane: u64,
+        reference: Option<&Arc<WindowReference>>,
+        context: &ViewContext<TerminalApp>,
+    ) -> Option<View> {
+        let reference = reference?;
+        let expected = Arc::downgrade(reference);
+        let generation = self.generation;
+        Some(
+            Grid::new()
+                .columns([GridLength::Star(1.0), GridLength::Auto])
+                .column_spacing(6.0)
+                .children((
+                    TextBlock::new()
+                        .automation_id("sftp-window-reference")
+                        .text(format!("Window reference  {}", reference.label))
+                        .text_wrapping(TextWrapping::Wrap),
+                    Button::new()
+                        .grid_column(1)
+                        .automation_name("Clear window reference")
+                        .is_enabled(!self.busy())
+                        .on_click(context.callback(move |_| {
+                            Message::Files(FileAction::TextReference(
+                                pane,
+                                generation,
+                                ReferenceAction::ClearWindow(expected.clone()),
+                            ))
+                        }))
+                        .content("Clear"),
+                )),
+        )
+    }
+
     fn set_reference(&mut self, serial: u64) {
         let Some((preview, text)) = self
             .ready_preview(serial)
@@ -1874,23 +1917,60 @@ impl FileDrawer {
                 self.compare_reference(pane, serial, id, context);
             }
             ReferenceAction::Open(target, id) if self.reference_id() == Some(id) => {
-                let (serial, operation) = self.begin_preview(target, PreviewKind::Text)?;
-                if let Err(error) = self.job(
+                self.open_reference_target(
                     pane,
+                    target,
                     session,
-                    operation,
-                    Step::CompareReference(serial, id),
+                    ComparisonReference::Pane(id),
                     context,
-                ) {
-                    self.finish_preview(serial, Err(format!("{error:#}")));
-                }
+                )?;
             }
             ReferenceAction::Open(..)
             | ReferenceAction::SetWindow(..)
             | ReferenceAction::CompareWindow(..)
+            | ReferenceAction::OpenWindow(..)
             | ReferenceAction::ClearWindow(..) => {}
         }
         Ok(())
+    }
+
+    pub(super) fn open_reference_target(
+        &mut self,
+        pane: u64,
+        target: FileTarget,
+        session: &Session,
+        reference: ComparisonReference,
+        context: &ComponentContext<TerminalApp>,
+    ) -> Result<()> {
+        let (serial, operation) = self.begin_preview(target, PreviewKind::Text)?;
+        if let Err(error) = self.job(
+            pane,
+            session,
+            operation,
+            Step::CompareReference(serial, reference),
+            context,
+        ) {
+            self.finish_preview(serial, Err(format!("{error:#}")));
+        }
+        Ok(())
+    }
+
+    pub(super) fn compare_requested_reference(
+        &mut self,
+        pane: u64,
+        serial: u64,
+        reference: ComparisonReference,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        match reference {
+            ComparisonReference::Pane(id) => self.compare_reference(pane, serial, id, context),
+            ComparisonReference::Window {
+                reference,
+                endpoint,
+            } => {
+                self.compare_window_reference(pane, serial, &reference, endpoint, context);
+            }
+        }
     }
 
     pub(super) fn compare_reference(
@@ -1937,7 +2017,7 @@ impl FileDrawer {
         pane: u64,
         serial: u64,
         before: &WindowReference,
-        peer: &BookmarkPeer,
+        endpoint: String,
         context: &ComponentContext<TerminalApp>,
     ) {
         self.compare_captured_reference(
@@ -1945,7 +2025,7 @@ impl FileDrawer {
             serial,
             before.label.clone(),
             before.text.clone(),
-            Some(peer.destination_label()),
+            Some(endpoint),
             context,
         );
     }

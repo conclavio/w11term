@@ -8,6 +8,7 @@ impl FileDrawer {
         &self,
         pane: u64,
         entry: Option<&ListedEntry>,
+        window_reference: Option<&Arc<WindowReference>>,
         context: &ViewContext<TerminalApp>,
     ) -> View {
         use FileAction::*;
@@ -79,6 +80,18 @@ impl FileDrawer {
                         pane,
                         generation,
                         preview::ReferenceAction::Open(target(), reference),
+                    ),
+                ));
+            }
+            if let Some(reference) = window_reference {
+                items.push(menu.item(
+                    "compare-window",
+                    "Compare with window reference…",
+                    writable && generation != 0,
+                    TextReference(
+                        pane,
+                        generation,
+                        preview::ReferenceAction::OpenWindow(target(), Arc::downgrade(reference)),
                     ),
                 ));
             }

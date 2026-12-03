@@ -37,6 +37,26 @@ function Open-FilePreview([string]$ExpectedLine) {
     $null = Wait-Until "file preview contains '$ExpectedLine'" { Text-In 'File contents' $ExpectedLine }
 }
 
+function Wait-WindowDifference {
+    $null = Wait-Until 'the comparison identifies both captured files and their distinct SSH destinations' {
+        $labels = Get-NativeTextLabels
+        ($labels -like "Reference  $beforeLabel* /shell directory/config.txt") -and
+            ($labels -like "Current preview  $afterLabel* /shell directory/config.txt") -and
+            (Text-In 'Text differences' 'pinned on first host') -and
+            (Text-In 'Text differences' 'live on second host') -and
+            !(Text-In 'Text differences' 'changed on the first host')
+    }
+}
+
+function Wait-PinnedReference {
+    $null = Wait-Until 'the Files drawer identifies the pinned window reference' {
+        foreach ($label in (Get-NativeTextLabels) -like "Window reference  $beforeLabel* /shell directory/config.txt") {
+            $item = Find-Element $label
+            if ($item -and $item.Current.AutomationId -eq 'sftp-window-reference') { return $true }
+        }
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profilePath + '"'),'--profile','reference-ssh') -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -50,35 +70,51 @@ try {
     }
     [IO.File]::WriteAllText($beforeFile, 'changed on the first host')
     Click 'Close preview'
+    Wait-PinnedReference
     $target = (Control @('open','--profile','comparison-ssh','--activate')).pane
     Wait-Focus $target
     $null = Control @('wait-for-text','--pane',"$target",'--timeout','15','src/trace.rs')
     $null = Control @('close-pane','--pane',"$source")
-    Open-FilePreview 'live on second host'
+    Run-Palette 'Open files here'
+    Wait-PinnedReference
+    Click 'config.txt'
+    Invoke-SftpEntryAction ('Compare with window reference' + [char]0x2026)
+    Wait-WindowDifference
+    Click 'Return to preview'
+    $null = Wait-Until 'the directly compared file is still available as a preview' {
+        Text-In 'File contents' 'live on second host'
+    }
     $beforeCapture = [IO.File]::ReadAllText($beforeWire)
     $afterCapture = [IO.File]::ReadAllText($afterWire)
     Click 'Compare with window reference'
-    $null = Wait-Until 'the comparison identifies both captured files and their distinct SSH destinations' {
-        $labels = Get-NativeTextLabels
-        ($labels -like "Reference  $beforeLabel* /shell directory/config.txt") -and
-            ($labels -like "Current preview  $afterLabel* /shell directory/config.txt") -and
-            (Text-In 'Text differences' 'pinned on first host') -and
-            (Text-In 'Text differences' 'live on second host') -and
-            !(Text-In 'Text differences' 'changed on the first host')
-    }
+    Wait-WindowDifference
     if ([IO.File]::ReadAllText($beforeWire) -cne $beforeCapture -or
         [IO.File]::ReadAllText($afterWire) -cne $afterCapture) {
         throw 'Comparing the captured previews contacted SSH'
     }
-    Click 'Return to preview'
+    Click 'Close preview'
+    Click ('Find files' + [char]0x2026)
+    Wait-PinnedReference
+    $query = Wait-Until 'filename search query' { Find-Element 'Filename contains' }
+    $query.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('config.txt')
+    Click 'Search'
+    $searchAction = 'Compare /shell directory/config.txt with window reference'
+    Click $searchAction
+    Wait-WindowDifference
+    Click 'Close preview'
     Click 'Clear window reference'
-    $null = Wait-Until 'clearing removes the old reference from the open preview' {
-        !(Find-Element 'Compare with window reference' $button)
+    $null = Wait-Until 'clearing removes comparison actions and leaves the search result' {
+        !(Find-Element $searchAction $button) -and
+            (Find-Element 'Preview text /shell directory/config.txt' $button)
     }
+    Click 'Preview text /shell directory/config.txt'
     Click 'Set as window reference'
     Click 'Compare with window reference'
     $null = Wait-Until 'comparison uses the new reference in the same preview' {
         Find-Element 'The current preview matches the reference.'
+    }
+    if ([IO.File]::ReadAllText($beforeWire) -cne $beforeCapture) {
+        throw 'Direct comparisons read the first host again'
     }
 } finally {
     Close-FixtureApp $app

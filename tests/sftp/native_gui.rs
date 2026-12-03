@@ -4996,9 +4996,12 @@ async fn native_sftp_window_reference_compares_two_ssh_panes() {
         fs::read(after_file).unwrap(),
         b"header\r\nlive on second host\n"
     );
-    for path in [before_wire, after_wire] {
+    for (path, reads) in [(before_wire, 1), (after_wire, 3)] {
         let trace = fs::read_to_string(path).unwrap();
-        assert_eq!(trace.matches("OPEN /shell directory/config.txt").count(), 1);
+        assert_eq!(
+            trace.matches("OPEN /shell directory/config.txt").count(),
+            reads
+        );
         assert!(!trace.contains("WRITE"));
     }
     assert_eq!(before_channels.load(Ordering::Relaxed), 2);
