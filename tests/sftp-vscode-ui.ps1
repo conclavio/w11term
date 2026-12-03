@@ -251,6 +251,46 @@ try {
     $null = Wait-Until 'the offline action opens the registered local file' {
         [IO.File]::ReadAllText($trace) -ceq $copy
     }
+    $copyBeforeMerge = [IO.File]::ReadAllText($copy)
+    $otherBeforeMerge = [IO.File]::ReadAllText($other)
+    Select-NativeComboItem 'Compare against' (WorkingCopy-Label $other) -Close
+    Click-Work ('Merge these copies' + [char]0x2026)
+    $null = Wait-Until 'the offline resolver shows both as local copies' {
+        (Text-In 'Selected copy conflict text' 'reviewed command') -and
+            (Text-In 'Comparison copy conflict text' 'different newer edit')
+    }
+    $reviewMerge = Find-Element 'Review merged copy' $button
+    if (!$reviewMerge -or $reviewMerge.Current.IsEnabled) {
+        throw 'The review action was enabled before choosing a conflict version'
+    }
+    Click-Work 'Use comparison copy'
+    Click-Work 'Review merged copy'
+    $null = Wait-Until 'the merge is reviewed against the shared original' {
+        (Text-In 'Merged working-copy differences' "Removed line 2 $dot old command") -and
+            (Text-In 'Merged working-copy differences' "Added line 2 $dot different newer edit") -and
+            !(Text-In 'Merged working-copy differences' 'reviewed command')
+    }
+    Click-Work 'Back to conflicts'
+    $null = Wait-Until 'the conflict choice survives returning from review' {
+        Find-Element 'Comparison copy chosen'
+    }
+    Click-Work 'Review merged copy'
+    Click-Work 'Save merged copy'
+    $mergedCopy = Wait-Until 'the reviewed merge is registered as a third copy' {
+        $prefix = 'Saved merged copy to '
+        foreach ($label in Get-NativeTextLabels) {
+            if ($label.StartsWith($prefix, [StringComparison]::Ordinal)) {
+                $path = $label.Substring($prefix.Length)
+                if ([IO.File]::Exists($path)) { return $path }
+            }
+        }
+    }
+    if ($mergedCopy -ceq $copy -or $mergedCopy -ceq $other -or
+        [IO.File]::ReadAllText($mergedCopy) -cne $otherBeforeMerge -or
+        [IO.File]::ReadAllText($copy) -cne $copyBeforeMerge -or
+        [IO.File]::ReadAllText($other) -cne $otherBeforeMerge) {
+        throw 'The offline merge changed a source copy or saved the wrong resolution'
+    }
     Click-Work 'Close saved copies'
     $shortcut = @{ RetryAt = [DateTime]::MinValue }
     $null = Wait-Until 'keyboard shortcuts return when the offline picker finishes closing' {
@@ -361,6 +401,9 @@ try {
         $restoredFilter -and $restoredFilter.GetCurrentPattern($filterValue).Current.Value -ceq '^/shell dply'
     }
     Open-LocalCopies
+    $null = Wait-Until 'the reconnected picker lists the merged draft saved offline' {
+        Find-Element "Review local copy $mergedCopy" $button
+    }
     Click-Work "Review local copy $copy"
     $dot = [char]0xb7
     $null = Wait-Until 'the selected version is compared against its saved original' {

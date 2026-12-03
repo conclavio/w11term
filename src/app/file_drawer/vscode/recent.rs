@@ -37,11 +37,31 @@ pub(in crate::app::file_drawer) struct LocalTarget {
     directory: PathBuf,
     pub digest: String,
     filename: String,
+    index: Option<(PathBuf, String)>,
 }
 
 pub struct LocalReview {
     pub(in crate::app::file_drawer) text: String,
     pub(in crate::app::file_drawer) difference: Result<Difference, String>,
+}
+
+pub(crate) struct LocalMerge {
+    pub plan: Arc<MergePlan>,
+    original: String,
+}
+
+impl LocalMerge {
+    pub(in crate::app::file_drawer) fn review(&self, text: String) -> Result<LocalReview> {
+        ensure!(
+            text.len() <= w11term::sftp::TEXT_PREVIEW_MAX_BYTES && !text.contains('\0'),
+            "The merged text exceeds the working-copy limit of 256 KiB"
+        );
+        let difference = Difference::compare_files(&self.original, &text);
+        Ok(LocalReview {
+            text,
+            difference: Ok(difference),
+        })
+    }
 }
 
 impl LocalTarget {
@@ -60,6 +80,7 @@ impl LocalTarget {
             directory: data.join("editor-work").join(&digest),
             digest,
             filename: working_name(name),
+            index: None,
         }
     }
 
@@ -91,6 +112,70 @@ impl LocalTarget {
             .context("Could not read the selected copy")?;
         let difference = Difference::compare_files(&baseline, &review.text);
         Ok((review, difference))
+    }
+
+    pub(in crate::app::file_drawer) fn plan_merge(
+        &self,
+        selected: &Path,
+        other: &Path,
+    ) -> Result<LocalMerge> {
+        ensure!(selected != other, "Choose two distinct saved copies");
+        let (selected_draft, selected_record) = self.validate(selected)?;
+        let (other_draft, other_record) = self.validate(other)?;
+        ensure!(
+            selected_record.original_sha256 == other_record.original_sha256,
+            "These copies were made from different SSH originals"
+        );
+        let original = read_original(selected_draft, &selected_record)
+            .or_else(|_| read_original(other_draft, &other_record))
+            .context("The common original is unavailable for these saved copies")?;
+        let format = TextDraft::new(&original);
+        let selected = read_saved_copy(selected, format.clone())
+            .context("Could not read the selected copy")?
+            .contents();
+        let other = read_saved_copy(other, format)
+            .context("Could not read the comparison copy")?
+            .contents();
+        Ok(LocalMerge {
+            plan: Arc::new(plan_file_merge(&original, &other, &selected)?),
+            original,
+        })
+    }
+
+    pub(in crate::app::file_drawer) fn save_merge(
+        &self,
+        merge: &LocalMerge,
+        review: &LocalReview,
+    ) -> Result<(CopyEntry, Catalog)> {
+        let (index, path) = self
+            .index
+            .as_ref()
+            .context("The working-copy index is unavailable")?;
+        ensure!(
+            regular_directory(index) && index.parent().is_some_and(regular_directory),
+            "The working-copy index directory is unavailable"
+        );
+        let mut catalog = self.catalog()?;
+        let recovery = Recovery {
+            directory: self.directory.clone(),
+            original: merge.original.clone(),
+            record: RecoveryRecord {
+                version: RECOVERY_VERSION,
+                target_sha256: self.digest.clone(),
+                original_sha256: sha256(merge.original.as_bytes()),
+                filename: self.filename.clone(),
+            },
+            index: None,
+        };
+        let (folder, saved) = recovery.create(&review.text)?;
+        let meta = fs::symlink_metadata(&saved)?;
+        let entry = CopyEntry::from_metadata(saved, &meta, CopyAction::Local);
+        publish_marker(index, path, &self.digest, folder.path())?;
+        let _ = folder.keep();
+        catalog.limited |= catalog.copies.len() == COPY_DISPLAY_LIMIT;
+        catalog.copies.truncate(COPY_DISPLAY_LIMIT - 1);
+        catalog.copies.insert(0, entry.clone());
+        Ok((entry, catalog))
     }
 
     pub(in crate::app::file_drawer) fn reopen(&self, path: PathBuf) -> Result<()> {
@@ -151,28 +236,33 @@ impl Registration {
     }
 
     pub(super) fn publish(&self, target: &str, folder: &Path) -> Result<()> {
-        let draft = folder
-            .file_name()
-            .and_then(OsStr::to_str)
-            .filter(|name| draft_name(name))
-            .context("Invalid working-copy folder name")?;
         fs::create_dir_all(&self.directory)?;
         ensure!(
             regular_directory(&self.directory),
             "Invalid working-copy index directory"
         );
-        let record = Record {
-            version: VERSION,
-            path: self.path.clone(),
-            draft: draft.into(),
-        };
-        let path = self.directory.join(marker_name(target, draft));
-        let mut temporary = tempfile::NamedTempFile::new_in(&self.directory)?;
-        serde_json::to_writer(temporary.as_file_mut(), &record)?;
-        temporary.as_file().sync_all()?;
-        temporary.persist(path)?;
+        publish_marker(&self.directory, &self.path, target, folder)?;
         remember_peer(&self.directory, &self.peer)
     }
+}
+
+fn publish_marker(directory: &Path, path: &str, target: &str, folder: &Path) -> Result<()> {
+    let draft = folder
+        .file_name()
+        .and_then(OsStr::to_str)
+        .filter(|name| draft_name(name))
+        .context("Invalid working-copy folder name")?;
+    let record = Record {
+        version: VERSION,
+        path: path.into(),
+        draft: draft.into(),
+    };
+    let path = directory.join(marker_name(target, draft));
+    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
+    serde_json::to_writer(temporary.as_file_mut(), &record)?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(path)?;
+    Ok(())
 }
 
 pub(in crate::app::file_drawer) fn list(data: &Path, peer: &BookmarkPeer) -> Result<Files> {
@@ -270,7 +360,7 @@ fn read_record(marker: &Path) -> Result<Record> {
 fn indexed_file(
     record: Record,
     marker: &Path,
-    target: LocalTarget,
+    mut target: LocalTarget,
     origin: Option<Arc<str>>,
 ) -> Result<SavedFile> {
     ensure!(
@@ -290,6 +380,9 @@ fn indexed_file(
         meta.is_file() && !reparse_point(&meta),
         "Missing regular working copy"
     );
+    target.index = marker
+        .parent()
+        .map(|directory| (directory.to_path_buf(), record.path.clone()));
     Ok(SavedFile {
         path: record.path,
         modified: meta.modified().ok(),
@@ -563,6 +656,64 @@ mod tests {
         assert!(target.compare(&baseline, &copy)?.1.changes.is_empty());
         fs::write(&baseline, b"invalid\0text")?;
         assert!(target.compare(&baseline, &copy).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn offline_merge_preserves_the_sources_and_registers_the_reviewed_result() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let endpoint = peer(22, "SHA256:host")?;
+        let remote = "/work/file.txt";
+        let original = "\u{feff}first\r\nsecond\nthird\r\n";
+        let create = |original, text| -> Result<(tempfile::TempDir, PathBuf)> {
+            let recovery = Recovery::new(data.path(), &endpoint, remote, "file.txt", original)?;
+            let (draft, path) = recovery.create(text)?;
+            recovery
+                .index
+                .as_ref()
+                .unwrap()
+                .publish(&recovery.record.target_sha256, draft.path())?;
+            Ok((draft, path))
+        };
+        let (_first, selected) = create(original, "selected first\nsecond\nthird\n")?;
+        let (_second, other) = create(original, "first\nsecond\ncomparison third\n")?;
+        let (_stale, stale) = create("older original\n", "old draft\n")?;
+        let identity = index_directory(data.path(), &endpoint)?.join(PEER_FILE);
+        fs::remove_file(&identity)?;
+        let files = list_offline(data.path())?;
+        let target = &files.paths[0].target;
+        assert!(files.paths[0].origin.is_none());
+        assert!(target.plan_merge(&selected, &stale).is_err());
+
+        let merge = target.plan_merge(&selected, &other)?;
+        assert!(merge.plan.conflicts.is_empty());
+        let review = merge.review(merge.plan.render(&[])?)?;
+        let expected = "\u{feff}selected first\r\nsecond\ncomparison third\r\n";
+        assert_eq!(review.text, expected);
+        fs::write(&selected, "edited again after review")?;
+        let (saved, catalog) = target.save_merge(&merge, &review)?;
+        assert_eq!(catalog.copies.len(), 4);
+        assert_ne!(saved.path, selected);
+        assert_ne!(saved.path, other);
+        assert_eq!(fs::read_to_string(&saved.path)?, expected);
+        assert_eq!(fs::read_to_string(&selected)?, "edited again after review");
+        assert_eq!(
+            fs::read_to_string(&other)?,
+            "first\nsecond\ncomparison third\n"
+        );
+        assert!(!identity.exists());
+        let files = list_offline(data.path())?;
+        let persisted = &files.paths[0].target;
+        assert_eq!(persisted.review(&saved.path)?.text, expected);
+
+        fs::write(&selected, "first\nsecond\nselected third\n")?;
+        let conflict = persisted.plan_merge(&selected, &other)?;
+        assert_eq!(conflict.plan.conflicts.len(), 1);
+        assert!(conflict.plan.render(&[None]).is_err());
+        let choice = crate::app::text_diff::Side::Draft;
+        let review = conflict.review(conflict.plan.render(&[Some(choice)])?)?;
+        assert!(review.text.contains("selected third"));
+        assert!(!review.text.contains("comparison third"));
         Ok(())
     }
 

@@ -6,6 +6,8 @@ use vscode::{
     recent::{self, Files, LocalReview, LocalTarget, SavedFile},
 };
 
+mod merge;
+
 #[derive(Clone)]
 pub enum Action {
     Show,
@@ -18,6 +20,7 @@ pub enum Action {
     BackFromLocal(Arc<()>),
     UseLocal(Arc<()>, PathBuf, LocalWork),
     SelectBaseline(Arc<()>, PathBuf, Option<PathBuf>),
+    Merge(Arc<()>, merge::Action),
     LocalReady(Arc<()>, Result<LocalUpdate, String>),
     Restore(Arc<()>, Arc<LocalReview>),
 }
@@ -37,6 +40,7 @@ pub enum LocalUpdate {
         review: Arc<LocalReview>,
         difference: Arc<Difference>,
     },
+    Merge(merge::Update),
     Opened,
     Saved(PathBuf),
     Cancelled,
@@ -56,6 +60,7 @@ struct LocalSelection {
     label: String,
     review: Option<Arc<LocalReview>>,
     comparison: Option<SavedComparison>,
+    merge: Option<merge::State>,
 }
 
 struct SavedComparison {
@@ -65,10 +70,11 @@ struct SavedComparison {
 
 impl LocalSelection {
     fn restore_review(&self) -> Option<&Arc<LocalReview>> {
-        if self
-            .comparison
-            .as_ref()
-            .is_some_and(|comparison| comparison.difference.is_none())
+        if self.merge.is_some()
+            || self
+                .comparison
+                .as_ref()
+                .is_some_and(|comparison| comparison.difference.is_none())
         {
             return None;
         }
@@ -423,6 +429,10 @@ impl LocalCopies {
             ));
         }
         if let Some(selected) = &self.selected {
+            if let Some(merge) = &selected.merge {
+                rows.extend(merge.rows(&self.ticket, opening, message, context));
+                return rows;
+            }
             let open =
                 Action::UseLocal(self.ticket.clone(), selected.path.clone(), LocalWork::Open);
             let save =
@@ -474,6 +484,22 @@ impl LocalCopies {
                     rows.push(KeyedView::new(
                         "review-label",
                         TextBlock::new().text("Changes from the original SSH file"),
+                    ));
+                }
+                if selected
+                    .comparison
+                    .as_ref()
+                    .is_some_and(|choice| choice.difference.is_some())
+                {
+                    let ticket = self.ticket.clone();
+                    rows.push(KeyedView::new(
+                        "merge-copies",
+                        Button::new()
+                            .is_enabled(!opening)
+                            .on_click(context.callback(move |_| {
+                                message(Action::Merge(ticket.clone(), merge::Action::Start))
+                            }))
+                            .content("Merge these copies…"),
                     ));
                 }
                 let (difference, identical) = match &selected.comparison {
@@ -917,13 +943,13 @@ fn update_panel(
                         label: entry.label.clone(),
                         review: None,
                         comparison: None,
+                        merge: None,
                     });
                 }
                 LocalWork::Open | LocalWork::Save
-                    if local
-                        .selected
-                        .as_ref()
-                        .is_some_and(|selected| selected.path == copy) => {}
+                    if local.selected.as_ref().is_some_and(|selected| {
+                        selected.path == copy && selected.merge.is_none()
+                    }) => {}
                 _ => return,
             }
             let target = local.target.clone();
@@ -956,11 +982,9 @@ fn update_panel(
             else {
                 return;
             };
-            let Some(selected) = local
-                .selected
-                .as_mut()
-                .filter(|selected| selected.path == path && selected.review.is_some())
-            else {
+            let Some(selected) = local.selected.as_mut().filter(|selected| {
+                selected.path == path && selected.review.is_some() && selected.merge.is_none()
+            }) else {
                 return;
             };
             if selected
@@ -999,6 +1023,9 @@ fn update_panel(
                 })
             });
         }
+        Action::Merge(ticket, action) if !panel.opening => {
+            merge::start(panel, ticket, action, message, context);
+        }
         Action::LocalReady(ticket, result) => {
             let Some(local) = panel
                 .local
@@ -1028,6 +1055,7 @@ fn update_panel(
                     }
                     panel.status.clear();
                 }
+                Ok(LocalUpdate::Merge(update)) => merge::finish(local, &mut panel.status, update),
                 Ok(LocalUpdate::Opened) => {
                     panel.status = "Opened the local copy in VS Code.".into();
                 }

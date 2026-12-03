@@ -6,8 +6,8 @@ use super::{
 use crate::app::text_diff::{MergePlan, Side};
 use std::cell::OnceCell;
 
-mod conflict;
-use conflict::Resolution;
+pub(super) mod conflict;
+use conflict::{ChoiceAction, Labels, Resolution};
 
 pub(super) struct Editor {
     id: u64,
@@ -423,7 +423,21 @@ impl Editor {
                         StackPanel::new().spacing(8.0).keyed_children(content)
                     }
                     Mode::Review(review) => review.view(),
-                    Mode::Resolve(resolution) => resolution.view(available, message, context),
+                    Mode::Resolve(resolution) => resolution.conflicts.view(
+                        available,
+                        Labels::Remote,
+                        move |action| {
+                            message(match action {
+                                ChoiceAction::Choose(plan, index, side) => {
+                                    Action::ChooseConflict(plan, index, side)
+                                }
+                                ChoiceAction::Visit(plan, index) => {
+                                    Action::VisitConflict(plan, index)
+                                }
+                            })
+                        },
+                        context,
+                    ),
                     _ => input().clone(),
                 },
             ),
@@ -552,7 +566,7 @@ impl Editor {
             Mode::Resolve(resolution) => vec![
                 button(
                     "Review resolved changes",
-                    available && self.generation == generation && resolution.ready(),
+                    available && self.generation == generation && resolution.conflicts.ready(),
                     Action::ReviewResolved,
                 ),
                 button("Cancel merge", available, Action::Back),
@@ -757,19 +771,17 @@ impl FileDrawer {
                 }
             }
             Action::ChooseConflict(plan, index, side) => {
-                if let Mode::Resolve(resolution) = &mut editor.mode
-                    && Arc::ptr_eq(&plan, &resolution.plan)
-                    && resolution.index == index
-                {
-                    resolution.choices[index] = Some(side);
+                if let Mode::Resolve(resolution) = &mut editor.mode {
+                    resolution
+                        .conflicts
+                        .select(ChoiceAction::Choose(plan, index, side));
                 }
             }
             Action::VisitConflict(plan, index) => {
-                if let Mode::Resolve(resolution) = &mut editor.mode
-                    && Arc::ptr_eq(&plan, &resolution.plan)
-                    && index < resolution.choices.len()
-                {
-                    resolution.index = index;
+                if let Mode::Resolve(resolution) = &mut editor.mode {
+                    resolution
+                        .conflicts
+                        .select(ChoiceAction::Visit(plan, index));
                 }
             }
             Action::Back if matches!(editor.mode, Mode::Resolve(_)) => editor.leave_resolution(),
@@ -923,14 +935,13 @@ impl FileDrawer {
                 let Mode::Resolve(resolution) = &editor.mode else {
                     return;
                 };
-                if !resolution.ready() {
+                if !resolution.conflicts.ready() {
                     return;
                 }
-                let plan = resolution.plan.clone();
                 let current = resolution.current.clone();
-                let choices = resolution.choices.clone();
+                let conflicts = resolution.conflicts.clone();
                 Box::new(move || {
-                    let review = vscode::Review::resolved(&current, &plan.render(&choices)?)?;
+                    let review = vscode::Review::resolved(&current, &conflicts.render()?)?;
                     Ok(vscode::Update::Refreshed {
                         current,
                         review: Arc::new(review),

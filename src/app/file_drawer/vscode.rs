@@ -164,6 +164,7 @@ pub struct Catalog {
     pub(super) limited: bool,
 }
 
+#[derive(Clone)]
 pub(super) struct CopyEntry {
     pub(super) path: PathBuf,
     pub(super) action: CopyAction,
