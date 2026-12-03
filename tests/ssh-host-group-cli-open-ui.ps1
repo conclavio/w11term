@@ -129,6 +129,43 @@ try {
         throw 'The fleet check changed the active tab or foreground window'
     }
 
+    $bundlePath = Join-Path $State 'deployment evidence.zip'
+    $missingPane = 900001
+    $bundleArgs = @('check-sftp-deployments','--settings',$cliSettings,
+        '--current-pane',"$missingPane",'--current-pane',"$west",'--current-pane',"$east",
+        '--evidence-bundle',$bundlePath)
+    $bundled = & $Cli --pid $app.Id @bundleArgs | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$bundled.ok -or $bundled.result.evidence_bundle -cne $bundlePath -or
+        $bundled.result.evidence_bundle_error -or @($bundled.result.targets | Where-Object report_path).Count) {
+        throw "The bundled check should publish one ZIP without returning temporary report paths: $($bundled | ConvertTo-Json -Depth 12 -Compress)"
+    }
+    $copiedBundle = Join-Path $State 'copied deployment evidence.zip'
+    [IO.File]::Copy($bundlePath, $copiedBundle)
+    $summary = & $Cli summarize-sftp-deployment-evidence $copiedBundle | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $summary.status -cne 'exceeded' -or
+        ($summary.targets.pane -join ',') -cne "$missingPane,$west,$east" -or
+        !$summary.targets[0].error -or $null -ne $summary.targets[0].report -or
+        ($summary.targets[1..2].check.status -join ',') -cne 'passed,exceeded' -or
+        $summary.reference.PSObject.Properties.Name -contains 'file') {
+        throw 'The portable evidence must retain target order, unavailable panes, and verified outcomes'
+    }
+    $originalReport = Join-Path $evidence "pane-$east.json"
+    $extracted = Join-Path $State 'extracted East deployment.json'
+    $null = & $Cli extract-sftp-deployment-report $copiedBundle --pane $east --output-file $extracted
+    if ($LASTEXITCODE -ne 0) { throw 'Could not extract the verified deployment report' }
+    $replayed = & $Cli check-sftp-folder-comparison $extracted | ConvertFrom-Json
+    $replayExit = $LASTEXITCODE
+    $original = [IO.File]::ReadAllText($originalReport) | ConvertFrom-Json
+    $copy = [IO.File]::ReadAllText($extracted) | ConvertFrom-Json
+    $recorded = $summary.targets[2].report.sha256
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    try { $actual = [BitConverter]::ToString($sha256.ComputeHash([IO.File]::ReadAllBytes($extracted))).Replace('-', '').ToLowerInvariant() }
+    finally { $sha256.Dispose() }
+    if ($replayExit -ne 2 -or $replayed.status -cne 'exceeded' -or $recorded -cne $actual -or
+        $copy.current.ssh_destination -cne $original.current.ssh_destination) {
+        throw 'The extracted report must match its archived digest, destination, and recorded policy'
+    }
+
     $tabItem = [System.Windows.Automation.ControlType]::TabItem
     $edit = [System.Windows.Automation.ControlType]::Edit
     $button = [System.Windows.Automation.ControlType]::Button

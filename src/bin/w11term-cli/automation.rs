@@ -1388,10 +1388,8 @@ pub(super) fn parse(
         _ => bail!("unknown automation command"),
     };
     Ok(Invocation {
-        pid,
-        request,
         success_check,
-        wireshark: None,
+        ..Invocation::new(pid, request)
     })
 }
 #[cfg(test)]

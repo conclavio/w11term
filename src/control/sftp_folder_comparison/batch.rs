@@ -2,7 +2,7 @@ use super::*;
 use crate::sftp::folder_check::{CheckResult, RequiredSha256, Status};
 use tokio::{sync::Semaphore, task::JoinSet};
 
-pub const SFTP_DEPLOYMENT_MAX_TARGETS: usize = 16;
+pub const SFTP_DEPLOYMENT_MAX_TARGETS: usize = crate::sftp::DEPLOYMENT_TARGET_LIMIT;
 const PARALLEL_CHECKS: usize = 3;
 const MAX_REVIEW_FINDINGS: usize = 64;
 

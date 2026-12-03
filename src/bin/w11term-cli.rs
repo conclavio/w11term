@@ -13,6 +13,8 @@ mod automation;
 mod command_reference;
 #[path = "w11term-cli/cpu_profile.rs"]
 mod cpu_profile;
+#[path = "w11term-cli/deployment_evidence.rs"]
+mod deployment_evidence;
 #[path = "w11term-cli/diagnostics.rs"]
 mod diagnostics;
 #[path = "w11term-cli/dotfile_profiles.rs"]
@@ -52,6 +54,7 @@ struct Invocation {
     request: Request,
     success_check: Option<SuccessCheck>,
     wireshark: Option<PathBuf>,
+    evidence_bundle: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -70,7 +73,23 @@ impl Invocation {
             request,
             success_check: None,
             wireshark: None,
+            evidence_bundle: None,
         }
+    }
+
+    async fn call(mut self) -> Result<Reply> {
+        let evidence = self
+            .evidence_bundle
+            .map(|path| deployment_evidence::Export::stage(path, &mut self.request))
+            .transpose()?;
+        let mut reply = control::call(self.pid, &self.request).await?;
+        if let Some(export) = evidence {
+            export.finish(&mut reply);
+        }
+        if let Some(executable) = self.wireshark {
+            packet_capture::open_in_wireshark(&mut reply, executable);
+        }
+        Ok(reply)
     }
 }
 
@@ -188,7 +207,9 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                         && connection_generation.is_none(),
                     "{arg} accepts --pid before the command"
                 );
-                let mut invocation = Invocation::new(pid, sftp_folder_capture::parse(&arg, args)?);
+                let (request, evidence_bundle) = sftp_folder_capture::parse(&arg, args)?;
+                let mut invocation = Invocation::new(pid, request);
+                invocation.evidence_bundle = evidence_bundle;
                 invocation.success_check = match arg.as_str() {
                     sftp_folder_capture::CHECK_VERB => Some(SuccessCheck::SftpDeployment),
                     sftp_folder_capture::BATCH_VERB => Some(SuccessCheck::SftpDeploymentBatch),
@@ -471,6 +492,8 @@ async fn main() -> ExitCode {
         println!("{}", health::process_storage_history::HELP);
         println!("{}", sftp_folder_capture::HELP);
         println!("{}", sftp_folder_capture::SAVE_SETTINGS_HELP);
+        println!("{}", deployment_evidence::SUMMARY_HELP);
+        println!("{}", deployment_evidence::EXTRACT_HELP);
         println!("{}", sftp_folder_check::HELP);
         println!("{}", sftp_folder_check::SAVE_POLICY_HELP);
         println!("{}", triage::COMPARE_HELP);
@@ -608,14 +631,7 @@ async fn main() -> ExitCode {
             }
             Ok(invocation) => {
                 success_check = invocation.success_check;
-                control::call(invocation.pid, &invocation.request)
-                    .await
-                    .map(|mut reply| {
-                        if let Some(executable) = invocation.wireshark {
-                            packet_capture::open_in_wireshark(&mut reply, executable);
-                        }
-                        reply
-                    })
+                invocation.call().await
             }
             Err(e) => Err(e),
         }
@@ -661,7 +677,13 @@ fn cli_exit_code(reply: &Reply, success_check: Option<SuccessCheck>) -> ExitCode
         };
         return status
             .and_then(|status| Status::deserialize(status).ok())
-            .map_or(ExitCode::FAILURE, |status| status.exit_code());
+            .map_or(ExitCode::FAILURE, |status| {
+                if status == Status::Passed && result.get("evidence_bundle_error").is_some() {
+                    ExitCode::FAILURE
+                } else {
+                    status.exit_code()
+                }
+            });
     }
     let Some(run) = result.get("run") else {
         return ExitCode::FAILURE;

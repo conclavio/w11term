@@ -12,7 +12,7 @@ use std::{
 const VERSION: u32 = 1;
 const SCOPED_VERSION: u32 = 2;
 const DEPLOYMENT_VERSION: u32 = 3;
-const LIMIT: PreviewLimit = PreviewLimit {
+pub(in crate::sftp) const REPORT_LIMIT: PreviewLimit = PreviewLimit {
     bytes: 64 * 1024 * 1024,
     name: "Folder comparison report",
     limit: "the 64 MiB folder comparison limit",
@@ -294,9 +294,13 @@ impl FolderComparisonReport {
     }
 
     pub fn open(path: &Path) -> Result<Self> {
-        let bytes = read_local_bytes(path, &LIMIT)?;
+        let bytes = read_local_bytes(path, &REPORT_LIMIT)?;
+        Self::parse(&bytes)
+    }
+
+    pub(in crate::sftp) fn parse(bytes: &[u8]) -> Result<Self> {
         let wire: Report<'static> =
-            serde_json::from_slice(&bytes).context("Invalid folder comparison report")?;
+            serde_json::from_slice(bytes).context("Invalid folder comparison report")?;
         wire.decode()
     }
 }
@@ -701,7 +705,7 @@ mod tests {
             fs::write(&path, serde_json::to_vec(&bad)?)?;
             assert!(FolderComparisonReport::open(&path).is_err());
         }
-        fs::File::create(&path)?.set_len(LIMIT.bytes + 1)?;
+        fs::File::create(&path)?.set_len(REPORT_LIMIT.bytes + 1)?;
         assert!(
             FolderComparisonReport::open(&path)
                 .err()

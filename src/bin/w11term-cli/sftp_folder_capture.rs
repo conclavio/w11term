@@ -32,7 +32,8 @@ pub(super) const HELP: &str = concat!(
     "--current-pane ID [--current-connection-generation N] [--report-file PATH]\n",
     "w11term-cli [--pid PID] check-sftp-deployments ",
     "(--settings PATH | --reference-file PATH --policy PATH --current-root REMOTE [--timeout SECONDS]) ",
-    "(--current-pane ID[:GENERATION]... | --window ID --tab ID) [--report-directory PATH]"
+    "(--current-pane ID[:GENERATION]... | --window ID --tab ID) ",
+    "[--report-directory PATH | --evidence-bundle ZIP]"
 );
 
 #[derive(Default)]
@@ -66,6 +67,7 @@ fn read_arguments(verb: &str, args: impl Iterator<Item = String>) -> Result<Argu
             | "--policy"
             | "--report-file"
             | "--report-directory"
+            | "--evidence-bundle"
             | "--settings"
             | "--window"
             | "--tab"
@@ -81,7 +83,10 @@ fn read_arguments(verb: &str, args: impl Iterator<Item = String>) -> Result<Argu
     Ok(parsed)
 }
 
-pub(super) fn parse(verb: &str, args: impl Iterator<Item = String>) -> Result<Request> {
+pub(super) fn parse(
+    verb: &str,
+    args: impl Iterator<Item = String>,
+) -> Result<(Request, Option<PathBuf>)> {
     let Arguments {
         mut options,
         sha256_paths,
@@ -89,6 +94,7 @@ pub(super) fn parse(verb: &str, args: impl Iterator<Item = String>) -> Result<Re
     } = read_arguments(verb, args)?;
     let timeout = timeout(&mut options)?;
     let timeout_seconds = timeout.unwrap_or(DEFAULT_TIMEOUT);
+    let mut evidence_bundle = None;
     let request = match verb {
         SAVE_VERB => Request::SaveSftpFolderReference {
             source: source(&mut options, "")?,
@@ -143,6 +149,14 @@ pub(super) fn parse(verb: &str, args: impl Iterator<Item = String>) -> Result<Re
                 .remove("--report-directory")
                 .map(path::absolute)
                 .transpose()?;
+            evidence_bundle = options
+                .remove("--evidence-bundle")
+                .map(path::absolute)
+                .transpose()?;
+            ensure!(
+                report_directory.is_none() || evidence_bundle.is_none(),
+                "Choose --report-directory or --evidence-bundle"
+            );
             match (options.remove("--window"), options.remove("--tab")) {
                 (Some(window), Some(tab)) => {
                     ensure!(
@@ -191,7 +205,7 @@ pub(super) fn parse(verb: &str, args: impl Iterator<Item = String>) -> Result<Re
         _ => bail!("Unknown SFTP folder command {verb}"),
     };
     require_no_options(&options, verb)?;
-    Ok(request)
+    Ok((request, evidence_bundle))
 }
 
 pub(super) fn save_settings(args: &[String], stdout: &mut dyn Write) -> Result<()> {
