@@ -139,6 +139,7 @@ impl<'a> Evidence<'a> {
 enum RequiredSha256 {
     Match,
     Mismatch,
+    Unavailable,
     Missing,
 }
 
@@ -239,16 +240,29 @@ fn check_report<'a>(
             let outcome = match report.checks.get(path) {
                 Some(check) if check.digests.contents_match() => RequiredSha256::Match,
                 Some(_) => RequiredSha256::Mismatch,
+                None if comparison
+                    .differences
+                    .binary_search_by(|row| row.path.as_str().cmp(path))
+                    .is_ok_and(|index| {
+                        let row = &comparison.differences[index];
+                        row.reference.is_none_or(|entry| !entry.is_file())
+                            || row.current.is_none_or(|entry| !entry.is_file())
+                    }) =>
+                {
+                    RequiredSha256::Unavailable
+                }
                 None => RequiredSha256::Missing,
             };
             (path, outcome)
         })
         .collect();
     let status = if changed_paths.len() > criteria.max_changed_paths
-        || required_sha256
-            .values()
-            .any(|result| *result == RequiredSha256::Mismatch)
-    {
+        || required_sha256.values().any(|result| {
+            matches!(
+                result,
+                RequiredSha256::Mismatch | RequiredSha256::Unavailable
+            )
+        }) {
         Status::Exceeded
     } else if !needs_inspection_paths.is_empty()
         || !unobserved_path_prefixes.is_empty()

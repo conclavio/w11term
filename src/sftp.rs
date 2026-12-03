@@ -59,7 +59,7 @@ pub use file_tail::FileTail;
 pub use log_snapshot::{LogChange, LogOutput, LogReport, LogVersion};
 mod find;
 mod folder_comparison;
-pub(crate) use folder_comparison::{CapturedFolderSide, compare as compare_folder_inventories};
+pub(crate) use folder_comparison::compare as compare_folder_inventories;
 pub use folder_comparison::{
     ComparedFolderText, ComparedRemoteContent, FILE_VERIFICATION_LIMIT, FolderChange,
     FolderComparison, FolderComparisonReport, FolderDifference, FolderEntry, FolderFileCheck,
@@ -497,6 +497,7 @@ pub enum Operation {
     CaptureFolderComparisonSide {
         path: String,
         sha256_paths: Arc<[String]>,
+        allow_missing_hash_paths: bool,
     },
     #[serde(skip)]
     RevealComparedEntry {
@@ -2087,9 +2088,18 @@ impl Engine {
                     serde_json::to_value(current)?
                 }
             }
-            CaptureFolderComparisonSide { path, sha256_paths } => serde_json::to_value(
-                self.capture_folder_comparison_side(&path, &sha256_paths, cancel)
-                    .await?,
+            CaptureFolderComparisonSide {
+                path,
+                sha256_paths,
+                allow_missing_hash_paths,
+            } => serde_json::to_value(
+                self.capture_folder_comparison_side(
+                    &path,
+                    &sha256_paths,
+                    allow_missing_hash_paths,
+                    cancel,
+                )
+                .await?,
             )?,
             RevealComparedEntry { path, expected } => {
                 self.reveal_compared_entry(&path, expected, cancel).await?

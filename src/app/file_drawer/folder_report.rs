@@ -774,12 +774,14 @@ mod tests {
             origin: FolderOrigin::Remote,
             entries: Default::default(),
             saved_source: None,
+            sha256: Default::default(),
         });
         let replacement = Arc::new(FolderInventory {
             root: r"C:\local".into(),
             origin: FolderOrigin::Windows,
             entries: Default::default(),
             saved_source: None,
+            sha256: Default::default(),
         });
         let mut drawer = FileDrawer {
             folder_reference: Some(original.clone()),

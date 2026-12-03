@@ -72,25 +72,28 @@ impl Engine {
         &self,
         root: &str,
         sha256_paths: &[String],
+        allow_missing_hash_paths: bool,
         cancel: Option<&TransferCancel>,
-    ) -> Result<CapturedFolderSide> {
-        let inventory = self.inventory_folder(root, cancel, None).await?;
-        let mut sha256 = BTreeMap::new();
+    ) -> Result<FolderInventory> {
+        let mut inventory = self.inventory_folder(root, cancel, None).await?;
         for relative in sha256_paths {
-            let expected = inventory
+            let Some(expected) = inventory
                 .entries
                 .get(relative)
                 .filter(|entry| entry.is_file())
-                .with_context(|| {
-                    format!("No regular file at {relative:?} in the captured folder")
-                })?;
+            else {
+                if allow_missing_hash_paths {
+                    continue;
+                }
+                bail!("No regular file at {relative:?} in the captured folder");
+            };
             let digest = self
                 .folder_file_digest(root, relative, cancel, Some(*expected))
                 .await
                 .with_context(|| format!("Could not verify SHA-256 of {relative:?}"))?;
-            sha256.insert(relative.clone(), digest);
+            inventory.sha256.insert(relative.clone(), digest);
         }
-        Ok(CapturedFolderSide { inventory, sha256 })
+        Ok(inventory)
     }
 
     pub(in crate::sftp) async fn read_compared_remote_content(

@@ -49,7 +49,7 @@ pub use crate::ssh::triage::syscall_capture::{SyscallFilter, SyscallOptions};
 pub use command_history::{CommandOutputFile, CommandStatus};
 pub use registry::{PaneTransfer, Registry, WindowId, native_window_matches};
 use security::PipeSecurity;
-pub use sftp_folder_comparison::SftpFolderSelection;
+pub use sftp_folder_comparison::{SftpFolderReference, SftpFolderSelection};
 pub use sftp_transfers::{SftpCancelState, SftpTransferStatus};
 
 pub const VERSION: u32 = 1;
@@ -414,8 +414,16 @@ pub enum Request {
         operation: crate::sftp::Operation,
     },
     CompareSftpFolders {
-        reference: SftpFolderSelection,
+        reference: SftpFolderReference,
         current: SftpFolderSelection,
+        #[serde(default)]
+        sha256_paths: Vec<String>,
+        #[serde(default = "sftp_default_timeout")]
+        timeout_seconds: u64,
+        output_file: PathBuf,
+    },
+    SaveSftpFolderReference {
+        source: SftpFolderSelection,
         #[serde(default)]
         sha256_paths: Vec<String>,
         #[serde(default = "sftp_default_timeout")]
@@ -2073,6 +2081,15 @@ impl Registry {
                 )
                 .await
             }
+            Request::SaveSftpFolderReference {
+                source,
+                sha256_paths,
+                timeout_seconds,
+                output_file,
+            } => {
+                self.save_sftp_folder_reference(source, sha256_paths, timeout_seconds, output_file)
+                    .await
+            }
             Request::ListSftpTransfers { pane } => self.list_sftp_transfers(pane).await,
             Request::CancelSftpTransfer { transfer_id } => {
                 let (reply, response) = oneshot::channel();
@@ -3432,6 +3449,9 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
                 timeout_seconds, ..
             }
             | Request::CompareSftpFolders {
+                timeout_seconds, ..
+            }
+            | Request::SaveSftpFolderReference {
                 timeout_seconds, ..
             } => (*timeout_seconds).clamp(1, 3600) + 5,
             Request::WaitForText {

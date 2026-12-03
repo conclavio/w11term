@@ -1327,7 +1327,7 @@ The default budget allows zero changed paths. Set `--max-changed-paths N` to all
 
 Repeat `--path-prefix` to include several paths or subtrees and `--exclude-path-prefix` to omit paths or subtrees. Each prefix matches the full path or a descendant on a `/` boundary. Use case-sensitive paths relative to the compared roots, without a trailing slash. Each include needs at least one recorded difference, matching file, or SHA-256 check in the selected scope. Earlier schema 1 reports omit individual matching files, and equal directories have no separate rows.
 
-Repeat `--require-matching-sha256` for exact file paths that need a recorded SHA-256 match. A missing check is inconclusive, even when the metadata matches. A reported mismatch exceeds the requirement independently of the path budget.
+Repeat `--require-matching-sha256` for exact file paths that need a recorded SHA-256 match. A digest mismatch or evidence that either side lacks a regular file fails the requirement independently of the path budget. A missing check with no such evidence is inconclusive, even when the metadata matches.
 
 The version 1 `w11term-sftp-folder-comparison-check` JSON includes the sources, criteria, changed paths, paths needing inspection, unobserved include prefixes, and required SHA-256 outcomes. Exit code 0 means the check passed. Exit code 2 means at least one limit or requirement was exceeded. Exit code 1 means the evidence was inconclusive or the command failed. Add `--output-file PATH` to write the JSON to a new file and return its path on standard output.
 
@@ -1345,6 +1345,20 @@ The capture reads each inventory on its original authenticated SFTP connection a
 Repeat `--verify-sha256` for exact relative paths with `/` separators. Each must be a regular file on both sides and fit the 32 MiB per-file limit. The report records both digests even if they differ. Missing files, changed metadata during verification, incomplete scans, and connection failures abort the capture. Both remote scans and all hash reads share the `--timeout` budget of 1 to 3600 seconds, which defaults to 600.
 
 The command saves a new version 1 folder comparison JSON file and returns `result.report_path`, the two captured sources and generations, and the number of digest checks. Open the file with **Open saved folder comparison…** or evaluate it with the offline checker. Direct pipe clients use `"verb":"compare-sftp-folders"` with `reference` and `current` objects containing `pane`, `path`, and optional `connection_generation`. Pass the absolute Windows path as `output_file`, the relative paths as `sha256_paths`, and the optional deadline as `timeout_seconds`.
+
+### Compare against a saved SFTP folder baseline
+
+Use `save-sftp-folder-reference` to keep a known-good folder in a new `.w11folder` file. The archive holds the inventory, source endpoint, capture time, and any SHA-256 digests selected with `--verify-sha256`. It records no file contents. The source pane can close after the capture.
+
+```powershell
+w11term-cli --pid 12345 save-sftp-folder-reference --pane 7 --root /opt/releases/current --verify-sha256 config/service.toml --output-file .\known-good.w11folder
+w11term-cli --pid 12345 compare-sftp-folders --reference-file .\known-good.w11folder --current-pane 9 --current-root /opt/releases/current --output-file .\comparison.json
+w11term-cli check-sftp-folder-comparison .\comparison.json --require-matching-sha256 config/service.toml
+```
+
+With `--reference-file`, the comparison scans the current pane and checks every stored digest by default. Repeat `--verify-sha256` to select a subset of the stored paths. Earlier references and references saved without digests support metadata comparisons. When a previously hashed file is missing or has become a different entry type, the report records the metadata change. If a selected regular file cannot be hashed, the command fails without publishing a report.
+
+For the save command, `--connection-generation` matches the generation from `inspect`. The comparison accepts `--current-connection-generation` as usual. Direct pipe clients use `"verb":"save-sftp-folder-reference"` with a `source` object and the same `output_file`, `sha256_paths`, and `timeout_seconds` fields. The reply includes `result.reference_path`, the captured source, and `result.sha256_files`. To compare through the pipe, use `"reference":{"file":"ABSOLUTE_WINDOWS_PATH"}` with `"verb":"compare-sftp-folders"`.
 
 ### Preview and apply SSH dotfiles
 

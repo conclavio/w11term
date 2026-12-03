@@ -172,16 +172,19 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 );
                 return Ok(Invocation::new(pid, diagnostics::parse(args)?));
             }
-            sftp_folder_capture::VERB if verb.is_none() => {
+            sftp_folder_capture::VERB | sftp_folder_capture::SAVE_VERB if verb.is_none() => {
                 ensure!(
                     pane.is_none()
                         && payload.is_none()
                         && path.is_none()
                         && !no_paste
                         && connection_generation.is_none(),
-                    "compare-sftp-folders accepts --pid before the command"
+                    "{arg} accepts --pid before the command"
                 );
-                return Ok(Invocation::new(pid, sftp_folder_capture::parse(args)?));
+                return Ok(Invocation::new(
+                    pid,
+                    sftp_folder_capture::parse(&arg, args)?,
+                ));
             }
             log_capture::VERB
             | log_capture::OOM_VERB
@@ -531,7 +534,11 @@ async fn main() -> ExitCode {
         println!("{}", diagnostics::HELP);
         return ExitCode::SUCCESS;
     }
-    if args == [sftp_folder_capture::VERB, "--help"] || args == [sftp_folder_capture::VERB, "-h"] {
+    if matches!(
+        args.as_slice(),
+        [verb, help] if matches!(verb.as_str(), sftp_folder_capture::VERB | sftp_folder_capture::SAVE_VERB)
+            && matches!(help.as_str(), "--help" | "-h")
+    ) {
         println!("{}", sftp_folder_capture::HELP);
         return ExitCode::SUCCESS;
     }

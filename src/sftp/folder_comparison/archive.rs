@@ -1,6 +1,6 @@
 use super::*;
 use crate::sftp::text_preview::{PreviewLimit, read_local_bytes};
-use std::{io::Write, time::SystemTime};
+use std::{borrow::Cow, io::Write, time::SystemTime};
 
 const FORMAT: &str = "w11term-folder-reference";
 const VERSION: u32 = 1;
@@ -27,9 +27,17 @@ struct Archive<T> {
     entries: T,
 }
 
+#[derive(Deserialize, Serialize)]
+struct ArchiveEntry<'a> {
+    #[serde(flatten)]
+    metadata: FolderEntry,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sha256: Option<Cow<'a, str>>,
+}
+
 pub fn open_folder_reference(path: &Path) -> Result<FolderInventory> {
     let bytes = read_local_bytes(path, &LIMIT)?;
-    let archive: Archive<Vec<(String, FolderEntry)>> =
+    let archive: Archive<Vec<(String, ArchiveEntry<'static>)>> =
         serde_json::from_slice(&bytes).context("Invalid saved folder reference")?;
     ensure!(
         archive.format == FORMAT,
@@ -46,9 +54,20 @@ pub fn open_folder_reference(path: &Path) -> Result<FolderInventory> {
         "Too many folder reference entries"
     );
     let mut entries = BTreeMap::new();
+    let mut sha256 = BTreeMap::new();
     for (path, entry) in archive.entries {
+        if let Some(digest) = entry.sha256 {
+            ensure!(
+                entry.metadata.is_file(),
+                "SHA-256 requires a regular file in the saved folder reference"
+            );
+            sha256.insert(
+                path.clone(),
+                normalize_sha256(&digest).context("Invalid saved folder SHA-256")?,
+            );
+        }
         ensure!(
-            entries.insert(path, entry).is_none(),
+            entries.insert(path, entry.metadata).is_none(),
             "Duplicate path in saved folder reference"
         );
     }
@@ -58,6 +77,7 @@ pub fn open_folder_reference(path: &Path) -> Result<FolderInventory> {
         origin: archive.origin,
         entries,
         saved_source: Some(archive.source),
+        sha256,
     })
 }
 
@@ -109,13 +129,38 @@ pub fn write_folder_reference(
     };
     check_source(&inventory.root, inventory.origin, &source)?;
     check_entries(&inventory.entries, inventory.origin)?;
+    for (path, digest) in &inventory.sha256 {
+        ensure!(
+            inventory
+                .entries
+                .get(path)
+                .is_some_and(|entry| entry.is_file()),
+            "SHA-256 requires a regular file in the saved folder reference"
+        );
+        normalize_sha256(digest).context("Invalid saved folder SHA-256")?;
+    }
     let archive = Archive {
         format: FORMAT.into(),
         version: VERSION,
         source,
         root: inventory.root.clone(),
         origin: inventory.origin,
-        entries: inventory.entries.iter().collect::<Vec<_>>(),
+        entries: inventory
+            .entries
+            .iter()
+            .map(|(path, metadata)| {
+                (
+                    path,
+                    ArchiveEntry {
+                        metadata: *metadata,
+                        sha256: inventory
+                            .sha256
+                            .get(path)
+                            .map(|digest| Cow::Borrowed(digest.as_str())),
+                    },
+                )
+            })
+            .collect::<Vec<_>>(),
     };
     serde_json::to_writer(output, &archive).context("Writing the saved folder reference")
 }
@@ -171,6 +216,7 @@ mod tests {
         let saved = open_folder_reference(&archive)?;
         assert_eq!(saved.root, inventory.root);
         assert_eq!(saved.entries, inventory.entries);
+        assert!(saved.sha256.is_empty());
         assert!(
             saved
                 .saved_source
@@ -183,6 +229,33 @@ mod tests {
         );
         assert_eq!(report.metadata_changed, 1);
         assert_eq!(report.reference_saved_source, saved.saved_source);
+        Ok(())
+    }
+
+    #[test]
+    fn optional_digests_round_trip_with_saved_provenance() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        let path = state.path().join("baseline.w11folder");
+        let endpoint = "ops@baseline.example:22";
+        let digest = "a".repeat(64);
+        fs::write(
+            &path,
+            serde_json::to_vec(&json!({
+                "format": FORMAT,
+                "version": VERSION,
+                "origin": "Remote",
+                "root": "/releases/current",
+                "source": {"endpoint": endpoint, "saved_unix_seconds": 42},
+                "entries": [["rules.txt", {"kind": REGULAR, "size": 3, "mtime": 123, "sha256": digest.to_uppercase()}]],
+            }))?,
+        )?;
+        let saved = open_folder_reference(&path)?;
+        assert_eq!(saved.sha256["rules.txt"], digest);
+        let exported = state.path().join("again.w11folder");
+        write_folder_reference(fs::File::create(&exported)?, &saved, None)?;
+        let reopened = open_folder_reference(&exported)?;
+        assert_eq!(reopened.sha256, saved.sha256);
+        assert_eq!(reopened.saved_source, saved.saved_source);
         Ok(())
     }
 
@@ -208,6 +281,14 @@ mod tests {
                 json!([["rules.txt", entry], ["rules.txt", entry]]),
             ),
             ("entries", json!([["missing-parent/rules.txt", entry]])),
+            (
+                "entries",
+                json!([["rules.txt", {"kind": REGULAR, "sha256": "invalid"}]]),
+            ),
+            (
+                "entries",
+                json!([["folder", {"kind": DIRECTORY, "sha256": "a".repeat(64)}]]),
+            ),
         ] {
             let mut invalid = valid.clone();
             invalid[field] = value;

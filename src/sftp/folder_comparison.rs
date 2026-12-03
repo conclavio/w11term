@@ -74,11 +74,7 @@ pub struct FolderInventory {
     pub entries: BTreeMap<String, FolderEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_source: Option<FolderReferenceSource>,
-}
-
-#[derive(Deserialize, Serialize)]
-pub(crate) struct CapturedFolderSide {
-    pub inventory: FolderInventory,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sha256: BTreeMap<String, String>,
 }
 
@@ -119,6 +115,7 @@ impl InventoryBuilder {
             origin,
             entries: self.entries,
             saved_source: None,
+            sha256: BTreeMap::new(),
         }
     }
 }

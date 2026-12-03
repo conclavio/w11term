@@ -534,6 +534,7 @@ mod tests {
             origin: FolderOrigin::Remote,
             entries: Default::default(),
             saved_source: None,
+            sha256: Default::default(),
         });
         let mut drawer = FileDrawer {
             open: true,

@@ -6350,6 +6350,71 @@ async fn native_sftp_window_folder_comparison_reads_each_original_connection() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "compares a retained folder baseline after closing its original SSH pane"]
+async fn native_sftp_saved_folder_baseline_checks_a_later_deployment() {
+    let (Source::Ssh(before), before_root, _, before_server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let (Source::Ssh(after), after_root, _, after_server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    for (root, changed) in [(before_root.path(), "old"), (after_root.path(), "new")] {
+        let directory = root.join("shell directory");
+        fs::create_dir_all(&directory).unwrap();
+        for (name, contents) in [("config.txt", changed), ("keep.txt", "unchanged")] {
+            let path = directory.join(name);
+            fs::write(&path, contents).unwrap();
+            fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_times(
+                    fs::FileTimes::new()
+                        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_409)),
+                )
+                .unwrap();
+        }
+        fs::write(root.join("transfer-trace"), []).unwrap();
+    }
+    let reference = before_root.path().join("shell directory");
+    fs::write(reference.join("removed.txt"), b"present in baseline").unwrap();
+    fs::write(reference.join("type.txt"), b"was a file").unwrap();
+    fs::create_dir(after_root.path().join("shell directory/type.txt")).unwrap();
+
+    let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "profiles": {"baseline-ssh": before, "deployment-ssh": after},
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    drive_gui("sftp-folder-baseline-ui.ps1", state.path());
+    for (root, expected) in [
+        (
+            before_root.path(),
+            vec!["config.txt", "keep.txt", "removed.txt", "type.txt"],
+        ),
+        (
+            after_root.path(),
+            vec!["config.txt", "keep.txt", "keep.txt"],
+        ),
+    ] {
+        let trace = fs::read_to_string(root.join("transfer-trace")).unwrap();
+        assert_eq!(
+            trace
+                .lines()
+                .filter_map(|line| line.strip_prefix("OPEN /shell directory/"))
+                .collect::<Vec<_>>(),
+            expected,
+        );
+    }
+    before_server.abort();
+    after_server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "compares a Windows folder selected in the native picker with a live SFTP inventory"]
 async fn native_sftp_compares_a_windows_folder_with_the_remote_listing() {
     let (Source::Ssh(ssh), remote, opens, server) = fixture_server(false).await else {
