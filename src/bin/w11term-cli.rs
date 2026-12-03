@@ -31,6 +31,8 @@ mod offline;
 mod packet_capture;
 #[path = "w11term-cli/sftp.rs"]
 mod sftp_args;
+#[path = "w11term-cli/sftp_folder_check.rs"]
+mod sftp_folder_check;
 #[path = "w11term-cli/syscall_capture.rs"]
 mod syscall_capture;
 #[path = "w11term-cli/tool_bundles.rs"]
@@ -441,6 +443,7 @@ async fn main() -> ExitCode {
         println!("{}", health::oom_bundle::COMPARE_HELP);
         println!("{}", health::descriptor::HELP);
         println!("{}", health::process_storage_history::HELP);
+        println!("{}", sftp_folder_check::HELP);
         println!("{}", triage::COMPARE_HELP);
         println!("{}", triage::CHECK_HELP);
         println!("{}", triage::SAVE_SETTINGS_HELP);

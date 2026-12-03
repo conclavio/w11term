@@ -1315,6 +1315,22 @@ Direct pipe clients send
 `{"verb":"cancel-sftp-transfer","transfer_id":"7:2:11"}`. To wait, send
 `{"verb":"wait-sftp-transfer","transfer_id":"7:2:11","timeout_seconds":30}`.
 
+### Check a saved SFTP folder comparison
+
+Export a folder comparison with **Save comparison as JSON…** in Files. Run a check against that file from Windows PowerShell or another shell. The command reads the captured report offline.
+
+```powershell
+w11term-cli check-sftp-folder-comparison .\comparison.json --path-prefix config --exclude-path-prefix config/generated --require-matching-sha256 config/service.toml
+```
+
+The default budget allows zero changed paths. Set `--max-changed-paths N` to allow up to N. A path counts once if it has a recorded metadata change, is present on only one side, has a different type, or has differing SHA-256 digests. A metadata change still counts when the captured bytes match.
+
+Repeat `--path-prefix` to include several paths or subtrees and `--exclude-path-prefix` to omit paths or subtrees. Each prefix matches the full path or a descendant on a `/` boundary. Use case-sensitive paths relative to the compared roots, without a trailing slash. Each include needs at least one recorded difference, matching file, or SHA-256 check in the selected scope. Earlier schema 1 reports omit individual matching files, and equal directories have no separate rows.
+
+Repeat `--require-matching-sha256` for exact file paths that need a recorded SHA-256 match. A missing check is inconclusive, even when the metadata matches. A reported mismatch exceeds the requirement independently of the path budget.
+
+The version 1 `w11term-sftp-folder-comparison-check` JSON includes the sources, criteria, changed paths, paths needing inspection, unobserved include prefixes, and required SHA-256 outcomes. Exit code 0 means the check passed. Exit code 2 means at least one limit or requirement was exceeded. Exit code 1 means the evidence was inconclusive or the command failed. Add `--output-file PATH` to write the JSON to a new file and return its path on standard output.
+
 ### Preview and apply SSH dotfiles
 
 From a connected SSH pane, open **More → Command reference → Apply SSH dotfiles**. The panel starts with the profile's bundle and shell if set. You can also choose a local bundle and Bash, Zsh, or Fish as the target. Zsh accepts an optional startup directory. Select **Review dotfiles changes** to see the account, resolved SFTP home, planned file changes, and any conflicts. Check that the resolved directory is the shell account's home, then select **Apply reviewed dotfiles** on the same connection. A changed bundle or remote startup file requires another review. Applying updates the managed startup files for future shells and leaves the profile's login-sync settings in place.

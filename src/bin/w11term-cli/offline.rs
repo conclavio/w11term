@@ -1,6 +1,6 @@
 use super::{
     command_reference, cpu_profile, dotfile_profiles, dotfiles, health, logs, packet_capture,
-    syscall_capture, tool_bundles, triage, workspace_file,
+    sftp_folder_check, syscall_capture, tool_bundles, triage, workspace_file,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -51,6 +51,13 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
     }
     if verb == health::CHECK_VERB {
         return Some(run_command(args, health::CHECK_HELP, health::check_files));
+    }
+    if verb == sftp_folder_check::VERB {
+        return Some(run_command(
+            args,
+            sftp_folder_check::HELP,
+            sftp_folder_check::check,
+        ));
     }
     if verb == triage::CHECK_VERB {
         return Some(run_command(args, triage::CHECK_HELP, triage::check_files));
