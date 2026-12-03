@@ -3728,7 +3728,9 @@ impl TerminalApp {
                 | RecentCopies(
                     _,
                     _,
-                    recent_copies::Action::Listed(..) | recent_copies::Action::LocalReady(..)
+                    recent_copies::Action::Listed(..)
+                        | recent_copies::Action::LocalReady(..)
+                        | recent_copies::Action::SshReviewReady(..)
                 )
                 | Markdown(_, _, _, markdown::Action::Parsed(_))
                 | Log(
@@ -4164,6 +4166,13 @@ impl TerminalApp {
                     if may_open_dialog && files.generation == generation {
                         files.start_editor(serial);
                     }
+                }
+                RecentCopies(
+                    _,
+                    generation,
+                    recent_copies::Action::SshReviewReady(ticket, path, update),
+                ) if generation == files.generation => {
+                    files.finish_recent_ssh_review(ticket, &path, update, may_open_dialog, session);
                 }
                 RecentCopies(_, generation, action)
                     if generation == files.generation

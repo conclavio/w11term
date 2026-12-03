@@ -43,17 +43,78 @@ pub(in crate::app::file_drawer) struct LocalTarget {
 pub struct LocalReview {
     pub(in crate::app::file_drawer) text: String,
     pub(in crate::app::file_drawer) difference: Result<Difference, String>,
+    original: Arc<CapturedOriginal>,
 }
 
 pub(crate) struct EditSource {
     pub text: String,
-    original: Result<String, String>,
-    original_sha256: String,
+    original: Arc<CapturedOriginal>,
+}
+
+struct CapturedOriginal {
+    text: Result<String, String>,
+    sha256: String,
+}
+
+impl CapturedOriginal {
+    fn load(draft: &Path, record: &RecoveryRecord) -> Arc<Self> {
+        Arc::new(Self {
+            text: read_original(draft, record).map_err(|error| format!("{error:#}")),
+            sha256: record.original_sha256.clone(),
+        })
+    }
+}
+
+impl LocalReview {
+    fn new(text: String, original: Arc<CapturedOriginal>) -> Self {
+        let difference = original
+            .text
+            .as_ref()
+            .map(|original| Difference::compare_files(original, &text))
+            .map_err(Clone::clone);
+        Self {
+            text,
+            difference,
+            original,
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::app::file_drawer) fn for_restore_test(text: String) -> Self {
+        Self::new(
+            text,
+            Arc::new(CapturedOriginal {
+                text: Ok(String::new()),
+                sha256: sha256(b""),
+            }),
+        )
+    }
+
+    pub(in crate::app::file_drawer) fn review_on_ssh(&self, current: String) -> Result<Update> {
+        let candidate = if sha256(current.as_bytes()) == self.original.sha256 {
+            MergeCandidate::Ready(Review::snapshot(&current, &self.text)?)
+        } else {
+            let original = self.original.text.as_ref().map_err(|error| anyhow!(
+                "The SSH file changed and its captured original is unavailable. Use Restore to SSH to save a separate file. {error}"
+            ))?;
+            MergeCandidate::prepare(original, &current, &self.text)?
+        };
+        Ok(match candidate {
+            MergeCandidate::Ready(review) => Update::Refreshed {
+                current,
+                review: Arc::new(review),
+            },
+            MergeCandidate::Conflicts(plan) => Update::Conflicts {
+                current,
+                plan: Arc::new(plan),
+            },
+        })
+    }
 }
 
 pub(crate) struct LocalMerge {
     pub plan: Arc<MergePlan>,
-    original: String,
+    original: Arc<CapturedOriginal>,
 }
 
 impl LocalMerge {
@@ -62,11 +123,7 @@ impl LocalMerge {
             text.len() <= w11term::sftp::TEXT_PREVIEW_MAX_BYTES && !text.contains('\0'),
             "The merged text exceeds the working-copy limit of 256 KiB"
         );
-        let difference = Difference::compare_files(&self.original, &text);
-        Ok(LocalReview {
-            text,
-            difference: Ok(difference),
-        })
+        Ok(LocalReview::new(text, self.original.clone()))
     }
 }
 
@@ -97,10 +154,10 @@ impl LocalTarget {
     pub(in crate::app::file_drawer) fn review(&self, path: &Path) -> Result<LocalReview> {
         let (draft, record) = self.validate(path)?;
         let text = w11term::sftp::local_preview_text(path, &TransferCancel::default())?;
-        let difference = read_original(draft, &record)
-            .map(|original| Difference::compare_files(&original, &text))
-            .map_err(|error| format!("{error:#}"));
-        Ok(LocalReview { text, difference })
+        Ok(LocalReview::new(
+            text,
+            CapturedOriginal::load(draft, &record),
+        ))
     }
 
     pub(in crate::app::file_drawer) fn compare(
@@ -144,7 +201,10 @@ impl LocalTarget {
             .contents();
         Ok(LocalMerge {
             plan: Arc::new(plan_file_merge(&original, &other, &selected)?),
-            original,
+            original: Arc::new(CapturedOriginal {
+                text: Ok(original),
+                sha256: selected_record.original_sha256,
+            }),
         })
     }
 
@@ -154,8 +214,8 @@ impl LocalTarget {
         review: &LocalReview,
     ) -> Result<(CopyEntry, Catalog)> {
         self.save_version(
-            Some(&merge.original),
-            sha256(merge.original.as_bytes()),
+            merge.original.text.as_deref().ok(),
+            merge.original.sha256.clone(),
             &review.text,
         )
     }
@@ -163,11 +223,9 @@ impl LocalTarget {
     pub(in crate::app::file_drawer) fn edit_source(&self, path: &Path) -> Result<EditSource> {
         let (draft, record) = self.validate(path)?;
         let text = w11term::sftp::local_preview_text(path, &TransferCancel::default())?;
-        let original = read_original(draft, &record).map_err(|error| format!("{error:#}"));
         Ok(EditSource {
             text,
-            original,
-            original_sha256: record.original_sha256,
+            original: CapturedOriginal::load(draft, &record),
         })
     }
 
@@ -181,16 +239,15 @@ impl LocalTarget {
             "Make a change before saving a new copy"
         );
         let (entry, catalog) = self.save_version(
-            source.original.as_deref().ok(),
-            source.original_sha256.clone(),
+            source.original.text.as_deref().ok(),
+            source.original.sha256.clone(),
             &text,
         )?;
-        let difference = source
-            .original
-            .as_ref()
-            .map(|original| Difference::compare_files(original, &text))
-            .map_err(Clone::clone);
-        Ok((entry, catalog, LocalReview { text, difference }))
+        Ok((
+            entry,
+            catalog,
+            LocalReview::new(text, source.original.clone()),
+        ))
     }
 
     fn save_version(
@@ -790,6 +847,55 @@ mod tests {
         assert_eq!(fs::read_to_string(&entry.path)?, expected);
         assert_eq!(fs::read_to_string(&copy)?, initial);
         assert!(target.plan_merge(&entry.path, &other).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn ssh_review_preserves_the_selected_snapshot_and_the_live_baseline() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let endpoint = peer(22, "SHA256:host")?;
+        let path = "/deploy.txt";
+        let original = "\u{feff}header\r\nold entry\nold tail\r\n";
+        let snapshot = "\u{feff}header\r\nsaved entry\nold tail\r\n";
+        let current = "\u{feff}header\r\nold entry\ncurrent tail\r\n";
+        let recovery = Recovery::new(data.path(), &endpoint, path, "deploy.txt", original)?;
+        let (draft, copy) = recovery.create(snapshot)?;
+        let target = LocalTarget::new(data.path(), &endpoint, path)?;
+        let reviewed = target.review(&copy)?;
+        fs::write(&copy, "edited after local review")?;
+        fs::remove_file(draft.path().join(ORIGINAL_FILE))?;
+
+        let Update::Refreshed {
+            current: live,
+            review,
+        } = reviewed.review_on_ssh(current.into())?
+        else {
+            bail!("Expected independent local and remote changes to merge");
+        };
+        assert_eq!(live, current);
+        assert!(review.merged);
+        assert_eq!(
+            review.draft.contents(),
+            "\u{feff}header\r\nsaved entry\ncurrent tail\r\n"
+        );
+        let conflict = original.replace("old entry", "live entry");
+        let Update::Conflicts { current, plan } = reviewed.review_on_ssh(conflict.clone())? else {
+            bail!("Expected overlapping changes to require a choice");
+        };
+        assert_eq!(current, conflict);
+        assert_eq!(plan.conflicts.len(), 1);
+        assert!(plan.conflicts[0].draft.contains("saved entry"));
+        assert!(plan.conflicts[0].remote.contains("live entry"));
+
+        fs::write(&copy, snapshot)?;
+        let missing = target.review(&copy)?;
+        assert!(missing.review_on_ssh(conflict).is_err());
+        let Update::Refreshed { current, review } = missing.review_on_ssh(original.into())? else {
+            bail!("A matching original hash allows review without a saved baseline file");
+        };
+        assert_eq!(current, original);
+        assert!(!review.merged);
+        assert_eq!(review.draft.contents(), snapshot);
         Ok(())
     }
 

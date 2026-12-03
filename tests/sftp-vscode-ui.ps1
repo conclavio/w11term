@@ -257,6 +257,9 @@ try {
     if (Find-Element ('Restore to SSH' + [char]0x2026) $button) {
         throw 'Offline recovery offered to write to SSH'
     }
+    if (Find-Element ('Review on SSH' + [char]0x2026) $button) {
+        throw 'Offline recovery offered to read the SSH file'
+    }
     Export-WorkingCopy $copy (Join-Path $State 'offline working copy.sh')
     Click-Work "Open local copy $copy in VS Code"
     $null = Wait-Until 'the offline action opens the registered local file' {
@@ -592,17 +595,30 @@ try {
         (Find-Element ('Recover VS Code copy' + [char]0x2026) $button) -and
             !(Find-Element 'Review saved changes' $button)
     }
-    Click-Work ('Recover VS Code copy' + [char]0x2026)
-    Select-WorkingCopy $copy -Stale
-    Click-Work ('Merge copy' + [char]0x2026)
-    $null = Wait-Until 'the selected copy is merged again' {
-        (Editor-Status) -like 'Merged changes*' -and (Text-In 'Reviewed text differences' 'reviewed command')
+    Click-Work ('Discard draft' + [char]0x2026)
+    Click-Work 'Discard draft'
+    Run-Palette ('Find saved SFTP copies' + [char]0x2026)
+    Open-LocalCopies
+    Click-Work "Review local copy $editedCopy"
+    $null = Wait-Until 'the working copy created offline is ready for SSH review' {
+        Text-In 'Local working-copy differences' 'offline correction'
+    }
+    [IO.File]::WriteAllText($editedCopy, "unscreened local edit after choosing the snapshot`n", $utf8)
+    Click-Work ('Review on SSH' + [char]0x2026)
+    $null = Wait-Until 'the SSH review uses the selected snapshot and merges independent changes' {
+        (Editor-Status) -like 'Merged changes*' -and
+            (Text-In 'Reviewed text differences' "Added line 2 $dot offline correction") -and
+            !(Text-In 'Reviewed text differences' 'unscreened') -and
+            !(Text-In 'Reviewed text differences' 'latest remote ending')
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $current64) {
+        throw 'Opening the selected SSH review modified the remote file'
     }
 
     [IO.File]::WriteAllBytes($remote, $refreshed)
     Click-Work 'Upload reviewed changes'
     $null = Wait-Until 'the conflict is shown in the still-open review' {
-        (Editor-Status) -like '*changed*' -and (Text-In 'Reviewed text differences' 'reviewed command')
+        (Editor-Status) -like '*changed*' -and (Text-In 'Reviewed text differences' 'offline correction')
     }
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $refreshed64) {
         throw 'The conflict check overwrote another edit'
@@ -615,7 +631,7 @@ try {
     })
     $null = Wait-Until 'the refreshed remote file is reviewed with the frozen draft' {
         (Editor-Status) -like 'Refreshed the remote file*' -and
-            (Text-In 'Reviewed text differences' 'reviewed command') -and
+            (Text-In 'Reviewed text differences' 'offline correction') -and
             !(Text-In 'Reviewed text differences' 'unscreened')
     }
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $refreshed64) {
@@ -624,7 +640,7 @@ try {
     Click-Work 'Upload reviewed changes'
     $null = Wait-Until 'explicit upload commits the reviewed snapshot' {
         $text = [IO.File]::ReadAllText($remote)
-        $text.Contains('reviewed command') -and $text.Contains('newer remote ending') -and !$text.Contains('unscreened')
+        $text.Contains('offline correction') -and $text.Contains('newer remote ending') -and !$text.Contains('unscreened')
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

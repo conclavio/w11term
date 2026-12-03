@@ -24,6 +24,8 @@ pub enum Action {
     Edit(Arc<()>, edit::Action),
     Merge(Arc<()>, merge::Action),
     LocalReady(Arc<()>, Result<LocalUpdate, String>),
+    ReviewOnSsh(Arc<()>, Arc<LocalReview>),
+    SshReviewReady(Arc<()>, String, Result<vscode::Update, String>),
     Restore(Arc<()>, Arc<LocalReview>),
 }
 
@@ -155,6 +157,7 @@ pub(super) struct Open {
     ticket: Arc<()>,
     generation: u64,
     path: String,
+    review: Option<Arc<LocalReview>>,
 }
 
 impl Panel {
@@ -394,6 +397,18 @@ impl Panel {
         self.hits.indices.get(self.selected_file?).copied()
     }
 
+    fn reviewed_copy(&self, ticket: &Arc<()>, review: &Arc<LocalReview>) -> Option<&LocalCopies> {
+        let local = self.local.as_ref()?;
+        (!self.opening
+            && Arc::ptr_eq(&local.ticket, ticket)
+            && local
+                .selected
+                .as_ref()
+                .and_then(LocalSelection::restore_review)
+                .is_some_and(|selected| Arc::ptr_eq(selected, review)))
+        .then_some(local)
+    }
+
     fn set_hits(&mut self, hits: SearchHits) {
         self.selected_file = (!hits.indices.is_empty()).then_some(0);
         self.hits = hits;
@@ -468,17 +483,6 @@ impl LocalCopies {
                 Action::UseLocal(self.ticket.clone(), selected.path.clone(), LocalWork::Open);
             let save =
                 Action::UseLocal(self.ticket.clone(), selected.path.clone(), LocalWork::Save);
-            let restore =
-                selected
-                    .restore_review()
-                    .filter(|_| !offline)
-                    .map_or_else(View::empty, |review| {
-                        let action = Action::Restore(self.ticket.clone(), review.clone());
-                        Button::new()
-                            .is_enabled(!opening)
-                            .on_click(context.callback(move |_| message(action.clone())))
-                            .content("Restore to SSH…")
-                    });
             let edit_ticket = self.ticket.clone();
             rows.push(KeyedView::new(
                 "version",
@@ -519,9 +523,32 @@ impl LocalCopies {
                             .is_enabled(!opening)
                             .on_click(context.callback(move |_| message(save.clone())))
                             .content("Save as…"),
-                        restore,
                     )),
             ));
+            if let Some(review) = selected.restore_review().filter(|_| !offline) {
+                let button = |label: &str, action: Action| {
+                    Button::new()
+                        .is_enabled(!opening)
+                        .on_click(context.callback(move |_| message(action.clone())))
+                        .content(label)
+                };
+                rows.push(KeyedView::new(
+                    "ssh-copy-actions",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(6.0)
+                        .children((
+                            button(
+                                "Review on SSH…",
+                                Action::ReviewOnSsh(self.ticket.clone(), review.clone()),
+                            ),
+                            button(
+                                "Restore to SSH…",
+                                Action::Restore(self.ticket.clone(), review.clone()),
+                            ),
+                        )),
+                ));
+            }
             if let Some(review) = &selected.review {
                 if let Some(chooser) = self.baseline_picker(selected, opening, message, context) {
                     rows.push(chooser);
@@ -695,17 +722,10 @@ impl FileDrawer {
             }
             Action::Show => {}
             Action::Restore(ticket, review) => {
-                let Some(panel) = self.recent_copies.as_mut().filter(|panel| !panel.opening) else {
+                let Some(panel) = &mut self.recent_copies else {
                     return Ok(());
                 };
-                let Some(local) = panel.local.as_ref().filter(|local| {
-                    Arc::ptr_eq(&local.ticket, &ticket)
-                        && local
-                            .selected
-                            .as_ref()
-                            .and_then(LocalSelection::restore_review)
-                            .is_some_and(|selected| Arc::ptr_eq(selected, &review))
-                }) else {
+                let Some(local) = panel.reviewed_copy(&ticket, &review) else {
                     return Ok(());
                 };
                 if self.pending.is_some()
@@ -724,41 +744,72 @@ impl FileDrawer {
                 self.show_entry_dialog(self.directory.clone(), EditAction::RestoreCopy(review));
                 self.dialog.as_mut().unwrap().name = parent;
             }
-            Action::Open(ticket, index) => {
-                if self.pending.is_some() || self.parsing || self.editor.is_some() {
-                    return Ok(());
-                }
-                let Some(panel) = self.recent_copies.as_mut() else {
+            Action::ReviewOnSsh(ticket, review) => {
+                let Some(path) = self
+                    .recent_copies
+                    .as_ref()
+                    .and_then(|panel| panel.reviewed_copy(&ticket, &review))
+                    .map(|local| local.remote.clone())
+                else {
                     return Ok(());
                 };
-                let Some(path) = panel
-                    .selected_path(&ticket, index)
+                self.open_recent_copy(pane, session, path, Some(review), context);
+            }
+            Action::Open(ticket, index) => {
+                let Some(path) = self
+                    .recent_copies
+                    .as_ref()
+                    .and_then(|panel| panel.selected_path(&ticket, index))
                     .map(|file| file.path.clone())
                 else {
                     return Ok(());
                 };
-                panel.opening = true;
-                panel.status = "Reading the current remote file…".into();
-                let request = Open {
-                    ticket,
-                    path: path.clone(),
-                    generation: self.generation,
-                };
-                if let Err(error) = self.job(
-                    pane,
-                    session,
-                    Operation::PreviewText { path },
-                    Step::OpenRecentCopy(request),
-                    context,
-                ) && let Some(panel) = &mut self.recent_copies
-                {
-                    panel.opening = false;
-                    panel.status = format!("{error:#}");
-                }
+                self.open_recent_copy(pane, session, path, None, context);
             }
             action => update_panel(&mut self.recent_copies, action, message, context),
         }
         Ok(())
+    }
+
+    fn open_recent_copy(
+        &mut self,
+        pane: u64,
+        session: &Session,
+        path: String,
+        review: Option<Arc<LocalReview>>,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        let Some(panel) = &mut self.recent_copies else {
+            return;
+        };
+        if self.pending.is_some()
+            || self.parsing
+            || self.editor.is_some()
+            || session.ssh_connection_at(self.generation).is_none()
+        {
+            panel.status =
+                "The SSH editor is unavailable. Reopen the file list to try again.".into();
+            return;
+        }
+        panel.opening = true;
+        panel.status = "Reading the current remote file…".into();
+        let request = Open {
+            ticket: panel.ticket.clone(),
+            path: path.clone(),
+            generation: self.generation,
+            review,
+        };
+        if let Err(error) = self.job(
+            pane,
+            session,
+            Operation::PreviewText { path },
+            Step::OpenRecentCopy(request),
+            context,
+        ) && let Some(panel) = &mut self.recent_copies
+        {
+            panel.opening = false;
+            panel.status = format!("{error:#}");
+        }
     }
 
     pub(super) fn finish_recent_copy(
@@ -779,6 +830,30 @@ impl FileDrawer {
             && let Some(text) = reply["text"].as_str()
             && self.editor.is_none()
         {
+            if let Some(review) = request.review {
+                panel.status = "Comparing with the current remote file…".into();
+                let current = text.to_owned();
+                let message = connected(pane, request.generation);
+                let send = move |result| {
+                    message(Action::SshReviewReady(
+                        request.ticket.clone(),
+                        request.path.clone(),
+                        result,
+                    ))
+                };
+                let rejected = send(Err("The working-copy reviewer is unavailable".into()));
+                context.spawn_background_with_rejection(
+                    move |_| {
+                        send(
+                            review
+                                .review_on_ssh(current)
+                                .map_err(|error| format!("{error:#}")),
+                        )
+                    },
+                    rejected,
+                );
+                return;
+            }
             self.recent_copies = None;
             self.open_editor(parent.into(), name.into(), Some(text.into()));
             self.start_editor_work(
@@ -794,6 +869,45 @@ impl FileDrawer {
         panel.status = result
             .err()
             .unwrap_or_else(|| "Could not open the saved file in the editor".into());
+    }
+
+    pub(super) fn finish_recent_ssh_review(
+        &mut self,
+        ticket: Arc<()>,
+        path: &str,
+        result: Result<vscode::Update, String>,
+        may_open_dialog: bool,
+        session: &Session,
+    ) {
+        let Some(panel) = self
+            .recent_copies
+            .as_mut()
+            .filter(|panel| Arc::ptr_eq(&panel.ticket, &ticket))
+        else {
+            return;
+        };
+        panel.opening = false;
+        let update = match result {
+            Ok(update) => update,
+            Err(error) => {
+                panel.status = error;
+                return;
+            }
+        };
+        if !may_open_dialog
+            || self.editor.is_some()
+            || session.ssh_connection_at(self.generation).is_none()
+        {
+            panel.status = "The SSH editor is unavailable. Try opening the review again.".into();
+            return;
+        }
+        let Some((parent, name)) = recent::split_remote_file(path) else {
+            panel.status = "The saved remote path is unavailable.".into();
+            return;
+        };
+        if self.open_recent_ssh_editor(parent, name, update) {
+            self.recent_copies = None;
+        }
     }
 }
 
@@ -834,7 +948,10 @@ impl TerminalApp {
                     );
                 }
             }
-            Action::Open(..) | Action::Restore(..) => {}
+            Action::Open(..)
+            | Action::Restore(..)
+            | Action::ReviewOnSsh(..)
+            | Action::SshReviewReady(..) => {}
             action => {
                 let was_open = self.offline_copies.is_some();
                 update_panel(

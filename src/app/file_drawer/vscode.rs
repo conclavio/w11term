@@ -44,6 +44,10 @@ impl Review {
         Self::from_draft(TextDraft::new(text), current, true)
     }
 
+    pub(super) fn snapshot(current: &str, text: &str) -> Result<Self> {
+        Self::from_draft(TextDraft::new(text), current, false)
+    }
+
     fn from_draft(draft: TextDraft, original: &str, merged: bool) -> Result<Self> {
         let text = draft.contents();
         ensure!(

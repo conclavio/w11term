@@ -685,6 +685,36 @@ impl FileDrawer {
         }
     }
 
+    pub(super) fn open_recent_ssh_editor(
+        &mut self,
+        parent: &str,
+        name: &str,
+        update: vscode::Update,
+    ) -> bool {
+        match update {
+            vscode::Update::Refreshed { current, review } => {
+                self.open_editor(parent.into(), name.into(), Some(current));
+                let editor = self.editor.as_mut().expect("opened the SSH editor");
+                editor.status = if review.merged && review.changed {
+                    "Merged changes against the current remote file."
+                } else {
+                    "Reviewing the saved copy against the current remote file."
+                }
+                .into();
+                editor.mode = Mode::Review(review);
+            }
+            vscode::Update::Conflicts { current, plan } => {
+                self.open_editor(parent.into(), name.into(), Some(current.clone()));
+                self.editor
+                    .as_mut()
+                    .expect("opened the SSH editor")
+                    .start_resolution(current, plan);
+            }
+            _ => return false,
+        }
+        true
+    }
+
     pub(super) fn editor_action(
         &mut self,
         serial: u64,
