@@ -448,10 +448,14 @@ impl Panel {
         files: &FileDrawer,
         pane: u64,
         shell_ready: bool,
-        layout: DrawerLayout,
+        viewport: DrawerViewport<'_>,
         profile: Option<&str>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        let DrawerViewport {
+            layout,
+            window_reference,
+        } = viewport;
         let generation = files.generation;
         let revision = files.listing_revision;
         let serial = self.serial;
@@ -642,6 +646,9 @@ impl Panel {
         ];
         if let Some(reference) = files.reference_controls(pane, ctx) {
             rows.push(KeyedView::new("comparison-reference", reference));
+        }
+        if let Some(reference) = files.window_reference_status(pane, window_reference, ctx) {
+            rows.push(KeyedView::new("window-reference", reference));
         }
         let check = |label, checked, option: fn(bool) -> MatchOption| {
             CheckBox::new()
@@ -1150,6 +1157,27 @@ impl Panel {
                                     ))
                                 }))
                                 .content("Compare with reference…"),
+                        ));
+                    }
+                    if let Some(reference) = window_reference {
+                        let target = FileTarget::Search(serial, hit.clone());
+                        let reference = Arc::downgrade(reference);
+                        entry_actions.push(KeyedView::new(
+                            "compare-window-reference",
+                            Button::new()
+                                .automation_name(format!("Compare {path} with window reference"))
+                                .is_enabled(ready && generation != 0)
+                                .on_click(ctx.callback(move |_| {
+                                    Message::Files(FileAction::TextReference(
+                                        pane,
+                                        generation,
+                                        super::preview::ReferenceAction::OpenWindow(
+                                            target.clone(),
+                                            reference.clone(),
+                                        ),
+                                    ))
+                                }))
+                                .content("Compare with window reference…"),
                         ));
                     }
                 }

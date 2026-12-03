@@ -173,13 +173,15 @@ public static class Viewer {
 '@
 
 function Test-ViewerMarker([string]$Path, [string]$Expected) {
-    if (![IO.File]::Exists($Path)) { return $false }
     try {
-        [IO.File]::ReadAllText($Path) -ceq $Expected
+        # Polling must allow the viewer to open or replace its own marker.
+        $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+        $reader = [IO.StreamReader]::new($stream)
+        try { $reader.ReadToEnd() -ceq $Expected } finally { $reader.Dispose() }
     } catch [IO.IOException] {
         $code = $_.Exception.GetBaseException().HResult -band 0xffff
         if ($code -notin 2, 32, 33) { throw }
-        # The fixture viewer can still hold the file open when it first appears.
+        # The viewer may not have created the marker yet.
         $false
     }
 }
@@ -991,7 +993,7 @@ try {
     $limited = "($expected) && " +
         '(frame.time >= "1970-01-01T00:00:00.917504000Z" && frame.time < "1970-01-01T00:00:01.048576000Z")'
     $null = Wait-Until 'the standalone UDP pair can open with the timeline interval' {
-        [IO.File]::ReadAllText($transportFilterPath) -ceq $limited
+        Test-ViewerMarker $transportFilterPath $limited
     }
     (Wait-CheckBox $scopeLabel ([System.Windows.Automation.ToggleState]::On)).Toggle()
     $null = Wait-CheckBox $scopeLabel ([System.Windows.Automation.ToggleState]::Off)
@@ -1139,7 +1141,7 @@ try {
     $limited = "($expected) && " +
         '(frame.time >= "1970-01-01T00:00:01.000000000Z" && frame.time < "1970-01-01T00:00:01.262144000Z")'
     $null = Wait-Until 'Wireshark receives the filtered UDP pair and its elapsed bounds' {
-        [IO.File]::ReadAllText($olderCapture + '.filter') -ceq $limited
+        Test-ViewerMarker ($olderCapture + '.filter') $limited
     }
     Set-Field 'Filter conversations' 'udp 50014'
     $null = Wait-Until 'a new filter clears selection even when it finds one row again' {

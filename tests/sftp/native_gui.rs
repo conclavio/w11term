@@ -4752,6 +4752,11 @@ async fn native_sftp_text_preview_follows_selection_and_keeps_both_shells_live()
     let keys = remote.path().join("keyboard-input.bin");
     fs::write(&keys, []).unwrap();
     let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join("preview-transfer-trace"),
+        trace.to_str().unwrap(),
+    )
+    .unwrap();
     drive_mixed_gui("sftp-text-preview-ui.ps1", &ssh, state.path());
     assert_eq!(fs::read(parent.join(name)).unwrap(), outer.as_bytes());
     assert_eq!(
@@ -4939,6 +4944,72 @@ async fn native_sftp_compares_two_remote_text_files_across_folders_and_search() 
     );
     assert_eq!(channels.load(Ordering::Relaxed), 2);
     server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "compares captured files from two SSH destinations through the window reference"]
+async fn native_sftp_window_reference_compares_two_ssh_panes() {
+    let (Source::Ssh(before), before_root, before_channels, before_server) =
+        fixture_server(false).await
+    else {
+        unreachable!()
+    };
+    let (Source::Ssh(after), after_root, after_channels, after_server) =
+        fixture_server(false).await
+    else {
+        unreachable!()
+    };
+    let before_file = before_root
+        .path()
+        .join("shell directory")
+        .join("config.txt");
+    let after_file = after_root.path().join("shell directory").join("config.txt");
+    let current = format!(
+        "header\r\nlive on second host\n{}captured past the preview limit\n",
+        "x".repeat(2300)
+    );
+    for (path, contents) in [
+        (&before_file, "header\r\npinned on first host\r\n"),
+        (&after_file, current.as_str()),
+    ] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+    let before_wire = before_root.path().join("transfer-trace");
+    let after_wire = after_root.path().join("transfer-trace");
+    fs::write(&before_wire, []).unwrap();
+    fs::write(&after_wire, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "profiles": {"reference-ssh": before, "comparison-ssh": after}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    for (name, path) in [
+        ("before-file", &before_file),
+        ("after-file", &after_file),
+        ("before-wire", &before_wire),
+        ("after-wire", &after_wire),
+    ] {
+        fs::write(state.path().join(name), path.to_str().unwrap()).unwrap();
+    }
+    drive_gui("sftp-window-reference-ui.ps1", state.path());
+    assert_eq!(fs::read(after_file).unwrap(), current.as_bytes());
+    for (path, reads) in [(before_wire, 1), (after_wire, 3)] {
+        let trace = fs::read_to_string(path).unwrap();
+        assert_eq!(
+            trace.matches("OPEN /shell directory/config.txt").count(),
+            reads
+        );
+        assert!(!trace.contains("WRITE"));
+    }
+    assert_eq!(before_channels.load(Ordering::Relaxed), 2);
+    assert_eq!(after_channels.load(Ordering::Relaxed), 2);
+    before_server.abort();
+    after_server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

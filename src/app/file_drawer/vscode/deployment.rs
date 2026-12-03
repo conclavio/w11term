@@ -12,7 +12,7 @@ pub(crate) struct Prepared {
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Receipt {
-    sha256: String,
+    pub(super) sha256: String,
     pub(super) acknowledged_at: SystemTime,
 }
 
@@ -109,7 +109,7 @@ pub(super) fn saved_text(draft: &Path, work: &Path) -> Result<String> {
     }
 }
 
-fn checked_snapshot(draft: &Path, expected: &str) -> Result<String> {
+pub(super) fn checked_snapshot(draft: &Path, expected: &str) -> Result<String> {
     let text =
         w11term::sftp::local_preview_text(&draft.join(SNAPSHOT), &TransferCancel::default())?;
     ensure!(

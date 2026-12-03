@@ -11,7 +11,7 @@ pub fn export_editor_copy(source: &Path, destination: &Path) -> Result<()> {
     else {
         bail!("Choose a regular saved editor copy");
     };
-    export_editor_bytes(destination, move |staged| {
+    export_editor_file(destination, move |staged| {
         ensure!(
             std::io::copy(&mut source, staged)? == length,
             "The saved editor copy changed while exporting"
@@ -22,7 +22,7 @@ pub fn export_editor_copy(source: &Path, destination: &Path) -> Result<()> {
 
 /// Export exact text already read from a verified deployment snapshot.
 pub fn export_editor_text(text: &str, destination: &Path) -> Result<()> {
-    export_editor_bytes(destination, |staged| {
+    export_editor_file(destination, |staged| {
         use std::io::Write;
         staged
             .write_all(text.as_bytes())
@@ -30,7 +30,8 @@ pub fn export_editor_text(text: &str, destination: &Path) -> Result<()> {
     })
 }
 
-fn export_editor_bytes(
+/// Write an SFTP editor export to a new Windows file with download marking.
+pub fn export_editor_file(
     destination: &Path,
     write: impl FnOnce(&mut std::fs::File) -> Result<()>,
 ) -> Result<()> {
@@ -41,7 +42,7 @@ fn export_editor_bytes(
         .context("Choose a name for the exported copy")?;
     validate_download_name(filename)?;
     let mut staged =
-        tempfile::NamedTempFile::new_in(parent).context("Staging the editor copy for export")?;
+        tempfile::NamedTempFile::new_in(parent).context("Staging the editor export")?;
     write(staged.as_file_mut())?;
     staged.as_file().sync_all()?;
     apply_mark_of_the_web(staged.path())?;
@@ -50,7 +51,7 @@ fn export_editor_bytes(
         Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
             bail!("Choose a new file name. The existing file was kept.")
         }
-        Err(error) => Err(error.error).context("Publishing the exported editor copy"),
+        Err(error) => Err(error.error).context("Publishing the editor export"),
     }
 }
 

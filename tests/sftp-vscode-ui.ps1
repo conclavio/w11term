@@ -171,6 +171,27 @@ function Find-CopyExportAction([string]$Copy) {
     }
 }
 
+function Wait-LocalExport([string]$Exported, [string]$SavedPrefix) {
+    $statusId = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'sftp-saved-copy-status')
+    $observed = @{ Status = '(missing)' }
+    try {
+        $null = Wait-Until 'the exported file is saved and reported' {
+            $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+            $status = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $statusId)
+            if (!$status) { return }
+            $observed.Status = $status.Current.Name
+            # The Shell may expand a short path or normalize its casing.
+            $observed.Status.StartsWith($savedPrefix, [StringComparison]::Ordinal) -and
+                [FixtureDialog]::SameFile($exported, $observed.Status.Substring($savedPrefix.Length))
+        }
+    } catch {
+        $exists = [IO.File]::Exists($exported)
+        $visible = [FixtureDialog]::DescribeWindows($app.Id)
+        throw "$_ Destination [$exported] exists [$exists]. Last status [$($observed.Status)]. Windows [$visible]."
+    }
+}
+
 function Export-WorkingCopy([string]$Copy, [string]$Exported, [switch]$CheckCancel, [string]$ExpectedBase64) {
     Invoke-Button (Wait-Until "the enabled Save as action for $Copy" { Find-CopyExportAction $Copy })
     $exportDialog = Wait-OwnedDialog 'Save local editor copy'
@@ -189,31 +210,20 @@ function Export-WorkingCopy([string]$Copy, [string]$Exported, [switch]$CheckCanc
             [FixtureDialog]::SetFilename($exportDialog, $exported, $name)
     }
     $null = Wait-Until 'confirm the local export' { [FixtureDialog]::ClickButton($exportDialog, 1) }
-    $statusId = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'sftp-saved-copy-status')
-    $observed = @{ Status = '(missing)' }
-    $savedPrefix = 'Saved local copy to '
-    try {
-        $null = Wait-Until 'the exported file is saved and reported' {
-            $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
-            $status = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $statusId)
-            if (!$status) { return }
-            $observed.Status = $status.Current.Name
-            # The Shell may expand a short path or normalize its casing.
-            $observed.Status.StartsWith($savedPrefix, [StringComparison]::Ordinal) -and
-                [FixtureDialog]::SameFile($exported, $observed.Status.Substring($savedPrefix.Length))
-        }
-    } catch {
-        $exists = [IO.File]::Exists($exported)
-        $visible = [FixtureDialog]::DescribeWindows($app.Id)
-        throw "$_ Destination [$exported] exists [$exists]. Last status [$($observed.Status)]. Windows [$visible]."
-    }
+    Wait-LocalExport $Exported 'Saved local copy to '
     if (!$PSBoundParameters.ContainsKey('ExpectedBase64')) {
         $ExpectedBase64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($copy))
     }
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($exported)) -cne $ExpectedBase64) {
         throw 'The exported copy differs from the selected saved version'
     }
+}
+
+function Save-Comparison([string]$Path) {
+    Click-Work ('Save comparison as text' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save SFTP comparison as text'
+    Enter-OpenDialogPath $dialog $Path
+    $null = Wait-Until 'confirm the comparison export' { [FixtureDialog]::ClickButton($dialog, 1) }
 }
 
 function Wait-NewWorkingCopy([string]$Prefix) {
@@ -388,6 +398,24 @@ try {
     if (Find-Element ('Review on SSH' + [char]0x2026) $button) {
         throw 'Offline recovery offered to read the SSH file'
     }
+    $originalDiff = Join-Path $State 'original comparison.txt'
+    Save-Comparison $originalDiff
+    Wait-LocalExport $originalDiff 'Saved comparison to '
+    $report = [IO.File]::ReadAllText($originalDiff)
+    if (!$report.Contains('Removed lines: "Original SSH file"') -or
+        !$report.Contains("Removed line 2 $dot old command") -or
+        !$report.Contains("Added line 2 $dot reviewed command")) {
+        throw 'The offline export did not compare the selected copy to its captured original'
+    }
+    $existingDiff = Join-Path $State 'existing comparison.txt'
+    [IO.File]::WriteAllText($existingDiff, 'preserve this file', $utf8)
+    Save-Comparison $existingDiff
+    $null = Wait-Until 'comparison export keeps an existing destination' {
+        Find-Element 'Choose a new file name. The existing file was kept.'
+    }
+    if ([IO.File]::ReadAllText($existingDiff) -cne 'preserve this file') {
+        throw 'Export overwrote an existing report'
+    }
     Export-WorkingCopy $copy (Join-Path $State 'offline working copy.sh')
     Click-Work "Open local copy $copy in VS Code"
     $null = Wait-Until 'the offline action opens the registered local file' {
@@ -417,6 +445,14 @@ try {
     }
     [IO.File]::WriteAllText($copy, 'unreviewed selected edit', $utf8)
     [IO.File]::WriteAllText($other, 'unreviewed comparison edit', $utf8)
+    $localDiffPath = Join-Path $State 'saved comparison.txt'
+    Save-Comparison $localDiffPath
+    Wait-LocalExport $localDiffPath 'Saved comparison to '
+    $report = [IO.File]::ReadAllText($localDiffPath)
+    if (!$report.Contains("Removed line 2 $dot different newer edit") -or
+        !$report.Contains("Added line 2 $dot reviewed command") -or $report.Contains('unreviewed')) {
+        throw 'Export read newer local bytes outside the displayed comparison'
+    }
     Click-Work ('Merge these copies' + [char]0x2026)
     $null = Wait-Until 'the offline resolver uses the two snapshots that were compared' {
         (Text-In 'Selected copy conflict text' 'reviewed command') -and
@@ -940,6 +976,93 @@ try {
             !(Text-In 'Local working-copy differences' 'the mutable copy changed')
     }
     Export-WorkingCopy $deployedWork (Join-Path $State 'deployed export.sh') -ExpectedBase64 $savedBytes
+    Click-Work 'Back to local copies'
+    Click-Work "Review local copy $savedReview"
+    Select-NativeComboItem 'Compare against' 'Current SSH file' -Close
+    $null = Wait-Until 'the current SSH snapshot identifies a distinct recorded deployment' {
+        (Get-NativeTextLabels) -like 'Matching deployment *'
+    }
+    $matchDiff = Join-Path $State 'matching deployment.txt'
+    $wireAtMatch = [IO.File]::ReadAllText($wire)
+    Save-Comparison $matchDiff
+    Wait-LocalExport $matchDiff 'Saved comparison to '
+    if (![IO.File]::ReadAllText($matchDiff).Contains('Matching deployment: ')) {
+        throw 'The live comparison export did not identify the matching deployment'
+    }
+    Click-Work 'Review matching deployment'
+    $null = Wait-Until 'the matching deployment opens as the exact saved version' {
+        (Find-CopyExportAction $deployedWork) -and (Text-In 'Local working-copy differences' 'offline correction')
+    }
+    if ([IO.File]::ReadAllText($wire) -cne $wireAtMatch) {
+        throw 'Opening or exporting the matched deployment contacted SSH'
+    }
+    $writeCount = [regex]::Matches([IO.File]::ReadAllText($wire), '(?m)^WRITE ').Count
+    Select-NativeComboItem 'Compare against' 'Current SSH file' -Close
+    $null = Wait-Until 'the live comparison matches the protected deployment snapshot' {
+        (Find-Element 'The current SSH file matches this saved version.') -and
+            (@(Get-NativeTextLabels) -like 'Matching deployment *') -and
+            !(Find-Element 'Review matching deployment' $button)
+    }
+    if ((Find-Element ('Review on SSH' + [char]0x2026) $button) -or (Find-Element 'Close editor' $button)) {
+        throw 'The live comparison opened an editor or offered to apply the saved version'
+    }
+    $liveAfterDeploy = $savedText.Replace('newer remote ending', 'server ending after deployment')
+    $liveAfterDeployBytes = $utf8.GetBytes($liveAfterDeploy)
+    [IO.File]::WriteAllBytes($remote, $liveAfterDeployBytes)
+    Click-Work 'Refresh SSH comparison'
+    $liveDiff = 'Changes from saved version to current SSH file'
+    $null = Wait-Until 'refresh shows only the later server-side change' {
+        (Text-In $liveDiff "Removed line 3 $dot newer remote ending") -and
+            (Text-In $liveDiff "Added line 3 $dot server ending after deployment") -and
+            !(Text-In $liveDiff 'the mutable copy changed') -and !(Text-In $liveDiff 'offline correction') -and
+            (Find-Element 'No recorded deployment matches this SSH snapshot.')
+    }
+    $missing = "$remote.unavailable"
+    [IO.File]::Move($remote, $missing)
+    try {
+        Click-Work 'Refresh SSH comparison'
+        $null = Wait-Until 'a failed SSH read keeps the previous live difference' {
+            (@(Get-NativeTextLabels) -like 'Could not refresh the SSH comparison. The previous comparison is still shown.*') -and
+                (Text-In $liveDiff 'server ending after deployment')
+        }
+    } finally {
+        [IO.File]::Move($missing, $remote)
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne [Convert]::ToBase64String($liveAfterDeployBytes) -or
+        [regex]::Matches([IO.File]::ReadAllText($wire), '(?m)^WRITE ').Count -ne $writeCount) {
+        throw 'Live comparison wrote to the SSH file'
+    }
+    $liveDiffPath = Join-Path $State 'live comparison.txt'
+    $wireBeforeExport = [IO.File]::ReadAllText($wire)
+    [IO.File]::WriteAllBytes($remote, $reviewedBytes)
+    Save-Comparison $liveDiffPath
+    Wait-LocalExport $liveDiffPath 'Saved comparison to '
+    $report = [IO.File]::ReadAllText($liveDiffPath)
+    $zone = Get-Content -LiteralPath $liveDiffPath -Stream Zone.Identifier -Raw
+    if (!$report.Contains('Added lines: "SSH file captured for the comparison"') -or
+        !$report.Contains("Removed line 3 $dot newer remote ending") -or
+        !$report.Contains("Added line 3 $dot server ending after deployment") -or
+        !$zone.Contains('ZoneId=3') -or [IO.File]::ReadAllText($wire) -cne $wireBeforeExport -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $savedBytes) {
+        throw 'Live export should use the displayed snapshots and write only a marked Windows report'
+    }
+    Click-Work 'Save SSH snapshot'
+    $captured = Wait-NewWorkingCopy 'Saved SSH snapshot to '
+    $captureFolder = [IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($captured))
+    $captureBytes = [Convert]::ToBase64String($liveAfterDeployBytes)
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($captured)) -cne $captureBytes -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $captureFolder 'original.txt'))) -cne $captureBytes -or
+        [IO.File]::Exists((Join-Path $captureFolder 'deployed.json')) -or
+        [IO.File]::ReadAllText($wire) -cne $wireBeforeExport -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $savedBytes) {
+        throw 'Saving the SSH snapshot should keep the last captured bytes as an ordinary local version'
+    }
+    Click-Work 'Back to local copies'
+    Click-Work 'Back to saved files'
+    Click-Work ('Review version' + [char]0x2026)
+    $null = Wait-Until 'returning to the saved original restores the deployment review' {
+        Text-In 'Local working-copy differences' "Added line 2 $dot offline correction"
+    }
     $wireBeforeRollback = [IO.File]::ReadAllText($wire)
     Click-VersionAction 'Create rollback version'
     $rollback = Wait-NewWorkingCopy 'Saved rollback copy to '
@@ -965,8 +1088,6 @@ try {
             [System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
         $selection -and $selection.Current.Name -ceq 'Version to roll back'
     }
-    $liveAfterDeploy = $savedText.Replace('newer remote ending', 'server ending after deployment')
-    $liveAfterDeployBytes = $utf8.GetBytes($liveAfterDeploy)
     [IO.File]::WriteAllBytes($remote, $liveAfterDeployBytes)
     Click-Work ('Review on SSH' + [char]0x2026)
     $null = Wait-Until 'SSH rollback review preserves an independent change after deployment' {

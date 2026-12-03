@@ -4,7 +4,9 @@ use std::{collections::BTreeMap, ffi::OsStr};
 const VERSION: u8 = 1;
 const MAX_RECORDS: usize = 1024;
 const PEER_FILE: &str = "peer.json";
+mod deployments;
 mod offline;
+pub(in crate::app::file_drawer) use deployments::DeploymentMatch;
 pub(in crate::app::file_drawer) use offline::list_offline;
 
 #[derive(Serialize, Deserialize)]
@@ -140,6 +142,10 @@ impl LocalReview {
         self.original.rollback
     }
 
+    pub(in crate::app::file_drawer) fn original_text(&self) -> Option<&str> {
+        self.original.text.as_deref().ok()
+    }
+
     #[cfg(test)]
     pub(in crate::app::file_drawer) fn for_restore_test(text: String) -> Self {
         Self::new(
@@ -190,6 +196,10 @@ impl LocalMerge {
 }
 
 impl LocalComparison {
+    pub(in crate::app::file_drawer) fn baseline_text(&self) -> &str {
+        &self.text
+    }
+
     pub(in crate::app::file_drawer) fn plan_merge(
         &self,
         selected: &LocalReview,
@@ -424,7 +434,6 @@ impl LocalTarget {
             regular_directory(index) && index.parent().is_some_and(regular_directory),
             "The working-copy index directory is unavailable"
         );
-        let mut catalog = self.catalog()?;
         let record = RecoveryRecord {
             version: RECOVERY_VERSION,
             target_sha256: self.digest.clone(),
@@ -433,15 +442,23 @@ impl LocalTarget {
             rollback: original.rollback,
             name,
         };
-        let (folder, saved) = create_working_copy(
-            &self.directory,
-            &record,
-            original.text.as_deref().ok(),
-            text,
-        )?;
+        self.publish_version(record, original.text.as_deref().ok(), text, |folder| {
+            publish_marker(index, path, &self.digest, folder)
+        })
+    }
+
+    fn publish_version(
+        &self,
+        record: RecoveryRecord,
+        original: Option<&str>,
+        text: &str,
+        register: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<(CopyEntry, Catalog)> {
+        let mut catalog = self.catalog()?;
+        let (folder, saved) = create_working_copy(&self.directory, &record, original, text)?;
         let meta = fs::symlink_metadata(&saved)?;
         let entry = CopyEntry::from_metadata(saved, &meta, CopyAction::Local, record.name, None);
-        publish_marker(index, path, &self.digest, folder.path())?;
+        register(folder.path())?;
         let _ = folder.keep();
         catalog.limited |= catalog.copies.len() == COPY_DISPLAY_LIMIT;
         catalog.copies.truncate(COPY_DISPLAY_LIMIT - 1);
@@ -594,6 +611,33 @@ impl Registration {
         publish_marker(&self.directory, &self.path, target, folder)?;
         remember_peer(&self.directory, &self.peer)
     }
+}
+
+pub(in crate::app::file_drawer) fn save_ssh_snapshot(
+    data: &Path,
+    peer: &BookmarkPeer,
+    path: &str,
+    text: String,
+) -> Result<(CopyEntry, Catalog, LocalReview)> {
+    let (_, name) = split_remote_file(path).context("Invalid SSH snapshot path")?;
+    let Recovery {
+        mut record,
+        original,
+        index,
+        ..
+    } = Recovery::new(data, peer, path, name, &text)?;
+    let registration = index.context("The working-copy index is unavailable")?;
+    let target = LocalTarget::new(data, peer, path)?;
+    record.name = Some("SSH snapshot".into());
+    let baseline = Arc::new(CapturedOriginal {
+        text: Ok(original),
+        sha256: record.original_sha256.clone(),
+        rollback: false,
+    });
+    let (entry, catalog) = target.publish_version(record, Some(&text), &text, |folder| {
+        registration.publish(&target.digest, folder)
+    })?;
+    Ok((entry, catalog, LocalReview::new(text, baseline)))
 }
 
 fn publish_marker(directory: &Path, path: &str, target: &str, folder: &Path) -> Result<()> {
@@ -1073,6 +1117,115 @@ mod tests {
             "damaged snapshot",
         )?;
         assert!(target.review(&copy).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn ssh_snapshot_creates_a_first_named_version_with_an_exact_offline_baseline() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let endpoint = peer(2222, "SHA256:host")?;
+        let path = "/work/starting 雪.txt";
+        let text = "\u{feff}captured\r\nexact\rending\n";
+        assert!(list(data.path(), &endpoint)?.paths.is_empty());
+        assert!(save_ssh_snapshot(data.path(), &endpoint, path, "binary\0".into()).is_err());
+        assert!(list(data.path(), &endpoint)?.paths.is_empty());
+        let (entry, catalog, review) =
+            save_ssh_snapshot(data.path(), &endpoint, path, text.into())?;
+        assert_eq!(catalog.copies.len(), 1);
+        assert_eq!(entry.path, catalog.copies[0].path);
+        assert_eq!(entry.name.as_deref(), Some("SSH snapshot"));
+        assert!(entry.deployed_at.is_none());
+        assert_eq!(fs::read(&entry.path)?, text.as_bytes());
+        assert!(review.difference.as_ref().unwrap().changes.is_empty());
+        assert_eq!(review.original_text(), Some(text));
+
+        let files = list_offline(data.path())?;
+        assert_eq!(files.paths[0].path, path);
+        let target = &files.paths[0].target;
+        assert!(target.match_deployment(text)?.newest.is_none());
+        fs::write(&entry.path, "local edit")?;
+        let reopened = target.review(&entry.path)?;
+        assert_eq!(reopened.text, "local edit");
+        assert_eq!(reopened.original_text(), Some(text));
+        Ok(())
+    }
+
+    #[test]
+    fn deployment_match_checks_the_exact_target_receipt_and_snapshot() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let endpoint = peer(22, "SHA256:host")?;
+        let other_endpoint = peer(22, "SHA256:other")?;
+        let remote = "/work/deploy.sh";
+        let original = "start\r\nold\r\n";
+        let uploaded = "\u{feff}start\r\nnew\r\n";
+        let recovery = Recovery::new(data.path(), &endpoint, remote, "deploy.sh", original)?;
+        recovery.save_local_copy(uploaded)?;
+        let pending = recovery.prepare_deployment(uploaded)?;
+        Recovery::new(data.path(), &other_endpoint, remote, "deploy.sh", original)?
+            .prepare_deployment(uploaded)?
+            .confirm()?;
+        Recovery::new(
+            data.path(),
+            &endpoint,
+            "/other/deploy.sh",
+            "deploy.sh",
+            original,
+        )?
+        .prepare_deployment(uploaded)?
+        .confirm()?;
+        let indexed = list(data.path(), &endpoint)?;
+        let target = &indexed
+            .paths
+            .iter()
+            .find(|file| file.path == remote)
+            .unwrap()
+            .target;
+        assert!(target.match_deployment(uploaded)?.newest.is_none());
+
+        pending.confirm()?;
+        let first = target.match_deployment(uploaded)?.newest.unwrap();
+        assert!(
+            target
+                .match_deployment(&uploaded.replace("\r\n", "\n"))?
+                .newest
+                .is_none()
+        );
+        let first_draft = first.path.parent().and_then(Path::parent).unwrap();
+        fs::write(&first.path, "the mutable working copy changed")?;
+        target.set_archived(first.path.clone(), true)?;
+        let archived = target.match_deployment(uploaded)?.newest.unwrap();
+        assert_eq!(archived.path, first.path);
+        assert!(archived.archived);
+
+        recovery.prepare_deployment(uploaded)?.confirm()?;
+        let second = target
+            .catalog()?
+            .copies
+            .into_iter()
+            .find(|entry| entry.deployed_at.is_some())
+            .unwrap();
+        assert_eq!(
+            target.match_deployment(uploaded)?.newest.unwrap().path,
+            second.path
+        );
+        let second_draft = second.path.parent().and_then(Path::parent).unwrap();
+        let receipt = deployment::receipt(second_draft)?.unwrap();
+        fs::write(
+            deployment::stored_path(second_draft, &second.path, Some(&receipt)),
+            "damaged snapshot",
+        )?;
+        assert_eq!(
+            target.match_deployment(uploaded)?.newest.unwrap().path,
+            first.path
+        );
+
+        let receipt = deployment::receipt(first_draft)?.unwrap();
+        fs::remove_file(deployment::stored_path(
+            first_draft,
+            &first.path,
+            Some(&receipt),
+        ))?;
+        assert!(target.match_deployment(uploaded)?.newest.is_none());
         Ok(())
     }
 

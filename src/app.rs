@@ -1445,6 +1445,7 @@ pub struct TerminalApp {
     title_editor: Option<tab_title::Editor>,
     disconnect_review: Option<Arc<disconnect_ssh::Review>>,
     offline_copies: Option<file_drawer::recent_copies::Panel>,
+    window_file_reference: Option<Arc<file_drawer::WindowReference>>,
     name_edit_serial: u64,
     identity_picker: Option<identity_picker::Pending>,
     clipboard: clipboard_paste::State,
@@ -6075,6 +6076,7 @@ impl Component for TerminalApp {
             title_editor: None,
             disconnect_review: None,
             offline_copies: None,
+            window_file_reference: None,
             name_edit_serial: 0,
             identity_picker: None,
             clipboard,
@@ -8999,6 +9001,7 @@ impl Component for TerminalApp {
                 ssh,
                 tab.profile_name.is_some(),
                 &self.export,
+                self.window_file_reference.as_ref(),
                 context,
             )
         {

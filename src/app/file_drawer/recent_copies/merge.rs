@@ -126,8 +126,7 @@ pub(super) fn start(
     let (status, work): (&str, Work) = match action {
         Action::Start if selected.merge.is_none() => {
             let Some(comparison) = selected
-                .comparison
-                .as_ref()
+                .saved_comparison()
                 .and_then(|pair| pair.snapshot.clone())
             else {
                 return;

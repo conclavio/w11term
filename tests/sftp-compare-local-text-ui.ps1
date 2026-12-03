@@ -77,6 +77,28 @@ try {
     $null = Wait-Until 'original snapshot matches locally' { Find-Element 'The local file matches the remote preview.' }
     Compare-With 'different [local].txt'
     Wait-Differences
+    $changed = Join-Path $env:W11TERM_SFTP_PICKER_SMOKE_DIR 'different [local].txt'
+    $changedBytes = [IO.File]::ReadAllBytes($changed)
+    $exported = Join-Path $State 'local differences.txt'
+    [IO.File]::WriteAllText($changed, 'newer Windows contents')
+    try {
+        Click ('Save full differences' + [char]0x2026)
+        $dialog = Wait-OwnedDialog 'Save SFTP comparison as text'
+        Enter-OpenDialogPath $dialog $exported
+        $null = Wait-Until 'confirm the preview export' { [FixtureDialog]::ClickButton($dialog, 1) }
+        $null = Wait-Until 'the preview comparison is saved' {
+            (Get-NativeTextLabels) -like 'Saved comparison to *'
+        }
+    } finally {
+        [IO.File]::WriteAllBytes($changed, $changedBytes)
+    }
+    $report = [IO.File]::ReadAllText($exported)
+    if (!$report.Contains("Remote preview  /shell directory/$filename") -or
+        !$report.Contains('Local file  different [local].txt') -or
+        !$report.Contains('[UTF-8 BOM] header [CRLF]') -or !$report.Contains('from local [LF]') -or
+        $report.Contains('newer Windows contents') -or $report.Contains('external change after preview')) {
+        throw 'Local comparison export substituted a later file or omitted a captured source'
+    }
     if (Find-Element 'Edit' $button) { throw 'The comparison exposed an Edit action' }
     Compare-With ''
     Wait-Differences

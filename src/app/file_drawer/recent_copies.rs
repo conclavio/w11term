@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::text_diff::Difference;
 use command_palette::query::Query;
 use vscode::{
     Catalog, CopyEntry,
@@ -6,8 +7,12 @@ use vscode::{
 };
 
 mod edit;
+mod export;
+mod live;
 mod merge;
 mod names;
+
+pub(super) use live::Request as LiveRequest;
 
 #[derive(Clone)]
 pub enum Action {
@@ -24,6 +29,10 @@ pub enum Action {
     CreateRollback(Arc<()>, PathBuf),
     RefreshReview(Arc<()>, PathBuf),
     SelectBaseline(Arc<()>, PathBuf, Option<PathBuf>),
+    CompareLive(Arc<()>, PathBuf, bool),
+    OpenMatchingDeployment(Arc<()>, Arc<live::Snapshot>),
+    SaveLiveSnapshot(Arc<()>, Arc<live::Snapshot>),
+    SaveComparison(Arc<()>, PathBuf),
     Edit(Arc<()>, edit::Action),
     Name(Arc<()>, names::Action),
     ShowVersionActions(Arc<()>, PathBuf, bool),
@@ -53,6 +62,7 @@ pub enum LocalUpdate {
         review: Result<Arc<LocalReview>, String>,
     },
     Compared(Arc<LocalComparison>),
+    LiveCompared(Arc<live::Snapshot>),
     Refreshed {
         entry: Arc<CopyEntry>,
         review: Arc<LocalReview>,
@@ -70,6 +80,7 @@ pub enum LocalUpdate {
     },
     Opened,
     Saved(PathBuf),
+    ComparisonSaved(PathBuf),
     Cancelled,
 }
 
@@ -90,7 +101,7 @@ struct LocalSelection {
     deployed: bool,
     show_actions: bool,
     review: Option<Arc<LocalReview>>,
-    comparison: Option<SavedComparison>,
+    comparison: Option<Comparison>,
     merge: Option<merge::State>,
     edit: Option<edit::State>,
     naming: Option<names::State>,
@@ -99,6 +110,18 @@ struct LocalSelection {
 struct SavedComparison {
     baseline: PathBuf,
     snapshot: Option<Arc<LocalComparison>>,
+}
+
+enum Comparison {
+    Saved(SavedComparison),
+    Live(Option<Arc<live::Snapshot>>),
+}
+
+#[derive(PartialEq, Eq)]
+enum Baseline {
+    Original,
+    Saved(PathBuf),
+    Live,
 }
 
 impl LocalSelection {
@@ -122,14 +145,31 @@ impl LocalSelection {
         self.edit.is_some() || self.naming.is_some()
     }
 
+    fn saved_comparison(&self) -> Option<&SavedComparison> {
+        match &self.comparison {
+            Some(Comparison::Saved(comparison)) => Some(comparison),
+            _ => None,
+        }
+    }
+
+    fn diff_baseline(&self) -> Baseline {
+        match &self.comparison {
+            Some(Comparison::Saved(comparison)) => Baseline::Saved(comparison.baseline.clone()),
+            Some(Comparison::Live(_)) => Baseline::Live,
+            None => Baseline::Original,
+        }
+    }
+
     fn restore_review(&self) -> Option<&Arc<LocalReview>> {
         if self.archived
             || self.merge.is_some()
             || self.is_editing()
-            || self
-                .comparison
-                .as_ref()
-                .is_some_and(|comparison| comparison.snapshot.is_none())
+            || matches!(
+                self.comparison,
+                Some(
+                    Comparison::Live(_) | Comparison::Saved(SavedComparison { snapshot: None, .. })
+                )
+            )
         {
             return None;
         }
@@ -160,6 +200,7 @@ const MAX_VISIBLE_FILES: usize = 64;
 const UNKNOWN_ORIGIN: &str = "Unknown SSH destination";
 const ORIGINAL_BASELINE: &str = "Original SSH file";
 const ROLLBACK_BASELINE: &str = "Version to roll back";
+const LIVE_BASELINE: &str = "Current SSH file";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Scope {
@@ -891,7 +932,6 @@ impl LocalCopies {
             let baseline = selected
                 .review
                 .as_ref()
-                .filter(|_| !selected.archived)
                 .and_then(|review| {
                     self.baseline_picker(
                         selected,
@@ -900,6 +940,7 @@ impl LocalCopies {
                         } else {
                             ORIGINAL_BASELINE
                         },
+                        offline,
                         opening,
                         message,
                         context,
@@ -918,7 +959,12 @@ impl LocalCopies {
                         View::empty()
                     }
                 });
-            let refresh = Action::RefreshReview(self.ticket.clone(), selected.path.clone());
+            let live = matches!(selected.comparison, Some(Comparison::Live(_)));
+            let refresh = if live {
+                Action::CompareLive(self.ticket.clone(), selected.path.clone(), true)
+            } else {
+                Action::RefreshReview(self.ticket.clone(), selected.path.clone())
+            };
             rows.push(KeyedView::new(
                 "review-controls",
                 Grid::new()
@@ -931,13 +977,16 @@ impl LocalCopies {
                             .vertical_alignment(VerticalAlignment::Bottom)
                             .is_enabled(!opening)
                             .on_click(context.callback(move |_| message(refresh.clone())))
-                            .content("Refresh review"),
+                            .content(if live {
+                                "Refresh SSH comparison"
+                            } else {
+                                "Refresh review"
+                            }),
                     )),
             ));
             if let Some(review) = &selected.review {
                 if selected
-                    .comparison
-                    .as_ref()
+                    .saved_comparison()
                     .is_some_and(|choice| choice.snapshot.is_some())
                 {
                     let ticket = self.ticket.clone();
@@ -951,31 +1000,81 @@ impl LocalCopies {
                             .content("Merge these copies…"),
                     ));
                 }
-                let (difference, identical) = match &selected.comparison {
-                    Some(comparison) => (
+                let (difference, identical, name) = match &selected.comparison {
+                    Some(Comparison::Saved(comparison)) => (
                         comparison
                             .snapshot
                             .as_ref()
                             .map(|pair| Ok(&pair.difference)),
                         "The two saved copies are identical.",
+                        "Local working-copy differences",
+                    ),
+                    Some(Comparison::Live(snapshot)) => (
+                        snapshot.as_ref().map(|snapshot| Ok(&snapshot.difference)),
+                        "The current SSH file matches this saved version.",
+                        "Changes from saved version to current SSH file",
                     ),
                     None => (
                         Some(review.difference.as_ref()),
                         "This copy matches its saved original.",
+                        "Local working-copy differences",
                     ),
                 };
                 if let Some(difference) = difference {
+                    if let Some(Comparison::Live(Some(snapshot))) = &selected.comparison {
+                        snapshot.append_match(
+                            &mut rows,
+                            &self.ticket,
+                            &selected.path,
+                            opening,
+                            message,
+                            context,
+                        );
+                    }
+                    if difference.is_ok() {
+                        let save =
+                            Action::SaveComparison(self.ticket.clone(), selected.path.clone());
+                        let save_snapshot = match &selected.comparison {
+                            Some(Comparison::Live(Some(snapshot))) => {
+                                let save =
+                                    Action::SaveLiveSnapshot(self.ticket.clone(), snapshot.clone());
+                                Button::new()
+                                    .is_enabled(!opening)
+                                    .on_click(context.callback(move |_| message(save.clone())))
+                                    .content("Save SSH snapshot")
+                            }
+                            _ => View::empty(),
+                        };
+                        rows.push(KeyedView::new(
+                            "save-comparison",
+                            StackPanel::new()
+                                .orientation(Orientation::Horizontal)
+                                .spacing(6.0)
+                                .children((
+                                    Button::new()
+                                        .is_enabled(!opening)
+                                        .on_click(context.callback(move |_| message(save.clone())))
+                                        .content("Save comparison as text…"),
+                                    save_snapshot,
+                                )),
+                        ));
+                    }
+                    if live && difference.is_ok_and(|diff| !diff.changes.is_empty()) {
+                        rows.push(KeyedView::new(
+                            "ssh-difference-label",
+                            TextBlock::new()
+                                .text("Changes from the saved version to the current SSH file"),
+                        ));
+                    }
                     rows.push(KeyedView::new(
                         "difference",
                         match difference {
                             Ok(difference) if difference.changes.is_empty() => {
                                 TextBlock::new().text(identical).into()
                             }
-                            Ok(difference) => vscode::difference_view(
-                                difference,
-                                "Local working-copy differences",
-                                TextWrapping::Wrap,
-                            ),
+                            Ok(difference) => {
+                                vscode::difference_view(difference, name, TextWrapping::Wrap)
+                            }
                             Err(error) => TextBlock::new()
                                 .text(error)
                                 .text_wrapping(TextWrapping::Wrap)
@@ -1025,26 +1124,33 @@ impl LocalCopies {
         &self,
         selected: &LocalSelection,
         baseline_label: &str,
+        offline: bool,
         opening: bool,
         message: impl Fn(Action) -> Message + Copy + 'static,
         context: &ViewContext<TerminalApp>,
     ) -> Option<View> {
         let catalog = self.catalog.as_ref()?;
-        let mut choices = vec![None];
+        let mut choices = vec![Baseline::Original];
         let mut labels = vec![baseline_label];
-        for copy in &catalog.copies {
-            if copy.path != selected.path {
-                choices.push(Some(copy.path.clone()));
+        if !offline {
+            choices.push(Baseline::Live);
+            labels.push(LIVE_BASELINE);
+        }
+        if !selected.archived {
+            for copy in catalog
+                .copies
+                .iter()
+                .filter(|copy| copy.path != selected.path)
+            {
+                choices.push(Baseline::Saved(copy.path.clone()));
                 labels.push(&copy.label);
             }
         }
         if choices.len() < 2 {
             return None;
         }
-        let baseline = selected.comparison.as_ref().map(|choice| &choice.baseline);
-        let index = choices
-            .iter()
-            .position(|choice| choice.as_ref() == baseline);
+        let baseline = selected.diff_baseline();
+        let index = choices.iter().position(|choice| choice == &baseline);
         let ticket = self.ticket.clone();
         let selected = selected.path.clone();
         // WinUI resets selection when its items source is replaced.
@@ -1062,12 +1168,22 @@ impl LocalCopies {
                         .on_selection_changed(context.callback(move |index: Option<usize>| {
                             index.and_then(|index| choices.get(index)).map_or(
                                 Message::ControlIdle,
-                                |baseline| {
-                                    message(Action::SelectBaseline(
+                                |baseline| match baseline {
+                                    Baseline::Original => message(Action::SelectBaseline(
                                         ticket.clone(),
                                         selected.clone(),
-                                        baseline.clone(),
-                                    ))
+                                        None,
+                                    )),
+                                    Baseline::Saved(path) => message(Action::SelectBaseline(
+                                        ticket.clone(),
+                                        selected.clone(),
+                                        Some(path.clone()),
+                                    )),
+                                    Baseline::Live => message(Action::CompareLive(
+                                        ticket.clone(),
+                                        selected.clone(),
+                                        false,
+                                    )),
                                 },
                             )
                         })),
@@ -1110,6 +1226,9 @@ impl FileDrawer {
                 );
             }
             Action::Show => {}
+            Action::CompareLive(ticket, copy, refresh) => {
+                self.compare_recent_live(pane, session, ticket, copy, refresh, context);
+            }
             Action::Restore(ticket, review) => {
                 let Some(panel) = &mut self.recent_copies else {
                     return Ok(());
@@ -1351,6 +1470,7 @@ impl TerminalApp {
             Action::Open(..)
             | Action::Restore(..)
             | Action::ReviewOnSsh(..)
+            | Action::CompareLive(..)
             | Action::SshReviewReady(..) => {}
             action => {
                 let was_open = self.offline_copies.is_some();
@@ -1584,6 +1704,31 @@ fn update_panel(
                 }
             });
         }
+        Action::OpenMatchingDeployment(ticket, snapshot) if !panel.opening => {
+            live::open_matching(panel, ticket, snapshot, message, context);
+        }
+        Action::SaveLiveSnapshot(ticket, snapshot) if !panel.opening => {
+            live::save_snapshot(panel, ticket, snapshot, message, context);
+        }
+        Action::SaveComparison(ticket, path) if !panel.opening => {
+            let Some(report) = panel
+                .local
+                .as_ref()
+                .filter(|local| Arc::ptr_eq(&local.ticket, &ticket))
+                .and_then(|local| export::Report::capture(local, &path))
+            else {
+                return;
+            };
+            let owner = crate::input::window().map(|window| window.0 as usize);
+            panel.opening = true;
+            panel.status = "Saving the comparison…".into();
+            queue_local(message, ticket, context, move || {
+                let Some(path) = report.save(owner.context("Window is not ready")?)? else {
+                    return Ok(LocalUpdate::Cancelled);
+                };
+                Ok(LocalUpdate::ComparisonSaved(path))
+            });
+        }
         Action::CreateRollback(ticket, path) if !panel.opening => {
             let Some(local) = panel
                 .local
@@ -1630,13 +1775,11 @@ fn update_panel(
             let target = local.target.clone();
             let archived = selected.archived;
             let baseline = selected
-                .comparison
-                .as_ref()
+                .saved_comparison()
                 .map(|comparison| comparison.baseline.clone());
             let previous = selected.review.is_some()
                 && selected
-                    .comparison
-                    .as_ref()
+                    .saved_comparison()
                     .is_none_or(|comparison| comparison.snapshot.is_some());
             panel.opening = true;
             panel.status = "Refreshing the saved-copy review…".into();
@@ -1670,7 +1813,7 @@ fn update_panel(
             };
             let Some(selected) = local.selected.as_mut().filter(|selected| {
                 selected.path == path
-                    && !selected.archived
+                    && (!selected.archived || baseline.is_none())
                     && selected.merge.is_none()
                     && !selected.is_editing()
             }) else {
@@ -1679,12 +1822,7 @@ fn update_panel(
             let Some(review) = selected.review.clone() else {
                 return;
             };
-            if selected
-                .comparison
-                .as_ref()
-                .map(|comparison| &comparison.baseline)
-                == baseline.as_ref()
-            {
+            if selected.comparison.is_none() && baseline.is_none() {
                 return;
             }
             let Some(baseline) = baseline else {
@@ -1692,6 +1830,12 @@ fn update_panel(
                 panel.status.clear();
                 return;
             };
+            if selected
+                .saved_comparison()
+                .is_some_and(|comparison| comparison.baseline == baseline)
+            {
+                return;
+            }
             if baseline == path
                 || !local
                     .catalog
@@ -1700,10 +1844,10 @@ fn update_panel(
             {
                 return;
             }
-            selected.comparison = Some(SavedComparison {
+            selected.comparison = Some(Comparison::Saved(SavedComparison {
                 baseline: baseline.clone(),
                 snapshot: None,
-            });
+            }));
             panel.opening = true;
             panel.status = "Comparing saved copies…".into();
             let target = local.target.clone();
@@ -1807,7 +1951,7 @@ fn update_panel(
                 }
                 Ok(LocalUpdate::Compared(snapshot)) => {
                     if let Some(selected) = &mut local.selected
-                        && let Some(comparison) = &mut selected.comparison
+                        && let Some(Comparison::Saved(comparison)) = &mut selected.comparison
                         && comparison.baseline == snapshot.baseline.path
                     {
                         comparison.snapshot = Some(snapshot.clone());
@@ -1816,6 +1960,14 @@ fn update_panel(
                         panel.update_index(&digest, &snapshot.baseline);
                     }
                     panel.status.clear();
+                }
+                Ok(LocalUpdate::LiveCompared(snapshot)) => {
+                    if let Some(selected) = &mut local.selected
+                        && let Some(Comparison::Live(current)) = &mut selected.comparison
+                    {
+                        *current = Some(snapshot);
+                        panel.status.clear();
+                    }
                 }
                 Ok(LocalUpdate::Refreshed {
                     entry,
@@ -1833,9 +1985,11 @@ fn update_panel(
                     selected.name.clone_from(&entry.name);
                     selected.deployed = entry.deployed_at.is_some();
                     selected.review = Some(review);
-                    selected.comparison = comparison.as_ref().map(|snapshot| SavedComparison {
-                        baseline: snapshot.baseline.path.clone(),
-                        snapshot: Some(snapshot.clone()),
+                    selected.comparison = comparison.as_ref().map(|snapshot| {
+                        Comparison::Saved(SavedComparison {
+                            baseline: snapshot.baseline.path.clone(),
+                            snapshot: Some(snapshot.clone()),
+                        })
                     });
                     local.update_catalog_entry(&entry);
                     if let Some(snapshot) = &comparison {
@@ -1906,6 +2060,9 @@ fn update_panel(
                 }
                 Ok(LocalUpdate::Saved(path)) => {
                     panel.status = format!("Saved local copy to {}", path.display());
+                }
+                Ok(LocalUpdate::ComparisonSaved(path)) => {
+                    panel.status = format!("Saved comparison to {}", path.display());
                 }
                 Ok(LocalUpdate::Cancelled) => panel.status.clear(),
                 Err(error) => panel.status = error,
