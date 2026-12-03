@@ -29,6 +29,9 @@ pub(super) enum Purpose {
     SaveEditorComparison,
     OpenFolderComparisonReport,
     OpenDeploymentEvidence,
+    OpenDeploymentComparison {
+        after: bool,
+    },
     SaveDeploymentEvidence,
     OpenFolderCheckPolicy,
     SaveFolderCheckPolicy,
@@ -366,6 +369,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::FolderReferenceArchive { save: false }
                 | Purpose::OpenFolderComparisonReport
                 | Purpose::OpenDeploymentEvidence
+                | Purpose::OpenDeploymentComparison { .. }
                 | Purpose::OpenFolderCheckPolicy
                 | Purpose::DeploymentSettings { save: false }
                 | Purpose::OpenRecording
@@ -1249,13 +1253,20 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE | FOS_DONTADDTORECENT;
                 None
             }
-            Purpose::OpenDeploymentEvidence | Purpose::SaveDeploymentEvidence => {
+            purpose @ (Purpose::OpenDeploymentEvidence
+            | Purpose::OpenDeploymentComparison { .. }
+            | Purpose::SaveDeploymentEvidence) => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                 let save = matches!(purpose, Purpose::SaveDeploymentEvidence);
-                dialog.SetTitle(if save {
-                    w!("Save deployment evidence ZIP")
-                } else {
-                    w!("Open deployment evidence ZIP")
+                dialog.SetTitle(match purpose {
+                    Purpose::SaveDeploymentEvidence => w!("Save deployment evidence ZIP"),
+                    Purpose::OpenDeploymentComparison { after: false } => {
+                        w!("Choose before deployment evidence ZIP")
+                    }
+                    Purpose::OpenDeploymentComparison { after: true } => {
+                        w!("Choose after deployment evidence ZIP")
+                    }
+                    _ => w!("Open deployment evidence ZIP"),
                 })?;
                 dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
                     pszName: w!("Deployment evidence ZIPs (*.zip)"),

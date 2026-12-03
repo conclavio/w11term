@@ -5,6 +5,7 @@ use w11term::{
 };
 
 mod bundle;
+mod deployment_compare;
 mod editor;
 mod live;
 mod policy;
@@ -15,7 +16,9 @@ static NEXT_REPORT: AtomicU64 = AtomicU64::new(1);
 pub enum Action {
     Open,
     OpenBundle,
+    CompareBundles,
     Bundle(bundle::Action),
+    Compare(deployment_compare::Action),
     Loaded(u64, Result<Option<LoadedReport>, String>),
     Browse(u64, comparison::Action),
     Policy(u64, policy::Action),
@@ -56,6 +59,7 @@ pub(in crate::app) struct Panel {
     policy: policy::Checker,
     live: Option<live::Panel>,
     bundle: Option<bundle::Panel>,
+    deployment_comparison: Option<deployment_compare::Panel>,
     editor: Option<editor::Panel>,
     closed: Callback<ContentDialogResult>,
 }
@@ -71,6 +75,7 @@ impl Panel {
             policy: policy::Checker::default(),
             live: None,
             bundle: None,
+            deployment_comparison: None,
             editor: None,
             // WinUI keeps the original Closed subscription while the dialog is open.
             closed: context
@@ -94,6 +99,27 @@ impl Panel {
         self.browser = comparison::Browser::default();
         self.policy = policy::Checker::default();
         self.editor = None;
+    }
+
+    fn open_captured_report(
+        &mut self,
+        read: impl FnOnce() -> Result<FolderComparisonReport> + Send + 'static,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        self.reset_report();
+        let ticket = self.ticket;
+        let ready = move |result| Message::SavedFolderComparison(Action::Loaded(ticket, result));
+        context.spawn_background_with_rejection(
+            move |_| {
+                ready(
+                    read()
+                        .map(LoadedReport::from_report)
+                        .map(Some)
+                        .map_err(|error| format!("{error:#}")),
+                )
+            },
+            ready(Err("The captured report reader is unavailable.".into())),
+        );
     }
 
     fn open_editor(&mut self) {
@@ -184,7 +210,11 @@ impl Panel {
     }
 
     pub(in crate::app) fn dialog(&self, context: &ViewContext<TerminalApp>) -> Option<View> {
-        let body = if let Some(bundle) = &self.bundle
+        let body = if let Some(panel) = &self.deployment_comparison
+            && !panel.report_open
+        {
+            panel.view(self.ticket, context)?
+        } else if let Some(bundle) = &self.bundle
             && !bundle.report_open
         {
             bundle.summary(self.ticket, context)?
@@ -202,27 +232,31 @@ impl Panel {
                     ))
                     .text_wrapping(TextWrapping::Wrap)
                     .into(),
-                None if self.bundle.is_some() => {
+                None if self.bundle.is_some() || self.deployment_comparison.is_some() => {
                     TextBlock::new().text("Opening captured report…").into()
                 }
                 None => self.live.as_ref()?.review(self.ticket, context),
             }
         };
+        let can_go_back = self.editor.as_ref().is_none_or(|editor| !editor.saving());
         let body = if self
+            .deployment_comparison
+            .as_ref()
+            .is_some_and(|panel| panel.report_open)
+        {
+            deployment_compare::with_back(self.ticket, can_go_back, body, context)
+        } else if self
             .bundle
             .as_ref()
             .is_some_and(|bundle| bundle.report_open)
         {
-            bundle::with_back(
-                self.ticket,
-                self.editor.as_ref().is_none_or(|editor| !editor.saving()),
-                body,
-                context,
-            )
+            bundle::with_back(self.ticket, can_go_back, body, context)
         } else {
             body
         };
-        let (title, close) = if self.bundle.is_some() {
+        let (title, close) = if self.deployment_comparison.is_some() {
+            ("Deployment comparison", "Close deployment comparison")
+        } else if self.bundle.is_some() {
             ("Saved deployment evidence", "Close deployment evidence")
         } else if self.live.is_some() {
             ("Check live deployment", "Close deployment check")
@@ -264,7 +298,9 @@ impl TerminalApp {
     ) {
         match action {
             Action::OpenBundle => self.open_deployment_bundle(context),
+            Action::CompareBundles => self.open_deployment_comparison(context),
             Action::Bundle(action) => self.deployment_bundle_action(action, context),
+            Action::Compare(action) => self.deployment_comparison_action(action, context),
             Action::Open => {
                 let owner = crate::input::window().map(|window| window.0 as usize);
                 self.load_saved_folder_comparison(

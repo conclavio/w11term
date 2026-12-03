@@ -1448,6 +1448,8 @@ In the SSH group deployment review, select **Evidence output → Choose evidence
 
 ### Compare saved deployment runs
 
+In the command palette, choose **Compare deployment evidence…** and select the before ZIP followed by the after ZIP. The comparison shows each run's completion time in your Windows time zone. **Changes only** hides matching verified results by default. Open a target's report from either run to review its recorded policy and file details offline.
+
 ```powershell
 w11term-cli compare-sftp-deployment-evidence .\before.zip .\after.zip --changes-only --format text
 ```

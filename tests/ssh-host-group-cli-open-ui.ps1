@@ -22,6 +22,14 @@ function Choose-DeploymentFile([string]$ButtonName, [string]$DialogTitle, [strin
     Enter-OpenDialogPath $dialog $Path
     $null = Wait-Until "accept '$Path'" { [FixtureDialog]::ClickButton($dialog, 1) }
 }
+function Open-DeploymentComparison([string]$Before, [string]$After) {
+    Run-PaletteAfterDialog "Compare deployment evidence$ellipsis"
+    foreach ($choice in @(@('before', $Before), @('after', $After))) {
+        $dialog = Wait-OwnedDialog "Choose $($choice[0]) deployment evidence ZIP"
+        Enter-OpenDialogPath $dialog $choice[1]
+        $null = Wait-Until "open the $($choice[0]) deployment archive" { [FixtureDialog]::ClickButton($dialog, 1) }
+    }
+}
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'the fixture control pipe' {
@@ -440,6 +448,52 @@ try {
     $null = Wait-Until 'closing the report dismissed its evidence dialog' {
         !(Find-Element 'Close deployment evidence' $button)
     }
+    Wait-Focus $initial.id
+    Open-DeploymentComparison $copiedBundle $afterBundle
+    $null = Wait-Until 'the offline comparison pairs targets and identifies the inputs' {
+        (Find-Element "Regressed$dot$($westHost.address)") -and
+            (Find-Element "Recovered$dot$($eastHost.address)") -and
+            (Find-Element "Before pane $missingPane${dot}Destination unavailable") -and
+            (Find-Element "Baseline archive  Same${dot}Policy criteria  Same") -and
+            (Find-Element $expectedTime)
+    }
+    Invoke-Button (Wait-Until 'open the after report for East' {
+        Find-Element "Open after deployment report for pane $laterEast" $button
+    })
+    $null = Wait-Until 'the after report shows the recovered policy' {
+        (Find-Element "Policy passed${dot}fleet policy.json") -and
+            (Find-Element "Current folder  $($eastHost.address)$dot/deployment")
+    }
+    Invoke-Button (Wait-Until 'return to the comparison' {
+        Find-Element 'Back to deployment comparison' $button -Visible
+    })
+    Invoke-Button (Wait-Until 'open the before report for East' {
+        Find-Element "Open before deployment report for pane $east" $button
+    })
+    $null = Wait-Until 'the before report shows the original failed policy' {
+        Find-Element "Policy exceeded${dot}fleet policy.json"
+    }
+    Invoke-Button (Wait-Until 'close the comparison from the captured report' {
+        Find-Element 'Close deployment comparison' $button -Visible
+    })
+    $null = Wait-Until 'closing the report dismissed the deployment comparison' {
+        !(Find-Element 'Close deployment comparison' $button)
+    }
+    Wait-Focus $initial.id
+    Open-DeploymentComparison $copiedBundle $copiedBundle
+    $changesOnly = Wait-Until 'Changes only hides unchanged targets by default' {
+        $toggle = Find-Element 'Changes only' ([System.Windows.Automation.ControlType]::CheckBox) -Visible
+        if ($toggle -and (Find-Element "Before pane $missingPane${dot}Destination unavailable") -and
+            !(Find-Element "Unchanged$dot$($westHost.address)")) { $toggle }
+    }
+    $togglePattern = $changesOnly.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+    $togglePattern.Toggle()
+    $null = Wait-Until 'turning Changes only off restores unchanged targets' {
+        Find-Element "Unchanged$dot$($westHost.address)"
+    }
+    Invoke-Button (Wait-Until 'close the unchanged comparison' {
+        Find-Element 'Close deployment comparison' $button -Visible
+    })
     Wait-Focus $initial.id
 } catch {
     throw "$($_.Exception.Message)`n$($_.ScriptStackTrace)"

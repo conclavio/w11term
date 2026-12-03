@@ -10,7 +10,7 @@ pub enum Match {
 }
 
 impl Match {
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Same => "Same",
             Self::Different => "Different",
@@ -21,7 +21,7 @@ impl Match {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Change {
+pub enum Change {
     Unchanged,
     Changed,
     Regressed,
@@ -35,7 +35,7 @@ enum Change {
 }
 
 impl Change {
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Unchanged => "Unchanged",
             Self::Changed => "Changed",
@@ -52,11 +52,11 @@ impl Change {
 }
 
 #[derive(Serialize)]
-struct Run {
-    completed_unix_seconds: u64,
-    status: Status,
+pub struct Run {
+    pub completed_unix_seconds: u64,
+    pub status: Status,
     reference: Reference,
-    policy: String,
+    pub policy: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     roster: Option<String>,
 }
@@ -74,14 +74,14 @@ impl From<&DeploymentEvidence> for Run {
 }
 
 #[derive(Serialize)]
-struct Observation {
-    pane: NonZeroU64,
-    path: String,
-    status: Option<Status>,
-    changed_path_count: Option<usize>,
-    report_verified: bool,
+pub struct Observation {
+    pub pane: NonZeroU64,
+    pub path: String,
+    pub status: Option<Status>,
+    pub changed_path_count: Option<usize>,
+    pub report_verified: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
+    pub error: Option<String>,
 }
 
 impl From<&Target> for Observation {
@@ -98,30 +98,30 @@ impl From<&Target> for Observation {
 }
 
 #[derive(Serialize)]
-struct Row {
-    ssh_destination: String,
-    path: String,
-    change: Change,
-    before: Vec<Observation>,
-    after: Vec<Observation>,
+pub struct Row {
+    pub ssh_destination: String,
+    pub path: String,
+    pub change: Change,
+    pub before: Vec<Observation>,
+    pub after: Vec<Observation>,
 }
 
 #[derive(Default, Serialize)]
-struct Unidentified {
-    before: Vec<Observation>,
-    after: Vec<Observation>,
+pub struct Unidentified {
+    pub before: Vec<Observation>,
+    pub after: Vec<Observation>,
 }
 
 #[derive(Serialize)]
 pub struct Comparison {
     format: &'static str,
     schema_version: u8,
-    baseline_match: Match,
-    policy_match: Match,
-    before: Run,
-    after: Run,
-    rows: Vec<Row>,
-    unidentified: Unidentified,
+    pub baseline_match: Match,
+    pub policy_match: Match,
+    pub before: Run,
+    pub after: Run,
+    pub rows: Vec<Row>,
+    pub unidentified: Unidentified,
 }
 
 type PairedTargets<'a> = [Vec<&'a Target>; 2];
@@ -132,11 +132,16 @@ struct VerifiedRun {
     check_fingerprints: BTreeMap<NonZeroU64, String>,
 }
 
-impl VerifiedRun {
-    fn open(path: &Path) -> Result<Self> {
+struct VerifiedArchive {
+    run: VerifiedRun,
+    reader: ZipArchive<BufReader<File>>,
+}
+
+impl VerifiedArchive {
+    fn open(path: &Path, cancel: Option<&TransferCancel>) -> Result<Self> {
         let mut bundle = SavedBundle::open(path)?;
         let mut check_fingerprints = BTreeMap::new();
-        let criteria = bundle.verify_all_with(None, |target, report| {
+        let criteria = bundle.verify_all_with(cancel, |target, report| {
             let policy = report
                 .deployment_policy
                 .as_ref()
@@ -146,18 +151,86 @@ impl VerifiedRun {
             Ok(())
         })?;
         Ok(Self {
-            evidence: bundle.evidence,
-            criteria,
-            check_fingerprints,
+            run: VerifiedRun {
+                evidence: bundle.evidence,
+                criteria,
+                check_fingerprints,
+            },
+            reader: bundle.archive,
         })
+    }
+
+    fn into_source(self) -> OpenedDeploymentEvidence {
+        OpenedDeploymentEvidence {
+            evidence: self.run.evidence,
+            archive: Mutex::new(self.reader),
+        }
+    }
+}
+
+fn open_pair(
+    before: &Path,
+    after: &Path,
+    cancel: Option<&TransferCancel>,
+) -> Result<[VerifiedArchive; 2]> {
+    let open = |path: &Path| {
+        ensure!(
+            !cancel.is_some_and(TransferCancel::is_cancelled),
+            "Stopped comparing deployment evidence"
+        );
+        VerifiedArchive::open(path, cancel)
+    };
+    Ok([
+        open(before).context("Opening the before deployment run")?,
+        open(after).context("Opening the after deployment run")?,
+    ])
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Before,
+    After,
+}
+
+impl Side {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Before => "Before",
+            Self::After => "After",
+        }
+    }
+}
+
+/// Holds both verified archives for opening their original captured reports.
+pub struct OpenedComparison {
+    pub comparison: Comparison,
+    before: OpenedDeploymentEvidence,
+    after: OpenedDeploymentEvidence,
+}
+
+impl OpenedComparison {
+    pub fn open(before: &Path, after: &Path, cancel: &TransferCancel) -> Result<Self> {
+        let [before, after] = open_pair(before, after, Some(cancel))?;
+        let comparison = Comparison::build(&before.run, &after.run, false);
+        Ok(Self {
+            comparison,
+            before: before.into_source(),
+            after: after.into_source(),
+        })
+    }
+
+    pub fn report(&self, side: Side, pane: NonZeroU64) -> Result<FolderComparisonReport> {
+        match side {
+            Side::Before => self.before.report(pane),
+            Side::After => self.after.report(pane),
+        }
     }
 }
 
 impl Comparison {
     pub fn open(before: &Path, after: &Path, changes_only: bool) -> Result<Self> {
-        let before = VerifiedRun::open(before).context("Opening the before deployment run")?;
-        let after = VerifiedRun::open(after).context("Opening the after deployment run")?;
-        Ok(Self::build(&before, &after, changes_only))
+        let [before, after] = open_pair(before, after, None)?;
+        Ok(Self::build(&before.run, &after.run, changes_only))
     }
 
     fn build(before: &VerifiedRun, after: &VerifiedRun, changes_only: bool) -> Self {
@@ -287,7 +360,7 @@ fn describe(observations: &[Observation]) -> String {
         .join("; ")
 }
 
-fn status_label(status: Option<Status>) -> &'static str {
+pub fn status_label(status: Option<Status>) -> &'static str {
     match status {
         Some(Status::Passed) => "Passed",
         Some(Status::Exceeded) => "Policy exceeded",

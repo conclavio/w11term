@@ -113,9 +113,7 @@ fn summary(evidence: &DeploymentEvidence, ticket: u64, context: &ViewContext<Ter
                 )),
         )
     });
-    let time = i64::try_from(evidence.completed_unix_seconds)
-        .ok()
-        .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0));
+    let time = local_time(evidence.completed_unix_seconds);
     let reference = evidence.reference.ssh_destination.as_deref().map_or_else(
         || safe_text(&evidence.reference.path),
         |address| {
@@ -137,17 +135,21 @@ fn summary(evidence: &DeploymentEvidence, ticket: u64, context: &ViewContext<Ter
             .as_deref()
             .map_or_else(View::empty, |roster| text(safe_text(roster))),
         text(format!("Baseline  {reference}")),
-        time.map_or_else(View::empty, |time| {
-            text(format!(
-                "Completed  {}",
-                time.with_timezone(&chrono::Local)
-                    .format("%Y-%m-%d %H:%M:%S %:z")
-            ))
-        }),
+        time.map_or_else(View::empty, |time| text(format!("Completed  {time}"))),
         ScrollViewer::new()
             .max_height(330.0)
             .content(StackPanel::new().spacing(10.0).keyed_children(rows)),
     ))
+}
+
+pub(super) fn local_time(unix_seconds: u64) -> Option<String> {
+    let seconds = i64::try_from(unix_seconds).ok()?;
+    Some(
+        chrono::DateTime::from_timestamp(seconds, 0)?
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H:%M:%S %:z")
+            .to_string(),
+    )
 }
 
 pub(super) fn with_back(
@@ -272,23 +274,7 @@ impl TerminalApp {
                 }
                 let opened = opened.clone();
                 bundle.report_open = true;
-                panel.reset_report();
-                let ticket = panel.ticket;
-                let ready = move |result| {
-                    Message::SavedFolderComparison(SavedAction::Loaded(ticket, result))
-                };
-                context.spawn_background_with_rejection(
-                    move |_| {
-                        ready(
-                            opened
-                                .report(pane)
-                                .map(LoadedReport::from_report)
-                                .map(Some)
-                                .map_err(|error| format!("{error:#}")),
-                        )
-                    },
-                    ready(Err("The captured report reader is unavailable.".into())),
-                );
+                panel.open_captured_report(move || opened.report(pane), context);
             }
             Action::Back(_)
                 if bundle.report_open

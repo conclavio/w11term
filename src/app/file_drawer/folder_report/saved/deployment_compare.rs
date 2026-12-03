@@ -1,0 +1,359 @@
+use super::{Action as SavedAction, Panel as SavedPanel, *};
+use std::{num::NonZeroU64, path::PathBuf};
+use w11term::{
+    diagnostic_text::safe_text,
+    sftp::{
+        TransferCancel,
+        deployment_evidence::compare::{
+            Change, Observation, OpenedComparison, Run, Side, status_label,
+        },
+    },
+};
+
+#[derive(Clone)]
+pub enum Action {
+    Picked(u64, Result<Option<[PathBuf; 2]>, String>),
+    Loaded(u64, Result<Arc<OpenedComparison>, String>),
+    ChangesOnly(u64, bool),
+    Report(u64, Side, NonZeroU64),
+    Back(u64),
+}
+
+enum State {
+    Picking,
+    Verifying(TransferCancel),
+    Ready(Arc<OpenedComparison>),
+    Failed(String),
+}
+
+pub(super) struct Panel {
+    state: State,
+    filenames: [String; 2],
+    changes_only: bool,
+    pub(super) report_open: bool,
+}
+
+impl Drop for Panel {
+    fn drop(&mut self) {
+        if let State::Verifying(cancel) = &self.state {
+            cancel.cancel();
+        }
+    }
+}
+
+impl Panel {
+    pub(super) fn view(&self, ticket: u64, context: &ViewContext<TerminalApp>) -> Option<View> {
+        let source = match &self.state {
+            State::Picking => return None,
+            State::Verifying(_) => return Some(text("Verifying both deployment archives…")),
+            State::Ready(source) => source,
+            State::Failed(error) => {
+                return Some(text(format!(
+                    "Could not compare deployments. {}",
+                    safe_text(error)
+                )));
+            }
+        };
+        let comparison = &source.comparison;
+        let mut rows = Vec::new();
+        for (index, row) in comparison.rows.iter().enumerate() {
+            if self.changes_only && row.change == Change::Unchanged {
+                continue;
+            }
+            rows.push(KeyedView::new(
+                format!("target-{index}"),
+                StackPanel::new().spacing(4.0).children((
+                    text(format!(
+                        "{} · {}",
+                        row.change.label(),
+                        safe_text(&row.ssh_destination)
+                    )),
+                    text(safe_text(&row.path)),
+                    Grid::new()
+                        .columns([GridLength::STAR, GridLength::STAR])
+                        .column_spacing(12.0)
+                        .children((
+                            observations(Side::Before, &row.before, ticket, context),
+                            observations(Side::After, &row.after, ticket, context),
+                        )),
+                )),
+            ));
+        }
+        for (side, observations) in [
+            (Side::Before, &comparison.unidentified.before),
+            (Side::After, &comparison.unidentified.after),
+        ] {
+            for observation in observations {
+                let pane = observation.pane;
+                rows.push(KeyedView::new(
+                    format!("{}-unidentified-{pane}", side.label()),
+                    StackPanel::new().spacing(4.0).children((
+                        text(format!(
+                            "{} pane {pane} · Destination unavailable",
+                            side.label()
+                        )),
+                        text(safe_text(&observation.path)),
+                        observation_view(side, observation, ticket, context),
+                    )),
+                ));
+            }
+        }
+        if rows.is_empty() {
+            rows.push(KeyedView::new("empty", text("No changed results")));
+        }
+        Some(
+            StackPanel::new().min_width(360.0).spacing(9.0).children((
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::STAR])
+                    .column_spacing(12.0)
+                    .children((
+                        run_summary(Side::Before, &self.filenames[0], &comparison.before),
+                        run_summary(Side::After, &self.filenames[1], &comparison.after),
+                    )),
+                text(format!(
+                    "Baseline archive  {} · Policy criteria  {}",
+                    comparison.baseline_match.label(),
+                    comparison.policy_match.label(),
+                )),
+                CheckBox::new()
+                    .automation_name("Changes only")
+                    .is_checked(self.changes_only)
+                    .on_is_checked_changed(
+                        context
+                            .callback(move |checked| message(Action::ChangesOnly(ticket, checked))),
+                    )
+                    .content("Changes only"),
+                ScrollViewer::new()
+                    .max_height(330.0)
+                    .content(StackPanel::new().spacing(12.0).keyed_children(rows)),
+            )),
+        )
+    }
+}
+
+fn message(action: Action) -> Message {
+    Message::SavedFolderComparison(SavedAction::Compare(action))
+}
+
+fn text(value: impl Into<String>) -> View {
+    TextBlock::new()
+        .text(value.into())
+        .text_wrapping(TextWrapping::Wrap)
+        .into()
+}
+
+fn column(side: Side) -> i32 {
+    i32::from(side == Side::After)
+}
+
+fn run_summary(side: Side, filename: &str, run: &Run) -> View {
+    StackPanel::new()
+        .grid_column(column(side))
+        .spacing(3.0)
+        .children((
+            text(format!("{} · {}", side.label(), safe_text(filename))),
+            text(format!(
+                "{} · {}",
+                status_label(Some(run.status)),
+                safe_text(&run.policy)
+            )),
+            bundle::local_time(run.completed_unix_seconds).map_or_else(View::empty, text),
+        ))
+}
+
+fn observations(
+    side: Side,
+    observations: &[Observation],
+    ticket: u64,
+    context: &ViewContext<TerminalApp>,
+) -> View {
+    let rows = std::iter::once(KeyedView::new("side", text(side.label()))).chain(
+        observations.iter().map(|observation| {
+            KeyedView::new(
+                observation.pane.to_string(),
+                observation_view(side, observation, ticket, context),
+            )
+        }),
+    );
+    StackPanel::new()
+        .grid_column(column(side))
+        .spacing(3.0)
+        .children((
+            StackPanel::new().spacing(3.0).keyed_children(rows),
+            if observations.is_empty() {
+                text("No result")
+            } else {
+                View::empty()
+            },
+        ))
+}
+
+fn observation_view(
+    side: Side,
+    observation: &Observation,
+    ticket: u64,
+    context: &ViewContext<TerminalApp>,
+) -> View {
+    let pane = observation.pane;
+    let status = status_label(observation.status);
+    let detail = observation.changed_path_count.map_or_else(
+        || format!("Pane {pane} · {status}"),
+        |count| format!("Pane {pane} · {status} · Changed paths  {count}"),
+    );
+    StackPanel::new().spacing(2.0).children((
+        text(detail),
+        observation
+            .error
+            .as_deref()
+            .map_or_else(View::empty, |error| text(safe_text(error))),
+        if observation.report_verified {
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .automation_name(format!(
+                    "Open {} deployment report for pane {pane}",
+                    side.label().to_ascii_lowercase(),
+                ))
+                .on_click(context.callback(move |_| message(Action::Report(ticket, side, pane))))
+                .content("Open report")
+        } else {
+            View::empty()
+        },
+    ))
+}
+
+pub(super) fn with_back(
+    ticket: u64,
+    enabled: bool,
+    body: View,
+    context: &ViewContext<TerminalApp>,
+) -> View {
+    StackPanel::new().spacing(8.0).children((
+        Button::new()
+            .is_enabled(enabled)
+            .on_click(context.callback(move |_| message(Action::Back(ticket))))
+            .content("Back to deployment comparison"),
+        body,
+    ))
+}
+
+fn pick_pair(owner: usize) -> Result<Option<[PathBuf; 2]>> {
+    let pick = |after| {
+        file_picker::pick(
+            owner,
+            file_picker::Purpose::OpenDeploymentComparison { after },
+        )
+    };
+    let Some(before) = pick(false)? else {
+        return Ok(None);
+    };
+    Ok(pick(true)?.map(|after| [before.path, after.path]))
+}
+
+impl TerminalApp {
+    pub(super) fn open_deployment_comparison(&mut self, context: &ComponentContext<Self>) {
+        if !self.can_show_offline_file_dialog() {
+            return;
+        }
+        let mut panel = SavedPanel::new(context);
+        let ticket = panel.ticket;
+        panel.deployment_comparison = Some(Panel {
+            state: State::Picking,
+            filenames: std::array::from_fn(|_| String::new()),
+            changes_only: true,
+            report_open: false,
+        });
+        self.saved_folder_comparison = Some(panel);
+        self.keyboard.set_modal(true);
+        let owner = crate::input::window().map(|window| window.0 as usize);
+        let ready = move |result| message(Action::Picked(ticket, result));
+        context.spawn_background_with_rejection(
+            move |_| {
+                ready(
+                    owner
+                        .context("The window is unavailable")
+                        .and_then(pick_pair)
+                        .map_err(|error| format!("{error:#}")),
+                )
+            },
+            ready(Err("The evidence picker is unavailable.".into())),
+        );
+    }
+
+    pub(super) fn deployment_comparison_action(
+        &mut self,
+        action: Action,
+        context: &ComponentContext<Self>,
+    ) {
+        let ticket = match &action {
+            Action::Picked(ticket, _)
+            | Action::Loaded(ticket, _)
+            | Action::ChangesOnly(ticket, _)
+            | Action::Report(ticket, _, _)
+            | Action::Back(ticket) => *ticket,
+        };
+        let Some(panel) = self
+            .saved_folder_comparison
+            .as_mut()
+            .filter(|panel| panel.ticket == ticket)
+        else {
+            return;
+        };
+        let Some(comparison) = &mut panel.deployment_comparison else {
+            return;
+        };
+        match action {
+            Action::Picked(_, result) if matches!(comparison.state, State::Picking) => match result
+            {
+                Ok(Some(paths)) => {
+                    comparison.filenames = paths.each_ref().map(|path| {
+                        path.file_name()
+                            .unwrap_or(path.as_os_str())
+                            .to_string_lossy()
+                            .into_owned()
+                    });
+                    let cancel = TransferCancel::default();
+                    comparison.state = State::Verifying(cancel.clone());
+                    let [before, after] = paths;
+                    let ready = move |result| message(Action::Loaded(ticket, result));
+                    context.spawn_background_with_rejection(
+                        move |_| {
+                            ready(
+                                OpenedComparison::open(&before, &after, &cancel)
+                                    .map(Arc::new)
+                                    .map_err(|error| format!("{error:#}")),
+                            )
+                        },
+                        ready(Err("The deployment archive reader is unavailable.".into())),
+                    );
+                }
+                Ok(None) => self.close_saved_folder_comparison(),
+                Err(error) => comparison.state = State::Failed(error),
+            },
+            Action::Loaded(_, result) if matches!(comparison.state, State::Verifying(_)) => {
+                comparison.state = match result {
+                    Ok(source) => State::Ready(source),
+                    Err(error) => State::Failed(error),
+                };
+            }
+            Action::ChangesOnly(_, checked) if !comparison.report_open => {
+                comparison.changes_only = checked;
+            }
+            Action::Report(_, side, pane) if !comparison.report_open => {
+                let State::Ready(source) = &comparison.state else {
+                    return;
+                };
+                let source = source.clone();
+                comparison.report_open = true;
+                panel.open_captured_report(move || source.report(side, pane), context);
+            }
+            Action::Back(_)
+                if comparison.report_open
+                    && panel.editor.as_ref().is_none_or(|editor| !editor.saving()) =>
+            {
+                comparison.report_open = false;
+                panel.reset_report();
+            }
+            _ => {}
+        }
+    }
+}

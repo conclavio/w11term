@@ -52,6 +52,7 @@ impl Row {
             CommandId::OpenSavedFileComparison => "open_saved_file_comparison",
             CommandId::OpenSavedFolderComparison => "open_saved_folder_comparison",
             CommandId::OpenDeploymentEvidence => "open_deployment_evidence",
+            CommandId::CompareDeploymentEvidence => "compare_deployment_evidence",
             CommandId::FindSavedSftpSearch(_) => "find_saved_sftp_search",
             CommandId::FindSavedManuals => "find_saved_manuals",
             CommandId::FindSavedDiagnostics => "find_saved_diagnostics",
