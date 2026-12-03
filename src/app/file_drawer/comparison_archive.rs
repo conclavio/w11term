@@ -1,0 +1,228 @@
+use super::*;
+use crate::app::text_diff::Difference;
+use w11term::sftp::ComparisonArchive;
+
+#[derive(Clone)]
+pub enum Action {
+    Open,
+    Loaded(Arc<()>, Result<Option<Arc<Review>>, String>),
+    Export(Arc<()>),
+    Exported(Arc<()>, Result<Option<PathBuf>, String>),
+    Close(Arc<()>),
+}
+
+pub struct Review {
+    pub(super) archive: ComparisonArchive,
+    difference: Difference,
+}
+
+impl Review {
+    fn open(path: &Path) -> Result<Arc<Self>> {
+        ComparisonArchive::open(path).map(Self::new)
+    }
+
+    pub(super) fn new(archive: ComparisonArchive) -> Arc<Self> {
+        let difference = Difference::compare_files(archive.before().1, archive.after().1);
+        Arc::new(Self {
+            archive,
+            difference,
+        })
+    }
+
+    pub(super) fn contents(&self, identical: &str) -> View {
+        let label = |text: &str| {
+            TextBlock::new()
+                .text(text)
+                .text_wrapping(TextWrapping::Wrap)
+        };
+        let changes = if self.difference.changes.is_empty() {
+            label(identical).into()
+        } else {
+            ScrollViewer::new()
+                .max_height(350.0)
+                .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                .content(vscode::difference_view(
+                    &self.difference,
+                    "Text differences",
+                    TextWrapping::Wrap,
+                ))
+        };
+        StackPanel::new().spacing(6.0).children((
+            label(self.archive.before().0)
+                .max_lines(3)
+                .text_trimming(TextTrimming::CharacterEllipsis),
+            label(self.archive.after().0)
+                .max_lines(3)
+                .text_trimming(TextTrimming::CharacterEllipsis),
+            changes,
+        ))
+    }
+
+    fn view(&self, panel: &Panel, context: &ViewContext<TerminalApp>) -> View {
+        let ticket = panel.ticket.clone();
+        StackPanel::new().spacing(6.0).children((
+            self.contents("The saved file snapshots are identical."),
+            Button::new()
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .is_enabled(!panel.saving)
+                .on_click(context.callback(move |_| {
+                    Message::SavedFileComparison(Action::Export(ticket.clone()))
+                }))
+                .content("Save full differences…"),
+            panel.status.as_ref().map_or_else(View::empty, |status| {
+                TextBlock::new()
+                    .text(status)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into()
+            }),
+        ))
+    }
+}
+
+pub(in crate::app) struct Panel {
+    ticket: Arc<()>,
+    review: Option<Result<Arc<Review>, String>>,
+    saving: bool,
+    status: Option<String>,
+}
+
+impl Panel {
+    pub(in crate::app) fn dialog(&self, context: &ViewContext<TerminalApp>) -> Option<View> {
+        let body = match self.review.as_ref()? {
+            Ok(review) => review.view(self, context),
+            Err(error) => TextBlock::new()
+                .text(format!("Could not open the saved file comparison. {error}"))
+                .text_wrapping(TextWrapping::Wrap)
+                .into(),
+        };
+        let ticket = self.ticket.clone();
+        Some(
+            ContentDialog::new()
+                .title("Saved file comparison")
+                .close_button_text("Close comparison")
+                .is_open(true)
+                .on_closed(
+                    context.callback(move |_| {
+                        Message::SavedFileComparison(Action::Close(ticket.clone()))
+                    }),
+                )
+                .content(StackPanel::new().min_width(280.0).children((body,))),
+        )
+    }
+}
+
+impl TerminalApp {
+    pub(in crate::app) fn saved_file_comparison_action(
+        &mut self,
+        action: Action,
+        context: &ComponentContext<Self>,
+    ) {
+        match action {
+            Action::Open if self.can_show_offline_file_dialog() => {
+                let ticket = Arc::new(());
+                self.saved_file_comparison = Some(Panel {
+                    ticket: ticket.clone(),
+                    review: None,
+                    saving: false,
+                    status: None,
+                });
+                self.keyboard.set_modal(true);
+                let owner = crate::input::window().map(|window| window.0 as usize);
+                let ready = move |result| {
+                    Message::SavedFileComparison(Action::Loaded(ticket.clone(), result))
+                };
+                let rejected = ready(Err("The comparison reader is unavailable.".into()));
+                context.spawn_background_with_rejection(
+                    move |_| {
+                        let result = (|| {
+                            let owner = owner.context("The window is unavailable")?;
+                            file_picker::pick(
+                                owner,
+                                file_picker::Purpose::FileComparisonArchive { save: false },
+                            )?
+                            .map(|file| Review::open(&file.path))
+                            .transpose()
+                        })();
+                        ready(result.map_err(|error: anyhow::Error| format!("{error:#}")))
+                    },
+                    rejected,
+                );
+            }
+            Action::Loaded(ticket, result) => {
+                if let Some(panel) = self.saved_file_comparison.as_mut()
+                    && Arc::ptr_eq(&panel.ticket, &ticket)
+                {
+                    panel.review = result.transpose();
+                    if panel.review.is_none() {
+                        self.close_saved_file_comparison();
+                    }
+                }
+            }
+            Action::Export(ticket) => {
+                let Some(panel) = self
+                    .saved_file_comparison
+                    .as_mut()
+                    .filter(|panel| Arc::ptr_eq(&panel.ticket, &ticket) && !panel.saving)
+                else {
+                    return;
+                };
+                let Some(Ok(review)) = panel.review.clone() else {
+                    return;
+                };
+                panel.saving = true;
+                panel.status = Some("Saving the comparison…".into());
+                let owner = crate::input::window().map(|window| window.0 as usize);
+                let ready = move |result| {
+                    Message::SavedFileComparison(Action::Exported(ticket.clone(), result))
+                };
+                let rejected = ready(Err("The comparison writer is unavailable.".into()));
+                context.spawn_background_with_rejection(
+                    move |_| {
+                        let result = owner
+                            .context("The window is unavailable")
+                            .and_then(|owner| {
+                                comparison_export::save(owner, |output| {
+                                    comparison_export::write_preview_report(
+                                        output,
+                                        review.archive.before(),
+                                        review.archive.after(),
+                                    )
+                                })
+                            });
+                        ready(result.map_err(|error| format!("{error:#}")))
+                    },
+                    rejected,
+                );
+            }
+            Action::Exported(ticket, result) => {
+                if let Some(panel) = self.saved_file_comparison.as_mut()
+                    && Arc::ptr_eq(&panel.ticket, &ticket)
+                {
+                    panel.saving = false;
+                    panel.status = match result {
+                        Ok(Some(path)) => Some(format!("Saved comparison to {}", path.display())),
+                        Ok(None) => None,
+                        Err(error) => Some(format!("Could not save the comparison. {error}")),
+                    };
+                }
+            }
+            Action::Close(ticket)
+                if self
+                    .saved_file_comparison
+                    .as_ref()
+                    .is_some_and(|panel| Arc::ptr_eq(&panel.ticket, &ticket)) =>
+            {
+                self.close_saved_file_comparison();
+            }
+            _ => {}
+        }
+    }
+
+    fn close_saved_file_comparison(&mut self) {
+        self.saved_file_comparison = None;
+        self.keyboard.set_modal(false);
+        if let Some(id) = self.tabs.active_id() {
+            self.connection_ui(id);
+        }
+    }
+}

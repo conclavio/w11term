@@ -3,6 +3,7 @@ use std::{
     collections::BTreeMap,
     time::{SystemTime, UNIX_EPOCH},
 };
+pub(super) use w11term::sftp::FolderFileCheck as CompletedCheck;
 use w11term::sftp::{FILE_VERIFICATION_LIMIT, VerifiedFolderFile, valid_comparison_file_path};
 
 mod batch;
@@ -20,6 +21,7 @@ pub enum Action {
     },
     Path(String),
     Start,
+    StartText,
     StartPage,
     Stop,
     Back,
@@ -32,26 +34,11 @@ pub(super) struct Verification {
     result: Option<Result<VerifiedFolderFile, String>>,
     cancel: Option<TransferCancel>,
     batch: Option<batch::Batch>,
+    pub(super) text: Option<text::Preview>,
     pub(super) checks: Arc<Checks>,
 }
 
 pub(super) type Checks = BTreeMap<String, CompletedCheck>;
-
-#[derive(Clone)]
-pub(super) struct CompletedCheck {
-    pub(super) completed_at_unix_seconds: Option<u64>,
-    pub(super) digests: VerifiedFolderFile,
-}
-
-impl CompletedCheck {
-    pub(super) fn label(&self) -> &'static str {
-        if self.digests.contents_match() {
-            "Last SHA-256 check found matching contents"
-        } else {
-            "Last SHA-256 check found different contents"
-        }
-    }
-}
 
 impl Drop for Verification {
     fn drop(&mut self) {
@@ -67,6 +54,9 @@ impl Verification {
         context: &ViewContext<TerminalApp>,
         message: impl Fn(super::Action) -> Message + Copy + 'static,
     ) -> View {
+        if let Some(text) = &self.text {
+            return text.dialog(context, message);
+        }
         if let Some(batch) = &self.batch {
             let stopping = self
                 .cancel
@@ -87,7 +77,7 @@ impl Verification {
                 "scope",
                 TextBlock::new()
                     .text(format!(
-                        "Compares the live files with SHA-256. Each file can be up to {} MiB.",
+                        "Text comparison reads UTF-8 files up to 256 KiB. SHA-256 compares files up to {} MiB.",
                         FILE_VERIFICATION_LIMIT / (1024 * 1024),
                     ))
                     .text_wrapping(TextWrapping::Wrap),
@@ -103,11 +93,10 @@ impl Verification {
             ),
             KeyedView::new(
                 "verify",
-                button(
-                    "Compare SHA-256",
-                    !busy && !self.path.is_empty(),
-                    Action::Start,
-                ),
+                StackPanel::new().orientation(Orientation::Horizontal).spacing(6.0).children((
+                    button("Compare text", !busy && !self.path.is_empty(), Action::StartText),
+                    button("Compare SHA-256", !busy && !self.path.is_empty(), Action::Start),
+                )),
             ),
         ];
         if let Some(cancel) = &self.cancel {
@@ -161,7 +150,7 @@ impl Verification {
             button("Back to comparison", true, Action::Back),
         ));
         ContentDialog::new()
-            .title("Verify file contents")
+            .title("Compare file contents")
             .close_button_text("Close folder comparison")
             .is_open(true)
             .on_closed(context.callback(move |_| message(super::Action::Close)))
@@ -206,7 +195,11 @@ impl FileDrawer {
     pub(in crate::app::file_drawer) fn comparison_verification_cancel(
         &self,
     ) -> Option<TransferCancel> {
-        self.folder_report.as_ref()?.verification.cancel.clone()
+        let view = &self.folder_report.as_ref()?.verification;
+        view.text
+            .as_ref()
+            .map(|text| text.cancel.clone())
+            .or_else(|| view.cancel.clone())
     }
 
     pub(in crate::app::file_drawer) fn comparison_verification_action(
@@ -221,6 +214,9 @@ impl FileDrawer {
         let super::State::Loaded(Ok(Report::Comparison(report))) = &panel.state else {
             return None;
         };
+        if report.reference_saved_source.is_some() {
+            return None;
+        }
         let view = &mut panel.verification;
         let action = match action {
             Action::Open => {
@@ -233,14 +229,15 @@ impl FileDrawer {
                 if panel.revision != revision
                     || self.pending.is_some()
                     || panel.reveal.checking()
-                    || view.cancel.is_some()
+                    || view.open
                 {
                     return None;
                 }
                 let row = row.get(report).filter(|row| row.can_verify())?;
                 view.path = row.path.into();
+                view.result = None;
                 view.open = true;
-                Action::Start
+                return None;
             }
             Action::Page {
                 revision,
@@ -266,13 +263,18 @@ impl FileDrawer {
         if !view.open {
             return None;
         }
+        if view.text.is_some() && !matches!(&action, Action::Stop | Action::Back) {
+            return None;
+        }
         match action {
             Action::Path(path) if view.cancel.is_none() && view.path != path => {
                 view.path = path;
                 view.result = None;
             }
             Action::Stop => {
-                if let Some(cancel) = &view.cancel {
+                if let Some(text) = &view.text {
+                    text.cancel.cancel();
+                } else if let Some(cancel) = &view.cancel {
                     cancel.cancel();
                 }
             }
@@ -282,28 +284,34 @@ impl FileDrawer {
                 }
                 view.open = false;
                 view.batch = None;
+                view.text = None;
                 panel
                     .comparison
                     .refresh_verification_filter(report, &view.checks);
                 if self
                     .pending
                     .as_ref()
-                    .is_some_and(|job| matches!(job.step, Step::VerifyCompared(id) if id == serial))
+                    .is_some_and(|job| matches!(job.step, Step::VerifyCompared(id) | Step::ReadComparedText(id) if id == serial))
                 {
                     self.pending.take();
                 }
             }
-            Action::Start
+            Action::Start | Action::StartText
                 if view.batch.is_none()
                     && view.cancel.is_none()
                     && self.pending.is_none()
                     && self.open
                     && self.directory.as_ref() == Some(&report.current_root) =>
             {
-                let reference = self.folder_reference.as_ref().filter(|reference| {
-                    reference.root == report.reference_root
-                        && reference.origin == report.reference_origin
-                })?;
+                let reference = panel
+                    .window
+                    .as_ref()
+                    .map(|window| &window.reference.inventory)
+                    .or(self.folder_reference.as_ref())
+                    .filter(|reference| {
+                        reference.root == report.reference_root
+                            && reference.origin == report.reference_origin
+                    })?;
                 if !valid_comparison_file_path(&view.path)
                     || !reference
                         .entries
@@ -316,6 +324,15 @@ impl FileDrawer {
                     return None;
                 }
                 view.result = None;
+                if matches!(action, Action::StartText) {
+                    view.text = Some(text::Preview::new(&view.path));
+                    return Some(Operation::ReadComparedFolderText {
+                        reference_root: report.reference_root.clone(),
+                        reference_origin: report.reference_origin,
+                        current_root: report.current_root.clone(),
+                        relative: view.path.clone(),
+                    });
+                }
                 view.cancel = Some(TransferCancel::default());
                 return Some(compared_operation(report, &view.path));
             }
@@ -386,18 +403,34 @@ impl FileDrawer {
         operation: Operation,
         context: &ComponentContext<TerminalApp>,
     ) {
-        if let Err(error) = self.job(
-            pane,
-            session,
-            operation,
-            Step::VerifyCompared(serial),
-            context,
-        ) && let Some(panel) = self
+        let step = if matches!(operation, Operation::ReadComparedFolderText { .. }) {
+            Step::ReadComparedText(serial)
+        } else {
+            Step::VerifyCompared(serial)
+        };
+        let window = self
             .folder_report
-            .as_mut()
-            .filter(|panel| panel.serial == serial)
+            .as_ref()
+            .is_some_and(|panel| panel.serial == serial && panel.window.is_some());
+        let queued = if window {
+            self.read_window_folder_pair(pane, session, serial, operation, step, context)
+        } else {
+            self.job(pane, session, operation, step, context)
+        };
+        if let Err(error) = queued
+            && let Some(panel) = self
+                .folder_report
+                .as_mut()
+                .filter(|panel| panel.serial == serial)
         {
             let view = &mut panel.verification;
+            if let Some(text) = &mut view.text {
+                text.finish(Err(format!(
+                    "Could not start the text comparison. {error:#}"
+                )));
+                text.cancel.cancel();
+                return;
+            }
             if let Some(cancel) = view.cancel.take() {
                 cancel.cancel();
             }
@@ -416,6 +449,37 @@ impl FileDrawer {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn saved_folder_metadata_cannot_start_a_contents_check() {
+        let mut drawer = FileDrawer {
+            open: true,
+            generation: 7,
+            directory: Some("/live".into()),
+            ..Default::default()
+        };
+        let serial = drawer.begin_folder_report(Kind::Comparison, "/live".into());
+        let panel = drawer.folder_report.as_mut().unwrap();
+        panel.state =
+            super::super::State::Loaded(Ok(Report::Comparison(Arc::new(FolderComparison {
+                current_root: "/live".into(),
+                reference_saved_source: Some(w11term::sftp::FolderReferenceSource {
+                    endpoint: Some("test@host:22".into()),
+                    saved_unix_seconds: 100,
+                }),
+                ..Default::default()
+            }))));
+        drawer.comparison_verification_action(serial, Action::Open);
+        let verification = &mut drawer.folder_report.as_mut().unwrap().verification;
+        assert!(!verification.open);
+        verification.open = true;
+        verification.batch = Some(batch::Batch::new(vec!["a.txt".into()]));
+        assert!(
+            drawer
+                .comparison_verification_action(serial, Action::StartPage)
+                .is_none()
+        );
+    }
 
     #[test]
     fn page_verification_advances_after_errors_and_stops_without_losing_results() {
@@ -469,6 +533,7 @@ mod tests {
             root: "/reference".into(),
             origin: FolderOrigin::Remote,
             entries: Default::default(),
+            saved_source: None,
         });
         let mut drawer = FileDrawer {
             open: true,

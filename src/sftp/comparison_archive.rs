@@ -1,0 +1,156 @@
+use super::text_preview::{PreviewLimit, read_local_bytes};
+use super::*;
+use std::io::Write;
+
+const FORMAT: &str = "w11term-file-comparison";
+const VERSION: u32 = 1;
+const MAX_LABEL_BYTES: usize = 128 * 1024;
+// JSON can expand each byte by a factor of six when escaping a control character.
+const LIMIT: PreviewLimit = PreviewLimit {
+    bytes: 5 * 1024 * 1024,
+    name: "File comparison",
+    limit: "the 5 MiB file comparison limit",
+};
+
+/// Two captured text previews and their display labels in a self-contained file.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComparisonArchive {
+    format: String,
+    version: u32,
+    before: Snapshot,
+    after: Snapshot,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Snapshot {
+    label: String,
+    text: String,
+}
+
+impl ComparisonArchive {
+    pub fn new(before: (String, String), after: (String, String)) -> Result<Self> {
+        let archive = Self {
+            format: FORMAT.into(),
+            version: VERSION,
+            before: Snapshot {
+                label: before.0,
+                text: before.1,
+            },
+            after: Snapshot {
+                label: after.0,
+                text: after.1,
+            },
+        };
+        archive.validate()?;
+        Ok(archive)
+    }
+
+    pub fn open(path: &Path) -> Result<Self> {
+        let bytes = read_local_bytes(path, &LIMIT)?;
+        let archive: Self =
+            serde_json::from_slice(&bytes).context("Invalid saved file comparison")?;
+        archive.validate()?;
+        Ok(archive)
+    }
+
+    pub fn before(&self) -> (&str, &str) {
+        (&self.before.label, &self.before.text)
+    }
+
+    pub fn after(&self) -> (&str, &str) {
+        (&self.after.label, &self.after.text)
+    }
+
+    pub fn write(&self, output: impl Write) -> Result<()> {
+        self.validate()?;
+        serde_json::to_writer(output, self).context("Writing the saved file comparison")
+    }
+
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.format == FORMAT,
+            "This is not a w11term file comparison"
+        );
+        ensure!(
+            self.version == VERSION,
+            "Unsupported file comparison version {}",
+            self.version
+        );
+        for snapshot in [&self.before, &self.after] {
+            ensure!(
+                !snapshot.label.is_empty()
+                    && snapshot.label.len() <= MAX_LABEL_BYTES
+                    && !snapshot.label.contains('\0'),
+                "Invalid file comparison source label"
+            );
+            ensure!(
+                snapshot.text.len() <= TEXT_PREVIEW_MAX_BYTES && !snapshot.text.contains('\0'),
+                "File comparison snapshots must be text of at most 256 KiB without NUL bytes"
+            );
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn archive_round_trips_exact_snapshots_and_source_labels() -> Result<()> {
+        let archive = ComparisonArchive::new(
+            (
+                "Reference  host-a /a\nfile".into(),
+                "\u{feff}header\r\n旧\r".into(),
+            ),
+            ("Current preview  host-b /other".into(), "header\n新".into()),
+        )?;
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("comparison.w11diff");
+        archive.write(std::fs::File::create(&path)?)?;
+        let loaded = ComparisonArchive::open(&path)?;
+        assert_eq!(
+            loaded.before(),
+            ("Reference  host-a /a\nfile", "\u{feff}header\r\n旧\r")
+        );
+        assert_eq!(
+            loaded.after(),
+            ("Current preview  host-b /other", "header\n新")
+        );
+        assert_eq!(loaded, archive);
+        Ok(())
+    }
+
+    #[test]
+    fn archive_rejects_invalid_or_oversized_input() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("invalid.w11diff");
+        let valid = serde_json::to_value(ComparisonArchive::new(
+            ("Before".into(), "a".into()),
+            ("After".into(), "b".into()),
+        )?)?;
+        for (field, value) in [
+            ("format", json!("unknown")),
+            ("version", json!(2)),
+            ("before", json!({"label": "Before", "text": "a\0b"})),
+            ("after", json!({"label": "", "text": "b"})),
+            (
+                "after",
+                json!({"label": "After", "text": "x".repeat(TEXT_PREVIEW_MAX_BYTES + 1)}),
+            ),
+        ] {
+            let mut invalid = valid.clone();
+            invalid[field] = value;
+            std::fs::write(&path, serde_json::to_vec(&invalid)?)?;
+            assert!(ComparisonArchive::open(&path).is_err(), "{field}");
+        }
+        std::fs::File::create(&path)?.set_len(LIMIT.bytes + 1)?;
+        assert!(
+            ComparisonArchive::open(&path)
+                .unwrap_err()
+                .to_string()
+                .contains("5 MiB")
+        );
+        Ok(())
+    }
+}

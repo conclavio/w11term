@@ -72,7 +72,7 @@ try {
         (Find-Element $label $text) -and !(Find-OwnedDialog $pickerTitle)
     }
 
-    [IO.File]::WriteAllText((Join-Path $source 'nested/config.txt'), 'current!', [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText((Join-Path $source 'nested/config.txt'), 'local edit', [Text.UTF8Encoding]::new($false))
     Invoke-SftpFolderAction $compare -Comparison
     $null = Wait-Until 'the comparison matches exact path case and reports the link as uncertain' {
         (Find-Element "Windows reference folder  $captured" $text) -and
@@ -93,6 +93,26 @@ try {
                 $label.Contains('Reference  File  3 bytes') -and $label.Contains('Current  File  8 bytes')
         }
     }
+    Click 'Compare contents of nested/config.txt'
+    Click 'Compare text'
+    $null = Wait-Until 'the explicit text comparison reads the current Windows file and the SSH file' {
+        $item = Find-Element 'Text differences'
+        if ($item) {
+            $contents = $item.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+            $contents.Contains('local edit') -and $contents.Contains('current!')
+        }
+    }
+    Click 'Back to comparison'
+    $null = Wait-Until 'return to the captured Windows folder comparison' {
+        Find-Element "Windows reference folder  $captured" $text
+    }
+    [IO.File]::WriteAllBytes((Join-Path $source 'nested/config.txt'), [byte[]]@(65, 0, 66))
+    Click 'Compare contents of nested/config.txt'
+    Click 'Compare text'
+    $null = Wait-Until 'a binary Windows reference gives a text error before reading the SSH file' {
+        (Get-NativeTextLabels) -like 'Could not compare file text.*NUL bytes*'
+    }
+    Click 'Back to comparison'
     Click 'Close folder comparison'
     $null = Wait-Until 'the comparison dialog closed' { !(Find-Element 'Close folder comparison' $button) }
     $active = (Control @('list')).sessions[0]

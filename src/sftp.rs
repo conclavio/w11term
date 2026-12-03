@@ -26,6 +26,8 @@ use tokio::{
 };
 
 mod atomic_upload;
+mod comparison_archive;
+pub use comparison_archive::ComparisonArchive;
 mod directory;
 mod dotfiles;
 mod utilities;
@@ -58,9 +60,11 @@ pub use log_snapshot::{LogChange, LogOutput, LogReport, LogVersion};
 mod find;
 mod folder_comparison;
 pub use folder_comparison::{
-    FILE_VERIFICATION_LIMIT, FolderChange, FolderComparison, FolderDifference, FolderEntry,
-    FolderInventory, FolderMatchedFile, FolderOrigin, VerifiedFolderFile, capture_local_folder,
-    valid_comparison_file_path,
+    ComparedFolderText, ComparedRemoteContent, FILE_VERIFICATION_LIMIT, FolderChange,
+    FolderComparison, FolderComparisonReport, FolderDifference, FolderEntry, FolderFileCheck,
+    FolderInventory, FolderMatchedFile, FolderOrigin, FolderReferenceSource, FolderReportEndpoint,
+    VerifiedFolderFile, capture_local_folder, open_folder_reference, valid_comparison_file_path,
+    write_folder_comparison_report, write_folder_reference,
 };
 mod image_preview;
 pub(crate) use find::MAX_PATH_BYTES as MAX_SEARCH_PATH_BYTES;
@@ -499,6 +503,19 @@ pub enum Operation {
         reference_origin: FolderOrigin,
         current_root: String,
         relative: String,
+    },
+    #[serde(skip)]
+    ReadComparedFolderText {
+        reference_root: String,
+        reference_origin: FolderOrigin,
+        current_root: String,
+        relative: String,
+    },
+    #[serde(skip)]
+    ReadComparedRemoteContent {
+        root: String,
+        relative: String,
+        mode: ComparedRemoteContent,
     },
     /// List folder choices for the drawer's move dialog on its existing connection.
     #[serde(skip)]
@@ -997,6 +1014,10 @@ pub(crate) async fn run(
                 Operation::VerifyComparedFile { .. } => {
                     Some("Missing SSH connection for file comparison")
                 }
+                Operation::ReadComparedFolderText { .. }
+                | Operation::ReadComparedRemoteContent { .. } => {
+                    Some("Missing SSH connection for the file contents comparison")
+                }
                 Operation::OpenLinkTarget { .. } => {
                     Some("Missing SSH connection for opening the link target")
                 }
@@ -1194,6 +1215,10 @@ pub(crate) async fn run(
                 }
                 Operation::VerifyComparedFile { .. } => {
                     JobStage::Checking("File comparison did not finish")
+                }
+                Operation::ReadComparedFolderText { .. }
+                | Operation::ReadComparedRemoteContent { .. } => {
+                    JobStage::Checking("File contents comparison did not finish")
                 }
                 Operation::GetDir { .. } | Operation::GetSearch { .. } => {
                     JobStage::DirectoryDownload {
@@ -2072,6 +2097,29 @@ impl Engine {
                 )
                 .await?,
             )?,
+            ReadComparedFolderText {
+                reference_root,
+                reference_origin,
+                current_root,
+                relative,
+            } => serde_json::to_value(
+                self.read_compared_folder_text(
+                    &reference_root,
+                    reference_origin,
+                    &current_root,
+                    &relative,
+                    cancel,
+                )
+                .await?,
+            )?,
+            ReadComparedRemoteContent {
+                root,
+                relative,
+                mode,
+            } => Value::String(
+                self.read_compared_remote_content(&root, &relative, mode, cancel)
+                    .await?,
+            ),
             EntryProperties { path } => {
                 let attrs = Attributes::from(self.raw.lstat(&path).await?.attrs);
                 let mut result = json!({ "attrs": attrs });

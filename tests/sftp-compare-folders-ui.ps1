@@ -20,6 +20,7 @@ $dot = [char]0xb7
 $dash = [char]0x2013
 $reference = '/shell directory/archive'
 $current = '/shell directory/live'
+$baseline = Join-Path $State 'folder baseline.w11folder'
 
 function Click([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
@@ -142,6 +143,18 @@ try {
         (Find-Element "Folder reference  $reference") -and !(Find-Element 'Close folder reference' $button)
     }
     [IO.File]::WriteAllText((Join-Path $fixture 'shell directory/archive/nested/data.txt'), 'current!', [Text.UTF8Encoding]::new($false))
+    Invoke-SftpFolderAction ('Save folder reference' + [char]0x2026) -Comparison
+    $dialog = Wait-OwnedDialog 'Save folder reference'
+    Enter-OpenDialogPath $dialog $baseline
+    $null = Wait-Until 'accept the baseline destination' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'publish the folder reference' {
+        foreach ($label in Get-NativeTextLabels) {
+            $prefix = 'Saved folder reference to '
+            if ($label.StartsWith($prefix) -and [FixtureDialog]::SameFile($baseline, $label.Substring($prefix.Length))) {
+                return $true
+            }
+        }
+    }
 
     Click 'Back'
     Click 'live/'
@@ -186,7 +199,42 @@ try {
         Find-Element 'No files with matching metadata fit the path filter.'
     }
     Set-Query 'SAME-METADATA'
-    Click 'Verify contents of same-metadata.txt'
+    Click 'Compare contents of same-metadata.txt'
+    Click 'Compare text'
+    $null = Wait-Until 'the live text diff reads both sides with matching metadata' {
+        $item = Find-Element 'Text differences'
+        if ($item) {
+            $contents = $item.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+            $contents.Contains('old') -and $contents.Contains('new')
+        }
+    }
+    $fileArchive = Join-Path $State 'folder file differences.w11diff'
+    Click ('Save reopenable comparison' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save reopenable file comparison'
+    Enter-OpenDialogPath $dialog $fileArchive
+    $null = Wait-Until 'confirm the file comparison archive' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the file comparison archive is saved' {
+        foreach ($label in Get-NativeTextLabels) {
+            $prefix = 'Saved comparison to '
+            if ($label.StartsWith($prefix) -and [FixtureDialog]::SameFile($fileArchive, $label.Substring($prefix.Length))) {
+                return $true
+            }
+        }
+    }
+    $fileComparison = [IO.File]::ReadAllText($fileArchive) | ConvertFrom-Json
+    if ($fileComparison.before.text -cne 'old' -or $fileComparison.after.text -cne 'new' -or
+        $fileComparison.before.label -cnotlike 'Live reference  test@127.0.0.1:* /shell directory/archive/same-metadata.txt' -or
+        $fileComparison.after.label -cnotlike 'Current remote file  test@127.0.0.1:* /shell directory/live/same-metadata.txt') {
+        throw 'The exported file comparison did not preserve both live text captures and source labels'
+    }
+    Click 'Back to comparison'
+    $null = Wait-Until 'return from text preserves the matching-file filter and query' {
+        $query = Find-Element 'Filter relative paths' $edit
+        $query -and $query.GetCurrentPattern($value).Current.Value -ceq 'SAME-METADATA' -and
+            (Find-Element '1 file with matching metadata')
+    }
+    Click 'Compare contents of same-metadata.txt'
+    Click 'Compare SHA-256'
     $null = Wait-Until 'SHA-256 finds different content despite matching metadata' {
         $relative = Find-Element 'Relative file path' $edit
         $relative -and $relative.GetCurrentPattern($value).Current.Value -ceq 'same-metadata.txt' -and
@@ -219,19 +267,19 @@ try {
     }
     Select-DifferenceType 'SHA-256: Contents differ'
     $null = Wait-Until 'the different-contents filter finds the verified mismatch' {
-        (Find-Element '1 paired file') -and (Find-Element 'Verify contents of same-metadata.txt' $button) -and
-            !(Find-Element 'Verify contents of same-other.txt' $button)
+        (Find-Element '1 paired file') -and (Find-Element 'Compare contents of same-metadata.txt' $button) -and
+            !(Find-Element 'Compare contents of same-other.txt' $button)
     }
     Select-DifferenceType 'SHA-256: Contents match'
     $null = Wait-Until 'the matching-contents filter finds the verified match' {
-        (Find-Element '1 paired file') -and (Find-Element 'Verify contents of same-other.txt' $button) -and
-            !(Find-Element 'Verify contents of same-metadata.txt' $button)
+        (Find-Element '1 paired file') -and (Find-Element 'Compare contents of same-other.txt' $button) -and
+            !(Find-Element 'Compare contents of same-metadata.txt' $button)
     }
     Set-Query 'SAME-'
     Select-DifferenceType 'SHA-256: Unchecked paired files'
     $null = Wait-Until 'an unsuccessful check remains in the filtered unchecked files' {
-        (Find-Element '1 paired file') -and (Find-Element 'Verify contents of same-missing.txt' $button) -and
-            !(Find-Element 'Verify contents of same-other.txt' $button)
+        (Find-Element '1 paired file') -and (Find-Element 'Compare contents of same-missing.txt' $button) -and
+            !(Find-Element 'Compare contents of same-other.txt' $button)
     }
     Set-Query ''
     [IO.File]::WriteAllBytes($missing, [Text.Encoding]::ASCII.GetBytes('same'))
@@ -299,6 +347,66 @@ try {
     if ($session.id -ne $paneId -or $session.connection_generation -ne $connection) {
         throw 'Comparing folders changed the SSH connection'
     }
+} catch {
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
+} finally {
+    Close-FixtureApp $app
+}
+
+function Open-Baseline([string]$Path) {
+    Invoke-SftpFolderAction ('Open saved folder reference' + [char]0x2026) -Comparison
+    $dialog = Wait-OwnedDialog 'Open saved folder reference'
+    Enter-OpenDialogPath $dialog $Path
+    $null = Wait-Until 'accept the saved folder reference' { [FixtureDialog]::ClickButton($dialog, 1) }
+}
+
+$listingTrace = Join-Path $fixture 'listing-trace'
+$referenceScans = @([IO.File]::ReadAllLines($listingTrace) -like "OPENDIR $reference*")
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'reopened-gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe on the new connection' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $pane = (Control @('list')).sessions[0]
+    $null = Control @('wait-for-text','--pane',"$($pane.id)",'--timeout','15','src/trace.rs')
+    Run-Palette 'Open files here'
+    Click 'live/'
+    Click 'Open folder'
+    Open-Baseline $baseline
+    $label = "Saved folder reference  $reference"
+    $null = Wait-Until 'loaded baseline in a new connection' { Find-Element $label }
+
+    $bad = Join-Path $State 'invalid.w11folder'
+    [IO.File]::WriteAllText($bad, 'invalid reference')
+    Open-Baseline $bad
+    $null = Wait-Until 'invalid archive keeps the loaded baseline' {
+        (Find-Element $label) -and ((Get-NativeTextLabels) -like '*Invalid saved folder reference*')
+    }
+
+    Invoke-SftpFolderAction ('Compare folder with reference' + [char]0x2026) -Comparison
+    $null = Wait-Until 'the saved reference and source are identified on the new connection' {
+        (Find-Element $label) -and (Find-Element 'Compares live folder metadata with the saved reference.') -and
+            ((Get-NativeTextLabels) -like 'test@127.0.0.1:*Saved *')
+    }
+    Wait-Range 1 40 244
+    Set-Query 'nested/data.txt'
+    Wait-Range 1 1 1
+    $null = Wait-Until 'the saved inventory preserves the size before the old source changed' {
+        foreach ($label in Get-NativeTextLabels) {
+            if ($label.StartsWith("File metadata changed $dot nested/data.txt") -and
+                $label.Contains('Reference  File  3 bytes') -and $label.Contains('Current  File  8 bytes')) {
+                return $true
+            }
+        }
+    }
+    if ((Find-Element ('Compare file contents' + [char]0x2026) $button) -or
+        (Find-Element ('Verify files on this page' + [char]0x2026) $button) -or
+        (Find-Element 'Compare contents of nested/data.txt' $button)) {
+        throw 'The saved metadata reference offered to verify current bytes as historical contents'
+    }
+    if (@([IO.File]::ReadAllLines($listingTrace) -like "OPENDIR $reference*").Count -ne $referenceScans.Count) {
+        throw 'Comparing against the saved reference listed the original folder again'
+    }
+    Click 'Close folder comparison'
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {

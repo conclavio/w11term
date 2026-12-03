@@ -1,8 +1,8 @@
 use super::*;
-use serde::Serialize;
-use std::io::{self, Write};
 use text_export::{Export, FolderComparisonTarget, Subject};
-use w11term::sftp::{FolderChange, FolderDifference, FolderEntry};
+use w11term::sftp::{
+    FolderReportEndpoint as Endpoint, write_folder_comparison_report as write_report,
+};
 
 pub(super) fn controls(
     target: FolderComparisonTarget,
@@ -30,144 +30,10 @@ pub(super) fn controls(
     rows
 }
 
-#[derive(Serialize)]
-struct Endpoint<'a> {
-    host: &'a str,
-    port: u16,
-    user: &'a str,
-}
-
-#[derive(Serialize)]
-struct Root<'a> {
-    origin: &'static str,
-    path: &'a str,
-}
-
-#[derive(Serialize)]
-struct Counts {
-    reference_only: usize,
-    current_only: usize,
-    type_changed: usize,
-    metadata_changed: usize,
-    needs_inspection: usize,
-    matching: usize,
-}
-
-#[derive(Serialize)]
-struct Entry {
-    kind: &'static str,
-    size_bytes: Option<u64>,
-    modified_unix_seconds: Option<u32>,
-}
-
-impl From<FolderEntry> for Entry {
-    fn from(entry: FolderEntry) -> Self {
-        Self {
-            kind: entry.kind_key(),
-            size_bytes: entry.size,
-            modified_unix_seconds: entry.mtime,
-        }
-    }
-}
-
-#[derive(Serialize)]
-struct Difference<'a> {
-    path: &'a str,
-    change: &'static str,
-    reference: Option<Entry>,
-    current: Option<Entry>,
-}
-
-impl<'a> From<&'a FolderDifference> for Difference<'a> {
-    fn from(row: &'a FolderDifference) -> Self {
-        Self {
-            path: &row.path,
-            change: match row.change {
-                FolderChange::ReferenceOnly => "reference_only",
-                FolderChange::CurrentOnly => "current_only",
-                FolderChange::Type => "type_changed",
-                FolderChange::Metadata => "metadata_changed",
-                FolderChange::Unknown => "needs_inspection",
-            },
-            reference: row.reference.map(Entry::from),
-            current: row.current.map(Entry::from),
-        }
-    }
-}
-
-#[derive(Serialize)]
-struct JsonReport<'a> {
-    schema_version: u32,
-    ssh: Endpoint<'a>,
-    reference: Root<'a>,
-    current: Root<'a>,
-    counts: Counts,
-    differences: Vec<Difference<'a>>,
-    file_verifications: Vec<FileVerification<'a>>,
-}
-
-#[derive(Serialize)]
-struct FileVerification<'a> {
-    path: &'a str,
-    result: &'static str,
-    completed_at_unix_seconds: Option<u64>,
-    reference_sha256: &'a str,
-    current_sha256: &'a str,
-}
-
 struct CapturedReport {
     report: Arc<FolderComparison>,
     checks: Arc<verify::Checks>,
-}
-
-fn write_report(
-    file: impl Write,
-    endpoint: Endpoint<'_>,
-    report: &FolderComparison,
-    checks: &verify::Checks,
-) -> io::Result<()> {
-    let report = JsonReport {
-        schema_version: 1,
-        ssh: endpoint,
-        reference: Root {
-            origin: match report.reference_origin {
-                FolderOrigin::Remote => "remote",
-                FolderOrigin::Windows => "windows",
-            },
-            path: &report.reference_root,
-        },
-        current: Root {
-            origin: "remote",
-            path: &report.current_root,
-        },
-        counts: Counts {
-            reference_only: report.reference_only,
-            current_only: report.current_only,
-            type_changed: report.types_changed,
-            metadata_changed: report.metadata_changed,
-            needs_inspection: report.unknown,
-            matching: report.matching,
-        },
-        differences: report.differences.iter().map(Difference::from).collect(),
-        file_verifications: checks
-            .iter()
-            .map(|(path, check)| FileVerification {
-                path,
-                result: if check.digests.contents_match() {
-                    "match"
-                } else {
-                    "different"
-                },
-                completed_at_unix_seconds: check.completed_at_unix_seconds,
-                reference_sha256: &check.digests.reference_sha256,
-                current_sha256: &check.digests.current_sha256,
-            })
-            .collect(),
-    };
-    let mut output = io::BufWriter::new(file);
-    serde_json::to_writer_pretty(&mut output, &report)?;
-    output.write_all(b"\n")?;
-    output.flush()
+    window_destinations: Option<(String, String)>,
 }
 
 impl FileDrawer {
@@ -187,6 +53,12 @@ impl FileDrawer {
         Some(CapturedReport {
             report: report.clone(),
             checks: panel.verification.checks.clone(),
+            window_destinations: panel.window.as_ref().map(|window| {
+                (
+                    window.reference.peer.destination_label(),
+                    window.current.destination_label(),
+                )
+            }),
         })
     }
 }
@@ -226,12 +98,16 @@ impl TerminalApp {
                 write_report(
                     file,
                     Endpoint {
-                        host: &host,
+                        host: host.as_str().into(),
                         port,
-                        user: &user,
+                        user: user.as_str().into(),
                     },
                     &captured.report,
                     &captured.checks,
+                    captured
+                        .window_destinations
+                        .as_ref()
+                        .map(|(reference, current)| (reference.as_str(), current.as_str())),
                 )
             },
             context,
@@ -243,7 +119,9 @@ impl TerminalApp {
 mod tests {
     use super::*;
     use serde_json::json;
-    use w11term::sftp::VerifiedFolderFile;
+    use w11term::sftp::{
+        FolderChange, FolderDifference, FolderReferenceSource, VerifiedFolderFile,
+    };
 
     fn report() -> FolderComparison {
         FolderComparison {
@@ -283,12 +161,13 @@ mod tests {
         write_report(
             &mut bytes,
             Endpoint {
-                host: "test.example",
+                host: "test.example".into(),
                 port: 2222,
-                user: "ops",
+                user: "ops".into(),
             },
             &report(),
             &checks,
+            None,
         )
         .unwrap();
         let data: Value = serde_json::from_slice(&bytes).unwrap();
@@ -322,6 +201,38 @@ mod tests {
                 "reference":{"kind":"file","size_bytes":23,"modified_unix_seconds":null},
                 "current":null,
             }])
+        );
+    }
+
+    #[test]
+    fn json_distinguishes_the_saved_source_from_the_current_connection() {
+        let report = FolderComparison {
+            reference_root: "/srv/old".into(),
+            reference_origin: FolderOrigin::Remote,
+            reference_saved_source: Some(FolderReferenceSource {
+                endpoint: Some("ops@old.example:22".into()),
+                saved_unix_seconds: 1_700_000_010,
+            }),
+            ..report()
+        };
+        let mut bytes = Vec::new();
+        write_report(
+            &mut bytes,
+            Endpoint {
+                host: "new.example".into(),
+                port: 22,
+                user: "ops".into(),
+            },
+            &report,
+            &verify::Checks::default(),
+            None,
+        )
+        .unwrap();
+        let data: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(data["ssh"]["host"], "new.example");
+        assert_eq!(
+            data["reference"]["saved_source"],
+            json!({"endpoint": "ops@old.example:22", "saved_unix_seconds": 1_700_000_010})
         );
     }
 

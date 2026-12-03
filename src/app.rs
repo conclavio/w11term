@@ -1445,7 +1445,10 @@ pub struct TerminalApp {
     title_editor: Option<tab_title::Editor>,
     disconnect_review: Option<Arc<disconnect_ssh::Review>>,
     offline_copies: Option<file_drawer::recent_copies::Panel>,
+    saved_file_comparison: Option<file_drawer::comparison_archive::Panel>,
+    saved_folder_comparison: Option<file_drawer::folder_report::saved::Panel>,
     window_file_reference: Option<Arc<file_drawer::WindowReference>>,
+    window_folder_reference: Option<Arc<file_drawer::WindowFolderReference>>,
     name_edit_serial: u64,
     identity_picker: Option<identity_picker::Pending>,
     clipboard: clipboard_paste::State,
@@ -1533,6 +1536,8 @@ pub enum Message {
     LocalProfile(local_profile::Action),
     Files(FileAction),
     OfflineSftpCopies(file_drawer::recent_copies::Action),
+    SavedFileComparison(file_drawer::comparison_archive::Action),
+    SavedFolderComparison(file_drawer::folder_report::saved::Action),
     HintRevealed(Arc<()>, Result<(), String>),
     AccessibleSelection(crate::accessibility::SelectionRequest),
     SplitPane(Axis, Option<String>),
@@ -1904,6 +1909,8 @@ impl TerminalApp {
             self.disconnect_review = None;
             if active {
                 self.offline_copies = None;
+                self.saved_file_comparison = None;
+                self.saved_folder_comparison = None;
             }
             tab.files.cancel_entry_dialog();
             tab.files.end_filter_edit();
@@ -1919,7 +1926,9 @@ impl TerminalApp {
             prompt_id.is_some()
                 || tab.read_only.get()
                 || editing_files
-                || self.offline_copies.is_some(),
+                || self.offline_copies.is_some()
+                || self.saved_file_comparison.is_some()
+                || self.saved_folder_comparison.is_some(),
         );
         self.keyboard.set_modal(
             prompt_id.is_some()
@@ -1927,6 +1936,8 @@ impl TerminalApp {
                 || self.disconnect_review.is_some()
                 || editing_files
                 || self.offline_copies.is_some()
+                || self.saved_file_comparison.is_some()
+                || self.saved_folder_comparison.is_some()
                 || self.clipboard.is_open(),
         );
         let discovery = tab
@@ -3332,7 +3343,11 @@ impl TerminalApp {
             _ => None,
         };
         if target.is_none() {
-            self.keyboard.set_modal(self.offline_copies.is_some());
+            self.keyboard.set_modal(
+                self.offline_copies.is_some()
+                    || self.saved_file_comparison.is_some()
+                    || self.saved_folder_comparison.is_some(),
+            );
             self.keyboard.watch_file_drawer(None);
             self.keyboard.watch_search_field(None);
         }
@@ -6076,7 +6091,10 @@ impl Component for TerminalApp {
             title_editor: None,
             disconnect_review: None,
             offline_copies: None,
+            saved_file_comparison: None,
+            saved_folder_comparison: None,
             window_file_reference: None,
+            window_folder_reference: None,
             name_edit_serial: 0,
             identity_picker: None,
             clipboard,
@@ -6206,6 +6224,8 @@ impl Component for TerminalApp {
                 | Message::TabTitle(_)
                 | Message::Files(..)
                 | Message::OfflineSftpCopies(..)
+                | Message::SavedFileComparison(..)
+                | Message::SavedFolderComparison(..)
                 | Message::Keyboard(
                     keyboard_settings::Edit::Text(..) | keyboard_settings::Edit::Filter(..)
                 )
@@ -6556,6 +6576,12 @@ impl Component for TerminalApp {
             Message::PickerFocusAfterMenu(launch) => self.focus_picker_after_menu(&launch),
             Message::Files(action) => self.file_action(action, context),
             Message::OfflineSftpCopies(action) => self.offline_sftp_copies_action(action, context),
+            Message::SavedFileComparison(action) => {
+                self.saved_file_comparison_action(action, context)
+            }
+            Message::SavedFolderComparison(action) => {
+                self.saved_folder_comparison_action(action, context)
+            }
             Message::AccessibleSelection(request) => {
                 if let Some(AppTab {
                     page: Page::Terminal(tab),
@@ -8983,7 +9009,15 @@ impl Component for TerminalApp {
         if let Some(dialog) = self.paste_dialog(context) {
             views.push(dialog);
         }
-        if let Some(panel) = &self.offline_copies {
+        if let Some(panel) = &self.saved_file_comparison {
+            if let Some(dialog) = panel.dialog(context) {
+                views.push(KeyedView::new("saved-file-comparison", dialog));
+            }
+        } else if let Some(panel) = &self.saved_folder_comparison {
+            if let Some(dialog) = panel.dialog(context) {
+                views.push(KeyedView::new("saved-folder-comparison", dialog));
+            }
+        } else if let Some(panel) = &self.offline_copies {
             views.push(KeyedView::new(
                 panel.dialog_key("offline-sftp-copies"),
                 panel.dialog(Message::OfflineSftpCopies, context),

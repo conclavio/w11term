@@ -27,6 +27,13 @@ pub(super) enum Purpose {
     ImportEditorCopy,
     SaveEditorCopy(String),
     SaveEditorComparison,
+    OpenFolderComparisonReport,
+    FileComparisonArchive {
+        save: bool,
+    },
+    FolderReferenceArchive {
+        save: bool,
+    },
     SshConfig(PathBuf),
     DotfilesBundle(PathBuf),
     DotfileFragment(PathBuf),
@@ -347,6 +354,9 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::CompareLocalFolder
                 | Purpose::RecoverEditorCopy(_)
                 | Purpose::ImportEditorCopy
+                | Purpose::FileComparisonArchive { save: false }
+                | Purpose::FolderReferenceArchive { save: false }
+                | Purpose::OpenFolderComparisonReport
                 | Purpose::OpenRecording
                 | Purpose::OpenDiagnostic { .. }
                 | Purpose::OpenLogTimelineSources(_)
@@ -1221,6 +1231,61 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
                 options &= !FOS_OVERWRITEPROMPT;
                 options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE | FOS_DONTADDTORECENT;
+                None
+            }
+            Purpose::OpenFolderComparisonReport => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                dialog.SetTitle(w!("Open saved folder comparison"))?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("Folder comparison reports (*.json)"),
+                    pszSpec: w!("*.json"),
+                }])?;
+                options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                None
+            }
+            purpose @ (Purpose::FileComparisonArchive { save }
+            | Purpose::FolderReferenceArchive { save }) => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                let (name, pattern, extension, title, filename) =
+                    if matches!(purpose, Purpose::FolderReferenceArchive { .. }) {
+                        (
+                            w!("Saved folder references"),
+                            w!("*.w11folder"),
+                            w!("w11folder"),
+                            if save {
+                                w!("Save folder reference")
+                            } else {
+                                w!("Open saved folder reference")
+                            },
+                            w!("folder-reference.w11folder"),
+                        )
+                    } else {
+                        (
+                            w!("Saved file comparisons"),
+                            w!("*.w11diff"),
+                            w!("w11diff"),
+                            if save {
+                                w!("Save reopenable file comparison")
+                            } else {
+                                w!("Open saved file comparison")
+                            },
+                            w!("file-comparison.w11diff"),
+                        )
+                    };
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: name,
+                    pszSpec: pattern,
+                }])?;
+                dialog.SetDefaultExtension(extension)?;
+                dialog.SetTitle(title)?;
+                options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                if save {
+                    dialog.SetFileName(filename)?;
+                    options &= !FOS_OVERWRITEPROMPT;
+                    options |= FOS_NOTESTFILECREATE;
+                } else {
+                    options |= FOS_FILEMUSTEXIST;
+                }
                 None
             }
             Purpose::SaveWindowsZip(suggestion) => {

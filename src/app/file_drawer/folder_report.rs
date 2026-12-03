@@ -2,10 +2,14 @@ use super::*;
 use russh_sftp::extensions::Statvfs;
 use w11term::sftp::{FolderComparison, FolderContents, FolderOrigin, capture_local_folder};
 
+pub(super) mod archive;
 mod comparison;
 mod export;
 mod reveal;
+pub(in crate::app) mod saved;
+pub(super) mod text;
 mod verify;
+pub(super) mod window;
 pub(super) use reveal::Listing as ComparedListing;
 
 const READ_ONLY: u64 = 1;
@@ -18,6 +22,7 @@ pub enum Action {
     Browse(comparison::Action),
     Reveal { revision: u64, row: comparison::Row },
     Verify(verify::Action),
+    Text(text::Action),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -92,6 +97,7 @@ pub(super) struct Panel {
     comparison: comparison::Browser,
     reveal: reveal::State,
     verification: verify::Verification,
+    window: Option<window::WindowComparison>,
     pub(super) cancel: TransferCancel,
 }
 
@@ -202,7 +208,16 @@ impl Panel {
                     Kind::Reference | Kind::LocalReference => "sftp-reference-folder",
                     Kind::Comparison => "sftp-comparison-folder",
                 })
-                .text(&self.directory)
+                .text(self.window.as_ref().map_or_else(
+                    || self.directory.clone(),
+                    |window| {
+                        format!(
+                            "Current folder  {} · {}",
+                            window.current.destination_label(),
+                            self.directory
+                        )
+                    },
+                ))
                 .text_wrapping(TextWrapping::Wrap),
         )];
         match &self.state {
@@ -303,7 +318,10 @@ impl Panel {
                     context,
                     message,
                     self.revision,
-                    !self.reveal.checking(),
+                    comparison::Controls::Live {
+                        reveal_enabled: !self.reveal.checking(),
+                        window: self.window.as_ref(),
+                    },
                     &self.verification.checks,
                 ));
                 if let Some(status) = self.reveal.text() {
@@ -322,16 +340,24 @@ impl Panel {
                     revision: self.revision,
                 };
                 rows.extend(export::controls(target, export, context));
-                rows.push(KeyedView::new(
-                    "verify-contents",
-                    Button::new()
-                        .is_enabled(!self.reveal.checking())
-                        .on_click(
-                            context
-                                .callback(move |_| message(Action::Verify(verify::Action::Open))),
-                        )
-                        .content("Verify file contents…"),
-                ));
+                if comparison.reference_saved_source.is_none()
+                    && self
+                        .window
+                        .as_ref()
+                        .is_none_or(window::WindowComparison::reference_is_live)
+                {
+                    rows.push(KeyedView::new(
+                        "verify-contents",
+                        Button::new()
+                            .is_enabled(!self.reveal.checking())
+                            .on_click(
+                                context.callback(move |_| {
+                                    message(Action::Verify(verify::Action::Open))
+                                }),
+                            )
+                            .content("Compare file contents…"),
+                    ));
+                }
             }
         }
         if let Some(refresh) = refresh {
@@ -475,6 +501,7 @@ impl FileDrawer {
             comparison: comparison::Browser::default(),
             reveal: reveal::State::default(),
             verification: verify::Verification::default(),
+            window: None,
             cancel: TransferCancel::default(),
         });
         serial
@@ -547,9 +574,12 @@ impl FileDrawer {
         {
             return None;
         }
-        let operation = panel
-            .kind
-            .operation(panel.directory.clone(), self.folder_reference.as_ref())?;
+        let inventory = panel
+            .window
+            .as_ref()
+            .map(|window| &window.reference.inventory)
+            .or(self.folder_reference.as_ref());
+        let operation = panel.kind.operation(panel.directory.clone(), inventory)?;
         panel.state = State::Loading;
         panel.reveal = reveal::State::default();
         panel.verification = verify::Verification::default();
@@ -616,7 +646,7 @@ impl FileDrawer {
             if matches!(
                 self.pending.as_ref().map(|pending| &pending.step),
                 Some(Step::FolderReport(_) | Step::RevealCompared(..))
-                    | Some(Step::VerifyCompared(_))
+                    | Some(Step::VerifyCompared(_) | Step::ReadComparedText(_))
             ) {
                 self.pending.take();
             }
@@ -743,11 +773,13 @@ mod tests {
             root: "/previous".into(),
             origin: FolderOrigin::Remote,
             entries: Default::default(),
+            saved_source: None,
         });
         let replacement = Arc::new(FolderInventory {
             root: r"C:\local".into(),
             origin: FolderOrigin::Windows,
             entries: Default::default(),
+            saved_source: None,
         });
         let mut drawer = FileDrawer {
             folder_reference: Some(original.clone()),

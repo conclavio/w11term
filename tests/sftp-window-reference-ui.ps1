@@ -59,6 +59,21 @@ function Wait-PinnedReference {
     }
 }
 
+function Save-Comparison([string]$Title, [string]$Path) {
+    $dialog = Wait-OwnedDialog $Title
+    Enter-OpenDialogPath $dialog $Path
+    $null = Wait-Until 'confirm the comparison export' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until "comparison saved to $Path" {
+        $prefix = 'Saved comparison to '
+        foreach ($label in Get-NativeTextLabels) {
+            if ($label.StartsWith($prefix, [StringComparison]::Ordinal) -and
+                [FixtureDialog]::SameFile($Path, $label.Substring($prefix.Length))) { return $true }
+        }
+    }
+}
+
+$exported = Join-Path $State 'window differences.txt'
+$archive = Join-Path $State 'captured files.w11diff'
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profilePath + '"'),'--profile','reference-ssh') -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -87,20 +102,12 @@ try {
     }
     $afterBytes = [IO.File]::ReadAllBytes($afterFile)
     $wireAtExport = [IO.File]::ReadAllText($afterWire)
-    $exported = Join-Path $State 'window differences.txt'
     [IO.File]::WriteAllText($afterFile, 'changed on the second host')
     try {
         Click ('Save full differences' + [char]0x2026)
-        $dialog = Wait-OwnedDialog 'Save SFTP comparison as text'
-        Enter-OpenDialogPath $dialog $exported
-        $null = Wait-Until 'confirm the full comparison export' { [FixtureDialog]::ClickButton($dialog, 1) }
-        $null = Wait-Until 'the full comparison is saved and reported' {
-            $prefix = 'Saved comparison to '
-            foreach ($label in Get-NativeTextLabels) {
-                if ($label.StartsWith($prefix, [StringComparison]::Ordinal) -and
-                    [FixtureDialog]::SameFile($exported, $label.Substring($prefix.Length))) { return $true }
-            }
-        }
+        Save-Comparison 'Save SFTP comparison as text' $exported
+        Click ('Save reopenable comparison' + [char]0x2026)
+        Save-Comparison 'Save reopenable file comparison' $archive
     } finally {
         [IO.File]::WriteAllBytes($afterFile, $afterBytes)
     }
@@ -148,6 +155,35 @@ try {
     }
     if ([IO.File]::ReadAllText($beforeWire) -cne $beforeCapture) {
         throw 'Direct comparisons read the first host again'
+    }
+} finally {
+    Close-FixtureApp $app
+}
+
+$beforeOffline = [IO.File]::ReadAllText($beforeWire)
+$afterOffline = [IO.File]::ReadAllText($afterWire)
+$offlineReport = Join-Path $State 'offline differences.txt'
+$app = Start-Process -FilePath $Gui -ArgumentList @('--demo','--profiles',('"' + $profilePath + '"')) -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $State 'offline-gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'offline control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $pane = ((Control @('list')).sessions | Select-Object -First 1).id
+    $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15','lab>')
+    Run-Palette ('Open saved file comparison' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Open saved file comparison'
+    Enter-OpenDialogPath $dialog $archive
+    $null = Wait-Until 'open the saved comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-WindowDifference
+    Click ('Save full differences' + [char]0x2026)
+    Save-Comparison 'Save SFTP comparison as text' $offlineReport
+    Click 'Close comparison'
+    $null = Wait-Until 'the offline comparison closed' { !(Find-Element 'Close comparison' $button) }
+    $offlineBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($offlineReport))
+    $onlineBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($exported))
+    if ($offlineBytes -cne $onlineBytes -or
+        [IO.File]::ReadAllText($beforeWire) -cne $beforeOffline -or
+        [IO.File]::ReadAllText($afterWire) -cne $afterOffline) {
+        throw 'Offline review did not reproduce the same differences without SSH'
     }
 } finally {
     Close-FixtureApp $app
