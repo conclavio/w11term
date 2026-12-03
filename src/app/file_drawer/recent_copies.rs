@@ -87,6 +87,7 @@ struct LocalSelection {
     label: String,
     name: Option<String>,
     archived: bool,
+    deployed: bool,
     show_actions: bool,
     review: Option<Arc<LocalReview>>,
     comparison: Option<SavedComparison>,
@@ -107,6 +108,7 @@ impl LocalSelection {
             label: entry.label.clone(),
             name: entry.name.clone(),
             archived: entry.archived,
+            deployed: entry.deployed_at.is_some(),
             show_actions: false,
             review: None,
             comparison: None,
@@ -163,16 +165,18 @@ const ROLLBACK_BASELINE: &str = "Version to roll back";
 pub enum Scope {
     Files,
     Named,
+    Deployed,
     Archived,
 }
 
 impl Scope {
-    const ALL: [Self; 3] = [Self::Files, Self::Named, Self::Archived];
+    const ALL: [Self; 4] = [Self::Files, Self::Named, Self::Deployed, Self::Archived];
 
     fn label(self) -> &'static str {
         match self {
             Self::Files => "Saved files",
             Self::Named => "Named versions",
+            Self::Deployed => "Deployed versions",
             Self::Archived => "Archived versions",
         }
     }
@@ -181,6 +185,7 @@ impl Scope {
         match self {
             Self::Files => "Saved file paths",
             Self::Named => "Named version results",
+            Self::Deployed => "Deployed version results",
             Self::Archived => "Archived version results",
         }
     }
@@ -239,7 +244,7 @@ fn search_paths(files: &Files, query: &str) -> SearchHits {
     }
 }
 
-fn search_versions(files: &Files, query: &str, archived: bool) -> SearchHits {
+fn search_versions(files: &Files, query: &str, scope: Scope) -> SearchHits {
     let pattern = Query::names_and_details(query);
     let mut ranked = Vec::new();
     for (file_index, file) in files.paths.iter().enumerate() {
@@ -247,7 +252,13 @@ fn search_versions(files: &Files, query: &str, archived: bool) -> SearchHits {
         let basename = path.rsplit('/').next().unwrap_or(path);
         let origin = file.origin.as_deref().unwrap_or_default();
         for (version, copy) in file.copies.iter().enumerate() {
-            if copy.archived != archived || (!archived && copy.name.is_none()) {
+            let shown = match scope {
+                Scope::Named => !copy.archived && copy.name.is_some(),
+                Scope::Deployed => !copy.archived && copy.deployed_at.is_some(),
+                Scope::Archived => copy.archived,
+                Scope::Files => false,
+            };
+            if !shown {
                 continue;
             }
             let name = copy.name.as_deref().unwrap_or_default();
@@ -260,7 +271,7 @@ fn search_versions(files: &Files, query: &str, archived: bool) -> SearchHits {
             if let Some(rank) = pattern.rank_text_fields(fields.into_iter()) {
                 ranked.push((
                     rank,
-                    std::cmp::Reverse(copy.modified),
+                    std::cmp::Reverse(copy.deployed_at.or(copy.modified)),
                     Hit {
                         file: file_index,
                         version: Some(version),
@@ -328,6 +339,7 @@ impl Panel {
             let ticket = self.ticket.clone();
             let filter = match self.scope {
                 Scope::Named => "Filter named versions",
+                Scope::Deployed => "Filter deployed versions",
                 Scope::Archived => "Filter archived versions",
                 Scope::Files if self.offline => "Filter by saved path or SSH destination",
                 Scope::Files => "Filter saved file paths",
@@ -417,6 +429,7 @@ impl Panel {
                         "no-matches",
                         TextBlock::new().text(match self.scope {
                             Scope::Named => "No matching named versions.",
+                            Scope::Deployed => "No matching deployed versions.",
                             Scope::Archived => "No matching archived versions.",
                             Scope::Files => "No matching saved files.",
                         }),
@@ -611,8 +624,7 @@ impl Panel {
             .and_then(|result| result.as_ref().ok())
             .map_or_else(SearchHits::default, |files| match self.scope {
                 Scope::Files => search_paths(files, &self.query),
-                Scope::Named => search_versions(files, &self.query, false),
-                Scope::Archived => search_versions(files, &self.query, true),
+                scope => search_versions(files, &self.query, scope),
             });
         self.set_hits(hits);
     }
@@ -810,7 +822,7 @@ impl LocalCopies {
                                 "Open local copy {} in VS Code",
                                 selected.path.display()
                             ))
-                            .is_enabled(!opening)
+                            .is_enabled(!opening && !selected.deployed)
                             .on_click(context.callback(move |_| message(open.clone())))
                             .content("Open in VS Code"),
                         Button::new()
@@ -1819,6 +1831,7 @@ fn update_panel(
                     };
                     selected.label.clone_from(&entry.label);
                     selected.name.clone_from(&entry.name);
+                    selected.deployed = entry.deployed_at.is_some();
                     selected.review = Some(review);
                     selected.comparison = comparison.as_ref().map(|snapshot| SavedComparison {
                         baseline: snapshot.baseline.path.clone(),
@@ -1850,6 +1863,7 @@ fn update_panel(
                     {
                         selected.name.clone_from(&named.name);
                         selected.label.clone_from(&named.label);
+                        selected.deployed = named.deployed_at.is_some();
                         selected.naming = None;
                         panel.status = if named.name.is_some() {
                             "Version name saved."
@@ -1952,6 +1966,7 @@ mod tests {
                     name: None,
                     modified: None,
                     archived: false,
+                    deployed_at: None,
                 }],
             })
         };
@@ -2010,6 +2025,7 @@ mod tests {
                         name: name.map(str::to_owned),
                         modified: Some(std::time::UNIX_EPOCH + Duration::from_secs(time)),
                         archived,
+                        deployed_at: None,
                     })
                     .collect(),
             })
@@ -2034,24 +2050,24 @@ mod tests {
             version: Some(version),
         };
         assert_eq!(
-            search_versions(&files, "", false).indices,
+            search_versions(&files, "", Scope::Named).indices,
             [version(1, 0), version(0, 1), version(0, 0)]
         );
         assert_eq!(
-            search_versions(&files, "^/etc west.example 雪", false).indices,
+            search_versions(&files, "^/etc west.example 雪", Scope::Named).indices,
             [version(0, 1)]
         );
         assert_eq!(
-            search_versions(&files, "bef dply !west.example", false).indices,
+            search_versions(&files, "bef dply !west.example", Scope::Named).indices,
             [version(1, 0)]
         );
-        assert_eq!(search_versions(&files, "unmatched", false).total, 0);
+        assert_eq!(search_versions(&files, "unmatched", Scope::Named).total, 0);
         assert_eq!(
-            search_versions(&files, "dply", true).indices,
+            search_versions(&files, "dply", Scope::Archived).indices,
             [version(2, 0), version(0, 2)]
         );
         assert_eq!(
-            search_versions(&files, "west.example dply", true).indices,
+            search_versions(&files, "west.example dply", Scope::Archived).indices,
             [version(0, 2)]
         );
         assert_eq!(

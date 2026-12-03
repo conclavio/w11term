@@ -11,6 +11,7 @@ use std::{
 };
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
+pub(super) mod deployment;
 pub(super) mod recent;
 
 const RECOVERY_VERSION: u8 = 1;
@@ -31,6 +32,9 @@ pub struct Review {
 
 impl Review {
     pub(super) fn read(path: &Path, base: TextDraft, original: &str) -> Result<Self> {
+        if let Some(draft) = deployment::confirmed_draft(path)? {
+            return Self::snapshot(original, &deployment::saved_text(draft, path)?);
+        }
         Self::from_draft(read_saved_copy(path, base)?, original, false)
     }
 
@@ -158,8 +162,10 @@ pub enum Update {
     Reviewed {
         copy: PathBuf,
         review: Arc<Review>,
+        can_reopen: bool,
     },
     SavedReview(PathBuf),
+    DeploymentPrepared(Arc<deployment::Prepared>),
     Refreshed {
         current: String,
         review: Arc<Review>,
@@ -192,6 +198,7 @@ pub(crate) struct CopyEntry {
     pub(super) name: Option<String>,
     pub(super) modified: Option<SystemTime>,
     pub(super) archived: bool,
+    pub(super) deployed_at: Option<SystemTime>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -208,9 +215,10 @@ impl CopyEntry {
         meta: &fs::Metadata,
         action: CopyAction,
         name: Option<String>,
+        deployed_at: Option<SystemTime>,
     ) -> Self {
         let modified = meta.modified().ok();
-        let time = modified.map_or_else(
+        let time = deployed_at.or(modified).map_or_else(
             || "Modification time unavailable".into(),
             |time| {
                 chrono::DateTime::<chrono::Local>::from(time)
@@ -224,10 +232,13 @@ impl CopyEntry {
         } else {
             format!("{time} · {size} · Remote file changed")
         };
-        let label = match &name {
+        let mut label = match &name {
             Some(name) => format!("{name} · {label}"),
             None => label,
         };
+        if deployed_at.is_some() {
+            label.push_str(" · Deployed");
+        }
         Self {
             path,
             action,
@@ -235,7 +246,29 @@ impl CopyEntry {
             name,
             modified,
             archived: false,
+            deployed_at,
         }
+    }
+
+    fn for_registered(
+        draft: &Path,
+        path: PathBuf,
+        action: CopyAction,
+        record: &RecoveryRecord,
+        archived: bool,
+    ) -> Result<Self> {
+        let receipt = deployment::receipt(draft)?;
+        let stored = deployment::stored_path(draft, &path, receipt.as_ref());
+        let metadata = working_metadata(&stored)?;
+        let mut entry = Self::from_metadata(
+            path,
+            &metadata,
+            action,
+            record.name.clone(),
+            receipt.map(|value| value.acknowledged_at),
+        );
+        entry.archived = archived;
+        Ok(entry)
     }
 }
 
@@ -310,7 +343,11 @@ impl Recovery {
     pub(super) fn import(&self, text: &str) -> Result<Update> {
         let review = Arc::new(Review::snapshot(&self.original, text)?);
         let copy = self.save_local_copy(text)?;
-        Ok(Update::Reviewed { copy, review })
+        Ok(Update::Reviewed {
+            copy,
+            review,
+            can_reopen: true,
+        })
     }
 
     pub(super) fn save_local_copy(&self, text: &str) -> Result<PathBuf> {
@@ -324,9 +361,22 @@ impl Recovery {
         Ok(copy)
     }
 
+    pub(super) fn prepare_deployment(&self, text: &str) -> Result<deployment::Prepared> {
+        let index = self
+            .index
+            .as_ref()
+            .context("The working-copy index is unavailable")?;
+        let (folder, _) = self.create(text)?;
+        let prepared = deployment::Prepared::stage(folder.path(), text)?;
+        index.publish(&self.record.target_sha256, folder.path())?;
+        let _ = folder.keep();
+        Ok(prepared)
+    }
+
     pub(super) fn review(self, copy: PathBuf) -> Result<Update> {
         Ok(match self.read(&copy)? {
             MergeCandidate::Ready(review) => Update::Reviewed {
+                can_reopen: deployment::confirmed_draft(&copy)?.is_none(),
                 copy,
                 review: Arc::new(review),
             },
@@ -371,9 +421,8 @@ impl Recovery {
             "Return this version to active copies from Archived versions before recovering it"
         );
         let same_baseline = record.original_sha256 == self.record.original_sha256;
-        if record.rollback {
-            // The rollback may deliberately change the BOM or line endings.
-            let saved = w11term::sftp::local_preview_text(path, &TransferCancel::default())?;
+        if record.rollback || deployment::receipt(draft)?.is_some() {
+            let saved = deployment::saved_text(draft, path)?;
             return if same_baseline {
                 Review::snapshot(&self.original, &saved).map(MergeCandidate::Ready)
             } else {
@@ -476,23 +525,18 @@ fn catalog(
             continue;
         }
         let path = draft.join(WORK_DIRECTORY).join(&record.filename);
-        if let Ok(meta) = fs::symlink_metadata(&path)
-            && meta.is_file()
-            && !reparse_point(&meta)
-        {
-            let action = match current_hash {
-                None => CopyAction::Local,
-                Some(hash) if hash == record.original_sha256 => CopyAction::Review,
-                Some(_)
-                    if fs::symlink_metadata(draft.join(ORIGINAL_FILE))
-                        .is_ok_and(|meta| meta.is_file() && !reparse_point(&meta)) =>
-                {
-                    CopyAction::Merge
-                }
-                Some(_) => CopyAction::Manual,
-            };
-            let mut entry = CopyEntry::from_metadata(path, &meta, action, record.name);
-            entry.archived = archived;
+        let action = match current_hash {
+            None => CopyAction::Local,
+            Some(hash) if hash == record.original_sha256 => CopyAction::Review,
+            Some(_)
+                if fs::symlink_metadata(draft.join(ORIGINAL_FILE))
+                    .is_ok_and(|meta| meta.is_file() && !reparse_point(&meta)) =>
+            {
+                CopyAction::Merge
+            }
+            Some(_) => CopyAction::Manual,
+        };
+        if let Ok(entry) = CopyEntry::for_registered(&draft, path, action, &record, archived) {
             catalog.copies.push(entry);
         }
     }
@@ -562,6 +606,15 @@ fn regular_directory(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !reparse_point(&meta))
 }
 
+fn working_metadata(path: &Path) -> Result<fs::Metadata> {
+    let meta = fs::symlink_metadata(path).context("Reading the saved working copy")?;
+    ensure!(
+        meta.is_file() && !reparse_point(&meta),
+        "Choose a regular saved working copy"
+    );
+    Ok(meta)
+}
+
 fn reparse_point(meta: &fs::Metadata) -> bool {
     meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
 }
@@ -602,6 +655,10 @@ fn working_name(name: &str) -> String {
 }
 
 pub(super) fn reopen(path: PathBuf) -> Result<PathBuf> {
+    ensure!(
+        deployment::confirmed_draft(&path)?.is_none(),
+        "Use Edit copy to create a new version from the deployed snapshot"
+    );
     w11term::sftp::local_preview_text(&path, &TransferCancel::default())?;
     launch(&path)?;
     Ok(path)
@@ -697,7 +754,7 @@ mod tests {
         assert!(recovery.import("contains\0binary").is_err());
         assert!(recovery.catalog()?.copies.is_empty());
 
-        let Update::Reviewed { copy, review } = recovery.import(imported)? else {
+        let Update::Reviewed { copy, review, .. } = recovery.import(imported)? else {
             panic!("expected a review of the imported draft");
         };
         assert!(review.changed);

@@ -565,6 +565,8 @@ Choose **Review on SSH…** from the connected picker to compare the selected sn
 
 **Close editor** and **Resume draft** preserve the exact SSH review for later approval. Choose **Save review locally** to register a separate SFTP version containing the reviewed bytes and the SSH file used as its baseline. It appears in the saved-copy library after a restart. A review resumed after reconnecting can still be saved under its original SSH destination.
 
+Check **Keep deployed version** before choosing **Upload reviewed changes** to save the reviewed bytes and their SSH baseline on Windows before sending them. The copy appears in **Saved copy view → Deployed versions** after SSH acknowledges the upload. If the upload fails, the local draft stays in **Saved files**. Review or export the deployed snapshot, or use **Edit copy…** to start a new draft from it.
+
 To undo a deployed version, open the saved review you uploaded and compare it against **Original SSH file**. Choose **Version actions → Create rollback version** to save the reverse change as a separate draft named **Rollback**. The draft uses the deployed version as its comparison baseline and restores the captured original. **Review on SSH…** merges unrelated edits made since deployment and shows overlapping edits for resolution. Approve **Upload reviewed changes** to apply the rollback.
 
 Choose **Restore to SSH…** and confirm the original directory, type another destination, or use **Browse folders…**. Select **Open restore draft** to review the saved UTF-8 snapshot and enter a filename. **Create file** writes it over the current authenticated connection and requires a free filename. When the saved baseline is missing, the restore editor still shows the full saved text.

@@ -275,7 +275,7 @@ impl LocalTarget {
 
     pub(in crate::app::file_drawer) fn review(&self, path: &Path) -> Result<LocalReview> {
         let (draft, record) = self.validate(path)?;
-        let text = w11term::sftp::local_preview_text(path, &TransferCancel::default())?;
+        let text = deployment::saved_text(draft, path)?;
         Ok(LocalReview::new(
             text,
             CapturedOriginal::load(draft, &record),
@@ -319,7 +319,7 @@ impl LocalTarget {
     ) -> Result<(CopyEntry, String, Arc<CapturedOriginal>)> {
         let (draft, record) = self.validate(path)?;
         let entry = snapshot_entry(path, draft, &record, archived)?;
-        let text = w11term::sftp::local_preview_text(path, &TransferCancel::default())?;
+        let text = deployment::saved_text(draft, path)?;
         Ok((entry, text, CapturedOriginal::load(draft, &record)))
     }
 
@@ -333,7 +333,7 @@ impl LocalTarget {
 
     pub(in crate::app::file_drawer) fn edit_source(&self, path: &Path) -> Result<EditSource> {
         let (draft, record) = self.validate(path)?;
-        let text = w11term::sftp::local_preview_text(path, &TransferCancel::default())?;
+        let text = deployment::saved_text(draft, path)?;
         Ok(EditSource {
             text,
             original: CapturedOriginal::load(draft, &record),
@@ -367,7 +367,8 @@ impl LocalTarget {
             !archived_copy(folder)?,
             "Return this version to active copies before importing"
         );
-        working_metadata(baseline)?;
+        let receipt = deployment::receipt(folder)?;
+        working_metadata(&deployment::stored_path(folder, baseline, receipt.as_ref()))?;
         let original = CapturedOriginal::load(folder, &record);
         let (entry, catalog) = self.save_version(&original, &text, None)?;
         Ok((entry, catalog, LocalReview::new(text, original)))
@@ -439,7 +440,7 @@ impl LocalTarget {
             text,
         )?;
         let meta = fs::symlink_metadata(&saved)?;
-        let entry = CopyEntry::from_metadata(saved, &meta, CopyAction::Local, record.name);
+        let entry = CopyEntry::from_metadata(saved, &meta, CopyAction::Local, record.name, None);
         publish_marker(index, path, &self.digest, folder.path())?;
         let _ = folder.keep();
         catalog.limited |= catalog.copies.len() == COPY_DISPLAY_LIMIT;
@@ -455,9 +456,12 @@ impl LocalTarget {
     ) -> Result<CopyEntry> {
         let name = valid_version_name(name)?.map(str::to_owned);
         let (draft, mut record) = self.validate(&path)?;
-        let meta = working_metadata(&path)?;
         let archived = archived_copy(draft)?;
-        if name.is_some()
+        let changed = record.name != name;
+        record.name = name;
+        let entry =
+            CopyEntry::for_registered(draft, path.clone(), CopyAction::Local, &record, archived)?;
+        if record.name.is_some()
             && let Some((directory, remote)) = &self.index
         {
             ensure!(
@@ -466,15 +470,12 @@ impl LocalTarget {
             );
             publish_marker(directory, remote, &self.digest, draft)?;
         }
-        if record.name != name {
-            record.name = name;
+        if changed {
             let mut temporary = tempfile::NamedTempFile::new_in(draft)?;
             serde_json::to_writer(temporary.as_file_mut(), &record)?;
             temporary.as_file().sync_all()?;
             temporary.persist(draft.join(RECOVERY_RECORD))?;
         }
-        let mut entry = CopyEntry::from_metadata(path, &meta, CopyAction::Local, record.name);
-        entry.archived = archived;
         Ok(entry)
     }
 
@@ -484,7 +485,8 @@ impl LocalTarget {
         archived: bool,
     ) -> Result<CopyEntry> {
         let (draft, record) = self.validate(&path)?;
-        let meta = working_metadata(&path)?;
+        let entry =
+            CopyEntry::for_registered(draft, path.clone(), CopyAction::Local, &record, archived)?;
         if archived != archived_copy(draft)? {
             let marker = draft.join(ARCHIVE_MARKER);
             if archived {
@@ -517,8 +519,6 @@ impl LocalTarget {
                 }
             }
         }
-        let mut entry = CopyEntry::from_metadata(path, &meta, CopyAction::Local, record.name);
-        entry.archived = archived;
         Ok(entry)
     }
 
@@ -541,8 +541,14 @@ impl LocalTarget {
         else {
             return Ok(None);
         };
-        self.validate(source)?;
-        w11term::sftp::export_editor_copy(source, &selection.path)?;
+        let (draft, _) = self.validate(source)?;
+        let receipt = deployment::receipt(draft)?;
+        if receipt.is_some() {
+            let text = deployment::saved_text(draft, source)?;
+            w11term::sftp::export_editor_text(&text, &selection.path)?;
+        } else {
+            w11term::sftp::export_editor_copy(source, &selection.path)?;
+        }
         Ok(Some(selection.path))
     }
 
@@ -722,14 +728,17 @@ fn indexed_file(
     let draft = target.directory.join(&record.draft);
     let record_for_copy = registered_record(&draft, &target.digest, &target.filename)?;
     let archived = archived_copy(&draft)?;
-    let local_path = draft.join(WORK_DIRECTORY).join(record_for_copy.filename);
-    let meta = working_metadata(&local_path)?;
+    let local_path = draft.join(WORK_DIRECTORY).join(&record_for_copy.filename);
+    let entry = CopyEntry::for_registered(
+        &draft,
+        local_path,
+        CopyAction::Local,
+        &record_for_copy,
+        archived,
+    )?;
     target.index = marker
         .parent()
         .map(|directory| (directory.to_path_buf(), record.path.clone()));
-    let mut entry =
-        CopyEntry::from_metadata(local_path, &meta, CopyAction::Local, record_for_copy.name);
-    entry.archived = archived;
     Ok(SavedFile {
         path: record.path,
         modified: None,
@@ -737,15 +746,6 @@ fn indexed_file(
         target: Arc::new(target),
         copies: vec![entry],
     })
-}
-
-fn working_metadata(path: &Path) -> Result<fs::Metadata> {
-    let meta = fs::symlink_metadata(path).context("Reading the saved working copy")?;
-    ensure!(
-        meta.is_file() && !reparse_point(&meta),
-        "Choose a regular saved working copy"
-    );
-    Ok(meta)
 }
 
 fn snapshot_entry(
@@ -758,15 +758,7 @@ fn snapshot_entry(
         archived_copy(draft)? == archived,
         "This version moved between active and archived copies. Reopen the picker to refresh the list."
     );
-    let metadata = working_metadata(path)?;
-    let mut entry = CopyEntry::from_metadata(
-        path.to_owned(),
-        &metadata,
-        CopyAction::Local,
-        record.name.clone(),
-    );
-    entry.archived = archived;
-    Ok(entry)
+    CopyEntry::for_registered(draft, path.to_owned(), CopyAction::Local, record, archived)
 }
 
 fn index_directory(data: &Path, peer: &BookmarkPeer) -> Result<PathBuf> {
@@ -1026,6 +1018,61 @@ mod tests {
         assert_eq!(reopened.text, source);
         target.set_archived(seed.clone(), true)?;
         assert!(target.import_version(&seed, source.into()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn only_an_acknowledged_upload_records_the_exact_deployed_snapshot() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let endpoint = peer(22, "SHA256:host")?;
+        let remote = "/work/deploy.sh";
+        let original = "\u{feff}start\r\nold line\n";
+        let uploaded = "\u{feff}start\r\ndeployed line\n";
+        let recovery = Recovery::new(data.path(), &endpoint, remote, "deploy.sh", original)?;
+        let pending = Arc::new(recovery.prepare_deployment(uploaded)?);
+        let files = list(data.path(), &endpoint)?;
+        let copy = files.paths[0].copies[0].path.clone();
+        let draft = copy.parent().and_then(Path::parent).unwrap();
+        assert!(files.paths[0].copies[0].deployed_at.is_none());
+        assert!(deployment::receipt(draft)?.is_none());
+
+        let (send, reply) = tokio::sync::oneshot::channel();
+        let finished = deployment::record_on_success(reply, pending.clone())?;
+        send.send(Err("The remote file changed".into())).unwrap();
+        assert!(finished.blocking_recv()?.is_err());
+        assert!(deployment::receipt(draft)?.is_none());
+
+        fs::write(&copy, "changed the editable working file")?;
+        let (send, reply) = tokio::sync::oneshot::channel();
+        let finished = deployment::record_on_success(reply, pending)?;
+        send.send(Ok(serde_json::json!({}))).unwrap();
+        assert!(
+            finished
+                .blocking_recv()?
+                .unwrap()
+                .get("deployment_record_error")
+                .is_none()
+        );
+
+        let files = list_offline(data.path())?;
+        let entry = &files.paths[0].copies[0];
+        assert_eq!(entry.path, copy);
+        assert!(entry.deployed_at.is_some());
+        let target = &files.paths[0].target;
+        assert_eq!(target.review(&copy)?.text, uploaded);
+        assert_eq!(target.edit_source(&copy)?.text, uploaded);
+        assert!(target.reopen(copy.clone()).is_err());
+        let MergeCandidate::Ready(review) = recovery.read(&copy)? else {
+            panic!("the deployed copy still belongs to its captured original");
+        };
+        assert_eq!(review.draft.contents(), uploaded);
+
+        let receipt = deployment::receipt(draft)?.unwrap();
+        fs::write(
+            deployment::stored_path(draft, &copy, Some(&receipt)),
+            "damaged snapshot",
+        )?;
+        assert!(target.review(&copy).is_err());
         Ok(())
     }
 

@@ -23,6 +23,7 @@ pub(super) struct Editor {
     working_copy: Option<PathBuf>,
     work_pending: Option<EditorWork>,
     sftp_pending: bool,
+    keep_deployed_copy: bool,
     status: String,
     input: DraftInput,
 }
@@ -59,6 +60,7 @@ pub enum Action {
     ImportCodeCopy,
     ReviewCode,
     SaveReviewLocally,
+    KeepDeployedCopy(bool),
     UploadCode,
     ChooseConflict(Arc<MergePlan>, usize, Side),
     VisitConflict(Arc<MergePlan>, usize),
@@ -77,6 +79,7 @@ pub(super) struct Save {
     parent: String,
     name: String,
     new_file: bool,
+    pub(super) deployment: Option<Arc<vscode::deployment::Prepared>>,
 }
 
 pub(super) struct Refresh {
@@ -169,6 +172,7 @@ impl Editor {
                 parent: self.parent.clone(),
                 name: name.clone(),
                 new_file,
+                deployment: None,
             },
             operation,
         ))
@@ -447,6 +451,21 @@ impl Editor {
                     .text_wrapping(TextWrapping::Wrap),
             ));
         }
+        if let Mode::Review(review) = &self.mode
+            && self.peer.is_some()
+        {
+            fields.push(KeyedView::new(
+                "keep-deployed-copy",
+                CheckBox::new()
+                    .automation_name("Keep deployed version")
+                    .is_checked(self.keep_deployed_copy)
+                    .is_enabled(available && self.generation == generation && review.changed)
+                    .on_is_checked_changed(
+                        context.callback(move |keep| message(Action::KeepDeployedCopy(keep))),
+                    )
+                    .content("Keep deployed version"),
+            ));
+        }
         if self.original.is_some() && matches!(self.mode, Mode::Edit | Mode::Review(_)) {
             fields.push(KeyedView::new(
                 "refresh",
@@ -700,6 +719,7 @@ impl FileDrawer {
             working_copy: None,
             work_pending: None,
             sftp_pending: false,
+            keep_deployed_copy: false,
             status: String::new(),
             input: DraftInput::default(),
         });
@@ -715,6 +735,12 @@ impl FileDrawer {
             editor.open = true;
             self.end_filter_edit();
         }
+    }
+
+    pub(super) fn wants_deployment_record(&self, serial: u64) -> bool {
+        self.editor
+            .as_ref()
+            .is_some_and(|editor| editor.serial == serial && editor.keep_deployed_copy)
     }
 
     pub(super) fn open_recent_ssh_editor(
@@ -784,6 +810,9 @@ impl FileDrawer {
                 editor.input.edit(&mut editor.draft, text);
             }
             Action::Text(_) => {}
+            Action::KeepDeployedCopy(keep) if matches!(editor.mode, Mode::Review(_)) => {
+                editor.keep_deployed_copy = keep;
+            }
             Action::SaveAs
                 if matches!(editor.mode, Mode::Edit)
                     && editor.original.is_some()
@@ -871,6 +900,7 @@ impl FileDrawer {
             | Action::BrowseCodeCopy
             | Action::ImportCodeCopy
             | Action::SaveReviewLocally
+            | Action::KeepDeployedCopy(_)
             | Action::ReviewResolved
             | Action::ReviewCode => {}
         }
@@ -897,6 +927,27 @@ impl FileDrawer {
             return;
         };
         let request: Box<dyn FnOnce() -> Result<vscode::Update> + Send> = match action {
+            Action::UploadCode
+                if editor.keep_deployed_copy && editor.generation == self.generation =>
+            {
+                if self.pending.is_some() || self.parsing {
+                    editor.status = "Wait for the current SFTP request to finish.".into();
+                    return;
+                }
+                let (Mode::Review(review), Some(peer)) = (&editor.mode, &editor.peer) else {
+                    return;
+                };
+                if !review.changed {
+                    return;
+                }
+                let recovery = editor.recovery_for(peer, original);
+                let text = review.draft.contents();
+                Box::new(move || {
+                    recovery?
+                        .prepare_deployment(&text)
+                        .map(|copy| vscode::Update::DeploymentPrepared(Arc::new(copy)))
+                })
+            }
             Action::OpenCode if matches!(editor.mode, Mode::External) => {
                 let Some(path) = editor.working_copy.clone() else {
                     return;
@@ -961,6 +1012,7 @@ impl FileDrawer {
                 Box::new(move || {
                     let review = vscode::Review::read(&copy, base, &original)?;
                     Ok(vscode::Update::Reviewed {
+                        can_reopen: vscode::deployment::confirmed_draft(&copy)?.is_none(),
                         copy,
                         review: Arc::new(review),
                     })
@@ -1024,11 +1076,13 @@ impl FileDrawer {
             Action::BrowseCodeCopy => "Choosing a local working copy…",
             Action::ImportCodeCopy => "Importing a local version…",
             Action::SaveReviewLocally => "Saving the reviewed copy locally…",
+            Action::UploadCode => "Saving a local copy before uploading…",
             Action::ReviewCode => "Reviewing saved changes…",
             Action::ReviewResolved => "Reviewing the resolved draft…",
             _ => "Opening the local working copy…",
         };
-        let generation = matches!(action, Action::ReviewResolved).then_some(editor.generation);
+        let generation = matches!(action, Action::ReviewResolved | Action::UploadCode)
+            .then_some(editor.generation);
         editor.start_work(pane, generation, status, request, context);
     }
 
@@ -1124,7 +1178,7 @@ impl FileDrawer {
         id: u64,
         ticket: Arc<()>,
         result: Result<vscode::Update, String>,
-    ) {
+    ) -> Option<(Save, Operation)> {
         let Some(editor) = self.editor.as_mut().filter(|editor| {
             editor.id == id
                 && editor
@@ -1132,14 +1186,14 @@ impl FileDrawer {
                     .as_ref()
                     .is_some_and(|pending| Arc::ptr_eq(&pending.ticket, &ticket))
         }) else {
-            return;
+            return None;
         };
         let pending = editor.work_pending.take().unwrap();
         if pending
             .generation
             .is_some_and(|generation| generation != self.generation)
         {
-            return;
+            return None;
         }
         editor.input.invalidate();
         match result {
@@ -1157,11 +1211,13 @@ impl FileDrawer {
                 }
                 editor.status.clear();
             }
-            Ok(vscode::Update::Reviewed { copy, review }) => {
+            Ok(vscode::Update::Reviewed {
+                copy,
+                review,
+                can_reopen,
+            }) => {
                 editor.status.clear();
-                // The saved copy still belongs to its earlier baseline.
-                // A merged review must not reopen it as a current draft.
-                editor.working_copy = (!review.merged).then_some(copy);
+                editor.working_copy = (can_reopen && !review.merged).then_some(copy);
                 if editor.open {
                     if review.merged && review.changed {
                         editor.status = "Merged changes against the current remote file.".into();
@@ -1177,6 +1233,19 @@ impl FileDrawer {
             Ok(vscode::Update::SavedReview(path)) => {
                 editor.status = format!("Saved reviewed copy to {}", path.display());
             }
+            Ok(vscode::Update::DeploymentPrepared(copy)) => {
+                if self.pending.is_some() || self.parsing {
+                    editor.status = "The copy was saved locally. Wait for the current SFTP request before uploading.".into();
+                    return None;
+                }
+                match editor.prepare_save(self.generation, false) {
+                    Ok((mut save, operation)) => {
+                        save.deployment = Some(copy);
+                        return Some((save, operation));
+                    }
+                    Err(error) => editor.failed(format!("{error:#}")),
+                }
+            }
             Ok(vscode::Update::Conflicts { current, plan }) => {
                 if editor.generation == self.generation {
                     editor.start_resolution(current, plan);
@@ -1185,6 +1254,7 @@ impl FileDrawer {
             Ok(vscode::Update::Cancelled) => editor.status.clear(),
             Err(error) => editor.status = error,
         }
+        None
     }
 
     pub(super) fn finish_save(
@@ -1193,17 +1263,27 @@ impl FileDrawer {
         result: Result<Value, String>,
     ) -> Option<(String, String)> {
         let editor = self.editor.as_mut().filter(|e| e.id == save.id)?;
-        if let Err(error) = result {
-            if !editor.open {
-                self.status = format!(
-                    "Could not save {}. Resume draft to review: {error}",
-                    save.name
-                );
+        let reply = match result {
+            Ok(reply) => reply,
+            Err(error) => {
+                if !editor.open {
+                    self.status = format!(
+                        "Could not save {}. Resume draft to review: {error}",
+                        save.name
+                    );
+                }
+                editor.failed(error);
+                return None;
             }
-            editor.failed(error);
-            return None;
-        }
+        };
         self.status = save.success();
+        if let Some(error) = reply["deployment_record_error"].as_str() {
+            self.status.push_str(&format!(
+                ". The local copy was kept but could not be marked deployed. {error}"
+            ));
+        } else if save.deployment.is_some() {
+            self.status.push_str(". Deployed version recorded.");
+        }
         self.editor = None;
         (save.new_file && self.open && self.directory.as_ref() == Some(&save.parent))
             .then_some((save.parent, save.name))
@@ -1228,6 +1308,21 @@ impl FileDrawer {
         editor.sftp_pending = false;
         editor.stash();
         Some(editor)
+    }
+
+    pub(super) fn submit_editor_save(
+        &mut self,
+        pane: u64,
+        session: &Session,
+        save: Save,
+        operation: Operation,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        if let Err(error) = self.job(pane, session, operation, Step::SaveText(save), context)
+            && let Some(editor) = &mut self.editor
+        {
+            editor.failed(format!("{error:#}"));
+        }
     }
 }
 
@@ -1426,7 +1521,7 @@ mod tests {
             review: Arc::new(vscode::Review::merge(ORIGINAL, latest, ORIGINAL)?),
         };
         files.generation = 8;
-        files.finish_editor_work(id, ticket, Ok(update));
+        assert!(files.finish_editor_work(id, ticket, Ok(update)).is_none());
         let editor = files.editor.as_ref().unwrap();
         assert_eq!(editor.original.as_deref(), Some(ORIGINAL));
         assert_eq!(editor.draft.contents(), ORIGINAL);

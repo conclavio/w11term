@@ -7,22 +7,42 @@ pub(super) const POSIX_RENAME: &str = "posix-rename@openssh.com";
 
 /// Export the bytes of a Windows SFTP editor copy to a new file.
 pub fn export_editor_copy(source: &Path, destination: &Path) -> Result<()> {
+    let Source::File(mut source, length) = open_source(source, FILE_READ_DATA, FILE_SHARE_READ)?
+    else {
+        bail!("Choose a regular saved editor copy");
+    };
+    export_editor_bytes(destination, move |staged| {
+        ensure!(
+            std::io::copy(&mut source, staged)? == length,
+            "The saved editor copy changed while exporting"
+        );
+        Ok(())
+    })
+}
+
+/// Export exact text already read from a verified deployment snapshot.
+pub fn export_editor_text(text: &str, destination: &Path) -> Result<()> {
+    export_editor_bytes(destination, |staged| {
+        use std::io::Write;
+        staged
+            .write_all(text.as_bytes())
+            .context("Writing the deployment snapshot")
+    })
+}
+
+fn export_editor_bytes(
+    destination: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> Result<()>,
+) -> Result<()> {
     ensure!(destination.is_absolute(), "Choose an absolute export path");
     let (parent, filename) = destination
         .parent()
         .zip(destination.file_name().and_then(|name| name.to_str()))
         .context("Choose a name for the exported copy")?;
     validate_download_name(filename)?;
-    let Source::File(mut source, length) = open_source(source, FILE_READ_DATA, FILE_SHARE_READ)?
-    else {
-        bail!("Choose a regular saved editor copy");
-    };
     let mut staged =
         tempfile::NamedTempFile::new_in(parent).context("Staging the editor copy for export")?;
-    ensure!(
-        std::io::copy(&mut source, staged.as_file_mut())? == length,
-        "The saved editor copy changed while exporting"
-    );
+    write(staged.as_file_mut())?;
     staged.as_file().sync_all()?;
     apply_mark_of_the_web(staged.path())?;
     match staged.persist_noclobber(destination) {

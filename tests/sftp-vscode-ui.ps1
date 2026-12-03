@@ -145,7 +145,7 @@ function Select-WorkingCopy([string]$Path, [switch]$Stale) {
     }
 }
 
-function Export-WorkingCopy([string]$Copy, [string]$Exported, [switch]$CheckCancel) {
+function Export-WorkingCopy([string]$Copy, [string]$Exported, [switch]$CheckCancel, [string]$ExpectedBase64) {
     $save = "Save local copy $copy as"
     Click-Work $save
     $exportDialog = Wait-OwnedDialog 'Save local editor copy'
@@ -184,8 +184,10 @@ function Export-WorkingCopy([string]$Copy, [string]$Exported, [switch]$CheckCanc
         $visible = [FixtureDialog]::DescribeWindows($app.Id)
         throw "$_ Destination [$exported] exists [$exists]. Last status [$($observed.Status)]. Windows [$visible]."
     }
-    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($exported)) -cne
-        [Convert]::ToBase64String([IO.File]::ReadAllBytes($copy))) {
+    if (!$PSBoundParameters.ContainsKey('ExpectedBase64')) {
+        $ExpectedBase64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($copy))
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($exported)) -cne $ExpectedBase64) {
         throw 'The exported copy differs from the selected saved version'
     }
 }
@@ -831,12 +833,17 @@ try {
     }
 
     [IO.File]::WriteAllBytes($remote, $refreshed)
+    (Wait-CheckBox 'Keep deployed version' Off).Toggle()
+    $null = Wait-CheckBox 'Keep deployed version' On
     Click-Work 'Upload reviewed changes'
     $null = Wait-Until 'the conflict is shown in the still-open review' {
         (Editor-Status) -like '*changed*' -and (Text-In 'Reviewed text differences' 'offline correction')
     }
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $refreshed64) {
         throw 'The conflict check overwrote another edit'
+    }
+    if (Get-ChildItem -LiteralPath (Join-Path $env:W11TERM_DATA_DIR 'editor-work') -Filter 'deployed.json' -Recurse -File) {
+        throw 'A rejected upload was marked deployed'
     }
 
     [IO.File]::WriteAllText($copy, "#!/bin/sh`nlater unscreened edit`nlast`n", $utf8)
@@ -887,24 +894,37 @@ try {
         (Editor-Status) -like 'Reviewing the saved copy*' -and
             (Text-In 'Reviewed text differences' 'offline correction')
     }
+    (Wait-CheckBox 'Keep deployed version' Off).Toggle()
+    $null = Wait-CheckBox 'Keep deployed version' On
     Click-Work 'Upload reviewed changes'
     $null = Wait-Until 'explicit upload commits the reviewed snapshot' {
         ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -ceq $savedBytes) -and
             !(Find-Element 'Close editor' $button)
     }
-    Run-Palette ('Find saved SFTP copies' + [char]0x2026)
-    Open-LocalCopies
-    Click-Work "Review local copy $savedReview"
-    $null = Wait-Until 'the deployed version is reviewed from the local library' {
-        Text-In 'Local working-copy differences' "Added line 2 $dot offline correction"
+    $deployment = @(Get-ChildItem -LiteralPath (Join-Path $env:W11TERM_DATA_DIR 'editor-work') -Filter 'deployed.json' -Recurse -File)
+    if ($deployment.Count -ne 1) {
+        throw 'The successful upload did not create exactly one deployment receipt'
     }
+    $deployedFolder = $deployment[0].DirectoryName
+    $deployedWork = Join-Path (Join-Path $deployedFolder 'work') $name
+    [IO.File]::WriteAllText($deployedWork, 'the mutable copy changed after the deployment', $utf8)
+    Run-Palette ('Find saved SFTP copies' + [char]0x2026)
+    Select-NativeComboItem 'Saved copy view' 'Deployed versions' -Close
+    $null = Wait-Until 'the acknowledged upload appears in the deployed versions view' {
+        Find-Element "/shell directory/$name" $listItem
+    }
+    Click-Work ('Review version' + [char]0x2026)
+    $null = Wait-Until 'the deployed version is reviewed from the local library' {
+        (Text-In 'Local working-copy differences' "Added line 2 $dot offline correction") -and
+            !(Text-In 'Local working-copy differences' 'the mutable copy changed')
+    }
+    Export-WorkingCopy $deployedWork (Join-Path $State 'deployed export.sh') -ExpectedBase64 $savedBytes
     $wireBeforeRollback = [IO.File]::ReadAllText($wire)
-    [IO.File]::WriteAllText($savedReview, 'edited after reviewing the deployed snapshot', $utf8)
     Click-VersionAction 'Create rollback version'
     $rollback = Wait-NewWorkingCopy 'Saved rollback copy to '
     $rollbackOriginal = Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($rollback))) 'original.txt'
-    if ($rollback -ceq $savedReview -or
-        [IO.File]::ReadAllText($savedReview) -cne 'edited after reviewing the deployed snapshot' -or
+    if ($rollback -ceq $deployedWork -or
+        [IO.File]::ReadAllText($deployedWork) -cne 'the mutable copy changed after the deployment' -or
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($rollback)) -cne $refreshed64 -or
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($rollbackOriginal)) -cne $savedBytes -or
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $savedBytes -or
