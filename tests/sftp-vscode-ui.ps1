@@ -940,6 +940,44 @@ try {
             !(Text-In 'Local working-copy differences' 'the mutable copy changed')
     }
     Export-WorkingCopy $deployedWork (Join-Path $State 'deployed export.sh') -ExpectedBase64 $savedBytes
+    $writeCount = [regex]::Matches([IO.File]::ReadAllText($wire), '(?m)^WRITE ').Count
+    Select-NativeComboItem 'Compare against' 'Current SSH file' -Close
+    $null = Wait-Until 'the live comparison matches the protected deployment snapshot' {
+        Find-Element 'The current SSH file matches this saved version.'
+    }
+    if ((Find-Element ('Review on SSH' + [char]0x2026) $button) -or (Find-Element 'Close editor' $button)) {
+        throw 'The live comparison opened an editor or offered to apply the saved version'
+    }
+    $liveAfterDeploy = $savedText.Replace('newer remote ending', 'server ending after deployment')
+    $liveAfterDeployBytes = $utf8.GetBytes($liveAfterDeploy)
+    [IO.File]::WriteAllBytes($remote, $liveAfterDeployBytes)
+    Click-Work 'Refresh SSH comparison'
+    $liveDiff = 'Changes from saved version to current SSH file'
+    $null = Wait-Until 'refresh shows only the later server-side change' {
+        (Text-In $liveDiff "Removed line 3 $dot newer remote ending") -and
+            (Text-In $liveDiff "Added line 3 $dot server ending after deployment") -and
+            !(Text-In $liveDiff 'the mutable copy changed') -and !(Text-In $liveDiff 'offline correction')
+    }
+    $missing = "$remote.unavailable"
+    [IO.File]::Move($remote, $missing)
+    try {
+        Click-Work 'Refresh SSH comparison'
+        $null = Wait-Until 'a failed SSH read keeps the previous live difference' {
+            (@(Get-NativeTextLabels) -like 'Could not refresh the SSH comparison. The previous comparison is still shown.*') -and
+                (Text-In $liveDiff 'server ending after deployment')
+        }
+    } finally {
+        [IO.File]::Move($missing, $remote)
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne [Convert]::ToBase64String($liveAfterDeployBytes) -or
+        [regex]::Matches([IO.File]::ReadAllText($wire), '(?m)^WRITE ').Count -ne $writeCount) {
+        throw 'Live comparison wrote to the SSH file'
+    }
+    [IO.File]::WriteAllBytes($remote, $reviewedBytes)
+    Select-NativeComboItem 'Compare against' 'Original SSH file' -Close
+    $null = Wait-Until 'returning to the saved original restores the deployment review' {
+        Text-In 'Local working-copy differences' "Added line 2 $dot offline correction"
+    }
     $wireBeforeRollback = [IO.File]::ReadAllText($wire)
     Click-VersionAction 'Create rollback version'
     $rollback = Wait-NewWorkingCopy 'Saved rollback copy to '
@@ -965,8 +1003,6 @@ try {
             [System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
         $selection -and $selection.Current.Name -ceq 'Version to roll back'
     }
-    $liveAfterDeploy = $savedText.Replace('newer remote ending', 'server ending after deployment')
-    $liveAfterDeployBytes = $utf8.GetBytes($liveAfterDeploy)
     [IO.File]::WriteAllBytes($remote, $liveAfterDeployBytes)
     Click-Work ('Review on SSH' + [char]0x2026)
     $null = Wait-Until 'SSH rollback review preserves an independent change after deployment' {

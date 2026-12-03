@@ -703,6 +703,7 @@ enum Step {
     SaveText(editor::Save),
     RefreshText(editor::Refresh),
     OpenRecentCopy(recent_copies::Open),
+    CompareRecentCopy(recent_copies::LiveRequest),
     Transfer(TransferFile),
     Change {
         parent: String,
@@ -3129,6 +3130,9 @@ impl FileDrawer {
             }
             (Step::OpenRecentCopy(request), result) => {
                 self.finish_recent_copy(id, session, request, result, context);
+            }
+            (Step::CompareRecentCopy(request), result) => {
+                self.finish_recent_live_comparison(id, request, result, context);
             }
             (Step::SaveText(save), result) => {
                 if let Some((parent, name)) = self.finish_save(save, result) {
