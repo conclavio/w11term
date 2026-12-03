@@ -8,6 +8,7 @@ use vscode::{
 
 mod edit;
 mod merge;
+mod names;
 
 #[derive(Clone)]
 pub enum Action {
@@ -22,6 +23,7 @@ pub enum Action {
     UseLocal(Arc<()>, PathBuf, LocalWork),
     SelectBaseline(Arc<()>, PathBuf, Option<PathBuf>),
     Edit(Arc<()>, edit::Action),
+    Name(Arc<()>, names::Action),
     Merge(Arc<()>, merge::Action),
     LocalReady(Arc<()>, Result<LocalUpdate, String>),
     ReviewOnSsh(Arc<()>, Arc<LocalReview>),
@@ -46,6 +48,11 @@ pub enum LocalUpdate {
     },
     Merge(merge::Update),
     Editing(Arc<recent::EditSource>),
+    Named {
+        path: PathBuf,
+        name: Option<String>,
+        label: String,
+    },
     NewVersion {
         path: PathBuf,
         label: String,
@@ -70,10 +77,12 @@ struct LocalCopies {
 struct LocalSelection {
     path: PathBuf,
     label: String,
+    name: Option<String>,
     review: Option<Arc<LocalReview>>,
     comparison: Option<SavedComparison>,
     merge: Option<merge::State>,
     edit: Option<edit::State>,
+    naming: Option<names::State>,
 }
 
 struct SavedComparison {
@@ -82,9 +91,13 @@ struct SavedComparison {
 }
 
 impl LocalSelection {
+    fn is_editing(&self) -> bool {
+        self.edit.is_some() || self.naming.is_some()
+    }
+
     fn restore_review(&self) -> Option<&Arc<LocalReview>> {
         if self.merge.is_some()
-            || self.edit.is_some()
+            || self.is_editing()
             || self
                 .comparison
                 .as_ref()
@@ -444,7 +457,7 @@ impl LocalCopies {
         if self
             .selected
             .as_ref()
-            .is_none_or(|selected| selected.edit.is_none())
+            .is_none_or(|selected| !selected.is_editing())
         {
             rows.push(KeyedView::new(
                 "back",
@@ -471,6 +484,16 @@ impl LocalCopies {
             ));
         }
         if let Some(selected) = &self.selected {
+            if let Some(naming) = &selected.naming {
+                rows.extend(naming.rows(
+                    &self.ticket,
+                    selected.name.as_deref(),
+                    opening,
+                    message,
+                    context,
+                ));
+                return rows;
+            }
             if let Some(edit) = &selected.edit {
                 rows.extend(edit.rows(&self.ticket, opening, message, context));
                 return rows;
@@ -484,21 +507,35 @@ impl LocalCopies {
             let save =
                 Action::UseLocal(self.ticket.clone(), selected.path.clone(), LocalWork::Save);
             let edit_ticket = self.ticket.clone();
+            let name_ticket = self.ticket.clone();
+            let name_path = selected.path.clone();
             rows.push(KeyedView::new(
                 "version",
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(8.0)
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                    .column_spacing(8.0)
                     .children((
                         TextBlock::new()
                             .vertical_alignment(VerticalAlignment::Center)
+                            .text_wrapping(TextWrapping::Wrap)
                             .text(&selected.label),
                         Button::new()
+                            .grid_column(1)
                             .is_enabled(!opening && selected.review.is_some())
                             .on_click(context.callback(move |_| {
                                 message(Action::Edit(edit_ticket.clone(), edit::Action::Start))
                             }))
                             .content("Edit copy…"),
+                        Button::new()
+                            .grid_column(2)
+                            .is_enabled(!opening)
+                            .on_click(context.callback(move |_| {
+                                message(Action::Name(
+                                    name_ticket.clone(),
+                                    names::Action::Show(name_path.clone()),
+                                ))
+                            }))
+                            .content("Name version…"),
                     )),
             ));
             rows.push(KeyedView::new(
@@ -624,7 +661,11 @@ impl LocalCopies {
                         .horizontal_alignment(HorizontalAlignment::Stretch)
                         .is_enabled(!opening)
                         .on_click(context.callback(move |_| message(review.clone())))
-                        .content(copy.label.clone()),
+                        .content(
+                            TextBlock::new()
+                                .text(&copy.label)
+                                .text_wrapping(TextWrapping::Wrap),
+                        ),
                 ));
             }
             if catalog.limited {
@@ -1087,7 +1128,7 @@ fn update_panel(
                     && local
                         .selected
                         .as_ref()
-                        .is_none_or(|selected| selected.edit.is_none())
+                        .is_none_or(|selected| !selected.is_editing())
             }) {
                 if local.selected.take().is_none() {
                     panel.local = None;
@@ -1115,15 +1156,17 @@ fn update_panel(
                     local.selected = Some(LocalSelection {
                         path: copy.clone(),
                         label: entry.label.clone(),
+                        name: entry.name.clone(),
                         review: None,
                         comparison: None,
                         merge: None,
                         edit: None,
+                        naming: None,
                     });
                 }
                 LocalWork::Open | LocalWork::Save
                     if local.selected.as_ref().is_some_and(|selected| {
-                        selected.path == copy && selected.merge.is_none() && selected.edit.is_none()
+                        selected.path == copy && selected.merge.is_none() && !selected.is_editing()
                     }) => {}
                 _ => return,
             }
@@ -1161,7 +1204,7 @@ fn update_panel(
                 selected.path == path
                     && selected.review.is_some()
                     && selected.merge.is_none()
-                    && selected.edit.is_none()
+                    && !selected.is_editing()
             }) else {
                 return;
             };
@@ -1209,6 +1252,9 @@ fn update_panel(
                 *current = None;
             }
         }
+        Action::Name(ticket, action) if !panel.opening => {
+            names::update(panel, ticket, action, message, context);
+        }
         Action::LocalReady(ticket, result) => {
             let Some(local) = panel
                 .local
@@ -1252,6 +1298,32 @@ fn update_panel(
                     }
                     panel.status.clear();
                 }
+                Ok(LocalUpdate::Named { path, name, label }) => {
+                    if let Some(selected) = local
+                        .selected
+                        .as_mut()
+                        .filter(|selected| selected.path == path)
+                    {
+                        selected.name = name.clone();
+                        selected.label.clone_from(&label);
+                        selected.naming = None;
+                        panel.status = if name.is_some() {
+                            "Version name saved."
+                        } else {
+                            "Version name cleared."
+                        }
+                        .into();
+                    }
+                    if let Some(catalog) = &mut local.catalog
+                        && let Some(entry) = Arc::make_mut(catalog)
+                            .copies
+                            .iter_mut()
+                            .find(|entry| entry.path == path)
+                    {
+                        entry.name = name;
+                        entry.label = label;
+                    }
+                }
                 Ok(LocalUpdate::NewVersion {
                     path,
                     label,
@@ -1262,10 +1334,12 @@ fn update_panel(
                     local.selected = Some(LocalSelection {
                         path: path.clone(),
                         label,
+                        name: None,
                         review: Some(review),
                         comparison: None,
                         merge: None,
                         edit: None,
+                        naming: None,
                     });
                     local.catalog = Some(catalog);
                     panel.status = format!("{saved} to {}", path.display());

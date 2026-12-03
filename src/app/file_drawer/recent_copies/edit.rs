@@ -169,7 +169,7 @@ pub(super) fn start(
     let Some(selected) = local
         .selected
         .as_mut()
-        .filter(|selected| selected.merge.is_none())
+        .filter(|selected| selected.merge.is_none() && selected.naming.is_none())
     else {
         return false;
     };

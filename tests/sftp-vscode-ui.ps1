@@ -337,6 +337,21 @@ try {
         (Text-In 'Local working-copy differences' "Removed line 2 $dot old command") -and
             (Text-In 'Local working-copy differences' "Added line 2 $dot offline correction")
     }
+    $versionName = 'Before deploy [' + [char]0x96ea + ']'
+    $versionLabel = $versionName + ' ' + $dot + ' ' + (WorkingCopy-Label $editedCopy)
+    Click-Work ('Name version' + [char]0x2026)
+    $nameField = Wait-Until 'offline version name input' {
+        Find-Element 'Version name' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    $nameField.GetCurrentPattern($value).SetValue("  $versionName  ")
+    Click-Work 'Save name'
+    $null = Wait-Until 'the name appears on the selected version' {
+        (Find-Element 'Version name saved.') -and (Find-Element $versionLabel)
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($editedCopy)) -cne
+        [Convert]::ToBase64String($expectedBytes)) {
+        throw 'Naming the version changed the saved text'
+    }
     Click-Work 'Close saved copies'
     $shortcut = @{ RetryAt = [DateTime]::MinValue }
     $null = Wait-Until 'keyboard shortcuts return when the offline picker finishes closing' {
@@ -458,6 +473,12 @@ try {
             (Text-In 'Local working-copy differences' "Added line 2 $dot reviewed command") -and
             !(Text-In 'Local working-copy differences' 'different newer edit')
     }
+    Select-NativeComboItem 'Compare against' $versionLabel -Close
+    $null = Wait-Until 'the named offline version is available as a comparison baseline after reconnecting' {
+        (Text-In 'Local working-copy differences' "Removed line 2 $dot offline correction") -and
+            (Text-In 'Local working-copy differences' "Added line 2 $dot reviewed command")
+    }
+    Select-NativeComboItem 'Compare against' 'Original SSH file' -Close
     Export-WorkingCopy $copy (Join-Path $State 'recovered copy.sh') -CheckCancel
     Click-Work "Open local copy $copy in VS Code"
     $null = Wait-Until 'the original local copy reopens even though the remote file is absent' {

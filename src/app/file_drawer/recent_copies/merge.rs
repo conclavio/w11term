@@ -118,7 +118,7 @@ pub(super) fn start(
     let Some(selected) = local
         .selected
         .as_mut()
-        .filter(|selected| selected.edit.is_none())
+        .filter(|selected| !selected.is_editing())
     else {
         return;
     };

@@ -270,16 +270,44 @@ impl LocalTarget {
             target_sha256: self.digest.clone(),
             original_sha256,
             filename: self.filename.clone(),
+            name: None,
         };
         let (folder, saved) = create_working_copy(&self.directory, &record, original, text)?;
         let meta = fs::symlink_metadata(&saved)?;
-        let entry = CopyEntry::from_metadata(saved, &meta, CopyAction::Local);
+        let entry = CopyEntry::from_metadata(saved, &meta, CopyAction::Local, None);
         publish_marker(index, path, &self.digest, folder.path())?;
         let _ = folder.keep();
         catalog.limited |= catalog.copies.len() == COPY_DISPLAY_LIMIT;
         catalog.copies.truncate(COPY_DISPLAY_LIMIT - 1);
         catalog.copies.insert(0, entry.clone());
         Ok((entry, catalog))
+    }
+
+    pub(in crate::app::file_drawer) fn name_copy(
+        &self,
+        path: PathBuf,
+        name: &str,
+    ) -> Result<CopyEntry> {
+        let name = valid_version_name(name)?.map(str::to_owned);
+        let (draft, mut record) = self.validate(&path)?;
+        let meta = fs::symlink_metadata(&path).context("Reading the saved working copy")?;
+        ensure!(
+            meta.is_file() && !reparse_point(&meta),
+            "Choose a regular saved working copy"
+        );
+        if record.name != name {
+            record.name = name;
+            let mut temporary = tempfile::NamedTempFile::new_in(draft)?;
+            serde_json::to_writer(temporary.as_file_mut(), &record)?;
+            temporary.as_file().sync_all()?;
+            temporary.persist(draft.join(RECOVERY_RECORD))?;
+        }
+        Ok(CopyEntry::from_metadata(
+            path,
+            &meta,
+            CopyAction::Local,
+            record.name,
+        ))
     }
 
     pub(in crate::app::file_drawer) fn reopen(&self, path: PathBuf) -> Result<()> {
@@ -583,6 +611,66 @@ mod tests {
             .iter()
             .map(|file| (file.path.as_str(), file.modified))
             .collect()
+    }
+
+    #[test]
+    fn a_version_name_persists_in_both_catalogs_and_can_be_cleared() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let endpoint = peer(22, "SHA256:host")?;
+        let other_endpoint = peer(22, "SHA256:other")?;
+        let remote = "/work/start.sh";
+        let (draft, selected) = save(data.path(), &endpoint, remote)?;
+        let (_sibling, sibling) = save(data.path(), &endpoint, remote)?;
+        let (_foreign, foreign) = save(data.path(), &other_endpoint, remote)?;
+        let target = LocalTarget::new(data.path(), &endpoint, remote)?;
+        let files = list_offline(data.path())?;
+        assert_eq!(files.paths.len(), 2);
+
+        assert!(target.name_copy(foreign, "wrong destination").is_err());
+        assert!(target.name_copy(selected.clone(), "two\nlines").is_err());
+        assert!(
+            target
+                .name_copy(selected.clone(), &"雪".repeat(81))
+                .is_err()
+        );
+        let before = fs::read(&selected)?;
+        let original = fs::read(draft.path().join(ORIGINAL_FILE))?;
+        let entry = target.name_copy(selected.clone(), "  Before deploy 雪  ")?;
+        assert_eq!(entry.name.as_deref(), Some("Before deploy 雪"));
+        assert!(entry.label.starts_with("Before deploy 雪 · "));
+
+        let reopened = LocalTarget::new(data.path(), &endpoint, remote)?.catalog()?;
+        for entry in &reopened.copies {
+            if entry.path == selected {
+                assert_eq!(entry.name.as_deref(), Some("Before deploy 雪"));
+            } else {
+                assert_eq!(entry.path, sibling);
+                assert!(entry.name.is_none());
+            }
+        }
+        let recovery = Recovery::new(
+            data.path(),
+            &endpoint,
+            remote,
+            "start.sh",
+            "changed SSH original",
+        )?;
+        let catalog = recovery.catalog()?;
+        let named = catalog
+            .copies
+            .iter()
+            .find(|entry| entry.path == selected)
+            .unwrap();
+        assert!(named.label.starts_with("Before deploy 雪 · "));
+        assert!(named.label.ends_with(" · Remote file changed"));
+        assert_eq!(fs::read(&selected)?, before);
+        assert_eq!(fs::read(draft.path().join(ORIGINAL_FILE))?, original);
+
+        target.name_copy(selected.clone(), "   ")?;
+        let catalog = target.catalog()?;
+        assert!(catalog.copies.iter().all(|entry| entry.name.is_none()));
+        assert_eq!(target.review(&selected)?.text.as_bytes(), &before);
+        Ok(())
     }
 
     #[test]

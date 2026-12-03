@@ -19,6 +19,7 @@ const ORIGINAL_FILE: &str = "original.txt";
 const WORK_DIRECTORY: &str = "work";
 const COPY_SCAN_LIMIT: usize = 1024;
 const COPY_DISPLAY_LIMIT: usize = 64;
+const MAX_VERSION_NAME_CHARS: usize = 80;
 
 pub struct Review {
     pub(super) draft: TextDraft,
@@ -162,7 +163,7 @@ pub(super) struct Recovery {
     index: Option<recent::Registration>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Catalog {
     pub(super) copies: Vec<CopyEntry>,
     pub(super) limited: bool,
@@ -173,6 +174,7 @@ pub(super) struct CopyEntry {
     pub(super) path: PathBuf,
     pub(super) action: CopyAction,
     pub(super) label: String,
+    pub(super) name: Option<String>,
     modified: Option<SystemTime>,
 }
 
@@ -185,7 +187,12 @@ pub(super) enum CopyAction {
 }
 
 impl CopyEntry {
-    fn from_metadata(path: PathBuf, meta: &fs::Metadata, action: CopyAction) -> Self {
+    fn from_metadata(
+        path: PathBuf,
+        meta: &fs::Metadata,
+        action: CopyAction,
+        name: Option<String>,
+    ) -> Self {
         let modified = meta.modified().ok();
         let time = modified.map_or_else(
             || "Modification time unavailable".into(),
@@ -201,10 +208,15 @@ impl CopyEntry {
         } else {
             format!("{time} · {size} · Remote file changed")
         };
+        let label = match &name {
+            Some(name) => format!("{name} · {label}"),
+            None => label,
+        };
         Self {
             path,
             action,
             label,
+            name,
             modified,
         }
     }
@@ -216,6 +228,8 @@ struct RecoveryRecord {
     target_sha256: String,
     original_sha256: String,
     filename: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
 }
 
 impl Recovery {
@@ -236,6 +250,7 @@ impl Recovery {
                 target_sha256,
                 original_sha256: sha256(original.as_bytes()),
                 filename: working_name(name),
+                name: None,
             },
         })
     }
@@ -421,7 +436,7 @@ fn catalog(
             };
             catalog
                 .copies
-                .push(CopyEntry::from_metadata(path, &meta, action));
+                .push(CopyEntry::from_metadata(path, &meta, action, record.name));
         }
     }
     catalog.copies.sort_unstable_by(|a, b| {
@@ -442,7 +457,7 @@ fn registered_record(draft: &Path, target: &str, filename: &str) -> Result<Recov
     let record =
         w11term::sftp::local_preview_text(&draft.join(RECOVERY_RECORD), &TransferCancel::default())
             .context("Reading the VS Code recovery record")?;
-    let record: RecoveryRecord =
+    let mut record: RecoveryRecord =
         serde_json::from_str(&record).context("Reading the VS Code recovery record")?;
     ensure!(
         record.version == RECOVERY_VERSION
@@ -450,7 +465,22 @@ fn registered_record(draft: &Path, target: &str, filename: &str) -> Result<Recov
             && record.filename == filename,
         "Choose a VS Code working copy created for this SSH file"
     );
+    record.name = record
+        .name
+        .as_deref()
+        .and_then(|name| valid_version_name(name).ok().flatten())
+        .map(str::to_owned);
     Ok(record)
+}
+
+fn valid_version_name(name: &str) -> Result<Option<&str>> {
+    let name = name.trim();
+    ensure!(
+        name.chars().take(MAX_VERSION_NAME_CHARS + 1).count() <= MAX_VERSION_NAME_CHARS
+            && !name.chars().any(char::is_control),
+        "Use a single line of up to {MAX_VERSION_NAME_CHARS} characters for the version name"
+    );
+    Ok((!name.is_empty()).then_some(name))
 }
 
 fn target_digest(peer: &BookmarkPeer, remote_path: &str) -> Result<String> {
