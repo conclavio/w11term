@@ -4,6 +4,7 @@ use w11term::{
     control::SftpFolderSelection, diagnostic_text::ssh_endpoint, sftp::FolderComparisonReport,
 };
 
+mod bundle;
 mod editor;
 mod live;
 mod policy;
@@ -13,6 +14,8 @@ static NEXT_REPORT: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone)]
 pub enum Action {
     Open,
+    OpenBundle,
+    Bundle(bundle::Action),
     Loaded(u64, Result<Option<LoadedReport>, String>),
     Browse(u64, comparison::Action),
     Policy(u64, policy::Action),
@@ -30,24 +33,29 @@ pub struct LoadedReport {
 
 impl LoadedReport {
     fn open(path: &Path) -> Result<Self> {
-        let report = FolderComparisonReport::open(path)?;
+        Ok(Self::from_report(FolderComparisonReport::open(path)?))
+    }
+
+    fn from_report(report: FolderComparisonReport) -> Self {
         let outcome = report
             .deployment_policy
             .as_ref()
             .map(|policy| Arc::new(policy::Outcome::evaluate(&report, Arc::new(policy.clone()))));
-        Ok(Self {
+        Self {
             report: Arc::new(report),
             outcome,
-        })
+        }
     }
 }
 
 pub(in crate::app) struct Panel {
     ticket: u64,
+    close_ticket: u64,
     report: Option<Result<Arc<FolderComparisonReport>, String>>,
     browser: comparison::Browser,
     policy: policy::Checker,
     live: Option<live::Panel>,
+    bundle: Option<bundle::Panel>,
     editor: Option<editor::Panel>,
     closed: Callback<ContentDialogResult>,
 }
@@ -57,10 +65,12 @@ impl Panel {
         let ticket = NEXT_REPORT.fetch_add(1, Ordering::Relaxed);
         Self {
             ticket,
+            close_ticket: ticket,
             report: None,
             browser: comparison::Browser::default(),
             policy: policy::Checker::default(),
             live: None,
+            bundle: None,
             editor: None,
             // WinUI keeps the original Closed subscription while the dialog is open.
             closed: context
@@ -76,6 +86,14 @@ impl Panel {
             report.has_matching_file_rows,
         );
         self.report = Some(Ok(report));
+    }
+
+    fn reset_report(&mut self) {
+        self.ticket = NEXT_REPORT.fetch_add(1, Ordering::Relaxed);
+        self.report = None;
+        self.browser = comparison::Browser::default();
+        self.policy = policy::Checker::default();
+        self.editor = None;
     }
 
     fn open_editor(&mut self) {
@@ -166,7 +184,11 @@ impl Panel {
     }
 
     pub(in crate::app) fn dialog(&self, context: &ViewContext<TerminalApp>) -> Option<View> {
-        let body = if let Some(editor) = &self.editor {
+        let body = if let Some(bundle) = &self.bundle
+            && !bundle.report_open
+        {
+            bundle.summary(self.ticket, context)?
+        } else if let Some(editor) = &self.editor {
             editor.view(self.ticket, context)
         } else {
             match self.report.as_ref() {
@@ -180,10 +202,29 @@ impl Panel {
                     ))
                     .text_wrapping(TextWrapping::Wrap)
                     .into(),
+                None if self.bundle.is_some() => {
+                    TextBlock::new().text("Opening captured report…").into()
+                }
                 None => self.live.as_ref()?.review(self.ticket, context),
             }
         };
-        let (title, close) = if self.live.is_some() {
+        let body = if self
+            .bundle
+            .as_ref()
+            .is_some_and(|bundle| bundle.report_open)
+        {
+            bundle::with_back(
+                self.ticket,
+                self.editor.as_ref().is_none_or(|editor| !editor.saving()),
+                body,
+                context,
+            )
+        } else {
+            body
+        };
+        let (title, close) = if self.bundle.is_some() {
+            ("Saved deployment evidence", "Close deployment evidence")
+        } else if self.live.is_some() {
             ("Check live deployment", "Close deployment check")
         } else {
             ("Saved folder comparison", "Close saved report")
@@ -222,6 +263,8 @@ impl TerminalApp {
         context: &ComponentContext<Self>,
     ) {
         match action {
+            Action::OpenBundle => self.open_deployment_bundle(context),
+            Action::Bundle(action) => self.deployment_bundle_action(action, context),
             Action::Open => {
                 let owner = crate::input::window().map(|window| window.0 as usize);
                 self.load_saved_folder_comparison(
@@ -333,7 +376,7 @@ impl TerminalApp {
                 if self
                     .saved_folder_comparison
                     .as_ref()
-                    .is_some_and(|panel| panel.ticket == ticket) =>
+                    .is_some_and(|panel| panel.close_ticket == ticket) =>
             {
                 self.close_saved_folder_comparison();
             }

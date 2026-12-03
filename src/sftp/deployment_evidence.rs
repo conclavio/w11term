@@ -1,7 +1,7 @@
 //! Portable evidence for a completed batch of SSH deployment checks.
 
 use super::{
-    DEPLOYMENT_TARGET_LIMIT, FolderComparisonReport,
+    DEPLOYMENT_TARGET_LIMIT, FolderComparisonReport, TransferCancel,
     folder_check::{Status, evaluate},
     folder_comparison::REPORT_LIMIT,
     text_preview::read_local_bytes,
@@ -17,6 +17,7 @@ use std::{
     io::{self, BufReader, Read, Write},
     num::NonZeroU64,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
 use windows::Win32::Storage::FileSystem::{FILE_READ_DATA, FILE_SHARE_READ};
@@ -33,43 +34,49 @@ const ZIP_LIMIT: u64 = DEPLOYMENT_TARGET_LIMIT as u64 * REPORT_LIMIT.bytes + 16 
 pub struct DeploymentEvidence {
     format: String,
     schema_version: u8,
-    completed_unix_seconds: u64,
+    pub completed_unix_seconds: u64,
     pub status: Status,
-    reference: Reference,
-    policy: String,
+    pub reference: Reference,
+    pub policy: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    roster: Option<String>,
-    targets: Vec<Target>,
+    pub roster: Option<String>,
+    pub targets: Vec<Target>,
 }
 
 #[derive(Deserialize, Serialize)]
-struct Reference {
-    path: String,
-    ssh_destination: Option<String>,
+pub struct Reference {
+    pub path: String,
+    pub ssh_destination: Option<String>,
     saved_unix_seconds: u64,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Target {
-    pane: NonZeroU64,
-    path: String,
+pub struct Target {
+    pub pane: NonZeroU64,
+    pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    ssh_destination: Option<String>,
+    pub ssh_destination: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     connection_generation: Option<NonZeroU64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    check: Option<Check>,
+    pub check: Option<Check>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
+    pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     report: Option<ReportFile>,
 }
 
+impl Target {
+    pub fn has_report(&self) -> bool {
+        self.report.is_some()
+    }
+}
+
 #[derive(Deserialize, Serialize)]
-struct Check {
-    status: Status,
-    changed_path_count: usize,
+pub struct Check {
+    pub status: Status,
+    pub changed_path_count: usize,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -181,7 +188,7 @@ impl DeploymentEvidence {
         Ok(())
     }
 
-    fn verify_report(&self, target: &Target, bytes: &[u8]) -> Result<()> {
+    fn verify_report(&self, target: &Target, bytes: &[u8]) -> Result<FolderComparisonReport> {
         let report = FolderComparisonReport::parse(bytes)?;
         let source = report
             .comparison
@@ -217,7 +224,7 @@ impl DeploymentEvidence {
                 && evaluated.changed_path_count == expected.changed_path_count,
             "The report does not reproduce the deployment check outcome"
         );
-        Ok(())
+        Ok(report)
     }
 }
 
@@ -366,28 +373,82 @@ impl SavedBundle {
         Ok(Self { evidence, archive })
     }
 
-    fn read_report(&mut self, index: usize) -> Result<Vec<u8>> {
-        let target = &self.evidence.targets[index];
-        let report = target
-            .report
-            .as_ref()
-            .context("No comparison was captured for this pane")?;
-        let name = report_name(target.pane);
-        let bytes = read_entry(
-            &mut self.archive,
-            &name,
-            REPORT_LIMIT.bytes,
-            Some(report.bytes),
-        )?;
-        ensure!(
-            digest(&bytes) == report.sha256,
-            "SHA-256 does not match for {name}"
-        );
-        self.evidence
-            .verify_report(target, &bytes)
-            .with_context(|| format!("Checking {name}"))?;
-        Ok(bytes)
+    fn verify_all(&mut self, cancel: Option<&TransferCancel>) -> Result<()> {
+        for target in &self.evidence.targets {
+            ensure!(
+                !cancel.is_some_and(TransferCancel::is_cancelled),
+                "Stopped opening deployment evidence"
+            );
+            if target.has_report() {
+                read_verified_report(&mut self.archive, &self.evidence, target)?;
+            }
+        }
+        Ok(())
     }
+}
+
+/// Retains the original read-only ZIP handle for a viewer that opens individual reports.
+pub struct OpenedDeploymentEvidence {
+    evidence: DeploymentEvidence,
+    archive: Mutex<ZipArchive<BufReader<File>>>,
+}
+
+impl OpenedDeploymentEvidence {
+    pub fn open(path: &Path, cancel: &TransferCancel) -> Result<Self> {
+        ensure!(
+            !cancel.is_cancelled(),
+            "Stopped opening deployment evidence"
+        );
+        let mut bundle = SavedBundle::open(path)?;
+        bundle.verify_all(Some(cancel))?;
+        Ok(Self {
+            evidence: bundle.evidence,
+            archive: Mutex::new(bundle.archive),
+        })
+    }
+
+    pub fn evidence(&self) -> &DeploymentEvidence {
+        &self.evidence
+    }
+
+    pub fn report(&self, pane: NonZeroU64) -> Result<FolderComparisonReport> {
+        let target = self.evidence.target(pane)?;
+        let mut archive = self
+            .archive
+            .lock()
+            .map_err(|_| anyhow::anyhow!("The evidence ZIP reader is unavailable"))?;
+        read_verified_report(&mut archive, &self.evidence, target).map(|(_, report)| report)
+    }
+}
+
+impl DeploymentEvidence {
+    fn target(&self, pane: NonZeroU64) -> Result<&Target> {
+        self.targets
+            .iter()
+            .find(|target| target.pane == pane)
+            .with_context(|| format!("No evidence entry for deployment pane {pane}"))
+    }
+}
+
+fn read_verified_report(
+    archive: &mut ZipArchive<BufReader<File>>,
+    evidence: &DeploymentEvidence,
+    target: &Target,
+) -> Result<(Vec<u8>, FolderComparisonReport)> {
+    let report = target
+        .report
+        .as_ref()
+        .context("No comparison was captured for this pane")?;
+    let name = report_name(target.pane);
+    let bytes = read_entry(archive, &name, REPORT_LIMIT.bytes, Some(report.bytes))?;
+    ensure!(
+        digest(&bytes) == report.sha256,
+        "SHA-256 does not match for {name}"
+    );
+    let report = evidence
+        .verify_report(target, &bytes)
+        .with_context(|| format!("Checking {name}"))?;
+    Ok((bytes, report))
 }
 
 fn validate_entry<'a>(
@@ -431,24 +492,15 @@ fn digest(bytes: &[u8]) -> String {
 /// Verify the stored reports and their policy outcomes before summarizing the run.
 pub fn summarize(path: &Path) -> Result<DeploymentEvidence> {
     let mut bundle = SavedBundle::open(path)?;
-    for index in 0..bundle.evidence.targets.len() {
-        if bundle.evidence.targets[index].report.is_some() {
-            bundle.read_report(index)?;
-        }
-    }
+    bundle.verify_all(None)?;
     Ok(bundle.evidence)
 }
 
 /// Verify and publish one pane's original report. No archive entry supplies a local path.
 pub fn extract_report(path: &Path, pane: NonZeroU64, destination: &Path) -> Result<()> {
     let mut bundle = SavedBundle::open(path)?;
-    let index = bundle
-        .evidence
-        .targets
-        .iter()
-        .position(|target| target.pane == pane)
-        .with_context(|| format!("No evidence entry for deployment pane {pane}"))?;
-    let bytes = bundle.read_report(index)?;
+    let target = bundle.evidence.target(pane)?;
+    let (bytes, _) = read_verified_report(&mut bundle.archive, &bundle.evidence, target)?;
     transcript::save_with(destination, false, |output| output.write_all(&bytes))
 }
 
@@ -505,6 +557,10 @@ mod tests {
                 .to_string()
                 .contains("SHA-256")
         );
+        let viewer_error = OpenedDeploymentEvidence::open(&path, &TransferCancel::default())
+            .err()
+            .unwrap();
+        assert!(viewer_error.to_string().contains("SHA-256"));
         let output = directory.path().join("should not appear.json");
         assert!(extract_report(&path, pane, &output).is_err());
         assert!(!output.exists());

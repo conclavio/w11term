@@ -1444,6 +1444,8 @@ w11term-cli extract-sftp-deployment-report .\rollout.zip --pane 9 --output-file 
 
 The summary verifies every bundled report's SHA-256 and replays its recorded policy and outcome. It exits 0 when verification succeeds and reports the original batch status in JSON. Extraction verifies the selected report before writing it to a new local file. The live batch retains its normal exit codes. A ZIP publication error appears as `result.evidence_bundle_error` and changes an otherwise successful exit to 1.
 
+To review the ZIP in w11term, choose **Open deployment evidence…** in the command palette. The viewer verifies the bundle before showing its target outcomes in the original order and the completion time in your Windows time zone. Open a pane's captured report to see its findings with the recorded policy, then return to the batch summary. The viewer works offline and reads reports directly from the ZIP.
+
 ### Preview and apply SSH dotfiles
 
 From a connected SSH pane, open **More → Command reference → Apply SSH dotfiles**. The panel starts with the profile's bundle and shell if set. You can also choose a local bundle and Bash, Zsh, or Fish as the target. Zsh accepts an optional startup directory. Select **Review dotfiles changes** to see the account, resolved SFTP home, planned file changes, and any conflicts. Check that the resolved directory is the shell account's home, then select **Apply reviewed dotfiles** on the same connection. A changed bundle or remote startup file requires another review. Applying updates the managed startup files for future shells and leaves the profile's login-sync settings in place.

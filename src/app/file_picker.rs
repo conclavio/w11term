@@ -28,6 +28,7 @@ pub(super) enum Purpose {
     SaveEditorCopy(String),
     SaveEditorComparison,
     OpenFolderComparisonReport,
+    OpenDeploymentEvidence,
     OpenFolderCheckPolicy,
     SaveFolderCheckPolicy,
     DeploymentSettings {
@@ -363,6 +364,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::FileComparisonArchive { save: false }
                 | Purpose::FolderReferenceArchive { save: false }
                 | Purpose::OpenFolderComparisonReport
+                | Purpose::OpenDeploymentEvidence
                 | Purpose::OpenFolderCheckPolicy
                 | Purpose::DeploymentSettings { save: false }
                 | Purpose::OpenRecording
@@ -1244,6 +1246,16 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
                 options &= !FOS_OVERWRITEPROMPT;
                 options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE | FOS_DONTADDTORECENT;
+                None
+            }
+            Purpose::OpenDeploymentEvidence => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                dialog.SetTitle(w!("Open deployment evidence ZIP"))?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("Deployment evidence ZIPs (*.zip)"),
+                    pszSpec: w!("*.zip"),
+                }])?;
+                options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 None
             }
             purpose @ (Purpose::OpenFolderComparisonReport

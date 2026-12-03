@@ -327,7 +327,53 @@ try {
         if ($pane.tab_id -ne $member.tab_id -or $pane.label -cne $member.profile) {
             throw 'A returned member ID did not match the published terminal tab'
         }
+        $null = Control @('close-pane','--pane',"$($member.pane_id)")
     }
+    $null = Wait-Until 'the demo is the only pane before opening evidence' {
+        $remaining = @((Control @('list')).sessions)
+        $remaining.Count -eq 1 -and $remaining[0].id -eq $initial.id
+    }
+    Wait-Focus $initial.id
+    Run-Palette "Open deployment evidence$ellipsis"
+    $dialog = Wait-OwnedDialog 'Open deployment evidence ZIP'
+    Enter-OpenDialogPath $dialog $copiedBundle
+    $null = Wait-Until 'open the copied ZIP offline' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $completed = [DateTimeOffset]::FromUnixTimeSeconds([long]$summary.completed_unix_seconds).ToLocalTime()
+    $expectedTime = $completed.ToString('yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    $null = Wait-Until 'the evidence shows local time and preserves all outcome rows in order' {
+        $unavailable = Find-Element "Pane $missingPane${dot}Could not check" -Visible
+        $passed = Find-Element "Pane $west${dot}Passed" -Visible
+        $exceeded = Find-Element "Pane $east${dot}Policy exceeded" -Visible
+        $unavailable -and $passed -and $exceeded -and
+            $unavailable.Current.BoundingRectangle.Y -lt $passed.Current.BoundingRectangle.Y -and
+            $passed.Current.BoundingRectangle.Y -lt $exceeded.Current.BoundingRectangle.Y -and
+            (Find-Element "Completed  $expectedTime") -and
+            !(Find-Element "Open deployment report for pane $missingPane" $button)
+    }
+    Invoke-Button (Wait-Until 'open the captured East report from the ZIP' {
+        Find-Element "Open deployment report for pane $east" $button -Visible
+    })
+    $null = Wait-Until 'East report shows the recorded policy and SSH destination' {
+        (Find-Element "Policy exceeded${dot}fleet policy.json") -and
+            (Find-Element "Current folder  $($eastHost.address)$dot/deployment")
+    }
+    Invoke-Button (Wait-Until 'return to saved deployment evidence' {
+        Find-Element 'Back to deployment evidence' $button -Visible
+    })
+    Invoke-Button (Wait-Until 'open the captured West report after returning' {
+        Find-Element "Open deployment report for pane $west" $button -Visible
+    })
+    $null = Wait-Until 'West report replays its own passing policy' {
+        (Find-Element "Policy passed${dot}fleet policy.json") -and
+            (Find-Element "Current folder  $($westHost.address)$dot/deployment")
+    }
+    Invoke-Button (Wait-Until 'close the evidence dialog from the report' {
+        Find-Element 'Close deployment evidence' $button -Visible
+    })
+    $null = Wait-Until 'closing the report dismissed its evidence dialog' {
+        !(Find-Element 'Close deployment evidence' $button)
+    }
+    Wait-Focus $initial.id
 } catch {
     throw "$($_.Exception.Message)`n$($_.ScriptStackTrace)"
 } finally {

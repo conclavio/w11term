@@ -615,7 +615,7 @@ In an SSH host group, check the hosts you want to verify and choose **Roster act
 
 In that review, use **Deployment settings → Save settings…** to reuse the baseline, policy, remote folder, and timeout. **Load settings…** fills a fresh review so you can confirm the current hosts and choose an evidence destination before running. The same files work with the CLI. [Reusable deployment settings](CONTROL.md#reuse-deployment-check-settings)
 
-For a portable record of a CLI batch, use `check-sftp-deployments --evidence-bundle` to save the target outcomes and their comparison reports in one ZIP. Verify the reports and read the outcomes on another machine with `summarize-sftp-deployment-evidence`. [Portable deployment evidence](CONTROL.md#share-deployment-batch-evidence)
+For a portable record of a CLI batch, use `check-sftp-deployments --evidence-bundle` to save the target outcomes and their comparison reports in one ZIP. Choose **Open deployment evidence…** in the command palette to verify the ZIP and review its reports offline. The run time appears in Windows local time. Scripts can verify the same ZIP with `summarize-sftp-deployment-evidence`. [Portable deployment evidence](CONTROL.md#share-deployment-batch-evidence)
 
 Use `save-sftp-folder-reference` to retain a known-good remote inventory with selected SHA-256 digests. Compare a deployment against the archive with `compare-sftp-folders --reference-file` or open it in Files and choose **Verify SHA-256** on a paired file. [Saved deployment baselines](CONTROL.md#compare-against-a-saved-sftp-folder-baseline)
 
