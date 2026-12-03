@@ -4,7 +4,9 @@ use std::{collections::BTreeMap, ffi::OsStr};
 const VERSION: u8 = 1;
 const MAX_RECORDS: usize = 1024;
 const PEER_FILE: &str = "peer.json";
+mod deployments;
 mod offline;
+pub(in crate::app::file_drawer) use deployments::DeploymentMatch;
 pub(in crate::app::file_drawer) use offline::list_offline;
 
 #[derive(Serialize, Deserialize)]
@@ -1081,6 +1083,85 @@ mod tests {
             "damaged snapshot",
         )?;
         assert!(target.review(&copy).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn deployment_match_checks_the_exact_target_receipt_and_snapshot() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let endpoint = peer(22, "SHA256:host")?;
+        let other_endpoint = peer(22, "SHA256:other")?;
+        let remote = "/work/deploy.sh";
+        let original = "start\r\nold\r\n";
+        let uploaded = "\u{feff}start\r\nnew\r\n";
+        let recovery = Recovery::new(data.path(), &endpoint, remote, "deploy.sh", original)?;
+        recovery.save_local_copy(uploaded)?;
+        let pending = recovery.prepare_deployment(uploaded)?;
+        Recovery::new(data.path(), &other_endpoint, remote, "deploy.sh", original)?
+            .prepare_deployment(uploaded)?
+            .confirm()?;
+        Recovery::new(
+            data.path(),
+            &endpoint,
+            "/other/deploy.sh",
+            "deploy.sh",
+            original,
+        )?
+        .prepare_deployment(uploaded)?
+        .confirm()?;
+        let indexed = list(data.path(), &endpoint)?;
+        let target = &indexed
+            .paths
+            .iter()
+            .find(|file| file.path == remote)
+            .unwrap()
+            .target;
+        assert!(target.match_deployment(uploaded)?.newest.is_none());
+
+        pending.confirm()?;
+        let first = target.match_deployment(uploaded)?.newest.unwrap();
+        assert!(
+            target
+                .match_deployment(&uploaded.replace("\r\n", "\n"))?
+                .newest
+                .is_none()
+        );
+        let first_draft = first.path.parent().and_then(Path::parent).unwrap();
+        fs::write(&first.path, "the mutable working copy changed")?;
+        target.set_archived(first.path.clone(), true)?;
+        let archived = target.match_deployment(uploaded)?.newest.unwrap();
+        assert_eq!(archived.path, first.path);
+        assert!(archived.archived);
+
+        recovery.prepare_deployment(uploaded)?.confirm()?;
+        let second = target
+            .catalog()?
+            .copies
+            .into_iter()
+            .find(|entry| entry.deployed_at.is_some())
+            .unwrap();
+        assert_eq!(
+            target.match_deployment(uploaded)?.newest.unwrap().path,
+            second.path
+        );
+        let second_draft = second.path.parent().and_then(Path::parent).unwrap();
+        let receipt = deployment::receipt(second_draft)?.unwrap();
+        fs::write(
+            deployment::stored_path(second_draft, &second.path, Some(&receipt)),
+            "damaged snapshot",
+        )?;
+        assert_eq!(
+            target.match_deployment(uploaded)?.newest.unwrap().path,
+            first.path
+        );
+
+        let receipt = deployment::receipt(first_draft)?.unwrap();
+        fs::remove_file(deployment::stored_path(
+            first_draft,
+            &first.path,
+            Some(&receipt),
+        ))?;
+        assert!(target.match_deployment(uploaded)?.newest.is_none());
         Ok(())
     }
 

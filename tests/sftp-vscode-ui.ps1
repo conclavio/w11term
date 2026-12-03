@@ -976,10 +976,32 @@ try {
             !(Text-In 'Local working-copy differences' 'the mutable copy changed')
     }
     Export-WorkingCopy $deployedWork (Join-Path $State 'deployed export.sh') -ExpectedBase64 $savedBytes
+    Click-Work 'Back to local copies'
+    Click-Work "Review local copy $savedReview"
+    Select-NativeComboItem 'Compare against' 'Current SSH file' -Close
+    $null = Wait-Until 'the current SSH snapshot identifies a distinct recorded deployment' {
+        (Get-NativeTextLabels) -like 'Matching deployment *'
+    }
+    $matchDiff = Join-Path $State 'matching deployment.txt'
+    $wireAtMatch = [IO.File]::ReadAllText($wire)
+    Save-Comparison $matchDiff
+    Wait-LocalExport $matchDiff 'Saved comparison to '
+    if (![IO.File]::ReadAllText($matchDiff).Contains('Matching deployment: ')) {
+        throw 'The live comparison export did not identify the matching deployment'
+    }
+    Click-Work 'Review matching deployment'
+    $null = Wait-Until 'the matching deployment opens as the exact saved version' {
+        (Find-CopyExportAction $deployedWork) -and (Text-In 'Local working-copy differences' 'offline correction')
+    }
+    if ([IO.File]::ReadAllText($wire) -cne $wireAtMatch) {
+        throw 'Opening or exporting the matched deployment contacted SSH'
+    }
     $writeCount = [regex]::Matches([IO.File]::ReadAllText($wire), '(?m)^WRITE ').Count
     Select-NativeComboItem 'Compare against' 'Current SSH file' -Close
     $null = Wait-Until 'the live comparison matches the protected deployment snapshot' {
-        Find-Element 'The current SSH file matches this saved version.'
+        (Find-Element 'The current SSH file matches this saved version.') -and
+            (@(Get-NativeTextLabels) -like 'Matching deployment *') -and
+            !(Find-Element 'Review matching deployment' $button)
     }
     if ((Find-Element ('Review on SSH' + [char]0x2026) $button) -or (Find-Element 'Close editor' $button)) {
         throw 'The live comparison opened an editor or offered to apply the saved version'
@@ -992,7 +1014,8 @@ try {
     $null = Wait-Until 'refresh shows only the later server-side change' {
         (Text-In $liveDiff "Removed line 3 $dot newer remote ending") -and
             (Text-In $liveDiff "Added line 3 $dot server ending after deployment") -and
-            !(Text-In $liveDiff 'the mutable copy changed') -and !(Text-In $liveDiff 'offline correction')
+            !(Text-In $liveDiff 'the mutable copy changed') -and !(Text-In $liveDiff 'offline correction') -and
+            (Find-Element 'No recorded deployment matches this SSH snapshot.')
     }
     $missing = "$remote.unavailable"
     [IO.File]::Move($remote, $missing)

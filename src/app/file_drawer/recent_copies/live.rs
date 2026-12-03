@@ -3,12 +3,113 @@ use super::*;
 pub struct Snapshot {
     pub(super) current: String,
     pub(super) difference: Difference,
+    deployments: Result<recent::DeploymentMatch, String>,
+}
+
+impl Snapshot {
+    pub(super) fn matched_version(&self) -> Option<&CopyEntry> {
+        self.deployments.as_ref().ok()?.newest.as_ref()
+    }
+
+    pub(super) fn append_match(
+        self: &Arc<Self>,
+        rows: &mut Vec<KeyedView>,
+        ticket: &Arc<()>,
+        selected: &Path,
+        opening: bool,
+        message: impl Fn(Action) -> Message + Copy + 'static,
+        context: &ViewContext<TerminalApp>,
+    ) {
+        let label = match &self.deployments {
+            Ok(search) => match &search.newest {
+                Some(entry) => {
+                    let archive = if entry.archived { " · Archived" } else { "" };
+                    format!("Matching deployment · {}{archive}", entry.label)
+                }
+                None if search.limited => {
+                    "No matching deployment found in the scanned history.".into()
+                }
+                None => "No recorded deployment matches this SSH snapshot.".into(),
+            },
+            Err(error) => format!("Could not check the deployment history. {error}"),
+        };
+        rows.push(KeyedView::new(
+            "deployment-match",
+            TextBlock::new()
+                .text(label)
+                .text_wrapping(TextWrapping::Wrap),
+        ));
+        if self
+            .matched_version()
+            .is_some_and(|entry| entry.path != selected)
+        {
+            let action = Action::OpenMatchingDeployment(ticket.clone(), self.clone());
+            rows.push(KeyedView::new(
+                "open-matching-deployment",
+                Button::new()
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .is_enabled(!opening)
+                    .on_click(context.callback(move |_| message(action.clone())))
+                    .content("Review matching deployment"),
+            ));
+        }
+    }
 }
 
 pub(in crate::app::file_drawer) struct Request {
     ticket: Arc<()>,
     generation: u64,
     review: Arc<LocalReview>,
+    target: Arc<LocalTarget>,
+}
+
+pub(super) fn open_matching(
+    panel: &mut Panel,
+    ticket: Arc<()>,
+    snapshot: Arc<Snapshot>,
+    message: impl Fn(Action) -> Message + Copy + Send + 'static,
+    context: &ComponentContext<TerminalApp>,
+) {
+    let Some(local) = panel
+        .local
+        .as_ref()
+        .filter(|local| Arc::ptr_eq(&local.ticket, &ticket))
+    else {
+        return;
+    };
+    let Some(entry) = snapshot.matched_version().filter(|entry| {
+        local.selected.as_ref().is_some_and(|selected| {
+            selected.path != entry.path
+                && !selected.is_editing()
+                && selected.merge.is_none()
+                && matches!(
+                    &selected.comparison,
+                    Some(Comparison::Live(Some(current))) if Arc::ptr_eq(current, &snapshot)
+                )
+        })
+    }) else {
+        return;
+    };
+    let target = local.target.clone();
+    let entry = entry.clone();
+    panel.opening = true;
+    panel.status = "Opening the matching deployment…".into();
+    queue_local(message, ticket, context, move || {
+        let catalog = target.catalog_with(entry.path.clone(), entry.archived)?;
+        let review = target.review(&entry.path)?;
+        ensure!(
+            review.text == snapshot.current
+                && catalog.copies.iter().any(|item| {
+                    item.path == entry.path && item.deployed_at == entry.deployed_at
+                }),
+            "The recorded deployment changed. Refresh the SSH comparison."
+        );
+        Ok(LocalUpdate::DirectReview {
+            catalog: Arc::new(catalog),
+            path: entry.path,
+            review: Ok(Arc::new(review)),
+        })
+    });
 }
 
 impl FileDrawer {
@@ -61,6 +162,7 @@ impl FileDrawer {
             ticket,
             generation: self.generation,
             review,
+            target: local.target.clone(),
         };
         if let Err(error) = self.job(
             pane,
@@ -124,9 +226,14 @@ impl FileDrawer {
             context,
             move || {
                 let difference = Difference::compare_files(&request.review.text, &current);
+                let deployments = request
+                    .target
+                    .match_deployment(&current)
+                    .map_err(|error| format!("{error:#}"));
                 Ok(LocalUpdate::LiveCompared(Arc::new(Snapshot {
                     current,
                     difference,
+                    deployments,
                 })))
             },
         );

@@ -84,8 +84,14 @@ impl Report {
         };
         writeln!(
             output,
-            "Removed lines: {removed:?}\r\nAdded lines: {added:?}\r\n\r"
+            "Removed lines: {removed:?}\r\nAdded lines: {added:?}\r"
         )?;
+        if let Reference::Live(current) = &self.reference
+            && let Some(entry) = current.matched_version()
+        {
+            writeln!(output, "Matching deployment: {:?}\r", entry.label)?;
+        }
+        writeln!(output, "\r")?;
         write_file_changes(&mut output, before, after)?;
         output.flush()?;
         Ok(())

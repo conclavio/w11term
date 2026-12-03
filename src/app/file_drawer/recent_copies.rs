@@ -30,6 +30,7 @@ pub enum Action {
     RefreshReview(Arc<()>, PathBuf),
     SelectBaseline(Arc<()>, PathBuf, Option<PathBuf>),
     CompareLive(Arc<()>, PathBuf, bool),
+    OpenMatchingDeployment(Arc<()>, Arc<live::Snapshot>),
     SaveComparison(Arc<()>, PathBuf),
     Edit(Arc<()>, edit::Action),
     Name(Arc<()>, names::Action),
@@ -1019,6 +1020,16 @@ impl LocalCopies {
                     ),
                 };
                 if let Some(difference) = difference {
+                    if let Some(Comparison::Live(Some(snapshot))) = &selected.comparison {
+                        snapshot.append_match(
+                            &mut rows,
+                            &self.ticket,
+                            &selected.path,
+                            opening,
+                            message,
+                            context,
+                        );
+                    }
                     if difference.is_ok() {
                         let save =
                             Action::SaveComparison(self.ticket.clone(), selected.path.clone());
@@ -1675,6 +1686,9 @@ fn update_panel(
                     })
                 }
             });
+        }
+        Action::OpenMatchingDeployment(ticket, snapshot) if !panel.opening => {
+            live::open_matching(panel, ticket, snapshot, message, context);
         }
         Action::SaveComparison(ticket, path) if !panel.opening => {
             let Some(report) = panel
