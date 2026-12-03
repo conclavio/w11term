@@ -6361,7 +6361,11 @@ async fn native_sftp_saved_folder_baseline_checks_a_later_deployment() {
     for (root, changed) in [(before_root.path(), "old"), (after_root.path(), "new")] {
         let directory = root.join("shell directory");
         fs::create_dir_all(&directory).unwrap();
-        for (name, contents) in [("config.txt", changed), ("keep.txt", "unchanged")] {
+        for (name, contents) in [
+            ("config.txt", changed),
+            ("keep.txt", "unchanged"),
+            ("plain.txt", "metadata only"),
+        ] {
             let path = directory.join(name);
             fs::write(&path, contents).unwrap();
             fs::OpenOptions::new()
@@ -6390,6 +6394,15 @@ async fn native_sftp_saved_folder_baseline_checks_a_later_deployment() {
         .unwrap(),
     )
     .unwrap();
+    fs::write(
+        state.path().join("deployed-config"),
+        after_root
+            .path()
+            .join("shell directory/config.txt")
+            .to_str()
+            .unwrap(),
+    )
+    .unwrap();
     drive_gui("sftp-folder-baseline-ui.ps1", state.path());
     for (root, expected) in [
         (
@@ -6398,7 +6411,14 @@ async fn native_sftp_saved_folder_baseline_checks_a_later_deployment() {
         ),
         (
             after_root.path(),
-            vec!["config.txt", "keep.txt", "keep.txt"],
+            vec![
+                "config.txt",
+                "keep.txt",
+                "keep.txt",
+                "config.txt",
+                "config.txt",
+                "keep.txt",
+            ],
         ),
     ] {
         let trace = fs::read_to_string(root.join("transfer-trace")).unwrap();

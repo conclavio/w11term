@@ -180,6 +180,29 @@ impl Engine {
         })
     }
 
+    pub(in crate::sftp) async fn verify_saved_compared_file(
+        &self,
+        current_root: &str,
+        relative: &str,
+        reference_sha256: &str,
+        expected_current: FolderEntry,
+        cancel: Option<&TransferCancel>,
+    ) -> Result<VerifiedFolderFile> {
+        ensure!(
+            valid_comparison_file_path(relative) && expected_current.is_file(),
+            "Choose a paired regular file from the comparison"
+        );
+        let reference_sha256 = normalize_sha256(reference_sha256)?;
+        let current_sha256 = self
+            .folder_file_digest(current_root, relative, cancel, Some(expected_current))
+            .await
+            .context("Could not hash the current remote file")?;
+        Ok(VerifiedFolderFile {
+            reference_sha256,
+            current_sha256,
+        })
+    }
+
     pub(in crate::sftp) async fn read_compared_folder_text(
         &self,
         reference_root: &str,

@@ -512,6 +512,13 @@ pub enum Operation {
         relative: String,
     },
     #[serde(skip)]
+    VerifySavedComparedFile {
+        current_root: String,
+        relative: String,
+        reference_sha256: String,
+        expected_current: FolderEntry,
+    },
+    #[serde(skip)]
     ReadComparedFolderText {
         reference_root: String,
         reference_origin: FolderOrigin,
@@ -1019,7 +1026,8 @@ pub(crate) async fn run(
                 Operation::RevealComparedEntry { .. } => {
                     Some("Missing SSH connection for the compared entry")
                 }
-                Operation::VerifyComparedFile { .. } => {
+                Operation::VerifyComparedFile { .. }
+                | Operation::VerifySavedComparedFile { .. } => {
                     Some("Missing SSH connection for file comparison")
                 }
                 Operation::ReadComparedFolderText { .. }
@@ -1222,7 +1230,8 @@ pub(crate) async fn run(
                 Operation::RevealComparedEntry { .. } => {
                     JobStage::Checking("Compared entry lookup did not finish")
                 }
-                Operation::VerifyComparedFile { .. } => {
+                Operation::VerifyComparedFile { .. }
+                | Operation::VerifySavedComparedFile { .. } => {
                     JobStage::Checking("File comparison did not finish")
                 }
                 Operation::ReadComparedFolderText { .. }
@@ -2115,6 +2124,21 @@ impl Engine {
                     reference_origin,
                     &current_root,
                     &relative,
+                    cancel,
+                )
+                .await?,
+            )?,
+            VerifySavedComparedFile {
+                current_root,
+                relative,
+                reference_sha256,
+                expected_current,
+            } => serde_json::to_value(
+                self.verify_saved_compared_file(
+                    &current_root,
+                    &relative,
+                    &reference_sha256,
+                    expected_current,
                     cancel,
                 )
                 .await?,

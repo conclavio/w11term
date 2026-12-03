@@ -1350,6 +1350,8 @@ The command saves a new version 1 folder comparison JSON file and returns `resul
 
 Use `save-sftp-folder-reference` to keep a known-good folder in a new `.w11folder` file. The archive holds the inventory, source endpoint, capture time, and any SHA-256 digests selected with `--verify-sha256`. It records no file contents. The source pane can close after the capture.
 
+In Files, choose **Open saved folder reference…** and **Compare folder with reference…**. Select **Verify SHA-256…** on a paired file with a saved digest, or **Verify files on this page…** to check the eligible rows in the current view. A report saved with **Save comparison as JSON…** includes the completed digest checks. Use the offline viewer filters or `check-sftp-folder-comparison` to inspect those results.
+
 ```powershell
 w11term-cli --pid 12345 save-sftp-folder-reference --pane 7 --root /opt/releases/current --verify-sha256 config/service.toml --output-file .\known-good.w11folder
 w11term-cli --pid 12345 compare-sftp-folders --reference-file .\known-good.w11folder --current-pane 9 --current-root /opt/releases/current --output-file .\comparison.json

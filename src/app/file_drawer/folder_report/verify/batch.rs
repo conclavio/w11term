@@ -71,6 +71,7 @@ impl Batch {
         context: &ViewContext<TerminalApp>,
         message: impl Fn(super::super::Action) -> Message + Copy + 'static,
         stopping: bool,
+        saved_reference: bool,
     ) -> View {
         let event = move |action| message(super::super::Action::Verify(action));
         let button = |label: &'static str, enabled, action: Action| {
@@ -80,13 +81,20 @@ impl Batch {
                 .content(label)
         };
         let count = self.paths.len();
+        let limit = FILE_VERIFICATION_LIMIT / (1024 * 1024);
+        let scope = if saved_reference {
+            format!(
+                "{count} paired files on this page. Compare each saved digest against up to {limit} MiB from the current file."
+            )
+        } else {
+            format!(
+                "{count} paired files on this page. SHA-256 compares the live files, up to {limit} MiB per file."
+            )
+        };
         let mut fields = vec![KeyedView::new(
             "scope",
             TextBlock::new()
-                .text(format!(
-                    "{count} paired files on this page. SHA-256 compares the live files, up to {} MiB per file.",
-                    FILE_VERIFICATION_LIMIT / (1024 * 1024)
-                ))
+                .text(scope)
                 .text_wrapping(TextWrapping::Wrap),
         )];
         if self.phase == Phase::Ready {

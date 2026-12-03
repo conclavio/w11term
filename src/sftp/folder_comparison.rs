@@ -151,6 +151,8 @@ pub struct FolderComparison {
     pub reference_origin: FolderOrigin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_saved_source: Option<FolderReferenceSource>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reference_sha256: BTreeMap<String, String>,
     pub current_root: String,
     pub reference_only: usize,
     pub current_only: usize,
@@ -240,6 +242,7 @@ pub(crate) fn compare(reference: &FolderInventory, current: FolderInventory) -> 
         reference_root: reference.root.clone(),
         reference_origin: reference.origin,
         reference_saved_source: reference.saved_source.clone(),
+        reference_sha256: reference.sha256.clone(),
         current_root: current.root,
         ..Default::default()
     };

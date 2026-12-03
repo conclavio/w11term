@@ -197,7 +197,11 @@ impl Panel {
             Message::Files(FileAction::FolderReport(pane, generation, serial, action))
         };
         if self.verification.open {
-            return self.verification.dialog(context, message);
+            let saved_reference = matches!(
+                &self.state,
+                State::Loaded(Ok(Report::Comparison(report))) if report.reference_saved_source.is_some()
+            );
+            return self.verification.dialog(context, message, saved_reference);
         }
         let mut rows = vec![KeyedView::new(
             "folder",

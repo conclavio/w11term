@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profilePath = Join-Path $State 'profiles.json'
@@ -12,6 +13,14 @@ $reportPath = Join-Path $State 'deployment report.json'
 $root = '/shell directory'
 $source = $profiles.'baseline-ssh'
 $sourceEndpoint = "$($source.user)@$($source.host):$($source.port)"
+$button = [System.Windows.Automation.ControlType]::Button
+
+function Click([string]$Name) {
+    Invoke-Button (Wait-Until "enabled '$Name'" {
+        $item = Find-Element $Name $button
+        if ($item -and $item.Current.IsEnabled) { $item }
+    })
+}
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profilePath + '"'),'--profile','baseline-ssh') -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -67,6 +76,63 @@ try {
     $check = & $Cli check-sftp-folder-comparison $selectedReport --path-prefix keep.txt --require-matching-sha256 keep.txt | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or $check.status -cne 'passed') { throw 'The stored matching digest should pass' }
     Wait-Focus $current
+
+    Run-Palette 'Open files here'
+    Invoke-SftpFolderAction ('Open saved folder reference' + [char]0x2026) -Comparison
+    $dialog = Wait-OwnedDialog 'Open saved folder reference'
+    Enter-OpenDialogPath $dialog $baseline
+    $null = Wait-Until 'choose the baseline' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'saved reference in the drawer' { Find-Element "Saved folder reference  $root" }
+    Invoke-SftpFolderAction ('Compare folder with reference' + [char]0x2026) -Comparison
+    $null = Wait-Until 'verification is available for the saved reference' {
+        Find-Element 'Verify paired files that have a saved SHA-256 digest.'
+    }
+    Select-NativeComboItem 'Folder comparison filter' 'Files with matching metadata' -Close
+    $null = Wait-Until 'matching metadata includes the file without a digest' {
+        (Get-NativeTextLabels) -like '*plain.txt*'
+    }
+    if (Find-Element 'Verify saved SHA-256 of plain.txt' $button) {
+        throw 'A file without a saved digest should have no verification action'
+    }
+    Click 'Verify saved SHA-256 of config.txt'
+    if (Find-Element 'Compare text' $button) {
+        throw 'A saved digest cannot supply reference text'
+    }
+    Click 'Verify saved SHA-256'
+    $null = Wait-Until 'the GUI detects the same-metadata content change' { Find-Element 'File contents differ' }
+    Click 'Back to comparison'
+    Click ('Verify files on this page' + [char]0x2026)
+    Click 'Start page verification'
+    $null = Wait-Until 'the saved batch verifies the two files with digests' {
+        (Find-Element 'Page verification complete') -and (Find-Element 'Processed 2 of 2 files')
+    }
+    Click 'Back to comparison'
+    Select-NativeComboItem 'Folder comparison filter' 'SHA-256: Contents differ' -Close
+    $null = Wait-Until 'the comparison can filter by the saved verification result' {
+        (Find-Element 'Verify saved SHA-256 of config.txt' $button) -and
+            !(Find-Element 'Verify saved SHA-256 of keep.txt' $button)
+    }
+
+    $guiReport = Join-Path $State 'GUI digest report.json'
+    Click ('Save comparison as JSON' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save folder comparison as JSON'
+    Enter-OpenDialogPath $dialog $guiReport
+    $null = Wait-Until 'save both GUI digest checks' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the GUI published the report' {
+        (Get-NativeTextLabels) -like 'Saved folder comparison to *GUI digest report.json'
+    }
+    $guiCheck = & $Cli check-sftp-folder-comparison $guiReport --path-prefix config.txt --max-changed-paths 1 --require-matching-sha256 config.txt | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or $guiCheck.required_sha256.'config.txt' -cne 'mismatch') {
+        throw 'The exported GUI report should retain the digest comparison'
+    }
+
+    $deployedConfig = [IO.File]::ReadAllText((Join-Path $State 'deployed-config'))
+    [IO.File]::WriteAllText($deployedConfig, 'updated after the scan')
+    Click 'Verify saved SHA-256 of config.txt'
+    Click 'Verify saved SHA-256'
+    $null = Wait-Until 'the GUI rejects metadata changed after the scan' {
+        (Get-NativeTextLabels) -like '*Remote file metadata changed after the folder scan*'
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {

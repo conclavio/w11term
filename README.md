@@ -607,7 +607,7 @@ Choose **Save comparison as JSON…** to write the captured report to a file. Th
 
 Use `w11term-cli compare-sftp-folders` to capture a report from two open SSH panes and optionally hash selected files on both sides. Use `check-sftp-folder-comparison REPORT` offline to enforce a changed-path budget or require recorded SHA-256 matches. [Scripted folder comparisons](CONTROL.md#capture-a-live-sftp-folder-comparison)
 
-Use `save-sftp-folder-reference` to retain a known-good remote inventory with selected SHA-256 digests. A later `compare-sftp-folders --reference-file` can compare a deployment against that archive over one active SSH connection. [Saved deployment baselines](CONTROL.md#compare-against-a-saved-sftp-folder-baseline)
+Use `save-sftp-folder-reference` to retain a known-good remote inventory with selected SHA-256 digests. Compare a deployment against the archive with `compare-sftp-folders --reference-file` or open it in Files and choose **Verify SHA-256** on a paired file. [Saved deployment baselines](CONTROL.md#compare-against-a-saved-sftp-folder-baseline)
 
 Choose **Show in drawer** beside a difference with a current remote entry to open its containing folder and select it. The drawer selects symbolic links themselves. If the entry is gone or its type or containing path has changed, the comparison stays open so you can scan again. When the action opens a subfolder, **Back** returns to the folder you compared.
 

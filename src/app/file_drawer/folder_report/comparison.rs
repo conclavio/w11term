@@ -99,6 +99,12 @@ impl RowDetails<'_> {
         self.reference.is_some_and(FolderEntry::is_file)
             && self.current.is_some_and(FolderEntry::is_file)
     }
+
+    pub(super) fn can_verify_in(&self, report: &FolderComparison) -> bool {
+        self.can_verify()
+            && (report.reference_saved_source.is_none()
+                || report.reference_sha256.contains_key(self.path))
+    }
 }
 
 #[derive(Clone)]
@@ -169,7 +175,7 @@ impl Browser {
             .iter()
             .filter_map(|row| {
                 row.get(report)
-                    .filter(RowDetails::can_verify)
+                    .filter(|row| row.can_verify_in(report))
                     .map(|row| row.path.to_owned())
             })
             .collect()
@@ -199,7 +205,7 @@ impl Browser {
 
     pub(super) fn index(&mut self, report: &FolderComparison, checks: &Checks) {
         if self.saved.is_none()
-            && report.reference_saved_source.is_some()
+            && !super::verify::supports_checks(report)
             && matches!(self.filter, Filter::Verification(_))
         {
             self.filter = Filter::default();
@@ -294,7 +300,12 @@ impl Browser {
                     .chain((0..report.matching_files.len()).map(Row::MatchingFile))
                     .filter_map(|row| {
                         let item = row.get(report)?;
-                        (item.can_verify()
+                        let eligible = if self.saved.is_some() {
+                            item.can_verify()
+                        } else {
+                            item.can_verify_in(report)
+                        };
+                        (eligible
                             && matches_path(item.path)
                             && status.includes(checks.get(item.path)))
                         .then_some((item.path, row))
@@ -316,7 +327,8 @@ impl Browser {
         checks: &Checks,
     ) -> Vec<KeyedView> {
         let offline = self.saved.is_some();
-        let can_filter_by_digest = offline || report.reference_saved_source.is_none();
+        let can_filter_by_digest = offline || super::verify::supports_checks(report);
+        let saved_reference = report.reference_saved_source.is_some();
         let (reveal_enabled, window, reference_label) = match controls {
             Controls::Saved { reference_label } => (false, None, reference_label.to_owned()),
             Controls::Live {
@@ -354,7 +366,9 @@ impl Browser {
                 TextBlock::new()
                     .text(if offline {
                         "Saved paths, metadata and SHA-256 results."
-                    } else if report.reference_saved_source.is_some() {
+                    } else if saved_reference && can_filter_by_digest {
+                        "Verify paired files that have a saved SHA-256 digest."
+                    } else if saved_reference {
                         "Compares live folder metadata with the saved reference."
                     } else if window.is_some() && !can_verify {
                         "The reference connection ended. The captured folder metadata is still available."
@@ -487,7 +501,7 @@ impl Browser {
             && self
                 .page_rows()
                 .iter()
-                .any(|row| row.get(report).is_some_and(|row| row.can_verify()));
+                .any(|row| row.get(report).is_some_and(|row| row.can_verify_in(report)));
         rows.push(KeyedView::new(
             "range",
             Grid::new()
@@ -544,9 +558,14 @@ impl Browser {
                                 }))
                                 .content("Show in drawer")
                         });
-                        let verify = (can_verify && item.can_verify()).then(|| {
+                        let verify = (can_verify && item.can_verify_in(report)).then(|| {
+                            let action = if saved_reference {
+                                "Verify saved SHA-256 of"
+                            } else {
+                                "Compare contents of"
+                            };
                             Button::new()
-                                .automation_name(format!("Compare contents of {}", item.path))
+                                .automation_name(format!("{action} {}", item.path))
                                 .is_enabled(reveal_enabled)
                                 .on_click(context.callback(move |_| {
                                     message(super::Action::Verify(super::verify::Action::Row {
@@ -554,7 +573,11 @@ impl Browser {
                                         row,
                                     }))
                                 }))
-                                .content("Compare contents…")
+                                .content(if saved_reference {
+                                    "Verify SHA-256…"
+                                } else {
+                                    "Compare contents…"
+                                })
                         });
                         let check = checks.get(item.path);
                         Some(result_row(item, reveal, verify, check, show_saved_digests))
