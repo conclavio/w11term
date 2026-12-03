@@ -551,7 +551,7 @@ Choose **Merge these copies…** when both were made from the same captured SSH 
 
 Choose **Edit copy…** to make a change in w11term, including in offline recovery. **Save as new copy** adds another version to the library and opens its review. The editor preserves the selected copy's UTF-8 BOM and line endings and asks before discarding unsaved edits from the picker.
 
-Choose **Name version…** to give a saved copy a name such as “Before deploy.” The name appears beside its timestamp and size in the local library and the comparison chooser. Save a blank name to clear it.
+Choose **Name version…** to give a saved copy a name such as “Before deploy.” The name appears beside its timestamp and size in the local library and the comparison chooser. Save a blank name to clear it. Enable **Named versions** in the saved-copy picker to search by version name, remote path, or SSH destination. Choose **Review version…** to open the exact copy.
 
 Choose **Open in VS Code** or **Save as…** from the selected version. Export copies the exact saved bytes to a new Windows file, keeps existing destinations intact, and applies the same Windows security marking as an SFTP download. The local review, open, and export actions work when the original remote file is unavailable.
 

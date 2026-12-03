@@ -125,11 +125,7 @@ pub(super) fn update(
             panel.status = "Saving the version name…".into();
             queue_local(message, ticket, context, move || {
                 let named = target.name_copy(path, &value)?;
-                Ok(LocalUpdate::Named {
-                    path: named.path,
-                    name: named.name,
-                    label: named.label,
-                })
+                Ok(LocalUpdate::Named(Arc::new(named)))
             });
         }
         _ => {}

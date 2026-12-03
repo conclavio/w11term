@@ -72,6 +72,32 @@ function Open-LocalCopies {
     Click-Work ('Local copies' + [char]0x2026)
 }
 
+function Review-NamedVersion {
+    $checkbox = Wait-Until 'named version search mode' {
+        Find-Element 'Named versions' ([System.Windows.Automation.ControlType]::CheckBox)
+    }
+    $checkbox.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    $filter = Wait-Until 'the named version search input' {
+        Find-Element 'Filter named versions' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue(
+        ('^/shell bef ' + [char]0x96ea)
+    )
+    $byType = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $listItem)
+    $item = Wait-Until 'the named version and its remote path are among the results' {
+        $list = Find-Element 'Named version results' ([System.Windows.Automation.ControlType]::List)
+        if ($list) {
+            $first = $list.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $byType)
+            if ($first -and $first.Current.Name.StartsWith("$versionName $dot /shell directory/$name")) {
+                $first
+            }
+        }
+    }
+    $item.GetCurrentPattern($selectionItem).Select()
+    Click-Work ('Review version' + [char]0x2026)
+}
+
 function Select-SavedFile {
     Choose-SavedPath $name
     Click-Work ('Open remote file' + [char]0x2026)
@@ -352,6 +378,12 @@ try {
         [Convert]::ToBase64String($expectedBytes)) {
         throw 'Naming the version changed the saved text'
     }
+    Click-Work 'Back to local copies'
+    Click-Work 'Back to saved files'
+    Review-NamedVersion
+    $null = Wait-Until 'named search opens the exact version directly' {
+        Text-In 'Local working-copy differences' "Added line 2 $dot offline correction"
+    }
     Click-Work 'Close saved copies'
     $shortcut = @{ RetryAt = [DateTime]::MinValue }
     $null = Wait-Until 'keyboard shortcuts return when the offline picker finishes closing' {
@@ -619,8 +651,7 @@ try {
     Click-Work ('Discard draft' + [char]0x2026)
     Click-Work 'Discard draft'
     Run-Palette ('Find saved SFTP copies' + [char]0x2026)
-    Open-LocalCopies
-    Click-Work "Review local copy $editedCopy"
+    Review-NamedVersion
     $null = Wait-Until 'the working copy created offline is ready for SSH review' {
         Text-In 'Local working-copy differences' 'offline correction'
     }

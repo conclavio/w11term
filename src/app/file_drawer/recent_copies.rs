@@ -2,7 +2,7 @@ use super::*;
 use command_palette::query::Query;
 use text_diff::Difference;
 use vscode::{
-    Catalog,
+    Catalog, CopyEntry,
     recent::{self, Files, LocalReview, LocalTarget, SavedFile},
 };
 
@@ -16,9 +16,10 @@ pub enum Action {
     Close(Arc<()>),
     Listed(Arc<()>, Result<Arc<Files>, String>),
     Filter(Arc<()>, String),
-    SelectFile(Arc<()>, String, Option<usize>),
-    Open(Arc<()>, usize),
-    BrowseLocal(Arc<()>, usize),
+    SearchNamed(Arc<()>, bool),
+    SelectFile(Arc<()>, String, bool, Option<usize>),
+    Open(Arc<()>, Hit),
+    BrowseLocal(Arc<()>, Hit),
     BackFromLocal(Arc<()>),
     UseLocal(Arc<()>, PathBuf, LocalWork),
     SelectBaseline(Arc<()>, PathBuf, Option<PathBuf>),
@@ -42,17 +43,18 @@ pub enum LocalWork {
 pub enum LocalUpdate {
     Listed(Arc<Catalog>),
     Reviewed(Arc<LocalReview>),
+    DirectReview {
+        catalog: Arc<Catalog>,
+        path: PathBuf,
+        review: Result<Arc<LocalReview>, String>,
+    },
     Compared {
         review: Arc<LocalReview>,
         difference: Arc<Difference>,
     },
     Merge(merge::Update),
     Editing(Arc<recent::EditSource>),
-    Named {
-        path: PathBuf,
-        name: Option<String>,
-        label: String,
-    },
+    Named(Arc<CopyEntry>),
     NewVersion {
         path: PathBuf,
         label: String,
@@ -91,6 +93,19 @@ struct SavedComparison {
 }
 
 impl LocalSelection {
+    fn from_entry(entry: &CopyEntry) -> Self {
+        Self {
+            path: entry.path.clone(),
+            label: entry.label.clone(),
+            name: entry.name.clone(),
+            review: None,
+            comparison: None,
+            merge: None,
+            edit: None,
+            naming: None,
+        }
+    }
+
     fn is_editing(&self) -> bool {
         self.edit.is_some() || self.naming.is_some()
     }
@@ -115,6 +130,7 @@ pub(in crate::app) struct Panel {
     revision: u64,
     files: Option<Result<Arc<Files>, String>>,
     query: String,
+    named_versions: bool,
     hits: SearchHits,
     selected_file: Option<usize>,
     opening: bool,
@@ -128,15 +144,32 @@ const ORIGINAL_BASELINE: &str = "Original SSH file";
 
 #[derive(Default)]
 struct SearchHits {
-    indices: Vec<usize>,
+    indices: Vec<Hit>,
     total: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct Hit {
+    file: usize,
+    version: Option<usize>,
+}
+
+impl Hit {
+    fn file(file: usize) -> Self {
+        Self {
+            file,
+            version: None,
+        }
+    }
 }
 
 fn search_paths(files: &Files, query: &str) -> SearchHits {
     let pattern = Query::names_and_details(query);
     if pattern.is_empty() {
         return SearchHits {
-            indices: (0..files.paths.len().min(MAX_VISIBLE_FILES)).collect(),
+            indices: (0..files.paths.len().min(MAX_VISIBLE_FILES))
+                .map(Hit::file)
+                .collect(),
             total: files.paths.len(),
         };
     }
@@ -161,7 +194,47 @@ fn search_paths(files: &Files, query: &str) -> SearchHits {
         indices: ranked
             .into_iter()
             .take(MAX_VISIBLE_FILES)
-            .map(|(_, index)| index)
+            .map(|(_, index)| Hit::file(index))
+            .collect(),
+    }
+}
+
+fn search_versions(files: &Files, query: &str) -> SearchHits {
+    let pattern = Query::names_and_details(query);
+    let mut ranked = Vec::new();
+    for (file_index, file) in files.paths.iter().enumerate() {
+        let path = file.path.as_str();
+        let basename = path.rsplit('/').next().unwrap_or(path);
+        let origin = file.origin.as_deref().unwrap_or_default();
+        for (version, copy) in file.named.iter().enumerate() {
+            let Some(name) = copy.name.as_deref() else {
+                continue;
+            };
+            let fields = [
+                (name, true),
+                (basename, true),
+                (path, false),
+                (origin, false),
+            ];
+            if let Some(rank) = pattern.rank_text_fields(fields.into_iter()) {
+                ranked.push((
+                    rank,
+                    std::cmp::Reverse(copy.modified),
+                    Hit {
+                        file: file_index,
+                        version: Some(version),
+                    },
+                ));
+            }
+        }
+    }
+    ranked.sort_unstable();
+    SearchHits {
+        total: ranked.len(),
+        indices: ranked
+            .into_iter()
+            .take(MAX_VISIBLE_FILES)
+            .map(|(_, _, hit)| hit)
             .collect(),
     }
 }
@@ -181,6 +254,7 @@ impl Panel {
             revision: 0,
             files: None,
             query: String::new(),
+            named_versions: false,
             hits: SearchHits::default(),
             selected_file: None,
             opening: false,
@@ -211,7 +285,9 @@ impl Panel {
         let mut content = Vec::new();
         if self.local.is_none() {
             let ticket = self.ticket.clone();
-            let filter = if self.offline {
+            let filter = if self.named_versions {
+                "Filter named versions"
+            } else if self.offline {
                 "Filter by saved path or SSH destination"
             } else {
                 "Filter saved file paths"
@@ -220,7 +296,11 @@ impl Panel {
                 "filter",
                 TextBox::new()
                     .automation_name(filter)
-                    .placeholder_text(filter)
+                    .placeholder_text(if self.named_versions {
+                        "Search by version name, path or SSH destination"
+                    } else {
+                        filter
+                    })
                     .is_enabled(!self.opening)
                     .on_text_changed(
                         context
@@ -295,64 +375,97 @@ impl Panel {
                 } else if self.hits.total == 0 {
                     rows.push(KeyedView::new(
                         "no-matches",
-                        TextBlock::new().text("No matching saved files."),
+                        TextBlock::new().text(if self.named_versions {
+                            "No matching named versions."
+                        } else {
+                            "No matching saved files."
+                        }),
                     ));
                 }
                 if !self.hits.indices.is_empty() {
                     let ticket = self.ticket.clone();
                     let query = self.query.clone();
+                    let named = self.named_versions;
                     rows.push(KeyedView::new(
-                        format!("file-list-{}", self.query),
+                        format!("file-list-{named}-{}", self.query),
                         ListView::new()
-                            .automation_name("Saved file paths")
+                            .automation_name(if named {
+                                "Named version results"
+                            } else {
+                                "Saved file paths"
+                            })
                             .selection_mode(ListViewSelectionMode::Single)
                             .max_height(250.0)
                             .selected_index(self.selected_file)
                             .on_selection_changed(context.callback(move |index| {
-                                message(Action::SelectFile(ticket.clone(), query.clone(), index))
+                                message(Action::SelectFile(
+                                    ticket.clone(),
+                                    query.clone(),
+                                    named,
+                                    index,
+                                ))
                             }))
                             .collection_slot(
                                 ListViewSlot::Items,
-                                self.hits.indices.iter().map(|&index| {
-                                    let file = &files.paths[index];
+                                self.hits.indices.iter().map(|&hit| {
+                                    let file = &files.paths[hit.file];
+                                    let version = hit.version.map(|index| &file.named[index]);
+                                    let title =
+                                        version.and_then(|copy| copy.name.as_deref()).map_or_else(
+                                            || file.path.clone(),
+                                            |name| format!("{name} · {}", file.path),
+                                        );
                                     let label = self
                                         .offline
                                         .then(|| file.origin.as_deref().unwrap_or(UNKNOWN_ORIGIN));
-                                    let details = StackPanel::new().spacing(2.0).children((
-                                        TextBlock::new()
-                                            .text(&file.path)
-                                            .text_wrapping(TextWrapping::Wrap),
-                                        label.map_or_else(View::empty, |origin| {
+                                    let details =
+                                        StackPanel::new().spacing(2.0).children((
                                             TextBlock::new()
-                                                .font_size(12.0)
-                                                .text(origin)
-                                                .text_wrapping(TextWrapping::Wrap)
-                                                .into()
-                                        }),
-                                        file.modified.map_or_else(View::empty, |time| {
-                                            TextBlock::new()
-                                                .font_size(12.0)
-                                                .text(
+                                                .text(version.map_or(file.path.as_str(), |copy| {
+                                                    copy.label.as_str()
+                                                }))
+                                                .text_wrapping(TextWrapping::Wrap),
+                                            version.map_or_else(View::empty, |_| {
+                                                TextBlock::new()
+                                                    .font_size(12.0)
+                                                    .text(&file.path)
+                                                    .text_wrapping(TextWrapping::Wrap)
+                                                    .into()
+                                            }),
+                                            label.map_or_else(View::empty, |origin| {
+                                                TextBlock::new()
+                                                    .font_size(12.0)
+                                                    .text(origin)
+                                                    .text_wrapping(TextWrapping::Wrap)
+                                                    .into()
+                                            }),
+                                            if version.is_none() {
+                                                file.modified.map_or_else(View::empty, |time| {
+                                                    TextBlock::new().font_size(12.0).text(
                                                     chrono::DateTime::<chrono::Local>::from(time)
-                                                        .format("%Y-%m-%d %H:%M %:z")
-                                                        .to_string(),
-                                                )
-                                                .into()
-                                        }),
-                                    ));
+                                                        .format("%Y-%m-%d %H:%M %:z").to_string(),
+                                                ).into()
+                                                })
+                                            } else {
+                                                View::empty()
+                                            },
+                                        ));
                                     KeyedView::new(
-                                        file.target.digest.as_str(),
+                                        version.map_or_else(
+                                            || file.target.digest.clone(),
+                                            |copy| copy.path.to_string_lossy().into_owned(),
+                                        ),
                                         ListViewItem::new()
                                             .automation_name(label.map_or_else(
-                                                || file.path.clone(),
-                                                |origin| format!("{} · {origin}", file.path),
+                                                || title.clone(),
+                                                |origin| format!("{title} · {origin}"),
                                             ))
                                             .content(details),
                                     )
                                 }),
                             ),
                     ));
-                    let button = |label: &str, action: fn(Arc<()>, usize) -> Action| {
+                    let button = |label: &str, action: fn(Arc<()>, Hit) -> Action| {
                         let action = self
                             .selected_index()
                             .map(|index| action(self.ticket.clone(), index));
@@ -369,8 +482,15 @@ impl Panel {
                             .orientation(Orientation::Horizontal)
                             .spacing(6.0)
                             .children((
-                                button("Local copies…", Action::BrowseLocal),
-                                if self.offline {
+                                button(
+                                    if named {
+                                        "Review version…"
+                                    } else {
+                                        "Local copies…"
+                                    },
+                                    Action::BrowseLocal,
+                                ),
+                                if self.offline || named {
                                     View::empty()
                                 } else {
                                     button("Open remote file…", Action::Open)
@@ -383,9 +503,14 @@ impl Panel {
                         "visible-count",
                         TextBlock::new()
                             .text(format!(
-                                "Showing {} of {} paths. Refine the filter to see more.",
+                                "Showing {} of {} {}. Refine the filter to see more.",
                                 self.hits.indices.len(),
-                                self.hits.total
+                                self.hits.total,
+                                if self.named_versions {
+                                    "versions"
+                                } else {
+                                    "paths"
+                                }
                             ))
                             .text_wrapping(TextWrapping::Wrap),
                     ));
@@ -402,11 +527,23 @@ impl Panel {
                             .text_wrapping(TextWrapping::Wrap),
                     ));
                 }
+                let ticket = self.ticket.clone();
+                rows.push(KeyedView::new(
+                    "named-versions",
+                    CheckBox::new()
+                        .automation_name("Named versions")
+                        .is_checked(self.named_versions)
+                        .is_enabled(!self.opening)
+                        .on_is_checked_changed(context.callback(move |checked| {
+                            message(Action::SearchNamed(ticket.clone(), checked))
+                        }))
+                        .content("Named versions"),
+                ));
             }
         }
     }
 
-    fn selected_index(&self) -> Option<usize> {
+    fn selected_index(&self) -> Option<Hit> {
         self.hits.indices.get(self.selected_file?).copied()
     }
 
@@ -427,7 +564,26 @@ impl Panel {
         self.hits = hits;
     }
 
-    fn selected_path(&self, ticket: &Arc<()>, index: usize) -> Option<&SavedFile> {
+    fn refresh_hits(&mut self) {
+        let hits = self
+            .files
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .map_or_else(SearchHits::default, |files| {
+                if self.named_versions {
+                    search_versions(files, &self.query)
+                } else {
+                    search_paths(files, &self.query)
+                }
+            });
+        self.set_hits(hits);
+    }
+
+    fn selected_result(
+        &self,
+        ticket: &Arc<()>,
+        index: Hit,
+    ) -> Option<(&SavedFile, Option<&CopyEntry>)> {
         if !Arc::ptr_eq(&self.ticket, ticket)
             || self.opening
             || self.local.is_some()
@@ -435,7 +591,12 @@ impl Panel {
         {
             return None;
         }
-        self.files.as_ref()?.as_ref().ok()?.paths.get(index)
+        let file = self.files.as_ref()?.as_ref().ok()?.paths.get(index.file)?;
+        let version = match index.version {
+            Some(version) => Some(file.named.get(version)?),
+            None => None,
+        };
+        Some((file, version))
     }
 }
 
@@ -800,8 +961,8 @@ impl FileDrawer {
                 let Some(path) = self
                     .recent_copies
                     .as_ref()
-                    .and_then(|panel| panel.selected_path(&ticket, index))
-                    .map(|file| file.path.clone())
+                    .and_then(|panel| panel.selected_result(&ticket, index))
+                    .and_then(|(file, version)| version.is_none().then(|| file.path.clone()))
                 else {
                     return Ok(());
                 };
@@ -1070,11 +1231,8 @@ fn update_panel(
     };
     match action {
         Action::Listed(ticket, result) if Arc::ptr_eq(&panel.ticket, &ticket) => {
-            panel.set_hits(result.as_ref().map_or_else(
-                |_| SearchHits::default(),
-                |files| search_paths(files, &panel.query),
-            ));
             panel.files = Some(result);
+            panel.refresh_hits();
         }
         Action::Filter(ticket, query)
             if Arc::ptr_eq(&panel.ticket, &ticket)
@@ -1082,16 +1240,25 @@ fn update_panel(
                 && !panel.opening
                 && panel.query != query =>
         {
-            if let Some(Ok(files)) = &panel.files {
-                panel.set_hits(search_paths(files, &query));
-            }
             panel.query = query;
+            panel.refresh_hits();
             panel.status.clear();
         }
-        Action::SelectFile(ticket, query, index)
+        Action::SearchNamed(ticket, checked)
+            if Arc::ptr_eq(&panel.ticket, &ticket)
+                && panel.local.is_none()
+                && !panel.opening
+                && panel.named_versions != checked =>
+        {
+            panel.named_versions = checked;
+            panel.refresh_hits();
+            panel.status.clear();
+        }
+        Action::SelectFile(ticket, query, named, index)
             if Arc::ptr_eq(&panel.ticket, &ticket)
                 && panel.local.is_none()
                 && panel.query == query
+                && panel.named_versions == named
                 && panel.selected_file != index
                 && index.is_none_or(|index| index < panel.hits.indices.len()) =>
         {
@@ -1101,9 +1268,10 @@ fn update_panel(
             }
         }
         Action::BrowseLocal(ticket, index) => {
-            let Some(file) = panel.selected_path(&ticket, index) else {
+            let Some((file, version)) = panel.selected_result(&ticket, index) else {
                 return;
             };
+            let exact = version.map(|copy| copy.path.clone());
             let target = file.target.clone();
             let ticket = Arc::new(());
             panel.local = Some(LocalCopies {
@@ -1115,11 +1283,28 @@ fn update_panel(
                 selected: None,
             });
             panel.opening = true;
-            panel.status = "Finding local copies…".into();
+            panel.status = if exact.is_some() {
+                "Comparing the saved version…"
+            } else {
+                "Finding local copies…"
+            }
+            .into();
             queue_local(message, ticket, context, move || {
-                target
-                    .catalog()
-                    .map(|catalog| LocalUpdate::Listed(Arc::new(catalog)))
+                let Some(path) = exact else {
+                    return target
+                        .catalog()
+                        .map(|catalog| LocalUpdate::Listed(Arc::new(catalog)));
+                };
+                let catalog = Arc::new(target.catalog_with(path.clone())?);
+                let review = target
+                    .review(&path)
+                    .map(Arc::new)
+                    .map_err(|error| format!("{error:#}"));
+                Ok(LocalUpdate::DirectReview {
+                    catalog,
+                    path,
+                    review,
+                })
             });
         }
         Action::BackFromLocal(ticket) if !panel.opening => {
@@ -1153,16 +1338,7 @@ fn update_panel(
                     else {
                         return;
                     };
-                    local.selected = Some(LocalSelection {
-                        path: copy.clone(),
-                        label: entry.label.clone(),
-                        name: entry.name.clone(),
-                        review: None,
-                        comparison: None,
-                        merge: None,
-                        edit: None,
-                        naming: None,
-                    });
+                    local.selected = Some(LocalSelection::from_entry(entry));
                 }
                 LocalWork::Open | LocalWork::Save
                     if local.selected.as_ref().is_some_and(|selected| {
@@ -1282,6 +1458,24 @@ fn update_panel(
                     }
                     panel.status.clear();
                 }
+                Ok(LocalUpdate::DirectReview {
+                    catalog,
+                    path,
+                    review,
+                }) => {
+                    local.selected =
+                        catalog
+                            .copies
+                            .iter()
+                            .find(|entry| entry.path == path)
+                            .map(|entry| {
+                                let mut selected = LocalSelection::from_entry(entry);
+                                selected.review = review.as_ref().ok().cloned();
+                                selected
+                            });
+                    local.catalog = Some(catalog);
+                    panel.status = review.err().unwrap_or_default();
+                }
                 Ok(LocalUpdate::Compared { review, difference }) => {
                     if let Some(selected) = &mut local.selected
                         && let Some(comparison) = &mut selected.comparison
@@ -1298,16 +1492,16 @@ fn update_panel(
                     }
                     panel.status.clear();
                 }
-                Ok(LocalUpdate::Named { path, name, label }) => {
+                Ok(LocalUpdate::Named(named)) => {
                     if let Some(selected) = local
                         .selected
                         .as_mut()
-                        .filter(|selected| selected.path == path)
+                        .filter(|selected| selected.path == named.path)
                     {
-                        selected.name = name.clone();
-                        selected.label.clone_from(&label);
+                        selected.name.clone_from(&named.name);
+                        selected.label.clone_from(&named.label);
                         selected.naming = None;
-                        panel.status = if name.is_some() {
+                        panel.status = if named.name.is_some() {
                             "Version name saved."
                         } else {
                             "Version name cleared."
@@ -1318,10 +1512,23 @@ fn update_panel(
                         && let Some(entry) = Arc::make_mut(catalog)
                             .copies
                             .iter_mut()
-                            .find(|entry| entry.path == path)
+                            .find(|entry| entry.path == named.path)
                     {
-                        entry.name = name;
-                        entry.label = label;
+                        entry.clone_from(&named);
+                    }
+                    if let Some(Ok(files)) = &mut panel.files
+                        && let Some(file) = Arc::make_mut(files)
+                            .paths
+                            .iter_mut()
+                            .find(|file| file.target.digest == local.target.digest)
+                    {
+                        file.named.retain(|copy| copy.path != named.path);
+                        if named.name.is_some() {
+                            file.named.push((*named).clone());
+                        }
+                        if panel.named_versions {
+                            panel.refresh_hits();
+                        }
                     }
                 }
                 Ok(LocalUpdate::NewVersion {
@@ -1402,6 +1609,7 @@ mod tests {
                 modified: None,
                 origin,
                 target,
+                named: Vec::new(),
             })
         };
         let mut files = Files {
@@ -1421,17 +1629,74 @@ mod tests {
 
         let default = search_paths(&files, "");
         assert_eq!(default.total, 72);
-        assert_eq!(default.indices, (0..MAX_VISIBLE_FILES).collect::<Vec<_>>());
+        assert_eq!(
+            default.indices,
+            (0..MAX_VISIBLE_FILES).map(Hit::file).collect::<Vec<_>>()
+        );
 
         let matches = search_paths(&files, "^/etc dply !archive");
         assert_eq!(matches.total, 1);
-        assert_eq!(files.paths[matches.indices[0]].path, original);
+        assert_eq!(files.paths[matches.indices[0].file].path, original);
         assert_eq!(search_paths(&files, "雪").indices, matches.indices);
         assert_eq!(
             search_paths(&files, "west.example dply").indices,
             matches.indices
         );
         assert_eq!(search_paths(&files, "^/tmp").total, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn named_search_ranks_each_version_and_keeps_destinations_distinct() -> Result<()> {
+        let file = |host: &str, names: &[(&str, u64)]| -> Result<SavedFile> {
+            let peer: BookmarkPeer = serde_json::from_value(serde_json::json!({
+                "host": host, "user": "alice", "port": 22, "fingerprint": "SHA256:host",
+            }))?;
+            let path = "/etc/deploy.sh";
+            Ok(SavedFile {
+                path: path.into(),
+                modified: None,
+                origin: Some(peer.destination_label().into()),
+                target: Arc::new(LocalTarget::new(Path::new("data"), &peer, path)?),
+                named: names
+                    .iter()
+                    .map(|&(name, time)| CopyEntry {
+                        path: PathBuf::from(name),
+                        action: vscode::CopyAction::Local,
+                        label: name.into(),
+                        name: Some(name.into()),
+                        modified: Some(std::time::UNIX_EPOCH + Duration::from_secs(time)),
+                    })
+                    .collect(),
+            })
+        };
+        let files = Files {
+            paths: vec![
+                file(
+                    "west.example",
+                    &[("First draft", 1), ("Before deploy 雪", 3)],
+                )?,
+                file("east.example", &[("Before deploy 雪", 4)])?,
+            ],
+            scan_limited: false,
+        };
+        let version = |file, version| Hit {
+            file,
+            version: Some(version),
+        };
+        assert_eq!(
+            search_versions(&files, "").indices,
+            [version(1, 0), version(0, 1), version(0, 0)]
+        );
+        assert_eq!(
+            search_versions(&files, "^/etc west.example 雪").indices,
+            [version(0, 1)]
+        );
+        assert_eq!(
+            search_versions(&files, "bef dply !west.example").indices,
+            [version(1, 0)]
+        );
+        assert_eq!(search_versions(&files, "unmatched").total, 0);
         Ok(())
     }
 }

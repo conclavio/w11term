@@ -170,12 +170,12 @@ pub struct Catalog {
 }
 
 #[derive(Clone)]
-pub(super) struct CopyEntry {
+pub(crate) struct CopyEntry {
     pub(super) path: PathBuf,
     pub(super) action: CopyAction,
     pub(super) label: String,
     pub(super) name: Option<String>,
-    modified: Option<SystemTime>,
+    pub(super) modified: Option<SystemTime>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

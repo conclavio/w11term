@@ -20,17 +20,19 @@ pub(super) struct Registration {
     peer: BookmarkPeer,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Files {
     pub(in crate::app::file_drawer) paths: Vec<SavedFile>,
     pub scan_limited: bool,
 }
 
+#[derive(Clone)]
 pub(in crate::app::file_drawer) struct SavedFile {
     pub path: String,
     pub modified: Option<SystemTime>,
     pub origin: Option<Arc<str>>,
     pub target: Arc<LocalTarget>,
+    pub named: Vec<CopyEntry>,
 }
 
 pub(in crate::app::file_drawer) struct LocalTarget {
@@ -149,6 +151,30 @@ impl LocalTarget {
 
     pub(in crate::app::file_drawer) fn catalog(&self) -> Result<Catalog> {
         catalog(&self.directory, &self.digest, &self.filename, None)
+    }
+
+    pub(in crate::app::file_drawer) fn catalog_with(&self, path: PathBuf) -> Result<Catalog> {
+        let (_, record) = self.validate(&path)?;
+        let metadata = working_metadata(&path)?;
+        let entry = CopyEntry::from_metadata(path, &metadata, CopyAction::Local, record.name);
+        let mut catalog = self.catalog()?;
+        if let Some(existing) = catalog
+            .copies
+            .iter_mut()
+            .find(|copy| copy.path == entry.path)
+        {
+            *existing = entry;
+        } else {
+            catalog.limited |= catalog.copies.len() == COPY_DISPLAY_LIMIT;
+            catalog.copies.truncate(COPY_DISPLAY_LIMIT - 1);
+            catalog.copies.push(entry);
+        }
+        catalog.copies.sort_unstable_by(|a, b| {
+            b.modified
+                .cmp(&a.modified)
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        Ok(catalog)
     }
 
     pub(in crate::app::file_drawer) fn review(&self, path: &Path) -> Result<LocalReview> {
@@ -290,11 +316,16 @@ impl LocalTarget {
     ) -> Result<CopyEntry> {
         let name = valid_version_name(name)?.map(str::to_owned);
         let (draft, mut record) = self.validate(&path)?;
-        let meta = fs::symlink_metadata(&path).context("Reading the saved working copy")?;
-        ensure!(
-            meta.is_file() && !reparse_point(&meta),
-            "Choose a regular saved working copy"
-        );
+        let meta = working_metadata(&path)?;
+        if name.is_some()
+            && let Some((directory, remote)) = &self.index
+        {
+            ensure!(
+                regular_directory(directory) && directory.parent().is_some_and(regular_directory),
+                "The working-copy index directory is unavailable"
+            );
+            publish_marker(directory, remote, &self.digest, draft)?;
+        }
         if record.name != name {
             record.name = name;
             let mut temporary = tempfile::NamedTempFile::new_in(draft)?;
@@ -410,10 +441,11 @@ pub(in crate::app::file_drawer) fn list(data: &Path, peer: &BookmarkPeer) -> Res
     );
     let mut paths = BTreeMap::new();
     let mut remaining = MAX_RECORDS;
+    let origin: Arc<str> = peer.destination_label().into();
     let scan_limited = visit_markers(&directory, &mut remaining, |marker| {
         if let Ok(file) = read_record(marker).and_then(|record| {
             let target = LocalTarget::new(data, peer, &record.path)?;
-            indexed_file(record, marker, target, None)
+            indexed_file(record, marker, target, Some(origin.clone()))
         }) {
             insert_file(&mut paths, file);
         }
@@ -457,9 +489,11 @@ fn insert_file(paths: &mut BTreeMap<String, SavedFile>, mut file: SavedFile) {
             let existing = entry.get_mut();
             if existing.origin.is_none() && file.origin.is_some() {
                 file.modified = file.modified.max(existing.modified);
+                file.named.append(&mut existing.named);
                 *existing = file;
             } else {
                 existing.modified = existing.modified.max(file.modified);
+                existing.named.append(&mut file.named);
             }
         }
     }
@@ -467,6 +501,10 @@ fn insert_file(paths: &mut BTreeMap<String, SavedFile>, mut file: SavedFile) {
 
 fn sorted_files(paths: BTreeMap<String, SavedFile>, scan_limited: bool) -> Files {
     let mut paths: Vec<_> = paths.into_values().collect();
+    for file in &mut paths {
+        file.named.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        file.named.dedup_by(|a, b| a.path == b.path);
+    }
     paths.sort_unstable_by(|a, b| {
         b.modified
             .cmp(&a.modified)
@@ -507,11 +545,8 @@ fn indexed_file(
     );
     let draft = target.directory.join(&record.draft);
     let record_for_copy = registered_record(&draft, &target.digest, &target.filename)?;
-    let meta = fs::symlink_metadata(draft.join(WORK_DIRECTORY).join(record_for_copy.filename))?;
-    ensure!(
-        meta.is_file() && !reparse_point(&meta),
-        "Missing regular working copy"
-    );
+    let local_path = draft.join(WORK_DIRECTORY).join(record_for_copy.filename);
+    let meta = working_metadata(&local_path)?;
     target.index = marker
         .parent()
         .map(|directory| (directory.to_path_buf(), record.path.clone()));
@@ -520,7 +555,21 @@ fn indexed_file(
         modified: meta.modified().ok(),
         origin,
         target: Arc::new(target),
+        named: record_for_copy
+            .name
+            .map(|name| CopyEntry::from_metadata(local_path, &meta, CopyAction::Local, Some(name)))
+            .into_iter()
+            .collect(),
     })
+}
+
+fn working_metadata(path: &Path) -> Result<fs::Metadata> {
+    let meta = fs::symlink_metadata(path).context("Reading the saved working copy")?;
+    ensure!(
+        meta.is_file() && !reparse_point(&meta),
+        "Choose a regular saved working copy"
+    );
+    Ok(meta)
 }
 
 fn index_directory(data: &Path, peer: &BookmarkPeer) -> Result<PathBuf> {
@@ -665,11 +714,59 @@ mod tests {
         assert!(named.label.ends_with(" · Remote file changed"));
         assert_eq!(fs::read(&selected)?, before);
         assert_eq!(fs::read(draft.path().join(ORIGINAL_FILE))?, original);
+        let offline = list_offline(data.path())?;
+        let named: Vec<_> = offline.paths.iter().flat_map(|file| &file.named).collect();
+        assert_eq!(named.len(), 1);
+        assert_eq!(named[0].path, selected);
+        assert_eq!(named[0].name.as_deref(), Some("Before deploy 雪"));
 
         target.name_copy(selected.clone(), "   ")?;
         let catalog = target.catalog()?;
         assert!(catalog.copies.iter().all(|entry| entry.name.is_none()));
+        assert!(
+            list_offline(data.path())?
+                .paths
+                .iter()
+                .all(|file| file.named.is_empty())
+        );
         assert_eq!(target.review(&selected)?.text.as_bytes(), &before);
+        Ok(())
+    }
+
+    #[test]
+    fn a_named_legacy_copy_can_be_found_even_outside_the_local_catalog_limit() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let endpoint = peer(22, "SHA256:host")?;
+        let remote = "/work/start.sh";
+        let recovery = Recovery::new(data.path(), &endpoint, remote, "start.sh", "original")?;
+        let (_old, legacy) = recovery.create("legacy")?;
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&legacy)?
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000))?;
+        let _other = (0..COPY_DISPLAY_LIMIT)
+            .map(|_| save(data.path(), &endpoint, remote))
+            .collect::<Result<Vec<_>>>()?;
+        let files = list(data.path(), &endpoint)?;
+        let target = &files.paths[0].target;
+        assert!(
+            target
+                .catalog()?
+                .copies
+                .iter()
+                .all(|entry| entry.path != legacy)
+        );
+        target.name_copy(legacy.clone(), "Legacy version")?;
+
+        let offline = list_offline(data.path())?;
+        let file = &offline.paths[0];
+        assert_eq!(file.named.len(), 1);
+        assert_eq!(file.named[0].path, legacy);
+        let catalog = file.target.catalog_with(legacy.clone())?;
+        assert!(catalog.limited);
+        assert_eq!(catalog.copies.len(), COPY_DISPLAY_LIMIT);
+        assert!(catalog.copies.iter().any(|entry| entry.path == legacy));
+        assert_eq!(file.target.review(&legacy)?.text, "legacy");
         Ok(())
     }
 
