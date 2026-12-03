@@ -5,7 +5,7 @@ use crate::{
         FolderComparisonReport, FolderComparisonScope, FolderFileCheck, FolderInventory,
         FolderReportEndpoint, Job, Operation, TransferCancel, VerifiedFolderFile,
         compare_folder_inventories,
-        folder_check::{Criteria, evaluate, open_policy},
+        folder_check::{Criteria, DeploymentPolicy, evaluate, open_policy},
         open_folder_reference, valid_comparison_file_path, write_folder_reference,
     },
     ssh::triage::diagnostic_destination,
@@ -162,27 +162,28 @@ impl Registry {
         if let Some(report_file) = &report_file {
             check_output(report_file, "folder comparison report").await?;
         }
-        let (criteria, reference) = tokio::task::spawn_blocking(move || {
-            let criteria = open_policy(&policy_file)?;
-            Ok::<_, anyhow::Error>((criteria, open_saved_reference(reference_file)?))
+        let (policy, reference) = tokio::task::spawn_blocking(move || {
+            let policy = DeploymentPolicy::new(&policy_file, open_policy(&policy_file)?);
+            Ok::<_, anyhow::Error>((policy, open_saved_reference(reference_file)?))
         })
         .await
         .context("Loading the SFTP deployment check inputs")??;
         let (after, current) = self
             .capture_deployment_inventory(
                 &reference.inventory,
-                &criteria,
+                &policy.criteria,
                 current,
                 timeout_seconds,
                 TransferCancel::default(),
             )
             .await?;
         tokio::task::spawn_blocking(move || {
-            let capture = complete_comparison(reference, after, current)?;
-            let check = evaluate(&capture.report, &criteria);
+            let mut capture = complete_comparison(reference, after, current)?;
             if let Some(path) = &report_file {
+                capture.report.deployment_policy = Some(policy.clone());
                 capture.save(path)?;
             }
+            let check = evaluate(&capture.report, &policy.criteria);
             Ok(json!({
                 "check": check,
                 "reference": capture.reference,
@@ -463,6 +464,7 @@ fn build_report(
     let destination = current.destination();
     Ok(FolderComparisonReport {
         comparison,
+        deployment_policy: None,
         ssh: current.endpoint,
         reference_destination,
         current_destination: Some(destination),

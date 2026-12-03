@@ -187,21 +187,7 @@ try {
 
 function Open-SavedFolderComparison([string]$Path) {
     $command = 'Open saved folder comparison' + [char]0x2026
-    $edit = [System.Windows.Automation.ControlType]::Edit
-    $retry = [Diagnostics.Stopwatch]::StartNew()
-    Press-Key 0x76
-    $field = Wait-Until 'the palette opens after the native report dialog closes' {
-        $item = Find-Element 'Search commands' $edit
-        if ($item) {
-            if ($item.Current.HasKeyboardFocus) { return $item }
-        } elseif ($retry.ElapsedMilliseconds -ge 300) {
-            # The disappearing Close button can precede WinUI's Closed notification.
-            Press-Key 0x76
-            $retry.Restart()
-        }
-    }
-    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($command)
-    Invoke-PaletteResult $command
+    Run-PaletteAfterDialog $command
     $dialog = Wait-OwnedDialog 'Open saved folder comparison'
     Enter-OpenDialogPath $dialog $Path
     $null = Wait-Until 'open the saved folder report' { [FixtureDialog]::ClickButton($dialog, 1) }

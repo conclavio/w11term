@@ -1,5 +1,6 @@
 use super::*;
-use w11term::sftp::folder_check::{Criteria, RequiredSha256, Status, evaluate, open_policy};
+pub(super) use w11term::sftp::folder_check::DeploymentPolicy as Selection;
+use w11term::sftp::folder_check::{RequiredSha256, Status, evaluate, open_policy};
 
 const PAGE_SIZE: usize = 8;
 
@@ -11,24 +12,10 @@ pub enum Action {
     Page(usize),
 }
 
-pub struct Selection {
-    pub(super) file: PathBuf,
-    pub(super) criteria: Criteria,
-}
-
-impl Selection {
-    pub(super) fn open(file: PathBuf) -> Result<Self> {
-        let criteria = open_policy(&file)
-            .with_context(|| format!("Opening folder check policy {}", file.display()))?;
-        Ok(Self { file, criteria })
-    }
-
-    pub(super) fn name(&self) -> std::borrow::Cow<'_, str> {
-        self.file
-            .file_name()
-            .unwrap_or(self.file.as_os_str())
-            .to_string_lossy()
-    }
+pub(super) fn select_policy(file: &Path) -> Result<Selection> {
+    let criteria = open_policy(file)
+        .with_context(|| format!("Opening folder check policy {}", file.display()))?;
+    Ok(Selection::new(file, criteria))
 }
 
 pub struct Outcome {
@@ -331,7 +318,7 @@ impl Checker {
                     report,
                     move || {
                         file_picker::pick(owner, file_picker::Purpose::OpenFolderCheckPolicy)?
-                            .map(|file| Selection::open(file.path).map(Arc::new))
+                            .map(|file| select_policy(&file.path).map(Arc::new))
                             .transpose()
                     },
                     context,

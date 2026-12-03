@@ -13,13 +13,33 @@ static NEXT_REPORT: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone)]
 pub enum Action {
     Open,
-    Loaded(u64, Result<Option<Arc<FolderComparisonReport>>, String>),
+    Loaded(u64, Result<Option<LoadedReport>, String>),
     Browse(u64, comparison::Action),
     Policy(u64, policy::Action),
     Live(u64, live::Action),
     OpenEditor(u64),
     Editor(u64, u64, editor::Action),
     Close(u64),
+}
+
+#[derive(Clone)]
+pub struct LoadedReport {
+    report: Arc<FolderComparisonReport>,
+    outcome: Option<Arc<policy::Outcome>>,
+}
+
+impl LoadedReport {
+    fn open(path: &Path) -> Result<Self> {
+        let report = FolderComparisonReport::open(path)?;
+        let outcome = report
+            .deployment_policy
+            .as_ref()
+            .map(|policy| Arc::new(policy::Outcome::evaluate(&report, Arc::new(policy.clone()))));
+        Ok(Self {
+            report: Arc::new(report),
+            outcome,
+        })
+    }
 }
 
 pub(in crate::app) struct Panel {
@@ -213,13 +233,13 @@ impl TerminalApp {
                 let rejected = ready(Err("The folder comparison reader is unavailable.".into()));
                 context.spawn_background_with_rejection(
                     move |_| {
-                        let opened = (|| -> Result<Option<Arc<FolderComparisonReport>>> {
+                        let opened = (|| -> Result<Option<LoadedReport>> {
                             let owner = owner.context("The window is unavailable")?;
                             file_picker::pick(
                                 owner,
                                 file_picker::Purpose::OpenFolderComparisonReport,
                             )?
-                            .map(|file| FolderComparisonReport::open(&file.path).map(Arc::new))
+                            .map(|file| LoadedReport::open(&file.path))
                             .transpose()
                         })();
                         ready(opened.map_err(|error| format!("{error:#}")))
@@ -236,8 +256,11 @@ impl TerminalApp {
                     return;
                 };
                 match result {
-                    Ok(Some(report)) => {
-                        panel.set_report(report);
+                    Ok(Some(loaded)) => {
+                        panel.set_report(loaded.report);
+                        if let Some(outcome) = loaded.outcome {
+                            panel.policy.set_outcome(outcome);
+                        }
                     }
                     Ok(None) => self.close_saved_folder_comparison(),
                     Err(error) => panel.report = Some(Err(error)),

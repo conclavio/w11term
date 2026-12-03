@@ -360,7 +360,7 @@ impl Panel {
                             |file| write_policy(criteria.clone(), file).map_err(Into::into),
                         )
                         .map(|file| {
-                            file.map(|file| Arc::new(policy::Selection { file, criteria }))
+                            file.map(|file| Arc::new(policy::Selection::new(&file, criteria)))
                         });
                         ready(saved.map_err(|error| format!("{error:#}")))
                     },

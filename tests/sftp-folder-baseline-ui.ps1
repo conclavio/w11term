@@ -171,13 +171,14 @@ try {
         }
         if ($expected.Status -ceq 'passed') {
             $document = [IO.File]::ReadAllText($evidence) | ConvertFrom-Json
-            if ($document.schema_version -ne 2 -or
+            if ($document.schema_version -ne 3 -or $document.deployment_policy.name -cne 'passed policy.json' -or
+                ($document.deployment_policy.criteria.require_matching_sha256 -join ',') -cne 'keep.txt' -or
                 ($document.inventory_scope.path_prefixes -join ',') -cne 'keep.txt' -or
                 $document.counts.reference_only -ne 0 -or @($document.file_verifications).Count -ne 1 -or
                 $document.file_verifications[0].path -cne 'keep.txt') {
                 throw 'Evidence should only include metadata and hashes from the scanned policy scope'
             }
-            $offline = & $Cli check-sftp-folder-comparison $evidence --policy $policy | ConvertFrom-Json
+            $offline = & $Cli check-sftp-folder-comparison $evidence | ConvertFrom-Json
             if ($LASTEXITCODE -ne 0 -or $offline.status -cne $live.result.check.status -or
                 $offline.required_sha256.'keep.txt' -cne 'match') {
                 throw 'The saved evidence should replay the live check result'
@@ -284,14 +285,27 @@ try {
     $null = Wait-Until 'the native evidence has been saved' {
         (Get-NativeTextLabels) -like 'Saved deployment evidence to *native checked deployment.json'
     }
-    $checked = & $Cli check-sftp-folder-comparison $uiEvidence --policy $editedPolicy | ConvertFrom-Json
+    [IO.File]::Delete($editedPolicy)
+    $checked = & $Cli check-sftp-folder-comparison $uiEvidence | ConvertFrom-Json
     if ($LASTEXITCODE -ne 2 -or !$checked.scope_covered -or $checked.required_sha256.'config.txt' -cne 'mismatch' -or
         ($checked.report_inventory_scope.path_prefixes -join ',') -cne 'config.txt,nested/kept' -or
+        $checked.criteria.max_changed_paths -ne 1 -or
         $checked.current.ssh_destination -cne $destination) {
         throw 'The saved native result should replay with the same scope, destination, and digest outcome'
     }
     Click 'Close deployment check'
     $null = Wait-Until 'close the live policy result' { !(Find-Element 'Close deployment check' $button) }
+    Wait-Focus $current
+    Run-PaletteAfterDialog ('Open saved folder comparison' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Open saved folder comparison'
+    Enter-OpenDialogPath $dialog $uiEvidence
+    $null = Wait-Until 'reopen self-contained deployment evidence' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the viewer automatically applies the recorded policy' {
+        (Get-NativeTextLabels) -like 'Policy exceeded*edited deployment policy.json'
+    }
+    Click 'Close saved report'
+    $null = Wait-Until 'close the recorded policy result' { !(Find-Element 'Close saved report' $button) }
+    Wait-Focus $current
     Invoke-SftpFolderAction ('Compare folder with reference' + [char]0x2026) -Comparison
     $null = Wait-Until 'verification is available for the saved reference' {
         Find-Element 'Verify paired files that have a saved SHA-256 digest.'

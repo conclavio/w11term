@@ -1333,6 +1333,8 @@ Repeat `--require-matching-sha256` for exact file paths that need a recorded SHA
 
 The version 1 `w11term-sftp-folder-comparison-check` JSON includes the sources, criteria, changed paths, paths needing inspection, unobserved include prefixes, and required SHA-256 outcomes. Exit code 0 means the check passed. Exit code 2 means at least one limit or requirement was exceeded. Exit code 1 means the evidence was inconclusive or the command failed. Add `--output-file PATH` to write the JSON to a new file and return its path on standard output.
 
+Deployment evidence with a recorded policy uses that policy when you open the report in Files or run `check-sftp-folder-comparison REPORT` without criteria. Pass `--policy` or inline criteria to apply a different policy to the same capture.
+
 ### Reuse a folder comparison policy
 
 Use **New policy…** in the saved folder comparison or live deployment review to set the changed path limit, included and excluded prefixes, and required SHA-256 checks. **Use displayed sources** adds exact expectations for the recorded roots and SSH destinations. To revise an existing policy, select it and choose **Edit policy…**. **Save policy as…** writes a new file and selects it for the live check or applies it to the saved report.
@@ -1391,9 +1393,9 @@ w11term-cli --pid 12345 check-sftp-deployment --reference-file .\known-good.w11f
 
 The command binds the read to the current pane's authenticated connection. Pass `--current-connection-generation` from `inspect` to require that generation. The metadata scan follows the policy's path prefixes and skips excluded subtrees. With no path filters it scans the full inventory. It hashes only stored baseline paths within the policy scope. If a required digest was omitted from the baseline, the check reports missing evidence or a known missing or retyped file.
 
-Scoped comparison reports use schema version 2 and record the scanned include and exclude prefixes in `inventory_scope`. When checking saved evidence, `scope_covered` reports whether it covers the requested policy. A request that extends beyond the saved scope is inconclusive unless the observed evidence already proves a violation. Full comparison reports still use schema version 1.
+Deployment evidence uses schema version 3 and includes the policy filename and criteria in `deployment_policy`. Scoped scans also record the scanned include and exclude prefixes in `inventory_scope`. When checking saved evidence, `scope_covered` reports whether it covers the requested policy. A request that extends beyond the saved scope is inconclusive unless the observed evidence already proves a violation. The viewer and CLI still accept schema 1 full comparison reports and schema 2 scoped reports.
 
-The reply includes the regular policy result in `result.check`. Exit code 0 means the policy passed, 2 means a violation, and 1 means inconclusive evidence or a capture error. With `--report-file`, a completed capture publishes a new comparison JSON file even when the policy fails. Reopen that file in Files or pass it to `check-sftp-folder-comparison --policy` to replay the result.
+The reply includes the regular policy result in `result.check`. Exit code 0 means the policy passed, 2 means a violation, and 1 means inconclusive evidence or a capture error. With `--report-file`, a completed capture publishes a new comparison JSON file even when the policy fails. Reopen that file in Files or pass it to `check-sftp-folder-comparison` to replay the result from the evidence alone.
 
 Direct pipe clients use `"verb":"check-sftp-deployment"` with absolute Windows paths in `reference_file`, `policy_file`, and optional `report_file`. The `current` selection accepts `pane`, canonical absolute remote `path`, and optional `connection_generation`. Use `timeout_seconds` for the shared SFTP timeout.
 

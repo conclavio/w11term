@@ -14,6 +14,46 @@ const FORMAT: &str = "w11term-sftp-folder-check-policy";
 const VERSION: u32 = 1;
 const MAX_POLICY_BYTES: u64 = 1024 * 1024;
 
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeploymentPolicy {
+    name: String,
+    pub criteria: Criteria,
+}
+
+impl DeploymentPolicy {
+    pub fn new(file: &Path, criteria: Criteria) -> Self {
+        let name = file
+            .file_name()
+            .map(|name| name.to_string_lossy())
+            .filter(|name| valid_policy_name(name))
+            .map(|name| name.into_owned())
+            .unwrap_or_else(|| "Recorded policy".into());
+        Self { name, criteria }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(in crate::sftp) fn validate(&self) -> Result<()> {
+        ensure!(
+            valid_policy_name(&self.name),
+            "Invalid recorded policy name"
+        );
+        encode_policy(&self.criteria).context("Invalid recorded folder policy")?;
+        Ok(())
+    }
+}
+
+fn valid_policy_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 4096
+        && !matches!(name, "." | "..")
+        && !name.contains(['/', '\\', ':'])
+        && !name.chars().any(char::is_control)
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SourcePolicy {
@@ -84,10 +124,10 @@ impl Criteria {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Policy {
+struct Policy<T = Criteria> {
     format: String,
     schema_version: u32,
-    criteria: Criteria,
+    criteria: T,
 }
 
 pub fn open_policy(path: &Path) -> Result<Criteria> {
@@ -123,6 +163,10 @@ pub fn open_policy(path: &Path) -> Result<Criteria> {
 }
 
 pub fn write_policy(criteria: Criteria, output: &mut dyn Write) -> io::Result<()> {
+    output.write_all(&encode_policy(&criteria)?)
+}
+
+fn encode_policy(criteria: &Criteria) -> io::Result<Vec<u8>> {
     criteria.validate().map_err(io::Error::other)?;
     let policy = Policy {
         format: FORMAT.into(),
@@ -137,7 +181,7 @@ pub fn write_policy(criteria: Criteria, output: &mut dyn Write) -> io::Result<()
             "Folder check policy exceeds 1 MiB",
         ));
     }
-    output.write_all(&bytes)
+    Ok(bytes)
 }
 
 #[cfg(test)]

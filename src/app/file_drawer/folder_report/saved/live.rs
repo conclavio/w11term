@@ -206,7 +206,7 @@ impl Panel {
                         let selected =
                             file_picker::pick(owner, file_picker::Purpose::OpenFolderCheckPolicy)
                                 .and_then(|file| {
-                                    file.map(|file| Selection::open(file.path).map(Arc::new))
+                                    file.map(|file| policy::select_policy(&file.path).map(Arc::new))
                                         .transpose()
                                 });
                         ready(selected.map_err(|error| format!("{error:#}")))
@@ -240,12 +240,13 @@ impl Panel {
                             let runtime = tokio::runtime::Builder::new_current_thread()
                                 .enable_time()
                                 .build()?;
-                            let report = runtime.block_on(registry.capture_sftp_deployment(
+                            let mut report = runtime.block_on(registry.capture_sftp_deployment(
                                 reference,
                                 &policy.criteria,
                                 current,
                                 cancel,
                             ))?;
+                            report.deployment_policy = Some(policy.as_ref().clone());
                             let outcome = policy::Outcome::evaluate(&report, policy);
                             Ok(Arc::new(Completed {
                                 report: Arc::new(report),

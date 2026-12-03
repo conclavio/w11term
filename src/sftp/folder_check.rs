@@ -10,7 +10,7 @@ use std::{
 };
 
 mod policy;
-pub use policy::{Criteria, SourcePolicy, open_policy, write_policy};
+pub use policy::{Criteria, DeploymentPolicy, SourcePolicy, open_policy, write_policy};
 
 #[derive(Default)]
 struct Evidence<'a> {
