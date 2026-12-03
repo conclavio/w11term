@@ -1,11 +1,20 @@
 use super::*;
+use crate::app::text_diff::write_file_changes;
 use std::io::{BufWriter, Write};
 
 pub(super) fn save(
     owner: usize,
     write: impl FnOnce(&mut dyn Write) -> Result<()>,
 ) -> Result<Option<PathBuf>> {
-    let Some(file) = file_picker::pick(owner, file_picker::Purpose::SaveEditorComparison)? else {
+    save_as(owner, file_picker::Purpose::SaveEditorComparison, write)
+}
+
+pub(super) fn save_as(
+    owner: usize,
+    purpose: file_picker::Purpose,
+    write: impl FnOnce(&mut dyn Write) -> Result<()>,
+) -> Result<Option<PathBuf>> {
+    let Some(file) = file_picker::pick(owner, purpose)? else {
         return Ok(None);
     };
     w11term::sftp::export_editor_file(&file.path, |output| {
@@ -14,4 +23,19 @@ pub(super) fn save(
         output.flush().context("Flushing the comparison report")
     })?;
     Ok(Some(file.path))
+}
+
+pub(super) fn write_preview_report(
+    mut output: impl Write,
+    before: (&str, &str),
+    after: (&str, &str),
+) -> Result<()> {
+    let (before_label, before_text) = before;
+    let (after_label, after_text) = after;
+    writeln!(
+        output,
+        "SFTP comparison\r\nRemoved lines: {before_label:?}\r\nAdded lines: {after_label:?}\r\n\r"
+    )?;
+    write_file_changes(output, before_text, after_text)?;
+    Ok(())
 }

@@ -27,6 +27,9 @@ pub(super) enum Purpose {
     ImportEditorCopy,
     SaveEditorCopy(String),
     SaveEditorComparison,
+    FileComparisonArchive {
+        save: bool,
+    },
     SshConfig(PathBuf),
     DotfilesBundle(PathBuf),
     DotfileFragment(PathBuf),
@@ -347,6 +350,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::CompareLocalFolder
                 | Purpose::RecoverEditorCopy(_)
                 | Purpose::ImportEditorCopy
+                | Purpose::FileComparisonArchive { save: false }
                 | Purpose::OpenRecording
                 | Purpose::OpenDiagnostic { .. }
                 | Purpose::OpenLogTimelineSources(_)
@@ -1221,6 +1225,25 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
                 options &= !FOS_OVERWRITEPROMPT;
                 options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE | FOS_DONTADDTORECENT;
+                None
+            }
+            Purpose::FileComparisonArchive { save } => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("Saved file comparisons"),
+                    pszSpec: w!("*.w11diff"),
+                }])?;
+                dialog.SetDefaultExtension(w!("w11diff"))?;
+                options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                if save {
+                    dialog.SetTitle(w!("Save reopenable file comparison"))?;
+                    dialog.SetFileName(w!("file-comparison.w11diff"))?;
+                    options &= !FOS_OVERWRITEPROMPT;
+                    options |= FOS_NOTESTFILECREATE;
+                } else {
+                    dialog.SetTitle(w!("Open saved file comparison"))?;
+                    options |= FOS_FILEMUSTEXIST;
+                }
                 None
             }
             Purpose::SaveWindowsZip(suggestion) => {

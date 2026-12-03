@@ -19,20 +19,25 @@ const TEXT: PreviewLimit = PreviewLimit {
 pub fn local_preview_text(path: &Path, cancel: &TransferCancel) -> Result<String> {
     let check_cancel = || check_preview_cancel(Some(cancel), "Text comparison");
     check_cancel()?;
-    let Source::File(file, size) = open_source(path, FILE_READ_DATA, FILE_SHARE_READ)? else {
-        bail!("Choose a regular local text file");
-    };
-    TEXT.check_size(Some(size))?;
-    let mut bytes = Vec::with_capacity(size as usize);
-    file.take(TEXT.bytes + 1)
-        .read_to_end(&mut bytes)
-        .context("reading the selected local text file")?;
+    let bytes = read_local_bytes(path, &TEXT)?;
     check_cancel()?;
+    decode_preview_text(bytes)
+}
+
+pub(super) fn read_local_bytes(path: &Path, limit: &PreviewLimit) -> Result<Vec<u8>> {
+    let Source::File(file, size) = open_source(path, FILE_READ_DATA, FILE_SHARE_READ)? else {
+        bail!("{} requires a regular local file", limit.name);
+    };
+    limit.check_size(Some(size))?;
+    let mut bytes = Vec::with_capacity(size as usize);
+    file.take(limit.bytes + 1)
+        .read_to_end(&mut bytes)
+        .context("reading the selected local file")?;
     ensure!(
         bytes.len() as u64 == size,
         "The local file changed while reading"
     );
-    decode_preview_text(bytes)
+    Ok(bytes)
 }
 
 fn decode_preview_text(bytes: Vec<u8>) -> Result<String> {

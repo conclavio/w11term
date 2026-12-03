@@ -26,6 +26,8 @@ use tokio::{
 };
 
 mod atomic_upload;
+mod comparison_archive;
+pub use comparison_archive::ComparisonArchive;
 mod directory;
 mod dotfiles;
 mod utilities;

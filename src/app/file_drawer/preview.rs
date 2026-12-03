@@ -1,14 +1,14 @@
 use super::*;
 use crate::app::{
     log_text::TimestampFormat,
-    text_diff::{Difference, Edit, write_file_changes},
+    text_diff::{Difference, Edit},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::borrow::Cow;
 use std::cell::{Ref, RefCell};
 use std::fmt::Write as _;
 use std::sync::Weak;
-use w11term::sftp::{FileTail, FileTextMatch, PermissionReview};
+use w11term::sftp::{ComparisonArchive, FileTail, FileTextMatch, PermissionReview};
 
 const TAIL_POLL_MS: u32 = 1000;
 
@@ -280,8 +280,14 @@ pub enum ComparisonOutput {
 
 #[derive(Clone)]
 pub enum ExportAction {
-    Save(u64),
+    Save(u64, ExportKind),
     Finished(u64, Result<Option<PathBuf>, String>),
+}
+
+#[derive(Clone, Copy)]
+pub enum ExportKind {
+    TextReport,
+    Archive,
 }
 
 impl Drop for Comparison {
@@ -669,36 +675,43 @@ impl EntryPreview {
                     let export: View =
                         if matches!(comparison.result, Some(Ok(ComparisonOutput::Text(_)))) {
                             let id = comparison.id;
-                            Button::new()
-                                .is_enabled(!picking && !comparison.saving)
-                                .on_click(context.callback(move |_| {
-                                    Message::Files(FileAction::PreviewComparisonExport(
-                                        pane,
-                                        generation,
-                                        serial,
-                                        ExportAction::Save(id),
-                                    ))
-                                }))
-                                .content("Save full differences…")
+                            let save = |label, kind| {
+                                Button::new()
+                                    .is_enabled(!picking && !comparison.saving)
+                                    .on_click(context.callback(move |_| {
+                                        Message::Files(FileAction::PreviewComparisonExport(
+                                            pane,
+                                            generation,
+                                            serial,
+                                            ExportAction::Save(id, kind),
+                                        ))
+                                    }))
+                                    .content(label)
+                            };
+                            StackPanel::new()
+                                .orientation(Orientation::Horizontal)
+                                .spacing(6.0)
+                                .children((
+                                    save("Save full differences…", ExportKind::TextReport),
+                                    save("Save reopenable comparison…", ExportKind::Archive),
+                                ))
                         } else {
                             View::empty()
                         };
                     fields.push(KeyedView::new(
                         "comparison-actions",
-                        StackPanel::new()
-                            .orientation(Orientation::Horizontal)
-                            .spacing(6.0)
-                            .children((
-                                Button::new()
-                                    .is_enabled(!picking)
-                                    .on_click(context.callback(move |_| {
-                                        Message::Files(FileAction::DismissComparison(
-                                            pane, generation, serial,
-                                        ))
-                                    }))
-                                    .content("Return to preview"),
-                                export,
-                            )),
+                        StackPanel::new().spacing(6.0).children((
+                            Button::new()
+                                .horizontal_alignment(HorizontalAlignment::Left)
+                                .is_enabled(!picking)
+                                .on_click(context.callback(move |_| {
+                                    Message::Files(FileAction::DismissComparison(
+                                        pane, generation, serial,
+                                    ))
+                                }))
+                                .content("Return to preview"),
+                            export,
+                        )),
                     ));
                 }
                 if let Some(tail) = &self.tail {
@@ -2230,6 +2243,7 @@ impl FileDrawer {
         pane: u64,
         serial: u64,
         id: u64,
+        kind: ExportKind,
         context: &ComponentContext<TerminalApp>,
     ) {
         if self.picking.is_some() {
@@ -2269,13 +2283,29 @@ impl FileDrawer {
         };
         context.spawn_background_with_rejection(
             move |_| {
-                let save = owner.context("The window is unavailable").and_then(|owner| {
-                    comparison_export::save(owner, |output| {
-                        writeln!(output, "SFTP comparison\r\nRemoved lines: {before:?}\r\nAdded lines: {after:?}\r\n\r")?;
-                        write_file_changes(output, &text.before, &text.after)?;
-                        Ok(())
-                    })
-                });
+                let save =
+                    owner
+                        .context("The window is unavailable")
+                        .and_then(|owner| match kind {
+                            ExportKind::TextReport => comparison_export::save(owner, |output| {
+                                comparison_export::write_preview_report(
+                                    output,
+                                    (&before, &text.before),
+                                    (&after, &text.after),
+                                )
+                            }),
+                            ExportKind::Archive => {
+                                let archive = ComparisonArchive::new(
+                                    (before, text.before.to_string()),
+                                    (after, text.after.clone()),
+                                )?;
+                                comparison_export::save_as(
+                                    owner,
+                                    file_picker::Purpose::FileComparisonArchive { save: true },
+                                    |output| archive.write(output),
+                                )
+                            }
+                        });
                 ready(save.map_err(|error| format!("{error:#}")))
             },
             ready(Err("The comparison writer is unavailable.".into())),

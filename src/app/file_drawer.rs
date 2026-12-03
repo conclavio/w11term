@@ -20,6 +20,7 @@ use w11term::sftp::{
 };
 
 mod bookmarks;
+pub(super) mod comparison_archive;
 mod comparison_export;
 mod destination;
 mod downloads;
@@ -4397,8 +4398,8 @@ impl TerminalApp {
                 PreviewComparisonExport(_, generation, serial, action) => {
                     if generation == files.generation {
                         match action {
-                            preview::ExportAction::Save(id) if may_open_dialog => {
-                                files.save_preview_comparison(pane, serial, id, context);
+                            preview::ExportAction::Save(id, kind) if may_open_dialog => {
+                                files.save_preview_comparison(pane, serial, id, kind, context);
                             }
                             preview::ExportAction::Finished(id, result) => {
                                 files.finish_preview_comparison_export(serial, id, result);

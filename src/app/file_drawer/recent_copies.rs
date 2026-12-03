@@ -1436,8 +1436,9 @@ impl TerminalApp {
         tab.files.can_show_recent_copies().then_some(origin)
     }
 
-    pub(in crate::app) fn can_show_offline_sftp_copies(&self) -> bool {
+    pub(in crate::app) fn can_show_offline_file_dialog(&self) -> bool {
         self.offline_copies.is_none()
+            && self.saved_file_comparison.is_none()
             && self.title_editor.is_none()
             && self.disconnect_review.is_none()
             && !self.clipboard.is_open()
@@ -1456,7 +1457,7 @@ impl TerminalApp {
     ) {
         match action {
             Action::Show => {
-                if self.can_show_offline_sftp_copies() {
+                if self.can_show_offline_file_dialog() {
                     self.keyboard.set_modal(true);
                     show_panel(
                         &mut self.offline_copies,

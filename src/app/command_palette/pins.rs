@@ -49,6 +49,7 @@ impl Row {
             },
             CommandId::FindSavedSftpCopies(_) => "find_saved_sftp_copies",
             CommandId::RecoverOfflineSftpCopies => "recover_offline_sftp_copies",
+            CommandId::OpenSavedFileComparison => "open_saved_file_comparison",
             CommandId::FindSavedSftpSearch(_) => "find_saved_sftp_search",
             CommandId::FindSavedManuals => "find_saved_manuals",
             CommandId::FindSavedDiagnostics => "find_saved_diagnostics",
