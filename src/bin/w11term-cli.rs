@@ -31,6 +31,8 @@ mod offline;
 mod packet_capture;
 #[path = "w11term-cli/sftp.rs"]
 mod sftp_args;
+#[path = "w11term-cli/sftp_folder_capture.rs"]
+mod sftp_folder_capture;
 #[path = "w11term-cli/sftp_folder_check.rs"]
 mod sftp_folder_check;
 #[path = "w11term-cli/syscall_capture.rs"]
@@ -169,6 +171,17 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                     "open-diagnostic accepts --pid before the command"
                 );
                 return Ok(Invocation::new(pid, diagnostics::parse(args)?));
+            }
+            sftp_folder_capture::VERB if verb.is_none() => {
+                ensure!(
+                    pane.is_none()
+                        && payload.is_none()
+                        && path.is_none()
+                        && !no_paste
+                        && connection_generation.is_none(),
+                    "compare-sftp-folders accepts --pid before the command"
+                );
+                return Ok(Invocation::new(pid, sftp_folder_capture::parse(args)?));
             }
             log_capture::VERB
             | log_capture::OOM_VERB
@@ -443,6 +456,7 @@ async fn main() -> ExitCode {
         println!("{}", health::oom_bundle::COMPARE_HELP);
         println!("{}", health::descriptor::HELP);
         println!("{}", health::process_storage_history::HELP);
+        println!("{}", sftp_folder_capture::HELP);
         println!("{}", sftp_folder_check::HELP);
         println!("{}", triage::COMPARE_HELP);
         println!("{}", triage::CHECK_HELP);
@@ -515,6 +529,10 @@ async fn main() -> ExitCode {
     }
     if args == ["open-diagnostic", "--help"] || args == ["open-diagnostic", "-h"] {
         println!("{}", diagnostics::HELP);
+        return ExitCode::SUCCESS;
+    }
+    if args == [sftp_folder_capture::VERB, "--help"] || args == [sftp_folder_capture::VERB, "-h"] {
+        println!("{}", sftp_folder_capture::HELP);
         return ExitCode::SUCCESS;
     }
     if args == [log_capture::OOM_VERB, "--help"] || args == [log_capture::OOM_VERB, "-h"] {

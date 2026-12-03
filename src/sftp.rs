@@ -59,6 +59,7 @@ pub use file_tail::FileTail;
 pub use log_snapshot::{LogChange, LogOutput, LogReport, LogVersion};
 mod find;
 mod folder_comparison;
+pub(crate) use folder_comparison::{CapturedFolderSide, compare as compare_folder_inventories};
 pub use folder_comparison::{
     ComparedFolderText, ComparedRemoteContent, FILE_VERIFICATION_LIMIT, FolderChange,
     FolderComparison, FolderComparisonReport, FolderDifference, FolderEntry, FolderFileCheck,
@@ -491,6 +492,11 @@ pub enum Operation {
     InventoryFolder {
         path: String,
         reference: Option<Arc<FolderInventory>>,
+    },
+    #[serde(skip)]
+    CaptureFolderComparisonSide {
+        path: String,
+        sha256_paths: Arc<[String]>,
     },
     #[serde(skip)]
     RevealComparedEntry {
@@ -1005,7 +1011,8 @@ pub(crate) async fn run(
                 Operation::MeasureFolder { .. } => {
                     Some("Missing SSH connection for folder contents")
                 }
-                Operation::InventoryFolder { .. } => {
+                Operation::InventoryFolder { .. }
+                | Operation::CaptureFolderComparisonSide { .. } => {
                     Some("Missing SSH connection for folder comparison")
                 }
                 Operation::RevealComparedEntry { .. } => {
@@ -1207,7 +1214,8 @@ pub(crate) async fn run(
                 }
                 Operation::Find { .. } => JobStage::Checking("Filename search did not finish"),
                 Operation::MeasureFolder { .. } => JobStage::Checking("Folder scan did not finish"),
-                Operation::InventoryFolder { .. } => {
+                Operation::InventoryFolder { .. }
+                | Operation::CaptureFolderComparisonSide { .. } => {
                     JobStage::Checking("Folder comparison scan did not finish")
                 }
                 Operation::RevealComparedEntry { .. } => {
@@ -2079,6 +2087,10 @@ impl Engine {
                     serde_json::to_value(current)?
                 }
             }
+            CaptureFolderComparisonSide { path, sha256_paths } => serde_json::to_value(
+                self.capture_folder_comparison_side(&path, &sha256_paths, cancel)
+                    .await?,
+            )?,
             RevealComparedEntry { path, expected } => {
                 self.reveal_compared_entry(&path, expected, cancel).await?
             }

@@ -1317,7 +1317,7 @@ Direct pipe clients send
 
 ### Check a saved SFTP folder comparison
 
-Export a folder comparison with **Save comparison as JSON…** in Files. Run a check against that file from Windows PowerShell or another shell. The command reads the captured report offline.
+Export a folder comparison with **Save comparison as JSON…** in Files or capture one with [`compare-sftp-folders`](#capture-a-live-sftp-folder-comparison). Run a check against that file from Windows PowerShell or another shell. The command reads the captured report offline.
 
 ```powershell
 w11term-cli check-sftp-folder-comparison .\comparison.json --path-prefix config --exclude-path-prefix config/generated --require-matching-sha256 config/service.toml
@@ -1330,6 +1330,21 @@ Repeat `--path-prefix` to include several paths or subtrees and `--exclude-path-
 Repeat `--require-matching-sha256` for exact file paths that need a recorded SHA-256 match. A missing check is inconclusive, even when the metadata matches. A reported mismatch exceeds the requirement independently of the path budget.
 
 The version 1 `w11term-sftp-folder-comparison-check` JSON includes the sources, criteria, changed paths, paths needing inspection, unobserved include prefixes, and required SHA-256 outcomes. Exit code 0 means the check passed. Exit code 2 means at least one limit or requirement was exceeded. Exit code 1 means the evidence was inconclusive or the command failed. Add `--output-file PATH` to write the JSON to a new file and return its path on standard output.
+
+### Capture a live SFTP folder comparison
+
+Use two folders on open SSH panes in the same w11term process. The panes can be in the background or use the same connection. Use `sftp realpath` on each pane to find the canonical absolute remote paths.
+
+```powershell
+w11term-cli --pid 12345 compare-sftp-folders --reference-pane 7 --reference-root /opt/releases/before --current-pane 9 --current-root /opt/releases/current --verify-sha256 config/service.toml --output-file .\comparison.json
+w11term-cli check-sftp-folder-comparison .\comparison.json --require-matching-sha256 config/service.toml
+```
+
+The capture reads each inventory on its original authenticated SFTP connection and leaves the terminal focus alone. Pass `--reference-connection-generation` or `--current-connection-generation` to require an exact generation from `inspect`. Otherwise the command captures both generations when it starts.
+
+Repeat `--verify-sha256` for exact relative paths with `/` separators. Each must be a regular file on both sides and fit the 32 MiB per-file limit. The report records both digests even if they differ. Missing files, changed metadata during verification, incomplete scans, and connection failures abort the capture. Both remote scans and all hash reads share the `--timeout` budget of 1 to 3600 seconds, which defaults to 600.
+
+The command saves a new version 1 folder comparison JSON file and returns `result.report_path`, the two captured sources and generations, and the number of digest checks. Open the file with **Open saved folder comparison…** or evaluate it with the offline checker. Direct pipe clients use `"verb":"compare-sftp-folders"` with `reference` and `current` objects containing `pane`, `path`, and optional `connection_generation`. Pass the absolute Windows path as `output_file`, the relative paths as `sha256_paths`, and the optional deadline as `timeout_seconds`.
 
 ### Preview and apply SSH dotfiles
 

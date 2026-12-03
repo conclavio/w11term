@@ -94,6 +94,18 @@ impl Engine {
         cancel: Option<&TransferCancel>,
         require_canonical_parent: bool,
     ) -> Result<Value> {
+        self.remote_sha256_with_expected(path, max_bytes, cancel, require_canonical_parent, None)
+            .await
+    }
+
+    pub(super) async fn remote_sha256_with_expected(
+        &self,
+        path: &str,
+        max_bytes: Option<u64>,
+        cancel: Option<&TransferCancel>,
+        require_canonical_parent: bool,
+        expected: Option<FolderEntry>,
+    ) -> Result<Value> {
         ensure!(
             !path.contains('\0')
                 && !matches!(path.rsplit('/').next(), None | Some("" | "." | "..")),
@@ -108,6 +120,15 @@ impl Engine {
         };
         check_cancel()?;
         let initial = self.checksum_entry(path, require_canonical_parent).await?;
+        if let Some(expected) = expected {
+            ensure!(
+                expected.size.is_none_or(|size| initial.size == Some(size))
+                    && expected
+                        .mtime
+                        .is_none_or(|mtime| initial.mtime == Some(mtime)),
+                "Remote file metadata changed after the folder scan"
+            );
+        }
         let limit = max_bytes.map(|bytes| (bytes, "the SHA-256 byte limit"));
         if let Some((max, reason)) = limit {
             ensure!(

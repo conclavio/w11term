@@ -6338,9 +6338,11 @@ async fn native_sftp_window_folder_comparison_reads_each_original_connection() {
                 .collect::<Vec<_>>(),
             [
                 "OPEN /shell directory/config.txt",
-                "OPEN /shell directory/config.txt"
+                "OPEN /shell directory/config.txt",
+                "OPEN /shell directory/config.txt",
+                "OPEN /shell directory/stable.txt",
             ],
-            "only the text and SHA-256 requests read a file on each SSH peer",
+            "the GUI and CLI opened only the selected files on each SSH peer",
         );
         assert_eq!(channels.load(Ordering::Relaxed), 2);
         server.abort();

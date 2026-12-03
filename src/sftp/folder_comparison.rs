@@ -76,6 +76,12 @@ pub struct FolderInventory {
     pub saved_source: Option<FolderReferenceSource>,
 }
 
+#[derive(Deserialize, Serialize)]
+pub(crate) struct CapturedFolderSide {
+    pub inventory: FolderInventory,
+    pub sha256: BTreeMap<String, String>,
+}
+
 #[derive(Default)]
 pub(super) struct InventoryBuilder {
     entries: BTreeMap<String, FolderEntry>,
@@ -232,7 +238,7 @@ impl Engine {
     }
 }
 
-pub(super) fn compare(reference: &FolderInventory, current: FolderInventory) -> FolderComparison {
+pub(crate) fn compare(reference: &FolderInventory, current: FolderInventory) -> FolderComparison {
     let mut report = FolderComparison {
         reference_root: reference.root.clone(),
         reference_origin: reference.origin,

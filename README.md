@@ -605,7 +605,7 @@ Use **Save folder reference…** under **Compare folders** to keep a metadata ba
 
 Choose **Save comparison as JSON…** to write the captured report to a file. The versioned report includes the SSH account and endpoint, both folder paths and their origins, the comparison totals, every difference, and files with matching metadata in path order regardless of the current filters. File sizes are in bytes and modification times are Unix seconds. A missing side or unavailable metadata is represented by JSON `null`. Use **Open saved folder comparison…** in the command palette to browse the saved differences, matching files, and recorded SHA-256 checks offline. Older reports can still be opened with their saved differences and checks.
 
-Use `w11term-cli check-sftp-folder-comparison REPORT` in scripts to enforce a changed-path budget or require recorded SHA-256 matches for selected files. The command evaluates the saved evidence offline. [Folder comparison checks](CONTROL.md#check-a-saved-sftp-folder-comparison)
+Use `w11term-cli compare-sftp-folders` to capture a report from two open SSH panes and optionally hash selected files on both sides. Use `check-sftp-folder-comparison REPORT` offline to enforce a changed-path budget or require recorded SHA-256 matches. [Scripted folder comparisons](CONTROL.md#capture-a-live-sftp-folder-comparison)
 
 Choose **Show in drawer** beside a difference with a current remote entry to open its containing folder and select it. The drawer selects symbolic links themselves. If the entry is gone or its type or containing path has changed, the comparison stays open so you can scan again. When the action opens a subfolder, **Back** returns to the folder you compared.
 

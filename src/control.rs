@@ -36,6 +36,7 @@ mod find;
 mod registry;
 pub(crate) mod security;
 pub use security::is_elevated;
+mod sftp_folder_comparison;
 mod sftp_transfers;
 mod ssh_groups;
 mod triage;
@@ -48,6 +49,7 @@ pub use crate::ssh::triage::syscall_capture::{SyscallFilter, SyscallOptions};
 pub use command_history::{CommandOutputFile, CommandStatus};
 pub use registry::{PaneTransfer, Registry, WindowId, native_window_matches};
 use security::PipeSecurity;
+pub use sftp_folder_comparison::SftpFolderSelection;
 pub use sftp_transfers::{SftpCancelState, SftpTransferStatus};
 
 pub const VERSION: u32 = 1;
@@ -410,6 +412,15 @@ pub enum Request {
         #[serde(default = "sftp_default_timeout")]
         timeout_seconds: u64,
         operation: crate::sftp::Operation,
+    },
+    CompareSftpFolders {
+        reference: SftpFolderSelection,
+        current: SftpFolderSelection,
+        #[serde(default)]
+        sha256_paths: Vec<String>,
+        #[serde(default = "sftp_default_timeout")]
+        timeout_seconds: u64,
+        output_file: PathBuf,
     },
     ListSftpTransfers {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2046,6 +2057,22 @@ impl Registry {
                     .map_err(anyhow::Error::msg)?;
                 Ok(json!({"pane":pane,"sftp":result}))
             }
+            Request::CompareSftpFolders {
+                reference,
+                current,
+                sha256_paths,
+                timeout_seconds,
+                output_file,
+            } => {
+                self.compare_sftp_folders(
+                    reference,
+                    current,
+                    sha256_paths,
+                    timeout_seconds,
+                    output_file,
+                )
+                .await
+            }
             Request::ListSftpTransfers { pane } => self.list_sftp_transfers(pane).await,
             Request::CancelSftpTransfer { transfer_id } => {
                 let (reply, response) = oneshot::channel();
@@ -3402,6 +3429,9 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
                 crate::ssh::triage::cpu_profile::CONTROL_TIMEOUT_SECONDS
             }
             Request::Sftp {
+                timeout_seconds, ..
+            }
+            | Request::CompareSftpFolders {
                 timeout_seconds, ..
             } => (*timeout_seconds).clamp(1, 3600) + 5,
             Request::WaitForText {

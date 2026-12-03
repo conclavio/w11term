@@ -68,6 +68,31 @@ fn compared_remote_path(root: &str, relative: &str) -> Result<String> {
 }
 
 impl Engine {
+    pub(in crate::sftp) async fn capture_folder_comparison_side(
+        &self,
+        root: &str,
+        sha256_paths: &[String],
+        cancel: Option<&TransferCancel>,
+    ) -> Result<CapturedFolderSide> {
+        let inventory = self.inventory_folder(root, cancel, None).await?;
+        let mut sha256 = BTreeMap::new();
+        for relative in sha256_paths {
+            let expected = inventory
+                .entries
+                .get(relative)
+                .filter(|entry| entry.is_file())
+                .with_context(|| {
+                    format!("No regular file at {relative:?} in the captured folder")
+                })?;
+            let digest = self
+                .folder_file_digest(root, relative, cancel, Some(*expected))
+                .await
+                .with_context(|| format!("Could not verify SHA-256 of {relative:?}"))?;
+            sha256.insert(relative.clone(), digest);
+        }
+        Ok(CapturedFolderSide { inventory, sha256 })
+    }
+
     pub(in crate::sftp) async fn read_compared_remote_content(
         &self,
         root: &str,
@@ -84,7 +109,9 @@ impl Engine {
                 let path = compared_remote_path(root, relative)?;
                 self.read_scoped_preview_text(&path, cancel).await
             }
-            ComparedRemoteContent::Sha256 => self.folder_file_digest(root, relative, cancel).await,
+            ComparedRemoteContent::Sha256 => {
+                self.folder_file_digest(root, relative, cancel, None).await
+            }
         }
     }
 
@@ -93,10 +120,17 @@ impl Engine {
         root: &str,
         relative: &str,
         cancel: Option<&TransferCancel>,
+        expected: Option<FolderEntry>,
     ) -> Result<String> {
         let path = compared_remote_path(root, relative)?;
         let reply = self
-            .remote_sha256(&path, Some(FILE_VERIFICATION_LIMIT), cancel, true)
+            .remote_sha256_with_expected(
+                &path,
+                Some(FILE_VERIFICATION_LIMIT),
+                cancel,
+                true,
+                expected,
+            )
             .await?;
         reply["sha256"]
             .as_str()
@@ -118,7 +152,7 @@ impl Engine {
         );
         let reference_sha256 = match reference_origin {
             FolderOrigin::Remote => {
-                self.folder_file_digest(reference_root, relative, cancel)
+                self.folder_file_digest(reference_root, relative, cancel, None)
                     .await
             }
             FolderOrigin::Windows => {
@@ -134,7 +168,7 @@ impl Engine {
         }
         .context("Could not hash the reference file")?;
         let current_sha256 = self
-            .folder_file_digest(current_root, relative, cancel)
+            .folder_file_digest(current_root, relative, cancel, None)
             .await
             .context("Could not hash the current remote file")?;
         Ok(VerifiedFolderFile {
