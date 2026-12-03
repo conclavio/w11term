@@ -541,9 +541,21 @@ Use **Filter saved file paths** to search the loaded index, including entries be
 
 From a connected SSH pane, choose **Find saved SFTP copies…** in the command palette to open the picker before browsing any remote directory. The path filter is ready for typing when the picker opens.
 
+Choose **Recover SFTP copies offline…** in the command palette to search indexed working copies after a restart, including from a local PowerShell pane. Search by remote path or saved SSH destination, then review a version, reopen it in VS Code, or export it with **Save as…**. Older indexed copies with no saved host identity appear under **Unknown SSH destination**. Opening the connected picker for that destination supplies the identity for future offline searches.
+
 If the remote file was removed, renamed, or has become unreadable, choose **Local copies…** beside that file. Pick a saved version by its Windows-local modification time and size to see its changes against the SSH file captured at handoff. The review supports UTF-8 files up to 256 KiB and shows changes to the BOM and line endings.
 
+When several versions exist, use **Compare against** to choose a different saved copy as the baseline. Removed lines come from that baseline and added lines come from the selected version. Switch back to **Original SSH file** to see the changes since handoff. This comparison is also available in offline recovery.
+
+Choose **Merge these copies…** when both were made from the same captured SSH original. Independent line edits combine automatically. For overlaps, choose the selected or comparison copy for each conflict and review the result. **Save merged copy** creates a third working copy in the library, using the original file's BOM and line-ending format. Both source copies stay available.
+
+Choose **Edit copy…** to make a change in w11term, including in offline recovery. **Save as new copy** adds another version to the library and opens its review. The editor preserves the selected copy's UTF-8 BOM and line endings and asks before discarding unsaved edits from the picker.
+
+Choose **Name version…** to give a saved copy a name such as “Before deploy.” The name appears beside its timestamp and size in the local library and the comparison chooser. Save a blank name to clear it. Enable **Named versions** in the saved-copy picker to search by version name, remote path, or SSH destination. Choose **Review version…** to open the exact copy.
+
 Choose **Open in VS Code** or **Save as…** from the selected version. Export copies the exact saved bytes to a new Windows file, keeps existing destinations intact, and applies the same Windows security marking as an SFTP download. The local review, open, and export actions work when the original remote file is unavailable.
+
+Choose **Review on SSH…** from the connected picker to compare the selected snapshot with that file's current SSH contents. If the file changed since handoff, independent edits merge against the captured original and overlaps open the conflict resolver. **Upload reviewed changes** checks the live file again before replacing it.
 
 Choose **Restore to SSH…** and confirm the original directory, type another destination, or use **Browse folders…**. Select **Open restore draft** to review the saved UTF-8 snapshot and enter a filename. **Create file** writes it over the current authenticated connection and requires a free filename. When the saved baseline is missing, the restore editor still shows the full saved text.
 

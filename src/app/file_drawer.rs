@@ -35,7 +35,7 @@ mod markdown;
 mod options;
 mod preview;
 mod properties;
-mod recent_copies;
+pub(super) mod recent_copies;
 mod rename_batch;
 mod sort;
 mod text_draft;
@@ -1309,16 +1309,19 @@ impl FileDrawer {
             || self.editor.as_ref().is_some_and(editor::Editor::is_open)
     }
 
-    pub(super) fn entry_dialog_key(&self) -> &'static str {
+    pub(super) fn entry_dialog_key(&self) -> String {
+        if let Some(recent) = &self.recent_copies {
+            return recent.dialog_key("sftp-name-editor");
+        }
         if self
             .dialog
             .as_ref()
             .is_some_and(|dialog| matches!(dialog.action, EditAction::RestoreCopy(_)))
         {
             // The primary button closes the chooser before the editor opens.
-            "sftp-restore-destination"
+            "sftp-restore-destination".into()
         } else {
-            "sftp-name-editor"
+            "sftp-name-editor".into()
         }
     }
 
@@ -1778,7 +1781,7 @@ impl FileDrawer {
             return Some(editor.dialog(pane, self.generation, context));
         }
         if let Some(recent) = &self.recent_copies {
-            return Some(recent.dialog(pane, self.generation, context));
+            return Some(recent.dialog(recent_copies::connected(pane, self.generation), context));
         }
         if let Some(preview) = &self.preview {
             return Some(preview.dialog(pane, self, ssh, named_profile, context));
@@ -3725,7 +3728,9 @@ impl TerminalApp {
                 | RecentCopies(
                     _,
                     _,
-                    recent_copies::Action::Listed(..) | recent_copies::Action::LocalReady(..)
+                    recent_copies::Action::Listed(..)
+                        | recent_copies::Action::LocalReady(..)
+                        | recent_copies::Action::SshReviewReady(..)
                 )
                 | Markdown(_, _, _, markdown::Action::Parsed(_))
                 | Log(
@@ -4161,6 +4166,13 @@ impl TerminalApp {
                     if may_open_dialog && files.generation == generation {
                         files.start_editor(serial);
                     }
+                }
+                RecentCopies(
+                    _,
+                    generation,
+                    recent_copies::Action::SshReviewReady(ticket, path, update),
+                ) if generation == files.generation => {
+                    files.finish_recent_ssh_review(ticket, &path, update, may_open_dialog, session);
                 }
                 RecentCopies(_, generation, action)
                     if generation == files.generation

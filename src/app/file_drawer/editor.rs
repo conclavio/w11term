@@ -1,13 +1,12 @@
 use super::{
-    text_draft::TextDraft,
+    text_draft::{DraftInput, InputAction, TextDraft},
     vscode::{CopyAction, MergeCandidate},
     *,
 };
 use crate::app::text_diff::{MergePlan, Side};
-use std::cell::OnceCell;
 
-mod conflict;
-use conflict::Resolution;
+pub(super) mod conflict;
+use conflict::{ChoiceAction, Labels, Resolution};
 
 pub(super) struct Editor {
     id: u64,
@@ -24,9 +23,7 @@ pub(super) struct Editor {
     work_pending: Option<EditorWork>,
     sftp_pending: bool,
     status: String,
-    multiline_ready: bool,
-    native_text: Cell<Option<String>>,
-    input: OnceCell<View>,
+    input: DraftInput,
 }
 
 struct EditorWork {
@@ -110,18 +107,14 @@ impl Editor {
                 Mode::Edit
             };
         }
-        self.multiline_ready = false;
-        self.native_text.take();
-        self.input.take();
+        self.input.reset();
     }
 
     fn return_to_edit(&mut self) {
         self.mode = Mode::Edit;
         self.working_copy = None;
         self.status.clear();
-        self.native_text.take();
-        self.multiline_ready = false;
-        self.input.take();
+        self.input.reset();
     }
 
     fn changed_connection_message(&self) -> &'static str {
@@ -166,7 +159,7 @@ impl Editor {
         };
         self.sftp_pending = true;
         self.status = format!("Saving {name}…");
-        self.input.take();
+        self.input.invalidate();
         Ok((
             Save {
                 id: self.id,
@@ -181,7 +174,7 @@ impl Editor {
     pub(super) fn failed(&mut self, error: String) {
         self.status = error;
         self.sftp_pending = false;
-        self.input.take();
+        self.input.invalidate();
     }
 
     fn prepare_refresh(&mut self, generation: u64) -> Result<(Refresh, Operation)> {
@@ -206,7 +199,7 @@ impl Editor {
         let path = entry_path(&self.parent, &self.name)?;
         self.sftp_pending = true;
         self.status = "Reading the current remote file…".into();
-        self.input.take();
+        self.input.invalidate();
         Ok((
             Refresh {
                 id: self.id,
@@ -240,7 +233,7 @@ impl Editor {
         if let Mode::Resolve(resolution) = &mut self.mode {
             self.mode = std::mem::replace(&mut resolution.previous, Mode::Edit);
             self.status.clear();
-            self.input.take();
+            self.input.invalidate();
         }
     }
 
@@ -259,7 +252,7 @@ impl Editor {
             generation,
         });
         self.status = status.into();
-        self.input.take();
+        self.input.invalidate();
         let rejected = Message::Files(FileAction::EditorWorkReady(
             pane,
             id,
@@ -308,40 +301,22 @@ impl Editor {
                 .on_click(context.callback(move |_| message(action.clone())))
                 .content(label)
         };
-        // Reuse the native TextChanged string for the next render. The controlled
-        // TextBox then keeps its caret, even when other terminal frames arrive.
-        let input = || {
-            self.input.get_or_init(|| {
-                // Reactor applies Text before AcceptsReturn when mounting a TextBox.
-                // Mount it empty first so WinUI cannot truncate the seed at line one.
-                if !self.multiline_ready {
-                    context.sender().send(message(Action::Mounted));
-                }
-                StackPanel::new().keyed_children([KeyedView::new(
-                    "input",
-                    TextBox::new()
-                        .automation_name("File text")
-                        .automation_id("sftp-editor-text")
-                        .accepts_return(true)
-                        .text_wrapping(TextWrapping::Wrap)
-                        .min_height(100.0)
-                        .max_height(320.0)
-                        .is_enabled(
-                            self.multiline_ready
-                                && !self.sftp_pending
-                                && self.work_pending.is_none(),
-                        )
-                        .text_optional(self.multiline_ready.then(|| {
-                            self.native_text
-                                .take()
-                                .unwrap_or_else(|| self.draft.visible().replace('\n', "\r"))
-                        }))
-                        .on_text_changed(context.callback(move |s| message(Action::Text(s)))),
-                )])
-            })
-        };
         let available = !self.sftp_pending && self.work_pending.is_none();
-        let writable = self.multiline_ready && self.generation == generation && available;
+        let input = || {
+            self.input.view(
+                &self.draft,
+                ("File text", "sftp-editor-text"),
+                available,
+                move |action| {
+                    message(match action {
+                        InputAction::Mounted => Action::Mounted,
+                        InputAction::Text(text) => Action::Text(text),
+                    })
+                },
+                context,
+            )
+        };
+        let writable = self.input.ready() && self.generation == generation && available;
         let mut fields = vec![
             KeyedView::new(
                 "path",
@@ -423,8 +398,22 @@ impl Editor {
                         StackPanel::new().spacing(8.0).keyed_children(content)
                     }
                     Mode::Review(review) => review.view(),
-                    Mode::Resolve(resolution) => resolution.view(available, message, context),
-                    _ => input().clone(),
+                    Mode::Resolve(resolution) => resolution.conflicts.view(
+                        available,
+                        Labels::Remote,
+                        move |action| {
+                            message(match action {
+                                ChoiceAction::Choose(plan, index, side) => {
+                                    Action::ChooseConflict(plan, index, side)
+                                }
+                                ChoiceAction::Visit(plan, index) => {
+                                    Action::VisitConflict(plan, index)
+                                }
+                            })
+                        },
+                        context,
+                    ),
+                    _ => input(),
                 },
             ),
         ];
@@ -459,7 +448,7 @@ impl Editor {
                     .is_enabled(
                         available
                             && self.generation == generation
-                            && (self.multiline_ready || matches!(self.mode, Mode::Review(_))),
+                            && (self.input.ready() || matches!(self.mode, Mode::Review(_))),
                     )
                     .on_click(context.callback(move |_| message(Action::Refresh)))
                     .content("Refresh and merge…"),
@@ -552,7 +541,7 @@ impl Editor {
             Mode::Resolve(resolution) => vec![
                 button(
                     "Review resolved changes",
-                    available && self.generation == generation && resolution.ready(),
+                    available && self.generation == generation && resolution.conflicts.ready(),
                     Action::ReviewResolved,
                 ),
                 button("Cancel merge", available, Action::Back),
@@ -680,9 +669,7 @@ impl FileDrawer {
             work_pending: None,
             sftp_pending: false,
             status: String::new(),
-            multiline_ready: false,
-            native_text: Cell::default(),
-            input: OnceCell::new(),
+            input: DraftInput::default(),
         });
     }
 
@@ -696,6 +683,36 @@ impl FileDrawer {
             editor.open = true;
             self.end_filter_edit();
         }
+    }
+
+    pub(super) fn open_recent_ssh_editor(
+        &mut self,
+        parent: &str,
+        name: &str,
+        update: vscode::Update,
+    ) -> bool {
+        match update {
+            vscode::Update::Refreshed { current, review } => {
+                self.open_editor(parent.into(), name.into(), Some(current));
+                let editor = self.editor.as_mut().expect("opened the SSH editor");
+                editor.status = if review.merged && review.changed {
+                    "Merged changes against the current remote file."
+                } else {
+                    "Reviewing the saved copy against the current remote file."
+                }
+                .into();
+                editor.mode = Mode::Review(review);
+            }
+            vscode::Update::Conflicts { current, plan } => {
+                self.open_editor(parent.into(), name.into(), Some(current.clone()));
+                self.editor
+                    .as_mut()
+                    .expect("opened the SSH editor")
+                    .start_resolution(current, plan);
+            }
+            _ => return false,
+        }
+        true
     }
 
     pub(super) fn editor_action(
@@ -715,23 +732,18 @@ impl FileDrawer {
                     Mode::Edit | Mode::SaveAs(_) | Mode::ConfirmDiscard
                 ) =>
             {
-                if !editor.multiline_ready {
-                    editor.multiline_ready = true;
-                    editor.input.take();
-                }
+                editor.input.mounted();
             }
             Action::Mounted => {}
             _ if editor.sftp_pending || editor.work_pending.is_some() => {}
             Action::Text(text)
-                if editor.multiline_ready
+                if editor.input.ready()
                     && matches!(
                         editor.mode,
                         Mode::Edit | Mode::SaveAs(_) | Mode::ConfirmDiscard
                     ) =>
             {
-                editor.draft.edit(&text);
-                editor.native_text.set(Some(text));
-                editor.input.take();
+                editor.input.edit(&mut editor.draft, text);
             }
             Action::Text(_) => {}
             Action::SaveAs
@@ -757,19 +769,17 @@ impl FileDrawer {
                 }
             }
             Action::ChooseConflict(plan, index, side) => {
-                if let Mode::Resolve(resolution) = &mut editor.mode
-                    && Arc::ptr_eq(&plan, &resolution.plan)
-                    && resolution.index == index
-                {
-                    resolution.choices[index] = Some(side);
+                if let Mode::Resolve(resolution) = &mut editor.mode {
+                    resolution
+                        .conflicts
+                        .select(ChoiceAction::Choose(plan, index, side));
                 }
             }
             Action::VisitConflict(plan, index) => {
-                if let Mode::Resolve(resolution) = &mut editor.mode
-                    && Arc::ptr_eq(&plan, &resolution.plan)
-                    && index < resolution.choices.len()
-                {
-                    resolution.index = index;
+                if let Mode::Resolve(resolution) = &mut editor.mode {
+                    resolution
+                        .conflicts
+                        .select(ChoiceAction::Visit(plan, index));
                 }
             }
             Action::Back if matches!(editor.mode, Mode::Resolve(_)) => editor.leave_resolution(),
@@ -923,14 +933,13 @@ impl FileDrawer {
                 let Mode::Resolve(resolution) = &editor.mode else {
                     return;
                 };
-                if !resolution.ready() {
+                if !resolution.conflicts.ready() {
                     return;
                 }
-                let plan = resolution.plan.clone();
                 let current = resolution.current.clone();
-                let choices = resolution.choices.clone();
+                let conflicts = resolution.conflicts.clone();
                 Box::new(move || {
-                    let review = vscode::Review::resolved(&current, &plan.render(&choices)?)?;
+                    let review = vscode::Review::resolved(&current, &conflicts.render()?)?;
                     Ok(vscode::Update::Refreshed {
                         current,
                         review: Arc::new(review),
@@ -1059,7 +1068,7 @@ impl FileDrawer {
         {
             return;
         }
-        editor.input.take();
+        editor.input.invalidate();
         match result {
             Ok(vscode::Update::Opened(path)) => {
                 editor.working_copy = Some(path);
@@ -1252,7 +1261,7 @@ mod tests {
         files.editor_action(previous, Action::Mounted);
         files.editor_action(current, Action::Text(String::new()));
         let editor = files.editor.as_ref().unwrap();
-        assert!(!editor.multiline_ready);
+        assert!(!editor.input.ready());
         assert_eq!(editor.draft.contents(), ORIGINAL);
         files.editor_action(current, Action::Mounted);
         files.editor_action(current, Action::Text("changed\rsecond\r".into()));

@@ -153,6 +153,7 @@ impl TerminalApp {
                 .as_ref()
                 .is_some_and(|transfer| transfer.includes_group(origin.group))
             || self.title_editor.is_some()
+            || self.offline_copies.is_some()
             || self.export.pending.is_some()
             || self.picker.is_some()
             || self.switcher.is_some()
@@ -197,7 +198,7 @@ impl TerminalApp {
         let was_open = self.clipboard.is_open();
         self.clipboard.clear();
         if was_open {
-            let other_modal = self.title_editor.is_some() || self.tabs.active().is_some_and(|tab| matches!(
+            let other_modal = self.title_editor.is_some() || self.offline_copies.is_some() || self.tabs.active().is_some_and(|tab| matches!(
                 &tab.page, Page::Terminal(live) if live.session.frames.load().prompt.is_some() || live.files.entry_dialog_open() || live.files.filter_editing()));
             self.keyboard.set_modal(other_modal);
         }

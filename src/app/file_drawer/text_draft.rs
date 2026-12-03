@@ -125,3 +125,5 @@ mod tests {
         assert_eq!(draft.contents(), "\u{feff}one\r\nnew\r\nTWO\nfour");
     }
 }
+mod input;
+pub(super) use input::{DraftInput, InputAction};

@@ -19,6 +19,7 @@ const ORIGINAL_FILE: &str = "original.txt";
 const WORK_DIRECTORY: &str = "work";
 const COPY_SCAN_LIMIT: usize = 1024;
 const COPY_DISPLAY_LIMIT: usize = 64;
+const MAX_VERSION_NAME_CHARS: usize = 80;
 
 pub struct Review {
     pub(super) draft: TextDraft,
@@ -42,6 +43,10 @@ impl Review {
 
     pub(super) fn resolved(current: &str, text: &str) -> Result<Self> {
         Self::from_draft(TextDraft::new(text), current, true)
+    }
+
+    pub(super) fn snapshot(current: &str, text: &str) -> Result<Self> {
+        Self::from_draft(TextDraft::new(text), current, false)
     }
 
     fn from_draft(draft: TextDraft, original: &str, merged: bool) -> Result<Self> {
@@ -158,17 +163,19 @@ pub(super) struct Recovery {
     index: Option<recent::Registration>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Catalog {
     pub(super) copies: Vec<CopyEntry>,
     pub(super) limited: bool,
 }
 
-pub(super) struct CopyEntry {
+#[derive(Clone)]
+pub(crate) struct CopyEntry {
     pub(super) path: PathBuf,
     pub(super) action: CopyAction,
     pub(super) label: String,
-    modified: Option<SystemTime>,
+    pub(super) name: Option<String>,
+    pub(super) modified: Option<SystemTime>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -180,7 +187,12 @@ pub(super) enum CopyAction {
 }
 
 impl CopyEntry {
-    fn from_metadata(path: PathBuf, meta: &fs::Metadata, action: CopyAction) -> Self {
+    fn from_metadata(
+        path: PathBuf,
+        meta: &fs::Metadata,
+        action: CopyAction,
+        name: Option<String>,
+    ) -> Self {
         let modified = meta.modified().ok();
         let time = modified.map_or_else(
             || "Modification time unavailable".into(),
@@ -196,10 +208,15 @@ impl CopyEntry {
         } else {
             format!("{time} · {size} · Remote file changed")
         };
+        let label = match &name {
+            Some(name) => format!("{name} · {label}"),
+            None => label,
+        };
         Self {
             path,
             action,
             label,
+            name,
             modified,
         }
     }
@@ -211,6 +228,8 @@ struct RecoveryRecord {
     target_sha256: String,
     original_sha256: String,
     filename: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
 }
 
 impl Recovery {
@@ -231,6 +250,7 @@ impl Recovery {
                 target_sha256,
                 original_sha256: sha256(original.as_bytes()),
                 filename: working_name(name),
+                name: None,
             },
         })
     }
@@ -249,35 +269,7 @@ impl Recovery {
     }
 
     fn create(&self, text: &str) -> Result<(tempfile::TempDir, PathBuf)> {
-        ensure!(
-            text.len() <= w11term::sftp::TEXT_PREVIEW_MAX_BYTES && !text.contains('\0'),
-            "Open in VS Code supports UTF-8 text up to 256 KiB without NUL bytes"
-        );
-        fs::create_dir_all(&self.directory)
-            .context("Creating the local editor working directory")?;
-        ensure!(
-            regular_directory(&self.directory),
-            "The local editor working directory must be a regular directory"
-        );
-        let prefix = format!(
-            "draft-{}-",
-            chrono::Local::now().format("%Y-%m-%d_%H-%M-%S")
-        );
-        let folder = tempfile::Builder::new()
-            .prefix(&prefix)
-            .tempdir_in(&self.directory)?;
-        let work = folder.path().join(WORK_DIRECTORY);
-        fs::create_dir(&work)?;
-        let path = work.join(&self.record.filename);
-        write_new(&path, text.as_bytes()).context("Saving the initial VS Code copy")?;
-        write_new(&folder.path().join(ORIGINAL_FILE), self.original.as_bytes())
-            .context("Saving the original remote text for VS Code recovery")?;
-        write_new(
-            &folder.path().join(RECOVERY_RECORD),
-            &serde_json::to_vec(&self.record)?,
-        )
-        .context("Saving the VS Code recovery record")?;
-        Ok((folder, path))
+        create_working_copy(&self.directory, &self.record, Some(&self.original), text)
     }
 
     pub(super) fn pick(self, owner: usize) -> Result<Update> {
@@ -351,6 +343,44 @@ impl Recovery {
     }
 }
 
+fn create_working_copy(
+    directory: &Path,
+    record: &RecoveryRecord,
+    original: Option<&str>,
+    text: &str,
+) -> Result<(tempfile::TempDir, PathBuf)> {
+    ensure!(
+        text.len() <= w11term::sftp::TEXT_PREVIEW_MAX_BYTES && !text.contains('\0'),
+        "Working copies support UTF-8 text up to 256 KiB without NUL bytes"
+    );
+    fs::create_dir_all(directory).context("Creating the local editor working directory")?;
+    ensure!(
+        regular_directory(directory),
+        "The local editor working directory must be a regular directory"
+    );
+    let prefix = format!(
+        "draft-{}-",
+        chrono::Local::now().format("%Y-%m-%d_%H-%M-%S")
+    );
+    let folder = tempfile::Builder::new()
+        .prefix(&prefix)
+        .tempdir_in(directory)?;
+    let work = folder.path().join(WORK_DIRECTORY);
+    fs::create_dir(&work)?;
+    let path = work.join(&record.filename);
+    write_new(&path, text.as_bytes()).context("Saving the local working copy")?;
+    if let Some(original) = original {
+        write_new(&folder.path().join(ORIGINAL_FILE), original.as_bytes())
+            .context("Saving the original remote text for working-copy recovery")?;
+    }
+    write_new(
+        &folder.path().join(RECOVERY_RECORD),
+        &serde_json::to_vec(record)?,
+    )
+    .context("Saving the working-copy recovery record")?;
+    Ok((folder, path))
+}
+
 fn read_original(draft: &Path, record: &RecoveryRecord) -> Result<String> {
     let original =
         w11term::sftp::local_preview_text(&draft.join(ORIGINAL_FILE), &TransferCancel::default())
@@ -406,7 +436,7 @@ fn catalog(
             };
             catalog
                 .copies
-                .push(CopyEntry::from_metadata(path, &meta, action));
+                .push(CopyEntry::from_metadata(path, &meta, action, record.name));
         }
     }
     catalog.copies.sort_unstable_by(|a, b| {
@@ -427,7 +457,7 @@ fn registered_record(draft: &Path, target: &str, filename: &str) -> Result<Recov
     let record =
         w11term::sftp::local_preview_text(&draft.join(RECOVERY_RECORD), &TransferCancel::default())
             .context("Reading the VS Code recovery record")?;
-    let record: RecoveryRecord =
+    let mut record: RecoveryRecord =
         serde_json::from_str(&record).context("Reading the VS Code recovery record")?;
     ensure!(
         record.version == RECOVERY_VERSION
@@ -435,7 +465,22 @@ fn registered_record(draft: &Path, target: &str, filename: &str) -> Result<Recov
             && record.filename == filename,
         "Choose a VS Code working copy created for this SSH file"
     );
+    record.name = record
+        .name
+        .as_deref()
+        .and_then(|name| valid_version_name(name).ok().flatten())
+        .map(str::to_owned);
     Ok(record)
+}
+
+fn valid_version_name(name: &str) -> Result<Option<&str>> {
+    let name = name.trim();
+    ensure!(
+        name.chars().take(MAX_VERSION_NAME_CHARS + 1).count() <= MAX_VERSION_NAME_CHARS
+            && !name.chars().any(char::is_control),
+        "Use a single line of up to {MAX_VERSION_NAME_CHARS} characters for the version name"
+    );
+    Ok((!name.is_empty()).then_some(name))
 }
 
 fn target_digest(peer: &BookmarkPeer, remote_path: &str) -> Result<String> {

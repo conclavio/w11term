@@ -350,10 +350,9 @@ mod tests {
             directory: Some("/drawer".into()),
             ..FileDrawer::default()
         };
-        let review = Arc::new(vscode::recent::LocalReview {
-            text: "reviewed copy\n".into(),
-            difference: Err("The original directory is gone".into()),
-        });
+        let review = Arc::new(vscode::recent::LocalReview::for_restore_test(
+            "reviewed copy\n".into(),
+        ));
         files.show_entry_dialog(
             files.directory.clone(),
             EditAction::RestoreCopy(review.clone()),

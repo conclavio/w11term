@@ -1,9 +1,14 @@
 use super::*;
 use command_palette::query::Query;
+use text_diff::Difference;
 use vscode::{
-    Catalog,
-    recent::{self, Files, LocalReview, LocalTarget},
+    Catalog, CopyEntry,
+    recent::{self, Files, LocalReview, LocalTarget, SavedFile},
 };
+
+mod edit;
+mod merge;
+mod names;
 
 #[derive(Clone)]
 pub enum Action {
@@ -11,12 +16,19 @@ pub enum Action {
     Close(Arc<()>),
     Listed(Arc<()>, Result<Arc<Files>, String>),
     Filter(Arc<()>, String),
-    SelectFile(Arc<()>, String, Option<usize>),
-    Open(Arc<()>, String),
-    BrowseLocal(Arc<()>, String),
+    SearchNamed(Arc<()>, bool),
+    SelectFile(Arc<()>, String, bool, Option<usize>),
+    Open(Arc<()>, Hit),
+    BrowseLocal(Arc<()>, Hit),
     BackFromLocal(Arc<()>),
     UseLocal(Arc<()>, PathBuf, LocalWork),
+    SelectBaseline(Arc<()>, PathBuf, Option<PathBuf>),
+    Edit(Arc<()>, edit::Action),
+    Name(Arc<()>, names::Action),
+    Merge(Arc<()>, merge::Action),
     LocalReady(Arc<()>, Result<LocalUpdate, String>),
+    ReviewOnSsh(Arc<()>, Arc<LocalReview>),
+    SshReviewReady(Arc<()>, String, Result<vscode::Update, String>),
     Restore(Arc<()>, Arc<LocalReview>),
 }
 
@@ -31,6 +43,25 @@ pub enum LocalWork {
 pub enum LocalUpdate {
     Listed(Arc<Catalog>),
     Reviewed(Arc<LocalReview>),
+    DirectReview {
+        catalog: Arc<Catalog>,
+        path: PathBuf,
+        review: Result<Arc<LocalReview>, String>,
+    },
+    Compared {
+        review: Arc<LocalReview>,
+        difference: Arc<Difference>,
+    },
+    Merge(merge::Update),
+    Editing(Arc<recent::EditSource>),
+    Named(Arc<CopyEntry>),
+    NewVersion {
+        path: PathBuf,
+        label: String,
+        catalog: Arc<Catalog>,
+        review: Arc<LocalReview>,
+        saved: &'static str,
+    },
     Opened,
     Saved(PathBuf),
     Cancelled,
@@ -39,6 +70,7 @@ pub enum LocalUpdate {
 struct LocalCopies {
     ticket: Arc<()>,
     remote: String,
+    origin: Option<Arc<str>>,
     target: Arc<LocalTarget>,
     catalog: Option<Arc<Catalog>>,
     selected: Option<LocalSelection>,
@@ -47,13 +79,58 @@ struct LocalCopies {
 struct LocalSelection {
     path: PathBuf,
     label: String,
+    name: Option<String>,
     review: Option<Arc<LocalReview>>,
+    comparison: Option<SavedComparison>,
+    merge: Option<merge::State>,
+    edit: Option<edit::State>,
+    naming: Option<names::State>,
 }
 
-pub(super) struct Panel {
+struct SavedComparison {
+    baseline: PathBuf,
+    difference: Option<Arc<Difference>>,
+}
+
+impl LocalSelection {
+    fn from_entry(entry: &CopyEntry) -> Self {
+        Self {
+            path: entry.path.clone(),
+            label: entry.label.clone(),
+            name: entry.name.clone(),
+            review: None,
+            comparison: None,
+            merge: None,
+            edit: None,
+            naming: None,
+        }
+    }
+
+    fn is_editing(&self) -> bool {
+        self.edit.is_some() || self.naming.is_some()
+    }
+
+    fn restore_review(&self) -> Option<&Arc<LocalReview>> {
+        if self.merge.is_some()
+            || self.is_editing()
+            || self
+                .comparison
+                .as_ref()
+                .is_some_and(|comparison| comparison.difference.is_none())
+        {
+            return None;
+        }
+        self.review.as_ref()
+    }
+}
+
+pub(in crate::app) struct Panel {
+    offline: bool,
     ticket: Arc<()>,
+    revision: u64,
     files: Option<Result<Arc<Files>, String>>,
     query: String,
+    named_versions: bool,
     hits: SearchHits,
     selected_file: Option<usize>,
     opening: bool,
@@ -62,18 +139,37 @@ pub(super) struct Panel {
 }
 
 const MAX_VISIBLE_FILES: usize = 64;
+const UNKNOWN_ORIGIN: &str = "Unknown SSH destination";
+const ORIGINAL_BASELINE: &str = "Original SSH file";
 
 #[derive(Default)]
 struct SearchHits {
-    indices: Vec<usize>,
+    indices: Vec<Hit>,
     total: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct Hit {
+    file: usize,
+    version: Option<usize>,
+}
+
+impl Hit {
+    fn file(file: usize) -> Self {
+        Self {
+            file,
+            version: None,
+        }
+    }
 }
 
 fn search_paths(files: &Files, query: &str) -> SearchHits {
     let pattern = Query::names_and_details(query);
     if pattern.is_empty() {
         return SearchHits {
-            indices: (0..files.paths.len().min(MAX_VISIBLE_FILES)).collect(),
+            indices: (0..files.paths.len().min(MAX_VISIBLE_FILES))
+                .map(Hit::file)
+                .collect(),
             total: files.paths.len(),
         };
     }
@@ -81,9 +177,14 @@ fn search_paths(files: &Files, query: &str) -> SearchHits {
         .paths
         .iter()
         .enumerate()
-        .filter_map(|(index, (path, _))| {
+        .filter_map(|(index, file)| {
+            let path = &file.path;
             let name = path.rsplit('/').next().unwrap_or(path);
-            let rank = pattern.rank(name, &name.to_lowercase(), &path.to_lowercase())?;
+            let details = file.origin.as_ref().map_or_else(
+                || path.to_lowercase(),
+                |origin| format!("{path}\n{origin}").to_lowercase(),
+            );
+            let rank = pattern.rank(name, &name.to_lowercase(), &details)?;
             Some((rank, index))
         })
         .collect();
@@ -93,7 +194,47 @@ fn search_paths(files: &Files, query: &str) -> SearchHits {
         indices: ranked
             .into_iter()
             .take(MAX_VISIBLE_FILES)
-            .map(|(_, index)| index)
+            .map(|(_, index)| Hit::file(index))
+            .collect(),
+    }
+}
+
+fn search_versions(files: &Files, query: &str) -> SearchHits {
+    let pattern = Query::names_and_details(query);
+    let mut ranked = Vec::new();
+    for (file_index, file) in files.paths.iter().enumerate() {
+        let path = file.path.as_str();
+        let basename = path.rsplit('/').next().unwrap_or(path);
+        let origin = file.origin.as_deref().unwrap_or_default();
+        for (version, copy) in file.named.iter().enumerate() {
+            let Some(name) = copy.name.as_deref() else {
+                continue;
+            };
+            let fields = [
+                (name, true),
+                (basename, true),
+                (path, false),
+                (origin, false),
+            ];
+            if let Some(rank) = pattern.rank_text_fields(fields.into_iter()) {
+                ranked.push((
+                    rank,
+                    std::cmp::Reverse(copy.modified),
+                    Hit {
+                        file: file_index,
+                        version: Some(version),
+                    },
+                ));
+            }
+        }
+    }
+    ranked.sort_unstable();
+    SearchHits {
+        total: ranked.len(),
+        indices: ranked
+            .into_iter()
+            .take(MAX_VISIBLE_FILES)
+            .map(|(_, _, hit)| hit)
             .collect(),
     }
 }
@@ -102,31 +243,64 @@ pub(super) struct Open {
     ticket: Arc<()>,
     generation: u64,
     path: String,
+    review: Option<Arc<LocalReview>>,
 }
 
 impl Panel {
-    pub(super) fn dialog(
+    fn new(offline: bool) -> Self {
+        Self {
+            offline,
+            ticket: Arc::new(()),
+            revision: 0,
+            files: None,
+            query: String::new(),
+            named_versions: false,
+            hits: SearchHits::default(),
+            selected_file: None,
+            opening: false,
+            status: String::new(),
+            local: None,
+        }
+    }
+
+    pub(in crate::app) fn dialog_key(&self, base: &str) -> String {
+        if self.revision == 0 {
+            base.to_owned()
+        } else {
+            format!("{base}-{}", self.revision)
+        }
+    }
+
+    pub(in crate::app) fn dialog(
         &self,
-        pane: u64,
-        generation: u64,
+        message: impl Fn(Action) -> Message + Copy + 'static,
         context: &ViewContext<TerminalApp>,
     ) -> View {
-        let message =
-            move |action| Message::Files(FileAction::RecentCopies(pane, generation, action));
         let mut rows = Vec::new();
         if let Some(local) = &self.local {
-            rows = local.rows(self.opening, message, context);
+            rows = local.rows(self.opening, self.offline, message, context);
         } else {
             self.file_rows(&mut rows, message, context);
         }
         let mut content = Vec::new();
         if self.local.is_none() {
             let ticket = self.ticket.clone();
+            let filter = if self.named_versions {
+                "Filter named versions"
+            } else if self.offline {
+                "Filter by saved path or SSH destination"
+            } else {
+                "Filter saved file paths"
+            };
             content.push(KeyedView::new(
                 "filter",
                 TextBox::new()
-                    .automation_name("Filter saved file paths")
-                    .placeholder_text("Filter saved file paths")
+                    .automation_name(filter)
+                    .placeholder_text(if self.named_versions {
+                        "Search by version name, path or SSH destination"
+                    } else {
+                        filter
+                    })
                     .is_enabled(!self.opening)
                     .on_text_changed(
                         context
@@ -155,7 +329,11 @@ impl Panel {
         ));
         let ticket = self.ticket.clone();
         ContentDialog::new()
-            .title("Files with saved VS Code copies")
+            .title(if self.offline {
+                "Offline SFTP working copies"
+            } else {
+                "Files with saved VS Code copies"
+            })
             .close_button_text("Close saved copies")
             .is_open(true)
             .on_closed(context.callback(move |_| message(Action::Close(ticket.clone()))))
@@ -188,57 +366,109 @@ impl Panel {
                 if files.paths.is_empty() {
                     rows.push(KeyedView::new(
                         "empty",
-                        TextBlock::new().text("No saved copies for this SSH connection."),
+                        TextBlock::new().text(if self.offline {
+                            "No indexed SFTP working copies on this PC."
+                        } else {
+                            "No saved copies for this SSH connection."
+                        }),
                     ));
                 } else if self.hits.total == 0 {
                     rows.push(KeyedView::new(
                         "no-matches",
-                        TextBlock::new().text("No matching saved files."),
+                        TextBlock::new().text(if self.named_versions {
+                            "No matching named versions."
+                        } else {
+                            "No matching saved files."
+                        }),
                     ));
                 }
                 if !self.hits.indices.is_empty() {
                     let ticket = self.ticket.clone();
                     let query = self.query.clone();
+                    let named = self.named_versions;
                     rows.push(KeyedView::new(
-                        format!("file-list-{}", self.query),
+                        format!("file-list-{named}-{}", self.query),
                         ListView::new()
-                            .automation_name("Saved file paths")
+                            .automation_name(if named {
+                                "Named version results"
+                            } else {
+                                "Saved file paths"
+                            })
                             .selection_mode(ListViewSelectionMode::Single)
                             .max_height(250.0)
                             .selected_index(self.selected_file)
                             .on_selection_changed(context.callback(move |index| {
-                                message(Action::SelectFile(ticket.clone(), query.clone(), index))
+                                message(Action::SelectFile(
+                                    ticket.clone(),
+                                    query.clone(),
+                                    named,
+                                    index,
+                                ))
                             }))
                             .collection_slot(
                                 ListViewSlot::Items,
-                                self.hits.indices.iter().map(|&index| {
-                                    let (path, time) = &files.paths[index];
-                                    let details = StackPanel::new().spacing(2.0).children((
-                                        TextBlock::new()
-                                            .text(path)
-                                            .text_wrapping(TextWrapping::Wrap),
-                                        time.map_or_else(View::empty, |time| {
+                                self.hits.indices.iter().map(|&hit| {
+                                    let file = &files.paths[hit.file];
+                                    let version = hit.version.map(|index| &file.named[index]);
+                                    let title =
+                                        version.and_then(|copy| copy.name.as_deref()).map_or_else(
+                                            || file.path.clone(),
+                                            |name| format!("{name} · {}", file.path),
+                                        );
+                                    let label = self
+                                        .offline
+                                        .then(|| file.origin.as_deref().unwrap_or(UNKNOWN_ORIGIN));
+                                    let details =
+                                        StackPanel::new().spacing(2.0).children((
                                             TextBlock::new()
-                                                .font_size(12.0)
-                                                .text(
+                                                .text(version.map_or(file.path.as_str(), |copy| {
+                                                    copy.label.as_str()
+                                                }))
+                                                .text_wrapping(TextWrapping::Wrap),
+                                            version.map_or_else(View::empty, |_| {
+                                                TextBlock::new()
+                                                    .font_size(12.0)
+                                                    .text(&file.path)
+                                                    .text_wrapping(TextWrapping::Wrap)
+                                                    .into()
+                                            }),
+                                            label.map_or_else(View::empty, |origin| {
+                                                TextBlock::new()
+                                                    .font_size(12.0)
+                                                    .text(origin)
+                                                    .text_wrapping(TextWrapping::Wrap)
+                                                    .into()
+                                            }),
+                                            if version.is_none() {
+                                                file.modified.map_or_else(View::empty, |time| {
+                                                    TextBlock::new().font_size(12.0).text(
                                                     chrono::DateTime::<chrono::Local>::from(time)
-                                                        .format("%Y-%m-%d %H:%M %:z")
-                                                        .to_string(),
-                                                )
-                                                .into()
-                                        }),
-                                    ));
+                                                        .format("%Y-%m-%d %H:%M %:z").to_string(),
+                                                ).into()
+                                                })
+                                            } else {
+                                                View::empty()
+                                            },
+                                        ));
                                     KeyedView::new(
-                                        path.as_str(),
-                                        ListViewItem::new().automation_name(path).content(details),
+                                        version.map_or_else(
+                                            || file.target.digest.clone(),
+                                            |copy| copy.path.to_string_lossy().into_owned(),
+                                        ),
+                                        ListViewItem::new()
+                                            .automation_name(label.map_or_else(
+                                                || title.clone(),
+                                                |origin| format!("{title} · {origin}"),
+                                            ))
+                                            .content(details),
                                     )
                                 }),
                             ),
                     ));
-                    let button = |label: &str, action: fn(Arc<()>, String) -> Action| {
+                    let button = |label: &str, action: fn(Arc<()>, Hit) -> Action| {
                         let action = self
-                            .selected_path(files)
-                            .map(|path| action(self.ticket.clone(), path.to_owned()));
+                            .selected_index()
+                            .map(|index| action(self.ticket.clone(), index));
                         Button::new()
                             .is_enabled(action.is_some() && !self.opening)
                             .on_click(context.callback(move |_| {
@@ -252,8 +482,19 @@ impl Panel {
                             .orientation(Orientation::Horizontal)
                             .spacing(6.0)
                             .children((
-                                button("Local copies…", Action::BrowseLocal),
-                                button("Open remote file…", Action::Open),
+                                button(
+                                    if named {
+                                        "Review version…"
+                                    } else {
+                                        "Local copies…"
+                                    },
+                                    Action::BrowseLocal,
+                                ),
+                                if self.offline || named {
+                                    View::empty()
+                                } else {
+                                    button("Open remote file…", Action::Open)
+                                },
                             )),
                     ));
                 }
@@ -262,9 +503,14 @@ impl Panel {
                         "visible-count",
                         TextBlock::new()
                             .text(format!(
-                                "Showing {} of {} paths. Refine the filter to see more.",
+                                "Showing {} of {} {}. Refine the filter to see more.",
                                 self.hits.indices.len(),
-                                self.hits.total
+                                self.hits.total,
+                                if self.named_versions {
+                                    "versions"
+                                } else {
+                                    "paths"
+                                }
                             ))
                             .text_wrapping(TextWrapping::Wrap),
                     ));
@@ -273,17 +519,44 @@ impl Panel {
                     rows.push(KeyedView::new(
                         "limit",
                         TextBlock::new()
-                            .text("The saved-copy scan reached its limit. For additional copies, use Recover VS Code copy from the file editor.")
+                            .text(if self.offline {
+                                "The saved-copy scan reached its limit. Some copies may be missing."
+                            } else {
+                                "The saved-copy scan reached its limit. For additional copies, use Recover VS Code copy from the file editor."
+                            })
                             .text_wrapping(TextWrapping::Wrap),
                     ));
                 }
+                let ticket = self.ticket.clone();
+                rows.push(KeyedView::new(
+                    "named-versions",
+                    CheckBox::new()
+                        .automation_name("Named versions")
+                        .is_checked(self.named_versions)
+                        .is_enabled(!self.opening)
+                        .on_is_checked_changed(context.callback(move |checked| {
+                            message(Action::SearchNamed(ticket.clone(), checked))
+                        }))
+                        .content("Named versions"),
+                ));
             }
         }
     }
 
-    fn selected_path<'a>(&self, files: &'a Files) -> Option<&'a str> {
-        let index = *self.hits.indices.get(self.selected_file?)?;
-        Some(&files.paths[index].0)
+    fn selected_index(&self) -> Option<Hit> {
+        self.hits.indices.get(self.selected_file?).copied()
+    }
+
+    fn reviewed_copy(&self, ticket: &Arc<()>, review: &Arc<LocalReview>) -> Option<&LocalCopies> {
+        let local = self.local.as_ref()?;
+        (!self.opening
+            && Arc::ptr_eq(&local.ticket, ticket)
+            && local
+                .selected
+                .as_ref()
+                .and_then(LocalSelection::restore_review)
+                .is_some_and(|selected| Arc::ptr_eq(selected, review)))
+        .then_some(local)
     }
 
     fn set_hits(&mut self, hits: SearchHits) {
@@ -291,16 +564,39 @@ impl Panel {
         self.hits = hits;
     }
 
-    fn can_open_file(&self, ticket: &Arc<()>, path: &str) -> bool {
-        Arc::ptr_eq(&self.ticket, ticket)
-            && !self.opening
-            && self.local.is_none()
-            && self
-                .files
-                .as_ref()
-                .and_then(|result| result.as_ref().ok())
-                .and_then(|files| self.selected_path(files))
-                == Some(path)
+    fn refresh_hits(&mut self) {
+        let hits = self
+            .files
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .map_or_else(SearchHits::default, |files| {
+                if self.named_versions {
+                    search_versions(files, &self.query)
+                } else {
+                    search_paths(files, &self.query)
+                }
+            });
+        self.set_hits(hits);
+    }
+
+    fn selected_result(
+        &self,
+        ticket: &Arc<()>,
+        index: Hit,
+    ) -> Option<(&SavedFile, Option<&CopyEntry>)> {
+        if !Arc::ptr_eq(&self.ticket, ticket)
+            || self.opening
+            || self.local.is_some()
+            || self.selected_index() != Some(index)
+        {
+            return None;
+        }
+        let file = self.files.as_ref()?.as_ref().ok()?.paths.get(index.file)?;
+        let version = match index.version {
+            Some(version) => Some(file.named.get(version)?),
+            None => None,
+        };
+        Some((file, version))
     }
 }
 
@@ -308,6 +604,7 @@ impl LocalCopies {
     fn rows(
         &self,
         opening: bool,
+        offline: bool,
         message: impl Fn(Action) -> Message + Copy + 'static,
         context: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
@@ -317,8 +614,13 @@ impl LocalCopies {
         } else {
             "Back to saved files"
         };
-        let mut rows = vec![
-            KeyedView::new(
+        let mut rows = Vec::new();
+        if self
+            .selected
+            .as_ref()
+            .is_none_or(|selected| !selected.is_editing())
+        {
+            rows.push(KeyedView::new(
                 "back",
                 Button::new()
                     .is_enabled(!opening)
@@ -326,29 +628,76 @@ impl LocalCopies {
                         context.callback(move |_| message(Action::BackFromLocal(ticket.clone()))),
                     )
                     .content(back),
-            ),
-            KeyedView::new(
-                "remote-path",
+            ));
+        }
+        rows.push(KeyedView::new(
+            "remote-path",
+            TextBlock::new()
+                .text(&self.remote)
+                .text_wrapping(TextWrapping::Wrap),
+        ));
+        if offline {
+            rows.push(KeyedView::new(
+                "ssh-destination",
                 TextBlock::new()
-                    .text(&self.remote)
+                    .text(self.origin.as_deref().unwrap_or(UNKNOWN_ORIGIN))
                     .text_wrapping(TextWrapping::Wrap),
-            ),
-        ];
+            ));
+        }
         if let Some(selected) = &self.selected {
+            if let Some(naming) = &selected.naming {
+                rows.extend(naming.rows(
+                    &self.ticket,
+                    selected.name.as_deref(),
+                    opening,
+                    message,
+                    context,
+                ));
+                return rows;
+            }
+            if let Some(edit) = &selected.edit {
+                rows.extend(edit.rows(&self.ticket, opening, message, context));
+                return rows;
+            }
+            if let Some(merge) = &selected.merge {
+                rows.extend(merge.rows(&self.ticket, opening, message, context));
+                return rows;
+            }
             let open =
                 Action::UseLocal(self.ticket.clone(), selected.path.clone(), LocalWork::Open);
             let save =
                 Action::UseLocal(self.ticket.clone(), selected.path.clone(), LocalWork::Save);
-            let restore = selected.review.as_ref().map_or_else(View::empty, |review| {
-                let action = Action::Restore(self.ticket.clone(), review.clone());
-                Button::new()
-                    .is_enabled(!opening)
-                    .on_click(context.callback(move |_| message(action.clone())))
-                    .content("Restore to SSH…")
-            });
+            let edit_ticket = self.ticket.clone();
+            let name_ticket = self.ticket.clone();
+            let name_path = selected.path.clone();
             rows.push(KeyedView::new(
                 "version",
-                TextBlock::new().text(&selected.label),
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                    .column_spacing(8.0)
+                    .children((
+                        TextBlock::new()
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .text(&selected.label),
+                        Button::new()
+                            .grid_column(1)
+                            .is_enabled(!opening && selected.review.is_some())
+                            .on_click(context.callback(move |_| {
+                                message(Action::Edit(edit_ticket.clone(), edit::Action::Start))
+                            }))
+                            .content("Edit copy…"),
+                        Button::new()
+                            .grid_column(2)
+                            .is_enabled(!opening)
+                            .on_click(context.callback(move |_| {
+                                message(Action::Name(
+                                    name_ticket.clone(),
+                                    names::Action::Show(name_path.clone()),
+                                ))
+                            }))
+                            .content("Name version…"),
+                    )),
             ));
             rows.push(KeyedView::new(
                 "local-options",
@@ -372,31 +721,86 @@ impl LocalCopies {
                             .is_enabled(!opening)
                             .on_click(context.callback(move |_| message(save.clone())))
                             .content("Save as…"),
-                        restore,
                     )),
             ));
+            if let Some(review) = selected.restore_review().filter(|_| !offline) {
+                let button = |label: &str, action: Action| {
+                    Button::new()
+                        .is_enabled(!opening)
+                        .on_click(context.callback(move |_| message(action.clone())))
+                        .content(label)
+                };
+                rows.push(KeyedView::new(
+                    "ssh-copy-actions",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(6.0)
+                        .children((
+                            button(
+                                "Review on SSH…",
+                                Action::ReviewOnSsh(self.ticket.clone(), review.clone()),
+                            ),
+                            button(
+                                "Restore to SSH…",
+                                Action::Restore(self.ticket.clone(), review.clone()),
+                            ),
+                        )),
+                ));
+            }
             if let Some(review) = &selected.review {
-                rows.push(KeyedView::new(
-                    "review-label",
-                    TextBlock::new().text("Changes from the original SSH file"),
-                ));
-                rows.push(KeyedView::new(
-                    "difference",
-                    match &review.difference {
-                        Ok(difference) if difference.changes.is_empty() => TextBlock::new()
-                            .text("This copy matches its saved original.")
-                            .into(),
-                        Ok(difference) => vscode::difference_view(
-                            difference,
-                            "Local working-copy differences",
-                            TextWrapping::Wrap,
-                        ),
-                        Err(error) => TextBlock::new()
-                            .text(error)
-                            .text_wrapping(TextWrapping::Wrap)
-                            .into(),
-                    },
-                ));
+                if let Some(chooser) = self.baseline_picker(selected, opening, message, context) {
+                    rows.push(chooser);
+                } else {
+                    rows.push(KeyedView::new(
+                        "review-label",
+                        TextBlock::new().text("Changes from the original SSH file"),
+                    ));
+                }
+                if selected
+                    .comparison
+                    .as_ref()
+                    .is_some_and(|choice| choice.difference.is_some())
+                {
+                    let ticket = self.ticket.clone();
+                    rows.push(KeyedView::new(
+                        "merge-copies",
+                        Button::new()
+                            .is_enabled(!opening)
+                            .on_click(context.callback(move |_| {
+                                message(Action::Merge(ticket.clone(), merge::Action::Start))
+                            }))
+                            .content("Merge these copies…"),
+                    ));
+                }
+                let (difference, identical) = match &selected.comparison {
+                    Some(comparison) => (
+                        comparison.difference.as_deref().map(Ok),
+                        "The two saved copies are identical.",
+                    ),
+                    None => (
+                        Some(review.difference.as_ref()),
+                        "This copy matches its saved original.",
+                    ),
+                };
+                if let Some(difference) = difference {
+                    rows.push(KeyedView::new(
+                        "difference",
+                        match difference {
+                            Ok(difference) if difference.changes.is_empty() => {
+                                TextBlock::new().text(identical).into()
+                            }
+                            Ok(difference) => vscode::difference_view(
+                                difference,
+                                "Local working-copy differences",
+                                TextWrapping::Wrap,
+                            ),
+                            Err(error) => TextBlock::new()
+                                .text(error)
+                                .text_wrapping(TextWrapping::Wrap)
+                                .into(),
+                        },
+                    ));
+                }
             }
             return rows;
         }
@@ -418,7 +822,11 @@ impl LocalCopies {
                         .horizontal_alignment(HorizontalAlignment::Stretch)
                         .is_enabled(!opening)
                         .on_click(context.callback(move |_| message(review.clone())))
-                        .content(copy.label.clone()),
+                        .content(
+                            TextBlock::new()
+                                .text(&copy.label)
+                                .text_wrapping(TextWrapping::Wrap),
+                        ),
                 ));
             }
             if catalog.limited {
@@ -429,6 +837,56 @@ impl LocalCopies {
             }
         }
         rows
+    }
+
+    fn baseline_picker(
+        &self,
+        selected: &LocalSelection,
+        opening: bool,
+        message: impl Fn(Action) -> Message + Copy + 'static,
+        context: &ViewContext<TerminalApp>,
+    ) -> Option<KeyedView> {
+        let catalog = self.catalog.as_ref()?;
+        let mut choices = vec![None];
+        let mut labels = vec![ORIGINAL_BASELINE];
+        for copy in &catalog.copies {
+            if copy.path != selected.path {
+                choices.push(Some(copy.path.clone()));
+                labels.push(&copy.label);
+            }
+        }
+        if choices.len() < 2 {
+            return None;
+        }
+        let baseline = selected.comparison.as_ref().map(|choice| &choice.baseline);
+        let index = choices
+            .iter()
+            .position(|choice| choice.as_ref() == baseline);
+        let ticket = self.ticket.clone();
+        let selected = selected.path.clone();
+        Some(KeyedView::new(
+            "comparison-baseline",
+            StackPanel::new().spacing(4.0).children((
+                TextBlock::new().text("Compare against"),
+                ComboBox::new()
+                    .automation_name("Compare against")
+                    .items_source(labels)
+                    .selected_index(index)
+                    .is_enabled(!opening)
+                    .on_selection_changed(context.callback(move |index: Option<usize>| {
+                        index.and_then(|index| choices.get(index)).map_or(
+                            Message::ControlIdle,
+                            |baseline| {
+                                message(Action::SelectBaseline(
+                                    ticket.clone(),
+                                    selected.clone(),
+                                    baseline.clone(),
+                                ))
+                            },
+                        )
+                    })),
+            )),
+        ))
     }
 }
 
@@ -448,240 +906,28 @@ impl FileDrawer {
         session: &Session,
         context: &ComponentContext<TerminalApp>,
     ) -> Result<()> {
+        let message = connected(pane, self.generation);
         match action {
             Action::Show if self.can_browse_recent_copies() => {
-                let generation = self.generation;
                 let connection = session
-                    .ssh_connection_at(generation)
+                    .ssh_connection_at(self.generation)
                     .context("The SSH connection changed")?;
                 let peer = BookmarkPeer::from_connection(&connection);
                 self.end_filter_edit();
-                let ticket = Arc::new(());
-                self.recent_copies = Some(Panel {
-                    ticket: ticket.clone(),
-                    files: None,
-                    query: String::new(),
-                    hits: SearchHits::default(),
-                    selected_file: None,
-                    opening: false,
-                    status: String::new(),
-                    local: None,
-                });
-                let rejected = Message::Files(FileAction::RecentCopies(
-                    pane,
-                    generation,
-                    Action::Listed(
-                        ticket.clone(),
-                        Err("The working-copy reader is unavailable".into()),
-                    ),
-                ));
-                context.spawn_background_with_rejection(
-                    move |_| {
-                        let files = w11term::keys::data_dir()
-                            .and_then(|data| recent::list(&data, &peer))
-                            .map(Arc::new)
-                            .map_err(|error| format!("{error:#}"));
-                        Message::Files(FileAction::RecentCopies(
-                            pane,
-                            generation,
-                            Action::Listed(ticket, files),
-                        ))
-                    },
-                    rejected,
+                show_panel(
+                    &mut self.recent_copies,
+                    false,
+                    message,
+                    context,
+                    move |data| recent::list(data, &peer),
                 );
             }
             Action::Show => {}
-            Action::Close(ticket) => {
-                if self
-                    .recent_copies
-                    .as_ref()
-                    .is_some_and(|panel| Arc::ptr_eq(&panel.ticket, &ticket))
-                {
-                    self.recent_copies = None;
-                }
-            }
-            Action::Listed(ticket, result) => {
-                if let Some(panel) = self
-                    .recent_copies
-                    .as_mut()
-                    .filter(|panel| Arc::ptr_eq(&panel.ticket, &ticket))
-                {
-                    panel.set_hits(result.as_ref().map_or_else(
-                        |_| SearchHits::default(),
-                        |files| search_paths(files, &panel.query),
-                    ));
-                    panel.files = Some(result);
-                }
-            }
-            Action::Filter(ticket, query) => {
-                if let Some(panel) = self.recent_copies.as_mut().filter(|panel| {
-                    Arc::ptr_eq(&panel.ticket, &ticket)
-                        && panel.local.is_none()
-                        && !panel.opening
-                        && panel.query != query
-                }) {
-                    if let Some(Ok(files)) = &panel.files {
-                        panel.set_hits(search_paths(files, &query));
-                    }
-                    panel.query = query;
-                    panel.status.clear();
-                }
-            }
-            Action::SelectFile(ticket, query, index) => {
-                if let Some(panel) = self.recent_copies.as_mut().filter(|panel| {
-                    Arc::ptr_eq(&panel.ticket, &ticket)
-                        && panel.local.is_none()
-                        && panel.query == query
-                        && panel.selected_file != index
-                        && index.is_none_or(|index| index < panel.hits.indices.len())
-                }) {
-                    panel.selected_file = index;
-                    if !panel.opening {
-                        panel.status.clear();
-                    }
-                }
-            }
-            Action::BrowseLocal(ticket, path) => {
-                let Some(panel) = self
-                    .recent_copies
-                    .as_mut()
-                    .filter(|p| p.can_open_file(&ticket, &path))
-                else {
-                    return Ok(());
-                };
-                let generation = self.generation;
-                let connection = session
-                    .ssh_connection_at(generation)
-                    .context("The SSH connection changed")?;
-                let peer = BookmarkPeer::from_connection(&connection);
-                let target = Arc::new(LocalTarget::new(&w11term::keys::data_dir()?, &peer, &path)?);
-                let ticket = Arc::new(());
-                panel.opening = true;
-                panel.status = "Finding local copies…".into();
-                panel.local = Some(LocalCopies {
-                    ticket: ticket.clone(),
-                    remote: path,
-                    target: target.clone(),
-                    catalog: None,
-                    selected: None,
-                });
-                queue_local(pane, generation, ticket, context, move || {
-                    target
-                        .catalog()
-                        .map(|catalog| LocalUpdate::Listed(Arc::new(catalog)))
-                });
-            }
-            Action::BackFromLocal(ticket) => {
-                if let Some(panel) = self.recent_copies.as_mut().filter(|panel| !panel.opening)
-                    && let Some(local) = panel
-                        .local
-                        .as_mut()
-                        .filter(|local| Arc::ptr_eq(&local.ticket, &ticket))
-                {
-                    if local.selected.take().is_none() {
-                        panel.local = None;
-                    }
-                    panel.status.clear();
-                }
-            }
-            Action::UseLocal(ticket, copy, work) => {
-                let Some(panel) = self.recent_copies.as_mut().filter(|panel| !panel.opening) else {
-                    return Ok(());
-                };
-                let Some(local) = panel
-                    .local
-                    .as_mut()
-                    .filter(|local| Arc::ptr_eq(&local.ticket, &ticket))
-                else {
-                    return Ok(());
-                };
-                match work {
-                    LocalWork::Review if local.selected.is_none() => {
-                        let Some(entry) = local.catalog.as_ref().and_then(|catalog| {
-                            catalog.copies.iter().find(|entry| entry.path == copy)
-                        }) else {
-                            return Ok(());
-                        };
-                        local.selected = Some(LocalSelection {
-                            path: copy.clone(),
-                            label: entry.label.clone(),
-                            review: None,
-                        });
-                    }
-                    LocalWork::Open | LocalWork::Save
-                        if local
-                            .selected
-                            .as_ref()
-                            .is_some_and(|selected| selected.path == copy) => {}
-                    _ => return Ok(()),
-                }
-                let target = local.target.clone();
-                let owner = crate::input::window().map(|window| window.0 as usize);
-                panel.opening = true;
-                panel.status = match work {
-                    LocalWork::Review => "Comparing the saved version…",
-                    LocalWork::Open => "Opening the local copy…",
-                    LocalWork::Save => "Saving the local copy…",
-                }
-                .into();
-                queue_local(pane, self.generation, ticket, context, move || match work {
-                    LocalWork::Review => target
-                        .review(&copy)
-                        .map(|review| LocalUpdate::Reviewed(Arc::new(review)))
-                        .context("Could not read this saved copy"),
-                    LocalWork::Open => target.reopen(copy).map(|()| LocalUpdate::Opened),
-                    LocalWork::Save => {
-                        let owner = owner.context("Window is not ready")?;
-                        let saved = target.save_copy(&copy, owner)?;
-                        Ok(saved.map_or(LocalUpdate::Cancelled, LocalUpdate::Saved))
-                    }
-                });
-            }
-            Action::LocalReady(ticket, result) => {
+            Action::Restore(ticket, review) => {
                 let Some(panel) = &mut self.recent_copies else {
                     return Ok(());
                 };
-                let Some(local) = panel
-                    .local
-                    .as_mut()
-                    .filter(|local| Arc::ptr_eq(&local.ticket, &ticket))
-                else {
-                    return Ok(());
-                };
-                panel.opening = false;
-                match result {
-                    Ok(LocalUpdate::Listed(catalog)) => {
-                        local.catalog = Some(catalog);
-                        panel.status.clear();
-                    }
-                    Ok(LocalUpdate::Reviewed(review)) => {
-                        if let Some(selected) = &mut local.selected {
-                            selected.review = Some(review);
-                        }
-                        panel.status.clear();
-                    }
-                    Ok(LocalUpdate::Opened) => {
-                        panel.status = "Opened the local copy in VS Code.".into()
-                    }
-                    Ok(LocalUpdate::Saved(path)) => {
-                        panel.status = format!("Saved local copy to {}", path.display());
-                    }
-                    Ok(LocalUpdate::Cancelled) => panel.status.clear(),
-                    Err(error) => panel.status = error,
-                }
-            }
-            Action::Restore(ticket, review) => {
-                let Some(panel) = self.recent_copies.as_mut().filter(|panel| !panel.opening) else {
-                    return Ok(());
-                };
-                let Some(local) = panel.local.as_ref().filter(|local| {
-                    Arc::ptr_eq(&local.ticket, &ticket)
-                        && local
-                            .selected
-                            .as_ref()
-                            .and_then(|selected| selected.review.as_ref())
-                            .is_some_and(|selected| Arc::ptr_eq(selected, &review))
-                }) else {
+                let Some(local) = panel.reviewed_copy(&ticket, &review) else {
                     return Ok(());
                 };
                 if self.pending.is_some()
@@ -700,38 +946,72 @@ impl FileDrawer {
                 self.show_entry_dialog(self.directory.clone(), EditAction::RestoreCopy(review));
                 self.dialog.as_mut().unwrap().name = parent;
             }
-            Action::Open(ticket, path) => {
-                let Some(panel) = self
+            Action::ReviewOnSsh(ticket, review) => {
+                let Some(path) = self
                     .recent_copies
-                    .as_mut()
-                    .filter(|panel| panel.can_open_file(&ticket, &path))
+                    .as_ref()
+                    .and_then(|panel| panel.reviewed_copy(&ticket, &review))
+                    .map(|local| local.remote.clone())
                 else {
                     return Ok(());
                 };
-                if self.pending.is_some() || self.parsing || self.editor.is_some() {
-                    return Ok(());
-                }
-                panel.opening = true;
-                panel.status = "Reading the current remote file…".into();
-                let request = Open {
-                    ticket,
-                    path: path.clone(),
-                    generation: self.generation,
-                };
-                if let Err(error) = self.job(
-                    pane,
-                    session,
-                    Operation::PreviewText { path },
-                    Step::OpenRecentCopy(request),
-                    context,
-                ) && let Some(panel) = &mut self.recent_copies
-                {
-                    panel.opening = false;
-                    panel.status = format!("{error:#}");
-                }
+                self.open_recent_copy(pane, session, path, Some(review), context);
             }
+            Action::Open(ticket, index) => {
+                let Some(path) = self
+                    .recent_copies
+                    .as_ref()
+                    .and_then(|panel| panel.selected_result(&ticket, index))
+                    .and_then(|(file, version)| version.is_none().then(|| file.path.clone()))
+                else {
+                    return Ok(());
+                };
+                self.open_recent_copy(pane, session, path, None, context);
+            }
+            action => update_panel(&mut self.recent_copies, action, message, context),
         }
         Ok(())
+    }
+
+    fn open_recent_copy(
+        &mut self,
+        pane: u64,
+        session: &Session,
+        path: String,
+        review: Option<Arc<LocalReview>>,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        let Some(panel) = &mut self.recent_copies else {
+            return;
+        };
+        if self.pending.is_some()
+            || self.parsing
+            || self.editor.is_some()
+            || session.ssh_connection_at(self.generation).is_none()
+        {
+            panel.status =
+                "The SSH editor is unavailable. Reopen the file list to try again.".into();
+            return;
+        }
+        panel.opening = true;
+        panel.status = "Reading the current remote file…".into();
+        let request = Open {
+            ticket: panel.ticket.clone(),
+            path: path.clone(),
+            generation: self.generation,
+            review,
+        };
+        if let Err(error) = self.job(
+            pane,
+            session,
+            Operation::PreviewText { path },
+            Step::OpenRecentCopy(request),
+            context,
+        ) && let Some(panel) = &mut self.recent_copies
+        {
+            panel.opening = false;
+            panel.status = format!("{error:#}");
+        }
     }
 
     pub(super) fn finish_recent_copy(
@@ -752,6 +1032,30 @@ impl FileDrawer {
             && let Some(text) = reply["text"].as_str()
             && self.editor.is_none()
         {
+            if let Some(review) = request.review {
+                panel.status = "Comparing with the current remote file…".into();
+                let current = text.to_owned();
+                let message = connected(pane, request.generation);
+                let send = move |result| {
+                    message(Action::SshReviewReady(
+                        request.ticket.clone(),
+                        request.path.clone(),
+                        result,
+                    ))
+                };
+                let rejected = send(Err("The working-copy reviewer is unavailable".into()));
+                context.spawn_background_with_rejection(
+                    move |_| {
+                        send(
+                            review
+                                .review_on_ssh(current)
+                                .map_err(|error| format!("{error:#}")),
+                        )
+                    },
+                    rejected,
+                );
+                return;
+            }
             self.recent_copies = None;
             self.open_editor(parent.into(), name.into(), Some(text.into()));
             self.start_editor_work(
@@ -768,6 +1072,45 @@ impl FileDrawer {
             .err()
             .unwrap_or_else(|| "Could not open the saved file in the editor".into());
     }
+
+    pub(super) fn finish_recent_ssh_review(
+        &mut self,
+        ticket: Arc<()>,
+        path: &str,
+        result: Result<vscode::Update, String>,
+        may_open_dialog: bool,
+        session: &Session,
+    ) {
+        let Some(panel) = self
+            .recent_copies
+            .as_mut()
+            .filter(|panel| Arc::ptr_eq(&panel.ticket, &ticket))
+        else {
+            return;
+        };
+        panel.opening = false;
+        let update = match result {
+            Ok(update) => update,
+            Err(error) => {
+                panel.status = error;
+                return;
+            }
+        };
+        if !may_open_dialog
+            || self.editor.is_some()
+            || session.ssh_connection_at(self.generation).is_none()
+        {
+            panel.status = "The SSH editor is unavailable. Try opening the review again.".into();
+            return;
+        }
+        let Some((parent, name)) = recent::split_remote_file(path) else {
+            panel.status = "The saved remote path is unavailable.".into();
+            return;
+        };
+        if self.open_recent_ssh_editor(parent, name, update) {
+            self.recent_copies = None;
+        }
+    }
 }
 
 impl TerminalApp {
@@ -775,22 +1118,460 @@ impl TerminalApp {
         let (tab, origin) = self.sftp_folder_context()?;
         tab.files.can_show_recent_copies().then_some(origin)
     }
+
+    pub(in crate::app) fn can_show_offline_sftp_copies(&self) -> bool {
+        self.offline_copies.is_none()
+            && self.title_editor.is_none()
+            && self.disconnect_review.is_none()
+            && !self.clipboard.is_open()
+            && !matches!(
+                self.tabs.active().map(|tab| &tab.page),
+                Some(Page::Terminal(tab)) if tab.files.entry_dialog_open()
+                    || tab.session.frames.load().prompt.is_some()
+                    || tab.session.prompts.current().is_some()
+            )
+    }
+
+    pub(in crate::app) fn offline_sftp_copies_action(
+        &mut self,
+        action: Action,
+        context: &ComponentContext<Self>,
+    ) {
+        match action {
+            Action::Show => {
+                if self.can_show_offline_sftp_copies() {
+                    self.keyboard.set_modal(true);
+                    show_panel(
+                        &mut self.offline_copies,
+                        true,
+                        Message::OfflineSftpCopies,
+                        context,
+                        recent::list_offline,
+                    );
+                }
+            }
+            Action::Open(..)
+            | Action::Restore(..)
+            | Action::ReviewOnSsh(..)
+            | Action::SshReviewReady(..) => {}
+            action => {
+                let was_open = self.offline_copies.is_some();
+                update_panel(
+                    &mut self.offline_copies,
+                    action,
+                    Message::OfflineSftpCopies,
+                    context,
+                );
+                if was_open && self.offline_copies.is_none() {
+                    self.keyboard.set_modal(false);
+                    if let Some(id) = self.tabs.active_id() {
+                        self.connection_ui(id);
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn connected(
+    pane: u64,
+    generation: u64,
+) -> impl Fn(Action) -> Message + Copy + Send + 'static {
+    move |action| Message::Files(FileAction::RecentCopies(pane, generation, action))
+}
+
+fn show_panel(
+    current: &mut Option<Panel>,
+    offline: bool,
+    message: impl Fn(Action) -> Message + Copy + Send + 'static,
+    context: &ComponentContext<TerminalApp>,
+    read: impl FnOnce(&Path) -> Result<Files> + Send + 'static,
+) {
+    let panel = Panel::new(offline);
+    let ticket = panel.ticket.clone();
+    *current = Some(panel);
+    let rejected = message(Action::Listed(
+        ticket.clone(),
+        Err("The working-copy reader is unavailable".into()),
+    ));
+    context.spawn_background_with_rejection(
+        move |_| {
+            let files = w11term::keys::data_dir()
+                .and_then(|data| read(&data))
+                .map(Arc::new)
+                .map_err(|error| format!("{error:#}"));
+            message(Action::Listed(ticket, files))
+        },
+        rejected,
+    );
+}
+
+fn update_panel(
+    current: &mut Option<Panel>,
+    action: Action,
+    message: impl Fn(Action) -> Message + Copy + Send + 'static,
+    context: &ComponentContext<TerminalApp>,
+) {
+    if let Action::Close(ticket) = &action {
+        if let Some(panel) = current
+            .as_mut()
+            .filter(|panel| Arc::ptr_eq(&panel.ticket, ticket))
+        {
+            if edit::reopen_after_close(panel) {
+                panel.revision += 1;
+                panel.ticket = Arc::new(());
+            } else {
+                *current = None;
+            }
+        }
+        return;
+    }
+    let Some(panel) = current.as_mut() else {
+        return;
+    };
+    match action {
+        Action::Listed(ticket, result) if Arc::ptr_eq(&panel.ticket, &ticket) => {
+            panel.files = Some(result);
+            panel.refresh_hits();
+        }
+        Action::Filter(ticket, query)
+            if Arc::ptr_eq(&panel.ticket, &ticket)
+                && panel.local.is_none()
+                && !panel.opening
+                && panel.query != query =>
+        {
+            panel.query = query;
+            panel.refresh_hits();
+            panel.status.clear();
+        }
+        Action::SearchNamed(ticket, checked)
+            if Arc::ptr_eq(&panel.ticket, &ticket)
+                && panel.local.is_none()
+                && !panel.opening
+                && panel.named_versions != checked =>
+        {
+            panel.named_versions = checked;
+            panel.refresh_hits();
+            panel.status.clear();
+        }
+        Action::SelectFile(ticket, query, named, index)
+            if Arc::ptr_eq(&panel.ticket, &ticket)
+                && panel.local.is_none()
+                && panel.query == query
+                && panel.named_versions == named
+                && panel.selected_file != index
+                && index.is_none_or(|index| index < panel.hits.indices.len()) =>
+        {
+            panel.selected_file = index;
+            if !panel.opening {
+                panel.status.clear();
+            }
+        }
+        Action::BrowseLocal(ticket, index) => {
+            let Some((file, version)) = panel.selected_result(&ticket, index) else {
+                return;
+            };
+            let exact = version.map(|copy| copy.path.clone());
+            let target = file.target.clone();
+            let ticket = Arc::new(());
+            panel.local = Some(LocalCopies {
+                ticket: ticket.clone(),
+                remote: file.path.clone(),
+                origin: file.origin.clone(),
+                target: target.clone(),
+                catalog: None,
+                selected: None,
+            });
+            panel.opening = true;
+            panel.status = if exact.is_some() {
+                "Comparing the saved version…"
+            } else {
+                "Finding local copies…"
+            }
+            .into();
+            queue_local(message, ticket, context, move || {
+                let Some(path) = exact else {
+                    return target
+                        .catalog()
+                        .map(|catalog| LocalUpdate::Listed(Arc::new(catalog)));
+                };
+                let catalog = Arc::new(target.catalog_with(path.clone())?);
+                let review = target
+                    .review(&path)
+                    .map(Arc::new)
+                    .map_err(|error| format!("{error:#}"));
+                Ok(LocalUpdate::DirectReview {
+                    catalog,
+                    path,
+                    review,
+                })
+            });
+        }
+        Action::BackFromLocal(ticket) if !panel.opening => {
+            if let Some(local) = panel.local.as_mut().filter(|local| {
+                Arc::ptr_eq(&local.ticket, &ticket)
+                    && local
+                        .selected
+                        .as_ref()
+                        .is_none_or(|selected| !selected.is_editing())
+            }) {
+                if local.selected.take().is_none() {
+                    panel.local = None;
+                }
+                panel.status.clear();
+            }
+        }
+        Action::UseLocal(ticket, copy, work) if !panel.opening => {
+            let Some(local) = panel
+                .local
+                .as_mut()
+                .filter(|local| Arc::ptr_eq(&local.ticket, &ticket))
+            else {
+                return;
+            };
+            match work {
+                LocalWork::Review if local.selected.is_none() => {
+                    let Some(entry) = local
+                        .catalog
+                        .as_ref()
+                        .and_then(|catalog| catalog.copies.iter().find(|entry| entry.path == copy))
+                    else {
+                        return;
+                    };
+                    local.selected = Some(LocalSelection::from_entry(entry));
+                }
+                LocalWork::Open | LocalWork::Save
+                    if local.selected.as_ref().is_some_and(|selected| {
+                        selected.path == copy && selected.merge.is_none() && !selected.is_editing()
+                    }) => {}
+                _ => return,
+            }
+            let target = local.target.clone();
+            let owner = crate::input::window().map(|window| window.0 as usize);
+            panel.opening = true;
+            panel.status = match work {
+                LocalWork::Review => "Comparing the saved version…",
+                LocalWork::Open => "Opening the local copy…",
+                LocalWork::Save => "Saving the local copy…",
+            }
+            .into();
+            queue_local(message, ticket, context, move || match work {
+                LocalWork::Review => target
+                    .review(&copy)
+                    .map(|review| LocalUpdate::Reviewed(Arc::new(review)))
+                    .context("Could not read this saved copy"),
+                LocalWork::Open => target.reopen(copy).map(|()| LocalUpdate::Opened),
+                LocalWork::Save => {
+                    let owner = owner.context("Window is not ready")?;
+                    let saved = target.save_copy(&copy, owner)?;
+                    Ok(saved.map_or(LocalUpdate::Cancelled, LocalUpdate::Saved))
+                }
+            });
+        }
+        Action::SelectBaseline(ticket, path, baseline) if !panel.opening => {
+            let Some(local) = panel
+                .local
+                .as_mut()
+                .filter(|local| Arc::ptr_eq(&local.ticket, &ticket))
+            else {
+                return;
+            };
+            let Some(selected) = local.selected.as_mut().filter(|selected| {
+                selected.path == path
+                    && selected.review.is_some()
+                    && selected.merge.is_none()
+                    && !selected.is_editing()
+            }) else {
+                return;
+            };
+            if selected
+                .comparison
+                .as_ref()
+                .map(|comparison| &comparison.baseline)
+                == baseline.as_ref()
+            {
+                return;
+            }
+            let Some(baseline) = baseline else {
+                selected.comparison = None;
+                panel.status.clear();
+                return;
+            };
+            if baseline == path
+                || !local
+                    .catalog
+                    .as_ref()
+                    .is_some_and(|catalog| catalog.copies.iter().any(|copy| copy.path == baseline))
+            {
+                return;
+            }
+            selected.comparison = Some(SavedComparison {
+                baseline: baseline.clone(),
+                difference: None,
+            });
+            panel.opening = true;
+            panel.status = "Comparing saved copies…".into();
+            let target = local.target.clone();
+            queue_local(message, ticket, context, move || {
+                let (review, difference) = target.compare(&baseline, &path)?;
+                Ok(LocalUpdate::Compared {
+                    review: Arc::new(review),
+                    difference: Arc::new(difference),
+                })
+            });
+        }
+        Action::Merge(ticket, action) if !panel.opening => {
+            merge::start(panel, ticket, action, message, context);
+        }
+        Action::Edit(ticket, action) if !panel.opening => {
+            if edit::start(panel, ticket, action, message, context) {
+                *current = None;
+            }
+        }
+        Action::Name(ticket, action) if !panel.opening => {
+            names::update(panel, ticket, action, message, context);
+        }
+        Action::LocalReady(ticket, result) => {
+            let Some(local) = panel
+                .local
+                .as_mut()
+                .filter(|local| Arc::ptr_eq(&local.ticket, &ticket))
+            else {
+                return;
+            };
+            panel.opening = false;
+            if let Some(edit) = local
+                .selected
+                .as_mut()
+                .and_then(|selected| selected.edit.as_mut())
+            {
+                edit.work_finished();
+            }
+            match result {
+                Ok(LocalUpdate::Listed(catalog)) => {
+                    local.catalog = Some(catalog);
+                    panel.status.clear();
+                }
+                Ok(LocalUpdate::Reviewed(review)) => {
+                    if let Some(selected) = &mut local.selected {
+                        selected.review = Some(review);
+                    }
+                    panel.status.clear();
+                }
+                Ok(LocalUpdate::DirectReview {
+                    catalog,
+                    path,
+                    review,
+                }) => {
+                    local.selected =
+                        catalog
+                            .copies
+                            .iter()
+                            .find(|entry| entry.path == path)
+                            .map(|entry| {
+                                let mut selected = LocalSelection::from_entry(entry);
+                                selected.review = review.as_ref().ok().cloned();
+                                selected
+                            });
+                    local.catalog = Some(catalog);
+                    panel.status = review.err().unwrap_or_default();
+                }
+                Ok(LocalUpdate::Compared { review, difference }) => {
+                    if let Some(selected) = &mut local.selected
+                        && let Some(comparison) = &mut selected.comparison
+                    {
+                        selected.review = Some(review);
+                        comparison.difference = Some(difference);
+                    }
+                    panel.status.clear();
+                }
+                Ok(LocalUpdate::Merge(update)) => merge::finish(local, &mut panel.status, update),
+                Ok(LocalUpdate::Editing(source)) => {
+                    if let Some(selected) = &mut local.selected {
+                        selected.edit = Some(edit::State::new(source));
+                    }
+                    panel.status.clear();
+                }
+                Ok(LocalUpdate::Named(named)) => {
+                    if let Some(selected) = local
+                        .selected
+                        .as_mut()
+                        .filter(|selected| selected.path == named.path)
+                    {
+                        selected.name.clone_from(&named.name);
+                        selected.label.clone_from(&named.label);
+                        selected.naming = None;
+                        panel.status = if named.name.is_some() {
+                            "Version name saved."
+                        } else {
+                            "Version name cleared."
+                        }
+                        .into();
+                    }
+                    if let Some(catalog) = &mut local.catalog
+                        && let Some(entry) = Arc::make_mut(catalog)
+                            .copies
+                            .iter_mut()
+                            .find(|entry| entry.path == named.path)
+                    {
+                        entry.clone_from(&named);
+                    }
+                    if let Some(Ok(files)) = &mut panel.files
+                        && let Some(file) = Arc::make_mut(files)
+                            .paths
+                            .iter_mut()
+                            .find(|file| file.target.digest == local.target.digest)
+                    {
+                        file.named.retain(|copy| copy.path != named.path);
+                        if named.name.is_some() {
+                            file.named.push((*named).clone());
+                        }
+                        if panel.named_versions {
+                            panel.refresh_hits();
+                        }
+                    }
+                }
+                Ok(LocalUpdate::NewVersion {
+                    path,
+                    label,
+                    catalog,
+                    review,
+                    saved,
+                }) => {
+                    local.selected = Some(LocalSelection {
+                        path: path.clone(),
+                        label,
+                        name: None,
+                        review: Some(review),
+                        comparison: None,
+                        merge: None,
+                        edit: None,
+                        naming: None,
+                    });
+                    local.catalog = Some(catalog);
+                    panel.status = format!("{saved} to {}", path.display());
+                }
+                Ok(LocalUpdate::Opened) => {
+                    panel.status = "Opened the local copy in VS Code.".into();
+                }
+                Ok(LocalUpdate::Saved(path)) => {
+                    panel.status = format!("Saved local copy to {}", path.display());
+                }
+                Ok(LocalUpdate::Cancelled) => panel.status.clear(),
+                Err(error) => panel.status = error,
+            }
+        }
+        _ => {}
+    }
 }
 
 fn queue_local(
-    pane: u64,
-    generation: u64,
+    message: impl Fn(Action) -> Message + Copy + Send + 'static,
     ticket: Arc<()>,
     context: &ComponentContext<TerminalApp>,
     work: impl FnOnce() -> Result<LocalUpdate> + Send + 'static,
 ) {
-    let result = move |ticket, update| {
-        Message::Files(FileAction::RecentCopies(
-            pane,
-            generation,
-            Action::LocalReady(ticket, update),
-        ))
-    };
+    let result = move |ticket, update| message(Action::LocalReady(ticket, update));
     let rejected = result(
         ticket.clone(),
         Err("The working-copy reader is unavailable".into()),
@@ -817,25 +1598,105 @@ mod tests {
     }
 
     #[test]
-    fn filter_searches_past_the_first_page_and_preserves_remote_spelling() {
+    fn filter_searches_past_the_first_page_and_preserves_remote_spelling() -> Result<()> {
+        let peer: BookmarkPeer = serde_json::from_value(serde_json::json!({
+            "host": "west.example", "user": "alice", "port": 2222, "fingerprint": "SHA256:host",
+        }))?;
+        let file = |path: String, origin| -> Result<SavedFile> {
+            let target = Arc::new(LocalTarget::new(Path::new("data"), &peer, &path)?);
+            Ok(SavedFile {
+                path,
+                modified: None,
+                origin,
+                target,
+                named: Vec::new(),
+            })
+        };
         let mut files = Files {
             paths: (0..70)
-                .map(|index| (format!("/var/current/report-{index}.txt"), None))
-                .collect(),
+                .map(|index| file(format!("/var/current/report-{index}.txt"), None))
+                .collect::<Result<_>>()?,
             scan_limited: false,
         };
         let original = "/etc/production/deploy [雪].sh";
-        files.paths.push(("/etc/archive/deploy.sh".into(), None));
-        files.paths.push((original.into(), None));
+        files
+            .paths
+            .push(file("/etc/archive/deploy.sh".into(), None)?);
+        files.paths.push(file(
+            original.into(),
+            Some(peer.destination_label().into()),
+        )?);
 
         let default = search_paths(&files, "");
         assert_eq!(default.total, 72);
-        assert_eq!(default.indices, (0..MAX_VISIBLE_FILES).collect::<Vec<_>>());
+        assert_eq!(
+            default.indices,
+            (0..MAX_VISIBLE_FILES).map(Hit::file).collect::<Vec<_>>()
+        );
 
         let matches = search_paths(&files, "^/etc dply !archive");
         assert_eq!(matches.total, 1);
-        assert_eq!(files.paths[matches.indices[0]].0, original);
+        assert_eq!(files.paths[matches.indices[0].file].path, original);
         assert_eq!(search_paths(&files, "雪").indices, matches.indices);
+        assert_eq!(
+            search_paths(&files, "west.example dply").indices,
+            matches.indices
+        );
         assert_eq!(search_paths(&files, "^/tmp").total, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn named_search_ranks_each_version_and_keeps_destinations_distinct() -> Result<()> {
+        let file = |host: &str, names: &[(&str, u64)]| -> Result<SavedFile> {
+            let peer: BookmarkPeer = serde_json::from_value(serde_json::json!({
+                "host": host, "user": "alice", "port": 22, "fingerprint": "SHA256:host",
+            }))?;
+            let path = "/etc/deploy.sh";
+            Ok(SavedFile {
+                path: path.into(),
+                modified: None,
+                origin: Some(peer.destination_label().into()),
+                target: Arc::new(LocalTarget::new(Path::new("data"), &peer, path)?),
+                named: names
+                    .iter()
+                    .map(|&(name, time)| CopyEntry {
+                        path: PathBuf::from(name),
+                        action: vscode::CopyAction::Local,
+                        label: name.into(),
+                        name: Some(name.into()),
+                        modified: Some(std::time::UNIX_EPOCH + Duration::from_secs(time)),
+                    })
+                    .collect(),
+            })
+        };
+        let files = Files {
+            paths: vec![
+                file(
+                    "west.example",
+                    &[("First draft", 1), ("Before deploy 雪", 3)],
+                )?,
+                file("east.example", &[("Before deploy 雪", 4)])?,
+            ],
+            scan_limited: false,
+        };
+        let version = |file, version| Hit {
+            file,
+            version: Some(version),
+        };
+        assert_eq!(
+            search_versions(&files, "").indices,
+            [version(1, 0), version(0, 1), version(0, 0)]
+        );
+        assert_eq!(
+            search_versions(&files, "^/etc west.example 雪").indices,
+            [version(0, 1)]
+        );
+        assert_eq!(
+            search_versions(&files, "bef dply !west.example").indices,
+            [version(1, 0)]
+        );
+        assert_eq!(search_versions(&files, "unmatched").total, 0);
+        Ok(())
     }
 }

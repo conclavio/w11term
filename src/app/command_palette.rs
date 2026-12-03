@@ -199,6 +199,7 @@ pub enum CommandId {
     FindSftpFolder(SftpFolderScope, Option<clipboard_paste::Origin>),
     OpenSftpFolder(clipboard_paste::Origin, FolderSource, String),
     FindSavedSftpCopies(Option<clipboard_paste::Origin>),
+    RecoverOfflineSftpCopies,
     FindSavedSftpSearch(Option<clipboard_paste::Origin>),
     RunSavedSftpSearch(clipboard_paste::Origin, file_drawer::find::saved::Choice),
     Menu(String),
@@ -901,6 +902,12 @@ impl TerminalApp {
             chord: String::new(),
             enabled: saved_copy_origin.is_some(),
         });
+        rows.push(Row {
+            id: CommandId::RecoverOfflineSftpCopies,
+            label: "Recover SFTP copies offline…".into(),
+            chord: String::new(),
+            enabled: self.can_show_offline_sftp_copies(),
+        });
         let saved_search_origin = self.sftp_saved_search_origin();
         rows.push(Row {
             id: CommandId::FindSavedSftpSearch(saved_search_origin),
@@ -1446,6 +1453,9 @@ impl TerminalApp {
                 ))
             }
             CommandId::FindSavedSftpCopies(_) => return,
+            CommandId::RecoverOfflineSftpCopies => {
+                Message::OfflineSftpCopies(file_drawer::recent_copies::Action::Show)
+            }
             CommandId::FindSavedSftpSearch(Some(origin)) => {
                 return self.open_saved_sftp_search_picker(origin, ctx);
             }

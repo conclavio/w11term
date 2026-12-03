@@ -2,31 +2,78 @@ use super::*;
 
 pub(super) struct Resolution {
     pub(super) current: String,
-    pub(super) plan: Arc<MergePlan>,
     pub(super) previous: Mode,
-    pub(super) choices: Vec<Option<Side>>,
-    pub(super) index: usize,
+    pub(super) conflicts: Choices,
 }
 
 impl Resolution {
     pub(super) fn new(current: String, plan: Arc<MergePlan>, previous: Mode) -> Self {
         Self {
-            choices: vec![None; plan.conflicts.len()],
             current,
-            plan,
             previous,
+            conflicts: Choices::new(plan),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum ChoiceAction {
+    Choose(Arc<MergePlan>, usize, Side),
+    Visit(Arc<MergePlan>, usize),
+}
+
+pub(in crate::app::file_drawer) enum Labels {
+    Remote,
+    Saved,
+}
+
+#[derive(Clone)]
+pub(in crate::app::file_drawer) struct Choices {
+    plan: Arc<MergePlan>,
+    choices: Vec<Option<Side>>,
+    index: usize,
+}
+
+impl Choices {
+    pub(in crate::app::file_drawer) fn new(plan: Arc<MergePlan>) -> Self {
+        Self {
+            choices: vec![None; plan.conflicts.len()],
+            plan,
             index: 0,
         }
     }
 
-    pub(super) fn ready(&self) -> bool {
+    pub(in crate::app::file_drawer) fn ready(&self) -> bool {
         self.choices.iter().all(Option::is_some)
     }
 
-    pub(super) fn view(
+    pub(in crate::app::file_drawer) fn select(&mut self, action: ChoiceAction) {
+        match action {
+            ChoiceAction::Choose(plan, index, side)
+                if Arc::ptr_eq(&plan, &self.plan) && self.index == index =>
+            {
+                if let Some(choice) = self.choices.get_mut(index) {
+                    *choice = Some(side);
+                }
+            }
+            ChoiceAction::Visit(plan, index)
+                if Arc::ptr_eq(&plan, &self.plan) && index < self.choices.len() =>
+            {
+                self.index = index;
+            }
+            _ => {}
+        }
+    }
+
+    pub(in crate::app::file_drawer) fn render(&self) -> Result<String> {
+        self.plan.render(&self.choices)
+    }
+
+    pub(in crate::app::file_drawer) fn view(
         &self,
         available: bool,
-        message: impl Fn(Action) -> Message + Copy + 'static,
+        labels: Labels,
+        message: impl Fn(ChoiceAction) -> Message + Clone + 'static,
         context: &ViewContext<TerminalApp>,
     ) -> View {
         let item = &self.plan.conflicts[self.index];
@@ -43,7 +90,38 @@ impl Resolution {
             self.index + 1,
             self.plan.conflicts.len()
         );
-        let button = |label: &str, enabled: bool, action: Action| {
+        let (draft, remote) = match labels {
+            Labels::Remote => (
+                (
+                    "Draft conflict text",
+                    "Draft",
+                    "Use draft",
+                    "Draft selected",
+                ),
+                (
+                    "Remote conflict text",
+                    "Current remote",
+                    "Use remote",
+                    "Current remote selected",
+                ),
+            ),
+            Labels::Saved => (
+                (
+                    "Selected copy conflict text",
+                    "Selected copy",
+                    "Use selected copy",
+                    "Selected copy chosen",
+                ),
+                (
+                    "Comparison copy conflict text",
+                    "Comparison copy",
+                    "Use comparison copy",
+                    "Comparison copy chosen",
+                ),
+            ),
+        };
+        let button = |label: &str, enabled: bool, action: ChoiceAction| {
+            let message = message.clone();
             Button::new()
                 .automation_name(label)
                 .is_enabled(available && enabled)
@@ -74,14 +152,8 @@ impl Resolution {
         let selected = self.choices[index];
         let mut rows = vec![
             KeyedView::new("heading", TextBlock::new().text(heading)),
-            KeyedView::new(
-                "draft",
-                version("Draft conflict text", "Draft", text(&item.draft)),
-            ),
-            KeyedView::new(
-                "remote",
-                version("Remote conflict text", "Current remote", text(&item.remote)),
-            ),
+            KeyedView::new("draft", version(draft.0, draft.1, text(&item.draft))),
+            KeyedView::new("remote", version(remote.0, remote.1, text(&item.remote))),
             KeyedView::new(
                 "original",
                 Expander::new().automation_name("Original text").slots([
@@ -101,8 +173,8 @@ impl Resolution {
             KeyedView::new(
                 "choice",
                 TextBlock::new().text(match selected {
-                    Some(Side::Draft) => "Draft selected",
-                    Some(Side::Remote) => "Current remote selected",
+                    Some(Side::Draft) => draft.3,
+                    Some(Side::Remote) => remote.3,
                     None => "Choose a version for this section.",
                 }),
             ),
@@ -113,14 +185,14 @@ impl Resolution {
                     .spacing(6.0)
                     .children([
                         button(
-                            "Use draft",
+                            draft.2,
                             true,
-                            Action::ChooseConflict(plan.clone(), index, Side::Draft),
+                            ChoiceAction::Choose(plan.clone(), index, Side::Draft),
                         ),
                         button(
-                            "Use remote",
+                            remote.2,
                             true,
-                            Action::ChooseConflict(plan.clone(), index, Side::Remote),
+                            ChoiceAction::Choose(plan.clone(), index, Side::Remote),
                         ),
                     ]),
             ),
@@ -135,12 +207,12 @@ impl Resolution {
                         button(
                             "Previous conflict",
                             index > 0,
-                            Action::VisitConflict(plan.clone(), index.saturating_sub(1)),
+                            ChoiceAction::Visit(plan.clone(), index.saturating_sub(1)),
                         ),
                         button(
                             "Next conflict",
                             index + 1 < self.choices.len(),
-                            Action::VisitConflict(plan, index + 1),
+                            ChoiceAction::Visit(plan, index + 1),
                         ),
                     ]),
             ));

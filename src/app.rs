@@ -1444,6 +1444,7 @@ pub struct TerminalApp {
     remote_text_reveal: Option<u64>,
     title_editor: Option<tab_title::Editor>,
     disconnect_review: Option<Arc<disconnect_ssh::Review>>,
+    offline_copies: Option<file_drawer::recent_copies::Panel>,
     name_edit_serial: u64,
     identity_picker: Option<identity_picker::Pending>,
     clipboard: clipboard_paste::State,
@@ -1530,6 +1531,7 @@ pub enum Message {
     PickerFocusAfterMenu(Arc<()>),
     LocalProfile(local_profile::Action),
     Files(FileAction),
+    OfflineSftpCopies(file_drawer::recent_copies::Action),
     HintRevealed(Arc<()>, Result<(), String>),
     AccessibleSelection(crate::accessibility::SelectionRequest),
     SplitPane(Axis, Option<String>),
@@ -1899,6 +1901,9 @@ impl TerminalApp {
         if prompt_id.is_some() {
             self.title_editor = None;
             self.disconnect_review = None;
+            if active {
+                self.offline_copies = None;
+            }
             tab.files.cancel_entry_dialog();
             tab.files.end_filter_edit();
         }
@@ -1910,13 +1915,17 @@ impl TerminalApp {
         self.clipboard.connection_changed(
             tab.session.pane_id,
             frame.connection_generation,
-            prompt_id.is_some() || tab.read_only.get() || editing_files,
+            prompt_id.is_some()
+                || tab.read_only.get()
+                || editing_files
+                || self.offline_copies.is_some(),
         );
         self.keyboard.set_modal(
             prompt_id.is_some()
                 || self.title_editor.is_some()
                 || self.disconnect_review.is_some()
                 || editing_files
+                || self.offline_copies.is_some()
                 || self.clipboard.is_open(),
         );
         let discovery = tab
@@ -3322,7 +3331,7 @@ impl TerminalApp {
             _ => None,
         };
         if target.is_none() {
-            self.keyboard.set_modal(false);
+            self.keyboard.set_modal(self.offline_copies.is_some());
             self.keyboard.watch_file_drawer(None);
             self.keyboard.watch_search_field(None);
         }
@@ -6065,6 +6074,7 @@ impl Component for TerminalApp {
             remote_text_reveal: None,
             title_editor: None,
             disconnect_review: None,
+            offline_copies: None,
             name_edit_serial: 0,
             identity_picker: None,
             clipboard,
@@ -6193,6 +6203,7 @@ impl Component for TerminalApp {
                 | Message::WindowActivation(_)
                 | Message::TabTitle(_)
                 | Message::Files(..)
+                | Message::OfflineSftpCopies(..)
                 | Message::Keyboard(
                     keyboard_settings::Edit::Text(..) | keyboard_settings::Edit::Filter(..)
                 )
@@ -6542,6 +6553,7 @@ impl Component for TerminalApp {
             }
             Message::PickerFocusAfterMenu(launch) => self.focus_picker_after_menu(&launch),
             Message::Files(action) => self.file_action(action, context),
+            Message::OfflineSftpCopies(action) => self.offline_sftp_copies_action(action, context),
             Message::AccessibleSelection(request) => {
                 if let Some(AppTab {
                     page: Page::Terminal(tab),
@@ -8969,7 +8981,12 @@ impl Component for TerminalApp {
         if let Some(dialog) = self.paste_dialog(context) {
             views.push(dialog);
         }
-        if let Some(AppTab {
+        if let Some(panel) = &self.offline_copies {
+            views.push(KeyedView::new(
+                panel.dialog_key("offline-sftp-copies"),
+                panel.dialog(Message::OfflineSftpCopies, context),
+            ));
+        } else if let Some(AppTab {
             page: Page::Terminal(tab),
             ..
         }) = self.tabs.active()
