@@ -2427,7 +2427,7 @@ mod tests {
             let details = files.preview.as_ref().unwrap();
             assert!(matches!(&details.content, Contents::Ready(text) if text.contains("17 bytes")));
             assert!(!details.editable());
-            files.start_editor(serial);
+            files.start_editor(serial, None);
             assert!(files.editor.is_none());
             assert!(files.entry_dialog_open());
             files.close_preview(serial);

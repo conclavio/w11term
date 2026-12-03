@@ -4164,7 +4164,10 @@ impl TerminalApp {
                 }
                 StartTextEditor(_, generation, serial) => {
                     if may_open_dialog && files.generation == generation {
-                        files.start_editor(serial);
+                        let peer = session
+                            .ssh_connection_at(generation)
+                            .map(|connection| BookmarkPeer::from_connection(&connection));
+                        files.start_editor(serial, peer);
                     }
                 }
                 RecentCopies(
@@ -4207,6 +4210,7 @@ impl TerminalApp {
                     | editor::Action::RecoverCode
                     | editor::Action::BrowseCodeCopy
                     | editor::Action::ImportCodeCopy
+                    | editor::Action::SaveReviewLocally
                     | editor::Action::ReviewResolved
                     | editor::Action::ReviewCode),
                 ) => {

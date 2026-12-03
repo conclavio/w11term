@@ -805,10 +805,12 @@ try {
 
     Click-Work 'Close editor'
     Click-Work 'Resume draft'
-    $null = Wait-Until 'resuming a dismissed merge returns to the current remote draft' {
-        (Find-Element ('Recover VS Code copy' + [char]0x2026) $button) -and
-            !(Find-Element 'Review saved changes' $button)
+    $null = Wait-Until 'resuming a dismissed merge restores the frozen review' {
+        (Find-Element 'Upload reviewed changes' $button) -and
+            (Text-In 'Reviewed text differences' 'reviewed command') -and
+            !(Text-In 'Reviewed text differences' 'different newer edit')
     }
+    Click-Work 'Use in editor'
     Click-Work ('Discard draft' + [char]0x2026)
     Click-Work 'Discard draft'
     Run-Palette ('Find saved SFTP copies' + [char]0x2026)
@@ -850,13 +852,46 @@ try {
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $refreshed64) {
         throw 'Refreshing the review modified the remote file'
     }
+    $wireBeforeSaveReview = [IO.File]::ReadAllText($wire)
+    Invoke-Button (Wait-Until 'the local save action for the refreshed review' {
+        $action = Find-Element 'Save review locally'
+        if ($action -and $action.Current.IsEnabled) { $action }
+    })
+    $savedReview = Wait-NewWorkingCopy 'Saved reviewed copy to '
+    $savedText = [IO.File]::ReadAllText($savedReview)
+    $savedBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($savedReview))
+    $draftFolder = [IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($savedReview))
+    $savedOriginal = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $draftFolder 'original.txt')))
+    if ($savedReview -ceq $editedCopy -or !$savedText.Contains('offline correction') -or
+        !$savedText.Contains('newer remote ending') -or $savedText.Contains('unscreened') -or
+        $savedOriginal -cne $refreshed64 -or
+        [IO.File]::ReadAllText($wire) -cne $wireBeforeSaveReview -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -cne $refreshed64) {
+        throw 'Saving the review must preserve its exact draft and current original on Windows without using SFTP'
+    }
+    Close-FixtureApp $app
+    $app = $null
+    $app = Start-EditorFixture 'gui-review-saved.log'
+    $window = Wait-InputWindow
+    Wait-EditorConnection
+    Run-Palette ('Find saved SFTP copies' + [char]0x2026)
+    Open-LocalCopies
+    Click-Work "Review local copy $savedReview"
+    $null = Wait-Until 'the saved review is registered and compared to the captured SSH version after a restart' {
+        (Text-In 'Local working-copy differences' 'offline correction') -and
+            !(Text-In 'Local working-copy differences' 'newer remote ending')
+    }
+    Click-Work ('Review on SSH' + [char]0x2026)
+    $null = Wait-Until 'the saved review is ready for approval against the unchanged remote file' {
+        (Editor-Status) -like 'Reviewing the saved copy*' -and
+            (Text-In 'Reviewed text differences' 'offline correction')
+    }
     Click-Work 'Upload reviewed changes'
     $null = Wait-Until 'explicit upload commits the reviewed snapshot' {
-        $text = [IO.File]::ReadAllText($remote)
-        $text.Contains('offline correction') -and $text.Contains('newer remote ending') -and !$text.Contains('unscreened')
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -ceq $savedBytes
     }
 } catch {
-    $details = foreach ($log in 'gui.log','gui-offline.log','gui-restarted.log','data/startup.log') {
+    $details = foreach ($log in 'gui.log','gui-offline.log','gui-restarted.log','gui-review-saved.log','data/startup.log') {
         $path = Join-Path $State $log
         if (Test-Path -LiteralPath $path) {
             "$log"

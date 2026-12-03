@@ -159,6 +159,7 @@ pub enum Update {
         copy: PathBuf,
         review: Arc<Review>,
     },
+    SavedReview(PathBuf),
     Refreshed {
         current: String,
         review: Arc<Review>,
@@ -304,15 +305,20 @@ impl Recovery {
     }
 
     pub(super) fn import(&self, text: &str) -> Result<Update> {
+        let review = Arc::new(Review::snapshot(&self.original, text)?);
+        let copy = self.save_local_copy(text)?;
+        Ok(Update::Reviewed { copy, review })
+    }
+
+    pub(super) fn save_local_copy(&self, text: &str) -> Result<PathBuf> {
         let index = self
             .index
             .as_ref()
             .context("The working-copy index is unavailable")?;
         let (folder, copy) = self.create(text)?;
-        let review = Arc::new(Review::snapshot(&self.original, text)?);
         index.publish(&self.record.target_sha256, folder.path())?;
         let _ = folder.keep();
-        Ok(Update::Reviewed { copy, review })
+        Ok(copy)
     }
 
     pub(super) fn review(self, copy: PathBuf) -> Result<Update> {

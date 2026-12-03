@@ -1170,6 +1170,7 @@ impl FileDrawer {
         if let (Ok(reply), Some((parent, name))) =
             (&result, recent::split_remote_file(&request.path))
             && let Some(text) = reply["text"].as_str()
+            && let Some(connection) = session.ssh_connection_at(self.generation)
             && self.editor.is_none()
         {
             if let Some(review) = request.review {
@@ -1197,7 +1198,12 @@ impl FileDrawer {
                 return;
             }
             self.recent_copies = None;
-            self.open_editor(parent.into(), name.into(), Some(text.into()));
+            self.open_editor(
+                parent.into(),
+                name.into(),
+                Some(text.into()),
+                Some(BookmarkPeer::from_connection(&connection)),
+            );
             self.start_editor_work(
                 pane,
                 self.dialog_serial,
@@ -1236,18 +1242,23 @@ impl FileDrawer {
                 return;
             }
         };
-        if !may_open_dialog
-            || self.editor.is_some()
-            || session.ssh_connection_at(self.generation).is_none()
-        {
+        let Some(connection) = session
+            .ssh_connection_at(self.generation)
+            .filter(|_| may_open_dialog && self.editor.is_none())
+        else {
             panel.status = "The SSH editor is unavailable. Try opening the review again.".into();
             return;
-        }
+        };
         let Some((parent, name)) = recent::split_remote_file(path) else {
             panel.status = "The saved remote path is unavailable.".into();
             return;
         };
-        if self.open_recent_ssh_editor(parent, name, update) {
+        if self.open_recent_ssh_editor(
+            parent,
+            name,
+            update,
+            BookmarkPeer::from_connection(&connection),
+        ) {
             self.recent_copies = None;
         }
     }
