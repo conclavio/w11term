@@ -1474,6 +1474,14 @@ Compare two packages before switching a deployment review to a new baseline or p
 
 Expand **Policy rule changes** to see the before and after limit and the source constraints that changed. Added and removed include prefixes, exclude prefixes, and SHA-256 requirements are listed by page. The comparison command returns all rule changes in `result.policy_changes` when the criteria differ. A null source value means the corresponding policy allows any value.
 
+The policy assessment flags an increased change limit, reduced path coverage, fewer required path observations, removed SHA-256 checks, and removed source constraints. Replacing a pinned source requires review. Diagnostics and Markdown reports show the assessment. CLI JSON includes `result.policy_assessment` and the control receipt includes `policy_preserved`.
+
+```powershell
+w11term-cli compare-sftp-deployment-settings-packages .\approved.w11rollout .\candidate.w11rollout --require-preserved-policy
+```
+
+With `--require-preserved-policy`, exit 0 means the candidate preserves the existing checks, exit 2 means the checks weakened or a pinned source changed, and exit 1 means verification or export failed. The gate uses the policy criteria. The before and after preflight reports and differences in evidence remain available in the comparison.
+
 When the baseline archives differ, expand **Baseline inventory changes** to review recorded source and path changes, file metadata, and changes to SHA-256 coverage. Hash changes are checked for paths captured in both inventories, including files whose metadata still matches. The CLI includes the full path list in `result.baseline_changes`. Each changed path includes `before_sha256` and `after_sha256` for the sides that recorded a digest. Baselines can have different archive hashes after recapture while reporting the same inventory.
 
 Use **Filter paths** for a case-insensitive literal search across all changed relative paths. Combine it with a change type, such as **SHA-256 changed** for differing recorded hashes or **SHA-256 coverage** for hashes added or removed from an existing path.

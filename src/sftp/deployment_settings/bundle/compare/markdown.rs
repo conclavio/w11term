@@ -52,6 +52,17 @@ impl Comparison {
             verdict(changes.policy_file),
             verdict(changes.policy_criteria),
         )?;
+        writeln!(
+            output,
+            "\n## Policy assessment\n\n{}.",
+            self.policy_assessment.status.label(),
+        )?;
+        if !self.policy_assessment.findings.is_empty() {
+            writeln!(output)?;
+            for finding in &self.policy_assessment.findings {
+                writeln!(output, "- {}", finding.summary())?;
+            }
+        }
         write_policy(&mut output, self.policy_changes.as_ref(), cancel)?;
         write_baseline(&mut output, self.baseline_changes.as_ref(), cancel)?;
         active(cancel)?;

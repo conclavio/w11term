@@ -51,16 +51,19 @@ impl FolderComparisonScope {
             .chain(requested.path_prefixes.is_empty().then_some(""));
         roots
             .filter(|path| !has_prefix(&requested.exclude_path_prefixes, path))
-            .all(|path| {
-                if !self.includes(path) {
-                    return false;
-                }
-                let prefix = subtree_prefix(path);
-                self.exclude_path_prefixes
-                    .range(prefix.clone()..)
-                    .take_while(|excluded| excluded.starts_with(&prefix))
-                    .all(|excluded| has_prefix(&requested.exclude_path_prefixes, excluded))
-            })
+            .all(|path| self.covers_selected_subtree(requested, path))
+    }
+
+    /// Check coverage below a root that the requested scope includes.
+    pub(in crate::sftp) fn covers_selected_subtree(&self, requested: &Self, path: &str) -> bool {
+        if !self.includes(path) {
+            return false;
+        }
+        let prefix = subtree_prefix(path);
+        self.exclude_path_prefixes
+            .range(prefix.clone()..)
+            .take_while(|excluded| excluded.starts_with(&prefix))
+            .all(|excluded| has_prefix(&requested.exclude_path_prefixes, excluded))
     }
 }
 

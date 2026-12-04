@@ -4,9 +4,11 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use std::path::Path;
 
+mod assessment;
 mod baseline;
 mod markdown;
 mod policy;
+pub use assessment::{PolicyAssessment, PolicyAssessmentStatus, PolicyFinding};
 pub use baseline::{
     BaselineChanges, PathChange as BaselinePathChange, Sha256Change as BaselineSha256Change,
 };
@@ -19,6 +21,7 @@ pub struct Comparison {
     pub changes: Changes,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub policy_changes: Option<PolicyChanges>,
+    pub policy_assessment: PolicyAssessment,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub baseline_changes: Option<BaselineChanges>,
     pub identical: bool,
@@ -62,6 +65,8 @@ pub fn compare(before: &Path, after: &Path, cancel: &TransferCancel) -> Result<C
     };
     let policy_changes =
         PolicyChanges::between(&before.check.policy.criteria, &after.check.policy.criteria);
+    let policy_assessment =
+        PolicyAssessment::between(&before.check.policy.criteria, &after.check.policy.criteria);
     let changes = Changes {
         remote_folder: before.current_root != after.current_root,
         timeout: before.timeout_seconds != after.timeout_seconds,
@@ -88,6 +93,7 @@ pub fn compare(before: &Path, after: &Path, cancel: &TransferCancel) -> Result<C
         after,
         changes,
         policy_changes,
+        policy_assessment,
         baseline_changes,
         identical,
     })

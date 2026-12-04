@@ -40,7 +40,7 @@ pub(super) const INSPECT_SETTINGS_BUNDLE_HELP: &str =
 pub(super) const COMPARE_SETTINGS_BUNDLES_VERB: &str = "compare-sftp-deployment-settings-packages";
 pub(super) const COMPARE_SETTINGS_BUNDLES_HELP: &str = concat!(
     "w11term-cli compare-sftp-deployment-settings-packages BEFORE AFTER ",
-    "[--format json | --format markdown [--output-file PATH]]"
+    "[--require-preserved-policy] [--format json | --format markdown [--output-file PATH]]"
 );
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] save-sftp-folder-reference --pane ID --root REMOTE --output-file PATH ",
@@ -356,16 +356,26 @@ pub(super) fn compare_settings_bundles(
     };
     let mut format = None;
     let mut output = None;
-    for option in options.chunks(2) {
-        match option {
-            [flag, value] if flag == "--format" && format.is_none() => {
-                format = Some(value.as_str());
-            }
-            [flag, value] if flag == "--output-file" && output.is_none() && !value.is_empty() => {
-                output = Some(value.as_str());
+    let mut require_preserved_policy = false;
+    let mut options = options.iter().peekable();
+    while let Some(flag) = options.next() {
+        let target = match flag.as_str() {
+            "--format" => &mut format,
+            "--output-file" => &mut output,
+            "--require-preserved-policy" => {
+                ensure!(!require_preserved_policy, "Specify {flag} once");
+                require_preserved_policy = true;
+                continue;
             }
             _ => bail!("{COMPARE_SETTINGS_BUNDLES_HELP}"),
-        }
+        };
+        ensure!(target.is_none(), "Specify {flag} once");
+        *target = Some(
+            options
+                .next_if(|arg| !arg.is_empty() && !arg.starts_with("--"))
+                .with_context(|| format!("{flag} requires a value"))?
+                .as_str(),
+        );
     }
     let markdown = match format {
         None | Some("json") => false,
@@ -380,7 +390,12 @@ pub(super) fn compare_settings_bundles(
     let after = path::absolute(after)?;
     let cancel = TransferCancel::default();
     let comparison = deployment_settings_bundle::compare(&before, &after, &cancel)?;
-    let exit = if comparison.identical {
+    let accepted = if require_preserved_policy {
+        comparison.policy_assessment.preserves_checks()
+    } else {
+        comparison.identical
+    };
+    let exit = if accepted {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(2)

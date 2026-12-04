@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use w11term::sftp::{
     FolderChange, FolderEntry, TransferCancel,
     deployment_settings_bundle::{
-        BaselineChanges, BaselinePathChange, Comparison, EarlierChange, Inspection, PolicyChanges,
-        ValueChange, compare, inspect,
+        BaselineChanges, BaselinePathChange, Comparison, EarlierChange, Inspection,
+        PolicyAssessment, PolicyChanges, ValueChange, compare, inspect,
     },
 };
 
@@ -220,6 +220,7 @@ fn comparison_details(
         after,
         changes,
         policy_changes,
+        policy_assessment,
         baseline_changes,
         identical,
     } = comparison;
@@ -267,9 +268,14 @@ fn comparison_details(
             "Policy criteria  {}",
             changed(changes.policy_criteria)
         )),
-        policy_changes
-            .as_ref()
-            .map_or_else(View::empty, |changes| policy_details(changes, policy, ctx)),
+        if changes.policy_criteria {
+            text(policy_assessment.status.label()).into()
+        } else {
+            View::empty()
+        },
+        policy_changes.as_ref().map_or_else(View::empty, |changes| {
+            policy_details(changes, policy_assessment, policy, ctx)
+        }),
         text(format!("Earlier evidence  {earlier}")),
         preflight("Before", before),
         preflight("After", after),
@@ -465,10 +471,16 @@ fn baseline_path_side(side: &str, entry: Option<FolderEntry>, digest: Option<&st
 
 fn policy_details(
     policy: &PolicyChanges,
+    assessment: &PolicyAssessment,
     details: Details,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
-    let mut rows = Vec::new();
+    let mut rows = assessment
+        .findings
+        .iter()
+        .enumerate()
+        .map(|(index, finding)| KeyedView::new(format!("finding-{index}"), text(finding.summary())))
+        .collect::<Vec<_>>();
     if let Some(limit) = &policy.max_changed_paths {
         rows.push(KeyedView::new(
             "maximum",
@@ -746,6 +758,8 @@ impl TerminalApp {
                             receipt["identical"] = comparison.identical.into();
                             receipt["before_ready"] = comparison.before.check.ready.into();
                             receipt["after_ready"] = comparison.after.check.ready.into();
+                            receipt["policy_preserved"] =
+                                comparison.policy_assessment.preserves_checks().into();
                         }
                     },
                 );

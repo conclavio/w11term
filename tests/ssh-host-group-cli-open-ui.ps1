@@ -1092,6 +1092,7 @@ try {
     $packagePair = Control @('open-diagnostic','--window',$owner,'--kind','deployment-settings-package',
         '--file',$portableSettings,'--compare-with',$candidatePackage)
     if (!$packagePair.comparison -or $packagePair.identical -or !$packagePair.before_ready -or
+        $packagePair.policy_preserved -ne $false -or
         $packagePair.after_ready -or [FixtureMessages]::GetForegroundWindow() -ne $foregroundBeforeOpen) {
         throw 'The package comparison should report both verified sides without taking focus'
     }
@@ -1101,6 +1102,7 @@ try {
             (Find-Element "Remote folder  /deployment $([char]0x2192) /candidate-deployment") -and
             (Find-Element 'Baseline archive  Changed') -and
             (Find-Element 'Policy criteria  Changed') -and
+            (Find-Element 'Policy checks weakened') -and
             (Find-Element 'Earlier evidence  Same') -and
             (Get-NativeExpanderElement 'Before preflight  Ready') -and
             (Get-NativeExpanderElement 'After preflight  Needs attention')
@@ -1130,6 +1132,7 @@ try {
         !$markdownText.Contains('version-proof-13.txt') -or
         !$markdownText.Contains($digestChange.sha256_change.before) -or
         !$markdownText.Contains($digestChange.sha256_change.after) -or
+        !$markdownText.Contains('Policy checks weakened.') -or
         !$markdownText.Contains('**Needs attention**') -or
         $markdownText.Contains($State)) {
         throw 'The exported review should include all findings without local package directories'
@@ -1220,7 +1223,8 @@ try {
     $arrow = [char]0x2192
     $priorLimit = $candidateOptions.criteria.max_changed_paths - 1
     $null = Wait-Until 'the expanded policy shows the exact threshold and source change' {
-        (Find-Element "Maximum changed paths  $priorLimit $arrow $($candidateOptions.criteria.max_changed_paths)") -and
+        (Find-Element "Maximum changed paths increased from $priorLimit to $($candidateOptions.criteria.max_changed_paths)") -and
+            (Find-Element "Maximum changed paths  $priorLimit $arrow $($candidateOptions.criteria.max_changed_paths)") -and
             (Find-Element "Current root  Any $arrow /candidate-deployment") -and
             (Find-Element 'SHA-256 requirement added  version-proof-01.txt') -and
             !(Find-Element 'SHA-256 requirement added  version-proof-13.txt')

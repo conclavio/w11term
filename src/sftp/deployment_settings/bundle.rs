@@ -26,7 +26,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 mod compare;
 pub use compare::{
     BaselineChanges, BaselinePathChange, BaselineSha256Change, Comparison, EarlierChange,
-    PolicyChanges, ValueChange, compare,
+    PolicyAssessment, PolicyAssessmentStatus, PolicyChanges, PolicyFinding, ValueChange, compare,
 };
 
 const FORMAT: &str = "w11term-sftp-deployment-settings-bundle";

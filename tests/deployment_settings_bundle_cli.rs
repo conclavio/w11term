@@ -595,3 +595,78 @@ fn compares_baseline_inventory_rows_and_recorded_hashes_offline() {
     );
     assert_eq!(fs::read_to_string(&report_file).unwrap(), report);
 }
+
+#[test]
+fn can_gate_candidate_packages_on_preserving_policy_checks() {
+    let local = tempfile::tempdir().unwrap();
+    let settings = inputs(local.path());
+    let source = local.path().join("settings.json");
+    settings.save(&source).unwrap();
+    let make_package = |name, criteria| {
+        write_policy(criteria, &mut File::create(&settings.policy_file).unwrap()).unwrap();
+        let package = local.path().join(name);
+        success(bundle(&source, &package));
+        package
+    };
+    let mut approved_policy = Criteria {
+        max_changed_paths: 5,
+        ..Criteria::default()
+    };
+    approved_policy.current.destination = Some("ops@approved.example:22".into());
+    let approved = make_package("approved.w11rollout", approved_policy.clone());
+    let mut narrower_limit = approved_policy.clone();
+    narrower_limit.max_changed_paths = 4;
+    narrower_limit.reference.root = Some("/baseline".into());
+    let stricter = make_package("stricter.w11rollout", narrower_limit);
+    let mut weaker_policy = approved_policy.clone();
+    weaker_policy.max_changed_paths = 6;
+    weaker_policy
+        .exclude_path_prefixes
+        .insert("app/cache".into());
+    weaker_policy.current.destination = None;
+    let weaker = make_package("weaker.w11rollout", weaker_policy);
+    approved_policy.current.destination = Some("ops@new.example:22".into());
+    let retargeted = make_package("retargeted.w11rollout", approved_policy);
+
+    assert_eq!(reply(compare(&approved, &stricter), 2)["identical"], false);
+    let gate = |candidate: &Path| {
+        let mut command = cli("compare-sftp-deployment-settings-packages");
+        command
+            .args([approved.as_path(), candidate])
+            .arg("--require-preserved-policy");
+        command
+    };
+    let passed = reply(gate(&stricter).output().unwrap(), 0);
+    assert_eq!(
+        passed["policy_assessment"],
+        json!({"status": "preserved", "findings": []})
+    );
+    let blocked = reply(gate(&weaker).output().unwrap(), 2);
+    assert_eq!(
+        blocked["policy_assessment"],
+        json!({
+            "status": "weakened",
+            "findings": [
+                {"kind": "change_limit_increased", "before": 5, "after": 6},
+                {"kind": "path_coverage_reduced"},
+                {"kind": "source_constraint_removed", "field": "Current SSH destination"}
+            ],
+        })
+    );
+    let review = reply(gate(&retargeted).output().unwrap(), 2);
+    assert_eq!(review["policy_assessment"]["status"], "review_required");
+    let markdown = gate(&retargeted)
+        .args(["--format", "markdown"])
+        .output()
+        .unwrap();
+    assert_eq!(markdown.status.code(), Some(2));
+    let report = String::from_utf8(markdown.stdout).unwrap();
+    assert!(report.contains("## Policy assessment\n\nPolicy source changes need review."));
+    assert!(report.contains("- Current SSH destination requirement replaced"));
+    failure(
+        gate(&local.path().join("missing.w11rollout"))
+            .output()
+            .unwrap(),
+        "Verifying the after package",
+    );
+}
