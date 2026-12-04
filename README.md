@@ -1408,7 +1408,7 @@ To manage these pairs directly, open **Settings → Profiles → Edit… → Sav
 
 An automatic listener starts after SSH authentication and is restored after reconnect, including in background tabs. **Stop** closes it for the current connection. If the Windows port is already in use, **Active port forwards** shows the error and the other saved pairs can still start. You can free the port and start that pair manually, or let it try again on the next connection.
 
-Scripts can start a loopback forward with `w11term-cli start-local-forward`, list active listeners, and stop a listener by ID. The start reply includes the Windows address, including any port assigned by Windows. Use `wait-local-forward` after `wait-ssh-connected` to wait for a saved listener to be ready. [Local forward control commands](CONTROL.md#manage-ssh-local-port-forwards)
+Scripts can start a loopback forward with `w11term-cli start-local-forward`, list active listeners, and stop a listener by ID. The start reply includes the Windows address, including any port assigned by Windows. To use a saved pair, pass its `--name` to `start-local-forward` or `wait-local-forward`. [Local forward control commands](CONTROL.md#manage-ssh-local-port-forwards)
 
 ## Browse existing Herdr terminals
 

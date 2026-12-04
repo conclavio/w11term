@@ -31,6 +31,13 @@ function Click([string]$Name) {
     })
 }
 
+function Expect-ControlFailure([string[]]$Command, [string]$ErrorPattern) {
+    $reply = & $Cli --pid $app.Id @Command | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $reply.ok -or $reply.error -notlike $ErrorPattern) {
+        throw "Expected '$ErrorPattern' for $Command. Got $($reply | ConvertTo-Json -Compress)"
+    }
+}
+
 function Wait-ForAutomaticForward {
     $null = Wait-Until 'a listener and the occupied-port error in the background' {
         $stop = Find-Element "Stop forwarding port $automatic" $button -Visible
@@ -77,17 +84,20 @@ try {
     Wait-Focus $demo
     $pane = (Control @('open','--profile','palette-ssh')).pane
     $generation = (Control @('wait-ssh-connected','--pane',"$pane",'--timeout','15')).connection_generation
-    $wait = @('wait-local-forward','--pane',"$pane",'--local-port',"$automatic",'--timeout','10')
+    $wait = @('wait-local-forward','--pane',"$pane",'--name',$forwardName,'--timeout','10')
+    $startNamed = @('start-local-forward','--pane',"$pane",'--name',$forwardName)
     $started = Control ($wait + @('--connection-generation',"$generation"))
     if ($started.pane -ne $pane -or $started.connection_generation -ne $generation -or
         $started.forward.local_address -cne "127.0.0.1:$automatic" -or
         $started.forward.name -cne $forwardName -or $started.forward.stopping) {
         throw "Invalid forward readiness reply: $($started | ConvertTo-Json -Depth 3 -Compress)"
     }
-    $failure = & $Cli --pid $app.Id wait-local-forward --pane $pane --local-port $occupied --timeout 10 | ConvertFrom-Json
-    if ($LASTEXITCODE -eq 0 -or $failure.ok -or $failure.error -notlike "*Could not listen on 127.0.0.1:$occupied*") {
-        throw "Waiting for the occupied port lost its bind error: $($failure | ConvertTo-Json -Compress)"
+    $reused = Control ($startNamed + @('--connection-generation',"$generation"))
+    if ($reused.forward.id -ne $started.forward.id) {
+        throw 'Starting a saved forward again should reuse its listener'
     }
+    Expect-ControlFailure @('start-local-forward','--pane',"$pane",'--name','Unknown forward') '*No saved forward named*'
+    Expect-ControlFailure @('wait-local-forward','--pane',"$pane",'--local-port',"$occupied",'--timeout','10') "*Could not listen on 127.0.0.1:$occupied*"
     Wait-Focus $demo
     Run-Palette $overview
     Wait-ForAutomaticForward
@@ -124,6 +134,21 @@ try {
     Start-Sleep -Milliseconds 600
     Expect-Refused $automatic
     Expect-Refused $manual
+
+    $scope = @('--pane',"$pane",'--connection-generation',"$($restored.connection_generation)")
+    $wrong = (Control (@('start-local-forward') + $scope + @('--local-port',"$automatic",'--remote-port','1'))).forward
+    Expect-ControlFailure (@('wait-local-forward') + $scope + @('--name',$forwardName,'--timeout','1')) '*Timed out waiting for local forward*'
+    $null = Control (@('stop-local-forward') + $scope + @('--forward',"$($wrong.id)"))
+    $manualStart = Control ($startNamed + @('--connection-generation',"$($restored.connection_generation)"))
+    if ($manualStart.forward.id -eq $restored.forward.id -or $manualStart.forward.local_port -ne $automatic -or
+        $manualStart.forward.remote_port -ne $remote -or $manualStart.forward.name -cne $forwardName) {
+        throw 'Starting by name did not open the saved port pair'
+    }
+    $third = Open-Client $automatic
+    Confirm-HttpEcho $third
+    $null = Control (@('stop-local-forward') + $scope + @('--forward',"$($manualStart.forward.id)"))
+    Expect-Closed $third
+    Expect-Refused $automatic
 
     $null = Control @('focus-pane','--pane',"$pane")
     Wait-Focus $pane

@@ -48,7 +48,7 @@ pub use crate::ssh::triage::cpu_profile::{
 pub use crate::ssh::triage::packet_capture::PacketCaptureOptions;
 pub use crate::ssh::triage::syscall_capture::{SyscallFilter, SyscallOptions};
 pub use command_history::{CommandOutputFile, CommandStatus};
-pub use local_forwards::{LocalForwardOperation, LocalForwardReply};
+pub use local_forwards::{LocalForwardOperation, LocalForwardReply, LocalForwardTarget};
 pub use registry::{PaneTransfer, Registry, WindowId, native_window_matches};
 use security::PipeSecurity;
 pub use sftp_folder_comparison::{
@@ -486,7 +486,10 @@ pub enum Request {
         connection_generation: Option<NonZeroU64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         local_port: Option<NonZeroU16>,
-        remote_port: NonZeroU16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote_port: Option<NonZeroU16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     StopLocalForward {
         pane: u64,
@@ -498,7 +501,10 @@ pub enum Request {
         pane: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         connection_generation: Option<NonZeroU64>,
-        local_port: NonZeroU16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        local_port: Option<NonZeroU16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
         #[serde(default = "default_wait_timeout")]
         timeout_seconds: u64,
     },
@@ -2249,16 +2255,20 @@ impl Registry {
                 connection_generation,
                 local_port,
                 remote_port,
+                name,
             } => {
-                self.local_forward(
-                    pane,
-                    connection_generation,
-                    LocalForwardOperation::Start {
+                let operation = match (name, local_port, remote_port) {
+                    (Some(name), None, None) => LocalForwardOperation::StartSaved { name },
+                    (None, local_port, Some(remote_port)) => LocalForwardOperation::Start {
                         local_port,
                         remote_port,
                     },
-                )
-                .await
+                    _ => anyhow::bail!(
+                        "Provide a saved forward name or a remote port with an optional Windows port"
+                    ),
+                };
+                self.local_forward(pane, connection_generation, operation)
+                    .await
             }
             Request::StopLocalForward {
                 pane,
@@ -2276,13 +2286,19 @@ impl Registry {
                 pane,
                 connection_generation,
                 local_port,
+                name,
                 timeout_seconds,
             } => {
+                let target = match (name, local_port) {
+                    (Some(name), None) => LocalForwardTarget::Name(name),
+                    (None, Some(port)) => LocalForwardTarget::Port(port),
+                    _ => anyhow::bail!("Provide either a saved forward name or a Windows port"),
+                };
                 self.local_forward(
                     pane,
                     connection_generation,
                     LocalForwardOperation::Wait {
-                        local_port,
+                        target,
                         timeout_seconds,
                     },
                 )

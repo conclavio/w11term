@@ -11,18 +11,27 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
+pub enum LocalForwardTarget {
+    Port(NonZeroU16),
+    Name(String),
+}
+
+#[derive(Clone, Debug)]
 pub enum LocalForwardOperation {
     List,
     Start {
         local_port: Option<NonZeroU16>,
         remote_port: NonZeroU16,
     },
+    StartSaved {
+        name: String,
+    },
     Stop {
         forward_id: NonZeroU64,
     },
     Wait {
-        local_port: NonZeroU16,
+        target: LocalForwardTarget,
         timeout_seconds: u64,
     },
 }
@@ -48,20 +57,22 @@ impl Registry {
         mut connection_generation: Option<NonZeroU64>,
         operation: LocalForwardOperation,
     ) -> Result<Value> {
-        let (timeout, timeout_message) = match operation {
+        let (timeout, timeout_message) = match &operation {
             LocalForwardOperation::Wait {
-                local_port,
+                target,
                 timeout_seconds,
             } => {
                 ensure!(
-                    (1..=3600).contains(&timeout_seconds),
+                    (1..=3600).contains(timeout_seconds),
                     "wait timeout must be 1..=3600 seconds"
                 );
+                let target = match target {
+                    LocalForwardTarget::Port(port) => format!("127.0.0.1:{port}"),
+                    LocalForwardTarget::Name(name) => format!("{name:?}"),
+                };
                 (
-                    Duration::from_secs(timeout_seconds),
-                    format!(
-                        "Timed out waiting for local forward 127.0.0.1:{local_port} in pane {pane}"
-                    ),
+                    Duration::from_secs(*timeout_seconds),
+                    format!("Timed out waiting for local forward {target} in pane {pane}"),
                 )
             }
             _ => (
@@ -78,7 +89,7 @@ impl Registry {
                 UiRequest::LocalForward {
                     pane,
                     connection_generation,
-                    operation,
+                    operation: operation.clone(),
                     reply,
                 },
             );
@@ -123,8 +134,9 @@ impl Registry {
 
 #[cfg(test)]
 mod tests {
-    use crate::control::Request;
+    use crate::control::{Registry, Request};
     use serde_json::json;
+    use std::sync::Arc;
 
     #[test]
     fn the_pipe_rejects_invalid_ports_and_custom_bind_addresses() {
@@ -136,6 +148,23 @@ mod tests {
             json!({"verb":"list-local-forwards","pane":1,"connection_generation":0}),
         ] {
             assert!(serde_json::from_value::<Request>(request).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn direct_requests_reject_mixed_named_and_numeric_selectors() {
+        let registry = Registry::default();
+        for request in [
+            json!({"verb":"start-local-forward","pane":1,"name":"Dashboard","remote_port":8000}),
+            json!({"verb":"start-local-forward","pane":1,"name":"Dashboard","local_port":18000}),
+            json!({"verb":"wait-local-forward","pane":1,"name":"Dashboard","local_port":18000}),
+        ] {
+            let request = serde_json::from_value::<Request>(request).unwrap();
+            let error = registry
+                .execute(request, Arc::new(|_, _, _| unreachable!()))
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("saved forward name"));
         }
     }
 }

@@ -602,7 +602,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn local_forward_wait_rechecks_only_after_updates_and_keeps_the_generation() {
-        use super::super::{LocalForwardOperation, LocalForwardReply};
+        use super::super::{LocalForwardOperation, LocalForwardReply, LocalForwardTarget};
         use std::num::NonZeroU64;
         use tokio::sync::watch;
 
@@ -615,7 +615,8 @@ mod tests {
                 .execute(
                     Request::WaitLocalForward {
                         pane: 3,
-                        local_port: 8080.try_into().unwrap(),
+                        local_port: Some(8080.try_into().unwrap()),
+                        name: None,
                         timeout_seconds: 10,
                         connection_generation: None,
                     },
@@ -639,7 +640,7 @@ mod tests {
             };
             assert_eq!(connection_generation, expected);
             assert!(
-                matches!(operation, LocalForwardOperation::Wait { local_port, .. } if local_port.get() == 8080)
+                matches!(operation, LocalForwardOperation::Wait { target: LocalForwardTarget::Port(port), .. } if port.get() == 8080)
             );
             reply
                 .send(Ok(LocalForwardReply::Waiting {
@@ -711,7 +712,8 @@ mod tests {
             .execute(
                 Request::WaitLocalForward {
                     pane: 3,
-                    local_port: 8080.try_into().unwrap(),
+                    local_port: Some(8080.try_into().unwrap()),
+                    name: None,
                     timeout_seconds: 2,
                     connection_generation: None,
                 },

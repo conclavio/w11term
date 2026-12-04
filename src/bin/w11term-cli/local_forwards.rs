@@ -8,9 +8,9 @@ pub(super) const STOP: &str = "stop-local-forward";
 pub(super) const WAIT: &str = "wait-local-forward";
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] list-local-forwards --pane ID [--connection-generation N]\n",
-    "w11term-cli [--pid PID] start-local-forward --pane ID --remote-port PORT [--local-port PORT] [--connection-generation N]\n",
+    "w11term-cli [--pid PID] start-local-forward --pane ID (--name NAME | --remote-port PORT [--local-port PORT]) [--connection-generation N]\n",
     "w11term-cli [--pid PID] stop-local-forward --pane ID --forward ID [--connection-generation N]\n",
-    "w11term-cli [--pid PID] wait-local-forward --pane ID --local-port PORT [--connection-generation N] [--timeout SECONDS]",
+    "w11term-cli [--pid PID] wait-local-forward --pane ID (--name NAME | --local-port PORT) [--connection-generation N] [--timeout SECONDS]",
 );
 
 pub(super) fn parse(
@@ -21,6 +21,7 @@ pub(super) fn parse(
     let mut connection_generation = None;
     let mut local_port = None;
     let mut remote_port = None;
+    let mut name = None;
     let mut forward_id = None;
     let mut timeout_seconds = None;
     while let Some(flag) = args.next() {
@@ -60,6 +61,15 @@ pub(super) fn parse(
                         .context("--remote-port must be 1–65535")?,
                 );
             }
+            "--name" if matches!(verb, START | WAIT) => {
+                ensure!(name.is_none(), "specify --name only once");
+                let text = value()?;
+                ensure!(
+                    !text.trim().is_empty(),
+                    "--name requires a saved forward name"
+                );
+                name = Some(text.trim().to_owned());
+            }
             "--forward" if verb == STOP => {
                 ensure!(forward_id.is_none(), "specify --forward only once");
                 forward_id = Some(
@@ -90,23 +100,38 @@ pub(super) fn parse(
             pane,
             connection_generation,
         },
-        START => Request::StartLocalForward {
-            pane,
-            connection_generation,
-            local_port,
-            remote_port: remote_port.context("provide --remote-port")?,
-        },
+        START => {
+            ensure!(
+                (name.is_some() && local_port.is_none() && remote_port.is_none())
+                    || (name.is_none() && remote_port.is_some()),
+                "provide --name or --remote-port with an optional --local-port"
+            );
+            Request::StartLocalForward {
+                pane,
+                connection_generation,
+                local_port,
+                remote_port,
+                name,
+            }
+        }
         STOP => Request::StopLocalForward {
             pane,
             connection_generation,
             forward_id: forward_id.context("provide --forward from list-local-forwards")?,
         },
-        WAIT => Request::WaitLocalForward {
-            pane,
-            connection_generation,
-            local_port: local_port.context("provide --local-port")?,
-            timeout_seconds: timeout_seconds.unwrap_or(30),
-        },
+        WAIT => {
+            ensure!(
+                local_port.is_some() != name.is_some(),
+                "provide either --name or --local-port"
+            );
+            Request::WaitLocalForward {
+                pane,
+                connection_generation,
+                local_port,
+                name,
+                timeout_seconds: timeout_seconds.unwrap_or(30),
+            }
+        }
         _ => bail!("unknown local forward command {verb}"),
     })
 }
@@ -173,11 +198,30 @@ mod tests {
             "wait-local-forward --pane 1 --local-port 9000 --remote-port 8000",
             "wait-local-forward --pane 1 --timeout 1",
             "start-local-forward --pane 1 --remote-port 9000 --timeout 1",
+            "start-local-forward --pane 1 --name Dashboard --local-port 9000",
+            "start-local-forward --pane 1 --name Dashboard --remote-port 9000",
+            "wait-local-forward --pane 1 --name Dashboard --local-port 9000",
+            "wait-local-forward --pane 1 --name Dashboard --name Database",
         ] {
             assert!(
                 parse_invocation(input.split_whitespace().map(str::to_owned)).is_err(),
                 "{input}"
             );
+        }
+    }
+
+    #[test]
+    fn serializes_named_commands_without_inventing_ports() {
+        for verb in ["start-local-forward", "wait-local-forward"] {
+            let call = parse_invocation(
+                [verb, "--pane", "5", "--name", "Dev dashboard"].map(str::to_owned),
+            )
+            .unwrap();
+            let mut expected = json!({"verb": verb, "pane": 5, "name": "Dev dashboard"});
+            if verb == "wait-local-forward" {
+                expected["timeout_seconds"] = json!(30);
+            }
+            assert_eq!(serde_json::to_value(call.request).unwrap(), expected);
         }
     }
 }

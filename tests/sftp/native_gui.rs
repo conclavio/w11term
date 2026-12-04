@@ -1737,7 +1737,7 @@ async fn native_saved_forward_starts_and_restores_in_a_background_tab() {
         unreachable!();
     };
     let state = tempfile::tempdir().unwrap();
-    let (remote, service) = serve_forward_http(state.path(), root.path(), 2).await;
+    let (remote, service) = serve_forward_http(state.path(), root.path(), 3).await;
     let reserve = || std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
     let (automatic, manual, occupied) = (reserve(), reserve(), reserve());
     let port = |socket: &std::net::TcpListener| socket.local_addr().unwrap().port();
@@ -1767,7 +1767,7 @@ async fn native_saved_forward_starts_and_restores_in_a_background_tab() {
             .await
             .unwrap()
             .unwrap(),
-        [1, 1]
+        [1, 1, 1]
     );
     let origins = fs::read_to_string(state.path().join("client-ports")).unwrap();
     let trace = fs::read_to_string(root.path().join("forward-trace")).unwrap();
