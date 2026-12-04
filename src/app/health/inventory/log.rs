@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::log_text::{self, Query, TimestampFormat};
 use chrono::{DateTime, Utc};
-use std::{borrow::Cow, cell::OnceCell, path::Path};
+use std::{borrow::Cow, cell::OnceCell, num::NonZeroUsize, path::Path};
 use w11term::sftp::TransferCancel;
 use w11term::ssh::health::LogFollowState;
 
@@ -122,7 +122,6 @@ pub enum Action {
     StartFollow,
     Save(SaveKind),
     SaveBookmarks(BookmarkSaveKind),
-    SaveLiveBookmark(usize),
     CopyEntry,
     Bookmark(bookmarks::Action),
     PauseFollow,
@@ -1056,14 +1055,14 @@ impl Document {
                 "copy",
                 button("Copy log entry", true, Action::CopyEntry),
             )];
-            if live {
+            if live && let Some(line) = NonZeroUsize::new(self.snapshot.first + line + 1) {
                 row.push(KeyedView::new(
                     "bookmark",
                     page_button(
                         "Bookmark highlighted live line…",
                         "\u{e728}",
                         save_allowed,
-                        Action::SaveLiveBookmark(self.snapshot.first + line + 1),
+                        Action::Save(SaveKind::BookmarkedSnapshot(line)),
                     ),
                 ));
             }

@@ -34,6 +34,7 @@ pub use w11term::control::SshGroupReportFormat as GroupReportFormat;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LogSaveKind {
     Snapshot,
+    BookmarkedSnapshot(NonZeroUsize),
     Matches,
     MatchContext,
 }
@@ -42,9 +43,14 @@ impl LogSaveKind {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Snapshot => "Save log snapshot…",
+            Self::BookmarkedSnapshot(_) => "Bookmark highlighted log line…",
             Self::Matches => "Save matches…",
             Self::MatchContext => "Save with context…",
         }
+    }
+
+    pub(super) fn is_snapshot(self) -> bool {
+        matches!(self, Self::Snapshot | Self::BookmarkedSnapshot(_))
     }
 }
 
@@ -184,7 +190,11 @@ impl Subject {
                 kind: LogSaveKind::Snapshot,
                 ..
             } => "SSH log snapshot".into(),
-            Self::SshBookmarkedLogSnapshot(_) => "SSH log snapshot and bookmark".into(),
+            Self::SshBookmarkedLogSnapshot(_)
+            | Self::SftpLog {
+                kind: LogSaveKind::BookmarkedSnapshot(_),
+                ..
+            } => "SSH log snapshot and bookmark".into(),
             Self::SshLogMatches
             | Self::SftpLog {
                 kind: LogSaveKind::Matches,
@@ -310,9 +320,11 @@ impl Subject {
                 kind: LogSaveKind::Snapshot,
                 ..
             } => file_picker::Purpose::SshLogSnapshot,
-            Self::SshBookmarkedLogSnapshot(line) => {
-                file_picker::Purpose::SshBookmarkedLogSnapshot(line)
-            }
+            Self::SshBookmarkedLogSnapshot(line)
+            | Self::SftpLog {
+                kind: LogSaveKind::BookmarkedSnapshot(line),
+                ..
+            } => file_picker::Purpose::SshBookmarkedLogSnapshot(line),
             Self::SshLogMatches
             | Self::SftpLog {
                 kind: LogSaveKind::Matches,
@@ -567,7 +579,7 @@ impl TerminalApp {
                     Subject::SshLogSnapshot
                     | Subject::SshBookmarkedLogSnapshot(_)
                     | Subject::SftpLog {
-                        kind: LogSaveKind::Snapshot,
+                        kind: LogSaveKind::Snapshot | LogSaveKind::BookmarkedSnapshot(_),
                         ..
                     } => Some(Kind::HealthLog),
                     Subject::SshLogComparisonArchive => Some(Kind::HealthLogComparison),
@@ -839,7 +851,12 @@ impl TerminalApp {
                     if cancel.is_cancelled() {
                         return Ok(None);
                     }
-                    let bookmark = if let Subject::SshBookmarkedLogSnapshot(line) = subject {
+                    let bookmark = if let Subject::SshBookmarkedLogSnapshot(line)
+                    | Subject::SftpLog {
+                        kind: LogSaveKind::BookmarkedSnapshot(line),
+                        ..
+                    } = subject
+                    {
                         let label = file
                             .log_bookmark_name
                             .as_ref()

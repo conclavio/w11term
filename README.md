@@ -653,6 +653,8 @@ Choose **Open full log…** from the file actions, search results, or a paused t
 
 Choose **Save log snapshot…** to save the entire current capture with its SSH endpoint and remote path. The snapshot keeps the original file bytes, timestamps, and line numbers. Open it from **Open saved diagnostic…** or with `w11term --open-health-log` to browse it offline. The saved file also works with `w11term-cli search-ssh-log`.
 
+Highlight a line and choose the bookmark icon beside **Copy log entry** to save and name it in one dialog. The snapshot keeps the full captured file with its original timestamps, and the bookmark keeps the original line number. Use **Find saved log bookmark…** to return to it later.
+
 After finding a match, choose **Save matches…** beside **Find** to write a local UTF-8 report. It includes the SSH endpoint, remote path, search options, and matching lines from every page with their original line numbers. The report uses the selected timestamp format and the snapshot available when the save dialog opens. It records any lines skipped by the 64 KiB search limit.
 
 Choose **Show matches** to browse the captured file's matching lines. Select a line to see its surrounding entries, then choose **Back to matches** to return to the same results page. **Save with context…** includes nearby entries for the whole search. Resuming follow clears the list so a later search uses the new capture.

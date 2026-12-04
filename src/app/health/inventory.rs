@@ -1367,10 +1367,6 @@ impl TerminalApp {
             self.save_health_log_bookmarks(visit, *kind, ctx);
             return;
         }
-        if let Action::Document(visit, log::Action::SaveLiveBookmark(line)) = &action {
-            self.save_health_live_bookmark(visit, *line, ctx);
-            return;
-        }
         if let Action::SaveOomEvidence(visit) = &action {
             self.save_health_oom_evidence(visit, ctx);
             return;
