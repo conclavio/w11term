@@ -1123,11 +1123,22 @@ try {
         Move-NativeControlIntoView $save $saveReviewScroll
     })
     $dialog = Wait-OwnedDialog 'Save deployment settings comparison'
-    $reviewMarkdown = Join-Path $State 'deployment settings review.md'
-    Enter-OpenDialogPath $dialog $reviewMarkdown
+    $reviewName = 'deployment settings review.md'
+    $reviewMarkdown = Join-Path $env:W11TERM_SFTP_PICKER_SMOKE_DIR $reviewName
+    $null = Wait-Until 'enter the review name in the Markdown save dialog' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $reviewName) -or
+            [FixtureDialog]::SetFilename($dialog, $reviewName, 'deployment-settings-comparison.md')
+    }
     $null = Wait-Until 'save the package comparison Markdown' { [FixtureDialog]::ClickButton($dialog, 1) }
-    $null = Wait-Until 'the comparison reports its saved Markdown location' {
-        (Test-Path -LiteralPath $reviewMarkdown) -and (Find-Element "Saved Markdown comparison  $reviewMarkdown")
+    try {
+        $null = Wait-Until 'the comparison reports its saved Markdown location' {
+            (Test-Path -LiteralPath $reviewMarkdown) -and
+                (Test-DeploymentFileLabel 'Saved Markdown comparison  ' $reviewMarkdown)
+        }
+    } catch {
+        $labels = (Get-NativeTextLabels) -match 'Markdown|Save deployment settings'
+        $files = Get-ChildItem -LiteralPath $env:W11TERM_SFTP_PICKER_SMOKE_DIR -Name
+        throw "$_ Expected $reviewMarkdown. Review labels $($labels -join ' | '). Picker files $($files -join ' | ')"
     }
     $cliMarkdown = Join-Path $State 'deployment settings CLI review.md'
     $markdownReceipt = & $Cli compare-sftp-deployment-settings-packages $portableSettings $candidatePackage --format markdown --output-file $cliMarkdown | ConvertFrom-Json
