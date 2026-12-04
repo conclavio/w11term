@@ -2,6 +2,7 @@ use super::*;
 
 const EXPORT: &str = "Export SSH log timeline";
 const MARKDOWN: &str = "Save as Markdown…";
+const MATCHING_MARKDOWN: &str = "Save matching entries as Markdown…";
 const BUNDLE: &str = "Save portable bundle…";
 
 pub(super) fn button(
@@ -9,6 +10,7 @@ pub(super) fn button(
     enabled: bool,
     save_label: Option<String>,
     can_bundle: bool,
+    can_export_matches: bool,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     View::component::<ExportMenu>(MenuInput {
@@ -16,6 +18,7 @@ pub(super) fn button(
         enabled,
         save_label,
         can_bundle,
+        can_export_matches,
         sender: ctx.sender(),
     })
 }
@@ -26,6 +29,7 @@ struct MenuInput {
     enabled: bool,
     save_label: Option<String>,
     can_bundle: bool,
+    can_export_matches: bool,
     sender: LocalSender<Message>,
 }
 
@@ -35,6 +39,7 @@ impl PartialEq for MenuInput {
             && self.enabled == other.enabled
             && self.save_label == other.save_label
             && self.can_bundle == other.can_bundle
+            && self.can_export_matches == other.can_export_matches
     }
 }
 
@@ -56,6 +61,9 @@ impl Component for ExportMenu {
             items.push(MenuItem::item("report", label));
         }
         items.push(MenuItem::item("markdown", MARKDOWN));
+        if input.can_export_matches {
+            items.push(MenuItem::item("matching-markdown", MATCHING_MARKDOWN));
+        }
         items.push(if input.can_bundle {
             MenuItem::item("bundle", BUNDLE)
         } else {
@@ -75,6 +83,7 @@ impl Component for ExportMenu {
                 input.sender.callback(move |label: String| {
                     let action = match label.as_str() {
                         MARKDOWN => Action::SaveMarkdown(visit.clone()),
+                        MATCHING_MARKDOWN => Action::SaveMatchingMarkdown(visit.clone()),
                         BUNDLE => Action::SaveBundle(visit.clone()),
                         label if save_label.as_deref() == Some(label) => {
                             Action::Save(visit.clone())

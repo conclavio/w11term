@@ -48,6 +48,19 @@ function Save-TimelineReport([string]$Path, [string]$Choice) {
     $null = Wait-Until 'accept the timeline destination' { [FixtureDialog]::ClickButton($dialog, 1) }
 }
 
+function Save-TimelineMarkdown([string]$Stem, [string]$Choice) {
+    Invoke-NativeMenuAction 'Export SSH log timeline' $Choice
+    $picker = Wait-OwnedDialog 'Export SSH log timeline as Markdown'
+    $null = Wait-Until 'enter the Markdown destination' {
+        [FixtureDialog]::SetCommonDialogFilename($picker, $Stem) -or
+            [FixtureDialog]::SetFilename($picker, $Stem, 'ssh-log-timeline.md')
+    }
+    $null = Wait-Until 'save the timeline Markdown' { [FixtureDialog]::ClickButton($picker, 1) }
+    $path = "$Stem.md"
+    $null = Wait-Until 'the timeline Markdown is written' { [IO.File]::Exists($path) }
+    [IO.File]::ReadAllText($path)
+}
+
 function Locate-TimelineSource([int]$Index, [string]$Path) {
     Click-Timeline "Locate timeline source $Index"
     $picker = Wait-OwnedDialog 'Locate SSH log snapshot'
@@ -107,6 +120,15 @@ try {
         (Find-Element "Matches 1${dash}1 of 1 ${dot} 13 saved") -and
             (Find-Element 'Inspect timeline entry 13' $button) -and
             !(Find-Element 'Inspect timeline entry 1' $button)
+    }
+    $saveMatchingMarkdown = 'Save matching entries as Markdown' + [char]0x2026
+    $filtered = Save-TimelineMarkdown (Join-Path $State 'filtered search handoff') $saveMatchingMarkdown
+    if (!$filtered.Contains('^application.txt failure') -or
+        !$filtered.Contains('1 of 13 saved entries') -or !$filtered.Contains('**Entry 13**') -or
+        !$filtered.Contains('**Source 2**') -or !$filtered.Contains('application failure') -or
+        $filtered.Contains('**Source 1**') -or $filtered.Contains('journal.txt') -or
+        $filtered.Contains('## Saved context') -or $filtered.Contains('retry detail')) {
+        throw 'The filtered export did not limit its entries and source references to the matches'
     }
     Write-TimelineField $filter '^application.txt !failure'
     $null = Wait-Until 'excluded text removes the remaining hit' {
@@ -507,22 +529,18 @@ try {
         (Find-Element "Matches 1${dash}1 of 1 ${dot} 2 saved") -and
             (Find-Element 'Review application context') -and !(Find-Element 'Inspect timeline entry 1' $button)
     }
-    Invoke-NativeMenuAction 'Export SSH log timeline' ('Save as Markdown' + [char]0x2026)
-    $markdownPicker = Wait-OwnedDialog 'Export SSH log timeline as Markdown'
-    $markdownStem = Join-Path $State 'incident handoff'
-    $null = Wait-Until 'enter the incident Markdown destination' {
-        [FixtureDialog]::SetCommonDialogFilename($markdownPicker, $markdownStem) -or
-            [FixtureDialog]::SetFilename($markdownPicker, $markdownStem, 'ssh-log-timeline.md')
-    }
-    $null = Wait-Until 'save the incident Markdown' { [FixtureDialog]::ClickButton($markdownPicker, 1) }
-    $markdownPath = "$markdownStem.md"
-    $null = Wait-Until 'the portable incident summary is written' { [IO.File]::Exists($markdownPath) }
-    $markdown = [IO.File]::ReadAllText($markdownPath)
+    $markdown = Save-TimelineMarkdown (Join-Path $State 'incident handoff') ('Save as Markdown' + [char]0x2026)
     if (!$markdown.StartsWith('# SSH log bookmark timeline') -or
         !$markdown.Contains('My local label') -or !$markdown.Contains('Review application context') -or
         !$markdown.Contains('No timestamp') -or !$markdown.Contains('snapshot-02.txt') -or
         $markdown.Contains($folders[0])) {
         throw 'The Markdown export did not preserve the bookmark labels and source references'
+    }
+    $filteredBookmarks = Save-TimelineMarkdown (Join-Path $State 'filtered bookmark handoff') $saveMatchingMarkdown
+    if (!$filteredBookmarks.Contains('rvwctxt') -or !$filteredBookmarks.Contains('**Entry 2**') -or
+        !$filteredBookmarks.Contains('No timestamp') -or !$filteredBookmarks.Contains('Review application context') -or
+        $filteredBookmarks.Contains('**Entry 1**') -or $filteredBookmarks.Contains('My local label')) {
+        throw 'The filtered bookmark export did not preserve exactly the selected bookmark'
     }
     Click-Timeline 'Inspect timeline entry 2'
     Click-Timeline 'Open original log line'

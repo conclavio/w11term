@@ -6,9 +6,53 @@ use std::{
     io::{self, Write},
 };
 
+#[derive(Clone, Copy)]
+enum Scope<'a> {
+    All,
+    Matching {
+        query: &'a str,
+        entries: &'a [usize],
+    },
+}
+
+impl<'a> Scope<'a> {
+    fn indices(self, total: usize) -> impl Iterator<Item = usize> + 'a {
+        let (end, selected) = match self {
+            Self::All => (total, &[][..]),
+            Self::Matching { entries, .. } => (0, entries),
+        };
+        (0..end).chain(selected.iter().copied())
+    }
+}
+
 impl Report {
     /// Export the entries and context already recorded in this timeline.
-    pub fn write_markdown(&self, mut output: impl Write) -> io::Result<()> {
+    pub fn write_markdown(&self, output: impl Write) -> io::Result<()> {
+        self.write_markdown_scope(output, Scope::All)
+    }
+
+    /// Export selected entries and their source references. Indices are zero-based
+    /// offsets into this report and must be unique and in report order.
+    pub fn write_filtered_markdown(
+        &self,
+        output: impl Write,
+        query: &str,
+        entries: &[usize],
+    ) -> io::Result<()> {
+        if entries
+            .last()
+            .is_some_and(|&last| last >= self.timeline.len())
+            || entries.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Filtered timeline entries must be valid and in report order",
+            ));
+        }
+        self.write_markdown_scope(output, Scope::Matching { query, entries })
+    }
+
+    fn write_markdown_scope(&self, mut output: impl Write, scope: Scope<'_>) -> io::Result<()> {
         self.validate().map_err(io::Error::other)?;
         let title = if self.is_bookmark_timeline() {
             "SSH log bookmark timeline"
@@ -20,16 +64,31 @@ impl Report {
             output,
             "Entry times use the viewing machine's Windows time zone.\n"
         )?;
-        self.write_markdown_summary(&mut output)?;
+        self.write_markdown_summary(&mut output, scope)?;
         writeln!(output, "\n## Sources\n")?;
-        for (index, source) in self.files.iter().enumerate() {
-            write_source(&mut output, index + 1, source)?;
+        let mut sources = vec![matches!(scope, Scope::All); self.files.len()];
+        if let Scope::Matching { entries, .. } = scope {
+            for &index in entries {
+                sources[self.timeline[index].file_index] = true;
+            }
+        }
+        for (index, (source, included)) in self.files.iter().zip(sources).enumerate() {
+            if included {
+                write_source(&mut output, index + 1, source)?;
+            }
         }
         writeln!(output, "\n## Entries\n")?;
-        if self.timeline.is_empty() {
-            writeln!(output, "No entries in this report.")?;
+        match scope {
+            Scope::All if self.timeline.is_empty() => {
+                writeln!(output, "No entries in this report.")?
+            }
+            Scope::Matching { entries: [], .. } => {
+                writeln!(output, "No entries match this filter.")?
+            }
+            _ => {}
         }
-        for (index, hit) in self.timeline.iter().enumerate() {
+        for index in scope.indices(self.timeline.len()) {
+            let hit = &self.timeline[index];
             let timestamp = hit.timestamp.as_deref().map_or_else(
                 || "No timestamp".into(),
                 |timestamp| literal(&local_timestamp(timestamp)),
@@ -46,11 +105,13 @@ impl Report {
             }
             writeln!(output, "  \n  {}", literal(&hit.text))?;
         }
-        self.write_markdown_context(&mut output)?;
+        if matches!(scope, Scope::All) {
+            self.write_markdown_context(&mut output)?;
+        }
         output.flush()
     }
 
-    fn write_markdown_summary(&self, output: &mut impl Write) -> io::Result<()> {
+    fn write_markdown_summary(&self, output: &mut impl Write, scope: Scope<'_>) -> io::Result<()> {
         if !self.is_bookmark_timeline() {
             writeln!(output, "- Search {}", literal(&self.query))?;
             if let Some(search) = &self.search {
@@ -81,13 +142,25 @@ impl Report {
                 }
             }
         }
-        if !self.timeline.is_empty() {
-            writeln!(
-                output,
-                "- Entries {}–{} in this report",
-                self.entry_offset + 1,
-                self.entry_offset + self.timeline.len(),
-            )?;
+        match scope {
+            Scope::All if !self.timeline.is_empty() => {
+                writeln!(
+                    output,
+                    "- Entries {}–{} in this report",
+                    self.entry_offset + 1,
+                    self.entry_offset + self.timeline.len(),
+                )?;
+            }
+            Scope::Matching { query, entries } => {
+                writeln!(output, "- Timeline filter {}", literal(query))?;
+                writeln!(
+                    output,
+                    "- Exported {} of {} saved entries",
+                    entries.len(),
+                    self.timeline.len(),
+                )?;
+            }
+            Scope::All => {}
         }
         if self.next_after_entry.is_some() {
             writeln!(

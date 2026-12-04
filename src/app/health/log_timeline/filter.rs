@@ -20,6 +20,14 @@ impl Filter {
         self.matches.as_deref()
     }
 
+    pub(super) fn export_selection(&self) -> Option<(&str, &Arc<[usize]>)> {
+        let matches = self
+            .matches
+            .as_ref()
+            .filter(|entries| !entries.is_empty())?;
+        Some((&self.query, matches))
+    }
+
     pub(super) fn refresh(&mut self, report: &Report) -> bool {
         let pattern = Query::names_and_details(&self.query);
         let matches = (!pattern.is_empty()).then(|| matching_entries(&pattern, report));

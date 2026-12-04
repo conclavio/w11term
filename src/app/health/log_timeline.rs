@@ -27,6 +27,7 @@ pub enum Action {
     OpenSource(Arc<()>, usize),
     Save(Arc<()>),
     SaveMarkdown(Arc<()>),
+    SaveMatchingMarkdown(Arc<()>),
     SaveBundle(Arc<()>),
     Continue(Arc<()>),
     ReturnSaved(Arc<()>),
@@ -146,6 +147,7 @@ impl Browser {
             idle && !self.sources.busy(),
             self.save_label(),
             bundle::can_pack(&self.report),
+            self.filter.export_selection().is_some(),
             ctx,
         )
     }
@@ -603,6 +605,21 @@ impl TerminalApp {
                 self.begin_text_export(
                     text_export::Subject::SshLogTimelineMarkdown,
                     move |file| report.write_markdown(BufWriter::new(file)),
+                    ctx,
+                );
+            }
+            Action::SaveMatchingMarkdown(visit)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && !browser.sources.busy()
+                    && let Some((query, entries)) = browser.filter.export_selection() =>
+            {
+                let (query, entries) = (query.to_owned(), entries.clone());
+                let report = browser.report.clone();
+                self.begin_text_export(
+                    text_export::Subject::SshLogTimelineMarkdown,
+                    move |file| {
+                        report.write_filtered_markdown(BufWriter::new(file), &query, &entries)
+                    },
                     ctx,
                 );
             }
