@@ -328,7 +328,31 @@ try {
         ($guiSummary.targets.check.status -join ',') -cne 'passed,exceeded') {
         throw 'The CLI could not verify evidence written by the roster'
     }
-    Choose-EarlierDeployment $guiBundle
+    $recordedPath = Wait-Until 'the rollout ZIP appears in Diagnostics history' {
+        $listed = & $Cli list-saved-diagnostics --kind deployment-evidence --path-contains 'native rollout.zip' | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or !$listed.ok) { throw 'Could not read deployment history' }
+        $listed.result.entries | Where-Object { [FixtureDialog]::SameFile($guiBundle, $_.paths[0]) } |
+            ForEach-Object { $_.paths[0] }
+    }
+    $historyMenu = "Choose earlier ZIP from Diagnostics$ellipsis"
+    $historySearch = 'Search earlier deployment ZIPs'
+    Invoke-Button (Get-NativeMenuAction 'Evidence output' $historyMenu)
+    $null = Wait-PickerEditor $historySearch 'search earlier deployment evidence'
+    Press-Key 27
+    $null = Wait-Until 'Escape preserves the selected earlier ZIP and finished results' {
+        !(Find-Element $historySearch $edit) -and (Test-DeploymentFileLabel 'Earlier run  ' $copiedBundle) -and
+            (Find-Element $unresolvedGate -Visible)
+    }
+    Invoke-Button (Get-NativeMenuAction 'Evidence output' $historyMenu)
+    $earlierSearch = Wait-PickerEditor $historySearch 'find the earlier rollout ZIP in history'
+    $earlierSearch.GetCurrentPattern($valuePattern).SetValue('^native\ rollout.zip$')
+    Invoke-Button (Wait-Until 'the saved rollout ZIP matches the search' {
+        Find-Element "native rollout.zip    Deployment evidence${dot}Recent${dot}$recordedPath" $button -Visible
+    })
+    Wait-EarlierDeployment $guiBundle
+    if ((Find-Element $historySearch $edit) -or (Find-Element $unresolvedGate)) {
+        throw 'Choosing an earlier ZIP should return to the review without starting a new check'
+    }
     $guiComparisonSettings = Join-Path $State 'native deployment comparison.json'
     Invoke-Button (Get-NativeMenuAction 'Deployment settings' "Save settings$ellipsis")
     $dialog = Wait-OwnedDialog 'Save deployment check settings'

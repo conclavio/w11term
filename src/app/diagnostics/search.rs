@@ -7,6 +7,7 @@ pub(in crate::app) enum HistorySearch<'a> {
     Open,
     Baseline,
     Candidate(&'a Arc<Entry>),
+    EarlierDeployment(TabId, u64),
 }
 
 impl HistorySearch<'_> {
@@ -22,12 +23,36 @@ impl HistorySearch<'_> {
             Self::Candidate(before) if can_compare_history(&before.artifact, &entry.artifact) => {
                 CommandId::CompareHistoryDiagnostics([before.clone(), entry.clone()])
             }
+            Self::EarlierDeployment(tab, revision) if deployment_zip(&entry.artifact).is_some() => {
+                CommandId::UseEarlierDeployment(tab, revision, entry.clone())
+            }
             _ => return None,
         })
     }
 }
 
+fn deployment_zip(artifact: &Artifact) -> Option<&Path> {
+    match (artifact.kind, artifact.paths.as_slice()) {
+        (Kind::DeploymentEvidence, [path]) => Some(path),
+        _ => None,
+    }
+}
+
 impl TerminalApp {
+    pub(in crate::app) fn use_earlier_deployment_from_history(
+        &mut self,
+        tab: TabId,
+        revision: u64,
+        artifact: &Artifact,
+    ) {
+        if let Some(path) = self
+            .history_diagnostic(artifact)
+            .and_then(|entry| deployment_zip(&entry.artifact).map(Path::to_path_buf))
+        {
+            self.apply_earlier_deployment(tab, revision, path);
+        }
+    }
+
     pub(in crate::app) fn saved_diagnostic_rows(
         &self,
         query: &str,
@@ -107,6 +132,52 @@ fn search_rows<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn earlier_deployment_search_returns_only_zip_choices_for_the_originating_review() {
+        let root = std::path::absolute("saved diagnostics").unwrap();
+        let entry = |kind, filename, pinned| {
+            Arc::new(Entry {
+                artifact: Artifact {
+                    kind,
+                    paths: vec![root.join(filename)],
+                },
+                pinned,
+                capture_report: None,
+            })
+        };
+        let before = entry(Kind::DeploymentEvidence, "first rollout.zip", true);
+        let after = entry(Kind::DeploymentEvidence, "second rollout.zip", false);
+        let entries = [
+            before.clone(),
+            entry(
+                Kind::DeploymentComparisonBundle,
+                "rollout.w11deployment",
+                true,
+            ),
+            entry(Kind::CpuProfile, "rollout.folded", true),
+            after.clone(),
+        ];
+        let search = |query| {
+            search_rows(
+                entries.iter(),
+                query,
+                HistorySearch::EarlierDeployment(41, 7),
+            )
+            .into_iter()
+            .map(|row| row.id)
+            .collect::<Vec<_>>()
+        };
+        let expected_before = CommandId::UseEarlierDeployment(41, 7, before);
+        let expected_after = CommandId::UseEarlierDeployment(41, 7, after);
+        assert_eq!(
+            search(""),
+            [expected_before.clone(), expected_after.clone()]
+        );
+        assert_eq!(search("rollout pinned"), [expected_before]);
+        assert_eq!(search("second .zip$"), [expected_after]);
+        assert!(search(".w11deployment$").is_empty());
+    }
 
     #[test]
     fn finds_pinned_pairs_by_title_kind_or_member_and_split_traces_by_pid() {

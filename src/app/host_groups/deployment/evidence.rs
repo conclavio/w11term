@@ -5,6 +5,7 @@ use w11term::sftp::deployment_evidence::{BatchArchive, compare::EarlierRun};
 pub(super) const FOLDER: &str = "Choose evidence folder…";
 pub(super) const ZIP: &str = "Choose evidence ZIP…";
 pub(super) const EARLIER: &str = "Choose earlier deployment ZIP…";
+const EARLIER_HISTORY: &str = "Choose earlier ZIP from Diagnostics…";
 const CLEAR: &str = "Clear evidence destination";
 const CLEAR_EARLIER: &str = "Clear earlier deployment ZIP";
 
@@ -70,6 +71,7 @@ impl Component for OutputMenu {
                     MenuItem::item("folder", FOLDER),
                     command_menu_item("clear", CLEAR, has_destination),
                     MenuItem::item("earlier", EARLIER),
+                    MenuItem::item("earlier-history", EARLIER_HISTORY),
                     command_menu_item("clear-earlier", CLEAR_EARLIER, has_earlier),
                 ],
                 self.0.callback(move |label: String| match label.as_str() {
@@ -77,6 +79,7 @@ impl Component for OutputMenu {
                     FOLDER => message(id, Action::Pick(revision, Input::EvidenceFolder)),
                     CLEAR => message(id, Action::ClearEvidence(revision)),
                     EARLIER => message(id, Action::Pick(revision, Input::EarlierEvidence)),
+                    EARLIER_HISTORY => message(id, Action::PickEarlierFromHistory(revision)),
                     CLEAR_EARLIER => message(id, Action::ClearEarlierEvidence(revision)),
                     _ => Message::ControlIdle,
                 }),

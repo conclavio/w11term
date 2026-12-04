@@ -71,6 +71,7 @@ pub enum Action {
     Open,
     Pick(u64, Input),
     Picked(u64, Result<Option<PickedInput>, String>),
+    PickEarlierFromHistory(u64),
     Root(u64, String),
     Timeout(u64, String),
     ClearEvidence(u64),
@@ -570,6 +571,15 @@ impl TerminalApp {
                 }
             }
             Action::Pick(revision, input) => self.pick_deployment_input(id, revision, input, ctx),
+            Action::PickEarlierFromHistory(revision) => {
+                if self.picker.is_none() && self.editable_deployment_review(id, revision).is_some()
+                {
+                    self.open_saved_diagnostics_picker(
+                        command_palette::Search::EarlierDeployment(id, revision),
+                        ctx,
+                    );
+                }
+            }
             Action::Picked(revision, result) => {
                 if let Some(review) = self.deployment_review(id, revision)
                     && review.picking
@@ -711,6 +721,25 @@ impl TerminalApp {
         self.host_group_by_id_mut(id)?
             .deployment
             .review_mut(revision)
+    }
+
+    fn editable_deployment_review(&mut self, id: TabId, revision: u64) -> Option<&mut Review> {
+        if self.tabs.active_id() != Some(id) {
+            return None;
+        }
+        self.deployment_review(id, revision)
+            .filter(|review| !review.busy() && review.finding_pane.is_none())
+    }
+
+    pub(in crate::app) fn apply_earlier_deployment(
+        &mut self,
+        id: TabId,
+        revision: u64,
+        path: PathBuf,
+    ) {
+        if let Some(review) = self.editable_deployment_review(id, revision) {
+            review.apply_picked(PickedInput::EarlierEvidence(path));
+        }
     }
 
     fn pick_deployment_input(

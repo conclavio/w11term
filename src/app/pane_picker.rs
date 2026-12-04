@@ -1221,10 +1221,7 @@ impl TerminalApp {
 
     pub(super) fn refresh_saved_diagnostics_picker(&mut self) {
         if self.picker.as_ref().is_some_and(|picker| {
-            matches!(
-                picker.mode,
-                Mode::Commands(Search::SavedDiagnostics | Search::CompareDiagnosticHistory)
-            )
+            matches!(picker.mode, Mode::Commands(search) if search.searches_diagnostics_history())
         }) {
             self.refresh_open_commands();
         }
@@ -1493,6 +1490,10 @@ impl TerminalApp {
             Mode::Commands(Search::SavedDiagnostics) => {
                 self.saved_diagnostic_rows(query, diagnostics::HistorySearch::Open)
             }
+            Mode::Commands(Search::EarlierDeployment(tab, revision)) => self.saved_diagnostic_rows(
+                query,
+                diagnostics::HistorySearch::EarlierDeployment(tab, revision),
+            ),
             Mode::Commands(Search::CompareDiagnosticHistory) => {
                 let baseline = self
                     .picker

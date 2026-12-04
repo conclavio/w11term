@@ -1454,6 +1454,8 @@ In the SSH group deployment review, select **Evidence output → Choose evidence
 
 In **Check deployments**, choose **Evidence output → Choose earlier deployment ZIP…**. The earlier run stays selected for reruns in that review. The check verifies it before scanning the selected SSH hosts. When the check finishes, the roster shows the regression gate alongside the current policy outcome. Use **Review deployment comparison** to see which hosts regressed, recovered, or could not be paired, and open captured reports from either side.
 
+Choose **Evidence output → Choose earlier ZIP from Diagnostics…** to search pinned and recent evidence ZIPs by filename or path. Enter fills the earlier-run field in the current review. Escape keeps the current selection and any completed results. Run or save the updated review when ready.
+
 You can keep exporting the current run to a ZIP or folder. Without a ZIP destination, w11term keeps the current comparison evidence in temporary storage for that result. Use **Clear earlier deployment ZIP** to run without comparison.
 
 Run the same comparison from a script in one command.
