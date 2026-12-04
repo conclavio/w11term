@@ -29,6 +29,14 @@ function Click-Timeline([string]$Name) {
     })
 }
 
+function Write-TimelineField([string]$Name, [string]$Text) {
+    $field = Wait-Until "editable '$Name'" {
+        $item = Find-Element $Name ([System.Windows.Automation.ControlType]::Edit)
+        if ($item -and $item.Current.IsEnabled) { $item }
+    }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Text)
+}
+
 $utf8 = [Text.UTF8Encoding]::new($false)
 function Save-TimelineReport([string]$Path, [string]$Choice) {
     Invoke-NativeMenuAction 'Export SSH log timeline' $Choice
@@ -92,6 +100,22 @@ try {
     }
     $null = Wait-Until 'the control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening a timeline created a terminal session' }
+
+    $filter = 'Filter timeline entries'
+    Write-TimelineField $filter '^application.txt failure'
+    $null = Wait-Until 'filtering finds a hit on another page and keeps its entry number' {
+        (Find-Element "Matches 1${dash}1 of 1 ${dot} 13 saved") -and
+            (Find-Element 'Inspect timeline entry 13' $button) -and
+            !(Find-Element 'Inspect timeline entry 1' $button)
+    }
+    Write-TimelineField $filter '^application.txt !failure'
+    $null = Wait-Until 'excluded text removes the remaining hit' {
+        (Find-Element 'No matching timeline entries') -and !(Find-Element 'Inspect timeline entry 13' $button)
+    }
+    Write-TimelineField $filter ''
+    $null = Wait-Until 'clearing restores the first saved page' {
+        (Find-Element "Entries 1${dash}12 of 13 saved") -and (Find-Element 'Inspect timeline entry 1' $button)
+    }
 
     function Save-TimelineBundle([string]$Stem, [switch]$IncludeBookmarks) {
         Invoke-NativeMenuAction 'Export SSH log timeline' ('Save portable bundle' + [char]0x2026)
@@ -204,10 +228,14 @@ try {
     $null = Wait-Until 'a different message at the same timestamp is rejected' {
         @(Get-NativeTextLabels) -like '*The chosen snapshot does not match the saved entry at line 2*'
     }
+    Write-TimelineField $filter '^relocated-original-app'
+    $null = Wait-Until 'the new filename does not match before relinking' { Find-Element 'No matching timeline entries' }
     Locate-TimelineSource 2 $relocated
-    $null = Wait-Until 'the timeline links to the moved snapshot' {
-        @(Get-NativeTextLabels) -like '*SSH log snapshot linked*relocated-original-app'
+    $null = Wait-Until 'the active filter sees the relinked snapshot name' {
+        (Find-Element 'Inspect timeline entry 13' $button) -and
+            (@(Get-NativeTextLabels) -like '*SSH log snapshot linked*relocated-original-app')
     }
+    Click-Timeline 'Inspect timeline entry 13'
     Click-Timeline 'Open original log line'
     $null = Wait-Until 'original line navigation works with the replacement' {
         !(Test-Path -LiteralPath $source) -and (Find-Element 'Opened at line 2') -and
@@ -265,13 +293,6 @@ try {
     $null = Wait-Until 'open the picked snapshots' { [FixtureDialog]::ClickButton($picker, 1) }
     $null = Wait-Until 'the search form has all three files' { Find-Element '3 selected snapshots' }
 
-    function Write-TimelineField([string]$Name, [string]$Text) {
-        $field = Wait-Until "editable '$Name'" {
-            $item = Find-Element $Name ([System.Windows.Automation.ControlType]::Edit)
-            if ($item -and $item.Current.IsEnabled) { $item }
-        }
-        $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Text)
-    }
     $regex = Wait-Until 'the regex option' { Find-Element 'Regex' ([System.Windows.Automation.ControlType]::CheckBox) }
     $regex.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
     Write-TimelineField 'SSH log search text' '^.*ERROR (journal|application)'
@@ -481,6 +502,11 @@ try {
             (Find-Element 'My local label') -and (Find-Element 'Review application context') -and
             (Find-Element ("No timestamp {0} snapshot-02.txt {0} Line 1" -f $dot))
     }
+    Write-TimelineField $filter 'rvwctxt'
+    $null = Wait-Until 'the label abbreviation matches the untimestamped bookmark' {
+        (Find-Element "Matches 1${dash}1 of 1 ${dot} 2 saved") -and
+            (Find-Element 'Review application context') -and !(Find-Element 'Inspect timeline entry 1' $button)
+    }
     Invoke-NativeMenuAction 'Export SSH log timeline' ('Save as Markdown' + [char]0x2026)
     $markdownPicker = Wait-OwnedDialog 'Export SSH log timeline as Markdown'
     $markdownStem = Join-Path $State 'incident handoff'
@@ -503,6 +529,10 @@ try {
     $null = Wait-Until 'the untimestamped bookmark opens its verified original line' {
         (Find-Element 'Opened at line 1') -and
             (Read-DisplayedHealthLog $window) -like '*untimestamped source context*'
+    }
+    Click-Timeline 'Return to SSH log timeline'
+    $null = Wait-Until 'return restores the filter and selected entry' {
+        (Find-Element "Matches 1${dash}1 of 1 ${dot} 2 saved") -and (Find-Element 'Open original log line' $button)
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

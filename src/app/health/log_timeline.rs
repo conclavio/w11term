@@ -12,6 +12,7 @@ use w11term::{
 };
 
 mod export;
+mod filter;
 mod search;
 mod sources;
 
@@ -20,6 +21,7 @@ const PAGE_SIZE: usize = 12;
 
 pub enum Action {
     Loaded(Arc<()>, Result<Option<Box<Browser>>, String>),
+    Filter(Arc<()>, String),
     Page(Arc<()>, bool),
     Select(Arc<()>, usize),
     OpenSource(Arc<()>, usize),
@@ -46,6 +48,7 @@ pub struct Browser {
     origin: Origin,
     first: usize,
     selected: Option<usize>,
+    filter: filter::Filter,
     sources: sources::Sources,
 }
 
@@ -167,8 +170,26 @@ impl Browser {
         })
     }
 
+    fn entry_count(&self) -> usize {
+        self.filter
+            .matches()
+            .map_or(self.report.timeline.len(), <[_]>::len)
+    }
+
     fn next_index(&self) -> usize {
-        (self.first + PAGE_SIZE).min(self.report.timeline.len())
+        (self.first + PAGE_SIZE).min(self.entry_count())
+    }
+
+    fn page_entries(&self) -> impl Iterator<Item = usize> + '_ {
+        let matches = self.filter.matches();
+        (self.first..self.next_index()).map(move |index| matches.map_or(index, |rows| rows[index]))
+    }
+
+    fn refresh_filter(&mut self) {
+        if self.filter.refresh(&self.report) {
+            self.first = 0;
+            self.selected = None;
+        }
     }
 
     fn link(&self, index: usize) -> Option<SourceLink> {
@@ -190,9 +211,17 @@ impl Browser {
 
     fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
         let end = self.next_index();
-        let count = self.report.timeline.len();
+        let count = self.entry_count();
+        let total = self.report.timeline.len();
         let offset = self.report.entry_offset;
-        let range = if count == 0 {
+        let range = if self.filter.matches().is_some() {
+            if count == 0 {
+                "No matching timeline entries".to_owned()
+            } else {
+                let first = self.first + 1;
+                format!("Matches {first}–{end} of {count} · {total} saved")
+            }
+        } else if count == 0 {
             "No timeline hits".to_owned()
         } else {
             let first = offset.saturating_add(self.first + 1);
@@ -208,14 +237,14 @@ impl Browser {
         let previous = self.visit.clone();
         let next = self.visit.clone();
         let coverage = if self.report.is_bookmark_timeline() {
-            let entry_label = if count == 1 { "bookmark" } else { "bookmarks" };
+            let entry_label = if total == 1 { "bookmark" } else { "bookmarks" };
             let source_count = self.report.files.len();
             let source_label = if source_count == 1 {
                 "source file"
             } else {
                 "source files"
             };
-            format!("{count} {entry_label} · {source_count} {source_label}")
+            format!("{total} {entry_label} · {source_count} {source_label}")
         } else {
             format!(
                 "{} matching entries · {} source files · {} failed",
@@ -227,7 +256,6 @@ impl Browser {
         let mut rows = vec![
             KeyedView::new("query", caption(&visible(&self.report.query, 240))),
             KeyedView::new("coverage", caption(&coverage)),
-            KeyedView::new("range", caption(&range)),
         ];
         match &self.origin {
             Origin::Saved(path) => rows.insert(
@@ -252,6 +280,10 @@ impl Browser {
                 );
             }
         }
+        if matches!(self.origin, Origin::Saved(_)) && total > 0 {
+            rows.push(KeyedView::new("filter", self.filter.view(&self.visit, ctx)));
+        }
+        rows.push(KeyedView::new("range", caption(&range)));
         if matches!(self.origin, Origin::Saved(_)) {
             rows.push(KeyedView::new(
                 "timeline-sources",
@@ -310,7 +342,7 @@ impl Browser {
                 ));
             }
         }
-        for index in self.first..end {
+        for index in self.page_entries() {
             let hit = &self.report.timeline[index];
             let source = &self.report.files[hit.file_index];
             let timestamp = hit.timestamp.as_deref().map_or_else(
@@ -455,6 +487,7 @@ impl TerminalApp {
                                 report: Arc::new(report),
                                 first: 0,
                                 selected: None,
+                                filter: filter::Filter::default(),
                                 sources,
                             }))
                         })
@@ -524,8 +557,16 @@ impl TerminalApp {
                     *state = State::Ready(saved.revisit());
                 }
             }
+            Action::Filter(visit, query)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && matches!(browser.origin, Origin::Saved(_)) =>
+            {
+                if browser.filter.set_query(query) {
+                    browser.refresh_filter();
+                }
+            }
             Action::Page(visit, forward) if Arc::ptr_eq(&visit, &browser.visit) => {
-                if forward && browser.next_index() < browser.report.timeline.len() {
+                if forward && browser.next_index() < browser.entry_count() {
                     browser.first = browser.next_index();
                 } else if !forward && browser.first > 0 {
                     browser.first = browser.first.saturating_sub(PAGE_SIZE);
@@ -543,7 +584,7 @@ impl TerminalApp {
             }
             Action::Select(visit, index)
                 if Arc::ptr_eq(&visit, &browser.visit)
-                    && (browser.first..browser.next_index()).contains(&index) =>
+                    && browser.page_entries().any(|entry| entry == index) =>
             {
                 browser.selected = (browser.selected != Some(index)).then_some(index);
             }

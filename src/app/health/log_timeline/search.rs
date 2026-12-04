@@ -404,6 +404,7 @@ impl TerminalApp {
                             origin: Origin::Search(batch),
                             first,
                             selected: None,
+                            filter: filter::Filter::default(),
                             sources: sources::Sources::default(),
                         }));
                     }
