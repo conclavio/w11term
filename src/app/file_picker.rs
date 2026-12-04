@@ -117,6 +117,7 @@ pub(super) enum Purpose {
     SshLogTimelineBundle,
     SshOomEvidence,
     SshHealthSnapshot,
+    SshGroupHealth,
     SshProcessHandles(String),
     SshProcessMemory(String),
     SshProcessMemoryHistory(String),
@@ -1605,6 +1606,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshLogTimelineBundle
             | Purpose::SshOomEvidence
             | Purpose::SshHealthSnapshot
+            | Purpose::SshGroupHealth
             | Purpose::SshProcessHandles(_)
             | Purpose::SshProcessMemory(_)
             | Purpose::SshProcessMemoryHistory(_)
@@ -1733,6 +1735,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::SshHealthSnapshot => (
                         w!("Save SSH Health snapshot"),
                         "ssh-health.json",
+                        w!("json"),
+                    ),
+                    Purpose::SshGroupHealth => (
+                        w!("Save SSH group Health report"),
+                        "ssh-group-health.json",
                         w!("json"),
                     ),
                     Purpose::SshProcessHandles(suggestion) => (

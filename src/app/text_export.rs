@@ -129,6 +129,7 @@ pub enum Subject {
     SshLogTimelineBundle,
     SshOomEvidence,
     SshHealthSnapshot,
+    SshGroupHealth,
     SshProcessMemory(u32),
     SshProcessMemoryHistory(u32),
     SshProcessMemoryHistoryComparison,
@@ -216,6 +217,7 @@ impl Subject {
             Self::SshLogTimelineBundle => "portable SSH log timeline".into(),
             Self::SshOomEvidence => "SSH OOM evidence bundle".into(),
             Self::SshHealthSnapshot => "SSH Health snapshot".into(),
+            Self::SshGroupHealth => "SSH group Health report".into(),
             Self::SshProcessMemory(_) => "SSH process memory report".into(),
             Self::SshProcessMemoryHistory(_) => "SSH process memory history".into(),
             Self::SshProcessMemoryHistoryComparison => {
@@ -349,6 +351,7 @@ impl Subject {
             Self::SshLogTimelineBundle => file_picker::Purpose::SshLogTimelineBundle,
             Self::SshOomEvidence => file_picker::Purpose::SshOomEvidence,
             Self::SshHealthSnapshot => file_picker::Purpose::SshHealthSnapshot,
+            Self::SshGroupHealth => file_picker::Purpose::SshGroupHealth,
             Self::SshProcessMemory(pid) => {
                 file_picker::Purpose::SshProcessMemory(format!("ssh-process-memory-{pid}.json"))
             }

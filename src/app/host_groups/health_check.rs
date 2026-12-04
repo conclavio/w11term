@@ -1,11 +1,15 @@
 use super::*;
 use anyhow::{Context, Result};
+use chrono::{DateTime, FixedOffset, Local, SecondsFormat};
+use serde_json::{Value, json};
+use std::io::{BufWriter, Write};
 use w11term::{
     diagnostic_text::bytes,
     ssh::health::{self, group},
 };
 
 pub(super) const MENU_LABEL: &str = "Check SSH Health…";
+const SAVE_LABEL: &str = "Save Health report…";
 
 #[derive(Default)]
 pub(super) struct State {
@@ -14,7 +18,8 @@ pub(super) struct State {
     order: Order,
 }
 
-#[derive(Clone, Copy, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Default, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 enum Order {
     #[default]
     Roster,
@@ -52,6 +57,8 @@ fn memory_percent(reading: &group::Reading) -> Option<f64> {
 }
 
 struct Check {
+    started_at: DateTime<FixedOffset>,
+    completed_at: Option<DateTime<FixedOffset>>,
     rows: Vec<Row>,
     running: Option<oneshot::Sender<()>>,
     status: Option<String>,
@@ -59,7 +66,8 @@ struct Check {
 
 struct Row {
     pane: u64,
-    name: String,
+    names: filter::Names,
+    profile: Option<String>,
     reading: Option<Result<group::Reading, String>>,
 }
 
@@ -70,6 +78,7 @@ pub enum Action {
     Back(u64),
     Sort(u64, usize),
     Inspect(u64, u64),
+    Save(u64),
     Finished(u64, Result<group::Results, String>),
 }
 
@@ -78,6 +87,38 @@ fn message(id: TabId, action: Action) -> Message {
 }
 
 impl Check {
+    fn ordered_rows(&self, order: Order) -> Vec<&Row> {
+        let mut rows: Vec<_> = self.rows.iter().collect();
+        if order != Order::Roster {
+            // Break ties in roster order and keep missing values below measured ones.
+            rows.sort_by(
+                |left, right| match (order.score(right), order.score(left)) {
+                    (Some(right), Some(left)) => right.total_cmp(&left),
+                    (right, left) => right.is_some().cmp(&left.is_some()),
+                },
+            );
+        }
+        rows
+    }
+
+    fn document(&self, group: &str, order: Order) -> Option<Value> {
+        let completed_at = self.completed_at?;
+        let hosts = self
+            .ordered_rows(order)
+            .into_iter()
+            .map(Row::document)
+            .collect::<Option<Vec<_>>>()?;
+        Some(json!({
+            "kind": "w11term-ssh-group-health",
+            "schema_version": 1,
+            "group": group,
+            "started_at": stamp(self.started_at),
+            "completed_at": stamp(completed_at),
+            "sort": order,
+            "hosts": hosts,
+        }))
+    }
+
     fn finish(&mut self, results: Result<group::Results, String>) {
         if self.running.take().is_none() {
             return;
@@ -90,6 +131,9 @@ impl Check {
                     if let Some(reading) = results.remove(&row.pane) {
                         row.reading = Some(reading);
                     }
+                }
+                if self.rows.iter().all(|row| row.reading.is_some()) {
+                    self.completed_at = Some(Local::now().fixed_offset());
                 }
             }
             Err(error) => {
@@ -104,7 +148,37 @@ impl Check {
     }
 }
 
+fn stamp(timestamp: DateTime<FixedOffset>) -> String {
+    timestamp.to_rfc3339_opts(SecondsFormat::Millis, false)
+}
+
 impl Row {
+    fn document(&self) -> Option<Value> {
+        let (status, reading, error) = match self.reading.as_ref()? {
+            Ok(reading) => (
+                "sampled",
+                Some(json!({
+                    "sampled_at": stamp(reading.sampled_at),
+                    "cpu_percent": reading.cpu_percent,
+                    "memory_used_bytes": reading.memory_used,
+                    "memory_total_bytes": reading.memory_total,
+                    "load_one_minute": reading.load_one_minute,
+                })),
+                None,
+            ),
+            Err(error) => ("error", None, Some(error)),
+        };
+        Some(json!({
+            "pane_id": self.pane,
+            "name": self.names.label,
+            "profile": self.profile,
+            "endpoint": self.names.address(),
+            "status": status,
+            "reading": reading,
+            "error": error,
+        }))
+    }
+
     fn caption(&self) -> String {
         match &self.reading {
             None => "Waiting for readings…".into(),
@@ -128,7 +202,12 @@ impl Row {
 }
 
 impl State {
-    pub(super) fn view(&self, id: TabId, ctx: &ViewContext<TerminalApp>) -> Option<View> {
+    pub(super) fn view(
+        &self,
+        id: TabId,
+        export_busy: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<View> {
         let check = self.check.as_ref()?;
         let revision = self.revision;
         let running = check.running.is_some();
@@ -144,31 +223,24 @@ impl State {
                 format!("{ready} of {} hosts sampled", check.rows.len())
             }
         });
-        let mut rows: Vec<_> = check.rows.iter().collect();
-        if self.order != Order::Roster {
-            // Break ties in roster order and keep missing values below measured ones.
-            rows.sort_by(
-                |left, right| match (self.order.score(right), self.order.score(left)) {
-                    (Some(right), Some(left)) => right.total_cmp(&left),
-                    (right, left) => right.is_some().cmp(&left.is_some()),
-                },
-            );
-        }
-        let rows = rows
+        let can_save = check.completed_at.is_some() && !export_busy;
+        let rows = check
+            .ordered_rows(self.order)
             .into_iter()
             .map(|row| {
                 let pane = row.pane;
+                let name = row.names.display(pane);
                 KeyedView::new(
                     pane,
                     StackPanel::new().spacing(4.0).children((
                         HyperlinkButton::new()
-                            .automation_name(format!("Open SSH Health for {}", row.name))
+                            .automation_name(format!("Open SSH Health for {name}"))
                             .on_click(
                                 ctx.callback(move |_| message(id, Action::Inspect(revision, pane))),
                             )
                             .content(
                                 TextBlock::new()
-                                    .text(&row.name)
+                                    .text(name)
                                     .text_wrapping(TextWrapping::Wrap),
                             ),
                         TextBlock::new()
@@ -225,6 +297,12 @@ impl State {
                                     } else {
                                         "Refresh readings"
                                     }),
+                                Button::new()
+                                    .is_enabled(can_save)
+                                    .on_click(
+                                        ctx.callback(move |_| message(id, Action::Save(revision))),
+                                    )
+                                    .content(SAVE_LABEL),
                             )),
                         sort,
                     )),
@@ -256,6 +334,7 @@ impl TerminalApp {
                 }
             }
             Action::Inspect(revision, pane) => self.inspect_group_health(id, revision, pane, ctx),
+            Action::Save(revision) => self.save_group_health(id, revision, ctx),
             Action::Finished(revision, result) => {
                 if let Some(page) = self.host_group_by_id_mut(id)
                     && page.health_check.revision == revision
@@ -283,6 +362,35 @@ impl TerminalApp {
                     _ => {}
                 }
             }
+        }
+    }
+
+    fn save_group_health(&mut self, id: TabId, revision: u64, ctx: &ComponentContext<Self>) {
+        if self.tabs.active_id() != Some(id) || self.export.pending.is_some() {
+            return;
+        }
+        let Some(AppTab {
+            label,
+            page: Page::HostGroup(page),
+        }) = self.tabs.get(id)
+        else {
+            return;
+        };
+        let state = &page.health_check;
+        if state.revision == revision
+            && let Some(check) = state.check.as_ref()
+            && let Some(report) = check.document(label, state.order)
+        {
+            self.begin_text_export(
+                text_export::Subject::SshGroupHealth,
+                move |file| {
+                    let mut file = BufWriter::new(file);
+                    serde_json::to_writer_pretty(&mut file, &report)?;
+                    file.write_all(b"\n")?;
+                    file.flush()
+                },
+                ctx,
+            );
         }
     }
 
@@ -334,6 +442,7 @@ impl TerminalApp {
             return;
         };
         let selected = page.selected_shown(&targets);
+        let started_at = Local::now().fixed_offset();
         let error = if expected
             .as_ref()
             .is_some_and(|expected| *expected != selected)
@@ -346,6 +455,8 @@ impl TerminalApp {
         };
         if let Some(error) = error {
             page.health_check.check = Some(Check {
+                started_at,
+                completed_at: None,
                 rows: Vec::new(),
                 running: None,
                 status: Some(error),
@@ -369,7 +480,8 @@ impl TerminalApp {
             };
             rows.push(Row {
                 pane: target.pane,
-                name: target.name.clone(),
+                names: target.names.clone(),
+                profile: target.profile.clone(),
                 reading,
             });
         }
@@ -381,6 +493,8 @@ impl TerminalApp {
         let (cancel, stopped) = oneshot::channel();
         let has_sources = !sources.is_empty();
         page.health_check.check = Some(Check {
+            started_at,
+            completed_at: (!has_sources).then_some(started_at),
             rows,
             running: has_sources.then_some(cancel),
             status: None,

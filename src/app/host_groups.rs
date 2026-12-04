@@ -2016,7 +2016,10 @@ impl TerminalApp {
         if let Some(view) = page.deployment.view(id, ctx) {
             return view;
         }
-        if let Some(view) = page.health_check.view(id, ctx) {
+        if let Some(view) = page
+            .health_check
+            .view(id, self.export.pending.is_some(), ctx)
+        {
             return view;
         }
         if let Some(view) = page.prompt_setup.view(id, ctx) {
