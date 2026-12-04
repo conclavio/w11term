@@ -6963,6 +6963,14 @@ impl Component for TerminalApp {
                     let _ = reply.send(self.control_sftp_deployment_roster(tab_id));
                 }
             }
+            Message::Control(w11term::control::UiRequest::GetSshGroupHealthPlan {
+                tab_id,
+                reply,
+            }) => {
+                if !reply.is_closed() {
+                    let _ = reply.send(self.control_group_health_plan(tab_id));
+                }
+            }
             Message::Control(w11term::control::UiRequest::GetSshGroupRun {
                 tab_id,
                 run_id,

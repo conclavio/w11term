@@ -150,6 +150,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
             | "wait-command"
             | "inspect"
             | "ssh-health-snapshot"
+            | "ssh-group-health-snapshot"
             | "ssh-health-history"
             | "ssh-health-record"
             | "ssh-descriptor-record"
@@ -474,6 +475,9 @@ async fn main() -> ExitCode {
         );
         println!(
             "w11term-cli [--pid PID] ssh-health-snapshot --pane ID [--connection-generation N] [--processes] [--process-io] [--output-file PATH]"
+        );
+        println!(
+            "w11term-cli [--pid PID] ssh-group-health-snapshot --window ID --tab ID [--timeout SECONDS] [--output-file PATH]"
         );
         println!(
             "w11term-cli [--pid PID] ssh-health-history --pane ID [--connection-generation N] [--output-file PATH]"

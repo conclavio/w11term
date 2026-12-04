@@ -2462,9 +2462,21 @@ Add `--compare-with AFTER` to either command to compare two saved SSH logs offli
 
 Use `w11term-cli compare-ssh-health BEFORE AFTER` to compare saved snapshots from the command line. One self-contained comparison file is also accepted as input. The default output is Markdown. Add `--changes-only` to keep just changed readings and coverage changes, or use `--format json` to create a self-contained file for the viewer. Use `--output-file PATH` to save to a new file.
 
+### Collect an SSH group Health snapshot
+
+Use `list-ssh-groups` to find the window and tab IDs, then collect a snapshot from the checked hosts shown by that group's current roster filter. The command captures the roster order and connection generations at launch and leaves the active pane in place.
+
+```powershell
+w11term-cli --pid 12345 ssh-group-health-snapshot --window 1 --tab 9 --output-file .\current-health.json
+```
+
+Without `--output-file`, the control reply includes the report in `result.snapshot`. Saving returns `result.snapshot_path` and requires a new destination. Both forms produce the same versioned report as **Save Health report…**. The command samples up to four hosts at once. Use `--timeout SECONDS` to set the shared collection deadline from 1 to 300 seconds. The default is 30 seconds. Failed or unfinished hosts appear as error rows alongside completed readings.
+
+Direct clients can send `"verb":"ssh-group-health-snapshot"` with `window_id`, `tab_id`, optional `timeout_seconds`, and an optional absolute Windows `output_file`.
+
 ### Compare saved SSH group Health reports
 
-Save each input with **Save Health report…** from a completed SSH group Health check. Run the command with the baseline file first.
+Use saved reports from **Save Health report…** or `ssh-group-health-snapshot`. Run the command with the baseline file first.
 
 ```powershell
 w11term-cli compare-ssh-group-health .\before.json .\after.json

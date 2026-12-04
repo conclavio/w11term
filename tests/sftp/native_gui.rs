@@ -3545,12 +3545,18 @@ async fn native_ssh_group_health_reports_mixed_results_and_cancels_pending_reads
             .filter(|line| line.starts_with("probe "))
             .count();
         match name {
-            "Fleet West" => assert_eq!(samples, 3, "two readings and one cancelled probe"),
+            "Fleet West" => assert_eq!(
+                samples, 6,
+                "four samples, one canceled GUI probe, and one timed-out CLI probe"
+            ),
             "Fleet East" => assert!(
-                (1..=2).contains(&samples),
+                (3..=4).contains(&samples),
                 "the refused probes are reported per host"
             ),
-            "Fleet South" => assert!(samples >= 3, "the sidebar opens on the ranked host"),
+            "Fleet South" => assert!(
+                samples >= 7,
+                "the sidebar and both CLI checks sampled South"
+            ),
             _ => assert_eq!(samples, 0, "a filtered host received a probe"),
         }
         assert_eq!(

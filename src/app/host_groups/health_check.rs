@@ -77,6 +77,26 @@ fn message(id: TabId, action: Action) -> Message {
     Message::HostGroup(super::Action::HealthCheck(id, action))
 }
 
+fn selected_hosts<'a>(
+    page: &HostGroup,
+    targets: &'a [Target],
+    expected: Option<&BTreeSet<u64>>,
+) -> Result<Vec<&'a Target>, &'static str> {
+    let selected = page.selected_shown(targets);
+    if expected.is_some_and(|expected| *expected != selected) {
+        return Err("The checked hosts changed. Choose Check SSH Health again.");
+    }
+    if selected.is_empty() {
+        return Err("Check at least one shown host to collect SSH Health readings.");
+    }
+    let mut shown: Vec<_> = page
+        .shown(targets)
+        .filter(|target| selected.contains(&target.pane))
+        .collect();
+    page.sort_shown(&mut shown);
+    Ok(shown)
+}
+
 impl Check {
     fn ordered_rows(&self, order: Order) -> Vec<&Row> {
         let mut rows: Vec<_> = self.rows.iter().collect();
@@ -498,36 +518,23 @@ impl TerminalApp {
         let Some(page) = self.host_group_mut(id) else {
             return;
         };
-        let selected = page.selected_shown(&targets);
         let started_at = Local::now().fixed_offset();
-        let error = if expected
-            .as_ref()
-            .is_some_and(|expected| *expected != selected)
-        {
-            Some("The checked hosts changed. Choose Check SSH Health again.".to_owned())
-        } else if selected.is_empty() {
-            Some("Check at least one shown host to collect SSH Health readings.".to_owned())
-        } else {
-            None
+        let shown = match selected_hosts(page, &targets, expected.as_ref()) {
+            Ok(shown) => shown,
+            Err(error) => {
+                page.health_check.revision += 1;
+                page.health_check.check = Some(Check {
+                    started_at,
+                    completed_at: None,
+                    rows: Vec::new(),
+                    running: None,
+                    status: Some(error.into()),
+                    baseline_loading: false,
+                    comparison: None,
+                });
+                return;
+            }
         };
-        if let Some(error) = error {
-            page.health_check.revision += 1;
-            page.health_check.check = Some(Check {
-                started_at,
-                completed_at: None,
-                rows: Vec::new(),
-                running: None,
-                status: Some(error),
-                baseline_loading: false,
-                comparison: None,
-            });
-            return;
-        }
-        let mut shown: Vec<_> = page
-            .shown(&targets)
-            .filter(|target| selected.contains(&target.pane))
-            .collect();
-        page.sort_shown(&mut shown);
         let mut sources = Vec::new();
         let mut rows = Vec::new();
         for target in shown {
@@ -577,6 +584,36 @@ impl TerminalApp {
                 ),
             );
         }
+    }
+
+    pub(in crate::app) fn control_group_health_plan(
+        &self,
+        id: TabId,
+    ) -> Result<group::SnapshotPlan, String> {
+        let Some(AppTab {
+            label,
+            page: Page::HostGroup(page),
+        }) = self.tabs.get(id)
+        else {
+            return Err(format!("unknown SSH group tab {id} in this window"));
+        };
+        let targets = self.host_group_targets();
+        let hosts = selected_hosts(page, &targets, None)?
+            .into_iter()
+            .map(|target| group::SnapshotHost {
+                pane_id: target.pane,
+                name: target.names.label.clone(),
+                profile: target.profile.clone(),
+                endpoint: target.names.address().into(),
+                source: self
+                    .group_health_target(target.pane)
+                    .map_err(|error| format!("{error:#}")),
+            })
+            .collect();
+        Ok(group::SnapshotPlan {
+            label: label.clone(),
+            hosts,
+        })
     }
 
     fn group_health_target(&self, pane: u64) -> Result<health::Target> {

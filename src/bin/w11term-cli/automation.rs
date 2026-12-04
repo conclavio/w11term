@@ -28,6 +28,7 @@ pub(super) fn parse(
         "ssh-descriptor-record" | "ssh-process-storage-record" | "ssh-process-memory-record"
     );
     let process_diagnostic = process_recording || verb == "ssh-process-memory-snapshot";
+    let group_health = verb == "ssh-group-health-snapshot";
     let mut cols = None;
     let mut rows = None;
     let mut profile = None;
@@ -324,6 +325,7 @@ pub(super) fn parse(
             }
             "--timeout"
                 if pane_wait
+                    || group_health
                     || matches!(
                         verb,
                         "wait-for-text"
@@ -336,7 +338,7 @@ pub(super) fn parse(
                             | "follow-ssh-group-output"
                     ) =>
             {
-                if pane_wait || verb == "wait-running-output" {
+                if pane_wait || group_health || verb == "wait-running-output" {
                     ensure!(timeout.is_none(), "specify --timeout only once");
                 }
                 timeout = Some(value(&mut args)?.parse()?)
@@ -459,6 +461,7 @@ pub(super) fn parse(
             "--output-file"
                 if command_detail
                     || process_diagnostic
+                    || group_health
                     || matches!(
                         verb,
                         "linux-triage"
@@ -548,6 +551,7 @@ pub(super) fn parse(
                 ) && arg == "--window")
                     || (matches!(verb, "rename-tab" | "pin-tab" | "set-tab-color")
                         && matches!(arg.as_str(), "--window" | "--tab"))
+                    || (group_health && arg != "--run")
                     || matches!(
                         verb,
                         "get-ssh-group-roster"
@@ -935,6 +939,27 @@ pub(super) fn parse(
             process_io,
             output_file: output_file.map(|file| file.path),
         },
+        "ssh-group-health-snapshot" => {
+            use w11term::ssh::health::group::{
+                default_snapshot_timeout, validate_snapshot_timeout,
+            };
+            ensure!(
+                pane.is_none(),
+                "ssh-group-health-snapshot does not accept --pane"
+            );
+            let timeout_seconds = timeout.unwrap_or_else(default_snapshot_timeout);
+            validate_snapshot_timeout(timeout_seconds)?;
+            Request::SshGroupHealthSnapshot {
+                window_id: window_id
+                    .and_then(std::num::NonZeroU64::new)
+                    .context("--window is required (from list-ssh-groups)")?,
+                tab_id: tab_id
+                    .and_then(std::num::NonZeroU64::new)
+                    .context("--tab is required (from list-ssh-groups)")?,
+                timeout_seconds,
+                output_file: output_file.map(|file| file.path),
+            }
+        }
         "ssh-health-history" => Request::SshHealthHistory {
             pane: pane
                 .filter(|pane| *pane > 0)
@@ -1481,6 +1506,55 @@ mod tests {
             &["--pane", "7", "--processes", "--processes"],
             &["--pane", "7", "--process-io", "--process-io"],
             &["--pane", "7", "--overwrite"],
+        ] {
+            assert!(invoke(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn parses_group_health_snapshots_for_one_window_and_tab() {
+        let invoke = |args: &[&str]| {
+            parse(
+                "ssh-group-health-snapshot",
+                args.iter().map(|arg| arg.to_string()),
+                None,
+                None,
+            )
+            .map(|invocation| invocation.request)
+        };
+        let default = invoke(&["--window", "1", "--tab", "3"]).unwrap();
+        assert_eq!(
+            serde_json::to_value(default).unwrap(),
+            serde_json::json!({
+                "verb": "ssh-group-health-snapshot",
+                "window_id": 1,
+                "tab_id": 3,
+                "timeout_seconds": 30
+            })
+        );
+        assert!(matches!(
+            invoke(&["--window", "1", "--tab", "3", "--timeout", "5", "--output-file", "health.json"]).unwrap(),
+            Request::SshGroupHealthSnapshot { timeout_seconds: 5, output_file: Some(path), .. }
+                if path.is_absolute()
+        ));
+        for args in [
+            &["--window", "1"][..],
+            &["--tab", "3"],
+            &["--window", "0", "--tab", "3"],
+            &["--window", "1", "--tab", "0"],
+            &["--window", "1", "--tab", "3", "--pane", "4"],
+            &["--window", "1", "--tab", "3", "--timeout", "0"],
+            &["--window", "1", "--tab", "3", "--timeout", "301"],
+            &[
+                "--window",
+                "1",
+                "--tab",
+                "3",
+                "--timeout",
+                "5",
+                "--timeout",
+                "6",
+            ],
         ] {
             assert!(invoke(args).is_err(), "{args:?}");
         }

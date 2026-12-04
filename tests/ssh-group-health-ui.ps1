@@ -231,6 +231,61 @@ try {
     }
     Click 'Back to host group'
     $null = Wait-Until 'the checked roster retains its filter' { Find-Element '1 selected host is hidden by the filter.' }
+
+    $windowGroups = (Control @('list-ssh-groups')).windows | Where-Object { $_.groups.Count -eq 1 }
+    $tabId = $windowGroups.groups[0].tab_id
+    $scope = @('--window', "$($windowGroups.window_id)", '--tab', "$tabId")
+    $roster = (Control (@('get-ssh-group-roster') + $scope)).roster
+    $expectedOrder = ($roster.hosts | Where-Object { $_.shown -and $_.checked }).pane_id -join ','
+    $witnessPane = ($sessions | Where-Object label -eq 'Witness').id
+    $null = Control @('focus-pane', '--pane', "$witnessPane")
+    $snapshotPath = Join-Path $State 'cli-health.json'
+    $capture = @('ssh-group-health-snapshot') + $scope
+    $saved = Control ($capture + @('--timeout', '4', '--output-file', $snapshotPath))
+    if ($saved.snapshot_path -ne $snapshotPath) { throw 'The control reply did not identify the saved file' }
+    $savedText = [IO.File]::ReadAllText($snapshotPath)
+    $snapshot = $savedText | ConvertFrom-Json
+    $cliWest = $snapshot.hosts | Where-Object name -eq 'Fleet West'
+    $cliEast = $snapshot.hosts | Where-Object name -eq 'Fleet East'
+    $cliSouth = $snapshot.hosts | Where-Object name -eq 'Fleet South'
+    if ($snapshot.kind -cne 'w11term-ssh-group-health' -or $snapshot.schema_version -ne 1 -or
+        $snapshot.group -cne $roster.label -or ($snapshot.hosts.pane_id -join ',') -ne $expectedOrder -or
+        $cliWest.status -cne 'error' -or $cliWest.error -notlike '*timed out*' -or
+        $cliEast.status -cne 'error' -or $cliEast.error -notlike '*server rejected*' -or
+        $cliSouth.status -cne 'sampled' -or $cliSouth.reading.memory_used_bytes -ne 1879048192) {
+        throw "The background snapshot did not preserve the requested hosts, successful reading, and errors. $savedText"
+    }
+    $cliComparison = & $Cli compare-ssh-group-health $reportPath $snapshotPath | ConvertFrom-Json
+    $westDifference = $cliComparison.hosts | Where-Object name -eq 'Fleet West'
+    if ($LASTEXITCODE -ne 0 -or $cliComparison.hosts.Count -ne 3 -or
+        $westDifference.status -cne 'reading_unavailable' -or $westDifference.current_error -notlike '*timed out*') {
+        throw 'The saved control snapshot did not round-trip through the offline comparison'
+    }
+    $lastProbe = (Get-Content -LiteralPath $trace | Where-Object { $_ -like 'probe *' } | Select-Object -Last 1)
+    $cliClose = $lastProbe -replace '^probe ', 'close '
+    $null = Wait-Until 'the CLI deadline closed its held probe' {
+        (Get-Content -LiteralPath $trace) -contains $cliClose
+    }
+    $overwriteRejected = $false
+    try {
+        $null = Control ($capture + @('--output-file', $snapshotPath))
+    } catch {
+        if ($_ -notlike '*destination already exists*') { throw }
+        $overwriteRejected = $true
+    }
+    if (!$overwriteRejected -or [IO.File]::ReadAllText($snapshotPath) -cne $savedText) {
+        throw 'The command overwrote an existing report'
+    }
+
+    [IO.File]::WriteAllText($mode, 'normal')
+    [IO.File]::WriteAllText($release, '')
+    $inline = (Control $capture).snapshot
+    if ($inline.kind -cne $snapshot.kind -or ($inline.hosts.pane_id -join ',') -ne $expectedOrder -or
+        ($inline.hosts | Where-Object name -eq 'Fleet West').status -cne 'sampled') {
+        throw 'The inline report did not capture the same roster with West available'
+    }
+    $activePane = (Control @('list')).sessions | Where-Object active
+    if ($activePane.id -ne $witnessPane) { throw 'Collecting group Health changed the active pane' }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)`nHealth trace: $((Get-Content -LiteralPath $trace) -join ' | ')`nUI: $((Get-NativeTextLabels) -join ' | ')"
 } finally {
