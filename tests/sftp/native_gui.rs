@@ -3516,6 +3516,7 @@ async fn native_ssh_group_health_reports_mixed_results_and_cancels_pending_reads
     for (name, mode) in [
         ("Fleet West", "hold"),
         ("Fleet East", "reject"),
+        ("Fleet South", "sample"),
         ("Witness", "reject"),
     ] {
         let accepted = Arc::new(AtomicUsize::new(0));
@@ -3549,6 +3550,7 @@ async fn native_ssh_group_health_reports_mixed_results_and_cancels_pending_reads
                 (1..=2).contains(&samples),
                 "the refused probes are reported per host"
             ),
+            "Fleet South" => assert!(samples >= 3, "the sidebar opens on the ranked host"),
             _ => assert_eq!(samples, 0, "a filtered host received a probe"),
         }
         assert_eq!(
