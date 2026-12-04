@@ -72,6 +72,12 @@ try {
     Wait-Focus $demo
     Run-Palette $overview
     Wait-ForAutomaticForward
+    $reported = Control @('list-local-forwards','--pane',"$pane",'--connection-generation',"$generation")
+    if (@($reported.forwards).Count -ne 1 -or $reported.forwards[0].local_port -ne $automatic -or
+        @($reported.automatic_errors).Count -ne 1 -or $reported.automatic_errors[0].local_port -ne $occupied -or
+        $reported.automatic_errors[0].error -notlike "*Could not listen on 127.0.0.1:$occupied*") {
+        throw "The CLI inventory missed the automatic listener or its port conflict: $($reported | ConvertTo-Json -Compress -Depth 4)"
+    }
     $first = Open-Client $automatic
     Confirm-HttpEcho $first
     Expect-Refused $manual

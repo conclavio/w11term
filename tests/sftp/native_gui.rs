@@ -1783,6 +1783,44 @@ async fn native_saved_forward_starts_and_restores_in_a_background_tab() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "uses the real control pipe and loopback sockets across a background SSH reconnect"]
+async fn native_control_local_forward_uses_the_requested_ssh_generation() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), root, shells, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!();
+    };
+    let state = tempfile::tempdir().unwrap();
+    let (remote, service) = serve_forward_http(state.path(), root.path(), 2).await;
+    let gate = root.path().join("keep-first-connection");
+    fs::write(&gate, []).unwrap();
+    fs::write(state.path().join("disconnect-gate"), gate.to_str().unwrap()).unwrap();
+    fs::write(root.path().join("forward-trace"), []).unwrap();
+
+    drive_mixed_gui("control-local-forwards-ui.ps1", &ssh, state.path());
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), service)
+            .await
+            .unwrap()
+            .unwrap(),
+        [1, 1]
+    );
+    let source_ports = fs::read_to_string(state.path().join("client-ports")).unwrap();
+    let requests = fs::read_to_string(root.path().join("forward-trace")).unwrap();
+    assert_eq!(
+        requests.lines().collect::<Vec<_>>(),
+        source_ports
+            .lines()
+            .map(|source| format!("127.0.0.1:{remote} 127.0.0.1:{source}"))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    assert_eq!(shells.load(Ordering::Relaxed), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "imports and edits loopback SSH forward presets and starts one only on explicit request"]
 async fn native_imported_forward_preset_remains_inactive_across_save_open_and_reconnect() {
     let accepted = Arc::new(AtomicUsize::new(0));

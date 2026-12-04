@@ -1,0 +1,151 @@
+use anyhow::{Context, Result, bail, ensure};
+use std::num::{NonZeroU16, NonZeroU64};
+use w11term::control::Request;
+
+pub(super) const LIST: &str = "list-local-forwards";
+pub(super) const START: &str = "start-local-forward";
+pub(super) const STOP: &str = "stop-local-forward";
+pub(super) const HELP: &str = concat!(
+    "w11term-cli [--pid PID] list-local-forwards --pane ID [--connection-generation N]\n",
+    "w11term-cli [--pid PID] start-local-forward --pane ID --remote-port PORT [--local-port PORT] [--connection-generation N]\n",
+    "w11term-cli [--pid PID] stop-local-forward --pane ID --forward ID [--connection-generation N]",
+);
+
+pub(super) fn parse(
+    verb: &str,
+    mut args: impl Iterator<Item = String>,
+    mut pane: Option<u64>,
+) -> Result<Request> {
+    let mut connection_generation = None;
+    let mut local_port = None;
+    let mut remote_port = None;
+    let mut forward_id = None;
+    while let Some(flag) = args.next() {
+        let mut value = || {
+            args.next()
+                .with_context(|| format!("{flag} requires a value"))
+        };
+        match flag.as_str() {
+            "--pane" => {
+                ensure!(pane.is_none(), "specify --pane only once");
+                pane = Some(value()?.parse().context("--pane requires a positive ID")?);
+            }
+            "--connection-generation" => {
+                ensure!(
+                    connection_generation.is_none(),
+                    "specify --connection-generation only once"
+                );
+                connection_generation = Some(
+                    value()?
+                        .parse::<NonZeroU64>()
+                        .context("--connection-generation requires a positive integer")?,
+                );
+            }
+            "--local-port" if verb == START => {
+                ensure!(local_port.is_none(), "specify --local-port only once");
+                local_port = Some(
+                    value()?
+                        .parse::<NonZeroU16>()
+                        .context("--local-port must be 1–65535")?,
+                );
+            }
+            "--remote-port" if verb == START => {
+                ensure!(remote_port.is_none(), "specify --remote-port only once");
+                remote_port = Some(
+                    value()?
+                        .parse::<NonZeroU16>()
+                        .context("--remote-port must be 1–65535")?,
+                );
+            }
+            "--forward" if verb == STOP => {
+                ensure!(forward_id.is_none(), "specify --forward only once");
+                forward_id = Some(
+                    value()?
+                        .parse::<NonZeroU64>()
+                        .context("--forward requires a positive ID")?,
+                );
+            }
+            _ => bail!("unknown option {flag} for {verb}"),
+        }
+    }
+    let pane = pane
+        .filter(|&pane| pane > 0)
+        .context("provide a positive --pane ID")?;
+    Ok(match verb {
+        LIST => Request::ListLocalForwards {
+            pane,
+            connection_generation,
+        },
+        START => Request::StartLocalForward {
+            pane,
+            connection_generation,
+            local_port,
+            remote_port: remote_port.context("provide --remote-port")?,
+        },
+        STOP => Request::StopLocalForward {
+            pane,
+            connection_generation,
+            forward_id: forward_id.context("provide --forward from list-local-forwards")?,
+        },
+        _ => bail!("unknown local forward command {verb}"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::parse_invocation;
+    use serde_json::json;
+
+    #[test]
+    fn serializes_local_forward_commands_with_their_pane_and_optional_generation() {
+        for (input, expected) in [
+            (
+                "list-local-forwards --pane 5",
+                json!({"verb":"list-local-forwards","pane":5}),
+            ),
+            (
+                "start-local-forward --pane 5 --connection-generation 2 --remote-port 3000",
+                json!({
+                    "verb":"start-local-forward", "pane":5, "connection_generation":2, "remote_port":3000,
+                }),
+            ),
+            (
+                "stop-local-forward --pane 5 --forward 9",
+                json!({
+                    "verb":"stop-local-forward", "pane":5, "forward_id":9,
+                }),
+            ),
+        ] {
+            let call = parse_invocation(
+                ["--pid", "42"]
+                    .into_iter()
+                    .chain(input.split_whitespace())
+                    .map(str::to_owned),
+            )
+            .unwrap();
+            assert_eq!(call.pid, Some(42));
+            assert_eq!(serde_json::to_value(call.request).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_ports_ids_and_options_for_other_forward_verbs() {
+        for input in [
+            "list-local-forwards --pane 0",
+            "list-local-forwards --pane 1 --connection-generation 0",
+            "list-local-forwards --pane 1 --local-port 9000",
+            "start-local-forward --pane 1",
+            "start-local-forward --pane 1 --remote-port 0",
+            "start-local-forward --pane 1 --local-port 65536 --remote-port 9000",
+            "start-local-forward --pane 1 --remote-port 9000 --remote-port 9001",
+            "start-local-forward --pane 1 --remote-port 9000 --bind 0.0.0.0",
+            "stop-local-forward --pane 1 --forward 0",
+            "stop-local-forward --pane 1 --forward 3 --remote-port 9000",
+        ] {
+            assert!(
+                parse_invocation(input.split_whitespace().map(str::to_owned)).is_err(),
+                "{input}"
+            );
+        }
+    }
+}

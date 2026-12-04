@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     future::Future,
-    num::NonZeroUsize,
+    num::{NonZeroU16, NonZeroU64, NonZeroUsize},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -33,6 +33,7 @@ use windows::Win32::{
 };
 mod command_history;
 mod find;
+mod local_forwards;
 mod registry;
 pub(crate) mod security;
 pub use security::is_elevated;
@@ -47,6 +48,7 @@ pub use crate::ssh::triage::cpu_profile::{
 pub use crate::ssh::triage::packet_capture::PacketCaptureOptions;
 pub use crate::ssh::triage::syscall_capture::{SyscallFilter, SyscallOptions};
 pub use command_history::{CommandOutputFile, CommandStatus};
+pub use local_forwards::{LocalForwardOperation, LocalForwardReply};
 pub use registry::{PaneTransfer, Registry, WindowId, native_window_matches};
 use security::PipeSecurity;
 pub use sftp_folder_comparison::{
@@ -473,6 +475,25 @@ pub enum Request {
         #[serde(default = "default_wait_timeout")]
         timeout_seconds: u64,
     },
+    ListLocalForwards {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<NonZeroU64>,
+    },
+    StartLocalForward {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<NonZeroU64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        local_port: Option<NonZeroU16>,
+        remote_port: NonZeroU16,
+    },
+    StopLocalForward {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<NonZeroU64>,
+        forward_id: NonZeroU64,
+    },
     List,
     ListWindows,
     ListTabs {
@@ -795,6 +816,12 @@ pub enum UiRequest {
         transfer_id: crate::sftp::TransferId,
         reply: oneshot::Sender<Result<Value, String>>,
     },
+    LocalForward {
+        pane: u64,
+        connection_generation: Option<NonZeroU64>,
+        operation: LocalForwardOperation,
+        reply: oneshot::Sender<Result<LocalForwardReply, String>>,
+    },
     ListSshGroups {
         reply: oneshot::Sender<Result<Value, String>>,
     },
@@ -1013,6 +1040,10 @@ impl UiRequest {
                 let _ = reply.send(Err(message.into()));
                 return;
             }
+            Self::LocalForward { reply, .. } => {
+                let _ = reply.send(Err(message.into()));
+                return;
+            }
             Self::SshHealthRecording { reply, .. } => {
                 let _ = reply.send(Err(message.into()));
                 return;
@@ -1050,6 +1081,7 @@ impl UiRequest {
             | Self::MoveTab { pane, .. }
             | Self::SelectPaneView { pane, .. }
             | Self::GetTabLayout { pane, .. }
+            | Self::LocalForward { pane, .. }
             | Self::SshHealthHistory { pane, .. }
             | Self::SshHealthRecording { pane, .. }
             | Self::RenamePane { pane, .. }
@@ -1061,6 +1093,9 @@ impl UiRequest {
 
     fn pane_reply_closed(&self) -> bool {
         if let Self::SshHealthRecording { reply, .. } = self {
+            return reply.is_closed();
+        }
+        if let Self::LocalForward { reply, .. } = self {
             return reply.is_closed();
         }
         matches!(self,
@@ -2194,6 +2229,41 @@ impl Registry {
                 transfer_id,
                 timeout_seconds,
             } => self.wait_sftp_transfer(transfer_id, timeout_seconds).await,
+            Request::ListLocalForwards {
+                pane,
+                connection_generation,
+            } => {
+                self.local_forward(pane, connection_generation, LocalForwardOperation::List)
+                    .await
+            }
+            Request::StartLocalForward {
+                pane,
+                connection_generation,
+                local_port,
+                remote_port,
+            } => {
+                self.local_forward(
+                    pane,
+                    connection_generation,
+                    LocalForwardOperation::Start {
+                        local_port,
+                        remote_port,
+                    },
+                )
+                .await
+            }
+            Request::StopLocalForward {
+                pane,
+                connection_generation,
+                forward_id,
+            } => {
+                self.local_forward(
+                    pane,
+                    connection_generation,
+                    LocalForwardOperation::Stop { forward_id },
+                )
+                .await
+            }
             Request::WorkspaceIdentity => Ok(json!(self.legacy_workspace())),
             Request::WorkspaceWindows { key } => Ok(json!(self.workspace_windows(&key))),
             Request::ListSshGroups => self.list_ssh_groups().await,

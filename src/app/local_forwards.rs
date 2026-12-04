@@ -6,6 +6,7 @@ use tokio::sync::watch;
 use w11term::options::LocalForwardPreset;
 use w11term::ssh::{LocalForward, LocalForwardStatus};
 
+mod control;
 pub(super) mod overview;
 
 pub(super) const LABEL: &str = "Forward a local port…";
@@ -106,9 +107,12 @@ impl Routes {
         generation: u64,
         local: u16,
         remote: u16,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<&Route> {
         static NEXT_ROUTE: AtomicU64 = AtomicU64::new(1);
         let handle = session.start_local_forward(generation, local, remote)?;
+        self.entries.retain(|route| {
+            (route.generation == generation && !route.stopping) || route.handle.status().running
+        });
         self.entries.push(Route {
             id: NEXT_ROUTE.fetch_add(1, Ordering::Relaxed),
             generation,
@@ -116,7 +120,7 @@ impl Routes {
             stopping: false,
         });
         self.automatic_errors.remove(&(local, remote));
-        Ok(())
+        Ok(self.entries.last().expect("listener was just inserted"))
     }
 
     // Return true while a revoked listener is still releasing its port or permit.
@@ -619,7 +623,7 @@ impl TerminalApp {
                         .forwards
                         .start(&tab.session, origin.generation, local, remote)
                     {
-                        Ok(()) => String::new(),
+                        Ok(_) => String::new(),
                         Err(error) => format!("Could not start forwarding · {error:#}"),
                     }
                 }

@@ -1408,6 +1408,8 @@ To manage these pairs directly, open **Settings → Profiles → Edit… → Sav
 
 An automatic listener starts after SSH authentication and is restored after reconnect, including in background tabs. **Stop** closes it for the current connection. If the Windows port is already in use, **Active port forwards** shows the error and the other saved pairs can still start. You can free the port and start that pair manually, or let it try again on the next connection.
 
+Scripts can start a loopback forward with `w11term-cli start-local-forward`, list active listeners, and stop a listener by ID. The start reply includes the Windows address, including any port assigned by Windows. [Local forward control commands](CONTROL.md#manage-ssh-local-port-forwards)
+
 ## Browse existing Herdr terminals
 
 Choose **More → Find remote sessions → Browse Herdr terminals on _profile_** for a saved Linux SSH profile with Herdr Core’s `hc` available to remote SSH commands. Select a terminal by its display name and numeric address (such as `t7`). w11term opens a full interactive viewer over that SSH login. The program receives input and resize events, and continues running after the viewer detaches. This explicit command runs `hc connect`, which can start the account’s Core daemon. Session discovery and attachment use existing terminal records. The adapter targets Core’s generation 1 framed protocol from v0.1.21. [Herdr viewer protocol](https://github.com/herdrdev/herdr-core/blob/v0.1.21/schema/README.md#attach-streams)

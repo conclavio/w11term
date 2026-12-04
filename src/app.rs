@@ -6910,6 +6910,18 @@ impl Component for TerminalApp {
                     let _ = reply.send(result.map_err(|error| format!("{error:#}")));
                 }
             }
+            Message::Control(w11term::control::UiRequest::LocalForward {
+                pane,
+                connection_generation,
+                operation,
+                reply,
+            }) => {
+                if !reply.is_closed() {
+                    let result =
+                        self.control_local_forward(pane, connection_generation, operation, context);
+                    let _ = reply.send(result.map_err(|error| format!("{error:#}")));
+                }
+            }
             Message::Control(w11term::control::UiRequest::OpenSshGroup { name, reply }) => {
                 if !reply.is_closed() {
                     let result = self.control_open_saved_host_group(&name, context);
