@@ -12,7 +12,7 @@ use std::{
 
 const FORMAT: &str = "w11term-sftp-folder-check-policy";
 const VERSION: u32 = 1;
-const MAX_POLICY_BYTES: u64 = 1024 * 1024;
+pub(in crate::sftp) const MAX_POLICY_BYTES: u64 = 1024 * 1024;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

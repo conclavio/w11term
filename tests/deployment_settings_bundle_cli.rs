@@ -1,0 +1,236 @@
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io::{self, Read, Write},
+    path::Path,
+    process::{Command, Output},
+};
+use w11term::sftp::{
+    DeploymentCheckSettings, FolderInventory, FolderOrigin, TransferCancel,
+    deployment_evidence::{EarlierEvidence, Export},
+    folder_check::{Criteria, write_policy},
+    write_folder_reference,
+};
+use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
+
+fn inputs(directory: &Path) -> DeploymentCheckSettings {
+    let reference_file = directory.join("known good.w11folder");
+    let policy_file = directory.join("fleet policy.json");
+    write_folder_reference(
+        File::create(&reference_file).unwrap(),
+        &FolderInventory {
+            root: "/baseline".into(),
+            origin: FolderOrigin::Remote,
+            entries: BTreeMap::new(),
+            saved_source: None,
+            sha256: BTreeMap::new(),
+            inventory_scope: None,
+        },
+        Some("test@reference.example:22".into()),
+    )
+    .unwrap();
+    write_policy(
+        Criteria::default(),
+        &mut File::create(&policy_file).unwrap(),
+    )
+    .unwrap();
+    DeploymentCheckSettings {
+        reference_file,
+        policy_file,
+        current_root: "/deployment".into(),
+        earlier_evidence: None,
+        timeout_seconds: 41,
+    }
+}
+
+fn evidence(path: &Path, policy: &str) {
+    let run = json!({
+        "format": "w11term-sftp-deployment-batch",
+        "schema_version": 1,
+        "status": "inconclusive",
+        "reference": { "path": "/baseline", "saved_unix_seconds": 1 },
+        "policy": policy,
+        "targets": [{ "pane": 1, "path": "/deployment", "error": "Unavailable" }]
+    });
+    Export::new(path.to_owned())
+        .unwrap()
+        .publish(&run, &TransferCancel::default())
+        .unwrap();
+}
+
+fn cli(verb: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_w11term-cli"));
+    command.arg(verb);
+    command
+}
+
+fn bundle(settings: &Path, destination: &Path) -> Output {
+    cli("bundle-sftp-deployment-settings")
+        .arg(settings)
+        .arg("--output-file")
+        .arg(destination)
+        .output()
+        .unwrap()
+}
+
+fn unpack(bundle: &Path, destination: &Path) -> Output {
+    cli("unpack-sftp-deployment-settings")
+        .arg(bundle)
+        .arg("--output-directory")
+        .arg(destination)
+        .output()
+        .unwrap()
+}
+
+fn success(output: Output) -> Value {
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["ok"], true);
+    reply["result"].clone()
+}
+
+fn failure(output: Output, expected: &str) {
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(reply["ok"], false);
+    assert!(
+        reply["error"].as_str().unwrap().contains(expected),
+        "{reply}"
+    );
+}
+
+#[test]
+fn restores_exact_inputs_with_a_pin_after_the_source_folder_is_gone() {
+    let local = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir_in(local.path()).unwrap();
+    let mut settings = inputs(source.path());
+    let earlier = source.path().join("previous run.zip");
+    evidence(&earlier, "before.json");
+    settings.earlier_evidence = Some(EarlierEvidence::Unpinned(earlier.clone()));
+    let original = [&settings.reference_file, &settings.policy_file, &earlier]
+        .map(|path| fs::read(path).unwrap());
+    let legacy = source.path().join("legacy.json");
+    fs::write(
+        &legacy,
+        serde_json::to_vec(&json!({
+            "format": "w11term-sftp-deployment-settings",
+            "schema_version": 2,
+            "options": settings
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let path = local.path().join("fleet.w11rollout");
+    let packed = success(bundle(&legacy, &path));
+    assert_eq!(packed["bundle"], json!(path));
+    assert_eq!(packed["check"]["ready"], false);
+    assert_eq!(packed["check"]["earlier_comparison"]["eligible_reports"], 0);
+
+    let pinned = source.path().join("pinned.json");
+    let expected = settings.save(&pinned).unwrap().unwrap();
+    fs::remove_file(&earlier).unwrap();
+    evidence(&earlier, "replacement.json");
+    let rejected = local.path().join("rejected.w11rollout");
+    failure(bundle(&pinned, &rejected), "SHA-256 differs");
+    assert!(!rejected.exists());
+    source.close().unwrap();
+
+    let destination = local.path().join("different install");
+    let restored = success(unpack(&path, &destination));
+    let settings_path = destination.join("deployment-settings.json");
+    assert_eq!(restored["settings"], json!(settings_path));
+    assert_eq!(restored["directory"], json!(destination));
+    assert_eq!(restored["check"]["ready"], false);
+    let restored_settings = DeploymentCheckSettings::load(&settings_path).unwrap();
+    assert_eq!(restored_settings.current_root, "/deployment");
+    assert_eq!(restored_settings.timeout_seconds, 41);
+    let Some(EarlierEvidence::Pinned { path, sha256 }) = restored_settings.earlier_evidence else {
+        panic!("expected a restored SHA-256 pin");
+    };
+    let EarlierEvidence::Pinned {
+        sha256: original_pin,
+        ..
+    } = expected
+    else {
+        panic!("expected a saved SHA-256 pin");
+    };
+    assert_eq!(sha256, original_pin);
+    assert_eq!(path, destination.join("earlier.zip"));
+    assert_eq!(
+        [
+            restored_settings.reference_file,
+            restored_settings.policy_file,
+            path
+        ]
+        .map(|path| fs::read(path).unwrap()),
+        original
+    );
+    let stored: Value = serde_json::from_slice(&fs::read(settings_path).unwrap()).unwrap();
+    assert_eq!(stored["schema_version"], 3);
+    assert_eq!(stored["options"]["reference_file"], "baseline.w11folder");
+    assert_eq!(stored["options"]["policy_file"], "policy.json");
+    assert_eq!(stored["options"]["earlier_evidence"]["path"], "earlier.zip");
+}
+
+#[test]
+fn rejects_a_modified_payload_with_a_valid_zip_crc_and_protects_existing_destinations() {
+    let local = tempfile::tempdir().unwrap();
+    let settings = inputs(local.path());
+    let source = local.path().join("settings.json");
+    settings.save(&source).unwrap();
+    let path = local.path().join("plain.w11rollout");
+    assert_eq!(success(bundle(&source, &path))["check"]["ready"], true);
+    let plain = local.path().join("plain restored");
+    assert_eq!(success(unpack(&path, &plain))["check"]["ready"], true);
+    assert!(
+        DeploymentCheckSettings::load(&plain.join("deployment-settings.json"))
+            .unwrap()
+            .earlier_evidence
+            .is_none()
+    );
+    let packed = fs::read(&path).unwrap();
+    failure(bundle(&source, &path), "destination already exists");
+    assert_eq!(fs::read(&path).unwrap(), packed);
+
+    let destination = local.path().join("existing");
+    fs::create_dir(&destination).unwrap();
+    fs::write(destination.join("keep.txt"), b"keep").unwrap();
+    failure(unpack(&path, &destination), "destination already exists");
+    assert_eq!(fs::read(destination.join("keep.txt")).unwrap(), b"keep");
+
+    let mut archive = ZipArchive::new(File::open(path).unwrap()).unwrap();
+    let modified = local.path().join("modified.w11rollout");
+    let mut output = ZipWriter::new(File::create(&modified).unwrap());
+    for index in 0..archive.len() {
+        let mut member = archive.by_index(index).unwrap();
+        let name = member.name().unwrap();
+        output
+            .start_file(&name, SimpleFileOptions::default())
+            .unwrap();
+        if name == "policy.json" {
+            let mut bytes = Vec::new();
+            member.read_to_end(&mut bytes).unwrap();
+            bytes[0] = b'!';
+            output.write_all(&bytes).unwrap();
+        } else {
+            io::copy(&mut member, &mut output).unwrap();
+        }
+    }
+    output.finish().unwrap();
+    let rejected = local.path().join("rejected");
+    failure(
+        unpack(&modified, &rejected),
+        "SHA-256 differs for policy.json",
+    );
+    assert!(!rejected.exists());
+    assert!(fs::read_dir(local.path()).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".w11term-rollout-")
+    }));
+}

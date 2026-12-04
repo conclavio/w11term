@@ -389,6 +389,18 @@ try {
         $localCheck.earlier_comparison.eligible_reports -ne 2) {
         throw 'The exported settings should verify with the same deployment inputs before connecting'
     }
+    $portableSettings = Join-Path $State 'portable fleet settings.w11rollout'
+    $packedSettings = & $Cli bundle-sftp-deployment-settings $guiComparisonSettings --output-file $portableSettings | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$packedSettings.ok -or !$packedSettings.result.check.ready) {
+        throw 'The CLI did not bundle the verified roster settings'
+    }
+    $restoredFolder = Join-Path $State 'restored fleet settings'
+    $unpacked = & $Cli unpack-sftp-deployment-settings $portableSettings --output-directory $restoredFolder | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$unpacked.ok -or !$unpacked.result.check.ready -or
+        $unpacked.result.check.earlier_comparison.eligible_reports -ne 2) {
+        throw 'The restored settings lost their verified earlier comparison'
+    }
+    $restoredSettings = $unpacked.result.settings
     $rootField = Find-Element 'Deployment remote folder' $edit -Visible
     $rootField.GetCurrentPattern($valuePattern).SetValue('/preflight-unmatched')
     Invoke-Button (Get-NativeMenuAction 'Deployment settings' 'Verify local inputs')
@@ -414,7 +426,8 @@ try {
         throw 'Preflight should flag a changed policy before submitting a comparison'
     }
     $savedCompareArgs = @('check-sftp-deployments','--settings',$guiComparisonSettings) + $argsForGroup
-    $sameLive = & $Cli --pid $app.Id @savedCompareArgs --require-no-regressions | ConvertFrom-Json
+    $restoredArgs = @('check-sftp-deployments','--settings',$restoredSettings) + $argsForGroup
+    $sameLive = & $Cli --pid $app.Id @restoredArgs --require-no-regressions | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or !$sameLive.ok -or $sameLive.result.status -cne 'exceeded' -or
         $sameLive.result.comparison.regression_gate.status -cne 'passed' -or
         $sameLive.result.comparison.regression_gate.verified_pairs -ne 2 -or

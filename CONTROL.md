@@ -1442,6 +1442,18 @@ The JSON reply includes the resolved options and `result.check`. Exit 0 means th
 
 In the Windows review, choose **Deployment settings → Verify local inputs** to check the current selections in the background. Expand the result to see baseline and policy matches, eligible earlier reports, and local findings. **Cancel input verification** stops the check. Editing the inputs clears its result. Verification leaves completed rollout results in place.
 
+### Move deployment check inputs
+
+Package saved settings and the exact baseline, policy, and optional earlier evidence ZIP into a single `.w11rollout` file. Both commands work offline and require new destinations. Restoring verifies each input's SHA-256 and publishes one folder containing `deployment-settings.json` with relative paths. An earlier ZIP is pinned to its packaged digest.
+
+```powershell
+w11term-cli bundle-sftp-deployment-settings .\rollout-settings.json --output-file .\fleet.w11rollout
+w11term-cli unpack-sftp-deployment-settings .\fleet.w11rollout --output-directory .\restored-fleet
+w11term-cli verify-sftp-deployment-settings .\restored-fleet\deployment-settings.json
+```
+
+The package keeps the remote folder and timeout. Its versioned ZIP uses fixed input names and a manifest with byte counts and SHA-256 digests. The JSON replies include `result.check`, so you can share settings with preflight findings. Invalid input files, changed pins, and failed checksum checks stop publication. Open the restored JSON from **Deployment settings → Load settings…** or pass it to `check-sftp-deployments --settings`.
+
 ### Share deployment batch evidence
 
 Use `--evidence-bundle ZIP` on `check-sftp-deployments` to save the batch as one portable ZIP. The manifest records the ordered outcomes, including panes that could not be checked. The archive contains the original comparison report for each captured pane. The destination must be new. Choose either `--evidence-bundle` or `--report-directory` for a run.

@@ -1,0 +1,282 @@
+//! Portable local inputs for a deployment check. Bundle paths are fixed by the format.
+use super::{DeploymentCheckSettings, DeploymentSettingsVerification, EarlierEvidence};
+use crate::{
+    local_files::publish_new_directory,
+    sftp::{
+        TransferCancel,
+        deployment_evidence::{ZIP_LIMIT, copy_hashed, read_entry, validate_entry},
+        folder_check::MAX_POLICY_BYTES,
+        folder_comparison::REFERENCE_LIMIT,
+        normalize_sha256,
+        upload_directory::{Source, open_source},
+    },
+    ssh::triage::diagnostic_destination,
+    transcript,
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::File,
+    io::{self, BufReader, Write},
+    path::{Path, PathBuf},
+};
+use windows::Win32::Storage::FileSystem::{FILE_READ_DATA, FILE_SHARE_READ};
+use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+
+const FORMAT: &str = "w11term-sftp-deployment-settings-bundle";
+const VERSION: u8 = 1;
+const MANIFEST: &str = "manifest.json";
+const MANIFEST_LIMIT: u64 = 32 * 1024;
+const BUNDLE_LIMIT: u64 = REFERENCE_LIMIT.bytes + MAX_POLICY_BYTES + ZIP_LIMIT + 1024 * 1024;
+const BASELINE: &str = "baseline.w11folder";
+const POLICY: &str = "policy.json";
+const EARLIER: &str = "earlier.zip";
+const SETTINGS: &str = "deployment-settings.json";
+const STAGING_PREFIX: &str = ".w11term-rollout-";
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    format: String,
+    schema_version: u8,
+    current_root: String,
+    timeout_seconds: u64,
+    baseline: Payload,
+    policy: Payload,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    earlier: Option<Payload>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Payload {
+    bytes: u64,
+    sha256: String,
+}
+
+impl Manifest {
+    fn settings(&self, directory: &Path) -> DeploymentCheckSettings {
+        DeploymentCheckSettings {
+            reference_file: directory.join(BASELINE),
+            policy_file: directory.join(POLICY),
+            current_root: self.current_root.clone(),
+            timeout_seconds: self.timeout_seconds,
+            earlier_evidence: self
+                .earlier
+                .as_ref()
+                .map(|payload| EarlierEvidence::Pinned {
+                    path: directory.join(EARLIER),
+                    sha256: payload.sha256.clone(),
+                }),
+        }
+    }
+
+    fn payloads(&self) -> impl Iterator<Item = (&'static str, &Payload, u64)> {
+        [
+            (BASELINE, &self.baseline, REFERENCE_LIMIT.bytes),
+            (POLICY, &self.policy, MAX_POLICY_BYTES),
+        ]
+        .into_iter()
+        .chain(
+            self.earlier
+                .as_ref()
+                .map(|payload| (EARLIER, payload, ZIP_LIMIT)),
+        )
+    }
+}
+
+#[derive(Serialize)]
+pub struct Restored {
+    pub directory: PathBuf,
+    pub settings: PathBuf,
+    pub check: DeploymentSettingsVerification,
+}
+
+fn active(cancel: &TransferCancel) -> Result<()> {
+    ensure!(
+        !cancel.is_cancelled(),
+        "Stopped processing the deployment settings bundle"
+    );
+    Ok(())
+}
+
+fn open_file(path: &Path) -> Result<(File, u64)> {
+    let Source::File(file, bytes) = open_source(path, FILE_READ_DATA, FILE_SHARE_READ)
+        .with_context(|| format!("Opening {}", path.display()))?
+    else {
+        bail!("Choose a regular file at {}", path.display());
+    };
+    Ok((file, bytes))
+}
+
+fn stage_input(
+    source: &Path,
+    destination: &Path,
+    limit: u64,
+    cancel: &TransferCancel,
+) -> Result<Payload> {
+    let (input, bytes) = open_file(source)?;
+    let output = File::create_new(destination)?;
+    let sha256 = copy_hashed(input, output, bytes, limit, cancel)
+        .with_context(|| format!("Copying {}", source.display()))?;
+    Ok(Payload { bytes, sha256 })
+}
+
+/// Snapshot, verify, and bundle the exact local files selected for a deployment check.
+pub fn pack(
+    settings: &DeploymentCheckSettings,
+    destination: &Path,
+    cancel: &TransferCancel,
+) -> Result<DeploymentSettingsVerification> {
+    let parent = diagnostic_destination(destination, "deployment settings bundle")?;
+    settings.validate()?;
+    active(cancel)?;
+    let stage = tempfile::Builder::new()
+        .prefix(STAGING_PREFIX)
+        .tempdir_in(parent)?;
+    let directory = stage.path();
+    let baseline = stage_input(
+        &settings.reference_file,
+        &directory.join(BASELINE),
+        REFERENCE_LIMIT.bytes,
+        cancel,
+    )?;
+    let policy = stage_input(
+        &settings.policy_file,
+        &directory.join(POLICY),
+        MAX_POLICY_BYTES,
+        cancel,
+    )?;
+    let earlier = settings
+        .earlier_evidence
+        .as_ref()
+        .map(|evidence| -> Result<_> {
+            let payload =
+                stage_input(evidence.path(), &directory.join(EARLIER), ZIP_LIMIT, cancel)?;
+            if let EarlierEvidence::Pinned { sha256, .. } = evidence {
+                ensure!(
+                    payload.sha256 == *sha256,
+                    "Earlier deployment evidence SHA-256 differs from the saved settings"
+                );
+            }
+            Ok(payload)
+        })
+        .transpose()?;
+    let manifest = Manifest {
+        format: FORMAT.into(),
+        schema_version: VERSION,
+        current_root: settings.current_root.clone(),
+        timeout_seconds: settings.timeout_seconds,
+        baseline,
+        policy,
+        earlier,
+    };
+    let check = manifest.settings(directory).verify(cancel)?;
+    transcript::save_with_before_publish(
+        destination,
+        false,
+        |output| write_bundle(output, directory, &manifest, cancel).map_err(io::Error::other),
+        || active(cancel),
+    )?;
+    Ok(check)
+}
+
+fn write_bundle(
+    output: &mut File,
+    directory: &Path,
+    manifest: &Manifest,
+    cancel: &TransferCancel,
+) -> Result<()> {
+    let mut zip = ZipWriter::new(output);
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    for (name, payload, limit) in manifest.payloads() {
+        let (input, bytes) = open_file(&directory.join(name))?;
+        ensure!(
+            bytes == payload.bytes,
+            "Staged bundle input {name} changed size"
+        );
+        zip.start_file(name, options)?;
+        let found = copy_hashed(input, &mut zip, bytes, limit, cancel)?;
+        ensure!(
+            found == payload.sha256,
+            "Staged bundle input {name} changed SHA-256"
+        );
+    }
+    let content = serde_json::to_vec(manifest)?;
+    ensure!(
+        content.len() as u64 <= MANIFEST_LIMIT,
+        "Deployment settings bundle manifest is too large"
+    );
+    zip.start_file(MANIFEST, options)?;
+    zip.write_all(&content)?;
+    zip.finish()?;
+    Ok(())
+}
+
+/// Verify a portable bundle before publishing a fresh folder of ready-to-load local inputs.
+pub fn unpack(bundle: &Path, destination: &Path, cancel: &TransferCancel) -> Result<Restored> {
+    let parent = diagnostic_destination(destination, "deployment settings folder")?;
+    active(cancel)?;
+    let (file, bytes) = open_file(bundle)?;
+    ensure!(
+        bytes <= BUNDLE_LIMIT,
+        "The deployment settings bundle exceeds its size limit"
+    );
+    let mut zip = ZipArchive::new(BufReader::new(file))
+        .context("Reading the deployment settings bundle ZIP")?;
+    ensure!(
+        (3..=4).contains(&zip.len())
+            && !zip.has_duplicate_names()
+            && !zip.has_overlapping_entries()?,
+        "Invalid deployment settings bundle members"
+    );
+    let manifest: Manifest =
+        serde_json::from_slice(&read_entry(&mut zip, MANIFEST, MANIFEST_LIMIT, None)?)
+            .context("Reading the deployment settings bundle manifest")?;
+    ensure!(
+        manifest.format == FORMAT && manifest.schema_version == VERSION,
+        "Unsupported deployment settings bundle format or version"
+    );
+    ensure!(
+        zip.len() == 1 + manifest.payloads().count(),
+        "Members differ from the deployment settings bundle manifest"
+    );
+
+    let stage = tempfile::Builder::new()
+        .prefix(STAGING_PREFIX)
+        .tempdir_in(parent)?;
+    let directory = stage.path();
+    let settings = manifest.settings(directory);
+    settings.validate()?;
+    for (name, payload, limit) in manifest.payloads() {
+        ensure!(
+            normalize_sha256(&payload.sha256)? == payload.sha256,
+            "Invalid SHA-256 for {name}"
+        );
+        let input = validate_entry(&mut zip, name, limit, Some(payload.bytes))?;
+        let mut output = File::create_new(directory.join(name))?;
+        let found = copy_hashed(input, &mut output, payload.bytes, limit, cancel)
+            .with_context(|| format!("Restoring {name}"))?;
+        ensure!(found == payload.sha256, "SHA-256 differs for {name}");
+        output.sync_all()?;
+    }
+    let check = settings.verify(cancel)?;
+    settings.write_file(
+        &directory.join(SETTINGS),
+        directory,
+        settings.earlier_evidence.clone(),
+    )?;
+    active(cancel)?;
+    publish_new_directory(directory, destination).with_context(|| {
+        format!(
+            "Publishing deployment settings in {}",
+            destination.display()
+        )
+    })?;
+    let _ = stage.keep();
+    Ok(Restored {
+        directory: destination.to_owned(),
+        settings: destination.join(SETTINGS),
+        check,
+    })
+}

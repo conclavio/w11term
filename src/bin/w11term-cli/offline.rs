@@ -161,6 +161,14 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             sftp_folder_capture::SAVE_SETTINGS_HELP,
             sftp_folder_capture::save_settings,
         ),
+        sftp_folder_capture::BUNDLE_SETTINGS_VERB => (
+            sftp_folder_capture::BUNDLE_SETTINGS_HELP,
+            sftp_folder_capture::bundle_settings,
+        ),
+        sftp_folder_capture::UNPACK_SETTINGS_VERB => (
+            sftp_folder_capture::UNPACK_SETTINGS_HELP,
+            sftp_folder_capture::unpack_settings,
+        ),
         deployment_evidence::SUMMARY_VERB => (
             deployment_evidence::SUMMARY_HELP,
             deployment_evidence::summarize,

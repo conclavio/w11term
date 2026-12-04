@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
+pub mod bundle;
 mod verify;
 pub use verify::{DeploymentSettingsSourceIssue, DeploymentSettingsVerification};
 
@@ -104,6 +105,16 @@ impl DeploymentCheckSettings {
             .as_ref()
             .map(|earlier| earlier.pin(&TransferCancel::default()))
             .transpose()?;
+        self.write_file(path, parent, earlier_evidence.clone())?;
+        Ok(earlier_evidence)
+    }
+
+    fn write_file(
+        &self,
+        path: &Path,
+        parent: &Path,
+        earlier_evidence: Option<EarlierEvidence>,
+    ) -> Result<()> {
         let relative_when_possible = |file: &Path| {
             file.strip_prefix(parent)
                 .ok()
@@ -114,7 +125,7 @@ impl DeploymentCheckSettings {
         let mut options = Self {
             reference_file: relative_when_possible(&self.reference_file),
             policy_file: relative_when_possible(&self.policy_file),
-            earlier_evidence: earlier_evidence.clone(),
+            earlier_evidence,
             ..self.clone()
         };
         if let Some(earlier) = &mut options.earlier_evidence {
@@ -131,9 +142,7 @@ impl DeploymentCheckSettings {
         })?;
         text.push('\n');
         LIMIT.check_size(Some(text.len() as u64))?;
-        crate::transcript::save(path, &text, false)
-            .context("Saving new deployment check settings")?;
-        Ok(earlier_evidence)
+        crate::transcript::save(path, &text, false).context("Saving new deployment check settings")
     }
 
     fn validate(&self) -> Result<()> {

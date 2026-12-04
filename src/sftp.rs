@@ -30,6 +30,7 @@ mod comparison_archive;
 pub use comparison_archive::ComparisonArchive;
 pub mod deployment_evidence;
 mod deployment_settings;
+pub use deployment_settings::bundle as deployment_settings_bundle;
 pub use deployment_settings::{
     DeploymentCheckSettings, DeploymentSettingsSourceIssue, DeploymentSettingsVerification,
     valid_deployment_timeout,

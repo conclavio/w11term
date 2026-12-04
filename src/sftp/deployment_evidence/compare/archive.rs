@@ -2,18 +2,19 @@ use super::{OpenedComparison, Side, TransferCancel};
 use crate::{
     diagnostic_text::safe_text,
     sftp::{
-        deployment_evidence::{OpenedDeploymentEvidence, ZIP_LIMIT, read_entry, validate_entry},
-        digest_hex, normalize_sha256,
+        deployment_evidence::{
+            OpenedDeploymentEvidence, ZIP_LIMIT, copy_hashed, read_entry, validate_entry,
+        },
+        normalize_sha256,
         upload_directory::{Source, open_source},
     },
     transcript,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{self, BufReader, Read, Write},
+    io::{self, BufReader},
     path::Path,
 };
 use windows::Win32::Storage::FileSystem::{FILE_READ_DATA, FILE_SHARE_READ};
@@ -93,7 +94,7 @@ pub fn save_run(
                 .source(side)
                 .with_file(|file| {
                     let bytes = file.metadata()?.len();
-                    copy_hashed(file, output, bytes, cancel)?;
+                    copy_hashed(file, output, bytes, ZIP_LIMIT, cancel)?;
                     Ok(())
                 })
                 .map_err(io::Error::other)
@@ -141,7 +142,7 @@ fn pack_run(
                 entry,
                 SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
             )?;
-            let sha256 = copy_hashed(file, zip, bytes, cancel)?;
+            let sha256 = copy_hashed(file, zip, bytes, ZIP_LIMIT, cancel)?;
             Ok(CapturedRun {
                 label,
                 bytes,
@@ -203,52 +204,18 @@ fn unpack_run(
     );
     let input = validate_entry(zip, entry, ZIP_LIMIT, Some(side.bytes))?;
     let output = File::create_new(destination)?;
-    let found = copy_hashed(input, output, side.bytes, cancel)?;
+    let found = copy_hashed(input, output, side.bytes, ZIP_LIMIT, cancel)?;
     ensure!(found == side.sha256, "SHA-256 differs for {entry}");
     Ok(label)
-}
-
-fn copy_hashed(
-    input: impl Read,
-    mut output: impl Write,
-    bytes: u64,
-    cancel: &TransferCancel,
-) -> Result<String> {
-    ensure!(
-        (1..=ZIP_LIMIT).contains(&bytes),
-        "Invalid deployment evidence ZIP size"
-    );
-    let mut input = input.take(bytes + 1);
-    let mut buffer = [0; 64 * 1024];
-    let mut digest = Sha256::new();
-    let mut copied = 0;
-    loop {
-        check_cancel(cancel)?;
-        let read = input.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        copied += read as u64;
-        ensure!(
-            copied <= bytes,
-            "Deployment evidence ZIP exceeds its recorded size"
-        );
-        output.write_all(&buffer[..read])?;
-        digest.update(&buffer[..read]);
-    }
-    ensure!(
-        copied == bytes,
-        "Deployment evidence ZIP is shorter than its recorded size"
-    );
-    Ok(digest_hex(digest))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sftp::deployment_evidence::Export;
+    use crate::sftp::{deployment_evidence::Export, digest_hex};
     use serde_json::json;
-    use std::fs;
+    use sha2::{Digest, Sha256};
+    use std::{fs, io::Write};
 
     fn capture(path: &Path, label: &str) {
         let batch = json!({
