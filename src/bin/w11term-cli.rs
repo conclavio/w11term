@@ -23,6 +23,8 @@ mod dotfile_profiles;
 mod dotfiles;
 #[path = "w11term-cli/health.rs"]
 mod health;
+#[path = "w11term-cli/local_forwards.rs"]
+mod local_forwards;
 #[path = "w11term-cli/log_capture.rs"]
 mod log_capture;
 #[path = "w11term-cli/logs.rs"]
@@ -197,6 +199,22 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                     "open-diagnostic accepts --pid before the command"
                 );
                 return Ok(Invocation::new(pid, diagnostics::parse(args)?));
+            }
+            local_forwards::LIST
+            | local_forwards::START
+            | local_forwards::STOP
+            | local_forwards::WAIT
+                if verb.is_none() =>
+            {
+                ensure!(
+                    payload.is_none()
+                        && path.is_none()
+                        && !no_paste
+                        && connection_generation.is_none(),
+                    "{arg} accepts --pid and --pane before the command"
+                );
+                return local_forwards::parse(&arg, args, pane)
+                    .map(|request| Invocation::new(pid, request));
             }
             sftp_folder_capture::VERB
             | sftp_folder_capture::SAVE_VERB
@@ -450,6 +468,7 @@ async fn main() -> ExitCode {
             automation::HELP,
             tool_bundles::HELP
         );
+        println!("\n{}", local_forwards::HELP);
         println!(
             "\nw11term-cli [--pid PID] preview-linux-triage --pane ID\nw11term-cli [--pid PID] linux-triage --pane ID --connection-generation N --output-file PATH"
         );

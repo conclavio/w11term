@@ -601,6 +601,134 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn local_forward_wait_rechecks_only_after_updates_and_keeps_the_generation() {
+        use super::super::{LocalForwardOperation, LocalForwardReply, LocalForwardTarget};
+        use std::num::NonZeroU64;
+        use tokio::sync::watch;
+
+        let registry = Registry::default();
+        registry.replace([pane(3)]);
+        let (sent, mut requests) = mpsc::unbounded_channel();
+        registry.set_ui(move |request| sent.send(request).unwrap());
+        let wait = tokio::spawn(async move {
+            registry
+                .execute(
+                    Request::WaitLocalForward {
+                        pane: 3,
+                        local_port: Some(8080.try_into().unwrap()),
+                        name: None,
+                        timeout_seconds: 10,
+                        connection_generation: None,
+                    },
+                    capture(),
+                )
+                .await
+        });
+        let (routes, _) = watch::channel(());
+        let (connection, _) = watch::channel(());
+        let generation = NonZeroU64::new(7).unwrap();
+
+        for expected in [None, Some(generation)] {
+            let UiRequest::LocalForward {
+                pane: 3,
+                connection_generation,
+                operation,
+                reply,
+            } = requests.recv().await.unwrap()
+            else {
+                panic!("unexpected GUI request")
+            };
+            assert_eq!(connection_generation, expected);
+            assert!(
+                matches!(operation, LocalForwardOperation::Wait { target: LocalForwardTarget::Port(port), .. } if port.get() == 8080)
+            );
+            reply
+                .send(Ok(LocalForwardReply::Waiting {
+                    generation,
+                    routes: routes.subscribe(),
+                    connection: connection.subscribe(),
+                }))
+                .unwrap();
+
+            tokio::time::advance(std::time::Duration::from_millis(600)).await;
+            assert!(matches!(
+                requests.try_recv(),
+                Err(mpsc::error::TryRecvError::Empty)
+            ));
+            match expected {
+                None => {
+                    routes.send_replace(());
+                }
+                Some(_) => {
+                    connection.send_replace(());
+                }
+            }
+        }
+
+        let UiRequest::LocalForward {
+            pane: 3,
+            connection_generation: Some(expected),
+            reply,
+            ..
+        } = requests.recv().await.unwrap()
+        else {
+            panic!("connection change lost the pinned generation")
+        };
+        assert_eq!(expected, generation);
+        reply
+            .send(Err("The SSH connection generation changed".into()))
+            .unwrap();
+        assert_eq!(
+            wait.await.unwrap().unwrap_err().to_string(),
+            "The SSH connection generation changed"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn local_forward_wait_times_out_when_no_listener_starts() {
+        use super::super::LocalForwardReply;
+        use std::num::NonZeroU64;
+        use tokio::{sync::watch, time::Instant};
+
+        let registry = Registry::default();
+        registry.replace([pane(3)]);
+        let (routes, _) = watch::channel(());
+        let (connection, _) = watch::channel(());
+        let (watched_routes, watched_connection) = (routes.subscribe(), connection.subscribe());
+        registry.set_ui(move |request| {
+            let UiRequest::LocalForward { reply, .. } = request else {
+                panic!("unexpected GUI request")
+            };
+            reply
+                .send(Ok(LocalForwardReply::Waiting {
+                    generation: NonZeroU64::new(7).unwrap(),
+                    routes: watched_routes.clone(),
+                    connection: watched_connection.clone(),
+                }))
+                .unwrap();
+        });
+        let started = Instant::now();
+        let error = registry
+            .execute(
+                Request::WaitLocalForward {
+                    pane: 3,
+                    local_port: Some(8080.try_into().unwrap()),
+                    name: None,
+                    timeout_seconds: 2,
+                    connection_generation: None,
+                },
+                capture(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(started.elapsed(), std::time::Duration::from_secs(2));
+        assert_eq!(
+            error.to_string(),
+            "Timed out waiting for local forward 127.0.0.1:8080 in pane 3"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn inspect_reports_a_missing_closed_or_unresponsive_pane() {
         let registry = Registry::default();
         let inspect = || registry.execute(Request::Inspect { pane: 7 }, capture());

@@ -667,7 +667,15 @@ impl ProfileDraft {
             host_key_alias: self.host_key_alias(),
             player,
             proxy_jump: self.proxy_jump.clone(),
-            local_forwards: self.local_forwards.clone(),
+            local_forwards: self
+                .local_forwards
+                .iter()
+                .cloned()
+                .map(|mut preset| {
+                    preset.name = preset.display_name().map(str::to_owned);
+                    preset
+                })
+                .collect(),
             dotfiles: self.dotfiles.approval(),
             tool_bundle: self.tool_bundle.approval(),
             group_prompt: (!self.group_prompt.trim().is_empty())
@@ -1355,6 +1363,7 @@ pub struct TerminalApp {
     folder_wake: Arc<dyn Fn() + Send + Sync>,
     folder_panel_timer: Option<(TabId, crate::ui_timer::RetryTimer)>,
     forward_watch: Option<crate::ui_timer::RetryTimer>,
+    automatic_forward_watch: Option<local_forwards::AutomaticWatch>,
     taskbar: RefCell<taskbar::Taskbar>,
     inbox: w11term::events::Inbox,
     show_inspector: bool,
@@ -3066,6 +3075,7 @@ impl TerminalApp {
     }
     fn sync_selection(&mut self, context: &ComponentContext<Self>) {
         self.publish_pane_search_entries();
+        self.watch_automatic_forwards(context);
         // Native collection resets select the first item after Reactor's property pass.
         // Reapply our selected index after mounting, and ignore intermediate reset events.
         self.selection_pending = true;
@@ -3253,6 +3263,7 @@ impl TerminalApp {
 
     fn activate(&mut self, context: &ComponentContext<Self>) {
         self.update_host_group_timer(context);
+        self.watch_automatic_forwards(context);
         if self.pointer_over.is_some_and(|id| !self.tabs.visible(id)) {
             self.change_pointer_pane(None);
         }
@@ -6041,6 +6052,7 @@ impl Component for TerminalApp {
             caret_menu_binding,
             folder_panel_timer: None,
             forward_watch: None,
+            automatic_forward_watch: None,
             frame_tasks: BTreeMap::new(),
             show_inspector: false,
             inspection: None,
@@ -6220,7 +6232,9 @@ impl Component for TerminalApp {
             Message::FrameReady(..)
                 | Message::Health(..)
                 | Message::FolderShare(folder_shares::Action::Panel(..))
-                | Message::LocalForward(local_forwards::Action::Panel(..))
+                | Message::LocalForward(
+                    local_forwards::Action::Panel(..) | local_forwards::Action::ReconcileAutomatic
+                )
                 | Message::WindowActivation(_)
                 | Message::TabTitle(_)
                 | Message::Files(..)
@@ -6901,6 +6915,18 @@ impl Component for TerminalApp {
             }) => {
                 if !reply.is_closed() {
                     let result = self.control_cancel_sftp_transfer(transfer_id);
+                    let _ = reply.send(result.map_err(|error| format!("{error:#}")));
+                }
+            }
+            Message::Control(w11term::control::UiRequest::LocalForward {
+                pane,
+                connection_generation,
+                operation,
+                reply,
+            }) => {
+                if !reply.is_closed() {
+                    let result =
+                        self.control_local_forward(pane, connection_generation, operation, context);
                     let _ = reply.send(result.map_err(|error| format!("{error:#}")));
                 }
             }

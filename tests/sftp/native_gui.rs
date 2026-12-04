@@ -1726,6 +1726,102 @@ async fn native_active_port_forwards_manages_background_listeners() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "configures and restores an opted-in loopback forward on a background SSH pane"]
+async fn native_saved_forward_starts_and_restores_in_a_background_tab() {
+    use w11term::options::LocalForwardPreset;
+
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(mut ssh), root, shells, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!();
+    };
+    let state = tempfile::tempdir().unwrap();
+    let (remote, service) = serve_forward_http(state.path(), root.path(), 3).await;
+    let reserve = || std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let (automatic, manual, occupied) = (reserve(), reserve(), reserve());
+    let port = |socket: &std::net::TcpListener| socket.local_addr().unwrap().port();
+    for (label, socket, start_on_connect) in [
+        ("automatic-port", &automatic, false),
+        ("manual-port", &manual, false),
+        ("occupied-port", &occupied, true),
+    ] {
+        let local = port(socket);
+        fs::write(state.path().join(label), local.to_string()).unwrap();
+        ssh.local_forwards.push(LocalForwardPreset {
+            local_port: local.try_into().unwrap(),
+            remote_port: remote.try_into().unwrap(),
+            start_on_connect,
+            name: None,
+        });
+    }
+    let gate = root.path().join("keep-first-connection");
+    fs::write(&gate, []).unwrap();
+    fs::write(state.path().join("disconnect-gate"), gate.to_str().unwrap()).unwrap();
+    fs::write(root.path().join("forward-trace"), []).unwrap();
+    drop((automatic, manual));
+
+    drive_mixed_gui("auto-local-forwards-ui.ps1", &ssh, state.path());
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), service)
+            .await
+            .unwrap()
+            .unwrap(),
+        [1, 1, 1]
+    );
+    let origins = fs::read_to_string(state.path().join("client-ports")).unwrap();
+    let trace = fs::read_to_string(root.path().join("forward-trace")).unwrap();
+    assert_eq!(
+        trace.lines().collect::<Vec<_>>(),
+        origins
+            .lines()
+            .map(|source| format!("127.0.0.1:{remote} 127.0.0.1:{source}"))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    assert_eq!(shells.load(Ordering::Relaxed), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "uses the real control pipe and loopback sockets across a background SSH reconnect"]
+async fn native_control_local_forward_uses_the_requested_ssh_generation() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), root, shells, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!();
+    };
+    let state = tempfile::tempdir().unwrap();
+    let (remote, service) = serve_forward_http(state.path(), root.path(), 2).await;
+    let gate = root.path().join("keep-first-connection");
+    fs::write(&gate, []).unwrap();
+    fs::write(state.path().join("disconnect-gate"), gate.to_str().unwrap()).unwrap();
+    fs::write(root.path().join("forward-trace"), []).unwrap();
+
+    drive_mixed_gui("control-local-forwards-ui.ps1", &ssh, state.path());
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), service)
+            .await
+            .unwrap()
+            .unwrap(),
+        [1, 1]
+    );
+    let source_ports = fs::read_to_string(state.path().join("client-ports")).unwrap();
+    let requests = fs::read_to_string(root.path().join("forward-trace")).unwrap();
+    assert_eq!(
+        requests.lines().collect::<Vec<_>>(),
+        source_ports
+            .lines()
+            .map(|source| format!("127.0.0.1:{remote} 127.0.0.1:{source}"))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    assert_eq!(shells.load(Ordering::Relaxed), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "imports and edits loopback SSH forward presets and starts one only on explicit request"]
 async fn native_imported_forward_preset_remains_inactive_across_save_open_and_reconnect() {
     let accepted = Arc::new(AtomicUsize::new(0));
@@ -3407,6 +3503,59 @@ async fn native_cli_opens_saved_ssh_groups_without_switching_tabs() {
     drive_gui("ssh-host-group-cli-open-ui.ps1", state.path());
     for (_, accepted, server) in peers {
         assert_eq!(accepted.load(Ordering::Relaxed), 3);
+        server.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "checks the selected SSH roster over separate tool channels while a shell stays interactive"]
+async fn native_ssh_group_health_reports_mixed_results_and_cancels_pending_reads() {
+    let state = tempfile::tempdir().unwrap();
+    let mut profiles = serde_json::Map::new();
+    let mut peers = Vec::new();
+    for (name, mode) in [
+        ("Fleet West", "hold"),
+        ("Fleet East", "reject"),
+        ("Witness", "reject"),
+    ] {
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let (Source::Ssh(ssh), root, _, server) =
+            fixture_counting_accepts(false, 1, accepted.clone()).await
+        else {
+            unreachable!()
+        };
+        fs::write(root.path().join("health-mode"), mode).unwrap();
+        fs::write(root.path().join("health-trace"), b"").unwrap();
+        fs::write(state.path().join(name), root.path().to_str().unwrap()).unwrap();
+        profiles.insert(name.into(), serde_json::to_value(ssh).unwrap());
+        peers.push((name, root, accepted, server));
+    }
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({"profiles": profiles})).unwrap(),
+    )
+    .unwrap();
+    drive_gui("ssh-group-health-ui.ps1", state.path());
+
+    for (name, root, accepted, server) in peers {
+        let trace = fs::read_to_string(root.path().join("health-trace")).unwrap();
+        let samples = trace
+            .lines()
+            .filter(|line| line.starts_with("probe "))
+            .count();
+        match name {
+            "Fleet West" => assert_eq!(samples, 3, "two readings and one cancelled probe"),
+            "Fleet East" => assert!(
+                (1..=2).contains(&samples),
+                "the refused probes are reported per host"
+            ),
+            _ => assert_eq!(samples, 0, "a filtered host received a probe"),
+        }
+        assert_eq!(
+            accepted.load(Ordering::Relaxed),
+            1,
+            "the tool channels reuse the existing SSH transport"
+        );
         server.abort();
     }
 }

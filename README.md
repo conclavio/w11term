@@ -1030,6 +1030,8 @@ and each jump. Profiles store it in the optional `host_key_alias` field.
 
 Open **SSH Health** and expand **CPU** to see recent utilization for the whole host and each logical core. The newest reading is on the right. Each five-second slot keeps its highest measured utilization, with dots for missing samples. Hover over a chart to read its values and peak. History covers two minutes and starts fresh when the selected SSH connection changes.
 
+In an SSH host group, use **Roster actions → Check SSH Health…** to compare total CPU, RAM used and capacity, and one-minute load for the checked hosts shown by the current filter. Each host gets a reading or its own error. The check uses two samples per host on separate SSH tool channels, so you can keep using the shells while it runs. **Refresh readings** collects again, and **Cancel health check** stops an in-progress check.
+
 Expand **Memory** to see RAM used and swap used over the same window. RAM used is total RAM minus Linux's estimate of available memory. Each chart uses the capacity reported with that sample. Swap history appears when the host reports configured swap during the window.
 
 **Swap in**, **Swap out**, and **Major page faults** show activity per second from comparable samples on the same Linux boot. Their charts keep peaks in the two-minute history, including brief bursts that have already settled. Saved histories retain the same rates for interval inspection and Before and After comparisons. [Linux virtual memory counters](https://man7.org/linux/man-pages/man5/proc_vmstat.5.html)
@@ -1402,9 +1404,13 @@ Both endpoints use IPv4 loopback. Each client connection uses the pane's authent
 
 Choose **More → Active port forwards** or find the same action in the command palette to see listeners across the current window, including background tabs. Each row shows its SSH pane, Windows and remote endpoints, and active client count. Copy the Windows address, focus the owning pane, or stop that listener from the list.
 
-The OpenSSH profile importer recognizes loopback port pairs such as `LocalForward 15432 127.0.0.1:5432`. The import preview lists the saved pairs and identifies rules it skips by alias and source line. In the profile's SSH pane, choose **Forward a local port… → Use saved forward… → Windows 15432 → remote 5432** to fill in both ports. Choose **Start forwarding** when you need the connection. After reconnecting, you can select and start the saved pair again. [OpenSSH LocalForward](https://man.openbsd.org/ssh_config#LocalForward)
+The OpenSSH profile importer recognizes loopback port pairs such as `LocalForward 15432 127.0.0.1:5432`. The import preview lists the saved pairs and identifies rules it skips by alias and source line. In the profile's SSH pane, choose **Forward a local port… → Use saved forward… → Windows 15432 → remote 5432** to fill in both ports. Choose **Start forwarding** when you need the connection. Existing and imported pairs default to manual start. [OpenSSH LocalForward](https://man.openbsd.org/ssh_config#LocalForward)
 
-To manage these pairs directly, open **Settings → Profiles → Edit… → Saved local forwards**. Enter the Windows and remote loopback ports and choose **Add saved forward**, or remove an existing pair. Save the profile and open a new session to use the updated list. Saving the profile leaves listeners under manual control.
+To manage these pairs directly, open **Settings → Profiles → Edit… → Saved local forwards**. Enter the Windows and remote loopback ports and choose **Add saved forward**, or remove an existing pair. Give a pair an optional name such as **Dev dashboard** to identify it in the preset picker, active forwards, and CLI replies. Enable **Start on connect** on the pairs you want to open automatically. Save the profile and open a new session to use the updated list.
+
+An automatic listener starts after SSH authentication and is restored after reconnect, including in background tabs. **Stop** closes it for the current connection. If the Windows port is already in use, **Active port forwards** shows the error and the other saved pairs can still start. You can free the port and start that pair manually, or let it try again on the next connection.
+
+Scripts can start a loopback forward with `w11term-cli start-local-forward`, list active listeners, and stop a listener by ID. The start reply includes the Windows address, including any port assigned by Windows. To use a saved pair, pass its `--name` to `start-local-forward` or `wait-local-forward`. [Local forward control commands](CONTROL.md#manage-ssh-local-port-forwards)
 
 ## Browse existing Herdr terminals
 

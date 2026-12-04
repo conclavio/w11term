@@ -1,21 +1,31 @@
 use super::*;
+use std::collections::BTreeMap;
 use std::num::NonZeroU16;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::watch;
 use w11term::options::LocalForwardPreset;
 use w11term::ssh::{LocalForward, LocalForwardStatus};
 
+mod control;
 pub(super) mod overview;
 
 pub(super) const LABEL: &str = "Forward a local port…";
 const TITLE: &str = "Local port forwards";
 const PRESET_BUTTON: &str = "Use saved forward…";
 
-pub(super) fn preset_label(preset: LocalForwardPreset) -> String {
+pub(super) fn preset_label(preset: &LocalForwardPreset) -> String {
     format!(
         "Windows {} → remote {}",
         preset.local_port, preset.remote_port
     )
+}
+
+fn preset_description(preset: &LocalForwardPreset) -> String {
+    let ports = preset_label(preset);
+    match preset.display_name() {
+        Some(name) => format!("{name} · {ports}"),
+        None => ports,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -27,10 +37,9 @@ pub struct Origin {
 impl Origin {
     fn from_tab(tab: &LiveTab) -> Option<Self> {
         let session = &tab.session;
-        let generation = session.frames.load().connection_generation;
-        session.ssh_connection_at(generation).map(|_| Self {
+        Some(Self {
             pane: session.pane_id,
-            generation,
+            generation: session.ssh_connection_generation()?,
         })
     }
 }
@@ -43,6 +52,18 @@ struct Route {
 }
 
 impl Route {
+    fn preset_name<'a>(&self, source: &'a Source) -> Option<&'a str> {
+        let Source::Ssh(options) = source else {
+            return None;
+        };
+        let ports = (self.handle.local_port(), self.handle.remote_port());
+        options
+            .local_forwards
+            .iter()
+            .filter(|preset| preset.ports() == ports)
+            .find_map(LocalForwardPreset::display_name)
+    }
+
     fn state_label(&self, status: &LocalForwardStatus) -> String {
         if self.stopping {
             "Stopping…".into()
@@ -78,6 +99,9 @@ impl Route {
 pub(super) struct Routes {
     entries: Vec<Route>,
     connection: watch::Receiver<()>,
+    automatic_generation: Option<u64>,
+    automatic_errors: BTreeMap<(u16, u16), String>,
+    readiness: Option<watch::Sender<()>>,
 }
 
 impl Routes {
@@ -85,6 +109,9 @@ impl Routes {
         Self {
             entries: Vec::new(),
             connection: session.ssh_connection_changes(),
+            automatic_generation: None,
+            automatic_errors: BTreeMap::new(),
+            readiness: None,
         }
     }
 
@@ -94,6 +121,88 @@ impl Routes {
             return true;
         }
         false
+    }
+
+    fn watch_readiness(&mut self) -> watch::Receiver<()> {
+        self.readiness
+            .get_or_insert_with(|| watch::channel(()).0)
+            .subscribe()
+    }
+
+    fn notify_readiness(&self) {
+        if let Some(changes) = &self.readiness {
+            changes.send_replace(());
+        }
+    }
+
+    fn start(
+        &mut self,
+        session: &Session,
+        generation: u64,
+        local: u16,
+        remote: u16,
+    ) -> anyhow::Result<&Route> {
+        static NEXT_ROUTE: AtomicU64 = AtomicU64::new(1);
+        let handle = session.start_local_forward(generation, local, remote)?;
+        self.entries.retain(|route| {
+            (route.generation == generation && !route.stopping) || route.handle.status().running
+        });
+        self.entries.push(Route {
+            id: NEXT_ROUTE.fetch_add(1, Ordering::Relaxed),
+            generation,
+            handle,
+            stopping: false,
+        });
+        self.automatic_errors.remove(&(local, remote));
+        self.notify_readiness();
+        Ok(self.entries.last().expect("listener was just inserted"))
+    }
+
+    // Return true while a revoked listener is still releasing its port or permit.
+    fn start_automatic(&mut self, session: &Session, presets: &[LocalForwardPreset]) -> bool {
+        let Some(generation) = session.ssh_connection_generation() else {
+            return false;
+        };
+        if self.automatic_generation == Some(generation) {
+            return false;
+        }
+        self.entries
+            .retain(|route| route.generation == generation || route.handle.status().running);
+        if self
+            .entries
+            .iter()
+            .any(|route| route.generation != generation)
+        {
+            return true;
+        }
+        self.automatic_generation = Some(generation);
+        self.automatic_errors.clear();
+        let mut seen = std::collections::HashSet::new();
+        for preset in presets.iter().filter(|preset| preset.start_on_connect) {
+            let (local, remote) = preset.ports();
+            if seen.insert((local, remote))
+                && !self.entries.iter().any(|route| {
+                    (route.handle.local_port(), route.handle.remote_port()) == (local, remote)
+                })
+                && let Err(error) = self.start(session, generation, local, remote)
+            {
+                self.automatic_errors.insert(
+                    (local, remote),
+                    format!(
+                        "Could not start {} on connect · {error:#}",
+                        preset_description(preset)
+                    ),
+                );
+            }
+        }
+        self.notify_readiness();
+        false
+    }
+
+    fn automatic_errors(&self, generation: u64) -> impl Iterator<Item = (&(u16, u16), &String)> {
+        self.automatic_errors
+            .iter()
+            .filter(move |_| self.automatic_generation == Some(generation))
     }
 }
 
@@ -155,10 +264,10 @@ impl Panel {
         }
     }
 
-    fn choose_preset(&mut self, preset: LocalForwardPreset) {
-        if self.presets.contains(&preset) {
-            self.draft.local = preset.local_port.to_string();
-            self.draft.remote = preset.remote_port.to_string();
+    fn choose_preset(&mut self, ports: (u16, u16)) {
+        if self.presets.iter().any(|preset| preset.ports() == ports) {
+            self.draft.local = ports.0.to_string();
+            self.draft.remote = ports.1.to_string();
             self.feedback.clear();
         }
     }
@@ -173,8 +282,11 @@ impl Panel {
             button
                 .get_or_insert_with(|| {
                     let origin = self.origin;
-                    let choices: Vec<_> =
-                        self.presets.iter().map(|&p| (preset_label(p), p)).collect();
+                    let choices: Vec<_> = self
+                        .presets
+                        .iter()
+                        .map(|preset| (preset_description(preset), preset.ports()))
+                        .collect();
                     let items = choices
                         .iter()
                         .enumerate()
@@ -207,12 +319,13 @@ pub enum Action {
     Panel(TabId, Origin, Edit),
     OpenOverview,
     Overview(TabId, overview::Edit),
+    ReconcileAutomatic,
 }
 
 pub enum Edit {
     Remote(String),
     Local(String),
-    Preset(LocalForwardPreset),
+    Preset((u16, u16)),
     Start { local: u16, remote: u16 },
     Stop(u64),
     Copy(u64),
@@ -262,6 +375,12 @@ fn changed<T>(watches: &mut Vec<watch::Receiver<T>>) -> bool {
     changed
 }
 
+pub(super) struct AutomaticWatch {
+    panes: Vec<(TabId, u64)>,
+    pending: Rc<Cell<bool>>,
+    _timer: crate::ui_timer::RetryTimer,
+}
+
 fn watch_updates(
     ctx: &ComponentContext<TerminalApp>,
     mut connections: Vec<watch::Receiver<()>>,
@@ -284,6 +403,82 @@ fn watch_updates(
 }
 
 impl TerminalApp {
+    pub(super) fn watch_automatic_forwards(&mut self, ctx: &ComponentContext<Self>) {
+        let panes: Vec<_> = self
+            .tabs
+            .entries()
+            .iter()
+            .filter_map(|entry| {
+                let Page::Terminal(tab) = &entry.value.page else {
+                    return None;
+                };
+                let Source::Ssh(options) = &tab.source else {
+                    return None;
+                };
+                options
+                    .local_forwards
+                    .iter()
+                    .any(|preset| preset.start_on_connect)
+                    .then_some((entry.id, tab.session.pane_id))
+            })
+            .collect();
+        if panes.is_empty() {
+            self.automatic_forward_watch = None;
+            return;
+        }
+        if self
+            .automatic_forward_watch
+            .as_ref()
+            .is_some_and(|watch| watch.panes == panes)
+        {
+            return;
+        }
+        let mut connections = panes
+            .iter()
+            .filter_map(|(id, _)| match &self.tabs.get(*id)?.page {
+                Page::Terminal(tab) => Some(tab.session.ssh_connection_changes()),
+                _ => None,
+            })
+            .collect();
+        let pending = Rc::new(Cell::new(true));
+        let retry = pending.clone();
+        let sender = ctx.sender();
+        const INTERVAL: u32 = 250;
+        self.automatic_forward_watch =
+            crate::ui_timer::RetryTimer::with_next_delay(INTERVAL, move || {
+                let due = retry.replace(false);
+                if changed(&mut connections) || due {
+                    sender.send(Message::LocalForward(Action::ReconcileAutomatic));
+                }
+                INTERVAL
+            })
+            .ok()
+            .map(|timer| AutomaticWatch {
+                panes,
+                pending,
+                _timer: timer,
+            });
+    }
+
+    fn reconcile_automatic_forwards(&mut self, ctx: &ComponentContext<Self>) {
+        let Some(watch) = &self.automatic_forward_watch else {
+            return;
+        };
+        let mut retry = false;
+        for &(id, pane) in &watch.panes {
+            if let Some(Page::Terminal(tab)) = self.tabs.get_mut(id).map(|entry| &mut entry.page)
+                && tab.session.pane_id == pane
+                && let Source::Ssh(options) = &tab.source
+            {
+                retry |= tab
+                    .forwards
+                    .start_automatic(&tab.session, &options.local_forwards);
+            }
+        }
+        watch.pending.set(retry);
+        self.watch_forward_panel(ctx);
+    }
+
     pub(super) fn forward_origin(&self) -> Option<Origin> {
         let Page::Terminal(tab) = &self.tabs.active()?.page else {
             return None;
@@ -378,7 +573,7 @@ impl TerminalApp {
                 };
                 tab.forwards
                     .entries
-                    .retain(|r| r.generation == origin.generation);
+                    .retain(|r| r.generation == origin.generation || r.handle.status().running);
                 let fresh = AppTab {
                     label: TITLE.into(),
                     page: Page::LocalForwards(Panel::new(origin, link.options(), &tab.source)),
@@ -399,6 +594,7 @@ impl TerminalApp {
             Action::Panel(id, origin, action) => (id, origin, action),
             Action::OpenOverview => return self.open_forward_overview(ctx),
             Action::Overview(id, action) => return self.edit_forward_overview(id, action, ctx),
+            Action::ReconcileAutomatic => return self.reconcile_automatic_forwards(ctx),
         };
         if self.tabs.active_id() != Some(id) {
             return;
@@ -463,19 +659,10 @@ impl TerminalApp {
             match action {
                 Edit::Start { local, remote } => {
                     match tab
-                        .session
-                        .start_local_forward(origin.generation, local, remote)
+                        .forwards
+                        .start(&tab.session, origin.generation, local, remote)
                     {
-                        Ok(handle) => {
-                            static NEXT_ROUTE: AtomicU64 = AtomicU64::new(1);
-                            tab.forwards.entries.push(Route {
-                                id: NEXT_ROUTE.fetch_add(1, Ordering::Relaxed),
-                                generation: origin.generation,
-                                handle,
-                                stopping: false,
-                            });
-                            String::new()
-                        }
+                        Ok(_) => String::new(),
                         Err(error) => format!("Could not start forwarding · {error:#}"),
                     }
                 }
@@ -595,14 +782,23 @@ impl TerminalApp {
                 let remote = route.handle.remote_port();
                 let status = route.handle.status();
                 let state = route.state_label(&status);
-                let mut details = vec![
+                let mut details = Vec::new();
+                if let Some(name) = route.preset_name(&tab.source) {
+                    details.push(KeyedView::new(
+                        "name",
+                        TextBlock::new()
+                            .text(name)
+                            .text_wrapping(TextWrapping::Wrap),
+                    ));
+                }
+                details.extend([
                     KeyedView::new(
                         "address",
                         TextBlock::new()
                             .text(format!("{} → 127.0.0.1:{remote}", windows_address(local))),
                     ),
                     KeyedView::new("status", TextBlock::new().text(state)),
-                ];
+                ]);
                 if let Some(reason) = status.last_error {
                     details.push(KeyedView::new(
                         "error",
@@ -632,6 +828,14 @@ impl TerminalApp {
                 items.push(KeyedView::new(
                     format!("route/{key}"),
                     StackPanel::new().spacing(4.0).keyed_children(details),
+                ));
+            }
+            for (&(local, remote), error) in tab.forwards.automatic_errors(origin.generation) {
+                items.push(KeyedView::new(
+                    format!("automatic/{local}/{remote}"),
+                    TextBlock::new()
+                        .text(error)
+                        .text_wrapping(TextWrapping::Wrap),
                 ));
             }
             if !panel.feedback.is_empty() {
@@ -666,6 +870,8 @@ mod tests {
         let preset = |local: u16, remote: u16| LocalForwardPreset {
             local_port: local.try_into().unwrap(),
             remote_port: remote.try_into().unwrap(),
+            start_on_connect: false,
+            name: None,
         };
         let first = preset(15432, 5432);
         let second = preset(15432, 8080);
@@ -673,9 +879,9 @@ mod tests {
             serde_json::from_value(serde_json::json!({"host":"host","user":"dev","auth":"none"}))
                 .unwrap();
         let link_only = preset(6543, 443);
-        connection.local_forwards.push(link_only);
+        connection.local_forwards.push(link_only.clone());
         let launch = Source::Ssh(SshOptions {
-            local_forwards: vec![first, second],
+            local_forwards: vec![first.clone(), second.clone()],
             ..connection.clone()
         });
         let mut panel = Panel::new(
@@ -686,16 +892,16 @@ mod tests {
             &connection,
             &launch,
         );
-        assert_eq!(panel.presets, [first, second]);
+        assert_eq!(panel.presets, [first.clone(), second.clone()]);
         assert!(panel.draft.ports().is_err());
-        assert_eq!(preset_label(first), "Windows 15432 → remote 5432");
-        panel.choose_preset(first);
+        assert_eq!(preset_label(&first), "Windows 15432 → remote 5432");
+        panel.choose_preset(first.ports());
         assert_eq!(panel.draft.ports(), Ok((15432, 5432)));
         panel.draft.local.clear();
         panel.draft.remote = "443".into();
-        panel.choose_preset(link_only);
+        panel.choose_preset(link_only.ports());
         assert_eq!(panel.draft.ports(), Ok((0, 443)));
-        panel.choose_preset(second);
+        panel.choose_preset(second.ports());
         assert_eq!(panel.draft.ports(), Ok((15432, 8080)));
     }
 

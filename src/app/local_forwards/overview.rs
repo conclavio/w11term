@@ -154,7 +154,16 @@ impl TerminalApp {
                 origin,
                 route: route.id,
             };
-            let mut details = vec![
+            let mut details = Vec::new();
+            if let Some(name) = route.preset_name(&tab.source) {
+                details.push(KeyedView::new(
+                    "name",
+                    TextBlock::new()
+                        .text(name)
+                        .text_wrapping(TextWrapping::Wrap),
+                ));
+            }
+            details.extend([
                 KeyedView::new(
                     "source",
                     TextBlock::new()
@@ -171,7 +180,7 @@ impl TerminalApp {
                         .text_wrapping(TextWrapping::Wrap),
                 ),
                 KeyedView::new("status", TextBlock::new().text(route.state_label(&status))),
-            ];
+            ]);
             if let Some(error) = status.last_error {
                 details.push(KeyedView::new(
                     "error",
@@ -212,6 +221,22 @@ impl TerminalApp {
                 "empty",
                 TextBlock::new().text("No active port forwards in this window"),
             ));
+        }
+        for entry in self.tabs.entries() {
+            let Page::Terminal(tab) = &entry.value.page else {
+                continue;
+            };
+            let Some(origin) = Origin::from_tab(tab) else {
+                continue;
+            };
+            for (&(local, remote), error) in tab.forwards.automatic_errors(origin.generation) {
+                rows.push(KeyedView::new(
+                    format!("automatic/{}/{local}/{remote}", origin.pane),
+                    TextBlock::new()
+                        .text(format!("{} · {error}", entry.value.label))
+                        .text_wrapping(TextWrapping::Wrap),
+                ));
+            }
         }
         if !feedback.is_empty() {
             rows.push(KeyedView::new(

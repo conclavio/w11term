@@ -9,6 +9,7 @@ mod change;
 mod disk;
 mod docker;
 mod follow;
+pub mod group;
 mod journal_boots;
 mod log_range;
 pub mod log_snapshot;
