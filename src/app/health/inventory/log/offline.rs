@@ -1,6 +1,7 @@
 use super::*;
+use crate::app::file_picker;
 use crate::app::health::resource_history::saved_view::State as SavedHistoryState;
-use crate::app::health::{log_comparison, log_timeline, oom_comparison};
+use crate::app::health::{Action as HealthAction, log_comparison, log_timeline, oom_comparison};
 use chrono::{DateTime, Local, Utc};
 use std::{fs::File, num::NonZeroUsize, path::PathBuf};
 use w11term::{
@@ -136,6 +137,13 @@ impl Loaded {
 pub(in crate::app::health) struct State {
     phase: Phase,
     origin: Option<(Arc<()>, Origin)>,
+    bookmark: Option<BookmarkRecovery>,
+}
+
+struct BookmarkRecovery {
+    visit: Arc<()>,
+    target: saved_bookmarks::Target,
+    picking: bool,
 }
 
 enum Origin {
@@ -234,7 +242,23 @@ impl State {
     ) -> View {
         let body = match &self.phase {
             Phase::Loading(_) => caption("Indexing SSH log snapshot…").into(),
-            Phase::Failed(error) => caption(&diagnostics::safe_text(error)).into(),
+            Phase::Failed(error) => {
+                let error = caption(&diagnostics::safe_text(error));
+                if let Some(bookmark) = &self.bookmark {
+                    let visit = bookmark.visit.clone();
+                    StackPanel::new().spacing(5.0).children((
+                        error,
+                        Button::new()
+                            .content("Locate matching snapshot…")
+                            .is_enabled(!bookmark.picking)
+                            .on_click(ctx.callback(move |_| {
+                                Message::Health(HealthAction::LocateSavedLogBookmark(visit.clone()))
+                            })),
+                    ))
+                } else {
+                    error.into()
+                }
+            }
             Phase::Ready(ready) => ready.view(export_idle, ctx),
         };
         let back = self.origin.as_ref().map(|(ticket, origin)| {
@@ -356,6 +380,7 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         self.show_saved_log(
+            None,
             move |cancel| Loaded::open(path, location, BookmarkOrigin::Snapshot, cancel),
             ctx,
         );
@@ -366,7 +391,9 @@ impl TerminalApp {
         target: saved_bookmarks::Target,
         ctx: &ComponentContext<Self>,
     ) {
+        let recovery = target.clone();
         self.show_saved_log(
+            Some(recovery),
             move |cancel| {
                 let line =
                     NonZeroUsize::new(target.line).context("The bookmark has no line number")?;
@@ -384,6 +411,7 @@ impl TerminalApp {
 
     fn show_saved_log(
         &mut self,
+        bookmark: Option<saved_bookmarks::Target>,
         load: impl FnOnce(&TransferCancel) -> anyhow::Result<Loaded> + Send + 'static,
         ctx: &ComponentContext<Self>,
     ) {
@@ -391,7 +419,78 @@ impl TerminalApp {
         self.command_reference.close();
         self.set_diagnostics_drawer(None);
         self.health.open = true;
-        self.load_saved_health_log(None, load, ctx);
+        self.load_saved_health_log(None, bookmark, load, ctx);
+    }
+
+    pub(in crate::app::health) fn locate_saved_log_bookmark(
+        &mut self,
+        visit: &Arc<()>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(owner) = self.keyboard.hwnd().map(|hwnd| hwnd.0 as usize) else {
+            return;
+        };
+        let Some(saved::ViewState::Log(State {
+            phase: Phase::Failed(_),
+            bookmark: Some(bookmark),
+            ..
+        })) = &mut self.health.saved
+        else {
+            return;
+        };
+        if bookmark.picking || !Arc::ptr_eq(&bookmark.visit, visit) {
+            return;
+        }
+        bookmark.picking = true;
+        let visit = visit.clone();
+        let previous = bookmark.target.path.clone();
+        let rejected = located(
+            visit.clone(),
+            Err("SSH log snapshot picker unavailable".into()),
+        );
+        ctx.spawn_background_with_rejection(
+            move |_| {
+                let picked = file_picker::pick(
+                    owner,
+                    file_picker::Purpose::LocateSavedLogBookmark(previous),
+                )
+                .map(|picked| picked.map(|selected| selected.path))
+                .map_err(|error| format!("{error:#}"));
+                located(visit, picked)
+            },
+            rejected,
+        );
+    }
+
+    pub(in crate::app::health) fn saved_log_bookmark_located(
+        &mut self,
+        visit: &Arc<()>,
+        result: Result<Option<PathBuf>, String>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(saved::ViewState::Log(State {
+            phase: Phase::Failed(error),
+            bookmark: Some(bookmark),
+            ..
+        })) = &mut self.health.saved
+        else {
+            return;
+        };
+        if !bookmark.picking || !Arc::ptr_eq(&bookmark.visit, visit) {
+            return;
+        }
+        bookmark.picking = false;
+        match result {
+            Ok(Some(path)) => {
+                let target = saved_bookmarks::Target {
+                    path,
+                    ..bookmark.target.clone()
+                };
+                self.open_saved_health_log_bookmark(target, ctx);
+            }
+            Ok(None) => {}
+            Err(picker_error) => *error = picker_error,
+        }
     }
 
     pub(in crate::app::health) fn inspect_saved_health_log(
@@ -402,6 +501,7 @@ impl TerminalApp {
     ) {
         self.load_saved_health_log(
             Some(Origin::Comparison(browser)),
+            None,
             move |cancel| Loaded::inspect(entry, cancel),
             ctx,
         );
@@ -415,6 +515,7 @@ impl TerminalApp {
     ) {
         self.load_saved_health_log(
             Some(Origin::Timeline(browser)),
+            None,
             move |cancel| Loaded::open_timeline(link, cancel),
             ctx,
         );
@@ -471,6 +572,7 @@ impl TerminalApp {
     ) {
         self.load_saved_health_log(
             Some(origin),
+            None,
             move |cancel| {
                 let mut loaded = Loaded::open(
                     journal.path(),
@@ -488,6 +590,7 @@ impl TerminalApp {
     fn load_saved_health_log(
         &mut self,
         origin: Option<Origin>,
+        bookmark: Option<saved_bookmarks::Target>,
         load: impl FnOnce(&TransferCancel) -> anyhow::Result<Loaded> + Send + 'static,
         ctx: &ComponentContext<Self>,
     ) {
@@ -499,6 +602,11 @@ impl TerminalApp {
                 cancel: cancel.clone(),
             }),
             origin: origin.map(|origin| (ticket.clone(), origin)),
+            bookmark: bookmark.map(|target| BookmarkRecovery {
+                visit: ticket.clone(),
+                target,
+                picking: false,
+            }),
         }));
         let rejected = loaded(
             ticket.clone(),
@@ -571,6 +679,7 @@ impl TerminalApp {
         let mut remember = None;
         state.phase = match result {
             Ok(Some(loaded)) => {
+                state.bookmark = None;
                 let Loaded {
                     path,
                     header,
@@ -602,6 +711,10 @@ impl TerminalApp {
 
 fn loaded(ticket: Arc<()>, result: Result<Option<Box<Loaded>>, String>) -> Message {
     Message::Health(crate::app::health::Action::SavedLogLoaded(ticket, result))
+}
+
+fn located(visit: Arc<()>, result: Result<Option<PathBuf>, String>) -> Message {
+    Message::Health(HealthAction::SavedLogBookmarkLocated(visit, result))
 }
 
 #[cfg(test)]

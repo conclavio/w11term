@@ -1342,7 +1342,7 @@ Choose **Copy log entry** when a line is highlighted to copy the SSH endpoint, s
 
 In a saved log, highlight a line with search, **Go to line**, or **Go to time**. Open **Log bookmarks** to name the line and return to it later. Jump to a bookmark to highlight it, then choose **Edit highlighted bookmark** to rename or remove it. Bookmarks are stored on this PC and follow byte-identical copies of the snapshot.
 
-Use **Find saved log bookmark…** in the command palette to search labels, snapshot filenames, SSH sources, and original line numbers. Opening a result verifies the snapshot before jumping. If the file moved, open a byte-identical copy once to update the bookmark’s location.
+Use **Find saved log bookmark…** in the command palette to search labels, snapshot filenames, SSH sources, and original line numbers. Opening a result verifies the snapshot before jumping. If the file moved or changed, choose **Locate matching snapshot…** and open a byte-identical copy to jump to the line and update the bookmark’s location.
 
 Choose **Save bookmarked excerpts…** under **Log bookmarks** to share the bookmarked lines as Markdown. The report includes the original line numbers, bookmark names, and up to three lines before and after each bookmark. Overlapping excerpts share a single copy of each line. Timestamps use the viewer’s current format.
 

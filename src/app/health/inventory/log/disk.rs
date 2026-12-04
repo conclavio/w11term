@@ -70,7 +70,7 @@ impl Snapshot {
         })?;
         ensure!(
             expected.is_none_or(|expected| expected == digest),
-            "The snapshot changed since this line was bookmarked. Open a matching copy to update its location."
+            "The snapshot changed since this line was bookmarked."
         );
         let len = index.stats().lines;
         ensure!(

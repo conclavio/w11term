@@ -309,6 +309,41 @@ try {
     $null = Wait-Until 'a stale bookmark reports that the selected snapshot changed' {
         (Get-NativeTextLabels) -match 'The snapshot changed since this line was bookmarked'
     }
+    $locate = 'Locate matching snapshot' + [char]0x2026
+    Click-Snapshot $locate
+    $dialog = Wait-OwnedDialog 'Locate matching SSH log snapshot'
+    $null = Wait-Until 'cancel the snapshot picker' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'cancel leaves the failed bookmark open with recovery available' {
+        $retry = Find-Element $locate $button
+        $retry -and $retry.Current.IsEnabled -and
+            ((Get-NativeTextLabels) -match 'The snapshot changed since this line was bookmarked')
+    }
+    Click-Snapshot $locate
+    $dialog = Wait-OwnedDialog 'Locate matching SSH log snapshot'
+    Enter-OpenDialogPath $dialog $otherSnapshot
+    $null = Wait-Until 'choose an unrelated saved snapshot' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'reject an unrelated snapshot even if it is a valid saved log' {
+        $labels = Get-NativeTextLabels
+        ($labels -match 'Opening bookmarked log .*retained-journal\.txt') -and
+            ($labels -match 'The snapshot changed since this line was bookmarked')
+    }
+    $matchingSnapshot = Join-Path $State 'matching journal.txt'
+    Copy-Item -LiteralPath $saved -Destination $matchingSnapshot
+    Click-Snapshot $locate
+    $dialog = Wait-OwnedDialog 'Locate matching SSH log snapshot'
+    Enter-OpenDialogPath $dialog $matchingSnapshot
+    $null = Wait-Until 'choose the byte-identical copy' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the replacement opens at the original bookmarked line' {
+        (Find-Element 'Opened at line 14350') -and
+            (Read-DisplayedHealthLog $window) -like '*14350  Startup diagnostic line marker.*'
+    }
+    Search-LogBookmarks 'matching journal'
+    Click-Snapshot "Reviewed startup    matching journal.txt${dot}test@example:2222${dot}Line 14350"
+    $null = Wait-Until 'the bookmark picker remembers the verified replacement' {
+        !(Find-Element 'Search saved log bookmarks' $edit) -and
+            (Find-Element 'Opened at line 14350') -and
+            ((Get-NativeTextLabels) -match 'matching journal\.txt$')
+    }
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$sameSnapshot)
     $null = Wait-Until 'the same path now shows the changed capture' {
         (Find-Element "Lines 19971${dash}20002 of 20002") -and
