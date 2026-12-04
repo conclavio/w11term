@@ -1366,6 +1366,8 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             }
             Purpose::SaveDeploymentSettingsComparison => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                #[cfg(feature = "ui-smoke")]
+                fixture_picker_folder(&dialog, "W11TERM_SFTP_PICKER_SMOKE_DIR")?;
                 dialog.SetTitle(w!("Save deployment settings comparison"))?;
                 dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
                     pszName: w!("Markdown report (*.md)"),
