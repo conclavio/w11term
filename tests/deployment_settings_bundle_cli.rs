@@ -7,7 +7,7 @@ use std::{
     process::{Command, Output},
 };
 use w11term::sftp::{
-    DeploymentCheckSettings, FolderInventory, FolderOrigin, TransferCancel,
+    DeploymentCheckSettings, FolderEntry, FolderInventory, FolderOrigin, TransferCancel,
     deployment_evidence::{EarlierEvidence, Export},
     deployment_settings_bundle,
     folder_check::{Criteria, write_policy},
@@ -349,6 +349,7 @@ fn compares_verified_package_settings_and_separates_policy_formatting_from_crite
     assert_eq!(formatting["changes"]["policy_file"], true);
     assert_eq!(formatting["changes"]["policy_criteria"], false);
     assert_eq!(formatting["changes"]["baseline_archive"], false);
+    assert!(formatting.get("baseline_changes").is_none());
     assert!(formatting.get("policy_changes").is_none());
     assert_ne!(
         formatting["before"]["sha256"]["policy"],
@@ -385,6 +386,7 @@ fn compares_verified_package_settings_and_separates_policy_formatting_from_crite
     assert_eq!(changes["after"]["timeout_seconds"], 24);
     assert_eq!(changes["before"]["check"]["ready"], true);
     assert_eq!(changes["after"]["check"]["ready"], false);
+    assert_eq!(changes["baseline_changes"]["paths"], json!([]));
     assert_eq!(
         changes["policy_changes"],
         json!({ "max_changed_paths": { "before": 0, "after": 2 } })
@@ -393,4 +395,106 @@ fn compares_verified_package_settings_and_separates_policy_formatting_from_crite
         reply(compare(&after, &before), 2)["changes"]["earlier_evidence"],
         "removed"
     );
+}
+
+#[test]
+fn compares_baseline_inventory_rows_and_recorded_hashes_offline() {
+    let local = tempfile::tempdir().unwrap();
+    let settings = inputs(local.path());
+    let source = local.path().join("settings.json");
+    settings.save(&source).unwrap();
+    let before = local.path().join("before.w11rollout");
+    let after = local.path().join("after.w11rollout");
+    let entry = |kind, size, mtime| -> FolderEntry {
+        serde_json::from_value(json!({ "kind": kind, "size": size, "mtime": mtime })).unwrap()
+    };
+    let file = entry(0o100000, Some(3), Some(7));
+    let partial = entry(0o100000, Some(3), None);
+    let mut inventory = FolderInventory {
+        root: "/baseline".into(),
+        origin: FolderOrigin::Remote,
+        entries: BTreeMap::from([
+            ("contents".into(), file),
+            ("coverage-add".into(), file),
+            ("coverage-drop".into(), file),
+            ("metadata".into(), file),
+            ("removed".into(), file),
+            ("type".into(), file),
+            ("uncertain".into(), partial),
+        ]),
+        saved_source: None,
+        sha256: BTreeMap::from([
+            ("contents".into(), "1".repeat(64)),
+            ("coverage-drop".into(), "2".repeat(64)),
+        ]),
+        inventory_scope: None,
+    };
+    let write = |inventory: &FolderInventory| {
+        write_folder_reference(
+            File::create(&settings.reference_file).unwrap(),
+            inventory,
+            Some("test@reference.example:22".into()),
+        )
+        .unwrap();
+    };
+    write(&inventory);
+    success(bundle(&source, &before));
+    inventory.entries.remove("removed");
+    inventory.entries.insert("added".into(), file);
+    inventory
+        .entries
+        .insert("metadata".into(), entry(0o100000, Some(4), Some(7)));
+    inventory
+        .entries
+        .insert("type".into(), entry(0o040000, None, None));
+    inventory.sha256.insert("contents".into(), "3".repeat(64));
+    inventory
+        .sha256
+        .insert("coverage-add".into(), "4".repeat(64));
+    inventory.sha256.remove("coverage-drop");
+    write(&inventory);
+    success(bundle(&source, &after));
+    let compared = reply(compare(&before, &after), 2);
+    let changes = &compared["baseline_changes"];
+    assert_eq!(changes["before_entries"], 7);
+    assert_eq!(changes["after_entries"], 7);
+    assert_eq!(changes["before_hashed_files"], 2);
+    assert_eq!(changes["after_hashed_files"], 2);
+    assert_eq!(
+        changes["counts"],
+        json!({
+            "added": 1, "removed": 1, "types_changed": 1, "metadata_changed": 1,
+            "needs_inspection": 1, "sha256_changed": 1, "sha256_added": 1, "sha256_removed": 1,
+        })
+    );
+    let paths = changes["paths"].as_array().unwrap();
+    assert_eq!(
+        paths
+            .iter()
+            .map(|row| row["path"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "added",
+            "contents",
+            "coverage-add",
+            "coverage-drop",
+            "metadata",
+            "removed",
+            "type",
+            "uncertain"
+        ]
+    );
+    assert_eq!(paths[0]["entry_change"], "CurrentOnly");
+    assert!(paths[1].get("entry_change").is_none());
+    assert_eq!(paths[1]["before"], paths[1]["after"]);
+    assert_eq!(
+        paths[1]["sha256_change"],
+        json!({"before": "1".repeat(64), "after": "3".repeat(64)})
+    );
+    assert!(paths[2]["sha256_change"]["before"].is_null());
+    assert!(paths[3]["sha256_change"]["after"].is_null());
+    assert_eq!(paths[4]["entry_change"], "Metadata");
+    assert_eq!(paths[5]["entry_change"], "ReferenceOnly");
+    assert_eq!(paths[6]["entry_change"], "Type");
+    assert_eq!(paths[7]["entry_change"], "Unknown");
 }

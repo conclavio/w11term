@@ -1,6 +1,6 @@
 use super::DeploymentCheckSettings;
 use crate::sftp::{
-    TransferCancel,
+    FolderInventory, TransferCancel,
     deployment_evidence::{
         Reference,
         compare::{EarlierInputVerification, EarlierRun, Match},
@@ -43,6 +43,13 @@ impl From<SourceIssue<'_>> for DeploymentSettingsSourceIssue {
 impl DeploymentCheckSettings {
     /// Verify the local inputs and their eligibility for comparison without a live SSH target.
     pub fn verify(&self, cancel: &TransferCancel) -> Result<DeploymentSettingsVerification> {
+        self.verify_with_inventory(cancel).map(|(check, _)| check)
+    }
+
+    pub(super) fn verify_with_inventory(
+        &self,
+        cancel: &TransferCancel,
+    ) -> Result<(DeploymentSettingsVerification, FolderInventory)> {
         self.validate()?;
         ensure!(
             !cancel.is_cancelled(),
@@ -103,13 +110,16 @@ impl DeploymentCheckSettings {
             !cancel.is_cancelled(),
             "Stopped verifying deployment settings"
         );
-        Ok(DeploymentSettingsVerification {
-            ready,
-            baseline,
-            policy: DeploymentPolicy::new(&self.policy_file, criteria),
-            source_issues,
-            missing_baseline_sha256,
-            earlier_comparison,
-        })
+        Ok((
+            DeploymentSettingsVerification {
+                ready,
+                baseline,
+                policy: DeploymentPolicy::new(&self.policy_file, criteria),
+                source_issues,
+                missing_baseline_sha256,
+                earlier_comparison,
+            },
+            inventory,
+        ))
     }
 }

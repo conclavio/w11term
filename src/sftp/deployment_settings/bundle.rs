@@ -3,7 +3,7 @@ use super::{DeploymentCheckSettings, DeploymentSettingsVerification, EarlierEvid
 use crate::{
     local_files::publish_new_directory,
     sftp::{
-        TransferCancel,
+        FolderInventory, TransferCancel,
         deployment_evidence::{ZIP_LIMIT, copy_hashed, read_entry, validate_entry},
         folder_check::MAX_POLICY_BYTES,
         folder_comparison::REFERENCE_LIMIT,
@@ -24,7 +24,9 @@ use windows::Win32::Storage::FileSystem::{FILE_READ_DATA, FILE_SHARE_READ};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 mod compare;
-pub use compare::{Comparison, EarlierChange, PolicyChanges, ValueChange, compare};
+pub use compare::{
+    BaselineChanges, Comparison, EarlierChange, PolicyChanges, ValueChange, compare,
+};
 
 const FORMAT: &str = "w11term-sftp-deployment-settings-bundle";
 const VERSION: u8 = 1;
@@ -136,6 +138,7 @@ struct Verified {
     stage: tempfile::TempDir,
     manifest: Manifest,
     check: DeploymentSettingsVerification,
+    inventory: FolderInventory,
 }
 
 fn active(cancel: &TransferCancel) -> Result<()> {
@@ -261,19 +264,32 @@ fn write_bundle(
 
 /// Verify the package and its inputs using temporary storage.
 pub fn inspect(bundle: &Path, cancel: &TransferCancel) -> Result<Inspection> {
+    inspect_with_inventory(bundle, cancel).map(|(inspection, _)| inspection)
+}
+
+fn inspect_with_inventory(
+    bundle: &Path,
+    cancel: &TransferCancel,
+) -> Result<(Inspection, FolderInventory)> {
     let Verified {
-        manifest, check, ..
-    } = verify_archive(bundle, None, cancel)?;
-    Ok(Inspection {
-        current_root: manifest.current_root,
-        timeout_seconds: manifest.timeout_seconds,
-        sha256: InputDigests {
-            baseline: manifest.baseline.sha256,
-            policy: manifest.policy.sha256,
-            earlier_evidence: manifest.earlier.map(|earlier| earlier.sha256),
-        },
+        manifest,
         check,
-    })
+        inventory,
+        ..
+    } = verify_archive(bundle, None, cancel)?;
+    Ok((
+        Inspection {
+            current_root: manifest.current_root,
+            timeout_seconds: manifest.timeout_seconds,
+            sha256: InputDigests {
+                baseline: manifest.baseline.sha256,
+                policy: manifest.policy.sha256,
+                earlier_evidence: manifest.earlier.map(|earlier| earlier.sha256),
+            },
+            check,
+        },
+        inventory,
+    ))
 }
 
 /// Verify the package, keeping its temporary inputs available to a local control client.
@@ -339,11 +355,12 @@ fn verify_archive(
             output.sync_all()?;
         }
     }
-    let check = settings.verify(cancel)?;
+    let (check, inventory) = settings.verify_with_inventory(cancel)?;
     Ok(Verified {
         stage,
         manifest,
         check,
+        inventory,
     })
 }
 
@@ -354,6 +371,7 @@ pub fn unpack(bundle: &Path, destination: &Path, cancel: &TransferCancel) -> Res
         stage,
         manifest,
         check,
+        ..
     } = verify_archive(bundle, Some(parent), cancel)?;
     let directory = stage.path();
     let settings = manifest.settings(directory);

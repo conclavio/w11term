@@ -1,10 +1,12 @@
-use super::{Inspection, inspect};
+use super::{Inspection, inspect_with_inventory};
 use crate::sftp::TransferCancel;
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::path::Path;
 
+mod baseline;
 mod policy;
+pub use baseline::BaselineChanges;
 pub use policy::{PolicyChanges, ValueChange};
 
 #[derive(Serialize)]
@@ -14,6 +16,8 @@ pub struct Comparison {
     pub changes: Changes,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub policy_changes: Option<PolicyChanges>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline_changes: Option<BaselineChanges>,
     pub identical: bool,
 }
 
@@ -39,8 +43,10 @@ pub enum EarlierChange {
 
 /// Compare the verified settings and payloads from two deployment packages.
 pub fn compare(before: &Path, after: &Path, cancel: &TransferCancel) -> Result<Comparison> {
-    let before = inspect(before, cancel).context("Verifying the before package")?;
-    let after = inspect(after, cancel).context("Verifying the after package")?;
+    let (before, before_inventory) =
+        inspect_with_inventory(before, cancel).context("Verifying the before package")?;
+    let (after, after_inventory) =
+        inspect_with_inventory(after, cancel).context("Verifying the after package")?;
     let earlier_evidence = match (
         before.sha256.earlier_evidence.as_deref(),
         after.sha256.earlier_evidence.as_deref(),
@@ -61,6 +67,10 @@ pub fn compare(before: &Path, after: &Path, cancel: &TransferCancel) -> Result<C
         policy_criteria: policy_changes.is_some(),
         earlier_evidence,
     };
+    let baseline_changes = changes
+        .baseline_archive
+        .then(|| BaselineChanges::between(&before_inventory, &after_inventory, cancel))
+        .transpose()?;
     let identical = !changes.remote_folder
         && !changes.timeout
         && !changes.baseline_archive
@@ -75,6 +85,7 @@ pub fn compare(before: &Path, after: &Path, cancel: &TransferCancel) -> Result<C
         after,
         changes,
         policy_changes,
+        baseline_changes,
         identical,
     })
 }

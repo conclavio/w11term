@@ -1,9 +1,10 @@
 use super::*;
 use std::path::PathBuf;
 use w11term::sftp::{
-    TransferCancel,
+    FolderChange, TransferCancel,
     deployment_settings_bundle::{
-        Comparison, EarlierChange, Inspection, PolicyChanges, ValueChange, compare, inspect,
+        BaselineChanges, Comparison, EarlierChange, Inspection, PolicyChanges, ValueChange,
+        compare, inspect,
     },
 };
 
@@ -56,8 +57,8 @@ pub(super) enum State {
     Open {
         input: Input,
         result: ResultView,
-        policy_expanded: bool,
-        policy_page: usize,
+        policy: Details,
+        baseline: Details,
     },
 }
 
@@ -75,9 +76,21 @@ impl Drop for Job {
 
 pub enum Action {
     Ready(Arc<()>, ResultView),
-    ExpandPolicy(bool),
-    PolicyPage(usize),
+    Expand(Section, bool),
+    Page(Section, usize),
     Close,
+}
+
+#[derive(Clone, Copy)]
+pub enum Section {
+    Policy,
+    Baseline,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Details {
+    expanded: bool,
+    page: usize,
 }
 
 fn message(action: Action) -> Message {
@@ -91,6 +104,14 @@ fn text(value: impl Into<String>) -> TextBlock {
 }
 
 impl State {
+    fn details_mut(&mut self, section: Section) -> Option<&mut Details> {
+        match (self, section) {
+            (Self::Open { policy, .. }, Section::Policy) => Some(policy),
+            (Self::Open { baseline, .. }, Section::Baseline) => Some(baseline),
+            _ => None,
+        }
+    }
+
     pub(super) fn ticket(&self) -> Option<Arc<()>> {
         if let Self::Loading(job) = self {
             Some(job.ticket.clone())
@@ -113,8 +134,8 @@ impl State {
             Self::Open {
                 input,
                 result,
-                policy_expanded,
-                policy_page,
+                policy,
+                baseline,
             } => {
                 let details = match result {
                     Ok(Opened::Package(inspection)) => StackPanel::new().spacing(4.0).children((
@@ -131,7 +152,7 @@ impl State {
                         host_groups::verification_details(&inspection.check),
                     )),
                     Ok(Opened::Comparison(comparison)) => {
-                        comparison_details(comparison, *policy_expanded, *policy_page, ctx)
+                        comparison_details(comparison, *policy, *baseline, ctx)
                     }
                     Err(error) => StackPanel::new().spacing(4.0).children((
                         text(match input {
@@ -179,8 +200,8 @@ impl State {
 
 fn comparison_details(
     comparison: &Comparison,
-    policy_expanded: bool,
-    policy_page: usize,
+    policy: Details,
+    baseline: Details,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     let Comparison {
@@ -188,6 +209,7 @@ fn comparison_details(
         after,
         changes,
         policy_changes,
+        baseline_changes,
         identical,
     } = comparison;
     let root = if changes.remote_folder {
@@ -224,29 +246,134 @@ fn comparison_details(
             "Baseline archive  {}",
             changed(changes.baseline_archive)
         )),
+        baseline_changes
+            .as_ref()
+            .map_or_else(View::empty, |changes| {
+                baseline_details(changes, before, after, baseline, ctx)
+            }),
         text(format!("Policy file  {}", changed(changes.policy_file))),
         text(format!(
             "Policy criteria  {}",
             changed(changes.policy_criteria)
         )),
-        policy_changes.as_ref().map_or_else(View::empty, |policy| {
-            policy_details(policy, policy_expanded, policy_page, ctx)
-        }),
+        policy_changes
+            .as_ref()
+            .map_or_else(View::empty, |changes| policy_details(changes, policy, ctx)),
         text(format!("Earlier evidence  {earlier}")),
         preflight("Before", before),
         preflight("After", after),
     ))
 }
 
-const POLICY_PATHS_PER_PAGE: usize = 12;
+const PATHS_PER_PAGE: usize = 12;
+
+fn page_for(details: Details, count: usize) -> (usize, usize) {
+    let pages = count.div_ceil(PATHS_PER_PAGE).max(1);
+    (details.page.min(pages - 1), pages)
+}
+
+fn baseline_details(
+    changes: &BaselineChanges,
+    before: &Inspection,
+    after: &Inspection,
+    details: Details,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let counts = &changes.counts;
+    let previous = &before.check.baseline;
+    let current = &after.check.baseline;
+    let (page, pages) = page_for(details, changes.paths.len());
+    let mut rows = vec![KeyedView::new(
+        "coverage",
+        text(format!(
+            "Entries  {} → {} · Files with SHA-256  {} → {}",
+            changes.before_entries,
+            changes.after_entries,
+            changes.before_hashed_files,
+            changes.after_hashed_files
+        )),
+    )];
+    if previous.path != current.path {
+        rows.push(KeyedView::new(
+            "root",
+            text(format!(
+                "Captured root  {} → {}",
+                source_value(Some(&previous.path)),
+                source_value(Some(&current.path)),
+            )),
+        ));
+    }
+    if previous.ssh_destination != current.ssh_destination {
+        let destination = |value: Option<&str>| {
+            value.map_or_else(|| "Unrecorded".into(), |value| source_value(Some(value)))
+        };
+        rows.push(KeyedView::new(
+            "destination",
+            text(format!(
+                "Captured SSH destination  {} → {}",
+                destination(previous.ssh_destination.as_deref()),
+                destination(current.ssh_destination.as_deref()),
+            )),
+        ));
+    }
+    if changes.paths.is_empty() {
+        rows.push(KeyedView::new(
+            "empty",
+            text("No recorded path or SHA-256 changes"),
+        ));
+    } else {
+        rows.extend([
+            KeyedView::new("entries", text(format!(
+                "Paths  {} added · {} removed · {} type changes · {} metadata changes · {} need inspection",
+                counts.added, counts.removed, counts.types_changed, counts.metadata_changed, counts.needs_inspection,
+            ))),
+            KeyedView::new("digests", text(format!(
+                "Recorded SHA-256  {} changed · {} added · {} removed",
+                counts.sha256_changed, counts.sha256_added, counts.sha256_removed,
+            ))),
+        ]);
+    }
+    rows.extend(
+        changes
+            .paths
+            .iter()
+            .skip(page * PATHS_PER_PAGE)
+            .take(PATHS_PER_PAGE)
+            .enumerate()
+            .map(|(row, change)| {
+                let entry = change.entry_change.map(|change| match change {
+                    FolderChange::CurrentOnly => "Added",
+                    FolderChange::ReferenceOnly => "Removed",
+                    FolderChange::Type => "Type changed",
+                    FolderChange::Metadata => "Metadata changed",
+                    FolderChange::Unknown => "Needs inspection",
+                });
+                let digest = change.sha256_change.as_ref().map(|digest| {
+                    match (&digest.before, &digest.after) {
+                        (None, Some(_)) => "SHA-256 added",
+                        (Some(_), None) => "SHA-256 removed",
+                        _ => "SHA-256 changed",
+                    }
+                });
+                let tags = entry
+                    .into_iter()
+                    .chain(digest)
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                KeyedView::new(
+                    format!("path-{page}-{row}"),
+                    text(format!("{}  {tags}", safe_text(&change.path))),
+                )
+            }),
+    );
+    change_details(Section::Baseline, details.expanded, page, pages, rows, ctx)
+}
 
 fn policy_details(
     policy: &PolicyChanges,
-    expanded: bool,
-    page: usize,
+    details: Details,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
-    let caption = "Policy rule changes";
     let mut rows = Vec::new();
     if let Some(limit) = &policy.max_changed_paths {
         rows.push(KeyedView::new(
@@ -289,8 +416,7 @@ fn policy_details(
         .iter()
         .map(|(_, paths)| paths.added.len() + paths.removed.len())
         .sum();
-    let pages = count.div_ceil(POLICY_PATHS_PER_PAGE).max(1);
-    let page = page.min(pages - 1);
+    let (page, pages) = page_for(details, count);
     rows.extend(
         groups
             .into_iter()
@@ -306,8 +432,8 @@ fn policy_details(
                             .map(move |path| (label, "removed", path)),
                     )
             })
-            .skip(page * POLICY_PATHS_PER_PAGE)
-            .take(POLICY_PATHS_PER_PAGE)
+            .skip(page * PATHS_PER_PAGE)
+            .take(PATHS_PER_PAGE)
             .enumerate()
             .map(|(row, (label, action, path))| {
                 KeyedView::new(
@@ -316,36 +442,52 @@ fn policy_details(
                 )
             }),
     );
-    let pager = if pages > 1 {
-        StackPanel::new()
-            .orientation(Orientation::Horizontal)
-            .spacing(4.0)
-            .children((
-                Button::new()
-                    .style(ButtonStyle::Subtle)
-                    .automation_name("Previous policy changes page")
-                    .is_enabled(page > 0)
-                    .on_click(
-                        ctx.callback(move |_| message(Action::PolicyPage(page.saturating_sub(1)))),
-                    )
-                    .content("Previous"),
-                text(format!("{} / {pages}", page + 1))
-                    .vertical_alignment(VerticalAlignment::Center),
-                Button::new()
-                    .style(ButtonStyle::Subtle)
-                    .automation_name("Next policy changes page")
-                    .is_enabled(page + 1 < pages)
-                    .on_click(ctx.callback(move |_| message(Action::PolicyPage(page + 1))))
-                    .content("Next"),
-            ))
-    } else {
-        View::empty()
+    change_details(Section::Policy, details.expanded, page, pages, rows, ctx)
+}
+
+fn change_details(
+    section: Section,
+    expanded: bool,
+    page: usize,
+    pages: usize,
+    rows: Vec<KeyedView>,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let (caption, topic) = match section {
+        Section::Policy => ("Policy rule changes", "policy changes"),
+        Section::Baseline => ("Baseline inventory changes", "baseline changes"),
     };
+    let pager =
+        if pages > 1 {
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(4.0)
+                .children((
+                    Button::new()
+                        .style(ButtonStyle::Subtle)
+                        .automation_name(format!("Previous {topic} page"))
+                        .is_enabled(page > 0)
+                        .on_click(ctx.callback(move |_| {
+                            message(Action::Page(section, page.saturating_sub(1)))
+                        }))
+                        .content("Previous"),
+                    text(format!("{} / {pages}", page + 1))
+                        .vertical_alignment(VerticalAlignment::Center),
+                    Button::new()
+                        .style(ButtonStyle::Subtle)
+                        .automation_name(format!("Next {topic} page"))
+                        .is_enabled(page + 1 < pages)
+                        .on_click(ctx.callback(move |_| message(Action::Page(section, page + 1))))
+                        .content("Next"),
+                ))
+        } else {
+            View::empty()
+        };
     Expander::new()
         .automation_name(caption)
         .horizontal_alignment(HorizontalAlignment::Stretch)
         .is_expanded(expanded)
-        .on_is_expanded_changed(ctx.callback(|open| message(Action::ExpandPolicy(open))))
+        .on_is_expanded_changed(ctx.callback(move |open| message(Action::Expand(section, open))))
         .slots([
             SlotView::new(ExpanderSlot::Header, text(caption)),
             SlotView::new(
@@ -434,19 +576,22 @@ impl TerminalApp {
     ) {
         match action {
             Action::Close => self.close_deployment_package_preview(),
-            Action::ExpandPolicy(open) => {
-                if let State::Open {
-                    policy_expanded, ..
-                } = &mut self.diagnostics_recent.deployment_package
+            Action::Expand(section, open) => {
+                if let Some(details) = self
+                    .diagnostics_recent
+                    .deployment_package
+                    .details_mut(section)
                 {
-                    *policy_expanded = open;
+                    details.expanded = open;
                 }
             }
-            Action::PolicyPage(page) => {
-                if let State::Open { policy_page, .. } =
-                    &mut self.diagnostics_recent.deployment_package
+            Action::Page(section, page) => {
+                if let Some(details) = self
+                    .diagnostics_recent
+                    .deployment_package
+                    .details_mut(section)
                 {
-                    *policy_page = page;
+                    details.page = page;
                 }
             }
             Action::Ready(ticket, result) => {
@@ -491,8 +636,8 @@ impl TerminalApp {
                 self.diagnostics_recent.deployment_package = State::Open {
                     input,
                     result,
-                    policy_expanded: false,
-                    policy_page: 0,
+                    policy: Details::default(),
+                    baseline: Details::default(),
                 };
             }
         }

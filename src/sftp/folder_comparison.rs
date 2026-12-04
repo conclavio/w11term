@@ -174,7 +174,7 @@ pub struct FolderComparison {
     pub matching_files: Vec<FolderMatchedFile>,
 }
 
-fn entry_change(reference: FolderEntry, current: FolderEntry) -> Option<FolderChange> {
+pub(super) fn entry_change(reference: FolderEntry, current: FolderEntry) -> Option<FolderChange> {
     if reference.kind == WINDOWS_REPARSE && current.kind == SYMBOLIC_LINK {
         return Some(FolderChange::Unknown);
     }

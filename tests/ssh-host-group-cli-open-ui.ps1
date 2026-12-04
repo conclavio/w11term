@@ -758,6 +758,9 @@ try {
         $partialLive.result.evidence_bundle) {
         throw 'An incomplete live comparison should exit 1 and retain the explicit per-host report'
     }
+    $candidateBaseline = Join-Path $State 'candidate baseline.w11folder'
+    $null = Control @('save-sftp-folder-reference','--pane',"$laterWest",'--root','/deployment',
+        '--verify-sha256','verify.txt','--output-file',$candidateBaseline)
     foreach ($member in @($opened.members) + @($again.members)) {
         $pane = $sessions | Where-Object id -eq $member.pane_id
         if ($pane.tab_id -ne $member.tab_id -or $pane.label -cne $member.profile) {
@@ -1068,12 +1071,18 @@ try {
     $candidateOptions.criteria | Add-Member -NotePropertyName current -NotePropertyValue @{ root = '/candidate-deployment' }
     [IO.File]::WriteAllText($candidatePolicy, ($candidateOptions | ConvertTo-Json -Depth 10))
     $candidate.options.policy_file = [IO.Path]::GetFileName($candidatePolicy)
+    $candidate.options.reference_file = [IO.Path]::GetFileName($candidateBaseline)
     $candidate.options.current_root = '/candidate-deployment'
     $candidate.options.timeout_seconds = 27
     [IO.File]::WriteAllText($candidateSettings, ($candidate | ConvertTo-Json -Depth 10))
     $candidateResult = & $Cli bundle-sftp-deployment-settings $candidateSettings --output-file $candidatePackage | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or !$candidateResult.ok -or $candidateResult.result.check.ready) {
         throw 'The candidate package should carry the revised policy and report its preflight finding'
+    }
+    $candidateDiff = & $Cli compare-sftp-deployment-settings-packages $portableSettings $candidatePackage | ConvertFrom-Json
+    $digestChange = $candidateDiff.result.baseline_changes.paths | Where-Object path -ceq 'verify.txt'
+    if ($LASTEXITCODE -ne 2 -or !$candidateDiff.ok -or !$digestChange.sha256_change -or $digestChange.entry_change) {
+        throw "The reference fixture should change the recorded digest with unchanged metadata. $($digestChange | ConvertTo-Json -Depth 6 -Compress)"
     }
     $foregroundBeforeOpen = [FixtureMessages]::GetForegroundWindow()
     $packagePair = Control @('open-diagnostic','--window',$owner,'--kind','deployment-settings-package',
@@ -1086,12 +1095,23 @@ try {
     $null = Wait-Until 'the comparison shows settings changes and separate preflight results' {
         (Find-Element 'Package inputs differ') -and
             (Find-Element "Remote folder  /deployment $([char]0x2192) /candidate-deployment") -and
-            (Find-Element 'Baseline archive  Same') -and
+            (Find-Element 'Baseline archive  Changed') -and
             (Find-Element 'Policy criteria  Changed') -and
             (Find-Element 'Earlier evidence  Same') -and
             (Get-NativeExpanderElement 'Before preflight  Ready') -and
             (Get-NativeExpanderElement 'After preflight  Needs attention')
     }
+    $baselineChanges = 'Baseline inventory changes'
+    Set-NativeExpansion $baselineChanges $true
+    try {
+        $null = Wait-Until 'the baseline inventory shows the changed digest despite unchanged metadata' {
+            (Find-Element 'verify.txt  SHA-256 changed') -and
+                (Find-Element "Recorded SHA-256  1 changed${dot}0 added${dot}0 removed")
+        }
+    } catch {
+        throw "$_ Visible labels $((Get-NativeTextLabels) -join ' | ')"
+    }
+    Set-NativeExpansion $baselineChanges $false
     $ruleChanges = 'Policy rule changes'
     Set-NativeExpansion $ruleChanges $true
     $arrow = [char]0x2192
