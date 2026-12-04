@@ -30,6 +30,28 @@ function Open-DeploymentComparison([string]$Before, [string]$After) {
         $null = Wait-Until "open the $($choice[0]) deployment archive" { [FixtureDialog]::ClickButton($dialog, 1) }
     }
 }
+function Choose-EarlierDeployment([string]$Path) {
+    Invoke-Button (Get-NativeMenuAction 'Evidence output' "Choose earlier deployment ZIP$ellipsis")
+    $dialog = Wait-OwnedDialog 'Choose before deployment evidence ZIP'
+    Enter-OpenDialogPath $dialog $Path
+    $null = Wait-Until 'accept the earlier rollout archive' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-EarlierDeployment $Path
+}
+function Wait-EarlierDeployment([string]$Path) {
+    try {
+        $null = Wait-Until 'display the selected earlier run' {
+            Test-DeploymentFileLabel 'Earlier run  ' $Path
+        }
+    } catch {
+        throw "$_ Expected $Path. Review labels $((Get-NativeTextLabels) -join ' | ')"
+    }
+}
+function Test-DeploymentFileLabel([string]$Prefix, [string]$Path) {
+    foreach ($label in (Get-NativeTextLabels) -like "$Prefix*") {
+        if ([FixtureDialog]::SameFile($Path, $label.Substring($Prefix.Length))) { return $true }
+    }
+    return $false
+}
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'the fixture control pipe' {
@@ -229,11 +251,15 @@ try {
     $null = Wait-Until 'show the selected evidence folder' {
         (Get-NativeTextLabels) -like 'Folder *\gui evidence'
     }
+    Choose-EarlierDeployment $copiedBundle
+    $unresolvedGate = "Regression gate  Inconclusive${dot}Verified pairs  2${dot}Regressions  0${dot}Unresolved  1"
     Invoke-Button (Wait-Until 'deployment review is ready to run' {
         $run = Find-Element 'Run deployment check' $button -Visible
         if ($run -and $run.Current.IsEnabled) { $run }
     })
-    $null = Wait-Until 'native deployment policy outcome' { Find-Element 'Deployment policy exceeded' }
+    $null = Wait-Until 'the folder export and comparison settle together' {
+        (Find-Element 'Deployment policy exceeded') -and (Find-Element $unresolvedGate)
+    }
     $westHost = $ready.hosts | Where-Object pane_id -eq $west
     $eastHost = $ready.hosts | Where-Object pane_id -eq $east
     $westLabel = "$($westHost.name)$dot$($westHost.address)${dot}Pane $west"
@@ -294,13 +320,63 @@ try {
     }
     Invoke-Button (Find-Element 'Close deployment evidence' $button -Visible)
     $null = Wait-Until 'closing the ZIP restores the live results' {
-        !(Find-Element 'Close deployment evidence' $button) -and
+        !(Find-Element 'Close deployment evidence' $button) -and (Find-Element $unresolvedGate) -and
             (Find-Element "$eastLabel${dot}Policy exceeded" -Visible)
     }
     $guiSummary = & $Cli summarize-sftp-deployment-evidence $guiBundle | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or $guiSummary.roster -cne $ready.label -or
         ($guiSummary.targets.check.status -join ',') -cne 'passed,exceeded') {
         throw 'The CLI could not verify evidence written by the roster'
+    }
+    Choose-EarlierDeployment $guiBundle
+    $guiComparisonSettings = Join-Path $State 'native deployment comparison.json'
+    Invoke-Button (Get-NativeMenuAction 'Deployment settings' "Save settings$ellipsis")
+    $dialog = Wait-OwnedDialog 'Save deployment check settings'
+    Enter-OpenDialogPath $dialog $guiComparisonSettings
+    $null = Wait-Until 'save the settings with earlier evidence' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the settings include the earlier rollout ZIP' { Test-Path -LiteralPath $guiComparisonSettings }
+    $savedComparison = [IO.File]::ReadAllText($guiComparisonSettings) | ConvertFrom-Json
+    $archiveHasher = [Security.Cryptography.SHA256]::Create()
+    try {
+        $archiveHash = [BitConverter]::ToString($archiveHasher.ComputeHash([IO.File]::ReadAllBytes($guiBundle))).Replace('-', '').ToLowerInvariant()
+    } finally { $archiveHasher.Dispose() }
+    if ($savedComparison.schema_version -ne 3 -or $savedComparison.options.earlier_evidence.path -cne 'native rollout.zip' -or
+        $savedComparison.options.earlier_evidence.sha256 -cne $archiveHash) {
+        throw 'The native settings should record the earlier ZIP as a relative path and an exact SHA-256'
+    }
+    $savedCompareArgs = @('check-sftp-deployments','--settings',$guiComparisonSettings) + $argsForGroup
+    $sameLive = & $Cli --pid $app.Id @savedCompareArgs --require-no-regressions | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$sameLive.ok -or $sameLive.result.status -cne 'exceeded' -or
+        $sameLive.result.comparison.regression_gate.status -cne 'passed' -or
+        $sameLive.result.comparison.regression_gate.verified_pairs -ne 2 -or
+        @($sameLive.result.targets | Where-Object report_path).Count -or $sameLive.result.evidence_bundle) {
+        throw 'A complete live gate should exit 0 on unchanged policy outcomes and keep transient paths private'
+    }
+    $infoLive = & $Cli --pid $app.Id @savedCompareArgs --compare-with $copiedBundle | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$infoLive.ok -or $infoLive.result.comparison.regression_gate.status -cne 'inconclusive' -or
+        $infoLive.result.comparison.regression_gate.unresolved_entries -ne 1) {
+        throw 'An explicit earlier ZIP should override the saved path while preserving the informational exit code'
+    }
+    $singleWithEarlier = & $Cli --pid $app.Id check-sftp-deployment --settings $guiComparisonSettings --current-pane $west | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $singleWithEarlier.ok -or $singleWithEarlier.error -cnotlike '*Use check-sftp-deployments*') {
+        throw 'The single deployment command should reject settings whose comparison it cannot apply'
+    }
+    $cliComparisonSettings = Join-Path $State 'scripted deployment comparison.json'
+    $pinnedEarlier = Join-Path $State 'pinned earlier deployment.zip'
+    [IO.File]::Copy($guiBundle, $pinnedEarlier)
+    $saveGateArgs = @('save-sftp-deployment-settings','--reference-file',$baseline,'--policy',$policy,
+        '--current-root','/deployment','--timeout','15','--compare-with',$pinnedEarlier,'--output-file',$cliComparisonSettings)
+    $savedFromCli = & $Cli @saveGateArgs | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $savedFromCli.file -cne $cliComparisonSettings) {
+        throw 'The CLI could not save deployment settings with earlier evidence'
+    }
+    Invoke-Button (Get-NativeMenuAction 'Deployment settings' "Load settings$ellipsis")
+    $dialog = Wait-OwnedDialog 'Open deployment check settings'
+    Enter-OpenDialogPath $dialog $cliSettings
+    $null = Wait-Until 'load the original settings without earlier evidence' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'loading plain settings clears the previous earlier ZIP' {
+        (Find-Element 'Settings loaded. Review the hosts and inputs before running.') -and
+            !(Test-DeploymentFileLabel 'Earlier run  ' $guiBundle)
     }
     Invoke-Button (Get-NativeMenuAction 'Evidence output' 'Clear evidence destination')
     $null = Wait-Until 'the next run has no evidence destination' {
@@ -341,6 +417,117 @@ try {
     if ($LASTEXITCODE -ne 1 -or $empty.ok -or $empty.error -cnotlike '*No checked, shown SSH hosts*') {
         throw 'The batch should reject a roster with no checked hosts shown'
     }
+    $westRoot = [IO.Path]::GetDirectoryName([IO.File]::ReadAllText((Join-Path $State 'West-gate')))
+    $eastRoot = [IO.Path]::GetDirectoryName([IO.File]::ReadAllText((Join-Path $State 'East-gate')))
+    $westFile = Join-Path $westRoot 'deployment/verify.txt'
+    $eastFile = Join-Path $eastRoot 'deployment/verify.txt'
+    $baselineTime = [IO.File]::GetLastWriteTimeUtc($westFile)
+    [IO.File]::WriteAllText($westFile, 'new')
+    [IO.File]::WriteAllText($eastFile, 'old')
+    [IO.File]::SetLastWriteTimeUtc($westFile, $baselineTime)
+    [IO.File]::SetLastWriteTimeUtc($eastFile, $baselineTime)
+    foreach ($index in 0..65) {
+        [IO.File]::Delete((Join-Path $eastRoot ('deployment/extra-{0:00}.txt' -f $index)))
+    }
+
+    $filter = Wait-Until 'restore the complete roster filter' { Find-Element 'Host filter' $edit -Visible }
+    $filter.GetCurrentPattern($valuePattern).SetValue('')
+    $null = Wait-Until 'both hosts are shown again' {
+        $roster = (Control (@('get-ssh-group-roster') + $argsForGroup)).roster
+        $roster.counts.checked -eq 1 -and $roster.counts.ready_checked_shown -eq 1
+    }
+    Invoke-Button (Wait-Until 'select both shown hosts' { Find-Element 'Select shown' $button -Visible })
+    $null = Wait-Until 'both original hosts are checked and shown' {
+        $roster = (Control (@('get-ssh-group-roster') + $argsForGroup)).roster
+        $roster.counts.ready_checked_shown -eq 2
+    }
+    Invoke-Button (Get-NativeMenuAction 'Roster actions' "Check deployments$ellipsis")
+    Invoke-Button (Get-NativeMenuAction 'Deployment settings' "Load settings$ellipsis")
+    $dialog = Wait-OwnedDialog 'Open deployment check settings'
+    Enter-OpenDialogPath $dialog $cliSettings
+    $null = Wait-Until 'load settings for the live regression' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $invalidEarlier = Join-Path $State 'invalid earlier deployment.zip'
+    [IO.File]::WriteAllText($invalidEarlier, 'not a ZIP')
+    $invalidDestination = Join-Path $State 'should not capture deployment.zip'
+    $invalidCompare = & $Cli --pid $app.Id @settingsArgs --compare-with $invalidEarlier --evidence-bundle $invalidDestination | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $invalidCompare.ok -or
+        $invalidCompare.error -cnotlike '*Opening the earlier deployment evidence*' -or
+        (Test-Path -LiteralPath $invalidDestination)) {
+        throw 'Invalid earlier evidence should fail before the CLI captures a new bundle'
+    }
+    Choose-EarlierDeployment $invalidEarlier
+    Invoke-Button (Wait-Until 'the reviewed check can validate the selected archive' {
+        $run = Find-Element 'Run deployment check' $button -Visible
+        if ($run -and $run.Current.IsEnabled) { $run }
+    })
+    $null = Wait-Until 'reject invalid earlier evidence without publishing a gate' {
+        ((Get-NativeTextLabels) -like 'Opening the earlier deployment evidence*') -and
+            !(Find-Element 'Review deployment comparison' $button)
+    }
+    [IO.File]::Copy($copiedBundle, $pinnedEarlier, $true)
+    $replacedArgs = @('check-sftp-deployments','--settings',$cliComparisonSettings) + $argsForGroup
+    $replaced = & $Cli --pid $app.Id @replacedArgs --require-no-regressions --evidence-bundle $invalidDestination | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $replaced.ok -or
+        $replaced.error -cnotlike '*Earlier deployment evidence SHA-256 differs from the saved settings*' -or
+        (Test-Path -LiteralPath $invalidDestination)) {
+        throw 'Replacing the saved earlier ZIP with another valid run should stop the CLI gate before capture'
+    }
+    Invoke-Button (Get-NativeMenuAction 'Deployment settings' "Load settings$ellipsis")
+    $dialog = Wait-OwnedDialog 'Open deployment check settings'
+    Enter-OpenDialogPath $dialog $cliComparisonSettings
+    $null = Wait-Until 'load the live comparison settings saved by the CLI' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-EarlierDeployment $pinnedEarlier
+    Invoke-Button (Wait-Until 'attempt the gated check with a replacement ZIP' {
+        $run = Find-Element 'Run deployment check' $button -Visible
+        if ($run -and $run.Current.IsEnabled) { $run }
+    })
+    $null = Wait-Until 'the native gate rejects the replacement without a comparison' {
+        ((Get-NativeTextLabels) -like '*Earlier deployment evidence SHA-256 differs from the saved settings*') -and
+            !(Find-Element 'Review deployment comparison' $button)
+    }
+    [IO.File]::Copy($guiBundle, $pinnedEarlier, $true)
+    Invoke-Button (Wait-Until 'check the latest roster against the earlier run' {
+        $run = Find-Element 'Run deployment check' $button -Visible
+        if ($run -and $run.Current.IsEnabled) { $run }
+    })
+    $liveGate = "Regression gate  Regressed${dot}Verified pairs  2${dot}Regressions  1${dot}Unresolved  0"
+    $null = Wait-Until 'show the live regression without a saved ZIP' {
+        (Find-Element $liveGate) -and !(Find-Element 'Open evidence ZIP' $button)
+    }
+    Invoke-Button (Wait-Until 'open both captured sides from the live comparison' {
+        Find-Element 'Review deployment comparison' $button -Visible
+    })
+    $null = Wait-Until 'identify the two live outcomes and the temporary capture' {
+        (Find-Element "Regressed$dot$($westHost.address)") -and
+            (Find-Element "Recovered$dot$($eastHost.address)") -and
+            (Find-Element "After${dot}Current roster check")
+    }
+    $nativePair = Join-Path $State 'native live comparison.w11deployment'
+    Invoke-Button (Wait-Until 'find the export for the live comparison' {
+        Find-Element "Save comparison bundle$ellipsis" $button -Visible
+    })
+    $dialog = Wait-OwnedDialog 'Save deployment comparison bundle'
+    Enter-OpenDialogPath $dialog $nativePair
+    $null = Wait-Until 'save both sides of the live comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the archive exists after export' {
+        Test-DeploymentFileLabel 'Saved comparison bundle  ' $nativePair
+    }
+    Invoke-Button (Wait-Until 'open the captured current West report' {
+        Find-Element "Open after deployment report for pane $west" $button
+    })
+    $null = Wait-Until 'the current report replays the failing policy' {
+        (Find-Element "Policy exceeded${dot}fleet policy.json") -and
+            (Find-Element "Current folder  $($westHost.address)$dot/deployment")
+    }
+    Invoke-Button (Wait-Until 'close the live comparison from the report' {
+        Find-Element 'Close deployment comparison' $button -Visible
+    })
+    $null = Wait-Until 'the same live result remains after comparison' {
+        !(Find-Element 'Close deployment comparison' $button) -and (Find-Element $liveGate)
+    }
+    Invoke-Button (Wait-Until 'return to the roster after the live check' {
+        Find-Element 'Back to host group' $button -Visible
+    })
     $null = Control @('focus-pane','--pane',"$($initial.id)")
     Wait-Focus $initial.id
     $foreground = [FixtureMessages]::GetForegroundWindow()
@@ -360,27 +547,31 @@ try {
         throw 'Opening the groups changed the active tab, changed Windows focus, or created panes in another window'
     }
 
-    $westRoot = [IO.Path]::GetDirectoryName([IO.File]::ReadAllText((Join-Path $State 'West-gate')))
-    $eastRoot = [IO.Path]::GetDirectoryName([IO.File]::ReadAllText((Join-Path $State 'East-gate')))
-    $westFile = Join-Path $westRoot 'deployment/verify.txt'
-    $eastFile = Join-Path $eastRoot 'deployment/verify.txt'
-    $baselineTime = [IO.File]::GetLastWriteTimeUtc($westFile)
-    [IO.File]::WriteAllText($westFile, 'new')
-    [IO.File]::WriteAllText($eastFile, 'old')
-    [IO.File]::SetLastWriteTimeUtc($westFile, $baselineTime)
-    [IO.File]::SetLastWriteTimeUtc($eastFile, $baselineTime)
-    foreach ($index in 0..65) {
-        [IO.File]::Delete((Join-Path $eastRoot ('deployment/extra-{0:00}.txt' -f $index)))
-    }
     $afterBundle = Join-Path $State 'later deployment.zip'
-    $afterArgs = @('check-sftp-deployments','--settings',$cliSettings,'--window',$owner,
+    $afterArgs = @('check-sftp-deployments','--settings',$cliComparisonSettings,'--window',$owner,
         '--tab',"$($again.tab_id)",'--evidence-bundle',$afterBundle)
-    $after = & $Cli --pid $app.Id @afterArgs | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 2 -or !$after.ok -or ($after.result.targets.check.status -join ',') -cne 'exceeded,passed') {
+    $after = & $Cli --pid $app.Id @afterArgs --require-no-regressions | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$after.ok -or ($after.result.targets.check.status -join ',') -cne 'exceeded,passed' -or
+        $after.result.evidence_bundle -cne $afterBundle -or
+        $after.result.comparison.regression_gate.status -cne 'regressed' -or
+        $after.result.comparison.regression_gate.verified_pairs -ne 2 -or
+        $after.result.comparison.regression_gate.regressions -ne 1) {
         throw 'The later roster should record a West regression and an East recovery'
     }
     $laterWest = ($again.members | Where-Object profile -ceq 'West').pane_id
     $laterEast = ($again.members | Where-Object profile -ceq 'East').pane_id
+    $partialFolder = Join-Path $State 'partial live reports'
+    $null = [IO.Directory]::CreateDirectory($partialFolder)
+    $partialArgs = @('check-sftp-deployments','--settings',$cliSettings,'--current-pane',"$laterEast",
+        '--compare-with',$guiBundle,'--require-no-regressions','--report-directory',$partialFolder)
+    $partialLive = & $Cli --pid $app.Id @partialArgs | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or !$partialLive.ok -or $partialLive.result.status -cne 'passed' -or
+        $partialLive.result.comparison.regression_gate.status -cne 'inconclusive' -or
+        $partialLive.result.comparison.regression_gate.unresolved_entries -ne 1 -or
+        !(Test-Path -LiteralPath $partialLive.result.targets[0].report_path) -or
+        $partialLive.result.evidence_bundle) {
+        throw 'An incomplete live comparison should exit 1 and retain the explicit per-host report'
+    }
     foreach ($member in @($opened.members) + @($again.members)) {
         $pane = $sessions | Where-Object id -eq $member.pane_id
         if ($pane.tab_id -ne $member.tab_id -or $pane.label -cne $member.profile) {
@@ -392,10 +583,16 @@ try {
         $remaining = @((Control @('list')).sessions)
         $remaining.Count -eq 1 -and $remaining[0].id -eq $initial.id
     }
+    $packedLive = & $Cli compare-sftp-deployment-evidence --archive $nativePair --require-no-regressions | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or $packedLive.regression_gate.status -cne 'regressed' -or
+        @($packedLive.rows | Where-Object change -ceq 'recovered').Count -ne 1) {
+        throw 'The archive saved from a live comparison should reproduce the gate after leaving the roster'
+    }
     $comparison = & $Cli compare-sftp-deployment-evidence $copiedBundle $afterBundle --changes-only | ConvertFrom-Json
     $regressed = $comparison.rows | Where-Object change -ceq 'regressed'
     $recovered = $comparison.rows | Where-Object change -ceq 'recovered'
-    if ($LASTEXITCODE -ne 0 -or $comparison.baseline_match -cne 'same' -or $comparison.policy_match -cne 'same' -or
+    if ($LASTEXITCODE -ne 0 -or $null -ne $comparison.regression_gate -or
+        $comparison.baseline_match -cne 'same' -or $comparison.policy_match -cne 'same' -or
         @($comparison.rows).Count -ne 2 -or $regressed.ssh_destination -cne $westHost.address -or
         $regressed.before[0].pane -ne $west -or $regressed.after[0].pane -ne $laterWest -or
         $recovered.ssh_destination -cne $eastHost.address -or
@@ -407,6 +604,23 @@ try {
     if ($LASTEXITCODE -ne 0 -or !($comparisonText -like "Regressed*$($westHost.address)*") -or
         !($comparisonText -like "Recovered*$($eastHost.address)*")) {
         throw 'The text report should identify West and East by their recorded destinations'
+    }
+    $gatePath = Join-Path $State 'deployment regression gate.json'
+    $gateReply = & $Cli compare-sftp-deployment-evidence $copiedBundle $afterBundle --require-no-regressions --output-file $gatePath | ConvertFrom-Json
+    $gateExit = $LASTEXITCODE
+    $gate = ([IO.File]::ReadAllText($gatePath) | ConvertFrom-Json).regression_gate
+    if ($gateExit -ne 2 -or !$gateReply.ok -or $gate.status -cne 'regressed' -or
+        $gate.verified_pairs -ne 2 -or $gate.regressions -ne 1 -or $gate.unresolved_entries -ne 1) {
+        throw 'A confirmed regression should exit 2 and still write the full report, including unresolved entries'
+    }
+    $incomplete = & $Cli compare-sftp-deployment-evidence $copiedBundle $guiBundle --changes-only --require-no-regressions --format text
+    if ($LASTEXITCODE -ne 1 -or !($incomplete -like 'Regression gate  Inconclusive*Unresolved  1')) {
+        throw 'An unidentified pane should leave the comparison gate inconclusive with its output intact'
+    }
+    $passing = & $Cli compare-sftp-deployment-evidence $guiBundle $guiBundle --changes-only --require-no-regressions | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $passing.regression_gate.status -cne 'passed' -or
+        $passing.regression_gate.verified_pairs -ne 2 -or $passing.rows.Count -ne 0) {
+        throw 'Hiding unchanged results should leave their verified pairs in a passing gate'
     }
     Wait-Focus $initial.id
     Run-Palette "Open deployment evidence$ellipsis"
@@ -455,6 +669,7 @@ try {
             (Find-Element "Recovered$dot$($eastHost.address)") -and
             (Find-Element "Before pane $missingPane${dot}Destination unavailable") -and
             (Find-Element "Baseline archive  Same${dot}Policy criteria  Same") -and
+            (Find-Element "Regression gate  Regressed${dot}Verified pairs  2${dot}Regressions  1${dot}Unresolved  1") -and
             (Find-Element $expectedTime)
     }
     Invoke-Button (Wait-Until 'open the after report for East' {
@@ -495,8 +710,148 @@ try {
         Find-Element 'Close deployment comparison' $button -Visible
     })
     Wait-Focus $initial.id
+    $portableBefore = Join-Path $State 'portable before.zip'
+    $portableAfter = Join-Path $State 'portable after.zip'
+    $portablePair = Join-Path $State 'portable deployment comparison.w11deployment'
+    [IO.File]::Copy($copiedBundle, $portableBefore)
+    [IO.File]::Copy($afterBundle, $portableAfter)
+    $packReply = & $Cli compare-sftp-deployment-evidence $portableBefore $portableAfter --format archive --output-file $portablePair --require-no-regressions | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$packReply.ok -or $packReply.result.path -cne $portablePair) {
+        throw 'The CLI should retain both reports and the confirmed gate exit when packaging'
+    }
+    [IO.File]::Move($portableBefore, ($portableBefore + '.moved'))
+    [IO.File]::Move($portableAfter, ($portableAfter + '.moved'))
+    Run-PaletteAfterDialog "Open deployment comparison bundle$ellipsis"
+    $dialog = Wait-OwnedDialog 'Open deployment comparison bundle'
+    Enter-OpenDialogPath $dialog $portablePair
+    $null = Wait-Until 'open the portable comparison without either input path' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'restore the original before and after labels and outcomes' {
+        (Find-Element "Before${dot}portable before.zip") -and
+            (Find-Element "After${dot}portable after.zip") -and
+            (Find-Element "Regressed$dot$($westHost.address)") -and
+            (Find-Element "Recovered$dot$($eastHost.address)")
+    }
+    Invoke-Button (Wait-Until 'open the bundled after report for East' {
+        Find-Element "Open after deployment report for pane $laterEast" $button
+    })
+    $null = Wait-Until 'the bundled East report reproduces the original result' {
+        (Find-Element "Policy passed${dot}fleet policy.json") -and
+            (Find-Element "Current folder  $($eastHost.address)$dot/deployment")
+    }
+    Invoke-Button (Wait-Until 'close the portable comparison' {
+        Find-Element 'Close deployment comparison' $button -Visible
+    })
+    Wait-Focus $initial.id
+    Run-PaletteAfterDialog 'Diagnostics overview'
+    $historyEvidence = Join-Path $State 'history opened deployment.zip'
+    [IO.File]::Copy($copiedBundle, $historyEvidence)
+    Invoke-Button (Wait-Until 'browse for an evidence ZIP from Diagnostics' {
+        Find-Element "Open saved diagnostic$ellipsis" $button -Visible
+    })
+    $dialog = Wait-OwnedDialog 'Open saved diagnostic'
+    Enter-OpenDialogPath $dialog $historyEvidence
+    $null = Wait-Until 'accept the deployment evidence in the generic chooser' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the generic chooser routes the deployment ZIP to its viewer' {
+        (Find-Element "Pane $missingPane${dot}Could not check") -and
+            (Find-Element 'Close deployment evidence' $button -Visible)
+    }
+    Invoke-Button (Find-Element 'Close deployment evidence' $button -Visible)
+    $recents = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
+    $null = Wait-Until 'the history stores validated files and the before/after pair' {
+        $catalog = [IO.File]::ReadAllText($recents) | ConvertFrom-Json
+        ($catalog.entries | Where-Object { $_.kind -ceq 'deployment-evidence' -and
+            [FixtureDialog]::SameFile($historyEvidence, $_.paths[0]) }) -and
+            ($catalog.entries | Where-Object { $_.kind -ceq 'deployment-comparison-bundle' -and
+                [FixtureDialog]::SameFile($portablePair, $_.paths[0]) }) -and
+            ($catalog.comparisons | Where-Object { $_.kind -ceq 'deployment-evidence' -and
+                [FixtureDialog]::SameFile($copiedBundle, $_.sides[0][0]) -and
+                [FixtureDialog]::SameFile($afterBundle, $_.sides[1][0]) })
+    }
+    $pairName = [IO.Path]::GetFileName($portablePair)
+    $pinScroll = @{ scroll = $null }
+    Invoke-Button (Get-NativeMenuAction "File actions for $pairName" 'Pin' -Reveal {
+        $trigger = Find-Element "File actions for $pairName" $button
+        if ($trigger -and $trigger.Current.IsOffscreen) { Move-NativeControlIntoView $trigger $pinScroll }
+    })
+    $pinnedEntry = Wait-Until 'the bundle is pinned in the saved catalog' {
+        $catalog = [IO.File]::ReadAllText($recents) | ConvertFrom-Json
+        $catalog.entries | Where-Object { $_.pinned -and [FixtureDialog]::SameFile($portablePair, $_.paths[0]) }
+    }
+    $pairCaption = "Deployment evidence${dot}$([IO.Path]::GetFileName($copiedBundle)) $([char]0x2192) $([IO.Path]::GetFileName($afterBundle))"
+    $comparisonScroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until 'open the earlier and later ZIPs from Recent comparisons' {
+        $row = Find-Element "Reopen comparison $pairCaption" $button
+        if ($row -and !$row.Current.IsOffscreen) { return $row }
+        Move-NativeControlIntoView $row $comparisonScroll
+    })
+    try {
+        $null = Wait-Until 'restore the earlier and later order from history' {
+            (Find-Element "Regressed$dot$($westHost.address)") -and (Find-Element "Recovered$dot$($eastHost.address)")
+        }
+    } catch {
+        throw "$_ Review labels $((Get-NativeTextLabels) -join ' | ')"
+    }
+    Invoke-Button (Find-Element 'Close deployment comparison' $button -Visible)
+    Run-PaletteAfterDialog "Find saved diagnostic$ellipsis"
+    $searchSaved = Wait-PickerEditor 'Search saved diagnostics' 'find the pinned deployment bundle'
+    $searchSaved.GetCurrentPattern($valuePattern).SetValue('pinned .w11deployment$')
+    Invoke-Button (Wait-Until 'show the pinned deployment comparison in the palette' {
+        Find-Element "$pairName    Deployment comparison bundle${dot}Pinned${dot}$($pinnedEntry.paths[0])" $button
+    })
+    $null = Wait-Until 'reopen the verified comparison through the palette' {
+        Find-Element "After${dot}portable after.zip"
+    }
+    Invoke-Button (Find-Element 'Close deployment comparison' $button -Visible)
+    Run-PaletteAfterDialog 'Diagnostics overview'
+    $foregroundBeforeOpen = [FixtureMessages]::GetForegroundWindow()
+    $receipt = Control @('open-diagnostic','--window',$owner,'--kind','deployment-comparison-bundle','--file',$portablePair)
+    if ($receipt.kind -cne 'deployment-comparison-bundle' -or !$receipt.comparison -or $receipt.window_id -ne $owner -or
+        [FixtureMessages]::GetForegroundWindow() -ne $foregroundBeforeOpen) {
+        throw 'The control command must acknowledge the verified bundle in the selected window'
+    }
+    $null = Wait-Until 'show the control-opened bundle' { Find-Element "Before${dot}portable before.zip" }
+    Invoke-Button (Find-Element 'Close deployment comparison' $button -Visible)
+    Run-PaletteAfterDialog 'Diagnostics overview'
+    $comparedReceipt = Control @('open-diagnostic','--window',$owner,'--kind','deployment-evidence',
+        '--file',$copiedBundle,'--compare-with',$afterBundle)
+    if ($comparedReceipt.kind -cne 'deployment-evidence' -or !$comparedReceipt.comparison) {
+        throw 'The control response must identify a verified pair of evidence ZIPs'
+    }
+    $null = Wait-Until 'show the pair opened by the control surface' {
+        Find-Element "Recovered$dot$($eastHost.address)"
+    }
+    Invoke-Button (Find-Element 'Close deployment comparison' $button -Visible)
+    Run-PaletteAfterDialog 'Diagnostics overview'
+    $failure = & $Cli --pid $app.Id open-diagnostic --window $owner --kind deployment-evidence --file $invalidEarlier | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $failure.ok -or $failure.error -cnotlike '*Reading the deployment evidence ZIP*') {
+        throw 'The deployment diagnostic control response must wait for the reader error'
+    }
+    $null = Wait-Until 'verify that the invalid ZIP was not remembered' {
+        $catalog = [IO.File]::ReadAllText($recents) | ConvertFrom-Json
+        !($catalog.entries | Where-Object { [FixtureDialog]::SameFile($invalidEarlier, $_.paths[0]) })
+    }
+    Invoke-Button (Find-Element 'Close deployment evidence' $button -Visible)
+    Close-FixtureApp $app
+    $app = $null
+    $openBundle = @('--profiles',('"' + $profiles + '"'),'--open-deployment-comparison',('"' + $portablePair + '"'))
+    $app = Start-Process -FilePath $Gui -ArgumentList $openBundle -WindowStyle Hidden -PassThru `
+        -RedirectStandardError (Join-Path $State 'deployment-launch.log')
+    $null = $app.Handle
+    $window = Wait-InputWindow
+    $null = Wait-Until 'the launched bundle opens with its verified reports' {
+        Find-Element "After${dot}portable after.zip"
+    }
+    if (@((Control @('list')).sessions).Count -ne 0) {
+        throw 'Opening a deployment bundle directly should leave terminal panes closed'
+    }
+    Invoke-Button (Find-Element 'Close deployment comparison' $button -Visible)
+    $closed = $app.WaitForExit(15000)
+    if (!$closed -or ($null -ne $app.ExitCode -and $app.ExitCode -ne 0)) {
+        $launchLog = [IO.File]::ReadAllText((Join-Path $State 'deployment-launch.log'))
+        throw "The standalone deployment window did not close cleanly. Exited=$closed Code=$($app.ExitCode). $launchLog"
+    }
 } catch {
     throw "$($_.Exception.Message)`n$($_.ScriptStackTrace)"
 } finally {
-    Close-FixtureApp $app
+    if ($app) { Close-FixtureApp $app }
 }

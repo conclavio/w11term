@@ -29,6 +29,13 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             cpu_profile::compare_files,
         ));
     }
+    if verb == deployment_evidence::COMPARE_VERB {
+        return Some(run_command(
+            args,
+            deployment_evidence::COMPARE_HELP,
+            deployment_evidence::compare,
+        ));
+    }
     if verb == cpu_profile::COMPARE_SYMBOLS_VERB {
         return Some(run_command(
             args,
@@ -153,10 +160,6 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         deployment_evidence::EXTRACT_VERB => (
             deployment_evidence::EXTRACT_HELP,
             deployment_evidence::extract,
-        ),
-        deployment_evidence::COMPARE_VERB => (
-            deployment_evidence::COMPARE_HELP,
-            deployment_evidence::compare,
         ),
         dotfiles::VERB => (dotfiles::HELP, dotfiles::save),
         dotfiles::INSPECT_VERB => (dotfiles::INSPECT_HELP, dotfiles::inspect),

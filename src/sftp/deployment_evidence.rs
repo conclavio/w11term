@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     fs::File,
-    io::{self, BufReader, Read, Write},
+    io::{self, BufReader, Read, Seek, Write},
     num::NonZeroU64,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -30,6 +30,7 @@ const MANIFEST_LIMIT: u64 = 512 * 1024;
 const ZIP_LIMIT: u64 = DEPLOYMENT_TARGET_LIMIT as u64 * REPORT_LIMIT.bytes + 16 * 1024 * 1024;
 
 pub mod compare;
+pub use compare::EarlierEvidence;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -244,6 +245,69 @@ pub struct Export {
     destination: PathBuf,
 }
 
+/// Builds a published or transient ZIP from the reports produced by one batch.
+pub struct BatchArchive {
+    export: Export,
+    report_directory: Option<PathBuf>,
+    temporary: Option<tempfile::TempDir>,
+}
+
+impl BatchArchive {
+    pub fn new(destination: Option<PathBuf>, report_directory: Option<PathBuf>) -> Result<Self> {
+        ensure!(
+            destination.is_none() || report_directory.is_none(),
+            "Choose a ZIP or a report directory"
+        );
+        let (destination, temporary) = match destination {
+            Some(destination) => (destination, None),
+            None => {
+                let directory = tempfile::Builder::new()
+                    .prefix("w11term-deployment-comparison-")
+                    .tempdir()
+                    .context("Creating temporary deployment comparison storage")?;
+                (directory.path().join("current.zip"), Some(directory))
+            }
+        };
+        Ok(Self {
+            export: Export::new(destination)?,
+            report_directory,
+            temporary,
+        })
+    }
+
+    pub fn directory(&self) -> &Path {
+        self.report_directory
+            .as_deref()
+            .unwrap_or_else(|| self.export.directory())
+    }
+
+    pub fn published_path(&self) -> Option<&Path> {
+        self.temporary.is_none().then(|| self.export.destination())
+    }
+
+    pub fn private_reports(&self) -> bool {
+        self.report_directory.is_none()
+    }
+
+    pub fn redact_staging_path(&self, error: &str) -> String {
+        self.export.redact_staging_path(error)
+    }
+
+    pub fn publish(&self, result: &serde_json::Value, cancel: &TransferCancel) -> Result<()> {
+        self.export.publish_from(result, self.directory(), cancel)
+    }
+
+    pub fn compare(
+        self,
+        earlier: compare::EarlierRun,
+        cancel: &TransferCancel,
+    ) -> Result<compare::OpenedComparison> {
+        let mut opened = earlier.compare_with(self.export.destination(), cancel)?;
+        opened.keep_temporary(self.temporary);
+        Ok(opened)
+    }
+}
+
 impl Export {
     pub fn new(destination: PathBuf) -> Result<Self> {
         crate::ssh::triage::diagnostic_destination(&destination, "deployment evidence ZIP")?;
@@ -271,11 +335,30 @@ impl Export {
 
     /// Publish the exact reports written to this run's staging directory.
     pub fn publish(&self, result: &serde_json::Value, cancel: &TransferCancel) -> Result<()> {
-        ensure_running(cancel)?;
-        self.pack(result, cancel)
+        self.publish_from(result, self.directory(), cancel)
     }
 
-    fn pack(&self, result: &serde_json::Value, cancel: &TransferCancel) -> Result<()> {
+    /// Pack reports written directly to the batch's selected evidence directory.
+    pub fn publish_from(
+        &self,
+        result: &serde_json::Value,
+        report_directory: &Path,
+        cancel: &TransferCancel,
+    ) -> Result<()> {
+        ensure_running(cancel)?;
+        ensure!(
+            report_directory.is_absolute(),
+            "Choose an absolute deployment evidence directory"
+        );
+        self.pack(result, report_directory, cancel)
+    }
+
+    fn pack(
+        &self,
+        result: &serde_json::Value,
+        report_directory: &Path,
+        cancel: &TransferCancel,
+    ) -> Result<()> {
         let batch =
             BatchResult::deserialize(result).context("Reading the deployment batch reply")?;
         ensure!(
@@ -296,6 +379,11 @@ impl Export {
             roster: batch.roster.map(|roster| safe_text(&roster.label)),
             targets: Vec::with_capacity(batch.targets.len()),
         };
+        let redaction = if report_directory == self.directory() {
+            "temporary deployment evidence"
+        } else {
+            "deployment evidence directory"
+        };
         transcript::save_with_before_publish(
             self.destination(),
             false,
@@ -306,12 +394,12 @@ impl Export {
                         .compression_method(CompressionMethod::Deflated);
                     for source in batch.targets {
                         ensure_running(cancel)?;
-                        let mut target = target_from_reply(&source, self)?;
+                        let mut target = target_from_reply(&source, report_directory, redaction)?;
                         if let Some(path) = source.report_path {
                             let name = report_name(target.pane);
                             ensure!(
-                                path == self.directory().join(&name),
-                                "The deployment report for pane {} is outside this run's staging directory",
+                                path == report_directory.join(&name),
+                                "The deployment report for pane {} is outside this run's evidence directory",
                                 target.pane
                             );
                             let report = read_local_bytes(&path, &REPORT_LIMIT)?;
@@ -351,7 +439,11 @@ fn ensure_running(cancel: &TransferCancel) -> Result<()> {
     Ok(())
 }
 
-fn target_from_reply(source: &BatchTarget, export: &Export) -> Result<Target> {
+fn target_from_reply(
+    source: &BatchTarget,
+    report_directory: &Path,
+    redaction: &str,
+) -> Result<Target> {
     if let Some(current) = &source.current {
         ensure!(
             current.pane == source.pane
@@ -378,10 +470,9 @@ fn target_from_reply(source: &BatchTarget, export: &Export) -> Result<Target> {
             status: check.status,
             changed_path_count: check.changed_path_count,
         }),
-        error: source
-            .error
-            .as_deref()
-            .map(|error| safe_text(&export.redact_staging_path(error))),
+        error: source.error.as_deref().map(|error| {
+            safe_text(&error.replace(report_directory.to_string_lossy().as_ref(), redaction))
+        }),
         report: None,
     })
 }
@@ -393,6 +484,26 @@ struct SavedBundle {
 
 impl SavedBundle {
     fn open(path: &Path) -> Result<Self> {
+        let (file, _) = Self::open_file(path)?;
+        Self::read(file)
+    }
+
+    fn open_fingerprinted(
+        path: &Path,
+        expected: Option<&str>,
+        cancel: &TransferCancel,
+    ) -> Result<(Self, String)> {
+        let (mut file, size) = Self::open_file(path)?;
+        let sha256 = super::checksum::hash_local_handle(&mut file, size, Some(ZIP_LIMIT), cancel)?;
+        ensure!(
+            expected.is_none_or(|expected| expected == sha256),
+            "Earlier deployment evidence SHA-256 differs from the saved settings"
+        );
+        file.rewind()?;
+        Ok((Self::read(file)?, sha256))
+    }
+
+    fn open_file(path: &Path) -> Result<(File, u64)> {
         let Source::File(file, size) = open_source(path, FILE_READ_DATA, FILE_SHARE_READ)? else {
             anyhow::bail!("Choose a regular deployment evidence ZIP");
         };
@@ -400,6 +511,10 @@ impl SavedBundle {
             size <= ZIP_LIMIT,
             "The deployment evidence ZIP exceeds its size limit"
         );
+        Ok((file, size))
+    }
+
+    fn read(file: File) -> Result<Self> {
         let mut archive =
             ZipArchive::new(BufReader::new(file)).context("Reading the deployment evidence ZIP")?;
         ensure!(
@@ -466,7 +581,7 @@ impl SavedBundle {
 /// Retains the original read-only ZIP handle for a viewer that opens individual reports.
 pub struct OpenedDeploymentEvidence {
     evidence: DeploymentEvidence,
-    archive: Mutex<ZipArchive<BufReader<File>>>,
+    file: Mutex<File>,
 }
 
 impl OpenedDeploymentEvidence {
@@ -479,7 +594,7 @@ impl OpenedDeploymentEvidence {
         bundle.verify_all(Some(cancel))?;
         Ok(Self {
             evidence: bundle.evidence,
-            archive: Mutex::new(bundle.archive),
+            file: Mutex::new(bundle.archive.into_inner().into_inner()),
         })
     }
 
@@ -489,11 +604,20 @@ impl OpenedDeploymentEvidence {
 
     pub fn report(&self, pane: NonZeroU64) -> Result<FolderComparisonReport> {
         let target = self.evidence.target(pane)?;
-        let mut archive = self
-            .archive
+        self.with_file(|file| {
+            let mut archive = ZipArchive::new(BufReader::new(file))
+                .context("Reading the deployment evidence ZIP")?;
+            read_verified_report(&mut archive, &self.evidence, target).map(|(_, report)| report)
+        })
+    }
+
+    fn with_file<T>(&self, read: impl FnOnce(&mut File) -> Result<T>) -> Result<T> {
+        let mut file = self
+            .file
             .lock()
             .map_err(|_| anyhow::anyhow!("The evidence ZIP reader is unavailable"))?;
-        read_verified_report(&mut archive, &self.evidence, target).map(|(_, report)| report)
+        file.rewind()?;
+        read(&mut file)
     }
 }
 
@@ -506,8 +630,8 @@ impl DeploymentEvidence {
     }
 }
 
-fn read_verified_report(
-    archive: &mut ZipArchive<BufReader<File>>,
+fn read_verified_report<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
     evidence: &DeploymentEvidence,
     target: &Target,
 ) -> Result<(Vec<u8>, FolderComparisonReport)> {
@@ -527,12 +651,12 @@ fn read_verified_report(
     Ok((bytes, report))
 }
 
-fn validate_entry<'a>(
-    archive: &'a mut ZipArchive<BufReader<File>>,
+fn validate_entry<'a, R: Read + Seek>(
+    archive: &'a mut ZipArchive<R>,
     name: &str,
     limit: u64,
     expected: Option<u64>,
-) -> Result<zip::read::ZipFile<'a, BufReader<File>>> {
+) -> Result<zip::read::ZipFile<'a, R>> {
     let entry = archive
         .by_name(name)
         .with_context(|| format!("Opening {name}"))?;
@@ -547,8 +671,8 @@ fn validate_entry<'a>(
     Ok(entry)
 }
 
-fn read_entry(
-    archive: &mut ZipArchive<BufReader<File>>,
+fn read_entry<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
     name: &str,
     limit: u64,
     expected: Option<u64>,
@@ -570,6 +694,18 @@ pub fn summarize(path: &Path) -> Result<DeploymentEvidence> {
     let mut bundle = SavedBundle::open(path)?;
     bundle.verify_all(None)?;
     Ok(bundle.evidence)
+}
+
+/// Identify an evidence ZIP by its manifest format before opening its reports.
+pub fn has_format(path: &Path) -> bool {
+    let inspect = || -> Result<bool> {
+        let (file, _) = SavedBundle::open_file(path)?;
+        let mut archive = ZipArchive::new(BufReader::new(file))?;
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&read_entry(&mut archive, MANIFEST, MANIFEST_LIMIT, None)?)?;
+        Ok(manifest["format"].as_str() == Some(FORMAT))
+    };
+    inspect().unwrap_or(false)
 }
 
 /// Verify and publish one pane's original report. No archive entry supplies a local path.

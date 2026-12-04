@@ -613,11 +613,21 @@ Use `check-sftp-deployment` to evaluate a policy against an open SSH pane and a 
 
 In an SSH host group, check the hosts you want to verify and choose **Roster actions → Check deployments…**. Enter the shared absolute SFTP folder path, choose a saved baseline and policy, then select **Run deployment check**. The review lists the checked hosts shown by the roster in its current sort order and pins their SSH connections. Each host reports its own outcome. Use **Review findings** on a host to see its policy threshold, digest checks, and up to 64 findings from that run. Under **Evidence output**, choose a folder for individual `pane-ID.json` reports or choose a ZIP for the whole run. The results offer **Open evidence ZIP** after the archive is saved. [Scripted batch checks](CONTROL.md#check-several-sftp-deployments)
 
-In that review, use **Deployment settings → Save settings…** to reuse the baseline, policy, remote folder, and timeout. **Load settings…** fills a fresh review so you can confirm the current hosts and choose an evidence destination before running. The same files work with the CLI. [Reusable deployment settings](CONTROL.md#reuse-deployment-check-settings)
+In that review, use **Deployment settings → Save settings…** to reuse the baseline, policy, remote folder, timeout, and any selected earlier evidence ZIP. The app and CLI check the earlier ZIP's saved SHA-256 before scanning hosts. **Load settings…** fills a fresh review so you can confirm the current hosts and choose an evidence destination before running. [Reusable deployment settings](CONTROL.md#reuse-deployment-check-settings)
+
+Use **Evidence output → Choose earlier deployment ZIP…** to compare each new check in the current roster review with that earlier run. The results show the regression gate and open the reports from both captures, including when you run without an evidence destination. [Compare a live roster check](CONTROL.md#compare-a-live-roster-check)
+
+Scripts can add `--compare-with EARLIER_ZIP --require-no-regressions` to `check-sftp-deployments` to scan and compare in one command. The JSON reply includes both the current policy outcome and the regression gate. [Live deployment gate](CONTROL.md#compare-a-live-roster-check)
 
 For a portable record of a CLI batch, use `check-sftp-deployments --evidence-bundle` to save the target outcomes and their comparison reports in one ZIP. Choose **Open deployment evidence…** in the command palette to verify the ZIP and review its reports offline. The run time appears in Windows local time. Scripts can verify the same ZIP with `summarize-sftp-deployment-evidence`. [Portable deployment evidence](CONTROL.md#share-deployment-batch-evidence)
 
 Choose **Compare deployment evidence…** in the command palette to review two saved ZIPs side by side and open either run's captured reports. Scripts can run the same comparison with `compare-sftp-deployment-evidence BEFORE_ZIP AFTER_ZIP --changes-only --format text`. The comparison pairs exact SSH destinations and folders across pane IDs and checks that the baseline and policy match before classifying regressions or recoveries. [Compare saved deployment runs](CONTROL.md#compare-saved-deployment-runs)
+
+Add `--require-no-regressions` in scripts to require complete paired evidence and stop a rollout on a newly exceeded policy. The app shows the same result, and the CLI still writes the comparison report when the gate fails. [Deployment regression gate](CONTROL.md#compare-saved-deployment-runs)
+
+Use **Save comparison bundle…** to share both deployment runs as one `.w11deployment` file. Open it from the command palette or with the CLI to review the captured reports after the original ZIPs have moved. [Portable deployment comparisons](CONTROL.md#share-a-deployment-comparison-bundle)
+
+**Diagnostics overview** remembers verified deployment files and the original ZIPs in recent comparisons. Pin a file to keep it handy or reopen it with **Find saved diagnostic…**. [Deployment evidence in Diagnostics](CONTROL.md#reopen-deployment-evidence-from-diagnostics)
 
 Use `save-sftp-folder-reference` to retain a known-good remote inventory with selected SHA-256 digests. Compare a deployment against the archive with `compare-sftp-folders --reference-file` or open it in Files and choose **Verify SHA-256** on a paired file. [Saved deployment baselines](CONTROL.md#compare-against-a-saved-sftp-folder-baseline)
 

@@ -1,6 +1,8 @@
 use super::*;
 use std::{collections::BTreeMap, io::Write};
 
+pub mod archive;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Match {
@@ -112,6 +114,70 @@ pub struct Unidentified {
     pub after: Vec<Observation>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateStatus {
+    Passed,
+    Regressed,
+    Inconclusive,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct RegressionGate {
+    pub status: GateStatus,
+    pub verified_pairs: usize,
+    pub regressions: usize,
+    pub unresolved_entries: usize,
+}
+
+impl RegressionGate {
+    fn evaluate(rows: &[Row], unidentified: &Unidentified) -> Self {
+        let verified_pairs = rows
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row.change,
+                    Change::Unchanged | Change::Changed | Change::Regressed | Change::Recovered
+                )
+            })
+            .count();
+        let regressions = rows
+            .iter()
+            .filter(|row| row.change == Change::Regressed)
+            .count();
+        let unresolved_entries =
+            rows.len() - verified_pairs + unidentified.before.len() + unidentified.after.len();
+        let status = if regressions > 0 {
+            GateStatus::Regressed
+        } else if unresolved_entries > 0 || verified_pairs == 0 {
+            GateStatus::Inconclusive
+        } else {
+            GateStatus::Passed
+        };
+        Self {
+            status,
+            verified_pairs,
+            regressions,
+            unresolved_entries,
+        }
+    }
+}
+
+impl std::fmt::Display for RegressionGate {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let status = match self.status {
+            GateStatus::Passed => "Passed",
+            GateStatus::Regressed => "Regressed",
+            GateStatus::Inconclusive => "Inconclusive",
+        };
+        write!(
+            out,
+            "Regression gate  {status} · Verified pairs  {} · Regressions  {} · Unresolved  {}",
+            self.verified_pairs, self.regressions, self.unresolved_entries,
+        )
+    }
+}
+
 #[derive(Serialize)]
 pub struct Comparison {
     format: &'static str,
@@ -122,6 +188,8 @@ pub struct Comparison {
     pub after: Run,
     pub rows: Vec<Row>,
     pub unidentified: Unidentified,
+    #[serde(skip)]
+    pub regression_gate: RegressionGate,
 }
 
 type PairedTargets<'a> = [Vec<&'a Target>; 2];
@@ -139,7 +207,10 @@ struct VerifiedArchive {
 
 impl VerifiedArchive {
     fn open(path: &Path, cancel: Option<&TransferCancel>) -> Result<Self> {
-        let mut bundle = SavedBundle::open(path)?;
+        Self::verify(SavedBundle::open(path)?, cancel)
+    }
+
+    fn verify(mut bundle: SavedBundle, cancel: Option<&TransferCancel>) -> Result<Self> {
         let mut check_fingerprints = BTreeMap::new();
         let criteria = bundle.verify_all_with(cancel, |target, report| {
             let policy = report
@@ -163,9 +234,17 @@ impl VerifiedArchive {
     fn into_source(self) -> OpenedDeploymentEvidence {
         OpenedDeploymentEvidence {
             evidence: self.run.evidence,
-            archive: Mutex::new(self.reader),
+            file: Mutex::new(self.reader.into_inner().into_inner()),
         }
     }
+}
+
+fn open_archive(path: &Path, cancel: Option<&TransferCancel>) -> Result<VerifiedArchive> {
+    ensure!(
+        !cancel.is_some_and(TransferCancel::is_cancelled),
+        "Stopped comparing deployment evidence"
+    );
+    VerifiedArchive::open(path, cancel)
 }
 
 fn open_pair(
@@ -173,16 +252,9 @@ fn open_pair(
     after: &Path,
     cancel: Option<&TransferCancel>,
 ) -> Result<[VerifiedArchive; 2]> {
-    let open = |path: &Path| {
-        ensure!(
-            !cancel.is_some_and(TransferCancel::is_cancelled),
-            "Stopped comparing deployment evidence"
-        );
-        VerifiedArchive::open(path, cancel)
-    };
     Ok([
-        open(before).context("Opening the before deployment run")?,
-        open(after).context("Opening the after deployment run")?,
+        open_archive(before, cancel).context("Opening the before deployment run")?,
+        open_archive(after, cancel).context("Opening the after deployment run")?,
     ])
 }
 
@@ -206,17 +278,89 @@ pub struct OpenedComparison {
     pub comparison: Comparison,
     before: OpenedDeploymentEvidence,
     after: OpenedDeploymentEvidence,
+    // Windows must close the archive handle before its temporary directory can be removed.
+    _temporary: Option<tempfile::TempDir>,
+}
+
+/// A verified earlier run kept open until a new deployment check completes.
+pub struct EarlierRun(VerifiedArchive);
+
+/// A selected earlier archive or a path and digest recorded together in saved settings.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum EarlierEvidence {
+    Pinned { path: PathBuf, sha256: String },
+    Unpinned(PathBuf),
+}
+
+impl EarlierEvidence {
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Pinned { path, .. } | Self::Unpinned(path) => path,
+        }
+    }
+
+    pub(in crate::sftp) fn path_mut(&mut self) -> &mut PathBuf {
+        match self {
+            Self::Pinned { path, .. } | Self::Unpinned(path) => path,
+        }
+    }
+
+    pub(in crate::sftp) fn pin(&self, cancel: &TransferCancel) -> Result<Self> {
+        let expected = match self {
+            Self::Pinned { sha256, .. } => Some(sha256.as_str()),
+            Self::Unpinned(_) => None,
+        };
+        let (mut bundle, sha256) =
+            SavedBundle::open_fingerprinted(self.path(), expected, cancel)
+                .context("Verifying the earlier deployment evidence for settings")?;
+        bundle.verify_all(Some(cancel))?;
+        Ok(Self::Pinned {
+            path: self.path().to_owned(),
+            sha256,
+        })
+    }
+}
+
+impl EarlierRun {
+    pub fn open(input: &EarlierEvidence, cancel: &TransferCancel) -> Result<Self> {
+        let opened = match input {
+            EarlierEvidence::Pinned { path, sha256 } => {
+                SavedBundle::open_fingerprinted(path, Some(sha256), cancel)
+                    .and_then(|(bundle, _)| VerifiedArchive::verify(bundle, Some(cancel)))
+            }
+            EarlierEvidence::Unpinned(path) => open_archive(path, Some(cancel)),
+        };
+        opened
+            .map(Self)
+            .context("Opening the earlier deployment evidence")
+    }
+
+    pub fn compare_with(self, after: &Path, cancel: &TransferCancel) -> Result<OpenedComparison> {
+        let after =
+            open_archive(after, Some(cancel)).context("Opening the new deployment evidence")?;
+        Ok(OpenedComparison::from_archives(self.0, after))
+    }
 }
 
 impl OpenedComparison {
     pub fn open(before: &Path, after: &Path, cancel: &TransferCancel) -> Result<Self> {
         let [before, after] = open_pair(before, after, Some(cancel))?;
+        Ok(Self::from_archives(before, after))
+    }
+
+    fn from_archives(before: VerifiedArchive, after: VerifiedArchive) -> Self {
         let comparison = Comparison::build(&before.run, &after.run, false);
-        Ok(Self {
+        Self {
             comparison,
             before: before.into_source(),
             after: after.into_source(),
-        })
+            _temporary: None,
+        }
+    }
+
+    pub(super) fn keep_temporary(&mut self, directory: Option<tempfile::TempDir>) {
+        self._temporary = directory;
     }
 
     pub fn report(&self, side: Side, pane: NonZeroU64) -> Result<FolderComparisonReport> {
@@ -228,6 +372,10 @@ impl OpenedComparison {
 }
 
 impl Comparison {
+    pub fn retain_changes(&mut self) {
+        self.rows.retain(|row| row.change != Change::Unchanged);
+    }
+
     pub fn open(before: &Path, after: &Path, changes_only: bool) -> Result<Self> {
         let [before, after] = open_pair(before, after, None)?;
         Ok(Self::build(&before.run, &after.run, changes_only))
@@ -255,7 +403,7 @@ impl Comparison {
         }
         let rows = targets
             .into_iter()
-            .filter_map(|((destination, path), [left, right])| {
+            .map(|((destination, path), [left, right])| {
                 let inputs = (baseline_match, policy_match);
                 let fingerprints = (
                     left.first()
@@ -267,19 +415,17 @@ impl Comparison {
                         .map(String::as_str),
                 );
                 let change = compare_row(&left, &right, inputs, fingerprints);
-                if changes_only && change == Change::Unchanged {
-                    return None;
-                }
-                Some(Row {
+                Row {
                     ssh_destination: destination.into(),
                     path: path.into(),
                     change,
                     before: left.into_iter().map(Observation::from).collect(),
                     after: right.into_iter().map(Observation::from).collect(),
-                })
+                }
             })
-            .collect();
-        Self {
+            .collect::<Vec<_>>();
+        let regression_gate = RegressionGate::evaluate(&rows, &unidentified);
+        let mut comparison = Self {
             format: "w11term-sftp-deployment-comparison",
             schema_version: 1,
             baseline_match,
@@ -288,7 +434,12 @@ impl Comparison {
             after: (&after.evidence).into(),
             rows,
             unidentified,
+            regression_gate,
+        };
+        if changes_only {
+            comparison.retain_changes();
         }
+        comparison
     }
 
     pub fn write_text(&self, mut out: impl Write) -> io::Result<()> {
@@ -498,6 +649,15 @@ mod tests {
         );
         assert_eq!(comparison.rows[0].before.len(), 2);
         assert_eq!(comparison.unidentified.before[0].pane.get(), 5);
+        assert_eq!(
+            comparison.regression_gate,
+            RegressionGate {
+                status: GateStatus::Inconclusive,
+                verified_pairs: 1,
+                regressions: 0,
+                unresolved_entries: 4,
+            }
+        );
     }
 
     #[test]
@@ -510,14 +670,55 @@ mod tests {
             .insert(NonZeroU64::new(2).unwrap(), "different findings".into());
         let change = |after: &VerifiedRun| Comparison::build(&before, after, true).rows[0].change;
         assert_eq!(change(&after), Change::Changed);
+        assert_eq!(
+            Comparison::build(&before, &after, true)
+                .regression_gate
+                .status,
+            GateStatus::Passed
+        );
         after.evidence.targets[0].check.as_mut().unwrap().status = Status::Passed;
         assert_eq!(change(&after), Change::Recovered);
         after.evidence.reference.archive_sha256 = None;
         assert_eq!(change(&after), Change::UnverifiedInputs);
+        assert_eq!(
+            Comparison::build(&before, &after, true)
+                .regression_gate
+                .status,
+            GateStatus::Inconclusive
+        );
         after.evidence.reference.archive_sha256 = Some("1".repeat(64));
         assert_eq!(change(&after), Change::DifferentInputs);
         after.evidence.reference.archive_sha256 = before.evidence.reference.archive_sha256.clone();
         after.criteria.as_mut().unwrap().max_changed_paths = 1;
         assert_eq!(change(&after), Change::DifferentInputs);
+        assert_eq!(
+            Comparison::build(&before, &after, true)
+                .regression_gate
+                .status,
+            GateStatus::Inconclusive
+        );
+    }
+
+    #[test]
+    fn regression_gate_counts_hidden_matches_and_reports_regressions_despite_gaps() {
+        let before = run(vec![target(1, Some("ops@server:22"), Status::Passed)]);
+        let same = Comparison::build(&before, &before, true);
+        assert!(same.rows.is_empty());
+        assert_eq!(same.regression_gate.status, GateStatus::Passed);
+        assert_eq!(same.regression_gate.verified_pairs, 1);
+
+        let after = run(vec![
+            target(2, Some("ops@server:22"), Status::Exceeded),
+            target(3, None, Status::Inconclusive),
+        ]);
+        assert_eq!(
+            Comparison::build(&before, &after, true).regression_gate,
+            RegressionGate {
+                status: GateStatus::Regressed,
+                verified_pairs: 1,
+                regressions: 1,
+                unresolved_entries: 1,
+            }
+        );
     }
 }

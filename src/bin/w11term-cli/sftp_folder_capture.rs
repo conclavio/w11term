@@ -1,3 +1,4 @@
+use super::deployment_evidence::BatchOptions;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::BTreeMap,
@@ -7,7 +8,7 @@ use std::{
 };
 use w11term::{
     control::{Request, SftpFolderReference, SftpFolderSelection, SftpRosterSelection},
-    sftp::{DEFAULT_TIMEOUT, DeploymentCheckSettings},
+    sftp::{DEFAULT_TIMEOUT, DeploymentCheckSettings, deployment_evidence::EarlierEvidence},
 };
 
 pub(super) const VERB: &str = "compare-sftp-folders";
@@ -17,7 +18,7 @@ pub(super) const BATCH_VERB: &str = "check-sftp-deployments";
 pub(super) const SAVE_SETTINGS_VERB: &str = "save-sftp-deployment-settings";
 pub(super) const SAVE_SETTINGS_HELP: &str = concat!(
     "w11term-cli save-sftp-deployment-settings --reference-file PATH --policy PATH ",
-    "--current-root REMOTE [--timeout SECONDS] --output-file PATH"
+    "--current-root REMOTE [--timeout SECONDS] [--compare-with EARLIER_ZIP] --output-file PATH"
 );
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] save-sftp-folder-reference --pane ID --root REMOTE --output-file PATH ",
@@ -33,7 +34,8 @@ pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] check-sftp-deployments ",
     "(--settings PATH | --reference-file PATH --policy PATH --current-root REMOTE [--timeout SECONDS]) ",
     "(--current-pane ID[:GENERATION]... | --window ID --tab ID) ",
-    "[--report-directory PATH | --evidence-bundle ZIP]"
+    "[--report-directory PATH | --evidence-bundle ZIP] ",
+    "[--compare-with EARLIER_ZIP] [--require-no-regressions]"
 );
 
 #[derive(Default)]
@@ -41,12 +43,19 @@ struct Arguments {
     options: BTreeMap<String, String>,
     sha256_paths: Vec<String>,
     batch_panes: Vec<(NonZeroU64, Option<NonZeroU64>)>,
+    require_no_regressions: bool,
 }
 
 fn read_arguments(verb: &str, args: impl Iterator<Item = String>) -> Result<Arguments> {
     let mut args = args.peekable();
     let mut parsed = Arguments::default();
     while let Some(flag) = args.next() {
+        if flag == "--require-no-regressions" {
+            ensure!(verb == BATCH_VERB, "Unknown option {flag} for {verb}");
+            ensure!(!parsed.require_no_regressions, "Specify {flag} only once");
+            parsed.require_no_regressions = true;
+            continue;
+        }
         let value = args
             .next_if(|value| !value.is_empty())
             .with_context(|| format!("{flag} requires a value"))?;
@@ -68,6 +77,7 @@ fn read_arguments(verb: &str, args: impl Iterator<Item = String>) -> Result<Argu
             | "--report-file"
             | "--report-directory"
             | "--evidence-bundle"
+            | "--compare-with"
             | "--settings"
             | "--window"
             | "--tab"
@@ -86,15 +96,16 @@ fn read_arguments(verb: &str, args: impl Iterator<Item = String>) -> Result<Argu
 pub(super) fn parse(
     verb: &str,
     args: impl Iterator<Item = String>,
-) -> Result<(Request, Option<PathBuf>)> {
+) -> Result<(Request, BatchOptions)> {
     let Arguments {
         mut options,
         sha256_paths,
         batch_panes,
+        require_no_regressions,
     } = read_arguments(verb, args)?;
     let timeout = timeout(&mut options)?;
     let timeout_seconds = timeout.unwrap_or(DEFAULT_TIMEOUT);
-    let mut evidence_bundle = None;
+    let mut evidence = BatchOptions::default();
     let request = match verb {
         SAVE_VERB => Request::SaveSftpFolderReference {
             source: source(&mut options, "")?,
@@ -123,6 +134,10 @@ pub(super) fn parse(
                 "The policy selects files to verify for {CHECK_VERB}"
             );
             let settings = check_settings(&mut options, timeout)?;
+            ensure!(
+                settings.earlier_evidence.is_none(),
+                "Use check-sftp-deployments with settings that include earlier evidence"
+            );
             Request::CheckSftpDeployment {
                 reference_file: settings.reference_file,
                 policy_file: settings.policy_file,
@@ -144,19 +159,26 @@ pub(super) fn parse(
                 policy_file,
                 current_root: root,
                 timeout_seconds,
+                earlier_evidence,
             } = check_settings(&mut options, timeout)?;
             let report_directory = options
                 .remove("--report-directory")
                 .map(path::absolute)
                 .transpose()?;
-            evidence_bundle = options
+            evidence.bundle = options
                 .remove("--evidence-bundle")
                 .map(path::absolute)
                 .transpose()?;
             ensure!(
-                report_directory.is_none() || evidence_bundle.is_none(),
+                report_directory.is_none() || evidence.bundle.is_none(),
                 "Choose --report-directory or --evidence-bundle"
             );
+            evidence.compare_with = take_earlier_evidence(&mut options)?.or(earlier_evidence);
+            ensure!(
+                !require_no_regressions || evidence.compare_with.is_some(),
+                "--require-no-regressions needs earlier evidence from --compare-with or --settings"
+            );
+            evidence.require_no_regressions = require_no_regressions;
             match (options.remove("--window"), options.remove("--tab")) {
                 (Some(window), Some(tab)) => {
                     ensure!(
@@ -205,7 +227,7 @@ pub(super) fn parse(
         _ => bail!("Unknown SFTP folder command {verb}"),
     };
     require_no_options(&options, verb)?;
-    Ok((request, evidence_bundle))
+    Ok((request, evidence))
 }
 
 pub(super) fn save_settings(args: &[String], stdout: &mut dyn Write) -> Result<()> {
@@ -220,9 +242,10 @@ pub(super) fn save_settings(args: &[String], stdout: &mut dyn Write) -> Result<(
     );
     let output = required_path(&mut options, "--output-file")?;
     let timeout_seconds = timeout(&mut options)?.unwrap_or(DEFAULT_TIMEOUT);
-    let settings = manual_settings(&mut options, timeout_seconds)?;
+    let mut settings = manual_settings(&mut options, timeout_seconds)?;
+    settings.earlier_evidence = take_earlier_evidence(&mut options)?;
     require_no_options(&options, SAVE_SETTINGS_VERB)?;
-    settings.save(&output)?;
+    let _ = settings.save(&output)?;
     serde_json::to_writer_pretty(&mut *stdout, &serde_json::json!({ "file": output }))?;
     writeln!(stdout)?;
     Ok(())
@@ -256,8 +279,19 @@ fn manual_settings(
         current_root: options
             .remove("--current-root")
             .context("Provide --current-root")?,
+        earlier_evidence: None,
         timeout_seconds,
     })
+}
+
+fn take_earlier_evidence(
+    options: &mut BTreeMap<String, String>,
+) -> Result<Option<EarlierEvidence>> {
+    options
+        .remove("--compare-with")
+        .map(|path| path::absolute(path).map(EarlierEvidence::Unpinned))
+        .transpose()
+        .context("Resolving the earlier deployment evidence path")
 }
 
 fn timeout(options: &mut BTreeMap<String, String>) -> Result<Option<u64>> {

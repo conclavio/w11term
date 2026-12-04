@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::file_drawer::folder_report::saved::deployment_compare::Input as DeploymentComparisonInput;
 use std::{cell::RefCell, collections::VecDeque, path::Path};
 use w11term::diagnostic_history::{Artifact, Catalog, Edit, Entry, Kind, SavedComparison, Store};
 pub(super) use w11term::diagnostic_text::{safe_text, ssh_endpoint};
@@ -473,6 +474,8 @@ fn artifact_kind(artifact: &Artifact) -> &'static str {
     match artifact.kind {
         Kind::TriageReport => "Linux triage report",
         Kind::TriageComparisonBundle => "Linux triage comparison",
+        Kind::DeploymentEvidence => "Deployment evidence",
+        Kind::DeploymentComparisonBundle => "Deployment comparison bundle",
         Kind::HealthSnapshot => "SSH Health snapshot",
         Kind::HealthComparison => "SSH Health comparison",
         Kind::HealthHistory => "SSH Health history",
@@ -673,6 +676,9 @@ impl TerminalApp {
         match kind {
             Kind::CpuProfile => self.flame_graph.pending.clone(),
             Kind::TriageReport | Kind::TriageComparisonBundle => self.triage.pending.clone(),
+            Kind::DeploymentEvidence | Kind::DeploymentComparisonBundle => {
+                self.saved_deployment_open_ticket()
+            }
             Kind::HealthSnapshot
             | Kind::HealthComparison
             | Kind::HealthHistory
@@ -929,7 +935,8 @@ impl TerminalApp {
                 ]),
                 ctx,
             ),
-            Kind::TriageReport
+            Kind::DeploymentEvidence
+            | Kind::TriageReport
             | Kind::HealthSnapshot
             | Kind::HealthHistory
             | Kind::HealthOomEvidence
@@ -941,7 +948,8 @@ impl TerminalApp {
                 self.compare_saved_diagnostics(&before.artifact, &after.artifact, ctx);
                 return;
             }
-            Kind::TriageComparisonBundle
+            Kind::DeploymentComparisonBundle
+            | Kind::TriageComparisonBundle
             | Kind::HealthComparison
             | Kind::HealthHistoryComparison
             | Kind::HealthProcessMemoryComparison
@@ -1023,6 +1031,17 @@ impl TerminalApp {
             return;
         }
         match (artifact.kind, artifact.paths.as_slice()) {
+            (Kind::DeploymentEvidence, [path]) => {
+                let started = self.open_deployment_bundle_from_path(path.clone(), ctx);
+                self.note_comparison_busy(started);
+            }
+            (Kind::DeploymentComparisonBundle, [path]) => {
+                let started = self.open_deployment_comparison_input(
+                    DeploymentComparisonInput::Bundle(path.clone()),
+                    ctx,
+                );
+                self.note_comparison_busy(started);
+            }
             (Kind::HealthSnapshot, [path]) => self.open_saved_health_snapshot(path.clone(), ctx),
             (Kind::HealthHistory, [path]) => self.open_saved_health_history(path.clone(), ctx),
             (Kind::HealthOomEvidence, [path]) => self.open_oom_evidence(path.clone(), ctx),
@@ -1121,6 +1140,10 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         let started = match (before.kind, before.paths.as_slice(), after.paths.as_slice()) {
+            (Kind::DeploymentEvidence, [before], [after]) => self.open_deployment_comparison_input(
+                DeploymentComparisonInput::Pair([before.clone(), after.clone()]),
+                ctx,
+            ),
             (Kind::TriageReport, [before], [after]) => {
                 self.compare_saved_triage_reports(before.clone(), after.clone(), ctx)
             }
@@ -1382,6 +1405,8 @@ impl TerminalApp {
             let kind = match comparison.kind {
                 Kind::TriageReport => "Linux triage reports",
                 Kind::TriageComparisonBundle => "Linux triage comparisons",
+                Kind::DeploymentEvidence => "Deployment evidence",
+                Kind::DeploymentComparisonBundle => "Deployment comparison bundles",
                 Kind::HealthSnapshot => "SSH Health snapshots",
                 Kind::HealthComparison => "SSH Health comparisons",
                 Kind::HealthHistory => "SSH Health histories",

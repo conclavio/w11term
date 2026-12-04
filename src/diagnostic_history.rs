@@ -43,6 +43,8 @@ pub enum Kind {
     CpuProfile,
     PacketCapture,
     SyscallTrace,
+    DeploymentEvidence,
+    DeploymentComparisonBundle,
 }
 
 impl Kind {
@@ -50,6 +52,7 @@ impl Kind {
         !matches!(
             self,
             Self::TriageComparisonBundle
+                | Self::DeploymentComparisonBundle
                 | Self::HealthComparison
                 | Self::HealthHistoryComparison
                 | Self::HealthProcessMemoryComparison

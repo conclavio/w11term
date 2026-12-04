@@ -1430,7 +1430,11 @@ w11term-cli save-sftp-deployment-settings --reference-file .\known-good.w11folde
 w11term-cli --pid 12345 check-sftp-deployments --settings .\rollout-settings.json --window 1 --tab 9 --report-directory .\rollout-evidence
 ```
 
-The versioned JSON file resolves relative baseline and policy paths from its own directory. The writer uses relative paths for inputs under that directory and keeps other inputs absolute. Use the SSH group review's **Deployment settings** menu to load or save the same format. Loading fills the review for the currently selected hosts. Choose **Run deployment check** to start.
+The versioned JSON file resolves relative baseline, policy, and earlier evidence paths from its own directory. The writer uses relative paths for inputs under that directory and keeps other inputs absolute. Use the SSH group review's **Deployment settings** menu to load or save the same format. Loading fills the review for the currently selected hosts. Choose **Run deployment check** to start.
+
+Select an earlier ZIP before **Save settings…**, or pass `--compare-with EARLIER_ZIP` to `save-sftp-deployment-settings`. Saving verifies the archive and records its SHA-256 in version 3 settings. The roster and CLI verify that SHA-256 against the same open ZIP they use for comparison before scanning any hosts. If the archive was replaced, restore the original bytes or explicitly choose the new archive and save new settings.
+
+Version 1 covers plain checks. Existing version 2 settings still load by path and gain a SHA-256 when saved again. Use `check-sftp-deployments` with comparison settings, including for a single pane. `--compare-with` on the check selects an earlier ZIP for that invocation. Add `--require-no-regressions` when the comparison should determine the exit code. Keep referenced files with the settings file when moving a review that uses relative paths.
 
 ### Share deployment batch evidence
 
@@ -1446,6 +1450,22 @@ The summary verifies every bundled report's SHA-256 and replays its recorded pol
 
 In the SSH group deployment review, select **Evidence output → Choose evidence ZIP…** before running the check. Once the archive is saved, choose **Open evidence ZIP** in the results. For an existing archive, choose **Open deployment evidence…** in the command palette. The viewer verifies the bundle before showing its target outcomes in the original order and the completion time in your Windows time zone. Open a pane's captured report to see its findings with the recorded policy, then return to the batch summary. The viewer works offline and reads reports directly from the ZIP.
 
+### Compare a live roster check
+
+In **Check deployments**, choose **Evidence output → Choose earlier deployment ZIP…**. The earlier run stays selected for reruns in that review. The check verifies it before scanning the selected SSH hosts. When the check finishes, the roster shows the regression gate alongside the current policy outcome. Use **Review deployment comparison** to see which hosts regressed, recovered, or could not be paired, and open captured reports from either side.
+
+You can keep exporting the current run to a ZIP or folder. Without a ZIP destination, w11term keeps the current comparison evidence in temporary storage for that result. Use **Clear earlier deployment ZIP** to run without comparison.
+
+Run the same comparison from a script in one command.
+
+```powershell
+w11term-cli --pid PID check-sftp-deployments --settings .\fleet.json --window WINDOW --tab TAB --compare-with .\before.zip --require-no-regressions --evidence-bundle .\after.zip
+```
+
+Both the roster and explicit `--current-pane` selectors support `--compare-with EARLIER_ZIP` or an earlier ZIP loaded through `--settings`. The CLI verifies the earlier ZIP before requesting the live scan. The reply includes the current policy status in `result.status` and the full comparison in `result.comparison`. If current evidence could not be packaged or verified, the reply includes `result.comparison_error` and the command exits 1. ZIP and folder output remain optional.
+
+`--require-no-regressions` bases the process exit on the regression gate. Exit 0 requires complete paired evidence and no newly exceeded policy, exit 2 indicates a verified regression, and exit 1 indicates inconclusive or failed verification. A violation present in both runs still appears in the current policy outcome. With `--compare-with` alone, a completed comparison uses the current policy's usual exit code.
+
 ### Compare saved deployment runs
 
 In the command palette, choose **Compare deployment evidence…** and select the before ZIP followed by the after ZIP. The comparison shows each run's completion time in your Windows time zone. **Changes only** hides matching verified results by default. Open a target's report from either run to review its recorded policy and file details offline.
@@ -1457,6 +1477,33 @@ w11term-cli compare-sftp-deployment-evidence .\before.zip .\after.zip --changes-
 The comparison verifies the reports in both ZIPs and pairs targets by the exact recorded SSH destination and SFTP folder. It includes pane IDs from both runs. A passing check that now exceeds the policy is a regression when both runs recorded the same baseline archive SHA-256 and used the same policy criteria. The reverse is a recovery. Reports with different inputs, older ZIPs without a baseline digest, duplicate destinations for the same folder, and incomplete checks have separate outcomes. A pane whose destination was unavailable is listed with its original run.
 
 JSON is the default format. Use `--format text` for a table, `--changes-only` to omit matching verified check results, and `--output-file PATH` to save the comparison to a new file. Both formats report the original run outcomes. The command exits 0 for a successfully verified comparison.
+
+Add `--require-no-regressions` to use the comparison as a rollout gate. The app shows the same gate above the comparison rows. The gate uses all evidence, including rows hidden by **Changes only**. JSON adds a `regression_gate` object with `status`, `verified_pairs`, `regressions`, and `unresolved_entries`. An unresolved entry counts once per unverified, ambiguous, or unmatched destination and folder, plus once per pane with an unknown destination.
+
+| Exit code | Gate result |
+| --- | --- |
+| 0 | `passed`. At least one verified pair, matching baseline and policy, complete target matching, and no transition from policy passed to policy exceeded. An existing violation present in both runs can still pass this regression gate. |
+| 1 | `inconclusive` when a comparison has unresolved evidence and no confirmed regression. Invalid input or a report write failure also exits 1 and prints an error. |
+| 2 | `regressed`. At least one verified target went from passed to exceeded, even if other targets are unresolved. |
+
+The gate writes the requested text or JSON report for all three valid outcomes. Use the report for details about each target and the original policy outcomes.
+
+### Share a deployment comparison bundle
+
+Choose **Save comparison bundle…** in the comparison view to keep both original evidence ZIPs in one `.w11deployment` file. This works for an offline comparison or a live roster check. To reopen it with no SSH connection or source files, choose **Open deployment comparison bundle…** in the command palette. w11term checks both embedded ZIPs against their recorded digests and verifies their captured reports before showing the comparison.
+
+```powershell
+w11term-cli compare-sftp-deployment-evidence .\before.zip .\after.zip --format archive --output-file .\rollout.w11deployment
+w11term-cli compare-sftp-deployment-evidence --archive .\rollout.w11deployment --changes-only --require-no-regressions
+```
+
+Archive output retains all captured evidence and uses a new destination. Use `--changes-only` with JSON or text output when reading the bundle.
+
+### Reopen deployment evidence from Diagnostics
+
+**Recent files** in **Diagnostics overview** remembers reviewed deployment evidence ZIPs and `.w11deployment` bundles. Open or drop either file type in Diagnostics, pin a file from its actions menu, or find it by name with **Find saved diagnostic…**. **Recent comparisons** remembers the Before and After ZIP paths in order. Use **Compare saved diagnostics…** to select two deployment evidence ZIPs, or choose **Use as baseline** and **Compare with baseline** on remembered ZIPs.
+
+To launch the app directly, use `w11term --open-deployment-evidence EVIDENCE_ZIP` or `w11term --open-deployment-comparison BUNDLE`. Use `--compare-with AFTER_ZIP` with the evidence option to open two saved runs. In a running app, use `w11term-cli open-diagnostic --window ID --kind deployment-evidence --file EVIDENCE_ZIP` or choose kind `deployment-comparison-bundle` with the bundle path. The control reply waits for verification and preserves desktop focus.
 
 ### Preview and apply SSH dotfiles
 

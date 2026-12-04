@@ -54,7 +54,7 @@ struct Invocation {
     request: Request,
     success_check: Option<SuccessCheck>,
     wireshark: Option<PathBuf>,
-    evidence_bundle: Option<PathBuf>,
+    deployment_evidence: deployment_evidence::BatchOptions,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -64,6 +64,7 @@ enum SuccessCheck {
     OomEvidence,
     SftpDeployment,
     SftpDeploymentBatch,
+    SftpRegressionGate,
 }
 
 impl Invocation {
@@ -73,18 +74,15 @@ impl Invocation {
             request,
             success_check: None,
             wireshark: None,
-            evidence_bundle: None,
+            deployment_evidence: deployment_evidence::BatchOptions::default(),
         }
     }
 
     async fn call(mut self) -> Result<Reply> {
-        let evidence = self
-            .evidence_bundle
-            .map(|path| deployment_evidence::stage(path, &mut self.request))
-            .transpose()?;
+        let evidence = self.deployment_evidence.stage(&mut self.request)?;
         let mut reply = control::call(self.pid, &self.request).await?;
-        if let Some(export) = evidence {
-            deployment_evidence::finish(export, &mut reply);
+        if let Some(evidence) = evidence {
+            evidence.finish(&mut reply);
         }
         if let Some(executable) = self.wireshark {
             packet_capture::open_in_wireshark(&mut reply, executable);
@@ -207,14 +205,17 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                         && connection_generation.is_none(),
                     "{arg} accepts --pid before the command"
                 );
-                let (request, evidence_bundle) = sftp_folder_capture::parse(&arg, args)?;
+                let (request, evidence) = sftp_folder_capture::parse(&arg, args)?;
                 let mut invocation = Invocation::new(pid, request);
-                invocation.evidence_bundle = evidence_bundle;
                 invocation.success_check = match arg.as_str() {
                     sftp_folder_capture::CHECK_VERB => Some(SuccessCheck::SftpDeployment),
+                    sftp_folder_capture::BATCH_VERB if evidence.require_no_regressions => {
+                        Some(SuccessCheck::SftpRegressionGate)
+                    }
                     sftp_folder_capture::BATCH_VERB => Some(SuccessCheck::SftpDeploymentBatch),
                     _ => None,
                 };
+                invocation.deployment_evidence = evidence;
                 return Ok(invocation);
             }
             log_capture::VERB
@@ -665,6 +666,12 @@ fn cli_exit_code(reply: &Reply, success_check: Option<SuccessCheck>) -> ExitCode
             _ => ExitCode::FAILURE,
         };
     }
+    if success_check == SuccessCheck::SftpRegressionGate {
+        use serde::Deserialize;
+        use w11term::sftp::deployment_evidence::compare::GateStatus;
+        return GateStatus::deserialize(&result["comparison"]["regression_gate"]["status"])
+            .map_or(ExitCode::FAILURE, deployment_evidence::gate_exit_code);
+    }
     if matches!(
         success_check,
         SuccessCheck::SftpDeployment | SuccessCheck::SftpDeploymentBatch
@@ -679,7 +686,9 @@ fn cli_exit_code(reply: &Reply, success_check: Option<SuccessCheck>) -> ExitCode
         return status
             .and_then(|status| Status::deserialize(status).ok())
             .map_or(ExitCode::FAILURE, |status| {
-                if status == Status::Passed && result.get("evidence_bundle_error").is_some() {
+                if result.get("comparison_error").is_some()
+                    || (status == Status::Passed && result.get("evidence_bundle_error").is_some())
+                {
                     ExitCode::FAILURE
                 } else {
                     status.exit_code()
@@ -714,6 +723,48 @@ mod tests {
     fn parse(args: impl IntoIterator<Item = String>) -> Result<(Option<u32>, Request)> {
         let invocation = parse_invocation(args)?;
         Ok((invocation.pid, invocation.request))
+    }
+
+    #[test]
+    fn deployment_batch_gate_requires_an_earlier_archive() {
+        let batch = "check-sftp-deployments --reference-file base.w11folder --policy policy.json --current-root /deploy --current-pane 4";
+        let parse_options = |flags: &str| {
+            parse_invocation(
+                batch
+                    .split_ascii_whitespace()
+                    .chain(flags.split_ascii_whitespace())
+                    .map(str::to_owned),
+            )
+        };
+        let invocation =
+            parse_options("--require-no-regressions --compare-with before.zip").unwrap();
+        assert_eq!(
+            invocation.success_check,
+            Some(SuccessCheck::SftpRegressionGate)
+        );
+        assert!(
+            invocation
+                .deployment_evidence
+                .compare_with
+                .unwrap()
+                .path()
+                .ends_with("before.zip")
+        );
+        assert_eq!(
+            parse_options("--compare-with before.zip")
+                .unwrap()
+                .success_check,
+            Some(SuccessCheck::SftpDeploymentBatch),
+        );
+        for flags in [
+            "--require-no-regressions",
+            "--compare-with",
+            "--compare-with before.zip --compare-with another.zip",
+            "--compare-with before.zip --require-no-regressions --require-no-regressions",
+            "--compare-with before.zip --evidence-bundle output.zip --report-directory reports",
+        ] {
+            assert!(parse_options(flags).is_err(), "{flags}");
+        }
     }
 
     #[test]
