@@ -1,0 +1,358 @@
+use super::report::{Host, Report};
+use crate::{
+    diagnostic_text::{bytes, markdown_literal, safe_text},
+    ssh::Endpoint,
+};
+use anyhow::{Context, Result};
+use chrono::{DateTime, Local};
+use serde::Serialize;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::{self, BufWriter, Write},
+    path::Path,
+};
+
+#[derive(Serialize)]
+pub struct Comparison {
+    kind: &'static str,
+    schema_version: u32,
+    baseline: Check,
+    current: Check,
+    hosts: Vec<HostChange>,
+}
+
+#[derive(Serialize)]
+struct Check {
+    group: String,
+    completed_at: String,
+    #[serde(skip)]
+    local_completed_at: String,
+}
+
+#[derive(Serialize)]
+pub struct HostChange {
+    name: String,
+    endpoint: String,
+    #[serde(flatten)]
+    outcome: Outcome,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum Outcome {
+    Compared {
+        cpu_delta_percent_points: Option<i16>,
+        memory_used_delta_bytes: i128,
+        load_one_minute_delta: f64,
+    },
+    ReadingUnavailable {
+        baseline_error: Option<String>,
+        current_error: Option<String>,
+    },
+    OnlyInCurrent {
+        current_error: Option<String>,
+    },
+    OnlyInBaseline {
+        baseline_error: Option<String>,
+    },
+    AmbiguousEndpoint {
+        baseline_entries: usize,
+        current_entries: usize,
+    },
+}
+
+fn by_endpoint(report: &Report) -> Result<BTreeMap<Endpoint, Vec<&Host>>> {
+    let mut hosts = BTreeMap::<_, Vec<_>>::new();
+    for host in &report.hosts {
+        hosts
+            .entry(host.key().context("Invalid SSH endpoint in group report")?)
+            .or_default()
+            .push(host);
+    }
+    Ok(hosts)
+}
+
+impl Comparison {
+    pub fn open(baseline: &Path, current: &Path) -> Result<Self> {
+        let baseline =
+            Report::load(baseline).context("Loading the baseline group Health report")?;
+        let current = Report::load(current).context("Loading the current group Health report")?;
+        Self::new(&baseline, &current)
+    }
+
+    pub fn new(baseline: &Report, current: &Report) -> Result<Self> {
+        let before = by_endpoint(baseline)?;
+        let after = by_endpoint(current)?;
+        let mut seen = BTreeSet::new();
+        let mut hosts = Vec::new();
+        for host in current.hosts.iter().chain(&baseline.hosts) {
+            let key = host.key().context("Invalid SSH endpoint in group report")?;
+            let old = before.get(&key).map_or(&[][..], Vec::as_slice);
+            let new = after.get(&key).map_or(&[][..], Vec::as_slice);
+            if !seen.insert(key) {
+                continue;
+            }
+            let outcome = match (old, new) {
+                ([old], [new]) => compare_readings(old, new),
+                ([], [new]) => Outcome::OnlyInCurrent {
+                    current_error: new.error.clone(),
+                },
+                ([old], []) => Outcome::OnlyInBaseline {
+                    baseline_error: old.error.clone(),
+                },
+                (old, new) => Outcome::AmbiguousEndpoint {
+                    baseline_entries: old.len(),
+                    current_entries: new.len(),
+                },
+            };
+            hosts.push(HostChange {
+                name: host.name.clone(),
+                endpoint: host.endpoint.clone(),
+                outcome,
+            });
+        }
+        Ok(Self {
+            kind: "w11term-ssh-group-health-comparison",
+            schema_version: 1,
+            baseline: Check::new(baseline)?,
+            current: Check::new(current)?,
+            hosts,
+        })
+    }
+
+    pub fn baseline_caption(&self) -> String {
+        self.baseline.caption("Baseline")
+    }
+
+    pub fn current_caption(&self) -> String {
+        self.current.caption("Current")
+    }
+
+    pub fn hosts(&self) -> &[HostChange] {
+        &self.hosts
+    }
+
+    pub fn write_json(&self, output: impl Write) -> io::Result<()> {
+        let mut output = BufWriter::new(output);
+        serde_json::to_writer_pretty(&mut output, self)?;
+        output.write_all(b"\n")?;
+        output.flush()
+    }
+
+    pub fn write_markdown(&self, mut output: impl Write) -> io::Result<()> {
+        writeln!(output, "# SSH group Health comparison\n")?;
+        writeln!(
+            output,
+            "- {}",
+            markdown_literal(&safe_text(&self.baseline_caption()))
+        )?;
+        writeln!(
+            output,
+            "- {}",
+            markdown_literal(&safe_text(&self.current_caption()))
+        )?;
+        for host in &self.hosts {
+            writeln!(
+                output,
+                "\n## {}\n",
+                markdown_literal(&safe_text(&host.title()))
+            )?;
+            for line in host.detail().lines() {
+                writeln!(output, "- {}", markdown_literal(&safe_text(line)))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Check {
+    fn new(report: &Report) -> Result<Self> {
+        let completed = DateTime::parse_from_rfc3339(&report.completed_at)
+            .context("Invalid SSH group Health completion time")?
+            .with_timezone(&Local);
+        Ok(Self {
+            group: report.group.clone(),
+            completed_at: report.completed_at.clone(),
+            local_completed_at: completed.format("%Y-%m-%d %H:%M:%S %:z").to_string(),
+        })
+    }
+
+    fn caption(&self, label: &str) -> String {
+        format!("{label} · {} · {}", self.group, self.local_completed_at)
+    }
+}
+
+impl HostChange {
+    pub fn title(&self) -> String {
+        format!("{} · {}", self.name, self.endpoint)
+    }
+
+    pub fn detail(&self) -> String {
+        match &self.outcome {
+            Outcome::Compared {
+                cpu_delta_percent_points,
+                memory_used_delta_bytes,
+                load_one_minute_delta,
+            } => {
+                let cpu = cpu_delta_percent_points
+                    .map_or_else(|| "unavailable".into(), |value| format!("{value:+} pp"));
+                let sign = match memory_used_delta_bytes.cmp(&0) {
+                    std::cmp::Ordering::Less => "−",
+                    std::cmp::Ordering::Equal => "",
+                    std::cmp::Ordering::Greater => "+",
+                };
+                let ram = bytes(memory_used_delta_bytes.unsigned_abs() as u64);
+                format!("CPU {cpu} · RAM {sign}{ram} used · 1 min load {load_one_minute_delta:+.2}")
+            }
+            Outcome::ReadingUnavailable {
+                baseline_error,
+                current_error,
+            } => {
+                let baseline = baseline_error.as_deref().unwrap_or("Reading available");
+                let current = current_error.as_deref().unwrap_or("Reading available");
+                format!("Baseline · {baseline}\nCurrent · {current}")
+            }
+            Outcome::OnlyInCurrent { current_error } => {
+                unmatched("Only in current check", current_error.as_deref())
+            }
+            Outcome::OnlyInBaseline { baseline_error } => {
+                unmatched("Only in baseline report", baseline_error.as_deref())
+            }
+            Outcome::AmbiguousEndpoint {
+                baseline_entries,
+                current_entries,
+            } => format!(
+                "Ambiguous endpoint · {baseline_entries} baseline entries · {current_entries} current entries"
+            ),
+        }
+    }
+}
+
+fn unmatched(label: &str, error: Option<&str>) -> String {
+    match error {
+        Some(error) => format!("{label}\n{error}"),
+        None => label.into(),
+    }
+}
+
+fn compare_readings(before: &Host, after: &Host) -> Outcome {
+    let (Some(old), Some(new)) = (&before.reading, &after.reading) else {
+        return Outcome::ReadingUnavailable {
+            baseline_error: before.error.clone(),
+            current_error: after.error.clone(),
+        };
+    };
+    Outcome::Compared {
+        cpu_delta_percent_points: old
+            .cpu_percent
+            .zip(new.cpu_percent)
+            .map(|(old, new)| i16::from(new) - i16::from(old)),
+        memory_used_delta_bytes: i128::from(new.memory_used_bytes)
+            - i128::from(old.memory_used_bytes),
+        load_one_minute_delta: new.load_one_minute - old.load_one_minute,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn host(name: &str, endpoint: &str) -> Value {
+        json!({
+            "name": name,
+            "endpoint": endpoint,
+            "pane_id": 1,
+            "profile": null,
+            "status": "sampled",
+            "reading": {
+                "sampled_at": "2026-01-01T00:00:01.000-08:00",
+                "cpu_percent": 20,
+                "memory_used_bytes": 2048,
+                "memory_total_bytes": 4096,
+                "load_one_minute": 0.5,
+            },
+            "error": null,
+        })
+    }
+
+    fn document(hosts: Vec<Value>) -> Value {
+        json!({
+            "kind": "w11term-ssh-group-health",
+            "schema_version": 1,
+            "group": "Fixture",
+            "started_at": "2026-01-01T00:00:00.000-08:00",
+            "completed_at": "2026-01-01T00:00:02.000-08:00",
+            "sort": "roster",
+            "hosts": hosts,
+        })
+    }
+
+    fn parse(document: &Value) -> Result<Report> {
+        Report::parse(&serde_json::to_vec(document)?)
+    }
+
+    #[test]
+    fn matches_normalized_ssh_endpoints_and_preserves_scope_differences() {
+        let old = parse(&document(vec![
+            host("Old title", "pilot@EXAMPLE.COM:22"),
+            host("Old port", "pilot@host:2222"),
+            host("Different account", "Pilot@case:22"),
+            host("IPv6", "pilot@[2001:0db8::0001]:22"),
+        ]))
+        .unwrap();
+        let mut renamed = host("New title", "pilot@example.com:22");
+        renamed["pane_id"] = json!(42);
+        renamed["reading"]["cpu_percent"] = Value::Null;
+        renamed["reading"]["memory_used_bytes"] = json!(1024);
+        renamed["reading"]["load_one_minute"] = json!(0.25);
+        let new = parse(&document(vec![
+            renamed,
+            host("New port", "pilot@host:22"),
+            host("New account", "pilot@case:22"),
+            host("Same IPv6", "pilot@[2001:db8::1]:22"),
+        ]))
+        .unwrap();
+        let comparison = Comparison::new(&old, &new).unwrap();
+        let rows = comparison.hosts();
+        assert_eq!(rows.len(), 6);
+        assert!(rows[0].name.starts_with("New title"));
+        assert_eq!(
+            rows[0].detail(),
+            "CPU unavailable · RAM −1.0 KiB used · 1 min load -0.25"
+        );
+        assert_eq!(rows[1].detail(), "Only in current check");
+        assert_eq!(rows[2].detail(), "Only in current check");
+        assert!(rows[3].detail().starts_with("CPU +0 pp"));
+        assert_eq!(rows[4].detail(), "Only in baseline report");
+        assert_eq!(rows[5].detail(), "Only in baseline report");
+    }
+
+    #[test]
+    fn duplicate_endpoints_do_not_select_an_arbitrary_reading() {
+        let old = parse(&document(vec![host("One", "pilot@host:22")])).unwrap();
+        let new = parse(&document(vec![
+            host("First", "pilot@host:22"),
+            host("Other pane", "pilot@HOST:22"),
+        ]))
+        .unwrap();
+        let comparison = Comparison::new(&old, &new).unwrap();
+        assert_eq!(comparison.hosts().len(), 1);
+        assert_eq!(
+            comparison.hosts()[0].detail(),
+            "Ambiguous endpoint · 1 baseline entries · 2 current entries"
+        );
+    }
+
+    #[test]
+    fn rejects_unsupported_reports_and_inconsistent_measurements() {
+        let mut saved = document(vec![host("One", "pilot@host:22")]);
+        saved["schema_version"] = json!(2);
+        assert!(format!("{:#}", parse(&saved).err().unwrap()).contains("Expected a version 1"));
+        saved["schema_version"] = json!(1);
+        saved["hosts"][0]["reading"]["memory_used_bytes"] = json!(8192);
+        assert!(
+            format!("{:#}", parse(&saved).err().unwrap()).contains("Invalid CPU, memory, or load")
+        );
+    }
+}

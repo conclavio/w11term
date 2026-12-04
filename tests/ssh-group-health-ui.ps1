@@ -176,6 +176,13 @@ try {
     })
     $baselinePath = Join-Path $State 'earlier-health.json'
     [IO.File]::WriteAllText($baselinePath, ($baseline | ConvertTo-Json -Depth 8))
+    $offlineComparison = & $Cli compare-ssh-group-health $baselinePath $reportPath | ConvertFrom-Json
+    $westChange = $offlineComparison.hosts | Where-Object name -eq 'Fleet West'
+    if ($LASTEXITCODE -ne 0 -or $westChange.status -cne 'compared' -or
+        $westChange.cpu_delta_percent_points -ne 10 -or $westChange.memory_used_delta_bytes -ne 1073741824 -or
+        $westChange.load_one_minute_delta -ne 0.25) {
+        throw 'The offline command did not compare the exported group Health reports'
+    }
     Click $compareReport
     $dialog = Wait-OwnedDialog $baselineTitle
     $null = Wait-Until 'cancel choosing a baseline' { [FixtureDialog]::ClickButton($dialog, 2) }

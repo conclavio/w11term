@@ -238,6 +238,7 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         triage::COMPARE_VERB => (triage::COMPARE_HELP, triage::compare_files),
         triage::SAVE_SETTINGS_VERB => (triage::SAVE_SETTINGS_HELP, triage::save_settings),
         health::COMPARE_VERB => (health::COMPARE_HELP, health::compare_files),
+        health::COMPARE_GROUP_VERB => (health::COMPARE_GROUP_HELP, health::compare_group_files),
         health::COMPARE_HISTORY_VERB => (health::COMPARE_HISTORY_HELP, health::compare_histories),
         health::process_memory::VERB => (
             health::process_memory::HELP,

@@ -2462,6 +2462,17 @@ Add `--compare-with AFTER` to either command to compare two saved SSH logs offli
 
 Use `w11term-cli compare-ssh-health BEFORE AFTER` to compare saved snapshots from the command line. One self-contained comparison file is also accepted as input. The default output is Markdown. Add `--changes-only` to keep just changed readings and coverage changes, or use `--format json` to create a self-contained file for the viewer. Use `--output-file PATH` to save to a new file.
 
+### Compare saved SSH group Health reports
+
+Save each input with **Save Health report…** from a completed SSH group Health check. Run the command with the baseline file first.
+
+```powershell
+w11term-cli compare-ssh-group-health .\before.json .\after.json
+w11term-cli compare-ssh-group-health .\before.json .\after.json --format markdown --output-file .\health-comparison.md
+```
+
+JSON is the default. The versioned comparison lists hosts in the current report's order, followed by baseline-only hosts. For matched readings, it reports `cpu_delta_percent_points`, `memory_used_delta_bytes`, and `load_one_minute_delta` as current minus baseline. A missing CPU measurement produces `null`. Separate statuses identify failed readings, ambiguous endpoints, and hosts present on only one side. Markdown displays completion times in Windows local time. `--output-file` requires a new path and returns it in a JSON reply on success.
+
 The **Memory** section compares saved host swap-in, swap-out, and major page fault rates. **Process major page faults** ranks the measured process groups by the largest rate seen on either side. A group combines the processes with that exact name, with coverage shown for each snapshot. A partial rate is labeled **At least** and the comparison gives a delta only when both scans and matching groups are complete. In a single snapshot, the section ranks measured PIDs.
 
 #### Check saved SSH Health snapshot budgets

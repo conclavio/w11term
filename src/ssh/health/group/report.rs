@@ -1,11 +1,10 @@
-use super::{Order, Row};
-use crate::app::host_groups::address::Endpoint;
+use super::{super::saved::read_bounded, Reading};
+use crate::ssh::Endpoint;
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, FixedOffset, SecondsFormat};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::File,
-    io::{self, BufWriter, Read, Write},
+    io::{self, BufWriter, Write},
     path::Path,
 };
 
@@ -13,19 +12,29 @@ const KIND: &str = "w11term-ssh-group-health";
 const VERSION: u32 = 1;
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
+#[derive(Clone, Copy, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sort {
+    #[default]
+    Roster,
+    Cpu,
+    Memory,
+    Load,
+}
+
 #[derive(Serialize, Deserialize)]
-pub(super) struct Report {
+pub struct Report {
     kind: String,
     schema_version: u32,
     pub(super) group: String,
     started_at: String,
     pub(super) completed_at: String,
-    sort: Order,
+    sort: Sort,
     pub(super) hosts: Vec<Host>,
 }
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Host {
+pub struct Host {
     pane_id: u64,
     pub(super) name: String,
     profile: Option<String>,
@@ -52,11 +61,11 @@ pub(super) struct Sample {
 }
 
 impl Report {
-    pub(super) fn new(
+    pub fn new(
         group: &str,
         started_at: DateTime<FixedOffset>,
         completed_at: DateTime<FixedOffset>,
-        sort: Order,
+        sort: Sort,
         hosts: Vec<Host>,
     ) -> Self {
         Self {
@@ -70,26 +79,19 @@ impl Report {
         }
     }
 
-    pub(super) fn write(&self, file: impl Write) -> io::Result<()> {
+    pub fn write(&self, file: impl Write) -> io::Result<()> {
         let mut file = BufWriter::new(file);
         serde_json::to_writer_pretty(&mut file, self)?;
         file.write_all(b"\n")?;
         file.flush()
     }
 
-    pub(super) fn load(path: &Path) -> Result<Self> {
-        let file = File::open(path).context("Could not open the baseline report")?;
-        ensure!(
-            file.metadata()?.is_file(),
-            "The baseline must be a regular file"
-        );
-        let mut bytes = Vec::new();
-        file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-        ensure!(
-            bytes.len() as u64 <= MAX_BYTES,
-            "SSH group Health report exceeds 8 MiB"
-        );
-        Self::parse(&bytes)
+    pub fn load(path: &Path) -> Result<Self> {
+        Self::parse(&read_bounded(
+            path,
+            MAX_BYTES,
+            "SSH group Health report exceeds 8 MiB",
+        )?)
     }
 
     pub(super) fn parse(bytes: &[u8]) -> Result<Self> {
@@ -111,8 +113,14 @@ impl Report {
 }
 
 impl Host {
-    pub(super) fn capture(row: &Row) -> Option<Self> {
-        let (status, reading, error) = match row.reading.as_ref()? {
+    pub fn new(
+        pane_id: u64,
+        name: &str,
+        profile: Option<&str>,
+        endpoint: &str,
+        result: Result<&Reading, &str>,
+    ) -> Self {
+        let (status, reading, error) = match result {
             Ok(reading) => (
                 Status::Sampled,
                 Some(Sample {
@@ -124,17 +132,17 @@ impl Host {
                 }),
                 None,
             ),
-            Err(error) => (Status::Error, None, Some(error.clone())),
+            Err(error) => (Status::Error, None, Some(error.into())),
         };
-        Some(Self {
-            pane_id: row.pane,
-            name: row.names.label.clone(),
-            profile: row.profile.clone(),
-            endpoint: row.names.address().into(),
+        Self {
+            pane_id,
+            name: name.into(),
+            profile: profile.map(str::to_owned),
+            endpoint: endpoint.into(),
             status,
             reading,
             error,
-        })
+        }
     }
 
     pub(super) fn key(&self) -> Option<Endpoint> {

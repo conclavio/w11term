@@ -3,11 +3,17 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, FixedOffset, Local};
 use w11term::{
     diagnostic_text::bytes,
-    ssh::health::{self, group},
+    ssh::health::{
+        self,
+        group::{
+            self,
+            comparison::Comparison,
+            report::{self, Sort as Order},
+        },
+    },
 };
 
 mod comparison;
-mod report;
 
 pub(super) const MENU_LABEL: &str = "Check SSH Health…";
 const SAVE_LABEL: &str = "Save Health report…";
@@ -20,36 +26,14 @@ pub(super) struct State {
     order: Order,
 }
 
-#[derive(Clone, Copy, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Order {
-    #[default]
-    Roster,
-    Cpu,
-    Memory,
-    Load,
-}
+const ORDERS: [Order; 4] = [Order::Roster, Order::Cpu, Order::Memory, Order::Load];
 
-impl Order {
-    const OPTIONS: [Self; 4] = [Self::Roster, Self::Cpu, Self::Memory, Self::Load];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Roster => "Roster order",
-            Self::Cpu => "Highest CPU",
-            Self::Memory => "Highest RAM utilization",
-            Self::Load => "Highest one-minute load",
-        }
-    }
-
-    fn score(self, row: &Row) -> Option<f64> {
-        let reading = row.reading.as_ref()?.as_ref().ok()?;
-        match self {
-            Self::Roster => None,
-            Self::Cpu => reading.cpu_percent.map(f64::from),
-            Self::Memory => memory_percent(reading),
-            Self::Load => Some(reading.load_one_minute),
-        }
+fn order_label(order: Order) -> &'static str {
+    match order {
+        Order::Roster => "Roster order",
+        Order::Cpu => "Highest CPU",
+        Order::Memory => "Highest RAM utilization",
+        Order::Load => "Highest one-minute load",
     }
 }
 
@@ -65,7 +49,7 @@ struct Check {
     running: Option<oneshot::Sender<()>>,
     status: Option<String>,
     baseline_loading: bool,
-    comparison: Option<Box<comparison::Comparison>>,
+    comparison: Option<Box<Comparison>>,
 }
 
 struct Row {
@@ -84,7 +68,7 @@ pub enum Action {
     Inspect(u64, u64),
     Save(u64),
     Compare(u64),
-    BaselineLoaded(u64, Result<Option<Box<comparison::Comparison>>, String>),
+    BaselineLoaded(u64, Result<Option<Box<Comparison>>, String>),
     CloseComparison(u64),
     Finished(u64, Result<group::Results, String>),
 }
@@ -99,7 +83,7 @@ impl Check {
         if order != Order::Roster {
             // Break ties in roster order and keep missing values below measured ones.
             rows.sort_by(
-                |left, right| match (order.score(right), order.score(left)) {
+                |left, right| match (right.score(order), left.score(order)) {
                     (Some(right), Some(left)) => right.total_cmp(&left),
                     (right, left) => right.is_some().cmp(&left.is_some()),
                 },
@@ -113,7 +97,7 @@ impl Check {
         let hosts = self
             .ordered_rows(order)
             .into_iter()
-            .map(report::Host::capture)
+            .map(Row::capture)
             .collect::<Option<Vec<_>>>()?;
         Some(report::Report::new(
             group,
@@ -154,6 +138,27 @@ impl Check {
 }
 
 impl Row {
+    fn score(&self, order: Order) -> Option<f64> {
+        let reading = self.reading.as_ref()?.as_ref().ok()?;
+        match order {
+            Order::Roster => None,
+            Order::Cpu => reading.cpu_percent.map(f64::from),
+            Order::Memory => memory_percent(reading),
+            Order::Load => Some(reading.load_one_minute),
+        }
+    }
+
+    fn capture(&self) -> Option<report::Host> {
+        let result = self.reading.as_ref()?.as_ref().map_err(String::as_str);
+        Some(report::Host::new(
+            self.pane,
+            &self.names.label,
+            self.profile.as_deref(),
+            self.names.address(),
+            result,
+        ))
+    }
+
     fn caption(&self) -> String {
         match &self.reading {
             None => "Waiting for readings…".into(),
@@ -186,7 +191,7 @@ impl State {
         let check = self.check.as_ref()?;
         let revision = self.revision;
         if let Some(comparison) = &check.comparison {
-            return Some(comparison.view(id, revision, ctx));
+            return Some(comparison::view(comparison, id, revision, ctx));
         }
         let running = check.running.is_some();
         let summary = check.status.clone().unwrap_or_else(|| {
@@ -238,8 +243,8 @@ impl State {
             ComboBox::new()
                 .horizontal_alignment(HorizontalAlignment::Left)
                 .automation_name("Sort Health readings")
-                .items_source(Order::OPTIONS.map(Order::label))
-                .selected_index(Order::OPTIONS.iter().position(|order| *order == self.order))
+                .items_source(ORDERS.map(order_label))
+                .selected_index(ORDERS.iter().position(|order| *order == self.order))
                 .on_selection_changed(ctx.callback(move |index: Option<usize>| {
                     index.map_or(Message::ControlIdle, |index| {
                         message(id, Action::Sort(revision, index))
@@ -315,7 +320,7 @@ impl TerminalApp {
                 if let Some(page) = self.host_group_mut(id)
                     && page.health_check.revision == revision
                     && page.health_check.check.is_some()
-                    && let Some(&order) = Order::OPTIONS.get(index)
+                    && let Some(&order) = ORDERS.get(index)
                 {
                     page.health_check.order = order;
                 }
@@ -432,9 +437,7 @@ impl TerminalApp {
                         return Ok(None);
                     }
                     let baseline = report::Report::load(&selected.path)?;
-                    Ok(Some(Box::new(comparison::Comparison::new(
-                        baseline, current,
-                    )?)))
+                    Ok(Some(Box::new(Comparison::new(&baseline, &current)?)))
                 };
                 message(
                     id,

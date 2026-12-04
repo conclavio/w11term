@@ -3,6 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{io::Write, path::Path, process::ExitCode};
 use w11term::ssh::health::{
     HISTORY_SLOTS,
+    group::comparison::Comparison as GroupComparison,
     memory_activity::Metric as MemoryMetric,
     saved::{Archive, Budget, Document, Metric, Outcome, StorageDirection, history},
 };
@@ -20,6 +21,8 @@ pub(super) mod process_storage_history;
 
 pub(super) const COMPARE_VERB: &str = "compare-ssh-health";
 pub(super) const COMPARE_HELP: &str = "w11term-cli compare-ssh-health (BEFORE AFTER | COMPARISON) [--format markdown|json] [--changes-only] [--output-file PATH]";
+pub(super) const COMPARE_GROUP_VERB: &str = "compare-ssh-group-health";
+pub(super) const COMPARE_GROUP_HELP: &str = "w11term-cli compare-ssh-group-health BEFORE AFTER [--format json|markdown] [--output-file PATH]";
 pub(super) const COMPARE_HISTORY_VERB: &str = "compare-ssh-health-history";
 pub(super) const COMPARE_HISTORY_HELP: &str = "w11term-cli compare-ssh-health-history (BEFORE AFTER | ARCHIVE) [--format json|markdown] [--changes-only | --archive] [--output-file PATH]";
 pub(super) const CHECK_VERB: &str = "check-ssh-health";
@@ -114,6 +117,48 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
             .context("An SSH Health comparison is required")?;
         offline::write_report(stdout, output_file, |dest| archive.write(dest))
     }
+}
+
+pub(super) fn compare_group_files(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let [before, after, flags @ ..] = args else {
+        bail!("Provide two saved SSH group Health reports");
+    };
+    ensure!(
+        [before, after]
+            .iter()
+            .all(|path| !path.is_empty() && !path.starts_with("--")),
+        "Provide two saved SSH group Health reports"
+    );
+    let mut flags = flags.iter().peekable();
+    let mut format = None;
+    let mut output_file = None;
+    while let Some(flag) = flags.next() {
+        let target = match flag.as_str() {
+            "--format" => &mut format,
+            "--output-file" => &mut output_file,
+            _ => bail!("unknown option {flag} for {COMPARE_GROUP_VERB}"),
+        };
+        ensure!(target.is_none(), "specify {flag} only once");
+        *target = Some(
+            flags
+                .next_if(|arg| !arg.is_empty() && !arg.starts_with("--"))
+                .with_context(|| format!("{flag} requires a value"))?
+                .as_str(),
+        );
+    }
+    let markdown = match format {
+        None | Some("json") => false,
+        Some("markdown") => true,
+        Some(_) => bail!("--format requires json or markdown"),
+    };
+    let comparison = GroupComparison::open(Path::new(before), Path::new(after))?;
+    offline::write_report(stdout, output_file, |dest| {
+        if markdown {
+            comparison.write_markdown(dest)
+        } else {
+            comparison.write_json(dest)
+        }
+    })
 }
 
 pub(super) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {

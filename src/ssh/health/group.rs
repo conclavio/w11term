@@ -3,6 +3,9 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, FixedOffset};
 use tokio::{sync::oneshot, task::JoinSet};
 
+pub mod comparison;
+pub mod report;
+
 const MAX_CONCURRENT_HOSTS: usize = 4;
 
 #[derive(Debug)]
