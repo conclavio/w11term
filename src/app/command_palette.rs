@@ -63,11 +63,19 @@ pub(super) enum Search {
     SavedManuals,
     SavedDiagnostics,
     CompareDiagnosticHistory,
+    EarlierDeployment(TabId, u64),
 }
 
 impl Search {
     pub(super) fn is_profiles(self) -> bool {
         matches!(self, Self::Profiles(_))
+    }
+
+    pub(super) fn searches_diagnostics_history(self) -> bool {
+        matches!(
+            self,
+            Self::SavedDiagnostics | Self::CompareDiagnosticHistory | Self::EarlierDeployment(..)
+        )
     }
 
     pub(super) fn supports_search_syntax(self) -> bool {
@@ -83,11 +91,10 @@ impl Search {
                 | Self::SftpFolders(..)
                 | Self::SavedSftpSearches(_)
                 | Self::SavedManuals
-                | Self::SavedDiagnostics
-                | Self::CompareDiagnosticHistory
                 | Self::SavedCommands(_)
                 | Self::Profiles(_)
-        ) || self.fuzzy_search_label().is_some()
+        ) || self.searches_diagnostics_history()
+            || self.fuzzy_search_label().is_some()
     }
 
     pub(super) fn fuzzy_search_label(self) -> Option<&'static str> {
@@ -129,6 +136,7 @@ impl Search {
             Self::SavedManuals => "Search saved manuals",
             Self::SavedDiagnostics => "Search saved diagnostics",
             Self::CompareDiagnosticHistory => "Search diagnostic baseline",
+            Self::EarlierDeployment(..) => "Search earlier deployment ZIPs",
             Self::SavedCommands(_) => "Search saved commands",
             Self::GroupRecent(_) => "Search recent group commands",
             Self::GroupRuns(_) => "Search group runs",
@@ -188,6 +196,8 @@ impl Search {
                 "No saved files to compare"
             }
             Self::CompareDiagnosticHistory => "No matching files to compare",
+            Self::EarlierDeployment(..) if query.trim().is_empty() => "No saved deployment ZIPs",
+            Self::EarlierDeployment(..) => "No matching deployment ZIPs",
             _ => "No matching commands",
         }
     }
@@ -235,6 +245,7 @@ pub enum CommandId {
     OpenHistoryDiagnostic(Arc<w11term::diagnostic_history::Entry>),
     ChooseDiagnosticBaseline(Arc<w11term::diagnostic_history::Entry>),
     CompareHistoryDiagnostics([Arc<w11term::diagnostic_history::Entry>; 2]),
+    UseEarlierDeployment(TabId, u64, Arc<w11term::diagnostic_history::Entry>),
     SelectAll(Option<clipboard_paste::Origin>),
     PaneFind(Option<clipboard_paste::Origin>, Shortcut),
     CopySelection(Option<clipboard_paste::Origin>),
@@ -1316,6 +1327,9 @@ impl TerminalApp {
                 }
                 return;
             }
+            CommandId::UseEarlierDeployment(tab, revision, entry) => {
+                return self.use_earlier_deployment_from_history(tab, revision, &entry.artifact);
+            }
             CommandId::FindSavedCommands(target) => {
                 if self.saved_command_target_ready(target) {
                     self.open_saved_command_library(target, ctx);
@@ -1739,6 +1753,16 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 },
             ],
         ),
+        Search::EarlierDeployment(..) => (
+            "Deployment ZIP search syntax",
+            [
+                "bnr matches blue night rollout by letters in order.",
+                "'pinned' finds pinned entries. .zip$ matches a path ending.",
+                "Use ^blue to match the start of a filename or !draft to exclude a term.",
+                r"Use \ to escape a space or operator, as in blue\ night.",
+                "Enter selects the earlier ZIP. Escape keeps the current selection.",
+            ],
+        ),
         Search::SavedCommands(_) => (
             "Saved command search syntax",
             [
@@ -1919,13 +1943,8 @@ pub(super) fn view(
     };
     let split_details = matches!(
         mode,
-        Search::Windows
-            | Search::Workspaces
-            | Search::SavedManuals
-            | Search::SavedSftpSearches(_)
-            | Search::SavedDiagnostics
-            | Search::CompareDiagnosticHistory
-    );
+        Search::Windows | Search::Workspaces | Search::SavedManuals | Search::SavedSftpSearches(_)
+    ) || mode.searches_diagnostics_history();
     let trimming = if matches!(
         mode,
         Search::Tabs
@@ -1942,9 +1961,8 @@ pub(super) fn view(
             | Search::SftpFolders(..)
             | Search::SavedSftpSearches(_)
             | Search::SavedManuals
-            | Search::SavedDiagnostics
-            | Search::CompareDiagnosticHistory
-    ) {
+    ) || mode.searches_diagnostics_history()
+    {
         TextTrimming::CharacterEllipsis
     } else {
         TextTrimming::None
@@ -1968,6 +1986,7 @@ pub(super) fn view(
             Search::SavedManuals => "saved manual",
             Search::SavedDiagnostics => "saved diagnostic",
             Search::CompareDiagnosticHistory => "diagnostic comparison file",
+            Search::EarlierDeployment(..) => "deployment ZIP",
             Search::SavedCommands(_) => "saved command",
             _ => "command",
         };
@@ -2023,6 +2042,7 @@ pub(super) fn view(
                     Search::SavedManuals => "Close saved manual search",
                     Search::SavedDiagnostics => "Close saved diagnostic search",
                     Search::CompareDiagnosticHistory => "Cancel diagnostic comparison",
+                    Search::EarlierDeployment(..) => "Cancel earlier deployment ZIP search",
                     Search::SavedCommands(_) => "Close saved command search",
                     Search::GroupRecent(_) => "Close recent group command search",
                     _ => "Close command palette",
@@ -2038,7 +2058,8 @@ pub(super) fn view(
         | Search::SavedSftpSearches(_)
         | Search::SavedManuals
         | Search::SavedDiagnostics
-        | Search::CompareDiagnosticHistory => Some(query::Query::names_and_details(query)),
+        | Search::CompareDiagnosticHistory
+        | Search::EarlierDeployment(..) => Some(query::Query::names_and_details(query)),
         _ => None,
     }
     .filter(|query| !query.is_empty());
@@ -2183,12 +2204,9 @@ pub(super) fn view(
                             .or_else(|| picker.saved_sftp_search_error(app))
                             .or_else(|| picker.saved_manual_status())
                             .or_else(|| {
-                                matches!(
-                                    mode,
-                                    Search::SavedDiagnostics | Search::CompareDiagnosticHistory
-                                )
-                                .then(|| app.saved_diagnostic_search_status())
-                                .flatten()
+                                mode.searches_diagnostics_history()
+                                    .then(|| app.saved_diagnostic_search_status())
+                                    .flatten()
                             })
                     })
                     .unwrap_or_else(|| {

@@ -14,10 +14,12 @@ use w11term::{
 
 mod evidence;
 mod findings;
+mod preflight;
 
 pub(super) const MENU_LABEL: &str = "Check deployments…";
 const LOAD_SETTINGS: &str = "Load settings…";
 const SAVE_SETTINGS: &str = "Save settings…";
+const VERIFY_INPUTS: &str = "Verify local inputs";
 
 #[derive(Clone, Copy)]
 pub enum Input {
@@ -71,6 +73,8 @@ pub enum Action {
     Open,
     Pick(u64, Input),
     Picked(u64, Result<Option<PickedInput>, String>),
+    PickEarlierFromHistory(u64),
+    Preflight(u64, preflight::Action),
     Root(u64, String),
     Timeout(u64, String),
     ClearEvidence(u64),
@@ -99,13 +103,13 @@ struct MenuInput {
     id: TabId,
     revision: u64,
     enabled: bool,
-    can_save: bool,
+    has_inputs: bool,
 }
 
 impl PartialEq for MenuInput {
     fn eq(&self, other: &Self) -> bool {
-        (self.id, self.revision, self.enabled, self.can_save)
-            == (other.id, other.revision, other.enabled, other.can_save)
+        (self.id, self.revision, self.enabled, self.has_inputs)
+            == (other.id, other.revision, other.enabled, other.has_inputs)
     }
 }
 
@@ -122,7 +126,7 @@ impl Component for SettingsMenu {
             id,
             revision,
             enabled,
-            can_save,
+            has_inputs,
             ..
         } = *input;
         title_tools::button("Deployment settings")
@@ -136,11 +140,15 @@ impl Component for SettingsMenu {
             .menu(Menu::new(
                 [
                     MenuItem::item("load", LOAD_SETTINGS),
-                    command_menu_item("save", SAVE_SETTINGS, can_save),
+                    command_menu_item("save", SAVE_SETTINGS, has_inputs),
+                    command_menu_item("verify", VERIFY_INPUTS, has_inputs),
                 ],
                 self.0.callback(move |label: String| match label.as_str() {
                     LOAD_SETTINGS => message(id, Action::Pick(revision, Input::LoadSettings)),
                     SAVE_SETTINGS => message(id, Action::Pick(revision, Input::SaveSettings)),
+                    VERIFY_INPUTS => {
+                        message(id, Action::Preflight(revision, preflight::Action::Verify))
+                    }
                     _ => Message::ControlIdle,
                 }),
             ))
@@ -174,6 +182,7 @@ struct Review {
     earlier: Option<EarlierEvidence>,
     picking: bool,
     running: Option<Running>,
+    preflight: preflight::State,
     result: Option<Completed>,
     finding_pane: Option<NonZeroU64>,
     feedback: Option<String>,
@@ -191,6 +200,7 @@ impl Review {
             earlier: None,
             picking: false,
             running: None,
+            preflight: preflight::State::default(),
             result: None,
             finding_pane: None,
             feedback: None,
@@ -198,7 +208,7 @@ impl Review {
     }
 
     fn busy(&self) -> bool {
-        self.picking || self.running.is_some()
+        self.picking || self.running.is_some() || self.preflight.running()
     }
 
     fn valid_root(&self) -> bool {
@@ -243,9 +253,16 @@ impl Review {
         self.feedback = None;
     }
 
+    fn inputs_changed(&mut self) {
+        self.clear_result();
+        self.preflight = preflight::State::default();
+    }
+
     fn apply_picked(&mut self, picked: PickedInput) {
-        if !matches!(picked, PickedInput::Saved(..)) {
-            self.clear_result();
+        match picked {
+            PickedInput::Saved(..) => {}
+            PickedInput::Evidence(_) => self.clear_result(),
+            _ => self.inputs_changed(),
         }
         match picked {
             PickedInput::Baseline(path) => self.baseline = Some(path),
@@ -264,6 +281,9 @@ impl Review {
                     Some("Settings loaded. Review the hosts and inputs before running.".into());
             }
             PickedInput::Saved(path, earlier) => {
+                if self.earlier != earlier {
+                    self.preflight = preflight::State::default();
+                }
                 self.earlier = earlier;
                 self.feedback = Some(format!("Saved settings  {}", path.display()));
             }
@@ -460,7 +480,7 @@ impl State {
                                     id,
                                     revision,
                                     enabled,
-                                    can_save: review.has_inputs(),
+                                    has_inputs: review.has_inputs(),
                                 }),
                             )),
                         Grid::new()
@@ -533,6 +553,7 @@ impl State {
                         } else {
                             text(feedback)
                         },
+                        review.preflight.view(id, revision, ctx),
                         review.result.as_ref().map_or_else(View::empty, |result| {
                             result.evidence_actions(id, revision, ctx)
                         }),
@@ -570,6 +591,18 @@ impl TerminalApp {
                 }
             }
             Action::Pick(revision, input) => self.pick_deployment_input(id, revision, input, ctx),
+            Action::Preflight(revision, action) => {
+                self.handle_deployment_preflight(id, revision, action, ctx);
+            }
+            Action::PickEarlierFromHistory(revision) => {
+                if self.picker.is_none() && self.editable_deployment_review(id, revision).is_some()
+                {
+                    self.open_saved_diagnostics_picker(
+                        command_palette::Search::EarlierDeployment(id, revision),
+                        ctx,
+                    );
+                }
+            }
             Action::Picked(revision, result) => {
                 if let Some(review) = self.deployment_review(id, revision)
                     && review.picking
@@ -588,7 +621,7 @@ impl TerminalApp {
                     && review.root != root
                 {
                     review.root = root;
-                    review.clear_result();
+                    review.inputs_changed();
                 }
             }
             Action::Timeout(revision, timeout) => {
@@ -597,7 +630,7 @@ impl TerminalApp {
                     && review.timeout != timeout
                 {
                     review.timeout = timeout;
-                    review.clear_result();
+                    review.inputs_changed();
                 }
             }
             Action::ClearEvidence(revision) => {
@@ -613,7 +646,7 @@ impl TerminalApp {
                     && !review.busy()
                 {
                     review.earlier = None;
-                    review.clear_result();
+                    review.inputs_changed();
                 }
             }
             Action::Run(revision) => self.run_host_group_deployment(id, revision, ctx),
@@ -711,6 +744,25 @@ impl TerminalApp {
         self.host_group_by_id_mut(id)?
             .deployment
             .review_mut(revision)
+    }
+
+    fn editable_deployment_review(&mut self, id: TabId, revision: u64) -> Option<&mut Review> {
+        if self.tabs.active_id() != Some(id) {
+            return None;
+        }
+        self.deployment_review(id, revision)
+            .filter(|review| !review.busy() && review.finding_pane.is_none())
+    }
+
+    pub(in crate::app) fn apply_earlier_deployment(
+        &mut self,
+        id: TabId,
+        revision: u64,
+        path: PathBuf,
+    ) {
+        if let Some(review) = self.editable_deployment_review(id, revision) {
+            review.apply_picked(PickedInput::EarlierEvidence(path));
+        }
     }
 
     fn pick_deployment_input(

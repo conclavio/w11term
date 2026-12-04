@@ -1,7 +1,7 @@
 //! Portable evidence for a completed batch of SSH deployment checks.
 
 use super::{
-    DEPLOYMENT_TARGET_LIMIT, FolderComparisonReport, TransferCancel,
+    DEPLOYMENT_TARGET_LIMIT, FolderComparisonReport, FolderInventory, TransferCancel,
     folder_check::{Criteria, Status, evaluate},
     folder_comparison::REPORT_LIMIT,
     text_preview::read_local_bytes,
@@ -27,7 +27,8 @@ const FORMAT: &str = "w11term-sftp-deployment-evidence";
 const VERSION: u8 = 1;
 const MANIFEST: &str = "manifest.json";
 const MANIFEST_LIMIT: u64 = 512 * 1024;
-const ZIP_LIMIT: u64 = DEPLOYMENT_TARGET_LIMIT as u64 * REPORT_LIMIT.bytes + 16 * 1024 * 1024;
+pub(super) const ZIP_LIMIT: u64 =
+    DEPLOYMENT_TARGET_LIMIT as u64 * REPORT_LIMIT.bytes + 16 * 1024 * 1024;
 
 pub mod compare;
 pub use compare::EarlierEvidence;
@@ -53,6 +54,24 @@ pub struct Reference {
     saved_unix_seconds: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     archive_sha256: Option<String>,
+}
+
+impl Reference {
+    pub(super) fn from_saved_inventory(
+        inventory: &FolderInventory,
+        archive_sha256: String,
+    ) -> Result<Self> {
+        let source = inventory
+            .saved_source
+            .as_ref()
+            .context("Missing saved folder source")?;
+        Ok(Self {
+            path: inventory.root.clone(),
+            ssh_destination: source.endpoint.clone(),
+            saved_unix_seconds: source.saved_unix_seconds,
+            archive_sha256: Some(archive_sha256),
+        })
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -651,7 +670,7 @@ fn read_verified_report<R: Read + Seek>(
     Ok((bytes, report))
 }
 
-fn validate_entry<'a, R: Read + Seek>(
+pub(super) fn validate_entry<'a, R: Read + Seek>(
     archive: &'a mut ZipArchive<R>,
     name: &str,
     limit: u64,
@@ -671,7 +690,7 @@ fn validate_entry<'a, R: Read + Seek>(
     Ok(entry)
 }
 
-fn read_entry<R: Read + Seek>(
+pub(super) fn read_entry<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     name: &str,
     limit: u64,
@@ -683,6 +702,43 @@ fn read_entry<R: Read + Seek>(
     entry.take(size + 1).read_to_end(&mut output)?;
     ensure!(output.len() as u64 == size, "Unexpected length for {name}");
     Ok(output)
+}
+
+/// Copy one bounded deployment payload and hash the same bytes that were written.
+pub(super) fn copy_hashed(
+    input: impl Read,
+    mut output: impl Write,
+    bytes: u64,
+    limit: u64,
+    cancel: &TransferCancel,
+) -> Result<String> {
+    ensure!(
+        (1..=limit).contains(&bytes),
+        "Invalid deployment input size"
+    );
+    let mut input = input.take(bytes + 1);
+    let mut buffer = [0; 64 * 1024];
+    let mut hasher = Sha256::new();
+    let mut copied = 0;
+    loop {
+        ensure!(!cancel.is_cancelled(), "Stopped copying deployment data");
+        let read = input.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        copied += read as u64;
+        ensure!(
+            copied <= bytes,
+            "Deployment input exceeds its recorded size"
+        );
+        output.write_all(&buffer[..read])?;
+        hasher.update(&buffer[..read]);
+    }
+    ensure!(
+        copied == bytes,
+        "Deployment input is shorter than its recorded size"
+    );
+    Ok(super::digest_hex(hasher))
 }
 
 fn digest(bytes: &[u8]) -> String {

@@ -285,6 +285,13 @@ pub struct OpenedComparison {
 /// A verified earlier run kept open until a new deployment check completes.
 pub struct EarlierRun(VerifiedArchive);
 
+#[derive(Serialize)]
+pub struct EarlierInputVerification {
+    pub baseline_match: Match,
+    pub policy_match: Match,
+    pub eligible_reports: usize,
+}
+
 /// A selected earlier archive or a path and digest recorded together in saved settings.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
@@ -336,6 +343,45 @@ impl EarlierRun {
             .context("Opening the earlier deployment evidence")
     }
 
+    pub(in crate::sftp) fn verify_inputs(
+        &self,
+        reference: &Reference,
+        criteria: &Criteria,
+        current_root: &str,
+    ) -> EarlierInputVerification {
+        let run = &self.0.run;
+        let mut destinations = BTreeMap::new();
+        for target in &run.evidence.targets {
+            if target.path == current_root
+                && let Some(destination) = target.ssh_destination.as_deref()
+                && criteria
+                    .current
+                    .destination
+                    .as_deref()
+                    .is_none_or(|expected| expected == destination)
+            {
+                destinations
+                    .entry(destination)
+                    .and_modify(|has_report| *has_report = false)
+                    .or_insert_with(|| {
+                        target.has_report()
+                            && target
+                                .check
+                                .as_ref()
+                                .is_some_and(|check| check.status != Status::Inconclusive)
+                    });
+            }
+        }
+        EarlierInputVerification {
+            baseline_match: match_baseline(&run.evidence.reference, reference),
+            policy_match: match_criteria(run.criteria.as_ref(), Some(criteria)),
+            eligible_reports: destinations
+                .into_values()
+                .filter(|has_report| *has_report)
+                .count(),
+        }
+    }
+
     pub fn compare_with(self, after: &Path, cancel: &TransferCancel) -> Result<OpenedComparison> {
         let after =
             open_archive(after, Some(cancel)).context("Opening the new deployment evidence")?;
@@ -364,9 +410,13 @@ impl OpenedComparison {
     }
 
     pub fn report(&self, side: Side, pane: NonZeroU64) -> Result<FolderComparisonReport> {
+        self.source(side).report(pane)
+    }
+
+    fn source(&self, side: Side) -> &OpenedDeploymentEvidence {
         match side {
-            Side::Before => self.before.report(pane),
-            Side::After => self.after.report(pane),
+            Side::Before => &self.before,
+            Side::After => &self.after,
         }
     }
 }
@@ -383,11 +433,7 @@ impl Comparison {
 
     fn build(before: &VerifiedRun, after: &VerifiedRun, changes_only: bool) -> Self {
         let baseline_match = match_baseline(&before.evidence.reference, &after.evidence.reference);
-        let policy_match = match before.criteria.as_ref().zip(after.criteria.as_ref()) {
-            Some((before, after)) if before == after => Match::Same,
-            Some(_) => Match::Different,
-            None => Match::Unknown,
-        };
+        let policy_match = match_criteria(before.criteria.as_ref(), after.criteria.as_ref());
         let mut targets = BTreeMap::<(&str, &str), PairedTargets<'_>>::new();
         let mut unidentified = Unidentified::default();
         for (side, run) in [before, after].into_iter().enumerate() {
@@ -534,6 +580,14 @@ fn match_baseline(before: &Reference, after: &Reference) -> Match {
         (Some(before), Some(after)) if before == after => Match::Same,
         (Some(_), Some(_)) => Match::Different,
         _ => Match::Unknown,
+    }
+}
+
+fn match_criteria(before: Option<&Criteria>, after: Option<&Criteria>) -> Match {
+    match before.zip(after) {
+        Some((before, after)) if before == after => Match::Same,
+        Some(_) => Match::Different,
+        None => Match::Unknown,
     }
 }
 

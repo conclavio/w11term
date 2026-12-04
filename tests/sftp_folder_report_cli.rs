@@ -89,6 +89,108 @@ fn sha256_check(current: &str) -> FolderFileCheck {
     }
 }
 
+#[test]
+fn verifies_saved_deployment_settings_offline_and_exits_on_local_findings() {
+    use w11term::sftp::{
+        DeploymentCheckSettings, FolderInventory, FolderOrigin,
+        folder_check::{SourcePolicy, write_policy},
+        write_folder_reference,
+    };
+
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path();
+    let reference_file = root.join("known good.w11folder");
+    let policy_file = root.join("fleet policy.json");
+    let settings = DeploymentCheckSettings {
+        reference_file: reference_file.clone(),
+        policy_file: policy_file.clone(),
+        current_root: "/deployment".into(),
+        earlier_evidence: None,
+        timeout_seconds: 30,
+    };
+    write_folder_reference(
+        fs::File::create(&reference_file).unwrap(),
+        &FolderInventory {
+            root: "/baseline".into(),
+            origin: FolderOrigin::Remote,
+            entries: BTreeMap::new(),
+            saved_source: None,
+            sha256: BTreeMap::new(),
+            inventory_scope: None,
+        },
+        Some("test@reference.example:22".into()),
+    )
+    .unwrap();
+    write_policy(
+        Criteria::default(),
+        &mut fs::File::create(&policy_file).unwrap(),
+    )
+    .unwrap();
+    settings.save(&root.join("settings.json")).unwrap();
+    let run = || {
+        command(root, "verify-sftp-deployment-settings")
+            .arg("settings.json")
+            .output()
+            .unwrap()
+    };
+
+    let ready = run();
+    assert!(ready.status.success(), "{ready:?}");
+    let reply: Value = serde_json::from_slice(&ready.stdout).unwrap();
+    assert_eq!(
+        reply["result"]["options"]["reference_file"],
+        json!(reference_file)
+    );
+    assert_eq!(reply["result"]["check"]["ready"], true);
+    assert_eq!(reply["result"]["check"]["baseline"]["path"], "/baseline");
+    assert_eq!(reply["result"]["check"]["earlier_comparison"], Value::Null);
+
+    write_policy(
+        Criteria {
+            require_matching_sha256: ["verify.txt".into()].into(),
+            reference: SourcePolicy {
+                root: Some("/other".into()),
+                destination: Some("test@elsewhere.example:22".into()),
+            },
+            current: SourcePolicy {
+                root: Some("/other-deployment".into()),
+                destination: Some("test@checked.example:22".into()),
+            },
+            ..Criteria::default()
+        },
+        &mut fs::File::create(&policy_file).unwrap(),
+    )
+    .unwrap();
+    let findings = run();
+    assert_eq!(findings.status.code(), Some(2), "{findings:?}");
+    let reply: Value = serde_json::from_slice(&findings.stdout).unwrap();
+    let check = &reply["result"]["check"];
+    assert_eq!(reply["ok"], true);
+    assert_eq!(check["ready"], false);
+    assert_eq!(check["missing_baseline_sha256"], json!(["verify.txt"]));
+    assert_eq!(
+        check["source_issues"],
+        json!([
+            {"side":"reference", "field":"path", "expected":"/other", "recorded":"/baseline"},
+            {"side":"reference", "field":"ssh_destination", "expected":"test@elsewhere.example:22",
+             "recorded":"test@reference.example:22"},
+            {"side":"current", "field":"path", "expected":"/other-deployment", "recorded":"/deployment"}
+        ])
+    );
+
+    fs::write(reference_file, b"not a baseline").unwrap();
+    let invalid = run();
+    assert_eq!(invalid.status.code(), Some(1), "{invalid:?}");
+    assert!(invalid.stdout.is_empty(), "{invalid:?}");
+    let reply: Value = serde_json::from_slice(&invalid.stderr).unwrap();
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("Invalid saved folder reference")
+    );
+}
+
 fn cli(directory: &Path) -> Command {
     command(directory, "check-sftp-folder-comparison")
 }

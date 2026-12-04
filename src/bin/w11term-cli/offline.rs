@@ -1,7 +1,7 @@
 use super::{
-    command_reference, cpu_profile, deployment_evidence, dotfile_profiles, dotfiles, health, logs,
-    packet_capture, sftp_folder_capture, sftp_folder_check, syscall_capture, tool_bundles, triage,
-    workspace_file,
+    command_reference, cpu_profile, deployment_evidence, diagnostics, dotfile_profiles, dotfiles,
+    health, logs, packet_capture, sftp_folder_capture, sftp_folder_check, syscall_capture,
+    tool_bundles, triage, workspace_file,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -65,6 +65,13 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             args,
             sftp_folder_check::HELP,
             sftp_folder_check::check,
+        ));
+    }
+    if verb == sftp_folder_capture::VERIFY_SETTINGS_VERB {
+        return Some(run_command(
+            args,
+            sftp_folder_capture::VERIFY_SETTINGS_HELP,
+            sftp_folder_capture::verify_settings,
         ));
     }
     if verb == triage::CHECK_VERB {
@@ -145,6 +152,7 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
     }
     let (help, command): (&str, OfflineCommand) = match verb.as_str() {
         command_reference::VERB => (command_reference::HELP, command_reference::lookup),
+        diagnostics::LIST_VERB => (diagnostics::LIST_HELP, diagnostics::list_saved),
         sftp_folder_check::SAVE_POLICY_VERB => (
             sftp_folder_check::SAVE_POLICY_HELP,
             sftp_folder_check::save_policy,
@@ -153,6 +161,14 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             sftp_folder_capture::SAVE_SETTINGS_HELP,
             sftp_folder_capture::save_settings,
         ),
+        sftp_folder_capture::BUNDLE_SETTINGS_VERB => (
+            sftp_folder_capture::BUNDLE_SETTINGS_HELP,
+            sftp_folder_capture::bundle_settings,
+        ),
+        sftp_folder_capture::UNPACK_SETTINGS_VERB => (
+            sftp_folder_capture::UNPACK_SETTINGS_HELP,
+            sftp_folder_capture::unpack_settings,
+        ),
         deployment_evidence::SUMMARY_VERB => (
             deployment_evidence::SUMMARY_HELP,
             deployment_evidence::summarize,
@@ -160,6 +176,10 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         deployment_evidence::EXTRACT_VERB => (
             deployment_evidence::EXTRACT_HELP,
             deployment_evidence::extract,
+        ),
+        deployment_evidence::EXTRACT_RUN_VERB => (
+            deployment_evidence::EXTRACT_RUN_HELP,
+            deployment_evidence::extract_run,
         ),
         dotfiles::VERB => (dotfiles::HELP, dotfiles::save),
         dotfiles::INSPECT_VERB => (dotfiles::INSPECT_HELP, dotfiles::inspect),

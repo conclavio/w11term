@@ -493,8 +493,12 @@ async fn main() -> ExitCode {
         println!("{}", health::process_storage_history::HELP);
         println!("{}", sftp_folder_capture::HELP);
         println!("{}", sftp_folder_capture::SAVE_SETTINGS_HELP);
+        println!("{}", sftp_folder_capture::VERIFY_SETTINGS_HELP);
+        println!("{}", sftp_folder_capture::BUNDLE_SETTINGS_HELP);
+        println!("{}", sftp_folder_capture::UNPACK_SETTINGS_HELP);
         println!("{}", deployment_evidence::SUMMARY_HELP);
         println!("{}", deployment_evidence::EXTRACT_HELP);
+        println!("{}", deployment_evidence::EXTRACT_RUN_HELP);
         println!("{}", deployment_evidence::COMPARE_HELP);
         println!("{}", sftp_folder_check::HELP);
         println!("{}", sftp_folder_check::SAVE_POLICY_HELP);
@@ -539,7 +543,7 @@ async fn main() -> ExitCode {
             syscall_capture::SAVE_SETTINGS_HELP,
             syscall_capture::VERIFY_REPORT_HELP,
         );
-        println!("\n{}", diagnostics::HELP);
+        println!("\n{}\n{}", diagnostics::HELP, diagnostics::LIST_HELP);
         println!("\n{}", command_reference::HELP);
         println!(
             "\n{}\n{}\n{}",

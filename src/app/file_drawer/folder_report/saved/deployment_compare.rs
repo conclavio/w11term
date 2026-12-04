@@ -18,7 +18,7 @@ pub enum Action {
     ChangesOnly(u64, bool),
     Report(u64, Side, NonZeroU64),
     Back(u64),
-    Save(u64),
+    Save(u64, Export),
     Saved(u64, Result<Option<PathBuf>, String>),
 }
 
@@ -26,6 +26,36 @@ pub enum Action {
 pub enum Input {
     Pair([PathBuf; 2]),
     Bundle(PathBuf),
+}
+
+const BEFORE_ZIP: &str = "Save before evidence ZIP…";
+const AFTER_ZIP: &str = "Save after evidence ZIP…";
+
+#[derive(Clone, Copy)]
+pub enum Export {
+    Bundle,
+    Zip(Side),
+}
+
+impl Export {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Bundle => "comparison bundle",
+            Self::Zip(_) => "evidence ZIP",
+        }
+    }
+
+    fn purpose(self) -> file_picker::Purpose {
+        match self {
+            Self::Bundle => file_picker::Purpose::DeploymentComparisonBundle { save: true },
+            Self::Zip(_) => file_picker::Purpose::SaveDeploymentEvidence,
+        }
+    }
+}
+
+struct Saving {
+    export: Export,
+    cancel: TransferCancel,
 }
 
 enum State {
@@ -39,7 +69,7 @@ pub(super) struct Panel {
     state: State,
     changes_only: bool,
     pub(super) report_open: bool,
-    saving: Option<TransferCancel>,
+    saving: Option<Saving>,
     feedback: Option<String>,
 }
 
@@ -75,8 +105,8 @@ impl Drop for Panel {
         if let State::Verifying(cancel) = &self.state {
             cancel.cancel();
         }
-        if let Some(cancel) = &self.saving {
-            cancel.cancel();
+        if let Some(saving) = &self.saving {
+            saving.cancel.cancel();
         }
     }
 }
@@ -141,14 +171,17 @@ impl Panel {
         if rows.is_empty() {
             rows.push(KeyedView::new("empty", text("No changed results")));
         }
+        let can_export = self.saving.is_none();
+        let summarize =
+            |side, name: &str, run: &Run| run_summary(side, name, run, ticket, can_export, context);
         Some(
             StackPanel::new().min_width(360.0).spacing(9.0).children((
                 Grid::new()
                     .columns([GridLength::STAR, GridLength::STAR])
                     .column_spacing(12.0)
                     .children((
-                        run_summary(Side::Before, &source.names[0], &comparison.before),
-                        run_summary(Side::After, &source.names[1], &comparison.after),
+                        summarize(Side::Before, &source.names[0], &comparison.before),
+                        summarize(Side::After, &source.names[1], &comparison.after),
                     )),
                 text(format!(
                     "Baseline archive  {} · Policy criteria  {}",
@@ -169,12 +202,16 @@ impl Panel {
                             .content("Changes only"),
                         Button::new()
                             .style(ButtonStyle::Subtle)
-                            .is_enabled(self.saving.is_none())
-                            .on_click(context.callback(move |_| message(Action::Save(ticket))))
+                            .is_enabled(can_export)
+                            .on_click(
+                                context.callback(move |_| {
+                                    message(Action::Save(ticket, Export::Bundle))
+                                }),
+                            )
                             .content("Save comparison bundle…"),
                     )),
-                if self.saving.is_some() {
-                    text("Saving comparison bundle…")
+                if let Some(saving) = &self.saving {
+                    text(format!("Saving {}…", saving.export.label()))
                 } else {
                     self.feedback.as_deref().map_or_else(View::empty, text)
                 },
@@ -201,7 +238,18 @@ fn column(side: Side) -> i32 {
     i32::from(side == Side::After)
 }
 
-fn run_summary(side: Side, filename: &str, run: &Run) -> View {
+fn run_summary(
+    side: Side,
+    filename: &str,
+    run: &Run,
+    ticket: u64,
+    can_export: bool,
+    context: &ViewContext<TerminalApp>,
+) -> View {
+    let save_label = match side {
+        Side::Before => BEFORE_ZIP,
+        Side::After => AFTER_ZIP,
+    };
     StackPanel::new()
         .grid_column(column(side))
         .spacing(3.0)
@@ -213,6 +261,15 @@ fn run_summary(side: Side, filename: &str, run: &Run) -> View {
                 safe_text(&run.policy)
             )),
             bundle::local_time(run.completed_unix_seconds).map_or_else(View::empty, text),
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .automation_name(save_label)
+                .is_enabled(can_export)
+                .on_click(
+                    context.callback(move |_| message(Action::Save(ticket, Export::Zip(side)))),
+                )
+                .content("Save ZIP…"),
         ))
 }
 
@@ -403,7 +460,7 @@ impl TerminalApp {
             | Action::ChangesOnly(ticket, _)
             | Action::Report(ticket, _, _)
             | Action::Back(ticket)
-            | Action::Save(ticket)
+            | Action::Save(ticket, _)
             | Action::Saved(ticket, _) => *ticket,
         };
         let export_result = matches!(action, Action::Saved(..));
@@ -478,7 +535,7 @@ impl TerminalApp {
             Action::ChangesOnly(_, checked) if !comparison.report_open => {
                 comparison.changes_only = checked;
             }
-            Action::Save(_) if !comparison.report_open && comparison.saving.is_none() => {
+            Action::Save(_, export) if !comparison.report_open && comparison.saving.is_none() => {
                 let State::Ready(source) = &comparison.state else {
                     return;
                 };
@@ -489,48 +546,56 @@ impl TerminalApp {
                 };
                 let owner = owner.0 as usize;
                 let cancel = TransferCancel::default();
-                comparison.saving = Some(cancel.clone());
+                comparison.saving = Some(Saving {
+                    export,
+                    cancel: cancel.clone(),
+                });
                 comparison.feedback = None;
                 let close_ticket = panel.close_ticket;
                 let ready = move |result| message(Action::Saved(close_ticket, result));
                 context.spawn_background_with_rejection(
                     move |_| {
                         let result = (|| -> Result<Option<PathBuf>> {
-                            let Some(file) = file_picker::pick(
-                                owner,
-                                file_picker::Purpose::DeploymentComparisonBundle { save: true },
-                            )?
-                            else {
+                            let Some(file) = file_picker::pick(owner, export.purpose())? else {
                                 return Ok(None);
                             };
-                            archive::save(
-                                &source.opened,
-                                source.names.each_ref().map(String::as_str),
-                                &file.path,
-                                &cancel,
-                            )?;
+                            match export {
+                                Export::Bundle => archive::save(
+                                    &source.opened,
+                                    source.names.each_ref().map(String::as_str),
+                                    &file.path,
+                                    &cancel,
+                                ),
+                                Export::Zip(side) => {
+                                    archive::save_run(&source.opened, side, &file.path, &cancel)
+                                }
+                            }?;
                             Ok(Some(file.path))
                         })();
                         ready(result.map_err(|error| format!("{error:#}")))
                     },
-                    ready(Err(
-                        "The deployment comparison writer is unavailable.".into()
-                    )),
+                    ready(Err("The deployment evidence writer is unavailable.".into())),
                 );
             }
             Action::Saved(_, result) => {
-                comparison.saving = None;
+                let Some(saving) = comparison.saving.take() else {
+                    return;
+                };
+                let label = saving.export.label();
                 let saved_path = result.as_ref().ok().and_then(Option::as_ref).cloned();
                 comparison.feedback = match result {
                     Ok(None) => None,
-                    Ok(Some(path)) => Some(format!("Saved comparison bundle  {}", path.display())),
-                    Err(error) => Some(format!(
-                        "Could not save the comparison bundle. {}",
-                        safe_text(&error)
-                    )),
+                    Ok(Some(path)) => Some(format!("Saved {label}  {}", path.display())),
+                    Err(error) => {
+                        Some(format!("Could not save the {label}. {}", safe_text(&error)))
+                    }
                 };
                 if let Some(path) = saved_path {
-                    self.remember_diagnostic(Kind::DeploymentComparisonBundle, [path], context);
+                    let kind = match saving.export {
+                        Export::Bundle => Kind::DeploymentComparisonBundle,
+                        Export::Zip(_) => Kind::DeploymentEvidence,
+                    };
+                    self.remember_diagnostic(kind, [path], context);
                 }
             }
             Action::Report(_, side, pane) if !comparison.report_open => {

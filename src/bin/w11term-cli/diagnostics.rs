@@ -1,8 +1,10 @@
 use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, de::value::StrDeserializer};
+use std::io::Write;
 use std::{collections::BTreeMap, num::NonZeroUsize, path, path::PathBuf};
 use w11term::{
     control::Request,
-    diagnostic_history::{Artifact, Kind},
+    diagnostic_history::{Artifact, Catalog, Edit, Kind, Store},
     options::LogLocation,
 };
 
@@ -15,6 +17,94 @@ pub(super) const HELP: &str = concat!(
     "CPU or packet capture reports: [--before-report PATH] [--after-report PATH]\n",
     "Open a single SSH log snapshot with --kind health-log (--line N | --at-time TIME)",
 );
+
+pub(super) const LIST_VERB: &str = "list-saved-diagnostics";
+pub(super) const LIST_HELP: &str = concat!(
+    "w11term-cli list-saved-diagnostics [--kind KIND] ",
+    "[--section pinned|recent|comparisons] [--path-contains TEXT]\n",
+    "Read the saved Diagnostics catalog without starting w11term. ",
+    "See open-diagnostic --help for kinds.",
+);
+
+fn parse_kind(value: &str) -> Result<Kind> {
+    Kind::deserialize(StrDeserializer::<serde::de::value::Error>::new(value))
+        .with_context(|| format!("Unknown diagnostic kind {value:?}. See open-diagnostic --help"))
+}
+
+#[derive(Clone, Copy)]
+enum HistorySection {
+    Pinned,
+    Recent,
+    Comparisons,
+}
+
+pub(super) fn list_saved(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let mut options = read_capture_flags(LIST_VERB, args.iter().cloned(), |flag| {
+        matches!(flag, "--kind" | "--section" | "--path-contains")
+    })?
+    .flags;
+    let kind = options
+        .remove("--kind")
+        .as_deref()
+        .map(parse_kind)
+        .transpose()?;
+    let section = match options.remove("--section").as_deref() {
+        None => None,
+        Some("pinned") => Some(HistorySection::Pinned),
+        Some("recent") => Some(HistorySection::Recent),
+        Some("comparisons") => Some(HistorySection::Comparisons),
+        Some(_) => bail!("Choose --section pinned, recent, or comparisons"),
+    };
+    let query = options
+        .remove("--path-contains")
+        .map(|value| value.to_lowercase());
+    ensure!(
+        query.as_deref() != Some(""),
+        "Provide text for --path-contains"
+    );
+    let matches_path = |path: &PathBuf| {
+        query
+            .as_deref()
+            .is_none_or(|query| path.to_string_lossy().to_lowercase().contains(query))
+    };
+
+    let Catalog {
+        mut entries,
+        mut comparisons,
+        ..
+    } = Store::user()?.apply(Edit::Load)?;
+    entries.retain(|entry| {
+        let in_section = match section {
+            None => true,
+            Some(HistorySection::Pinned) => entry.pinned,
+            Some(HistorySection::Recent) => !entry.pinned,
+            Some(HistorySection::Comparisons) => false,
+        };
+        in_section
+            && kind.is_none_or(|kind| kind == entry.artifact.kind)
+            && entry
+                .artifact
+                .paths
+                .iter()
+                .chain(&entry.capture_report)
+                .any(matches_path)
+    });
+    comparisons.retain(|comparison| {
+        matches!(section, None | Some(HistorySection::Comparisons))
+            && kind.is_none_or(|kind| kind == comparison.kind)
+            && comparison
+                .sides
+                .iter()
+                .flatten()
+                .chain(comparison.capture_reports.iter().flatten())
+                .any(matches_path)
+    });
+
+    super::offline::write_reply(
+        stdout,
+        serde_json::json!({ "entries": entries, "comparisons": comparisons }),
+    )
+}
 
 pub(super) struct CaptureFlags {
     pub flags: BTreeMap<String, String>,
@@ -68,33 +158,7 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
             }
             "--kind" => {
                 ensure!(kind.is_none(), "Specify --kind only once");
-                kind = Some(match value()?.as_str() {
-                    "cpu-profile" => Kind::CpuProfile,
-                    "triage-report" => Kind::TriageReport,
-                    "triage-comparison-bundle" => Kind::TriageComparisonBundle,
-                    "deployment-evidence" => Kind::DeploymentEvidence,
-                    "deployment-comparison-bundle" => Kind::DeploymentComparisonBundle,
-                    "health-snapshot" => Kind::HealthSnapshot,
-                    "health-comparison" => Kind::HealthComparison,
-                    "health-history" => Kind::HealthHistory,
-                    "health-oom-evidence" => Kind::HealthOomEvidence,
-                    "health-history-comparison" => Kind::HealthHistoryComparison,
-                    "health-process-handles" => Kind::HealthProcessHandles,
-                    "health-process-memory" => Kind::HealthProcessMemory,
-                    "health-process-memory-history" => Kind::HealthProcessMemoryHistory,
-                    "health-process-memory-history-comparison" => {
-                        Kind::HealthProcessMemoryHistoryComparison
-                    }
-                    "health-process-memory-comparison" => Kind::HealthProcessMemoryComparison,
-                    "health-process-storage-history" => Kind::HealthProcessStorageHistory,
-                    "health-process-storage-comparison" => Kind::HealthProcessStorageComparison,
-                    "health-log" => Kind::HealthLog,
-                    "health-log-comparison" => Kind::HealthLogComparison,
-                    "health-log-timeline" => Kind::HealthLogTimeline,
-                    "syscall-trace" => Kind::SyscallTrace,
-                    "packet-capture" => Kind::PacketCapture,
-                    _ => bail!("Unknown diagnostic kind. See open-diagnostic --help"),
-                });
+                kind = Some(parse_kind(&value()?)?);
             }
             "--file" => paths.push(path::absolute(value()?)?),
             "--compare-with" => compare_with.push(path::absolute(value()?)?),

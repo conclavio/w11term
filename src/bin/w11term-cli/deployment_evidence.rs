@@ -12,7 +12,7 @@ use w11term::{
         deployment_evidence::{
             self, BatchArchive, EarlierEvidence,
             compare::{
-                Comparison, EarlierRun, GateStatus, OpenedComparison, RegressionGate, archive,
+                Comparison, EarlierRun, GateStatus, OpenedComparison, RegressionGate, Side, archive,
             },
         },
     },
@@ -23,6 +23,9 @@ pub(super) const SUMMARY_HELP: &str = "w11term-cli summarize-sftp-deployment-evi
 pub(super) const EXTRACT_VERB: &str = "extract-sftp-deployment-report";
 pub(super) const EXTRACT_HELP: &str =
     "w11term-cli extract-sftp-deployment-report ZIP --pane ID --output-file PATH";
+pub(super) const EXTRACT_RUN_VERB: &str = "extract-sftp-deployment-run";
+pub(super) const EXTRACT_RUN_HELP: &str =
+    "w11term-cli extract-sftp-deployment-run BUNDLE --side before|after --output-file ZIP";
 pub(super) const COMPARE_VERB: &str = "compare-sftp-deployment-evidence";
 pub(super) const COMPARE_HELP: &str = concat!(
     "w11term-cli compare-sftp-deployment-evidence (BEFORE_ZIP AFTER_ZIP | --archive BUNDLE) ",
@@ -151,6 +154,29 @@ pub(super) fn extract(args: &[String], stdout: &mut dyn Write) -> Result<()> {
     super::offline::write_reply(
         stdout,
         serde_json::json!({ "file": destination, "pane": pane }),
+    )
+}
+
+pub(super) fn extract_run(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let [bundle, side_flag, side_name, output_flag, destination] = args else {
+        bail!("{EXTRACT_RUN_HELP}")
+    };
+    ensure!(
+        side_flag == "--side" && output_flag == "--output-file",
+        "{EXTRACT_RUN_HELP}"
+    );
+    let side = match side_name.as_str() {
+        "before" => Side::Before,
+        "after" => Side::After,
+        _ => bail!("Choose --side before or after"),
+    };
+    let destination = path::absolute(destination)?;
+    let cancel = TransferCancel::default();
+    let (comparison, _) = archive::open(&path::absolute(bundle)?, &cancel)?;
+    archive::save_run(&comparison, side, &destination, &cancel)?;
+    super::offline::write_reply(
+        stdout,
+        serde_json::json!({ "file": destination, "side": side_name }),
     )
 }
 

@@ -5,7 +5,7 @@ use std::{borrow::Cow, io::Write, time::SystemTime};
 const FORMAT: &str = "w11term-folder-reference";
 const VERSION: u32 = 1;
 // The scans allow 8 MiB of relative paths, which may double when escaped as JSON.
-const LIMIT: PreviewLimit = PreviewLimit {
+pub(in crate::sftp) const REFERENCE_LIMIT: PreviewLimit = PreviewLimit {
     bytes: 20 * 1024 * 1024,
     name: "Folder reference",
     limit: "the 20 MiB folder reference limit",
@@ -36,11 +36,11 @@ struct ArchiveEntry<'a> {
 }
 
 pub fn open_folder_reference(path: &Path) -> Result<FolderInventory> {
-    parse_folder_reference(&read_local_bytes(path, &LIMIT)?)
+    parse_folder_reference(&read_local_bytes(path, &REFERENCE_LIMIT)?)
 }
 
 pub(crate) fn open_folder_reference_with_digest(path: &Path) -> Result<(FolderInventory, String)> {
-    let bytes = read_local_bytes(path, &LIMIT)?;
+    let bytes = read_local_bytes(path, &REFERENCE_LIMIT)?;
     let inventory = parse_folder_reference(&bytes)?;
     Ok((inventory, digest_hex(Sha256::new_with_prefix(&bytes))))
 }
@@ -309,7 +309,7 @@ mod tests {
             fs::write(&path, serde_json::to_vec(&invalid)?)?;
             assert!(open_folder_reference(&path).is_err(), "{field}");
         }
-        fs::File::create(&path)?.set_len(LIMIT.bytes + 1)?;
+        fs::File::create(&path)?.set_len(REFERENCE_LIMIT.bytes + 1)?;
         assert!(
             open_folder_reference(&path)
                 .unwrap_err()
