@@ -25,7 +25,7 @@ pub(super) fn reported_time(seconds: Option<u32>) -> Option<DateTime<Local>> {
         .map(|time| time.with_timezone(&Local))
 }
 
-pub(super) fn timestamp(seconds: Option<u32>) -> String {
+pub(in crate::app) fn timestamp(seconds: Option<u32>) -> String {
     reported_time(seconds)
         .map(|time| time.format("%Y-%m-%d %H:%M:%S %:z").to_string())
         .unwrap_or_else(|| UNREPORTED.into())

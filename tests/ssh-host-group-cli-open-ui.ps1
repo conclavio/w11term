@@ -1135,12 +1135,55 @@ try {
         (Find-Element 'artifact-13[candidate].txt  Added') -and
             (Find-Element "1 of $baselineCount path changes")
     }
+    $baselineScroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until 'the added path can be inspected' {
+        $path = Find-Element 'Inspect baseline path artifact-13[candidate].txt' $button
+        if ($path -and !$path.Current.IsOffscreen) { return $path }
+        Move-NativeControlIntoView $path $baselineScroll
+    })
+    $null = Wait-Until 'an added path shows only the recorded side' {
+        (Find-Element 'Before  Path absent') -and
+            (Find-Element 'After  File') -and
+            (Find-Element 'After SHA-256  Unrecorded')
+    }
+    Invoke-Button (Wait-Until 'return from the added path' {
+        Find-Element 'Back to baseline paths' $button -Visible
+    })
     Select-NativeComboItem $baselineTypeFilter 'SHA-256 changed' -Close
     $filter = Find-Element $baselinePathFilter $edit -Visible
-    $filter.GetCurrentPattern($valuePattern).SetValue('')
+    $filter.GetCurrentPattern($valuePattern).SetValue('VERIFY')
     $null = Wait-Until 'the hash filter isolates changes to recorded SHA-256 values' {
         (Find-Element 'verify.txt  SHA-256 changed') -and
             !(Find-Element 'artifact-13[candidate].txt  Added')
+    }
+    $baselineScroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until 'the hash change can be inspected' {
+        $path = Find-Element 'Inspect baseline path verify.txt' $button
+        if ($path -and !$path.Current.IsOffscreen) { return $path }
+        Move-NativeControlIntoView $path $baselineScroll
+    })
+    $modified = [DateTimeOffset]::FromUnixTimeSeconds($digestChange.before.mtime).ToLocalTime().ToString(
+        'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    $null = Wait-Until 'the file details expose both exact digests and the client-local modified time' {
+        (Find-Element "Before SHA-256  $($digestChange.sha256_change.before)") -and
+            (Find-Element "After SHA-256  $($digestChange.sha256_change.after)") -and
+            (Find-Element "Before size  $($digestChange.before.size) B") -and
+            (Find-Element "Before modified  $modified") -and
+            (Find-Element "After modified  $modified")
+    }
+    Invoke-Button (Wait-Until 'return from the digest comparison' {
+        Find-Element 'Back to baseline paths' $button -Visible
+    })
+    $filter = Wait-Until 'returning to the list preserves the case-insensitive query and active change type' {
+        $filter = Find-Element $baselinePathFilter $edit -Visible
+        if ($filter -and $filter.GetCurrentPattern($valuePattern).Current.Value -ceq 'VERIFY' -and
+            (Find-Element 'verify.txt  SHA-256 changed') -and (Find-Element "1 of $baselineCount path changes")) {
+            $filter
+        }
+    }
+    $filter.GetCurrentPattern($valuePattern).SetValue('')
+    $null = Wait-Until 'the preserved change type still excludes the added paths after clearing the query' {
+        (Find-Element 'verify.txt  SHA-256 changed') -and (Find-Element "1 of $baselineCount path changes")
     }
     Set-NativeExpansion $baselineChanges $false
     $ruleChanges = 'Policy rule changes'

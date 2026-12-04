@@ -36,6 +36,10 @@ pub struct PathChange {
     pub before: Option<FolderEntry>,
     pub after: Option<FolderEntry>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256_change: Option<Sha256Change>,
 }
 
@@ -81,18 +85,18 @@ impl BaselineChanges {
             }
             // A path added or removed already has an inventory finding. Digest
             // coverage changes here describe entries present on both sides.
+            let previous_digest = before.sha256.get(path);
+            let current_digest = after.sha256.get(path);
             let sha256_change = if previous.is_some() && current.is_some() {
-                let previous = before.sha256.get(path);
-                let current = after.sha256.get(path);
-                match (previous, current) {
+                match (previous_digest, current_digest) {
                     (Some(before), Some(after)) if before != after => counts.sha256_changed += 1,
                     (None, Some(_)) => counts.sha256_added += 1,
                     (Some(_), None) => counts.sha256_removed += 1,
                     _ => {}
                 }
-                (previous != current).then(|| Sha256Change {
-                    before: previous.cloned(),
-                    after: current.cloned(),
+                (previous_digest != current_digest).then(|| Sha256Change {
+                    before: previous_digest.cloned(),
+                    after: current_digest.cloned(),
                 })
             } else {
                 None
@@ -103,6 +107,8 @@ impl BaselineChanges {
                     entry_change,
                     before: previous,
                     after: current,
+                    before_sha256: previous_digest.cloned(),
+                    after_sha256: current_digest.cloned(),
                     sha256_change,
                 });
             }

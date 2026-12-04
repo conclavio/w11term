@@ -1474,9 +1474,10 @@ Compare two packages before switching a deployment review to a new baseline or p
 
 Expand **Policy rule changes** to see the before and after limit and the source constraints that changed. Added and removed include prefixes, exclude prefixes, and SHA-256 requirements are listed by page. The comparison command returns all rule changes in `result.policy_changes` when the criteria differ. A null source value means the corresponding policy allows any value.
 
-When the baseline archives differ, expand **Baseline inventory changes** to review recorded source and path changes, file metadata, and changes to SHA-256 coverage. Hash changes are checked for paths captured in both inventories, including files whose metadata still matches. The CLI includes the full path list and recorded values in `result.baseline_changes`. Baselines can have different archive hashes after recapture while reporting the same inventory.
+When the baseline archives differ, expand **Baseline inventory changes** to review recorded source and path changes, file metadata, and changes to SHA-256 coverage. Hash changes are checked for paths captured in both inventories, including files whose metadata still matches. The CLI includes the full path list in `result.baseline_changes`. Each changed path includes `before_sha256` and `after_sha256` for the sides that recorded a digest. Baselines can have different archive hashes after recapture while reporting the same inventory.
 
 Use **Filter paths** for a case-insensitive literal search across all changed relative paths. Combine it with a change type, such as **SHA-256 changed** for differing recorded hashes or **SHA-256 coverage** for hashes added or removed from an existing path.
+Select a path to see the recorded type, byte size, modification time in the Windows client's time zone, and SHA-256 for each package. **Back to baseline paths** returns to the same filter and page.
 
 ### Share deployment batch evidence
 

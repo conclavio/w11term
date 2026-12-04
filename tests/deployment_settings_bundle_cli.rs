@@ -426,6 +426,8 @@ fn compares_baseline_inventory_rows_and_recorded_hashes_offline() {
         sha256: BTreeMap::from([
             ("contents".into(), "1".repeat(64)),
             ("coverage-drop".into(), "2".repeat(64)),
+            ("metadata".into(), "5".repeat(64)),
+            ("removed".into(), "6".repeat(64)),
         ]),
         inventory_scope: None,
     };
@@ -443,7 +445,7 @@ fn compares_baseline_inventory_rows_and_recorded_hashes_offline() {
     inventory.entries.insert("added".into(), file);
     inventory
         .entries
-        .insert("metadata".into(), entry(0o100000, Some(4), Some(7)));
+        .insert("metadata".into(), entry(0o100000, Some(3), Some(8)));
     inventory
         .entries
         .insert("type".into(), entry(0o040000, None, None));
@@ -452,14 +454,16 @@ fn compares_baseline_inventory_rows_and_recorded_hashes_offline() {
         .sha256
         .insert("coverage-add".into(), "4".repeat(64));
     inventory.sha256.remove("coverage-drop");
+    inventory.sha256.remove("removed");
+    inventory.sha256.insert("added".into(), "7".repeat(64));
     write(&inventory);
     success(bundle(&source, &after));
     let compared = reply(compare(&before, &after), 2);
     let changes = &compared["baseline_changes"];
     assert_eq!(changes["before_entries"], 7);
     assert_eq!(changes["after_entries"], 7);
-    assert_eq!(changes["before_hashed_files"], 2);
-    assert_eq!(changes["after_hashed_files"], 2);
+    assert_eq!(changes["before_hashed_files"], 4);
+    assert_eq!(changes["after_hashed_files"], 4);
     assert_eq!(
         changes["counts"],
         json!({
@@ -485,16 +489,30 @@ fn compares_baseline_inventory_rows_and_recorded_hashes_offline() {
         ]
     );
     assert_eq!(paths[0]["entry_change"], "CurrentOnly");
+    assert_eq!(paths[0]["after_sha256"], "7".repeat(64));
+    assert!(paths[0].get("before_sha256").is_none());
+    assert!(paths[0].get("sha256_change").is_none());
     assert!(paths[1].get("entry_change").is_none());
     assert_eq!(paths[1]["before"], paths[1]["after"]);
     assert_eq!(
         paths[1]["sha256_change"],
         json!({"before": "1".repeat(64), "after": "3".repeat(64)})
     );
+    assert_eq!(
+        paths[1]["before_sha256"],
+        paths[1]["sha256_change"]["before"]
+    );
+    assert_eq!(paths[1]["after_sha256"], paths[1]["sha256_change"]["after"]);
     assert!(paths[2]["sha256_change"]["before"].is_null());
     assert!(paths[3]["sha256_change"]["after"].is_null());
     assert_eq!(paths[4]["entry_change"], "Metadata");
+    assert_eq!(paths[4]["before_sha256"], "5".repeat(64));
+    assert_eq!(paths[4]["after_sha256"], paths[4]["before_sha256"]);
+    assert!(paths[4].get("sha256_change").is_none());
     assert_eq!(paths[5]["entry_change"], "ReferenceOnly");
+    assert_eq!(paths[5]["before_sha256"], "6".repeat(64));
+    assert!(paths[5].get("after_sha256").is_none());
+    assert!(paths[5].get("sha256_change").is_none());
     assert_eq!(paths[6]["entry_change"], "Type");
     assert_eq!(paths[7]["entry_change"], "Unknown");
 }

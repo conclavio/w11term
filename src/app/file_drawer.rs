@@ -53,6 +53,7 @@ pub(super) use folder_report::window::WindowFolderReference;
 use history::{FolderHistory, HistoryDirection};
 pub use preview::PreviewKind;
 pub(super) use preview::WindowReference;
+pub(super) use properties::timestamp as file_timestamp;
 pub use sort::SortOrder;
 use transfer_queue::TransferQueue;
 use uploads::DropPreparation;

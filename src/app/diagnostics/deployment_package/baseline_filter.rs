@@ -55,6 +55,8 @@ impl Kind {
 pub enum Action {
     Query(String),
     Kind(Kind),
+    Inspect(usize),
+    Back,
 }
 
 #[derive(Default)]
@@ -63,13 +65,24 @@ pub(in crate::app::diagnostics) struct Browser {
     query: String,
     kind: Kind,
     matches: Option<Vec<usize>>,
+    inspected: Option<usize>,
 }
 
 impl Browser {
     pub(super) fn update(&mut self, changes: &BaselineChanges, action: Action) {
         match action {
-            Action::Query(query) if query != self.query => self.query = query,
-            Action::Kind(kind) if kind != self.kind => self.kind = kind,
+            Action::Inspect(index) if index < changes.paths.len() => {
+                self.inspected = Some(index);
+                return;
+            }
+            Action::Back => {
+                self.inspected = None;
+                return;
+            }
+            Action::Query(query) if self.inspected.is_none() && query != self.query => {
+                self.query = query;
+            }
+            Action::Kind(kind) if self.inspected.is_none() && kind != self.kind => self.kind = kind,
             _ => return,
         }
         self.details.page = 0;
@@ -114,15 +127,24 @@ impl Browser {
         self.matches.as_ref().map_or(total, Vec::len)
     }
 
+    pub(super) fn inspected<'a>(
+        &self,
+        paths: &'a [BaselinePathChange],
+    ) -> Option<&'a BaselinePathChange> {
+        self.inspected.and_then(|index| paths.get(index))
+    }
+
     pub(super) fn page_rows<'a>(
         &'a self,
         paths: &'a [BaselinePathChange],
         start: usize,
         limit: usize,
-    ) -> impl Iterator<Item = &'a BaselinePathChange> {
+    ) -> impl Iterator<Item = (usize, &'a BaselinePathChange)> {
         let end = (start + limit).min(self.match_count(paths.len()));
-        (start..end)
-            .map(move |index| &paths[self.matches.as_ref().map_or(index, |rows| rows[index])])
+        (start..end).map(move |index| {
+            let index = self.matches.as_ref().map_or(index, |rows| rows[index]);
+            (index, &paths[index])
+        })
     }
 
     pub(super) fn filters(&self, total: usize, ctx: &ViewContext<TerminalApp>) -> View {
@@ -138,7 +160,7 @@ impl Browser {
                         .placeholder_text("Filter paths")
                         .text(&self.query)
                         .on_text_changed(ctx.callback(|query| {
-                            message(super::Action::FilterBaseline(Action::Query(query)))
+                            message(super::Action::BrowseBaseline(Action::Query(query)))
                         })),
                     ComboBox::new()
                         .grid_column(1)
@@ -149,7 +171,7 @@ impl Browser {
                             index
                                 .and_then(|index| KINDS.get(index))
                                 .map_or(Message::ControlIdle, |&kind| {
-                                    message(super::Action::FilterBaseline(Action::Kind(kind)))
+                                    message(super::Action::BrowseBaseline(Action::Kind(kind)))
                                 })
                         })),
                 )),
@@ -170,6 +192,8 @@ mod tests {
             entry_change,
             before: None,
             after: None,
+            before_sha256: None,
+            after_sha256: None,
             sha256_change,
         };
         let mut paths = (0..PATHS_PER_PAGE)
@@ -217,6 +241,7 @@ mod tests {
                 .page_rows(&changes.paths, 0, PATHS_PER_PAGE)
                 .next()
                 .unwrap()
+                .1
                 .path,
             "release/État[v2].txt"
         );
@@ -232,6 +257,7 @@ mod tests {
                 .page_rows(&changes.paths, 0, PATHS_PER_PAGE)
                 .next()
                 .unwrap()
+                .1
                 .path,
             "release/État[v3].txt"
         );
@@ -241,8 +267,28 @@ mod tests {
                 .page_rows(&changes.paths, 0, PATHS_PER_PAGE)
                 .next()
                 .unwrap()
+                .1
                 .path,
             "release/État[v2].txt"
+        );
+        let (index, _) = browser
+            .page_rows(&changes.paths, 0, PATHS_PER_PAGE)
+            .next()
+            .unwrap();
+        browser.update(&changes, Action::Inspect(index));
+        assert_eq!(
+            browser.inspected(&changes.paths).unwrap().path,
+            "release/État[v2].txt"
+        );
+        browser.update(&changes, Action::Back);
+        assert!(browser.inspected(&changes.paths).is_none());
+        assert_eq!(
+            browser
+                .page_rows(&changes.paths, 0, PATHS_PER_PAGE)
+                .next()
+                .unwrap()
+                .0,
+            index
         );
         browser.update(&changes, Action::Query("x".repeat(MAX_QUERY_CHARS + 1)));
         assert_eq!(browser.match_count(changes.paths.len()), 0);

@@ -1,10 +1,10 @@
 use super::*;
 use std::path::PathBuf;
 use w11term::sftp::{
-    FolderChange, TransferCancel,
+    FolderChange, FolderEntry, TransferCancel,
     deployment_settings_bundle::{
-        BaselineChanges, Comparison, EarlierChange, Inspection, PolicyChanges, ValueChange,
-        compare, inspect,
+        BaselineChanges, BaselinePathChange, Comparison, EarlierChange, Inspection, PolicyChanges,
+        ValueChange, compare, inspect,
     },
 };
 
@@ -80,7 +80,7 @@ pub enum Action {
     Ready(Arc<()>, ResultView),
     Expand(Section, bool),
     Page(Section, usize),
-    FilterBaseline(baseline_filter::Action),
+    BrowseBaseline(baseline_filter::Action),
     Close,
 }
 
@@ -282,6 +282,9 @@ fn baseline_details(
     browser: &baseline_filter::Browser,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
+    if let Some(path) = browser.inspected(&changes.paths) {
+        return baseline_path_details(path, browser.details.expanded, ctx);
+    }
     let counts = &changes.counts;
     let previous = &before.check.baseline;
     let current = &after.check.baseline;
@@ -346,8 +349,7 @@ fn baseline_details(
     rows.extend(
         browser
             .page_rows(&changes.paths, page * PATHS_PER_PAGE, PATHS_PER_PAGE)
-            .enumerate()
-            .map(|(row, change)| {
+            .map(|(index, change)| {
                 let entry = change.entry_change.map(|change| match change {
                     FolderChange::CurrentOnly => "Added",
                     FolderChange::ReferenceOnly => "Removed",
@@ -367,9 +369,19 @@ fn baseline_details(
                     .chain(digest)
                     .collect::<Vec<_>>()
                     .join(" · ");
+                let path = safe_text(&change.path);
                 KeyedView::new(
-                    format!("path-{page}-{row}"),
-                    text(format!("{}  {tags}", safe_text(&change.path))),
+                    format!("path-{index}"),
+                    Button::new()
+                        .style(ButtonStyle::Subtle)
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .automation_name(format!("Inspect baseline path {path}"))
+                        .on_click(ctx.callback(move |_| {
+                            message(Action::BrowseBaseline(baseline_filter::Action::Inspect(
+                                index,
+                            )))
+                        }))
+                        .content(text(format!("{path}  {tags}"))),
                 )
             }),
     );
@@ -387,6 +399,60 @@ fn baseline_details(
         controls,
         ctx,
     )
+}
+
+fn baseline_path_details(
+    change: &BaselinePathChange,
+    expanded: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let back = Button::new()
+        .style(ButtonStyle::Subtle)
+        .horizontal_alignment(HorizontalAlignment::Left)
+        .on_click(ctx.callback(|_| message(Action::BrowseBaseline(baseline_filter::Action::Back))))
+        .content("Back to baseline paths");
+    change_details(
+        Section::Baseline,
+        expanded,
+        0,
+        1,
+        vec![
+            KeyedView::new(
+                "path",
+                text(safe_text(&change.path)).is_text_selection_enabled(true),
+            ),
+            KeyedView::new(
+                "before",
+                baseline_path_side("Before", change.before, change.before_sha256.as_deref()),
+            ),
+            KeyedView::new(
+                "after",
+                baseline_path_side("After", change.after, change.after_sha256.as_deref()),
+            ),
+        ],
+        back,
+        ctx,
+    )
+}
+
+fn baseline_path_side(side: &str, entry: Option<FolderEntry>, digest: Option<&str>) -> View {
+    let Some(entry) = entry else {
+        return text(format!("{side}  Path absent")).into();
+    };
+    let size = entry
+        .size
+        .map_or_else(|| "Not reported".into(), |bytes| format!("{bytes} B"));
+    let modified = crate::app::file_drawer::file_timestamp(entry.mtime);
+    StackPanel::new().spacing(2.0).children((
+        text(format!("{side}  {}", entry.kind_label())),
+        text(format!("{side} size  {size}")),
+        text(format!("{side} modified  {modified}")),
+        text(format!(
+            "{side} SHA-256  {}",
+            digest.unwrap_or("Unrecorded")
+        ))
+        .is_text_selection_enabled(true),
+    ))
 }
 
 fn policy_details(
@@ -624,7 +690,7 @@ impl TerminalApp {
                     details.page = page;
                 }
             }
-            Action::FilterBaseline(action) => {
+            Action::BrowseBaseline(action) => {
                 if let State::Open {
                     baseline,
                     result: Ok(Opened::Comparison(comparison)),
