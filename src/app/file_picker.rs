@@ -100,6 +100,9 @@ pub(super) enum Purpose {
     SshLogMatches,
     SshLogMatchContext,
     SshLogBookmarkExcerpts,
+    SshLogBookmarkFile {
+        save: bool,
+    },
     SshLogComparison,
     SshLogComparisonArchive,
     SshLogTimeline,
@@ -383,6 +386,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::OpenFolderCheckPolicy
                 | Purpose::DeploymentSettings { save: false }
                 | Purpose::DeploymentSettingsPackage { save: false }
+                | Purpose::SshLogBookmarkFile { save: false }
                 | Purpose::OpenRecording
                 | Purpose::OpenDiagnostic { .. }
                 | Purpose::OpenLogTimelineSources(_)
@@ -1504,6 +1508,30 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 dialog.SetDefaultExtension(w!("txt"))?;
                 options &= !FOS_OVERWRITEPROMPT;
                 options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE;
+                None
+            }
+            Purpose::SshLogBookmarkFile { save } => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                #[cfg(feature = "ui-smoke")]
+                fixture_picker_folder(&dialog, "W11TERM_EXPORT_SMOKE_DIR")?;
+                dialog.SetTitle(if save {
+                    w!("Export SSH log bookmarks")
+                } else {
+                    w!("Import SSH log bookmarks")
+                })?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("SSH log bookmarks (*.w11bookmarks)"),
+                    pszSpec: w!("*.w11bookmarks"),
+                }])?;
+                options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                if save {
+                    dialog.SetFileName(w!("ssh-log-bookmarks.w11bookmarks"))?;
+                    dialog.SetDefaultExtension(w!("w11bookmarks"))?;
+                    options &= !FOS_OVERWRITEPROMPT;
+                    options |= FOS_NOTESTFILECREATE;
+                } else {
+                    options |= FOS_FILEMUSTEXIST;
+                }
                 None
             }
             Purpose::SshLogBookmarkExcerpts => {

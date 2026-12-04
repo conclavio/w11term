@@ -121,7 +121,7 @@ impl Lines {
 pub enum Action {
     StartFollow,
     Save(SaveKind),
-    SaveBookmarkExcerpts,
+    SaveBookmarks(BookmarkSaveKind),
     CopyEntry,
     Bookmark(bookmarks::Action),
     PauseFollow,
@@ -144,6 +144,12 @@ pub enum Action {
     Page(bool),
     Boundary(bool),
     PageReady(Arc<()>, Result<PageRead, String>),
+}
+
+#[derive(Clone, Copy)]
+pub enum BookmarkSaveKind {
+    Excerpts,
+    File,
 }
 
 #[derive(Clone)]

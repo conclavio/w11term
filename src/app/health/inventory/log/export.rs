@@ -1,7 +1,7 @@
 use super::*;
 use std::io::{self, BufWriter, Write};
 use w11term::ssh::health::log_snapshot::{
-    Clock, Header, MAGIC, Scope, context::MatchContext, invocation_source,
+    Clock, Header, MAGIC, Scope, bookmarks::portable, context::MatchContext, invocation_source,
 };
 
 const SAVE_OOM_EVIDENCE: &str = "Save OOM evidence bundle…";
@@ -432,6 +432,7 @@ impl TerminalApp {
     pub(in crate::app::health::inventory) fn save_health_log_bookmarks(
         &mut self,
         visit: &Arc<()>,
+        kind: BookmarkSaveKind,
         ctx: &ComponentContext<Self>,
     ) {
         if self.export.pending.is_some() || !self.health.open {
@@ -440,9 +441,18 @@ impl TerminalApp {
         if let Some(saved::ViewState::Log(state)) = &self.health.saved
             && let Some(report) = state.bookmark_report(visit)
         {
+            let subject = match kind {
+                BookmarkSaveKind::Excerpts => text_export::Subject::SshLogBookmarkExcerpts,
+                BookmarkSaveKind::File => text_export::Subject::SshLogBookmarkFile,
+            };
             self.begin_text_export(
-                text_export::Subject::SshLogBookmarkExcerpts,
-                move |file| report.write(BufWriter::new(file)),
+                subject,
+                move |file| match kind {
+                    BookmarkSaveKind::Excerpts => report.write(BufWriter::new(file)),
+                    BookmarkSaveKind::File => {
+                        portable::write(BufWriter::new(file), &report.digest, &report.entries)
+                    }
+                },
                 ctx,
             );
         }

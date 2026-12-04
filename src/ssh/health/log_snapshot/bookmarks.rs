@@ -15,6 +15,8 @@ const MAX_BOOKMARKS: usize = 256;
 const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_SOURCE_CHARS: usize = 1024;
 
+pub mod portable;
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Source {

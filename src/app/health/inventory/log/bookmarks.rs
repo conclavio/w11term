@@ -1,9 +1,11 @@
 use super::*;
 use w11term::ssh::health::log_snapshot::bookmarks::{
-    Change, Digest, Entries, LABEL_LIMIT, Source, Store,
+    Change, Digest, Entries, LABEL_LIMIT, Source, Store, portable::Imported,
 };
 
 const PAGE_SIZE: usize = 8;
+const IMPORT: &str = "Import bookmarks…";
+const EXPORT: &str = "Export bookmarks…";
 
 #[derive(Clone)]
 pub enum Action {
@@ -16,6 +18,8 @@ pub enum Action {
     Back,
     Open(usize),
     Updated(Result<Entries, String>),
+    Import,
+    Imported(Result<Option<Imported>, String>),
 }
 
 struct Edit {
@@ -31,7 +35,7 @@ pub(super) struct State {
     page: usize,
     edit: Option<Edit>,
     saving: bool,
-    error: Option<String>,
+    feedback: Option<String>,
 }
 
 fn send(visit: Arc<()>, action: Action) -> Message {
@@ -49,7 +53,7 @@ fn current_line(document: &Document) -> Option<usize> {
 
 impl State {
     pub(super) fn load(digest: Digest, source: Option<Source>) -> Self {
-        let (entries, error) =
+        let (entries, feedback) =
             match Store::user().and_then(|store| store.open(&digest, source.as_ref())) {
                 Ok(entries) => (entries, None),
                 Err(error) => (Entries::new(), Some(format!("{error:#}"))),
@@ -62,7 +66,7 @@ impl State {
             page: 0,
             edit: None,
             saving: false,
-            error,
+            feedback,
         }
     }
 
@@ -78,6 +82,7 @@ impl State {
         &mut self,
         action: Action,
         document: &mut Document,
+        export_idle: bool,
         ctx: &ComponentContext<TerminalApp>,
     ) {
         match action {
@@ -132,7 +137,7 @@ impl State {
                         document.page_view.take();
                         document.copy_status = None;
                     }
-                    Err(error) => self.error = Some(error),
+                    Err(error) => self.feedback = Some(error),
                 }
             }
             Action::Updated(result) if self.saving => {
@@ -149,7 +154,25 @@ impl State {
                         );
                         self.edit = None;
                     }
-                    Err(error) => self.error = Some(error),
+                    Err(error) => self.feedback = Some(error),
+                }
+            }
+            Action::Import if !self.saving && export_idle && document.snapshot.len() != 0 => {
+                self.import(document, ctx);
+            }
+            Action::Imported(result) if self.saving => {
+                self.saving = false;
+                match result {
+                    Ok(Some(imported)) => {
+                        self.feedback = Some(format!(
+                            "Imported {} · Already matched {} · Local labels kept {}",
+                            imported.added, imported.unchanged, imported.conflicts,
+                        ));
+                        self.entries = imported.entries;
+                        self.page = 0;
+                    }
+                    Err(error) => self.feedback = Some(error),
+                    Ok(None) => {}
                 }
             }
             _ => {}
@@ -158,7 +181,7 @@ impl State {
 
     fn write(&mut self, change: Change, visit: Arc<()>, ctx: &ComponentContext<TerminalApp>) {
         self.saving = true;
-        self.error = None;
+        self.feedback = None;
         let digest = self.digest;
         let source = self.source.clone();
         let finished = move |result| send(visit.clone(), Action::Updated(result));
@@ -170,6 +193,41 @@ impl State {
                         .and_then(|store| store.update(&digest, change, source.as_ref()))
                         .map_err(|error| format!("{error:#}")),
                 )
+            },
+            rejected,
+        );
+    }
+
+    fn import(&mut self, document: &Document, ctx: &ComponentContext<TerminalApp>) {
+        let Some(owner) = crate::input::window() else {
+            self.feedback = Some("The window is unavailable.".into());
+            return;
+        };
+        let owner = owner.0 as usize;
+        let first = document.snapshot.first + 1;
+        let last = document.snapshot.first + document.snapshot.len();
+        let digest = self.digest;
+        let source = self.source.clone();
+        let visit = document.visit.clone();
+        let finished = move |result| send(visit.clone(), Action::Imported(result));
+        let rejected = finished(Err("The bookmark import worker is unavailable".into()));
+        self.saving = true;
+        ctx.spawn_background_with_rejection(
+            move |_| {
+                let result = (|| -> anyhow::Result<_> {
+                    let Some(selected) = file_picker::pick(
+                        owner,
+                        file_picker::Purpose::SshLogBookmarkFile { save: false },
+                    )?
+                    else {
+                        return Ok(None);
+                    };
+                    let input = std::fs::File::open(&selected.path)?;
+                    let imported =
+                        Store::user()?.import(input, &digest, first..=last, source.as_ref())?;
+                    Ok(Some(imported))
+                })();
+                finished(result.map_err(|error| format!("{error:#}")))
             },
             rejected,
         );
@@ -198,8 +256,8 @@ impl State {
                             || self.list(document, export_idle, ctx),
                             |edit| self.editor(edit, document, ctx),
                         ),
-                        self.error.as_ref().map_or_else(View::empty, |error| {
-                            caption(&diagnostics::safe_text(error)).into()
+                        self.feedback.as_ref().map_or_else(View::empty, |feedback| {
+                            caption(&diagnostics::safe_text(feedback)).into()
                         }),
                     )),
                 ),
@@ -268,11 +326,17 @@ impl State {
                 .on_click(ctx.callback(move |_| {
                     message(super::super::Action::Document(
                         visit.clone(),
-                        super::Action::SaveBookmarkExcerpts,
+                        super::Action::SaveBookmarks(BookmarkSaveKind::Excerpts),
                     ))
                 }))
                 .content("Save bookmarked excerpts…")
         };
+        let files = View::component::<FileMenu>(FileMenuInput {
+            visit: document.visit.clone(),
+            enabled: export_idle && !self.saving && document.snapshot.len() != 0,
+            can_export: !self.entries.is_empty(),
+            sender: ctx.sender(),
+        });
         let enabled = document.search.is_none() && document.page_request.is_none();
         let rows = self
             .entries
@@ -298,6 +362,7 @@ impl State {
         StackPanel::new().spacing(4.0).children((
             add,
             export,
+            files,
             if self.entries.is_empty() {
                 caption("No saved bookmarks").into()
             } else {
@@ -327,6 +392,63 @@ impl State {
                 View::empty()
             },
         ))
+    }
+}
+
+#[derive(Clone)]
+struct FileMenuInput {
+    visit: Arc<()>,
+    enabled: bool,
+    can_export: bool,
+    sender: LocalSender<Message>,
+}
+
+impl PartialEq for FileMenuInput {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.visit, &other.visit)
+            && self.enabled == other.enabled
+            && self.can_export == other.can_export
+    }
+}
+
+struct FileMenu;
+
+impl Component for FileMenu {
+    type Input = FileMenuInput;
+    type Message = ();
+
+    fn create(_: &FileMenuInput, _: &ComponentContext<Self>) -> Self {
+        Self
+    }
+
+    fn view(&self, input: &FileMenuInput, _: &mut ViewContext<Self>) -> View {
+        let visit = input.visit.clone();
+        Button::new()
+            .style(ButtonStyle::Subtle)
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .automation_name("Bookmark files")
+            .is_enabled(input.enabled)
+            .content("Bookmark files")
+            .menu(Menu::new(
+                [
+                    MenuItem::item("import", IMPORT),
+                    if input.can_export {
+                        MenuItem::item("export", EXPORT)
+                    } else {
+                        MenuItem::disabled("export", EXPORT)
+                    },
+                ],
+                input
+                    .sender
+                    .callback(move |label: String| match label.as_str() {
+                        IMPORT => send(visit.clone(), Action::Import),
+                        EXPORT => message(super::super::Action::Document(
+                            visit.clone(),
+                            super::Action::SaveBookmarks(BookmarkSaveKind::File),
+                        )),
+                        _ => Message::ControlIdle,
+                    }),
+            ))
     }
 }
 

@@ -1363,8 +1363,8 @@ impl TerminalApp {
             self.save_health_log(visit, *kind, ctx);
             return;
         }
-        if let Action::Document(visit, log::Action::SaveBookmarkExcerpts) = &action {
-            self.save_health_log_bookmarks(visit, ctx);
+        if let Action::Document(visit, log::Action::SaveBookmarks(kind)) = &action {
+            self.save_health_log_bookmarks(visit, *kind, ctx);
             return;
         }
         if let Action::SaveOomEvidence(visit) = &action {
@@ -1377,7 +1377,7 @@ impl TerminalApp {
         }
         if let Some(saved::ViewState::Log(snapshot)) = &mut self.health.saved {
             if let Action::Document(visit, action) = action {
-                snapshot.update(&visit, action, ctx);
+                snapshot.update(&visit, action, self.export.pending.is_none(), ctx);
             }
             return;
         }

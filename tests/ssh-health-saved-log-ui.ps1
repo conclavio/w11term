@@ -53,6 +53,21 @@ function Search-LogBookmarks([string]$Query) {
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
 }
 
+function Click-BookmarkFileAction([string]$Name) {
+    $scroll = @{ scroll = $null }
+    Invoke-Button (Get-NativeMenuAction 'Bookmark files' $Name -Reveal {
+        $action = Find-Element 'Bookmark files' $button
+        if ($action -and $action.Current.IsOffscreen) { Move-NativeControlIntoView $action $scroll }
+    })
+}
+
+function Import-BookmarkFile([string]$Path) {
+    Click-BookmarkFileAction ('Import bookmarks' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Import SSH log bookmarks'
+    Enter-OpenDialogPath $dialog $Path
+    $null = Wait-Until 'open the portable bookmark file' { [FixtureDialog]::ClickButton($dialog, 1) }
+}
+
 $search = & $Cli search-ssh-log $saved --regex '^Startup diagnostic line marker\.$' | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or !$search.ok -or $search.result.match_count -ne 1 -or
     $search.result.matches[0].line -ne 14350) {
@@ -119,6 +134,29 @@ try {
     if ($markdown.Contains($State) -or $markdown.Contains('last archived event') -or
         @($markdown -split "`n" | Where-Object { $_ -match '^- (\*\*)?Line 143[0-9]{2}\b' }).Count -ne 7) {
         throw 'The bookmark export must include only the original marked line and its six context lines'
+    }
+    Click-BookmarkFileAction ('Export bookmarks' + [char]0x2026)
+    try {
+        $dialog = Wait-OwnedDialog 'Export SSH log bookmarks'
+    } catch {
+        throw "$_ Review labels $((Get-NativeTextLabels) -join ' | ')"
+    }
+    $shareName = 'shared incident.w11bookmarks'
+    $sharePath = Join-Path $State $shareName
+    $null = Wait-Until 'choose the portable bookmark file name' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $shareName) -or
+            [FixtureDialog]::SetFilename($dialog, $shareName, 'ssh-log-bookmarks.w11bookmarks')
+    }
+    $null = Wait-Until 'save the portable bookmark file' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $sharedText = Wait-Until 'the bookmark file is published' {
+        if ([IO.File]::Exists($sharePath)) { [IO.File]::ReadAllText($sharePath) }
+    }
+    $shared = $sharedText | ConvertFrom-Json
+    if ($shared.format -cne 'w11term-ssh-log-bookmarks' -or $shared.schema_version -ne 1 -or
+        $shared.snapshot_sha256 -cne $sha256 -or @($shared.bookmarks).Count -ne 1 -or
+        $shared.bookmarks[0].line -ne 14350 -or $shared.bookmarks[0].label -cne 'Startup milestone' -or
+        $sharedText.Contains($State) -or $sharedText.Contains('Startup diagnostic line marker.')) {
+        throw 'Portable bookmarks should contain the snapshot digest, original line, and label'
     }
     Set-NativeExpansion 'Log bookmarks' $false
     Search-LogBookmarks 'worker.service'
@@ -280,6 +318,11 @@ try {
     $null = Wait-Until 'an altered snapshot does not inherit the old bookmarks' {
         (Find-Element 'No saved bookmarks') -and !(Find-Element 'Open bookmark line 14350' $button)
     }
+    Import-BookmarkFile $sharePath
+    $null = Wait-Until 'a bookmark import cannot apply to a changed snapshot' {
+        (Find-Element 'The bookmark file belongs to a different SSH log snapshot') -and
+            (Find-Element 'No saved bookmarks') -and !(Find-Element 'Open bookmark line 14350' $button)
+    }
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$saved,'--line','14350')
     Set-NativeExpansion 'Log bookmarks' $true
     Click-Snapshot 'Edit highlighted bookmark'
@@ -298,6 +341,12 @@ try {
     }
     Press-Key 27
     $null = Wait-Until 'close the empty bookmark search' { !(Find-Element 'Search saved log bookmarks' $edit) }
+    Import-BookmarkFile $sharePath
+    $null = Wait-Until 'import restores the portable label and original line' {
+        (Find-Element "Imported 1${dot}Already matched 0${dot}Local labels kept 0") -and
+            (Find-Element "Startup milestone${dot}Line 14350") -and
+            (Find-Element 'Open bookmark line 14350' $button)
+    }
 
     $retained = Join-Path $State 'retained-journal.txt'
     foreach ($invalidLine in '1000','1061') {

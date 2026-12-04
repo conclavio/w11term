@@ -211,12 +211,15 @@ impl State {
         &mut self,
         visit: &Arc<()>,
         action: Action,
+        export_idle: bool,
         ctx: &ComponentContext<TerminalApp>,
     ) {
         if let Phase::Ready(ready) = &mut self.phase {
             if let Action::Bookmark(action) = action {
                 if Arc::ptr_eq(visit, &ready.document.visit) {
-                    ready.bookmarks.update(action, &mut ready.document, ctx);
+                    ready
+                        .bookmarks
+                        .update(action, &mut ready.document, export_idle, ctx);
                 }
             } else {
                 ready.document.update(visit, action, ctx);
