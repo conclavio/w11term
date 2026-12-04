@@ -1,4 +1,5 @@
 use super::*;
+use std::path::PathBuf;
 use tokio::sync::oneshot;
 use w11term::diagnostic_text::bytes;
 use w11term::ssh::health::{JournalSeverity, Process, ProcessScope, Processes, Snapshot};

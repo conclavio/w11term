@@ -249,11 +249,11 @@ impl State {
                     StackPanel::new().spacing(5.0).children((
                         error,
                         Button::new()
-                            .content("Locate matching snapshot…")
                             .is_enabled(!bookmark.picking)
                             .on_click(ctx.callback(move |_| {
                                 Message::Health(HealthAction::LocateSavedLogBookmark(visit.clone()))
-                            })),
+                            }))
+                            .content("Locate matching snapshot…"),
                     ))
                 } else {
                     error.into()
