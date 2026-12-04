@@ -9,11 +9,17 @@ type Verification = Result<Box<DeploymentSettingsVerification>, String>;
 
 pub enum Action {
     Verify,
-    PickPackage { save: bool },
+    PickPackage(PackagePicker),
     PackagePicked(Result<Option<Operation>, String>),
     Finished(Arc<()>, Result<Outcome, String>),
     Cancel,
     Expand(bool),
+}
+
+pub enum PackagePicker {
+    Save,
+    Browse,
+    Restore(PathBuf),
 }
 
 pub enum Operation {
@@ -218,29 +224,35 @@ fn dispatch(id: TabId, revision: u64, action: Action) -> Message {
     message(id, super::Action::Preflight(revision, action))
 }
 
-fn pick_package(owner: usize, save: bool) -> anyhow::Result<Option<Operation>> {
-    let Some(file) = file_picker::pick(
-        owner,
-        file_picker::Purpose::DeploymentSettingsPackage { save },
-    )?
-    else {
-        return Ok(None);
+fn pick_package(owner: usize, picker: PackagePicker) -> anyhow::Result<Option<Operation>> {
+    let source = match picker {
+        PackagePicker::Save | PackagePicker::Browse => {
+            let save = matches!(picker, PackagePicker::Save);
+            let Some(file) = file_picker::pick(
+                owner,
+                file_picker::Purpose::DeploymentSettingsPackage { save },
+            )?
+            else {
+                return Ok(None);
+            };
+            if save {
+                return Ok(Some(Operation::Save(file.path)));
+            }
+            file.path
+        }
+        PackagePicker::Restore(path) => path,
     };
-    if save {
-        return Ok(Some(Operation::Save(file.path)));
-    }
     let Some(parent) = file_picker::pick(owner, file_picker::Purpose::DeploymentSettingsParent)?
     else {
         return Ok(None);
     };
-    let mut name = file
-        .path
+    let mut name = source
         .file_stem()
         .context("Choose a named deployment settings package")?
         .to_os_string();
     name.push("-settings");
     Ok(Some(Operation::Restore {
-        source: file.path,
+        source,
         destination: parent.path.join(name),
     }))
 }
@@ -415,12 +427,12 @@ impl TerminalApp {
                 };
                 start_operation(review, id, revision, Operation::Verify, ctx);
             }
-            Action::PickPackage { save } => {
+            Action::PickPackage(picker) => {
                 let owner = self.keyboard.hwnd();
                 let Some(review) = self.editable_deployment_review(id, revision) else {
                     return;
                 };
-                if save && !review.has_inputs() {
+                if matches!(picker, PackagePicker::Save) && !review.has_inputs() {
                     return;
                 }
                 let Some(owner) = owner else {
@@ -432,7 +444,7 @@ impl TerminalApp {
                 let picked = move |result| dispatch(id, revision, Action::PackagePicked(result));
                 ctx.spawn_background_with_rejection(
                     move |_| {
-                        picked(pick_package(owner, save).map_err(|error| format!("{error:#}")))
+                        picked(pick_package(owner, picker).map_err(|error| format!("{error:#}")))
                     },
                     picked(Err("The file picker is unavailable.".into())),
                 );

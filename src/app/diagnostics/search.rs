@@ -2,12 +2,31 @@ use super::*;
 use command_palette::{CommandId, Row, query::Query};
 use std::borrow::Cow;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeploymentInput {
+    EarlierEvidence,
+    SettingsPackage,
+}
+
+impl DeploymentInput {
+    fn path(self, artifact: &Artifact) -> Option<&Path> {
+        let kind = match self {
+            Self::EarlierEvidence => Kind::DeploymentEvidence,
+            Self::SettingsPackage => Kind::DeploymentSettingsPackage,
+        };
+        match artifact.paths.as_slice() {
+            [path] if artifact.kind == kind => Some(path),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::app) enum HistorySearch<'a> {
     Open,
     Baseline,
     Candidate(&'a Arc<Entry>),
-    EarlierDeployment(TabId, u64),
+    Deployment(TabId, u64, DeploymentInput),
 }
 
 impl HistorySearch<'_> {
@@ -23,33 +42,35 @@ impl HistorySearch<'_> {
             Self::Candidate(before) if can_compare_history(&before.artifact, &entry.artifact) => {
                 CommandId::CompareHistoryDiagnostics([before.clone(), entry.clone()])
             }
-            Self::EarlierDeployment(tab, revision) if deployment_zip(&entry.artifact).is_some() => {
-                CommandId::UseEarlierDeployment(tab, revision, entry.clone())
+            Self::Deployment(tab, revision, input) if input.path(&entry.artifact).is_some() => {
+                CommandId::UseDeploymentInput(tab, revision, input, entry.clone())
             }
             _ => return None,
         })
     }
 }
 
-fn deployment_zip(artifact: &Artifact) -> Option<&Path> {
-    match (artifact.kind, artifact.paths.as_slice()) {
-        (Kind::DeploymentEvidence, [path]) => Some(path),
-        _ => None,
-    }
-}
-
 impl TerminalApp {
-    pub(in crate::app) fn use_earlier_deployment_from_history(
+    pub(in crate::app) fn use_deployment_input_from_history(
         &mut self,
         tab: TabId,
         revision: u64,
+        input: DeploymentInput,
         artifact: &Artifact,
+        ctx: &ComponentContext<Self>,
     ) {
         if let Some(path) = self
             .history_diagnostic(artifact)
-            .and_then(|entry| deployment_zip(&entry.artifact).map(Path::to_path_buf))
+            .and_then(|entry| input.path(&entry.artifact).map(Path::to_path_buf))
         {
-            self.apply_earlier_deployment(tab, revision, path);
+            match input {
+                DeploymentInput::EarlierEvidence => {
+                    self.apply_earlier_deployment(tab, revision, path)
+                }
+                DeploymentInput::SettingsPackage => {
+                    self.restore_deployment_package(tab, revision, path, ctx);
+                }
+            }
         }
     }
 
@@ -134,7 +155,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn earlier_deployment_search_returns_only_zip_choices_for_the_originating_review() {
+    fn deployment_input_search_keeps_each_kind_and_the_originating_review() {
         let root = std::path::absolute("saved diagnostics").unwrap();
         let entry = |kind, filename, pinned| {
             Arc::new(Entry {
@@ -148,6 +169,11 @@ mod tests {
         };
         let before = entry(Kind::DeploymentEvidence, "first rollout.zip", true);
         let after = entry(Kind::DeploymentEvidence, "second rollout.zip", false);
+        let package = entry(
+            Kind::DeploymentSettingsPackage,
+            "fleet rollout.w11rollout",
+            true,
+        );
         let entries = [
             before.clone(),
             entry(
@@ -156,27 +182,35 @@ mod tests {
                 true,
             ),
             entry(Kind::CpuProfile, "rollout.folded", true),
+            package.clone(),
             after.clone(),
         ];
-        let search = |query| {
+        let search = |query, input| {
             search_rows(
                 entries.iter(),
                 query,
-                HistorySearch::EarlierDeployment(41, 7),
+                HistorySearch::Deployment(41, 7, input),
             )
             .into_iter()
             .map(|row| row.id)
             .collect::<Vec<_>>()
         };
-        let expected_before = CommandId::UseEarlierDeployment(41, 7, before);
-        let expected_after = CommandId::UseEarlierDeployment(41, 7, after);
+        let evidence = DeploymentInput::EarlierEvidence;
+        let settings = DeploymentInput::SettingsPackage;
+        let expected_before = CommandId::UseDeploymentInput(41, 7, evidence, before);
+        let expected_after = CommandId::UseDeploymentInput(41, 7, evidence, after);
         assert_eq!(
-            search(""),
+            search("", evidence),
             [expected_before.clone(), expected_after.clone()]
         );
-        assert_eq!(search("rollout pinned"), [expected_before]);
-        assert_eq!(search("second .zip$"), [expected_after]);
-        assert!(search(".w11deployment$").is_empty());
+        assert_eq!(search("rollout pinned", evidence), [expected_before]);
+        assert_eq!(search("second .zip$", evidence), [expected_after]);
+        assert!(search(".w11deployment$", evidence).is_empty());
+        assert_eq!(
+            search("rollout pinned .w11rollout$", settings),
+            [CommandId::UseDeploymentInput(41, 7, settings, package)],
+        );
+        assert!(search(".zip$", settings).is_empty());
     }
 
     #[test]

@@ -79,7 +79,13 @@ impl Component for OutputMenu {
                     FOLDER => message(id, Action::Pick(revision, Input::EvidenceFolder)),
                     CLEAR => message(id, Action::ClearEvidence(revision)),
                     EARLIER => message(id, Action::Pick(revision, Input::EarlierEvidence)),
-                    EARLIER_HISTORY => message(id, Action::PickEarlierFromHistory(revision)),
+                    EARLIER_HISTORY => message(
+                        id,
+                        Action::PickFromHistory(
+                            revision,
+                            diagnostics::DeploymentInput::EarlierEvidence,
+                        ),
+                    ),
                     CLEAR_EARLIER => message(id, Action::ClearEarlierEvidence(revision)),
                     _ => Message::ControlIdle,
                 }),

@@ -9,7 +9,7 @@ use w11term::syscall_trace::{Trace, TraceInput};
 mod deployment_package;
 mod files;
 mod search;
-pub(super) use search::{HistorySearch, baseline_caption};
+pub(super) use search::{DeploymentInput, HistorySearch, baseline_caption};
 
 pub(super) const LABEL: &str = "Diagnostics overview";
 

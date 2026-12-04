@@ -409,6 +409,7 @@ try {
         if ($LASTEXITCODE -ne 0 -or !$packages.ok) { throw 'Could not read deployment settings packages' }
         $packages.result.entries | Where-Object { [FixtureDialog]::SameFile($portableSettings, $_.paths[0]) }
     }
+    $packageName = [IO.Path]::GetFileName($portableSettings)
     $restoreParent = Join-Path $env:W11TERM_SFTP_PICKER_SMOKE_DIR 'imported settings'
     $null = [IO.Directory]::CreateDirectory($restoreParent)
     $restoredFolder = Join-Path $restoreParent 'portable fleet-settings'
@@ -428,7 +429,28 @@ try {
             $field.GetCurrentPattern($valuePattern).Current.Value -ceq '/preflight-unmatched' -and
             (Get-NativeExpanderElement $inputsAttention) -and !(Test-Path -LiteralPath $restoredFolder)
     }
-    $dialog = Open-DeploymentSettingsPackage $portableSettings
+    $restoreHistoryMenu = "Restore package from Diagnostics$ellipsis"
+    $packageSearchLabel = 'Search deployment settings packages'
+    Invoke-Button (Get-NativeMenuAction 'Deployment settings' $restoreHistoryMenu)
+    $packageSearch = Wait-PickerEditor $packageSearchLabel 'search for packages to restore'
+    $packageSearch.GetCurrentPattern($valuePattern).SetValue('.zip$')
+    $null = Wait-Until 'the settings package picker excludes rollout evidence ZIPs' {
+        Find-Element 'No matching deployment settings packages' -Visible
+    }
+    Press-Key 27
+    $null = Wait-Until 'canceling the history picker preserves the draft and preflight' {
+        $field = Find-Element 'Deployment remote folder' $edit -Visible
+        !(Find-Element $packageSearchLabel $edit) -and $field -and
+            $field.GetCurrentPattern($valuePattern).Current.Value -ceq '/preflight-unmatched' -and
+            (Get-NativeExpanderElement $inputsAttention) -and !(Test-Path -LiteralPath $restoredFolder)
+    }
+    Invoke-Button (Get-NativeMenuAction 'Deployment settings' $restoreHistoryMenu)
+    $packageSearch = Wait-PickerEditor $packageSearchLabel 'find the portable package'
+    $packageSearch.GetCurrentPattern($valuePattern).SetValue('^portable\ fleet.w11rollout$')
+    Invoke-Button (Wait-Until 'select the package from Diagnostics' {
+        Find-Element "$packageName    Deployment settings package${dot}Recent${dot}$($packageEntry.paths[0])" $button -Visible
+    })
+    $dialog = Wait-OwnedDialog 'Choose a parent folder for restored deployment settings'
     Select-DialogItem $dialog 'imported settings'
     $null = Wait-Until 'accept the restore parent folder' { [FixtureDialog]::ClickButton($dialog, 1) }
     $restoredCaption = 'Settings package restored'
@@ -962,7 +984,6 @@ try {
     Invoke-Button (Find-Element 'Close deployment comparison' $button -Visible)
     Run-PaletteAfterDialog 'Diagnostics overview'
     Run-PaletteAfterDialog "Find saved diagnostic$ellipsis"
-    $packageName = [IO.Path]::GetFileName($portableSettings)
     $searchSaved = Wait-PickerEditor 'Search saved diagnostics' 'find the saved deployment package'
     $searchSaved.GetCurrentPattern($valuePattern).SetValue('^portable\ fleet.w11rollout$')
     Invoke-Button (Wait-Until 'the saved package appears in Diagnostics search' {

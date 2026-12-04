@@ -1450,6 +1450,8 @@ In the Windows review, choose **Deployment settings → Save settings package…
 
 Diagnostics remembers packages after a successful save, restore, or inspection. Open one from **Open saved diagnostic**, **Find saved diagnostic**, or the recent files list to verify its inputs and review the folder and timeout. Inspection uses temporary storage. Use `list-saved-diagnostics --kind deployment-settings-package` to list them or `open-diagnostic --window ID --kind deployment-settings-package --file BUNDLE` to open one from a script. The control reply includes `ready`.
 
+In the deployment review, **Deployment settings → Restore package from Diagnostics…** searches recent and pinned settings packages. Choose a package and a parent folder to verify the current file and load its inputs into the open review. Escape in the search returns to the current draft.
+
 ```powershell
 w11term-cli bundle-sftp-deployment-settings .\rollout-settings.json --output-file .\fleet.w11rollout
 w11term-cli inspect-sftp-deployment-settings-package .\fleet.w11rollout

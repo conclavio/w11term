@@ -1490,10 +1490,11 @@ impl TerminalApp {
             Mode::Commands(Search::SavedDiagnostics) => {
                 self.saved_diagnostic_rows(query, diagnostics::HistorySearch::Open)
             }
-            Mode::Commands(Search::EarlierDeployment(tab, revision)) => self.saved_diagnostic_rows(
-                query,
-                diagnostics::HistorySearch::EarlierDeployment(tab, revision),
-            ),
+            Mode::Commands(Search::DeploymentInput(tab, revision, input)) => self
+                .saved_diagnostic_rows(
+                    query,
+                    diagnostics::HistorySearch::Deployment(tab, revision, input),
+                ),
             Mode::Commands(Search::CompareDiagnosticHistory) => {
                 let baseline = self
                     .picker

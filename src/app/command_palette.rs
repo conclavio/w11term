@@ -1,4 +1,5 @@
 use super::*;
+use diagnostics::DeploymentInput;
 use file_drawer::folder_picker::{FolderSource, Scope as SftpFolderScope};
 use host_groups::WindowRunScope;
 use w11term::shortcuts::BINDINGS;
@@ -63,7 +64,7 @@ pub(super) enum Search {
     SavedManuals,
     SavedDiagnostics,
     CompareDiagnosticHistory,
-    EarlierDeployment(TabId, u64),
+    DeploymentInput(TabId, u64, DeploymentInput),
 }
 
 impl Search {
@@ -74,7 +75,7 @@ impl Search {
     pub(super) fn searches_diagnostics_history(self) -> bool {
         matches!(
             self,
-            Self::SavedDiagnostics | Self::CompareDiagnosticHistory | Self::EarlierDeployment(..)
+            Self::SavedDiagnostics | Self::CompareDiagnosticHistory | Self::DeploymentInput(..)
         )
     }
 
@@ -136,7 +137,12 @@ impl Search {
             Self::SavedManuals => "Search saved manuals",
             Self::SavedDiagnostics => "Search saved diagnostics",
             Self::CompareDiagnosticHistory => "Search diagnostic baseline",
-            Self::EarlierDeployment(..) => "Search earlier deployment ZIPs",
+            Self::DeploymentInput(_, _, DeploymentInput::EarlierEvidence) => {
+                "Search earlier deployment ZIPs"
+            }
+            Self::DeploymentInput(_, _, DeploymentInput::SettingsPackage) => {
+                "Search deployment settings packages"
+            }
             Self::SavedCommands(_) => "Search saved commands",
             Self::GroupRecent(_) => "Search recent group commands",
             Self::GroupRuns(_) => "Search group runs",
@@ -196,8 +202,22 @@ impl Search {
                 "No saved files to compare"
             }
             Self::CompareDiagnosticHistory => "No matching files to compare",
-            Self::EarlierDeployment(..) if query.trim().is_empty() => "No saved deployment ZIPs",
-            Self::EarlierDeployment(..) => "No matching deployment ZIPs",
+            Self::DeploymentInput(_, _, DeploymentInput::EarlierEvidence)
+                if query.trim().is_empty() =>
+            {
+                "No saved deployment ZIPs"
+            }
+            Self::DeploymentInput(_, _, DeploymentInput::EarlierEvidence) => {
+                "No matching deployment ZIPs"
+            }
+            Self::DeploymentInput(_, _, DeploymentInput::SettingsPackage)
+                if query.trim().is_empty() =>
+            {
+                "No saved deployment settings packages"
+            }
+            Self::DeploymentInput(_, _, DeploymentInput::SettingsPackage) => {
+                "No matching deployment settings packages"
+            }
             _ => "No matching commands",
         }
     }
@@ -245,7 +265,12 @@ pub enum CommandId {
     OpenHistoryDiagnostic(Arc<w11term::diagnostic_history::Entry>),
     ChooseDiagnosticBaseline(Arc<w11term::diagnostic_history::Entry>),
     CompareHistoryDiagnostics([Arc<w11term::diagnostic_history::Entry>; 2]),
-    UseEarlierDeployment(TabId, u64, Arc<w11term::diagnostic_history::Entry>),
+    UseDeploymentInput(
+        TabId,
+        u64,
+        DeploymentInput,
+        Arc<w11term::diagnostic_history::Entry>,
+    ),
     SelectAll(Option<clipboard_paste::Origin>),
     PaneFind(Option<clipboard_paste::Origin>, Shortcut),
     CopySelection(Option<clipboard_paste::Origin>),
@@ -1327,8 +1352,14 @@ impl TerminalApp {
                 }
                 return;
             }
-            CommandId::UseEarlierDeployment(tab, revision, entry) => {
-                return self.use_earlier_deployment_from_history(tab, revision, &entry.artifact);
+            CommandId::UseDeploymentInput(tab, revision, input, entry) => {
+                return self.use_deployment_input_from_history(
+                    tab,
+                    revision,
+                    input,
+                    &entry.artifact,
+                    ctx,
+                );
             }
             CommandId::FindSavedCommands(target) => {
                 if self.saved_command_target_ready(target) {
@@ -1753,7 +1784,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 },
             ],
         ),
-        Search::EarlierDeployment(..) => (
+        Search::DeploymentInput(_, _, DeploymentInput::EarlierEvidence) => (
             "Deployment ZIP search syntax",
             [
                 "bnr matches blue night rollout by letters in order.",
@@ -1761,6 +1792,16 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "Use ^blue to match the start of a filename or !draft to exclude a term.",
                 r"Use \ to escape a space or operator, as in blue\ night.",
                 "Enter selects the earlier ZIP. Escape keeps the current selection.",
+            ],
+        ),
+        Search::DeploymentInput(_, _, DeploymentInput::SettingsPackage) => (
+            "Deployment package search syntax",
+            [
+                "pfl matches portable fleet by letters in order.",
+                "'pinned' finds pinned entries. .w11rollout$ matches a path ending.",
+                "Use ^portable to match the start of a filename or !draft to exclude a term.",
+                r"Use \ to escape a space or operator, as in portable\ fleet.",
+                "Enter chooses the package and asks for a destination folder. Escape returns to the review.",
             ],
         ),
         Search::SavedCommands(_) => (
@@ -1986,7 +2027,8 @@ pub(super) fn view(
             Search::SavedManuals => "saved manual",
             Search::SavedDiagnostics => "saved diagnostic",
             Search::CompareDiagnosticHistory => "diagnostic comparison file",
-            Search::EarlierDeployment(..) => "deployment ZIP",
+            Search::DeploymentInput(_, _, DeploymentInput::EarlierEvidence) => "deployment ZIP",
+            Search::DeploymentInput(_, _, DeploymentInput::SettingsPackage) => "deployment package",
             Search::SavedCommands(_) => "saved command",
             _ => "command",
         };
@@ -2042,7 +2084,12 @@ pub(super) fn view(
                     Search::SavedManuals => "Close saved manual search",
                     Search::SavedDiagnostics => "Close saved diagnostic search",
                     Search::CompareDiagnosticHistory => "Cancel diagnostic comparison",
-                    Search::EarlierDeployment(..) => "Cancel earlier deployment ZIP search",
+                    Search::DeploymentInput(_, _, DeploymentInput::EarlierEvidence) => {
+                        "Cancel earlier deployment ZIP search"
+                    }
+                    Search::DeploymentInput(_, _, DeploymentInput::SettingsPackage) => {
+                        "Cancel deployment package search"
+                    }
                     Search::SavedCommands(_) => "Close saved command search",
                     Search::GroupRecent(_) => "Close recent group command search",
                     _ => "Close command palette",
@@ -2059,7 +2106,7 @@ pub(super) fn view(
         | Search::SavedManuals
         | Search::SavedDiagnostics
         | Search::CompareDiagnosticHistory
-        | Search::EarlierDeployment(..) => Some(query::Query::names_and_details(query)),
+        | Search::DeploymentInput(..) => Some(query::Query::names_and_details(query)),
         _ => None,
     }
     .filter(|query| !query.is_empty());

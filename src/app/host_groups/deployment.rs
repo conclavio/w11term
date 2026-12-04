@@ -22,6 +22,7 @@ const LOAD_SETTINGS: &str = "Load settings…";
 const SAVE_SETTINGS: &str = "Save settings…";
 const VERIFY_INPUTS: &str = "Verify local inputs";
 const RESTORE_PACKAGE: &str = "Restore settings package…";
+const RESTORE_PACKAGE_HISTORY: &str = "Restore package from Diagnostics…";
 const SAVE_PACKAGE: &str = "Save settings package…";
 
 #[derive(Clone, Copy)]
@@ -76,7 +77,7 @@ pub enum Action {
     Open,
     Pick(u64, Input),
     Picked(u64, Result<Option<PickedInput>, String>),
-    PickEarlierFromHistory(u64),
+    PickFromHistory(u64, diagnostics::DeploymentInput),
     Preflight(u64, preflight::Action),
     Root(u64, String),
     Timeout(u64, String),
@@ -145,6 +146,7 @@ impl Component for SettingsMenu {
                     MenuItem::item("load", LOAD_SETTINGS),
                     command_menu_item("save", SAVE_SETTINGS, has_inputs),
                     MenuItem::item("restore-package", RESTORE_PACKAGE),
+                    MenuItem::item("restore-recent-package", RESTORE_PACKAGE_HISTORY),
                     command_menu_item("save-package", SAVE_PACKAGE, has_inputs),
                     command_menu_item("verify", VERIFY_INPUTS, has_inputs),
                 ],
@@ -155,9 +157,18 @@ impl Component for SettingsMenu {
                         id,
                         Action::Preflight(
                             revision,
-                            preflight::Action::PickPackage {
-                                save: label == SAVE_PACKAGE,
-                            },
+                            preflight::Action::PickPackage(if label == SAVE_PACKAGE {
+                                preflight::PackagePicker::Save
+                            } else {
+                                preflight::PackagePicker::Browse
+                            }),
+                        ),
+                    ),
+                    RESTORE_PACKAGE_HISTORY => message(
+                        id,
+                        Action::PickFromHistory(
+                            revision,
+                            diagnostics::DeploymentInput::SettingsPackage,
                         ),
                     ),
                     VERIFY_INPUTS => {
@@ -608,11 +619,11 @@ impl TerminalApp {
             Action::Preflight(revision, action) => {
                 self.handle_deployment_preflight(id, revision, action, ctx);
             }
-            Action::PickEarlierFromHistory(revision) => {
+            Action::PickFromHistory(revision, input) => {
                 if self.picker.is_none() && self.editable_deployment_review(id, revision).is_some()
                 {
                     self.open_saved_diagnostics_picker(
-                        command_palette::Search::EarlierDeployment(id, revision),
+                        command_palette::Search::DeploymentInput(id, revision, input),
                         ctx,
                     );
                 }
@@ -777,6 +788,21 @@ impl TerminalApp {
         if let Some(review) = self.editable_deployment_review(id, revision) {
             review.apply_picked(PickedInput::EarlierEvidence(path));
         }
+    }
+
+    pub(in crate::app) fn restore_deployment_package(
+        &mut self,
+        id: TabId,
+        revision: u64,
+        path: PathBuf,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.handle_deployment_preflight(
+            id,
+            revision,
+            preflight::Action::PickPackage(preflight::PackagePicker::Restore(path)),
+            ctx,
+        );
     }
 
     fn pick_deployment_input(
