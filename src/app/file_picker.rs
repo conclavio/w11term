@@ -138,6 +138,7 @@ pub(super) enum Purpose {
     SshHealthHistoryComparisonArchive,
     SshHealthHistoryComparisonMarkdown,
     OpenHealthBaseline,
+    OpenSshGroupHealth,
     OpenHealthHistoryBaseline,
     OpenProcessMemoryBaseline,
     OpenProcessStorageBaseline,
@@ -418,6 +419,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::LocateSavedLogBookmark(_)
                 | Purpose::RestoreLogTimelineBundle(_)
                 | Purpose::OpenHealthBaseline
+                | Purpose::OpenSshGroupHealth
                 | Purpose::OpenHealthHistoryBaseline
                 | Purpose::OpenProcessMemoryBaseline
                 | Purpose::OpenProcessStorageBaseline
@@ -705,11 +707,16 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 None
             }
             Purpose::OpenHealthBaseline
+            | Purpose::OpenSshGroupHealth
             | Purpose::OpenHealthHistoryBaseline
             | Purpose::OpenProcessMemoryBaseline
             | Purpose::OpenProcessStorageBaseline => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                 let (title, name) = match purpose {
+                    Purpose::OpenSshGroupHealth => (
+                        w!("Choose baseline SSH group Health report"),
+                        w!("SSH group Health reports"),
+                    ),
                     Purpose::OpenHealthHistoryBaseline => (
                         w!("Choose baseline SSH Health history"),
                         w!("SSH Health histories"),

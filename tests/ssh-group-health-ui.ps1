@@ -25,6 +25,8 @@ $dot = [char]0xb7
 $saveReport = "Save Health report$ellipsis"
 $reportTitle = 'Save SSH group Health report'
 $reportPath = Join-Path $State 'ssh-group-health.json'
+$compareReport = "Compare with baseline$ellipsis"
+$baselineTitle = 'Choose baseline SSH group Health report'
 
 function Write-Sample([bool]$Second) {
     $uptime = if ($Second) { 12 } else { 10 }
@@ -154,6 +156,46 @@ try {
     $null = Wait-Until 'the app reports the completed save' {
         Find-Element "Saved SSH group Health report to $reportPath" $button
     }
+
+    $baseline = $reportText | ConvertFrom-Json
+    $baseline.group = 'Earlier check'
+    $baseline.started_at = '2026-01-10T12:00:00.000-08:00'
+    $baseline.completed_at = '2026-01-10T12:00:02.000-08:00'
+    $beforeWest = $baseline.hosts | Where-Object name -eq 'Fleet West'
+    $beforeWest.name = 'Former West label'
+    $beforeWest.pane_id = 900
+    $beforeWest.reading.sampled_at = '2026-01-10T12:00:01.000-08:00'
+    $beforeWest.reading.cpu_percent = 15
+    $beforeWest.reading.memory_used_bytes = 2147483648
+    $beforeWest.reading.load_one_minute = 0.25
+    $beforeEast = $baseline.hosts | Where-Object name -eq 'Fleet East'
+    $beforeEast.error = 'Earlier probe refused'
+    $baseline.hosts = @($beforeWest, $beforeEast, @{
+        pane_id = 901; name = 'Retired host'; profile = $null; endpoint = 'test@retired.invalid:22'
+        status = 'error'; reading = $null; error = 'Offline in baseline'
+    })
+    $baselinePath = Join-Path $State 'earlier-health.json'
+    [IO.File]::WriteAllText($baselinePath, ($baseline | ConvertTo-Json -Depth 8))
+    Click $compareReport
+    $dialog = Wait-OwnedDialog $baselineTitle
+    $null = Wait-Until 'cancel choosing a baseline' { [FixtureDialog]::ClickButton($dialog, 2) }
+    Wait-SaveReportEnabled $true
+    Click $compareReport
+    $dialog = Wait-OwnedDialog $baselineTitle
+    Enter-OpenDialogPath $dialog $baselinePath
+    $null = Wait-Until 'open the saved Health baseline' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the comparison shows deltas, both scopes, and probe failures' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'SSH group Health comparison') -and
+            ($labels | Where-Object { $_ -like "Baseline $dot Earlier check $dot *" }) -and
+            ($labels -contains "CPU +10 pp $dot RAM +1.0 GiB used $dot 1 min load +0.25") -and
+            ($labels -contains 'Only in current check') -and
+            ($labels | Where-Object { $_ -like 'Only in baseline report*Offline in baseline' }) -and
+            ($labels | Where-Object { $_ -like '*Earlier probe refused*' -and $_ -like '*server rejected the SSH exec request for SSH Health*' })
+    }
+    Click 'Back to Health report'
+    $null = Wait-Until 'comparison returns to the same completed report' { Find-Element '2 of 3 hosts sampled' $text }
+    Wait-HealthOrder 'Fleet South' 'Fleet West'
 
     Invoke-Button (Wait-Until 'Fleet South health link' { Find-Element $healthLinks['Fleet South'] $link -Visible })
     $null = Wait-Until 'Fleet South is active with its own SSH Health sidebar' {

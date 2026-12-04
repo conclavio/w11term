@@ -18,11 +18,24 @@ pub(super) struct Endpoint {
 
 impl From<&SshOptions> for Endpoint {
     fn from(ssh: &SshOptions) -> Self {
-        let host = ssh
-            .host
+        Self::new(&ssh.user, &ssh.host, ssh.port)
+    }
+}
+
+impl Endpoint {
+    pub(super) fn from_display(endpoint: &str) -> Option<Self> {
+        let (user, destination) = endpoint.rsplit_once('@')?;
+        let (host, port) = destination.rsplit_once(':')?;
+        let port = port.parse().ok()?;
+        (!user.is_empty() && !host.is_empty() && host != "[]" && port != 0)
+            .then(|| Self::new(user, host, port))
+    }
+
+    fn new(user: &str, host: &str, port: u16) -> Self {
+        let host = host
             .strip_prefix('[')
             .and_then(|host| host.strip_suffix(']'))
-            .unwrap_or(&ssh.host);
+            .unwrap_or(host);
         let (ip, scope) = host.split_once('%').unwrap_or((host, ""));
         let host = match ip.parse::<Ipv6Addr>() {
             Ok(ip) if !scope.is_empty() => format!("{ip}%{scope}"),
@@ -30,9 +43,9 @@ impl From<&SshOptions> for Endpoint {
             Err(_) => host.to_ascii_lowercase(),
         };
         Self {
-            user: ssh.user.clone(),
+            user: user.to_owned(),
             host,
-            port: ssh.port,
+            port,
         }
     }
 }

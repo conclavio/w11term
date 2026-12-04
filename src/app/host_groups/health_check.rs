@@ -1,15 +1,17 @@
 use super::*;
 use anyhow::{Context, Result};
-use chrono::{DateTime, FixedOffset, Local, SecondsFormat};
-use serde_json::{Value, json};
-use std::io::{BufWriter, Write};
+use chrono::{DateTime, FixedOffset, Local};
 use w11term::{
     diagnostic_text::bytes,
     ssh::health::{self, group},
 };
 
+mod comparison;
+mod report;
+
 pub(super) const MENU_LABEL: &str = "Check SSH Health…";
 const SAVE_LABEL: &str = "Save Health report…";
+const COMPARE_LABEL: &str = "Compare with baseline…";
 
 #[derive(Default)]
 pub(super) struct State {
@@ -18,7 +20,7 @@ pub(super) struct State {
     order: Order,
 }
 
-#[derive(Clone, Copy, Default, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Copy, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Order {
     #[default]
@@ -62,6 +64,8 @@ struct Check {
     rows: Vec<Row>,
     running: Option<oneshot::Sender<()>>,
     status: Option<String>,
+    baseline_loading: bool,
+    comparison: Option<Box<comparison::Comparison>>,
 }
 
 struct Row {
@@ -79,6 +83,9 @@ pub enum Action {
     Sort(u64, usize),
     Inspect(u64, u64),
     Save(u64),
+    Compare(u64),
+    BaselineLoaded(u64, Result<Option<Box<comparison::Comparison>>, String>),
+    CloseComparison(u64),
     Finished(u64, Result<group::Results, String>),
 }
 
@@ -101,22 +108,20 @@ impl Check {
         rows
     }
 
-    fn document(&self, group: &str, order: Order) -> Option<Value> {
+    fn document(&self, group: &str, order: Order) -> Option<report::Report> {
         let completed_at = self.completed_at?;
         let hosts = self
             .ordered_rows(order)
             .into_iter()
-            .map(Row::document)
+            .map(report::Host::capture)
             .collect::<Option<Vec<_>>>()?;
-        Some(json!({
-            "kind": "w11term-ssh-group-health",
-            "schema_version": 1,
-            "group": group,
-            "started_at": stamp(self.started_at),
-            "completed_at": stamp(completed_at),
-            "sort": order,
-            "hosts": hosts,
-        }))
+        Some(report::Report::new(
+            group,
+            self.started_at,
+            completed_at,
+            order,
+            hosts,
+        ))
     }
 
     fn finish(&mut self, results: Result<group::Results, String>) {
@@ -148,37 +153,7 @@ impl Check {
     }
 }
 
-fn stamp(timestamp: DateTime<FixedOffset>) -> String {
-    timestamp.to_rfc3339_opts(SecondsFormat::Millis, false)
-}
-
 impl Row {
-    fn document(&self) -> Option<Value> {
-        let (status, reading, error) = match self.reading.as_ref()? {
-            Ok(reading) => (
-                "sampled",
-                Some(json!({
-                    "sampled_at": stamp(reading.sampled_at),
-                    "cpu_percent": reading.cpu_percent,
-                    "memory_used_bytes": reading.memory_used,
-                    "memory_total_bytes": reading.memory_total,
-                    "load_one_minute": reading.load_one_minute,
-                })),
-                None,
-            ),
-            Err(error) => ("error", None, Some(error)),
-        };
-        Some(json!({
-            "pane_id": self.pane,
-            "name": self.names.label,
-            "profile": self.profile,
-            "endpoint": self.names.address(),
-            "status": status,
-            "reading": reading,
-            "error": error,
-        }))
-    }
-
     fn caption(&self) -> String {
         match &self.reading {
             None => "Waiting for readings…".into(),
@@ -210,6 +185,9 @@ impl State {
     ) -> Option<View> {
         let check = self.check.as_ref()?;
         let revision = self.revision;
+        if let Some(comparison) = &check.comparison {
+            return Some(comparison.view(id, revision, ctx));
+        }
         let running = check.running.is_some();
         let summary = check.status.clone().unwrap_or_else(|| {
             if running {
@@ -223,7 +201,8 @@ impl State {
                 format!("{ready} of {} hosts sampled", check.rows.len())
             }
         });
-        let can_save = check.completed_at.is_some() && !export_busy;
+        let can_use_report =
+            check.completed_at.is_some() && !export_busy && !check.baseline_loading;
         let rows = check
             .ordered_rows(self.order)
             .into_iter()
@@ -298,11 +277,19 @@ impl State {
                                         "Refresh readings"
                                     }),
                                 Button::new()
-                                    .is_enabled(can_save)
+                                    .is_enabled(can_use_report)
                                     .on_click(
                                         ctx.callback(move |_| message(id, Action::Save(revision))),
                                     )
                                     .content(SAVE_LABEL),
+                                Button::new()
+                                    .is_enabled(can_use_report)
+                                    .on_click(
+                                        ctx.callback(move |_| {
+                                            message(id, Action::Compare(revision))
+                                        }),
+                                    )
+                                    .content(COMPARE_LABEL),
                             )),
                         sort,
                     )),
@@ -335,6 +322,22 @@ impl TerminalApp {
             }
             Action::Inspect(revision, pane) => self.inspect_group_health(id, revision, pane, ctx),
             Action::Save(revision) => self.save_group_health(id, revision, ctx),
+            Action::Compare(revision) => self.compare_group_health(id, revision, ctx),
+            Action::BaselineLoaded(revision, result) => {
+                if let Some(page) = self.host_group_by_id_mut(id)
+                    && page.health_check.revision == revision
+                    && let Some(check) = page.health_check.check.as_mut()
+                    && std::mem::take(&mut check.baseline_loading)
+                {
+                    match result {
+                        Ok(comparison) => check.comparison = comparison,
+                        Err(error) => {
+                            check.status =
+                                Some(format!("Could not compare Health reports. {error}"));
+                        }
+                    }
+                }
+            }
             Action::Finished(revision, result) => {
                 if let Some(page) = self.host_group_by_id_mut(id)
                     && page.health_check.revision == revision
@@ -343,7 +346,10 @@ impl TerminalApp {
                     check.finish(result);
                 }
             }
-            Action::Refresh(revision) | Action::Cancel(revision) | Action::Back(revision) => {
+            Action::Refresh(revision)
+            | Action::Cancel(revision)
+            | Action::Back(revision)
+            | Action::CloseComparison(revision) => {
                 let Some(page) = self
                     .host_group_mut(id)
                     .filter(|page| page.health_check.revision == revision)
@@ -359,6 +365,7 @@ impl TerminalApp {
                     }
                     Action::Cancel(_) => check.finish(Err("Health check canceled".into())),
                     Action::Back(_) => page.health_check.check = None,
+                    Action::CloseComparison(_) => check.comparison = None,
                     _ => {}
                 }
             }
@@ -366,32 +373,79 @@ impl TerminalApp {
     }
 
     fn save_group_health(&mut self, id: TabId, revision: u64, ctx: &ComponentContext<Self>) {
+        if let Some(report) = self.freeze_group_health(id, revision) {
+            self.begin_text_export(
+                text_export::Subject::SshGroupHealth,
+                move |file| report.write(file),
+                ctx,
+            );
+        }
+    }
+
+    fn freeze_group_health(&self, id: TabId, revision: u64) -> Option<report::Report> {
         if self.tabs.active_id() != Some(id) || self.export.pending.is_some() {
-            return;
+            return None;
         }
         let Some(AppTab {
             label,
             page: Page::HostGroup(page),
         }) = self.tabs.get(id)
         else {
-            return;
+            return None;
         };
         let state = &page.health_check;
-        if state.revision == revision
-            && let Some(check) = state.check.as_ref()
-            && let Some(report) = check.document(label, state.order)
-        {
-            self.begin_text_export(
-                text_export::Subject::SshGroupHealth,
-                move |file| {
-                    let mut file = BufWriter::new(file);
-                    serde_json::to_writer_pretty(&mut file, &report)?;
-                    file.write_all(b"\n")?;
-                    file.flush()
-                },
-                ctx,
-            );
+        let check = state.check.as_ref()?;
+        if state.revision != revision || check.baseline_loading || check.comparison.is_some() {
+            return None;
         }
+        check.document(label, state.order)
+    }
+
+    fn compare_group_health(&mut self, id: TabId, revision: u64, ctx: &ComponentContext<Self>) {
+        let Some((current, owner)) = self
+            .freeze_group_health(id, revision)
+            .zip(self.keyboard.hwnd())
+        else {
+            return;
+        };
+        let Some(check) = self
+            .host_group_mut(id)
+            .and_then(|page| page.health_check.check.as_mut())
+        else {
+            return;
+        };
+        check.baseline_loading = true;
+        check.status = None;
+        let owner = owner.0 as usize;
+        ctx.spawn_background_with_rejection(
+            move |scope| {
+                let load = || -> Result<_> {
+                    if scope.is_cancelled() {
+                        return Ok(None);
+                    }
+                    let Some(selected) =
+                        file_picker::pick(owner, file_picker::Purpose::OpenSshGroupHealth)?
+                    else {
+                        return Ok(None);
+                    };
+                    if scope.is_cancelled() {
+                        return Ok(None);
+                    }
+                    let baseline = report::Report::load(&selected.path)?;
+                    Ok(Some(Box::new(comparison::Comparison::new(
+                        baseline, current,
+                    )?)))
+                };
+                message(
+                    id,
+                    Action::BaselineLoaded(revision, load().map_err(|error| format!("{error:#}"))),
+                )
+            },
+            message(
+                id,
+                Action::BaselineLoaded(revision, Err("The baseline picker is unavailable".into())),
+            ),
+        );
     }
 
     fn inspect_group_health(
@@ -454,12 +508,15 @@ impl TerminalApp {
             None
         };
         if let Some(error) = error {
+            page.health_check.revision += 1;
             page.health_check.check = Some(Check {
                 started_at,
                 completed_at: None,
                 rows: Vec::new(),
                 running: None,
                 status: Some(error),
+                baseline_loading: false,
+                comparison: None,
             });
             return;
         }
@@ -498,6 +555,8 @@ impl TerminalApp {
             rows,
             running: has_sources.then_some(cancel),
             status: None,
+            baseline_loading: false,
+            comparison: None,
         });
         if has_sources {
             ctx.spawn_background_with_rejection(
