@@ -529,9 +529,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                                 pszSpec: w!("*.w11deployment"),
                             }),
                         ),
-                        Kind::DeploymentSettingsPackage => {
-                            (w!("Open deployment settings package"), None)
-                        }
+                        Kind::DeploymentSettingsPackage => (
+                            w!("Choose after deployment settings package"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("Deployment settings packages"),
+                                pszSpec: w!("*.w11rollout"),
+                            }),
+                        ),
                         Kind::HealthSnapshot | Kind::HealthComparison => (
                             w!("Choose after SSH Health snapshot"),
                             Some(COMDLG_FILTERSPEC {

@@ -23,6 +23,9 @@ use std::{
 use windows::Win32::Storage::FileSystem::{FILE_READ_DATA, FILE_SHARE_READ};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
+mod compare;
+pub use compare::{Comparison, EarlierChange, compare};
+
 const FORMAT: &str = "w11term-sftp-deployment-settings-bundle";
 const VERSION: u8 = 1;
 const MANIFEST: &str = "manifest.json";
@@ -98,7 +101,15 @@ pub struct Restored {
 pub struct Inspection {
     pub current_root: String,
     pub timeout_seconds: u64,
+    pub sha256: InputDigests,
     pub check: DeploymentSettingsVerification,
+}
+
+#[derive(Serialize)]
+pub struct InputDigests {
+    pub baseline: String,
+    pub policy: String,
+    pub earlier_evidence: Option<String>,
 }
 
 struct Verified {
@@ -236,6 +247,11 @@ pub fn inspect(bundle: &Path, cancel: &TransferCancel) -> Result<Inspection> {
     Ok(Inspection {
         current_root: manifest.current_root,
         timeout_seconds: manifest.timeout_seconds,
+        sha256: InputDigests {
+            baseline: manifest.baseline.sha256,
+            policy: manifest.policy.sha256,
+            earlier_evidence: manifest.earlier.map(|earlier| earlier.sha256),
+        },
         check,
     })
 }

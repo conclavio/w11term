@@ -17,19 +17,7 @@ use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 fn inputs(directory: &Path) -> DeploymentCheckSettings {
     let reference_file = directory.join("known good.w11folder");
     let policy_file = directory.join("fleet policy.json");
-    write_folder_reference(
-        File::create(&reference_file).unwrap(),
-        &FolderInventory {
-            root: "/baseline".into(),
-            origin: FolderOrigin::Remote,
-            entries: BTreeMap::new(),
-            saved_source: None,
-            sha256: BTreeMap::new(),
-            inventory_scope: None,
-        },
-        Some("test@reference.example:22".into()),
-    )
-    .unwrap();
+    baseline(&reference_file, "test@reference.example:22");
     write_policy(
         Criteria::default(),
         &mut File::create(&policy_file).unwrap(),
@@ -42,6 +30,22 @@ fn inputs(directory: &Path) -> DeploymentCheckSettings {
         earlier_evidence: None,
         timeout_seconds: 41,
     }
+}
+
+fn baseline(path: &Path, destination: &str) {
+    write_folder_reference(
+        File::create(path).unwrap(),
+        &FolderInventory {
+            root: "/baseline".into(),
+            origin: FolderOrigin::Remote,
+            entries: BTreeMap::new(),
+            saved_source: None,
+            sha256: BTreeMap::new(),
+            inventory_scope: None,
+        },
+        Some(destination.into()),
+    )
+    .unwrap();
 }
 
 fn evidence(path: &Path, policy: &str) {
@@ -93,11 +97,22 @@ fn inspect(bundle: &Path, temporary: &Path) -> Output {
 }
 
 fn success(output: Output) -> Value {
-    assert!(output.status.success(), "{output:?}");
+    reply(output, 0)
+}
+
+fn reply(output: Output, exit: i32) -> Value {
+    assert_eq!(output.status.code(), Some(exit), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
     let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(reply["ok"], true);
     reply["result"].clone()
+}
+
+fn compare(before: &Path, after: &Path) -> Output {
+    cli("compare-sftp-deployment-settings-packages")
+        .args([before, after])
+        .output()
+        .unwrap()
 }
 
 fn failure(output: Output, expected: &str) {
@@ -225,7 +240,7 @@ fn rejects_a_modified_payload_with_a_valid_zip_crc_and_protects_existing_destina
     failure(unpack(&path, &destination), "destination already exists");
     assert_eq!(fs::read(destination.join("keep.txt")).unwrap(), b"keep");
 
-    let mut archive = ZipArchive::new(File::open(path).unwrap()).unwrap();
+    let mut archive = ZipArchive::new(File::open(&path).unwrap()).unwrap();
     let modified = local.path().join("modified.w11rollout");
     let mut output = ZipWriter::new(File::create(&modified).unwrap());
     for index in 0..archive.len() {
@@ -248,6 +263,8 @@ fn rejects_a_modified_payload_with_a_valid_zip_crc_and_protects_existing_destina
         inspect(&modified, temporary.path()),
         "SHA-256 differs for policy.json",
     );
+    failure(compare(&path, &modified), "Verifying the after package");
+    failure(compare(&modified, &path), "Verifying the before package");
     assert_eq!(fs::read_dir(temporary.path()).unwrap().count(), 0);
     let rejected = local.path().join("rejected");
     failure(
@@ -262,4 +279,73 @@ fn rejects_a_modified_payload_with_a_valid_zip_crc_and_protects_existing_destina
             .to_string_lossy()
             .starts_with(".w11term-rollout-")
     }));
+}
+
+#[test]
+fn compares_verified_package_settings_and_separates_policy_formatting_from_criteria() {
+    let local = tempfile::tempdir().unwrap();
+    let mut settings = inputs(local.path());
+    let before_settings = local.path().join("before.json");
+    let before = local.path().join("before.w11rollout");
+    let copy = local.path().join("before copy.w11rollout");
+    let formatted = local.path().join("formatted.w11rollout");
+    let after_settings = local.path().join("after.json");
+    let after = local.path().join("after.w11rollout");
+    settings.save(&before_settings).unwrap();
+    success(bundle(&before_settings, &before));
+    fs::copy(&before, &copy).unwrap();
+    let unchanged = success(compare(&before, &copy));
+    assert_eq!(unchanged["identical"], true);
+    assert_eq!(unchanged["changes"]["earlier_evidence"], "absent");
+
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&settings.policy_file)
+        .unwrap()
+        .write_all(b"\n\n")
+        .unwrap();
+    success(bundle(&before_settings, &formatted));
+    let formatting = reply(compare(&before, &formatted), 2);
+    assert_eq!(formatting["changes"]["policy_file"], true);
+    assert_eq!(formatting["changes"]["policy_criteria"], false);
+    assert_eq!(formatting["changes"]["baseline_archive"], false);
+    assert_ne!(
+        formatting["before"]["sha256"]["policy"],
+        formatting["after"]["sha256"]["policy"]
+    );
+
+    baseline(&settings.reference_file, "test@refreshed.example:22");
+    write_policy(
+        Criteria {
+            max_changed_paths: 2,
+            ..Criteria::default()
+        },
+        &mut File::create(&settings.policy_file).unwrap(),
+    )
+    .unwrap();
+    let earlier = local.path().join("previous run.zip");
+    evidence(&earlier, "earlier policy.json");
+    settings.earlier_evidence = Some(EarlierEvidence::Unpinned(earlier));
+    settings.current_root = "/candidate".into();
+    settings.timeout_seconds = 24;
+    settings.save(&after_settings).unwrap();
+    success(bundle(&after_settings, &after));
+    let changes = reply(compare(&before, &after), 2);
+    assert_eq!(changes["identical"], false);
+    assert_eq!(
+        changes["changes"],
+        json!({
+            "remote_folder": true, "timeout": true, "baseline_archive": true,
+            "policy_file": true, "policy_criteria": true, "earlier_evidence": "added"
+        })
+    );
+    assert_eq!(changes["before"]["current_root"], "/deployment");
+    assert_eq!(changes["after"]["current_root"], "/candidate");
+    assert_eq!(changes["after"]["timeout_seconds"], 24);
+    assert_eq!(changes["before"]["check"]["ready"], true);
+    assert_eq!(changes["after"]["check"]["ready"], false);
+    assert_eq!(
+        reply(compare(&after, &before), 2)["changes"]["earlier_evidence"],
+        "removed"
+    );
 }

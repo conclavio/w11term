@@ -1014,6 +1014,57 @@ try {
         throw 'An unreadable package must be omitted from Diagnostics'
     }
     Invoke-Button (Wait-Until 'close the package verification error' { Find-Element $closePackage $button -Visible })
+    $candidateSettings = Join-Path $State 'candidate settings.json'
+    $candidatePackage = Join-Path $State 'candidate fleet.w11rollout'
+    $candidate = [IO.File]::ReadAllText($otherSettings) | ConvertFrom-Json
+    $candidate.options.current_root = '/candidate-deployment'
+    $candidate.options.timeout_seconds = 27
+    [IO.File]::WriteAllText($candidateSettings, ($candidate | ConvertTo-Json -Depth 10))
+    $candidateResult = & $Cli bundle-sftp-deployment-settings $candidateSettings --output-file $candidatePackage | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$candidateResult.ok -or $candidateResult.result.check.ready) {
+        throw 'The candidate package should carry the revised policy and report its preflight finding'
+    }
+    $foregroundBeforeOpen = [FixtureMessages]::GetForegroundWindow()
+    $packagePair = Control @('open-diagnostic','--window',$owner,'--kind','deployment-settings-package',
+        '--file',$portableSettings,'--compare-with',$candidatePackage)
+    if (!$packagePair.comparison -or $packagePair.identical -or !$packagePair.before_ready -or
+        $packagePair.after_ready -or [FixtureMessages]::GetForegroundWindow() -ne $foregroundBeforeOpen) {
+        throw 'The package comparison should report both verified sides without taking focus'
+    }
+    $closePackageComparison = 'Close deployment settings comparison'
+    $null = Wait-Until 'the comparison shows settings changes and separate preflight results' {
+        (Find-Element 'Package inputs differ') -and
+            (Find-Element "Remote folder  /deployment $([char]0x2192) /candidate-deployment") -and
+            (Find-Element 'Baseline archive  Same') -and
+            (Find-Element 'Policy criteria  Changed') -and
+            (Find-Element 'Earlier evidence  Same') -and
+            (Get-NativeExpanderElement 'Before preflight  Ready') -and
+            (Get-NativeExpanderElement 'After preflight  Needs attention')
+    }
+    Invoke-Button (Find-Element $closePackageComparison $button -Visible)
+    $null = Wait-Until 'package comparison history records the ordered files' {
+        $packageHistory = & $Cli list-saved-diagnostics --section comparisons --kind deployment-settings-package | ConvertFrom-Json
+        if (!$packageHistory.ok) { throw 'Could not list saved settings package comparisons' }
+        $packageHistory.result.comparisons | Where-Object {
+            [FixtureDialog]::SameFile($portableSettings, $_.sides[0][0]) -and
+                [FixtureDialog]::SameFile($candidatePackage, $_.sides[1][0])
+        }
+    }
+    Run-PaletteAfterDialog "Compare from Diagnostics history$ellipsis"
+    $baselineSearch = Wait-PickerEditor 'Search diagnostic baseline' 'find the before settings package'
+    $baselineSearch.GetCurrentPattern($valuePattern).SetValue('^portable\ fleet.w11rollout$')
+    Invoke-Button (Wait-Until 'choose the before settings package from Diagnostics' {
+        Find-Element "$packageName    Deployment settings package${dot}Recent${dot}$($packageEntry.paths[0])" $button
+    })
+    $candidateSearch = Wait-PickerEditor 'Search diagnostic candidate' 'find the after settings package'
+    $candidateSearch.GetCurrentPattern($valuePattern).SetValue('^candidate\ fleet.w11rollout$')
+    Invoke-Button (Wait-Until 'choose the after settings package from Diagnostics' {
+        Find-Element "candidate fleet.w11rollout    Deployment settings package${dot}Recent${dot}$candidatePackage" $button
+    })
+    $null = Wait-Until 'the saved files reopen in the selected order' {
+        Find-Element "Remote folder  /deployment $([char]0x2192) /candidate-deployment"
+    }
+    Invoke-Button (Find-Element $closePackageComparison $button -Visible)
     $foregroundBeforeOpen = [FixtureMessages]::GetForegroundWindow()
     $receipt = Control @('open-diagnostic','--window',$owner,'--kind','deployment-comparison-bundle','--file',$portablePair)
     if ($receipt.kind -cne 'deployment-comparison-bundle' -or !$receipt.comparison -or $receipt.window_id -ne $owner -or

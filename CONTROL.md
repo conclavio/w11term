@@ -1455,12 +1455,15 @@ In the deployment review, **Deployment settings → Restore package from Diagnos
 ```powershell
 w11term-cli bundle-sftp-deployment-settings .\rollout-settings.json --output-file .\fleet.w11rollout
 w11term-cli inspect-sftp-deployment-settings-package .\fleet.w11rollout
+w11term-cli compare-sftp-deployment-settings-packages .\fleet.w11rollout .\candidate.w11rollout
 w11term-cli unpack-sftp-deployment-settings .\fleet.w11rollout --output-directory .\restored-fleet
 w11term-cli verify-sftp-deployment-settings .\restored-fleet\deployment-settings.json
 ```
 
 The package keeps the remote folder and timeout. Its versioned ZIP uses fixed input names and a manifest with byte counts and SHA-256 digests. You can share settings with preflight findings, which appear in the review and in the CLI's `result.check`. Invalid input files, changed pins, and failed checksum checks stop publication. Reopen the restored JSON from **Deployment settings → Load settings…** or pass it to `check-sftp-deployments --settings`.
 The inspection command exits with 0 for ready inputs, 2 for a verified package with preflight findings, and 1 if verification fails.
+
+Compare two packages before switching a deployment review to a new baseline or policy. The comparison verifies both files and reports changes to the remote folder, timeout, baseline archive, policy file, policy criteria, and earlier evidence. Each side includes its own preflight report. The comparison command exits with 0 when the settings and packaged inputs match, 2 when they differ, and 1 if verification fails. In Windows, use **Compare saved diagnostics…** to browse two packages or **Compare from Diagnostics history…** to choose remembered files. The control verb `open-diagnostic` accepts a second package with `--compare-with` and returns `identical`, `before_ready`, and `after_ready`.
 
 ### Share deployment batch evidence
 

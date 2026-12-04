@@ -36,6 +36,9 @@ pub(super) const UNPACK_SETTINGS_HELP: &str =
 pub(super) const INSPECT_SETTINGS_BUNDLE_VERB: &str = "inspect-sftp-deployment-settings-package";
 pub(super) const INSPECT_SETTINGS_BUNDLE_HELP: &str =
     "w11term-cli inspect-sftp-deployment-settings-package BUNDLE";
+pub(super) const COMPARE_SETTINGS_BUNDLES_VERB: &str = "compare-sftp-deployment-settings-packages";
+pub(super) const COMPARE_SETTINGS_BUNDLES_HELP: &str =
+    "w11term-cli compare-sftp-deployment-settings-packages BEFORE AFTER";
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] save-sftp-folder-reference --pane ID --root REMOTE --output-file PATH ",
     "[--connection-generation N] [--verify-sha256 RELATIVE]... [--timeout SECONDS]\n",
@@ -325,6 +328,27 @@ pub(super) fn inspect_settings_bundle(args: &[String], stdout: &mut dyn Write) -
         ExitCode::from(2)
     };
     super::offline::write_reply(stdout, inspection)?;
+    Ok(exit)
+}
+
+pub(super) fn compare_settings_bundles(
+    args: &[String],
+    stdout: &mut dyn Write,
+) -> Result<ExitCode> {
+    let [before, after] = args else {
+        bail!("{COMPARE_SETTINGS_BUNDLES_HELP}");
+    };
+    let comparison = deployment_settings_bundle::compare(
+        &path::absolute(before)?,
+        &path::absolute(after)?,
+        &TransferCancel::default(),
+    )?;
+    let exit = if comparison.identical {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    };
+    super::offline::write_reply(stdout, comparison)?;
     Ok(exit)
 }
 

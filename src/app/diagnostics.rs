@@ -944,6 +944,7 @@ impl TerminalApp {
                 ctx,
             ),
             Kind::DeploymentEvidence
+            | Kind::DeploymentSettingsPackage
             | Kind::TriageReport
             | Kind::HealthSnapshot
             | Kind::HealthHistory
@@ -957,7 +958,6 @@ impl TerminalApp {
                 return;
             }
             Kind::DeploymentComparisonBundle
-            | Kind::DeploymentSettingsPackage
             | Kind::TriageComparisonBundle
             | Kind::HealthComparison
             | Kind::HealthHistoryComparison
@@ -1052,7 +1052,10 @@ impl TerminalApp {
                 self.note_comparison_busy(started);
             }
             (Kind::DeploymentSettingsPackage, [path]) => {
-                let started = self.open_deployment_package_preview(path.clone(), ctx);
+                let started = self.open_deployment_package_preview(
+                    deployment_package::Input::Package(path.clone()),
+                    ctx,
+                );
                 self.note_comparison_busy(started);
             }
             (Kind::HealthSnapshot, [path]) => self.open_saved_health_snapshot(path.clone(), ctx),
@@ -1153,6 +1156,11 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         let started = match (before.kind, before.paths.as_slice(), after.paths.as_slice()) {
+            (Kind::DeploymentSettingsPackage, [before], [after]) => self
+                .open_deployment_package_preview(
+                    deployment_package::Input::Pair([before.clone(), after.clone()]),
+                    ctx,
+                ),
             (Kind::DeploymentEvidence, [before], [after]) => self.open_deployment_comparison_input(
                 DeploymentComparisonInput::Pair([before.clone(), after.clone()]),
                 ctx,
