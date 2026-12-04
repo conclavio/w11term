@@ -154,7 +154,16 @@ impl TerminalApp {
                 origin,
                 route: route.id,
             };
-            let mut details = vec![
+            let mut details = Vec::new();
+            if let Some(name) = route.preset_name(&tab.source) {
+                details.push(KeyedView::new(
+                    "name",
+                    TextBlock::new()
+                        .text(name)
+                        .text_wrapping(TextWrapping::Wrap),
+                ));
+            }
+            details.extend([
                 KeyedView::new(
                     "source",
                     TextBlock::new()
@@ -171,7 +180,7 @@ impl TerminalApp {
                         .text_wrapping(TextWrapping::Wrap),
                 ),
                 KeyedView::new("status", TextBlock::new().text(route.state_label(&status))),
-            ];
+            ]);
             if let Some(error) = status.last_error {
                 details.push(KeyedView::new(
                     "error",

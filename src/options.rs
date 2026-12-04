@@ -408,17 +408,26 @@ impl TryFrom<String> for TerminalType {
 }
 
 /// A profile's saved IPv4 loopback port pair.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
 pub struct LocalForwardPreset {
     pub local_port: std::num::NonZeroU16,
     pub remote_port: std::num::NonZeroU16,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub start_on_connect: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 impl LocalForwardPreset {
-    pub fn ports(self) -> (u16, u16) {
+    pub fn ports(&self) -> (u16, u16) {
         (self.local_port.get(), self.remote_port.get())
+    }
+
+    pub fn display_name(&self) -> Option<&str> {
+        self.name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
     }
 }
 

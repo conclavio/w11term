@@ -667,7 +667,7 @@ impl TerminalApp {
                 }
                 if !options.local_forwards.is_empty() {
                     fields.push(text("forwards", "Local forwarding presets".into()));
-                    for (index, &preset) in options.local_forwards.iter().enumerate() {
+                    for (index, preset) in options.local_forwards.iter().enumerate() {
                         fields.push(text(
                             &format!("forward-{index}"),
                             local_forwards::preset_label(preset),

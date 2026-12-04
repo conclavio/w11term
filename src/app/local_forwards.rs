@@ -13,11 +13,19 @@ pub(super) const LABEL: &str = "Forward a local port…";
 const TITLE: &str = "Local port forwards";
 const PRESET_BUTTON: &str = "Use saved forward…";
 
-pub(super) fn preset_label(preset: LocalForwardPreset) -> String {
+pub(super) fn preset_label(preset: &LocalForwardPreset) -> String {
     format!(
         "Windows {} → remote {}",
         preset.local_port, preset.remote_port
     )
+}
+
+fn preset_description(preset: &LocalForwardPreset) -> String {
+    let ports = preset_label(preset);
+    match preset.display_name() {
+        Some(name) => format!("{name} · {ports}"),
+        None => ports,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -44,6 +52,18 @@ struct Route {
 }
 
 impl Route {
+    fn preset_name<'a>(&self, source: &'a Source) -> Option<&'a str> {
+        let Source::Ssh(options) = source else {
+            return None;
+        };
+        let ports = (self.handle.local_port(), self.handle.remote_port());
+        options
+            .local_forwards
+            .iter()
+            .filter(|preset| preset.ports() == ports)
+            .find_map(LocalForwardPreset::display_name)
+    }
+
     fn state_label(&self, status: &LocalForwardStatus) -> String {
         if self.stopping {
             "Stopping…".into()
@@ -158,7 +178,7 @@ impl Routes {
         self.automatic_generation = Some(generation);
         self.automatic_errors.clear();
         let mut seen = std::collections::HashSet::new();
-        for &preset in presets.iter().filter(|preset| preset.start_on_connect) {
+        for preset in presets.iter().filter(|preset| preset.start_on_connect) {
             let (local, remote) = preset.ports();
             if seen.insert((local, remote))
                 && !self.entries.iter().any(|route| {
@@ -170,7 +190,7 @@ impl Routes {
                     (local, remote),
                     format!(
                         "Could not start {} on connect · {error:#}",
-                        preset_label(preset)
+                        preset_description(preset)
                     ),
                 );
             }
@@ -244,10 +264,10 @@ impl Panel {
         }
     }
 
-    fn choose_preset(&mut self, preset: LocalForwardPreset) {
-        if self.presets.contains(&preset) {
-            self.draft.local = preset.local_port.to_string();
-            self.draft.remote = preset.remote_port.to_string();
+    fn choose_preset(&mut self, ports: (u16, u16)) {
+        if self.presets.iter().any(|preset| preset.ports() == ports) {
+            self.draft.local = ports.0.to_string();
+            self.draft.remote = ports.1.to_string();
             self.feedback.clear();
         }
     }
@@ -262,8 +282,11 @@ impl Panel {
             button
                 .get_or_insert_with(|| {
                     let origin = self.origin;
-                    let choices: Vec<_> =
-                        self.presets.iter().map(|&p| (preset_label(p), p)).collect();
+                    let choices: Vec<_> = self
+                        .presets
+                        .iter()
+                        .map(|preset| (preset_description(preset), preset.ports()))
+                        .collect();
                     let items = choices
                         .iter()
                         .enumerate()
@@ -302,7 +325,7 @@ pub enum Action {
 pub enum Edit {
     Remote(String),
     Local(String),
-    Preset(LocalForwardPreset),
+    Preset((u16, u16)),
     Start { local: u16, remote: u16 },
     Stop(u64),
     Copy(u64),
@@ -759,14 +782,23 @@ impl TerminalApp {
                 let remote = route.handle.remote_port();
                 let status = route.handle.status();
                 let state = route.state_label(&status);
-                let mut details = vec![
+                let mut details = Vec::new();
+                if let Some(name) = route.preset_name(&tab.source) {
+                    details.push(KeyedView::new(
+                        "name",
+                        TextBlock::new()
+                            .text(name)
+                            .text_wrapping(TextWrapping::Wrap),
+                    ));
+                }
+                details.extend([
                     KeyedView::new(
                         "address",
                         TextBlock::new()
                             .text(format!("{} → 127.0.0.1:{remote}", windows_address(local))),
                     ),
                     KeyedView::new("status", TextBlock::new().text(state)),
-                ];
+                ]);
                 if let Some(reason) = status.last_error {
                     details.push(KeyedView::new(
                         "error",
@@ -839,6 +871,7 @@ mod tests {
             local_port: local.try_into().unwrap(),
             remote_port: remote.try_into().unwrap(),
             start_on_connect: false,
+            name: None,
         };
         let first = preset(15432, 5432);
         let second = preset(15432, 8080);
@@ -846,9 +879,9 @@ mod tests {
             serde_json::from_value(serde_json::json!({"host":"host","user":"dev","auth":"none"}))
                 .unwrap();
         let link_only = preset(6543, 443);
-        connection.local_forwards.push(link_only);
+        connection.local_forwards.push(link_only.clone());
         let launch = Source::Ssh(SshOptions {
-            local_forwards: vec![first, second],
+            local_forwards: vec![first.clone(), second.clone()],
             ..connection.clone()
         });
         let mut panel = Panel::new(
@@ -859,16 +892,16 @@ mod tests {
             &connection,
             &launch,
         );
-        assert_eq!(panel.presets, [first, second]);
+        assert_eq!(panel.presets, [first.clone(), second.clone()]);
         assert!(panel.draft.ports().is_err());
-        assert_eq!(preset_label(first), "Windows 15432 → remote 5432");
-        panel.choose_preset(first);
+        assert_eq!(preset_label(&first), "Windows 15432 → remote 5432");
+        panel.choose_preset(first.ports());
         assert_eq!(panel.draft.ports(), Ok((15432, 5432)));
         panel.draft.local.clear();
         panel.draft.remote = "443".into();
-        panel.choose_preset(link_only);
+        panel.choose_preset(link_only.ports());
         assert_eq!(panel.draft.ports(), Ok((0, 443)));
-        panel.choose_preset(second);
+        panel.choose_preset(second.ports());
         assert_eq!(panel.draft.ports(), Ok((15432, 8080)));
     }
 

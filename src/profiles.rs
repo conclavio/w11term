@@ -270,7 +270,7 @@ fn preserve_forward_preset_fields(previous: &serde_json::Value, next: &mut serde
             .and_then(serde_json::Value::as_object);
         if let (Some(saved), Some(fields)) = (saved, entry.as_object_mut()) {
             for (key, value) in saved {
-                if key != "start_on_connect" {
+                if !matches!(key.as_str(), "start_on_connect" | "name") {
                     fields.entry(key.clone()).or_insert_with(|| value.clone());
                 }
             }
@@ -301,6 +301,16 @@ fn validate_ssh_profile(name: &str, options: &SshOptions) -> Result<()> {
         "Enter a host and user"
     );
     ensure!(options.port != 0, "Port must be between 1 and 65535");
+    for name in options
+        .local_forwards
+        .iter()
+        .filter_map(crate::options::LocalForwardPreset::display_name)
+    {
+        ensure!(
+            name.chars().count() <= 128 && !name.chars().any(char::is_control),
+            "Use up to 128 characters on one line for a saved forward name"
+        );
+    }
     options.validate_route()
 }
 
@@ -2796,12 +2806,19 @@ mod jump_tests {
         assert_eq!(copy.raw["local_forwards"][1]["remote_port"], 9000);
         assert!(!copy.options.local_forwards[0].start_on_connect);
         edited.local_forwards[0].start_on_connect = true;
+        edited.local_forwards[0].name = Some("Preview dashboard".into());
         store.edit("copy", "copy", &edited, &copy.options).unwrap();
         let (_, copy) = store.inspect("copy").unwrap();
         assert!(copy.options.local_forwards[0].start_on_connect);
+        assert_eq!(
+            copy.options.local_forwards[0].display_name(),
+            Some("Preview dashboard")
+        );
         assert_eq!(copy.raw["local_forwards"][0]["label"], "preview");
         assert_eq!(copy.raw["local_forwards"][0]["start_on_connect"], true);
+        assert_eq!(copy.raw["local_forwards"][0]["name"], "Preview dashboard");
         edited.local_forwards[0].start_on_connect = false;
+        edited.local_forwards[0].name = None;
         store.edit("copy", "copy", &edited, &copy.options).unwrap();
         let (_, copy) = store.inspect("copy").unwrap();
         assert_eq!(copy.raw["local_forwards"][0], forwards[0]);

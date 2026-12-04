@@ -1752,6 +1752,7 @@ async fn native_saved_forward_starts_and_restores_in_a_background_tab() {
             local_port: local.try_into().unwrap(),
             remote_port: remote.try_into().unwrap(),
             start_on_connect,
+            name: None,
         });
     }
     let gate = root.path().join("keep-first-connection");

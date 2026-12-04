@@ -1182,7 +1182,7 @@ $started.forward.local_address
 & $ctl --pid 12345 stop-local-forward --pane 2 --forward $started.forward.id --connection-generation $started.connection_generation
 ```
 
-`start-local-forward` opens a Windows IPv4 loopback listener for the current SSH connection and forwards its clients to the given IPv4 loopback port on the SSH host. Omit `--local-port` to let Windows assign a port, or pass a port from 1 through 65535. The reply includes `pane`, `connection_generation`, and `forward`. The `forward` object contains `id`, `local_port`, `remote_port`, `local_address`, `remote_address`, `stopping`, `active_clients`, and `last_error`.
+`start-local-forward` opens a Windows IPv4 loopback listener for the current SSH connection and forwards its clients to the given IPv4 loopback port on the SSH host. Omit `--local-port` to let Windows assign a port, or pass a port from 1 through 65535. The reply includes `pane`, `connection_generation`, and `forward`. The `forward` object contains `id`, `name`, `local_port`, `remote_port`, `local_address`, `remote_address`, `stopping`, `active_clients`, and `last_error`. The `name` field holds the optional name of the matching saved port pair.
 
 `list-local-forwards` returns the active listeners in `forwards`, together with `pane`, `connection_generation`, and any `automatic_errors` for that generation. Each automatic error identifies the local and remote ports and why the listener could not start. An open listener can report an SSH channel error from a forwarded client in `last_error`.
 

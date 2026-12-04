@@ -5,11 +5,12 @@ use std::num::NonZeroU64;
 use w11term::control::{LocalForwardOperation, LocalForwardReply};
 
 impl Route {
-    fn control_receipt(&self, status: LocalForwardStatus) -> Value {
+    fn control_receipt(&self, source: &Source, status: LocalForwardStatus) -> Value {
         let local_port = self.handle.local_port();
         let remote_port = self.handle.remote_port();
         json!({
             "id": self.id,
+            "name": self.preset_name(source),
             "local_port": local_port,
             "remote_port": remote_port,
             "local_address": windows_address(local_port),
@@ -20,11 +21,16 @@ impl Route {
         })
     }
 
-    fn control_reply(&self, pane: u64, status: LocalForwardStatus) -> LocalForwardReply {
+    fn control_reply(
+        &self,
+        pane: u64,
+        source: &Source,
+        status: LocalForwardStatus,
+    ) -> LocalForwardReply {
         LocalForwardReply::Ready(json!({
             "pane": pane,
             "connection_generation": self.generation,
-            "forward": self.control_receipt(status),
+            "forward": self.control_receipt(source, status),
         }))
     }
 }
@@ -52,6 +58,7 @@ impl TerminalApp {
             "The SSH connection generation changed. Use list to get the current generation."
         );
         let routes = &mut tab.forwards;
+        let source = &tab.source;
         let result = match operation {
             LocalForwardOperation::List => {
                 let forwards: Vec<_> = routes
@@ -60,7 +67,9 @@ impl TerminalApp {
                     .filter(|route| route.generation == generation)
                     .filter_map(|route| {
                         let status = route.handle.status();
-                        status.running.then(|| route.control_receipt(status))
+                        status
+                            .running
+                            .then(|| route.control_receipt(source, status))
                     })
                     .collect();
                 let automatic_errors: Vec<_> = routes
@@ -89,7 +98,7 @@ impl TerminalApp {
                 }) {
                     let status = route.handle.status();
                     if status.running {
-                        return Ok(route.control_reply(pane, status));
+                        return Ok(route.control_reply(pane, source, status));
                     }
                 }
                 if let Some((_, error)) = routes
@@ -112,7 +121,7 @@ impl TerminalApp {
             } => {
                 let local = local_port.map_or(0, NonZeroU16::get);
                 let route = routes.start(&tab.session, generation, local, remote_port.get())?;
-                route.control_reply(pane, route.handle.status())
+                route.control_reply(pane, source, route.handle.status())
             }
             LocalForwardOperation::Stop { forward_id } => {
                 let route = routes

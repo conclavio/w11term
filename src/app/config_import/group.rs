@@ -389,7 +389,7 @@ fn details(options: &SshOptions) -> String {
         text.push('\n');
         text.push_str(&jump_summary(&options.proxy_jump));
     }
-    for &preset in &options.local_forwards {
+    for preset in &options.local_forwards {
         text.push('\n');
         text.push_str(&local_forwards::preset_label(preset));
     }

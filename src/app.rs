@@ -667,7 +667,15 @@ impl ProfileDraft {
             host_key_alias: self.host_key_alias(),
             player,
             proxy_jump: self.proxy_jump.clone(),
-            local_forwards: self.local_forwards.clone(),
+            local_forwards: self
+                .local_forwards
+                .iter()
+                .cloned()
+                .map(|mut preset| {
+                    preset.name = preset.display_name().map(str::to_owned);
+                    preset
+                })
+                .collect(),
             dotfiles: self.dotfiles.approval(),
             tool_bundle: self.tool_bundle.approval(),
             group_prompt: (!self.group_prompt.trim().is_empty())

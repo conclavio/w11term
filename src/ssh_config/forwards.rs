@@ -165,7 +165,7 @@ pub(super) fn resolve(
                     family.line
                 )
             }),
-            Ok(preset) if seen.insert(preset) => presets.push(preset),
+            Ok(preset) if seen.insert(preset.ports()) => presets.push(preset),
             Ok(_) => {}
             Err(reason) => warn(warnings, || {
                 format!(
@@ -233,5 +233,6 @@ fn parse(args: &[String], gateway_may_enable: bool) -> Result<LocalForwardPreset
         local_port,
         remote_port: port(value)?,
         start_on_connect: false,
+        name: None,
     })
 }

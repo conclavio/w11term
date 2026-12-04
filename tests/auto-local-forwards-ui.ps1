@@ -16,9 +16,13 @@ $token = [IO.File]::ReadAllText((Join-Path $State 'token'))
 $ports = Join-Path $State 'client-ports'
 $loopback = [Net.IPAddress]::Loopback
 $button = [System.Windows.Automation.ControlType]::Button
+$edit = [System.Windows.Automation.ControlType]::Edit
 $text = [System.Windows.Automation.ControlType]::Text
 $arrow = [char]0x2192
+$dot = [char]0xb7
 $overview = 'Active port forwards'
+$forwardName = 'Dev dashboard'
+$pair = "Windows $automatic $arrow remote $remote"
 
 function Click([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
@@ -36,7 +40,8 @@ function Wait-ForAutomaticForward {
             [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $text)
         $errorLabel = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type) |
             Where-Object { $_.Current.Name -like "*Could not start Windows $occupied*127.0.0.1:$occupied*" }
-        $stop -and $stop.Current.IsEnabled -and $owner -and $errorLabel
+        $stop -and $stop.Current.IsEnabled -and $owner -and $errorLabel -and
+            (Find-Element $forwardName $text -Visible)
     }
 }
 
@@ -50,14 +55,18 @@ try {
     Run-Palette 'Settings'
     Click 'Edit profile palette-ssh'
     Set-NativeExpansion 'Saved local forwards' $true
-    $checkbox = "Start on connect: Windows $automatic $arrow remote $remote"
+    $field = Wait-Until 'the saved forward name field' { Find-Element "Saved forward name: $pair" $edit }
+    $value = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $value.SetValue(" $forwardName ")
+    $checkbox = "Start on connect: $pair"
     (Wait-CheckBox $checkbox 'Off').Toggle()
     $null = Wait-CheckBox $checkbox 'On'
     $null = Wait-CheckBox "Start on connect: Windows $manual $arrow remote $remote" 'Off'
     Click 'Save profile changes'
     $null = Wait-Until 'profile changes were saved' { Find-Element 'Changes saved.' $text }
     $saved = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'.local_forwards
-    if (!(($saved | Where-Object local_port -eq $automatic).start_on_connect) -or
+    $auto = $saved | Where-Object local_port -eq $automatic
+    if (!$auto.start_on_connect -or $auto.name -cne $forwardName -or
         ($saved | Where-Object local_port -eq $manual).start_on_connect) {
         throw 'The saved profile did not preserve the individual forward settings'
     }
@@ -71,7 +80,8 @@ try {
     $wait = @('wait-local-forward','--pane',"$pane",'--local-port',"$automatic",'--timeout','10')
     $started = Control ($wait + @('--connection-generation',"$generation"))
     if ($started.pane -ne $pane -or $started.connection_generation -ne $generation -or
-        $started.forward.local_address -cne "127.0.0.1:$automatic" -or $started.forward.stopping) {
+        $started.forward.local_address -cne "127.0.0.1:$automatic" -or
+        $started.forward.name -cne $forwardName -or $started.forward.stopping) {
         throw "Invalid forward readiness reply: $($started | ConvertTo-Json -Depth 3 -Compress)"
     }
     $failure = & $Cli --pid $app.Id wait-local-forward --pane $pane --local-port $occupied --timeout 10 | ConvertFrom-Json
@@ -83,6 +93,7 @@ try {
     Wait-ForAutomaticForward
     $reported = Control @('list-local-forwards','--pane',"$pane",'--connection-generation',"$generation")
     if (@($reported.forwards).Count -ne 1 -or $reported.forwards[0].local_port -ne $automatic -or
+        $reported.forwards[0].name -cne $forwardName -or
         @($reported.automatic_errors).Count -ne 1 -or $reported.automatic_errors[0].local_port -ne $occupied -or
         $reported.automatic_errors[0].error -notlike "*Could not listen on 127.0.0.1:$occupied*") {
         throw "The CLI inventory missed the automatic listener or its port conflict: $($reported | ConvertTo-Json -Compress -Depth 4)"
@@ -96,7 +107,8 @@ try {
     $reconnected = Control @('wait-ssh-connected','--pane',"$pane",'--after-generation',"$generation",'--timeout','15')
     $restored = Control ($wait + @('--connection-generation',"$($reconnected.connection_generation)"))
     $session = (Control @('list')).sessions | Where-Object id -eq $pane
-    if ($restored.connection_generation -le $generation -or $restored.forward.id -eq $started.forward.id -or $session.active) {
+    if ($restored.connection_generation -le $generation -or $restored.forward.id -eq $started.forward.id -or
+        $restored.forward.name -cne $forwardName -or $session.active) {
         throw 'The replacement listener did not belong to a fresh SSH connection in the background'
     }
     Wait-ForAutomaticForward
@@ -112,6 +124,19 @@ try {
     Start-Sleep -Milliseconds 600
     Expect-Refused $automatic
     Expect-Refused $manual
+
+    $null = Control @('focus-pane','--pane',"$pane")
+    Wait-Focus $pane
+    Run-Palette ('Forward a local port' + [char]0x2026)
+    Invoke-Button (Get-NativeMenuAction ('Use saved forward' + [char]0x2026) "$forwardName $dot $pair")
+    $null = Wait-Until 'the named preset fills both ports' {
+        $localField = Find-Element 'Windows local port' $edit
+        $remoteField = Find-Element 'Remote localhost port' $edit
+        $localField -and $remoteField -and
+            $localField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -eq "$automatic" -and
+            $remoteField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -eq "$remote"
+    }
+    Expect-Refused $automatic
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally {
