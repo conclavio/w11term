@@ -1,11 +1,15 @@
 use chrono::{DateTime, Local, TimeZone};
-use serde_json::Value;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     path::Path,
     process::{Command, Output},
 };
-use w11term::ssh::health::log_snapshot::{Header, archive};
+use w11term::ssh::health::log_snapshot::{
+    Header, archive,
+    bookmarks::{digest_hex, portable},
+};
 
 fn run(directory: &Path, args: &[&str]) -> Output {
     run_verb(directory, "compare-ssh-logs", args)
@@ -59,6 +63,122 @@ fn report(output: Output) -> Value {
         String::from_utf8_lossy(&output.stderr)
     );
     serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn exchanges_saved_log_bookmarks_offline() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let snapshot = root.join("web journal.txt");
+    write_snapshot(
+        &snapshot,
+        "1000 earlier live lines dropped\n",
+        "Startup\r\n\r\nLast retained entry",
+    );
+    fs::copy(&snapshot, root.join("moved journal.txt")).unwrap();
+    write_snapshot(
+        &root.join("changed journal.txt"),
+        "1000 earlier live lines dropped\n",
+        "Startup\r\n\r\nDifferent entry",
+    );
+    let digest = Sha256::digest(fs::read(&snapshot).unwrap()).into();
+    let sha = digest_hex(&digest);
+    let create = |name, rows: &[(usize, &str)]| {
+        let entries = rows
+            .iter()
+            .map(|&(line, label)| (line, label.to_owned()))
+            .collect();
+        portable::write(File::create(root.join(name)).unwrap(), &digest, &entries).unwrap();
+    };
+    create(
+        "initial.w11bookmarks",
+        &[
+            (1001, "Original startup"),
+            (1002, "Blank"),
+            (1003, "Final entry"),
+        ],
+    );
+    create(
+        "local.w11bookmarks",
+        &[(1001, "Local startup"), (1002, "Blank")],
+    );
+    create("out-of-range.w11bookmarks", &[(1004, "Missing")]);
+
+    let run = |store: &str, verb: &str, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+            .current_dir(root)
+            .env("W11TERM_DATA_DIR", root.join(store))
+            .arg(verb)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let import = "import-ssh-log-bookmarks";
+    let export = "export-ssh-log-bookmarks";
+    let list = "list-ssh-log-bookmarks";
+    let initial = report(run(
+        "pc-a",
+        import,
+        &["web journal.txt", "initial.w11bookmarks"],
+    ));
+    assert_eq!(initial["result"]["added"], 3);
+    let export_args = ["web journal.txt", "--output-file", "handoff.w11bookmarks"];
+    let saved = report(run("pc-a", export, &export_args));
+    assert_eq!(saved["result"]["bookmark_count"], 3);
+    assert_eq!(saved["result"]["snapshot_sha256"], sha);
+    let handoff = root.join("handoff.w11bookmarks");
+    let original_export = fs::read(&handoff).unwrap();
+    assert_eq!(
+        original_export,
+        fs::read(root.join("initial.w11bookmarks")).unwrap()
+    );
+
+    let empty = report(run("pc-b", list, &["web journal.txt"]));
+    assert_eq!(empty["result"]["bookmarks"], json!([]));
+    report(run(
+        "pc-b",
+        import,
+        &["web journal.txt", "local.w11bookmarks"],
+    ));
+    let imported = report(run(
+        "pc-b",
+        import,
+        &["moved journal.txt", "handoff.w11bookmarks"],
+    ));
+    assert_eq!(imported["result"]["added"], 1);
+    assert_eq!(imported["result"]["unchanged"], 1);
+    assert_eq!(imported["result"]["conflicts"], 1);
+
+    for (input, sidecar, message) in [
+        (
+            "changed journal.txt",
+            "handoff.w11bookmarks",
+            "different SSH log snapshot",
+        ),
+        (
+            "web journal.txt",
+            "out-of-range.w11bookmarks",
+            "line 1004 is unavailable",
+        ),
+    ] {
+        let rejected = run("pc-b", import, &[input, sidecar]);
+        assert_eq!(rejected.status.code(), Some(1));
+        let error = String::from_utf8_lossy(&rejected.stderr);
+        assert!(error.contains(message), "{error}");
+    }
+    let existing = run("pc-b", export, &export_args);
+    assert_eq!(existing.status.code(), Some(1));
+    assert_eq!(fs::read(handoff).unwrap(), original_export);
+    let listed = report(run("pc-b", list, &["web journal.txt"]));
+    assert_eq!(listed["result"]["snapshot_sha256"], sha);
+    assert_eq!(
+        listed["result"]["bookmarks"],
+        json!([
+            {"line": 1001, "label": "Local startup"},
+            {"line": 1002, "label": "Blank"},
+            {"line": 1003, "label": "Final entry"}
+        ])
+    );
 }
 
 #[test]

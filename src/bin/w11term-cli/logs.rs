@@ -15,6 +15,8 @@ use w11term::{
     },
 };
 
+#[path = "logs/bookmarks.rs"]
+pub(super) mod bookmarks;
 #[path = "logs/search.rs"]
 pub(super) mod search;
 #[path = "logs/timeline_bundle.rs"]

@@ -2240,6 +2240,20 @@ Use an inclusive `--from TIME`, an exclusive `--before TIME`, or both to limit m
 
 With either bound, the per-file result includes `time_window`. Its `from` and `before` fields give the resolved bounds in Windows local time, with `null` at an open end. `lines_in_window` and `untimestamped_lines` describe the full retained capture, including any oversized lines. The match count and cursor still apply to searchable lines after the cursor within the window.
 
+#### Exchange saved SSH log bookmarks
+
+The bookmark commands work offline and share the Windows viewer's local bookmark store. Share a `.w11bookmarks` file alongside the saved log.
+
+```powershell
+w11term-cli list-ssh-log-bookmarks 'web journal.txt'
+w11term-cli export-ssh-log-bookmarks 'web journal.txt' --output-file incident.w11bookmarks
+w11term-cli import-ssh-log-bookmarks 'copied journal.txt' incident.w11bookmarks
+```
+
+Successful JSON replies include the snapshot's SHA-256 as `snapshot_sha256`. The list returns `bookmarks` with each original `line` and `label`. An empty list succeeds. Export requires at least one bookmark and returns the new file's `path` and `bookmark_count`. An existing destination is preserved.
+
+Import accepts byte-identical copies under different filenames. Its receipt reports `added`, `unchanged`, `conflicts`, and the resulting `bookmark_count`. A conflicting local label stays in place. A mismatched snapshot or bookmark outside the retained line range fails before updating the local store.
+
 #### Search several saved SSH logs
 
 `w11term-cli search-ssh-logs SNAPSHOT... [--regex] [--match-case] [--original-timestamps] [--from TIME] [--before TIME] [--limit N] [--context N] [--timeline [--after-entry TOKEN] [--output-file PATH]] [--] TEXT` applies a single search to up to 32 saved logs offline. List the snapshot paths before the search options. In file order, the match limit and context apply separately to each capture.
