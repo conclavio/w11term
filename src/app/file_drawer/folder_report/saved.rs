@@ -17,6 +17,7 @@ pub enum Action {
     Open,
     OpenBundle,
     CompareBundles,
+    OpenComparisonBundle,
     Bundle(bundle::Action),
     Compare(deployment_compare::Action),
     Loaded(u64, Result<Option<LoadedReport>, String>),
@@ -298,7 +299,8 @@ impl TerminalApp {
     ) {
         match action {
             Action::OpenBundle => self.open_deployment_bundle(context),
-            Action::CompareBundles => self.open_deployment_comparison(context),
+            Action::CompareBundles => self.open_deployment_comparison(false, context),
+            Action::OpenComparisonBundle => self.open_deployment_comparison(true, context),
             Action::Bundle(action) => self.deployment_bundle_action(action, context),
             Action::Compare(action) => self.deployment_comparison_action(action, context),
             Action::Open => {

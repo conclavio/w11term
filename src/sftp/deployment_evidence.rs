@@ -581,7 +581,7 @@ impl SavedBundle {
 /// Retains the original read-only ZIP handle for a viewer that opens individual reports.
 pub struct OpenedDeploymentEvidence {
     evidence: DeploymentEvidence,
-    archive: Mutex<ZipArchive<BufReader<File>>>,
+    file: Mutex<File>,
 }
 
 impl OpenedDeploymentEvidence {
@@ -594,7 +594,7 @@ impl OpenedDeploymentEvidence {
         bundle.verify_all(Some(cancel))?;
         Ok(Self {
             evidence: bundle.evidence,
-            archive: Mutex::new(bundle.archive),
+            file: Mutex::new(bundle.archive.into_inner().into_inner()),
         })
     }
 
@@ -604,11 +604,20 @@ impl OpenedDeploymentEvidence {
 
     pub fn report(&self, pane: NonZeroU64) -> Result<FolderComparisonReport> {
         let target = self.evidence.target(pane)?;
-        let mut archive = self
-            .archive
+        self.with_file(|file| {
+            let mut archive = ZipArchive::new(BufReader::new(file))
+                .context("Reading the deployment evidence ZIP")?;
+            read_verified_report(&mut archive, &self.evidence, target).map(|(_, report)| report)
+        })
+    }
+
+    fn with_file<T>(&self, read: impl FnOnce(&mut File) -> Result<T>) -> Result<T> {
+        let mut file = self
+            .file
             .lock()
             .map_err(|_| anyhow::anyhow!("The evidence ZIP reader is unavailable"))?;
-        read_verified_report(&mut archive, &self.evidence, target).map(|(_, report)| report)
+        file.rewind()?;
+        read(&mut file)
     }
 }
 
@@ -621,8 +630,8 @@ impl DeploymentEvidence {
     }
 }
 
-fn read_verified_report(
-    archive: &mut ZipArchive<BufReader<File>>,
+fn read_verified_report<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
     evidence: &DeploymentEvidence,
     target: &Target,
 ) -> Result<(Vec<u8>, FolderComparisonReport)> {
@@ -642,12 +651,12 @@ fn read_verified_report(
     Ok((bytes, report))
 }
 
-fn validate_entry<'a>(
-    archive: &'a mut ZipArchive<BufReader<File>>,
+fn validate_entry<'a, R: Read + Seek>(
+    archive: &'a mut ZipArchive<R>,
     name: &str,
     limit: u64,
     expected: Option<u64>,
-) -> Result<zip::read::ZipFile<'a, BufReader<File>>> {
+) -> Result<zip::read::ZipFile<'a, R>> {
     let entry = archive
         .by_name(name)
         .with_context(|| format!("Opening {name}"))?;
@@ -662,8 +671,8 @@ fn validate_entry<'a>(
     Ok(entry)
 }
 
-fn read_entry(
-    archive: &mut ZipArchive<BufReader<File>>,
+fn read_entry<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
     name: &str,
     limit: u64,
     expected: Option<u64>,

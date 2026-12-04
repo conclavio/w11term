@@ -1,6 +1,8 @@
 use super::*;
 use std::{collections::BTreeMap, io::Write};
 
+pub mod archive;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Match {
@@ -232,7 +234,7 @@ impl VerifiedArchive {
     fn into_source(self) -> OpenedDeploymentEvidence {
         OpenedDeploymentEvidence {
             evidence: self.run.evidence,
-            archive: Mutex::new(self.reader),
+            file: Mutex::new(self.reader.into_inner().into_inner()),
         }
     }
 }
@@ -370,6 +372,10 @@ impl OpenedComparison {
 }
 
 impl Comparison {
+    pub fn retain_changes(&mut self) {
+        self.rows.retain(|row| row.change != Change::Unchanged);
+    }
+
     pub fn open(before: &Path, after: &Path, changes_only: bool) -> Result<Self> {
         let [before, after] = open_pair(before, after, None)?;
         Ok(Self::build(&before.run, &after.run, changes_only))
@@ -395,7 +401,7 @@ impl Comparison {
                 }
             }
         }
-        let mut rows = targets
+        let rows = targets
             .into_iter()
             .map(|((destination, path), [left, right])| {
                 let inputs = (baseline_match, policy_match);
@@ -419,10 +425,7 @@ impl Comparison {
             })
             .collect::<Vec<_>>();
         let regression_gate = RegressionGate::evaluate(&rows, &unidentified);
-        if changes_only {
-            rows.retain(|row| row.change != Change::Unchanged);
-        }
-        Self {
+        let mut comparison = Self {
             format: "w11term-sftp-deployment-comparison",
             schema_version: 1,
             baseline_match,
@@ -432,7 +435,11 @@ impl Comparison {
             rows,
             unidentified,
             regression_gate,
+        };
+        if changes_only {
+            comparison.retain_changes();
         }
+        comparison
     }
 
     pub fn write_text(&self, mut out: impl Write) -> io::Result<()> {

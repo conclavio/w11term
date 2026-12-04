@@ -5,18 +5,26 @@ use w11term::{
     sftp::{
         TransferCancel,
         deployment_evidence::compare::{
-            Change, Observation, OpenedComparison, Run, Side, status_label,
+            Change, Observation, OpenedComparison, Run, Side, archive, status_label,
         },
     },
 };
 
 #[derive(Clone)]
 pub enum Action {
-    Picked(u64, Result<Option<[PathBuf; 2]>, String>),
+    Picked(u64, Result<Option<Input>, String>),
     Loaded(u64, Result<Arc<CapturedComparison>, String>),
     ChangesOnly(u64, bool),
     Report(u64, Side, NonZeroU64),
     Back(u64),
+    Save(u64),
+    Saved(u64, Result<Option<PathBuf>, String>),
+}
+
+#[derive(Clone)]
+pub enum Input {
+    Pair([PathBuf; 2]),
+    Bundle(PathBuf),
 }
 
 enum State {
@@ -30,6 +38,8 @@ pub(super) struct Panel {
     state: State,
     changes_only: bool,
     pub(super) report_open: bool,
+    saving: Option<TransferCancel>,
+    feedback: Option<String>,
 }
 
 pub struct CapturedComparison {
@@ -62,6 +72,9 @@ impl CapturedComparison {
 impl Drop for Panel {
     fn drop(&mut self) {
         if let State::Verifying(cancel) = &self.state {
+            cancel.cancel();
+        }
+        if let Some(cancel) = &self.saving {
             cancel.cancel();
         }
     }
@@ -142,14 +155,28 @@ impl Panel {
                     comparison.policy_match.label(),
                 )),
                 text(comparison.regression_gate.to_string()),
-                CheckBox::new()
-                    .automation_name("Changes only")
-                    .is_checked(self.changes_only)
-                    .on_is_checked_changed(
-                        context
-                            .callback(move |checked| message(Action::ChangesOnly(ticket, checked))),
-                    )
-                    .content("Changes only"),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        CheckBox::new()
+                            .automation_name("Changes only")
+                            .is_checked(self.changes_only)
+                            .on_is_checked_changed(context.callback(move |checked| {
+                                message(Action::ChangesOnly(ticket, checked))
+                            }))
+                            .content("Changes only"),
+                        Button::new()
+                            .style(ButtonStyle::Subtle)
+                            .is_enabled(self.saving.is_none())
+                            .on_click(context.callback(move |_| message(Action::Save(ticket))))
+                            .content("Save comparison bundle…"),
+                    )),
+                if self.saving.is_some() {
+                    text("Saving comparison bundle…")
+                } else {
+                    self.feedback.as_deref().map_or_else(View::empty, text)
+                },
                 ScrollViewer::new()
                     .max_height(330.0)
                     .content(StackPanel::new().spacing(12.0).keyed_children(rows)),
@@ -276,6 +303,28 @@ fn pick_pair(owner: usize) -> Result<Option<[PathBuf; 2]>> {
     Ok(pick(true)?.map(|after| [before.path, after.path]))
 }
 
+fn pick_input(owner: usize, bundle: bool) -> Result<Option<Input>> {
+    if bundle {
+        file_picker::pick(
+            owner,
+            file_picker::Purpose::DeploymentComparisonBundle { save: false },
+        )
+        .map(|picked| picked.map(|file| Input::Bundle(file.path)))
+    } else {
+        pick_pair(owner).map(|picked| picked.map(Input::Pair))
+    }
+}
+
+fn open_input(input: Input, cancel: &TransferCancel) -> Result<CapturedComparison> {
+    match input {
+        Input::Pair([before, after]) => OpenedComparison::open(&before, &after, cancel)
+            .map(|opened| CapturedComparison::new(opened, &before, Some(&after))),
+        Input::Bundle(path) => {
+            archive::open(&path, cancel).map(|(opened, names)| CapturedComparison { opened, names })
+        }
+    }
+}
+
 impl TerminalApp {
     fn show_deployment_comparison(
         &mut self,
@@ -291,6 +340,8 @@ impl TerminalApp {
             state,
             changes_only: true,
             report_open: false,
+            saving: None,
+            feedback: None,
         });
         self.saved_folder_comparison = Some(panel);
         self.keyboard.set_modal(true);
@@ -305,7 +356,11 @@ impl TerminalApp {
         self.show_deployment_comparison(State::Ready(source), context);
     }
 
-    pub(super) fn open_deployment_comparison(&mut self, context: &ComponentContext<Self>) {
+    pub(super) fn open_deployment_comparison(
+        &mut self,
+        bundle: bool,
+        context: &ComponentContext<Self>,
+    ) {
         let Some(ticket) = self.show_deployment_comparison(State::Picking, context) else {
             return;
         };
@@ -316,7 +371,7 @@ impl TerminalApp {
                 ready(
                     owner
                         .context("The window is unavailable")
-                        .and_then(pick_pair)
+                        .and_then(|owner| pick_input(owner, bundle))
                         .map_err(|error| format!("{error:#}")),
                 )
             },
@@ -334,13 +389,18 @@ impl TerminalApp {
             | Action::Loaded(ticket, _)
             | Action::ChangesOnly(ticket, _)
             | Action::Report(ticket, _, _)
-            | Action::Back(ticket) => *ticket,
+            | Action::Back(ticket)
+            | Action::Save(ticket)
+            | Action::Saved(ticket, _) => *ticket,
         };
-        let Some(panel) = self
-            .saved_folder_comparison
-            .as_mut()
-            .filter(|panel| panel.ticket == ticket)
-        else {
+        let export_result = matches!(action, Action::Saved(..));
+        let Some(panel) = self.saved_folder_comparison.as_mut().filter(|panel| {
+            if export_result {
+                panel.close_ticket == ticket
+            } else {
+                panel.ticket == ticket
+            }
+        }) else {
             return;
         };
         let Some(comparison) = &mut panel.deployment_comparison else {
@@ -349,22 +409,15 @@ impl TerminalApp {
         match action {
             Action::Picked(_, result) if matches!(comparison.state, State::Picking) => match result
             {
-                Ok(Some(paths)) => {
+                Ok(Some(input)) => {
                     let cancel = TransferCancel::default();
                     comparison.state = State::Verifying(cancel.clone());
-                    let [before, after] = paths;
                     let ready = move |result| message(Action::Loaded(ticket, result));
                     context.spawn_background_with_rejection(
                         move |_| {
                             ready(
-                                OpenedComparison::open(&before, &after, &cancel)
-                                    .map(|opened| {
-                                        Arc::new(CapturedComparison::new(
-                                            opened,
-                                            &before,
-                                            Some(&after),
-                                        ))
-                                    })
+                                open_input(input, &cancel)
+                                    .map(Arc::new)
                                     .map_err(|error| format!("{error:#}")),
                             )
                         },
@@ -382,6 +435,57 @@ impl TerminalApp {
             }
             Action::ChangesOnly(_, checked) if !comparison.report_open => {
                 comparison.changes_only = checked;
+            }
+            Action::Save(_) if !comparison.report_open && comparison.saving.is_none() => {
+                let State::Ready(source) = &comparison.state else {
+                    return;
+                };
+                let source = source.clone();
+                let Some(owner) = crate::input::window() else {
+                    comparison.feedback = Some("The window is unavailable.".into());
+                    return;
+                };
+                let owner = owner.0 as usize;
+                let cancel = TransferCancel::default();
+                comparison.saving = Some(cancel.clone());
+                comparison.feedback = None;
+                let close_ticket = panel.close_ticket;
+                let ready = move |result| message(Action::Saved(close_ticket, result));
+                context.spawn_background_with_rejection(
+                    move |_| {
+                        let result = (|| -> Result<Option<PathBuf>> {
+                            let Some(file) = file_picker::pick(
+                                owner,
+                                file_picker::Purpose::DeploymentComparisonBundle { save: true },
+                            )?
+                            else {
+                                return Ok(None);
+                            };
+                            archive::save(
+                                &source.opened,
+                                source.names.each_ref().map(String::as_str),
+                                &file.path,
+                                &cancel,
+                            )?;
+                            Ok(Some(file.path))
+                        })();
+                        ready(result.map_err(|error| format!("{error:#}")))
+                    },
+                    ready(Err(
+                        "The deployment comparison writer is unavailable.".into()
+                    )),
+                );
+            }
+            Action::Saved(_, result) => {
+                comparison.saving = None;
+                comparison.feedback = match result {
+                    Ok(None) => None,
+                    Ok(Some(path)) => Some(format!("Saved comparison bundle  {}", path.display())),
+                    Err(error) => Some(format!(
+                        "Could not save the comparison bundle. {}",
+                        safe_text(&error)
+                    )),
+                };
             }
             Action::Report(_, side, pane) if !comparison.report_open => {
                 let State::Ready(source) = &comparison.state else {

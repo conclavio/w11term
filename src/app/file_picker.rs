@@ -33,6 +33,9 @@ pub(super) enum Purpose {
         after: bool,
     },
     SaveDeploymentEvidence,
+    DeploymentComparisonBundle {
+        save: bool,
+    },
     OpenFolderCheckPolicy,
     SaveFolderCheckPolicy,
     DeploymentSettings {
@@ -370,6 +373,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::OpenFolderComparisonReport
                 | Purpose::OpenDeploymentEvidence
                 | Purpose::OpenDeploymentComparison { .. }
+                | Purpose::DeploymentComparisonBundle { save: false }
                 | Purpose::OpenFolderCheckPolicy
                 | Purpose::DeploymentSettings { save: false }
                 | Purpose::OpenRecording
@@ -1276,6 +1280,28 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 if save {
                     dialog.SetDefaultExtension(w!("zip"))?;
                     dialog.SetFileName(w!("deployment-evidence.zip"))?;
+                    options &= !FOS_OVERWRITEPROMPT;
+                    options |= FOS_NOTESTFILECREATE;
+                } else {
+                    options |= FOS_FILEMUSTEXIST;
+                }
+                None
+            }
+            Purpose::DeploymentComparisonBundle { save } => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                dialog.SetTitle(if save {
+                    w!("Save deployment comparison bundle")
+                } else {
+                    w!("Open deployment comparison bundle")
+                })?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("Deployment comparison bundles (*.w11deployment)"),
+                    pszSpec: w!("*.w11deployment"),
+                }])?;
+                options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                if save {
+                    dialog.SetDefaultExtension(w!("w11deployment"))?;
+                    dialog.SetFileName(w!("deployment-comparison.w11deployment"))?;
                     options &= !FOS_OVERWRITEPROMPT;
                     options |= FOS_NOTESTFILECREATE;
                 } else {

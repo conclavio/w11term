@@ -1488,6 +1488,17 @@ Add `--require-no-regressions` to use the comparison as a rollout gate. The app 
 
 The gate writes the requested text or JSON report for all three valid outcomes. Use the report for details about each target and the original policy outcomes.
 
+### Share a deployment comparison bundle
+
+Choose **Save comparison bundle…** in the comparison view to keep both original evidence ZIPs in one `.w11deployment` file. This works for an offline comparison or a live roster check. To reopen it with no SSH connection or source files, choose **Open deployment comparison bundle…** in the command palette. w11term checks both embedded ZIPs against their recorded digests and verifies their captured reports before showing the comparison.
+
+```powershell
+w11term-cli compare-sftp-deployment-evidence .\before.zip .\after.zip --format archive --output-file .\rollout.w11deployment
+w11term-cli compare-sftp-deployment-evidence --archive .\rollout.w11deployment --changes-only --require-no-regressions
+```
+
+Archive output retains all captured evidence and uses a new destination. Use `--changes-only` with JSON or text output when reading the bundle.
+
 ### Preview and apply SSH dotfiles
 
 From a connected SSH pane, open **More → Command reference → Apply SSH dotfiles**. The panel starts with the profile's bundle and shell if set. You can also choose a local bundle and Bash, Zsh, or Fish as the target. Zsh accepts an optional startup directory. Select **Review dotfiles changes** to see the account, resolved SFTP home, planned file changes, and any conflicts. Check that the resolved directory is the shell account's home, then select **Apply reviewed dotfiles** on the same connection. A changed bundle or remote startup file requires another review. Applying updates the managed startup files for future shells and leaves the profile's login-sync settings in place.

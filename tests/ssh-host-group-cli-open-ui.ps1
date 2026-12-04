@@ -487,6 +487,16 @@ try {
             (Find-Element "Recovered$dot$($eastHost.address)") -and
             (Find-Element "After${dot}Current roster check")
     }
+    $nativePair = Join-Path $State 'native live comparison.w11deployment'
+    Invoke-Button (Wait-Until 'find the export for the live comparison' {
+        Find-Element "Save comparison bundle$ellipsis" $button -Visible
+    })
+    $dialog = Wait-OwnedDialog 'Save deployment comparison bundle'
+    Enter-OpenDialogPath $dialog $nativePair
+    $null = Wait-Until 'save both sides of the live comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the archive exists after export' {
+        (Test-Path -LiteralPath $nativePair) -and (Find-Element "Saved comparison bundle  $nativePair")
+    }
     Invoke-Button (Wait-Until 'open the captured current West report' {
         Find-Element "Open after deployment report for pane $west" $button
     })
@@ -557,6 +567,11 @@ try {
     $null = Wait-Until 'the demo is the only pane before opening evidence' {
         $remaining = @((Control @('list')).sessions)
         $remaining.Count -eq 1 -and $remaining[0].id -eq $initial.id
+    }
+    $packedLive = & $Cli compare-sftp-deployment-evidence --archive $nativePair --require-no-regressions | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or $packedLive.regression_gate.status -cne 'regressed' -or
+        @($packedLive.rows | Where-Object change -ceq 'recovered').Count -ne 1) {
+        throw 'The archive saved from a live comparison should reproduce the gate after leaving the roster'
     }
     $comparison = & $Cli compare-sftp-deployment-evidence $copiedBundle $afterBundle --changes-only | ConvertFrom-Json
     $regressed = $comparison.rows | Where-Object change -ceq 'regressed'
@@ -677,6 +692,38 @@ try {
         Find-Element "Unchanged$dot$($westHost.address)"
     }
     Invoke-Button (Wait-Until 'close the unchanged comparison' {
+        Find-Element 'Close deployment comparison' $button -Visible
+    })
+    Wait-Focus $initial.id
+    $portableBefore = Join-Path $State 'portable before.zip'
+    $portableAfter = Join-Path $State 'portable after.zip'
+    $portablePair = Join-Path $State 'portable deployment comparison.w11deployment'
+    [IO.File]::Copy($copiedBundle, $portableBefore)
+    [IO.File]::Copy($afterBundle, $portableAfter)
+    $packReply = & $Cli compare-sftp-deployment-evidence $portableBefore $portableAfter --format archive --output-file $portablePair --require-no-regressions | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$packReply.ok -or $packReply.result.path -cne $portablePair) {
+        throw 'The CLI should retain both reports and the confirmed gate exit when packaging'
+    }
+    [IO.File]::Move($portableBefore, ($portableBefore + '.moved'))
+    [IO.File]::Move($portableAfter, ($portableAfter + '.moved'))
+    Run-PaletteAfterDialog "Open deployment comparison bundle$ellipsis"
+    $dialog = Wait-OwnedDialog 'Open deployment comparison bundle'
+    Enter-OpenDialogPath $dialog $portablePair
+    $null = Wait-Until 'open the portable comparison without either input path' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'restore the original before and after labels and outcomes' {
+        (Find-Element "Before${dot}portable before.zip") -and
+            (Find-Element "After${dot}portable after.zip") -and
+            (Find-Element "Regressed$dot$($westHost.address)") -and
+            (Find-Element "Recovered$dot$($eastHost.address)")
+    }
+    Invoke-Button (Wait-Until 'open the bundled after report for East' {
+        Find-Element "Open after deployment report for pane $laterEast" $button
+    })
+    $null = Wait-Until 'the bundled East report reproduces the original result' {
+        (Find-Element "Policy passed${dot}fleet policy.json") -and
+            (Find-Element "Current folder  $($eastHost.address)$dot/deployment")
+    }
+    Invoke-Button (Wait-Until 'close the portable comparison' {
         Find-Element 'Close deployment comparison' $button -Visible
     })
     Wait-Focus $initial.id

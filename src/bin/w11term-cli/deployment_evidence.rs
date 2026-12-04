@@ -11,7 +11,9 @@ use w11term::{
         TransferCancel,
         deployment_evidence::{
             self, BatchArchive, EarlierEvidence,
-            compare::{Comparison, EarlierRun, GateStatus, RegressionGate},
+            compare::{
+                Comparison, EarlierRun, GateStatus, OpenedComparison, RegressionGate, archive,
+            },
         },
     },
 };
@@ -23,8 +25,8 @@ pub(super) const EXTRACT_HELP: &str =
     "w11term-cli extract-sftp-deployment-report ZIP --pane ID --output-file PATH";
 pub(super) const COMPARE_VERB: &str = "compare-sftp-deployment-evidence";
 pub(super) const COMPARE_HELP: &str = concat!(
-    "w11term-cli compare-sftp-deployment-evidence BEFORE_ZIP AFTER_ZIP ",
-    "[--changes-only] [--require-no-regressions] [--format json|text] [--output-file PATH]"
+    "w11term-cli compare-sftp-deployment-evidence (BEFORE_ZIP AFTER_ZIP | --archive BUNDLE) ",
+    "[--changes-only] [--require-no-regressions] [--format json|text|archive] [--output-file PATH]"
 );
 
 #[derive(Debug, Default)]
@@ -160,13 +162,20 @@ struct ComparisonOutput<'a> {
     regression_gate: Option<RegressionGate>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Json,
+    Text,
+    Archive,
+}
+
 pub(super) fn compare(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
-    let [before, after, flags @ ..] = args else {
+    let [source, second, flags @ ..] = args else {
         bail!("{COMPARE_HELP}");
     };
     let mut flags = flags.iter();
     let mut output = None;
-    let mut text = None;
+    let mut format = None;
     let mut changes_only = false;
     let mut require_no_regressions = false;
     while let Some(flag) = flags.next() {
@@ -183,11 +192,12 @@ pub(super) fn compare(args: &[String], stdout: &mut dyn Write) -> Result<ExitCod
                 require_no_regressions = true;
             }
             "--format" => {
-                ensure!(text.is_none(), "Specify --format only once");
-                text = Some(match flags.next().map(String::as_str) {
-                    Some("json") => false,
-                    Some("text") => true,
-                    _ => bail!("--format requires json or text"),
+                ensure!(format.is_none(), "Specify --format only once");
+                format = Some(match flags.next().map(String::as_str) {
+                    Some("json") => Format::Json,
+                    Some("text") => Format::Text,
+                    Some("archive") => Format::Archive,
+                    _ => bail!("--format requires json, text, or archive"),
                 });
             }
             "--output-file" => {
@@ -203,28 +213,66 @@ pub(super) fn compare(args: &[String], stdout: &mut dyn Write) -> Result<ExitCod
             _ => bail!("Unknown option {flag} for {COMPARE_VERB}"),
         }
     }
-    let comparison = Comparison::open(
-        &path::absolute(before)?,
-        &path::absolute(after)?,
-        changes_only,
-    )?;
-    let regression_gate = require_no_regressions.then_some(comparison.regression_gate);
+    let format = format.unwrap_or(Format::Json);
+    let archive_destination = if format == Format::Archive {
+        ensure!(
+            !changes_only,
+            "--changes-only applies to JSON and text output"
+        );
+        Some(path::absolute(
+            output.context("--format archive requires --output-file PATH")?,
+        )?)
+    } else {
+        None
+    };
+    let cancel = TransferCancel::default();
+    let (mut opened, labels) = if source == "--archive" {
+        archive::open(&path::absolute(second)?, &cancel)?
+    } else {
+        let paths = [path::absolute(source)?, path::absolute(second)?];
+        let labels = paths.each_ref().map(|path| {
+            path.file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned()
+        });
+        (
+            OpenedComparison::open(&paths[0], &paths[1], &cancel)?,
+            labels,
+        )
+    };
+    let regression_gate = require_no_regressions.then_some(opened.comparison.regression_gate);
+    let exit = regression_gate.map_or(ExitCode::SUCCESS, |gate| gate_exit_code(gate.status));
+    if let Some(destination) = archive_destination {
+        archive::save(
+            &opened,
+            labels.each_ref().map(String::as_str),
+            &destination,
+            &cancel,
+        )?;
+        super::offline::write_reply(stdout, serde_json::json!({"path": destination}))?;
+        return Ok(exit);
+    }
+    let comparison = &mut opened.comparison;
+    if changes_only {
+        comparison.retain_changes();
+    }
     super::offline::write_report(stdout, output, |output| {
-        if text.unwrap_or(false) {
+        if format == Format::Text {
             if let Some(gate) = regression_gate {
                 writeln!(output, "{gate}")?;
             }
             comparison.write_text(output)
         } else {
             let report = ComparisonOutput {
-                comparison: &comparison,
+                comparison,
                 regression_gate,
             };
             serde_json::to_writer_pretty(&mut *output, &report)?;
             writeln!(output)
         }
     })?;
-    Ok(regression_gate.map_or(ExitCode::SUCCESS, |gate| gate_exit_code(gate.status)))
+    Ok(exit)
 }
 
 pub(super) fn gate_exit_code(status: GateStatus) -> ExitCode {

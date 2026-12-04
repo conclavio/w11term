@@ -625,6 +625,8 @@ Choose **Compare deployment evidence…** in the command palette to review two s
 
 Add `--require-no-regressions` in scripts to require complete paired evidence and stop a rollout on a newly exceeded policy. The app shows the same result, and the CLI still writes the comparison report when the gate fails. [Deployment regression gate](CONTROL.md#compare-saved-deployment-runs)
 
+Use **Save comparison bundle…** to share both deployment runs as one `.w11deployment` file. Open it from the command palette or with the CLI to review the captured reports after the original ZIPs have moved. [Portable deployment comparisons](CONTROL.md#share-a-deployment-comparison-bundle)
+
 Use `save-sftp-folder-reference` to retain a known-good remote inventory with selected SHA-256 digests. Compare a deployment against the archive with `compare-sftp-folders --reference-file` or open it in Files and choose **Verify SHA-256** on a paired file. [Saved deployment baselines](CONTROL.md#compare-against-a-saved-sftp-folder-baseline)
 
 Choose **Show in drawer** beside a difference with a current remote entry to open its containing folder and select it. The drawer selects symbolic links themselves. If the entry is gone or its type or containing path has changed, the comparison stays open so you can scan again. When the action opens a subfolder, **Back** returns to the folder you compared.
