@@ -1440,6 +1440,8 @@ Run `w11term-cli verify-sftp-deployment-settings .\rollout-settings.json` to che
 
 The JSON reply includes the resolved options and `result.check`. Exit 0 means the local checks passed, exit 2 reports findings with `result.check.ready: false`, and exit 1 means a file could not be read or verified. The live check still verifies the selected SSH hosts, folder contents, and whether the earlier reports cover the whole roster.
 
+In the Windows review, choose **Deployment settings → Verify local inputs** to check the current selections in the background. Expand the result to see baseline and policy matches, eligible earlier reports, and local findings. **Cancel input verification** stops the check. Editing the inputs clears its result. Verification leaves completed rollout results in place.
+
 ### Share deployment batch evidence
 
 Use `--evidence-bundle ZIP` on `check-sftp-deployments` to save the batch as one portable ZIP. The manifest records the ordered outcomes, including panes that could not be checked. The archive contains the original comparison report for each captured pane. The destination must be new. Choose either `--evidence-bundle` or `--report-directory` for a run.

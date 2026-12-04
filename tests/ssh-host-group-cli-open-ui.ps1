@@ -329,6 +329,14 @@ try {
         !(Find-Element 'Close deployment evidence' $button) -and (Find-Element $unresolvedGate) -and
             (Find-Element "$eastLabel${dot}Policy exceeded" -Visible)
     }
+    $verifiedInputs = 'Local inputs verified'
+    $inputsAttention = 'Local inputs need attention'
+    Invoke-Button (Get-NativeMenuAction 'Deployment settings' 'Verify local inputs')
+    Set-NativeExpansion $verifiedInputs $true
+    $null = Wait-Until 'local verification reports eligible earlier hosts and preserves the live result' {
+        (Find-Element 'Eligible earlier reports  2' -Visible) -and (Find-Element $unresolvedGate)
+    }
+    Set-NativeExpansion $verifiedInputs $false
     $guiSummary = & $Cli summarize-sftp-deployment-evidence $guiBundle | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or $guiSummary.roster -cne $ready.label -or
         ($guiSummary.targets.check.status -join ',') -cne 'passed,exceeded') {
@@ -356,8 +364,9 @@ try {
         Find-Element "native rollout.zip    Deployment evidence${dot}Recent${dot}$recordedPath" $button -Visible
     })
     Wait-EarlierDeployment $guiBundle
-    if ((Find-Element $historySearch $edit) -or (Find-Element $unresolvedGate)) {
-        throw 'Choosing an earlier ZIP should return to the review without starting a new check'
+    if ((Find-Element $historySearch $edit) -or (Find-Element $unresolvedGate) -or
+        (Get-NativeExpanderElement $verifiedInputs)) {
+        throw 'Choosing an earlier ZIP should clear results for the old inputs without starting a new check'
     }
     $guiComparisonSettings = Join-Path $State 'native deployment comparison.json'
     Invoke-Button (Get-NativeMenuAction 'Deployment settings' "Save settings$ellipsis")
@@ -379,6 +388,18 @@ try {
         $localCheck.earlier_comparison.policy_match -cne 'same' -or
         $localCheck.earlier_comparison.eligible_reports -ne 2) {
         throw 'The exported settings should verify with the same deployment inputs before connecting'
+    }
+    $rootField = Find-Element 'Deployment remote folder' $edit -Visible
+    $rootField.GetCurrentPattern($valuePattern).SetValue('/preflight-unmatched')
+    Invoke-Button (Get-NativeMenuAction 'Deployment settings' 'Verify local inputs')
+    Set-NativeExpansion $inputsAttention $true
+    $null = Wait-Until 'preflight flags the folder that has no earlier report' {
+        Find-Element 'No eligible earlier reports for this folder and policy' -Visible
+    }
+    $rootField = Find-Element 'Deployment remote folder' $edit -Visible
+    $rootField.GetCurrentPattern($valuePattern).SetValue('/deployment')
+    $null = Wait-Until 'restoring the folder clears the stale input verification' {
+        !(Get-NativeExpanderElement $inputsAttention)
     }
     $otherPolicy = Join-Path $State 'revised fleet policy.json'
     $otherSettings = Join-Path $State 'revised fleet settings.json'
