@@ -28,6 +28,8 @@ $reportPath = Join-Path $State 'ssh-group-health.json'
 $compareReport = "Compare with baseline$ellipsis"
 $baselineTitle = 'Choose baseline SSH group Health report'
 $policyTitle = 'Open SSH group Health policy'
+$savePolicyCheck = "Save check report$ellipsis"
+$policyCheckTitle = 'Save SSH group Health check report'
 
 function Write-Sample([bool]$Second) {
     $uptime = if ($Second) { 12 } else { 10 }
@@ -62,6 +64,20 @@ function Wait-SaveReportEnabled([bool]$Expected) {
     $null = Wait-Until "save Health report enabled = $Expected" {
         $control = Find-Element $saveReport $button -Visible
         $control -and ($control.Current.IsEnabled -eq $Expected)
+    }
+}
+
+function Wait-HealthSave([string]$Subject, [string]$File) {
+    $notice = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'text-export-status')
+    $prefix = "Saved $Subject to "
+    $null = Wait-Until "saving $Subject is reported" {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $status = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $notice)
+        if (!$status) { return }
+        $name = $status.Current.Name
+        $name.StartsWith($prefix, [StringComparison]::Ordinal) -and
+            [FixtureDialog]::SameFile($File, $name.Substring($prefix.Length))
     }
 }
 
@@ -161,17 +177,7 @@ try {
             [Globalization.CultureInfo]::InvariantCulture)
         if ($time.Offset -ne $time.ToLocalTime().Offset) { throw 'The Health report did not use Windows local time' }
     }
-    $notice = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'text-export-status')
-    $prefix = 'Saved SSH group Health report to '
-    $null = Wait-Until 'the app reports the completed save' {
-        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
-        $status = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $notice)
-        if (!$status) { return }
-        $name = $status.Current.Name
-        $name.StartsWith($prefix, [StringComparison]::Ordinal) -and
-            [FixtureDialog]::SameFile($reportPath, $name.Substring($prefix.Length))
-    }
+    Wait-HealthSave 'SSH group Health report' $reportPath
 
     $baseline = $reportText | ConvertFrom-Json
     $baseline.group = 'Earlier check'
@@ -229,6 +235,32 @@ try {
             ($labels -contains "Policy result $dot Inconclusive")
     }
 
+    $expectedCheck = & $Cli check-ssh-group-health $baselinePath $reportPath --policy $comparisonPolicy
+    if ($LASTEXITCODE -ne 2) { throw 'The CLI policy check did not report the expected breach' }
+    $checkPath = Join-Path $State 'ssh-group-health-check.json'
+    Click $savePolicyCheck
+    $dialog = Wait-OwnedDialog $policyCheckTitle
+    $null = Wait-Until 'cancel saving the policy check' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'the policy check can be saved again after cancel' {
+        $save = Find-Element $savePolicyCheck $button -Visible
+        $save -and $save.Current.IsEnabled
+    }
+    if ([IO.File]::Exists($checkPath)) { throw 'Canceling the policy check save published a file' }
+
+    # The export uses the policy and baseline already loaded in the comparison.
+    $originalBaseline = [IO.File]::ReadAllText($baselinePath)
+    [IO.File]::WriteAllText($baselinePath, '{}')
+    [IO.File]::WriteAllText($comparisonPolicy, '{}')
+    Click $savePolicyCheck
+    $dialog = Wait-OwnedDialog $policyCheckTitle
+    $null = Wait-Until 'accept the policy check destination' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-HealthSave 'SSH group Health check report' $checkPath
+    $savedCheck = [IO.File]::ReadAllText($checkPath, [Text.UTF8Encoding]::new($false, $true))
+    if ($savedCheck.TrimEnd() -cne ($expectedCheck -join [char]10)) {
+        throw "The GUI export differs from the CLI check against the same reports. $savedCheck"
+    }
+    [IO.File]::WriteAllText($baselinePath, $originalBaseline)
+
     Click "Change policy$ellipsis"
     $dialog = Wait-OwnedDialog $policyTitle
     $null = Wait-Until 'cancel replacing the Health policy' { [FixtureDialog]::ClickButton($dialog, 2) }
@@ -257,6 +289,7 @@ try {
     $null = Wait-Until 'clearing the policy leaves the original comparison' {
         $labels = @(Get-NativeTextLabels)
         (Find-Element "Open policy$ellipsis" $button -Visible) -and
+            !(Find-Element $savePolicyCheck $button) -and
             ($labels -contains "CPU +10 pp $dot RAM +1.0 GiB used $dot 1 min load +0.25") -and
             -not ($labels -like "Policy result $dot *")
     }

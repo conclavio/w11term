@@ -1,5 +1,6 @@
 use super::{Action, TabId, message};
 use crate::app::TerminalApp;
+use std::sync::Arc;
 use w11term::ssh::health::{
     group::comparison::{Comparison, Limits},
     saved::Outcome,
@@ -7,7 +8,7 @@ use w11term::ssh::health::{
 use windows_reactor::*;
 
 pub(super) struct Page {
-    comparison: Box<Comparison>,
+    comparison: Arc<Comparison>,
     policy: Option<AppliedPolicy>,
     policy_loading: bool,
     policy_error: Option<String>,
@@ -15,12 +16,13 @@ pub(super) struct Page {
 
 struct AppliedPolicy {
     name: String,
+    limits: Limits,
     outcome: Outcome,
     hosts: Vec<(Outcome, String)>,
 }
 
 impl Page {
-    pub(super) fn new(comparison: Box<Comparison>) -> Self {
+    pub(super) fn new(comparison: Arc<Comparison>) -> Self {
         Self {
             comparison,
             policy: None,
@@ -51,6 +53,7 @@ impl Page {
                         .map_err(|error| format!("{error:#}"))?;
                     Ok(AppliedPolicy {
                         name,
+                        limits,
                         outcome: report.outcome,
                         hosts: report.host_results().collect(),
                     })
@@ -77,8 +80,22 @@ impl Page {
         self.policy_loading
     }
 
-    pub(super) fn view(&self, id: TabId, revision: u64, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn policy_for_export(&self) -> Option<(Arc<Comparison>, Limits)> {
+        self.policy
+            .as_ref()
+            .filter(|_| !self.policy_loading)
+            .map(|policy| (Arc::clone(&self.comparison), policy.limits))
+    }
+
+    pub(super) fn view(
+        &self,
+        id: TabId,
+        revision: u64,
+        export_busy: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let policy = self.policy.as_ref();
+        let can_open_picker = !self.policy_loading && !export_busy;
         Grid::new()
             .margin(16.0)
             .row_spacing(12.0)
@@ -101,7 +118,7 @@ impl Page {
                                 }))
                                 .content("Back to Health report"),
                             Button::new()
-                                .is_enabled(!self.policy_loading)
+                                .is_enabled(can_open_picker)
                                 .on_click(
                                     ctx.callback(move |_| {
                                         message(id, Action::ChoosePolicy(revision))
@@ -122,7 +139,20 @@ impl Page {
                             }),
                         )),
                     policy.map_or_else(View::empty, |policy| {
-                        caption(format!("{} · {}", policy.name, policy.outcome.label())).into()
+                        Grid::new()
+                            .column_spacing(12.0)
+                            .columns([GridLength::STAR, GridLength::Auto])
+                            .children((
+                                caption(format!("{} · {}", policy.name, policy.outcome.label()))
+                                    .vertical_alignment(VerticalAlignment::Center),
+                                Button::new()
+                                    .grid_column(1)
+                                    .is_enabled(can_open_picker)
+                                    .on_click(ctx.callback(move |_| {
+                                        message(id, Action::SavePolicyCheck(revision))
+                                    }))
+                                    .content("Save check report…"),
+                            ))
                     }),
                     if self.policy_loading {
                         caption("Loading Health policy…".into()).into()

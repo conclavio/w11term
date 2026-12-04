@@ -1,6 +1,7 @@
 use super::*;
 use anyhow::{Context, Result};
 use chrono::{DateTime, FixedOffset, Local};
+use std::{io, sync::Arc};
 use w11term::{
     diagnostic_text::bytes,
     ssh::health::{
@@ -68,10 +69,11 @@ pub enum Action {
     Inspect(u64, u64),
     Save(u64),
     Compare(u64),
-    BaselineLoaded(u64, Result<Option<Box<Comparison>>, String>),
+    BaselineLoaded(u64, Result<Option<Arc<Comparison>>, String>),
     ChoosePolicy(u64),
     PolicyLoaded(u64, Result<Option<(String, Limits)>, String>),
     ClearPolicy(u64),
+    SavePolicyCheck(u64),
     CloseComparison(u64),
     Finished(u64, Result<group::Results, String>),
 }
@@ -221,7 +223,7 @@ impl State {
         let check = self.check.as_ref()?;
         let revision = self.revision;
         if let Some(comparison) = &check.comparison {
-            return Some(comparison.view(id, revision, ctx));
+            return Some(comparison.view(id, revision, export_busy, ctx));
         }
         let running = check.running.is_some();
         let summary = check.status.clone().unwrap_or_else(|| {
@@ -359,6 +361,9 @@ impl TerminalApp {
             Action::Save(revision) => self.save_group_health(id, revision, ctx),
             Action::Compare(revision) => self.compare_group_health(id, revision, ctx),
             Action::ChoosePolicy(revision) => self.choose_group_health_policy(id, revision, ctx),
+            Action::SavePolicyCheck(revision) => {
+                self.save_group_health_policy_check(id, revision, ctx)
+            }
             Action::BaselineLoaded(revision, result) => {
                 if let Some(page) = self.host_group_by_id_mut(id)
                     && page.health_check.revision == revision
@@ -437,6 +442,9 @@ impl TerminalApp {
         revision: u64,
         ctx: &ComponentContext<Self>,
     ) {
+        if self.export.pending.is_some() {
+            return;
+        }
         let Some(owner) = self.keyboard.hwnd() else {
             return;
         };
@@ -482,6 +490,33 @@ impl TerminalApp {
                 Action::PolicyLoaded(revision, Err("The policy picker is unavailable".into())),
             ),
         );
+    }
+
+    fn save_group_health_policy_check(
+        &mut self,
+        id: TabId,
+        revision: u64,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.export.pending.is_some() {
+            return;
+        }
+        if let Some((comparison, limits)) = self
+            .host_group_mut(id)
+            .and_then(|page| page.health_check.comparison_mut(revision))
+            .and_then(|page| page.policy_for_export())
+        {
+            self.begin_text_export(
+                text_export::Subject::SshGroupHealthCheck,
+                move |file| {
+                    comparison
+                        .check(&limits)
+                        .map_err(io::Error::other)?
+                        .write(file)
+                },
+                ctx,
+            );
+        }
     }
 
     fn save_group_health(&mut self, id: TabId, revision: u64, ctx: &ComponentContext<Self>) {
@@ -544,7 +579,7 @@ impl TerminalApp {
                         return Ok(None);
                     }
                     let baseline = report::Report::load(&selected.path)?;
-                    Ok(Some(Box::new(Comparison::new(&baseline, &current)?)))
+                    Ok(Some(Arc::new(Comparison::new(&baseline, &current)?)))
                 };
                 message(
                     id,
