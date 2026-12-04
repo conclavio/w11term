@@ -1456,7 +1456,6 @@ In the deployment review, **Deployment settings → Restore package from Diagnos
 w11term-cli bundle-sftp-deployment-settings .\rollout-settings.json --output-file .\fleet.w11rollout
 w11term-cli inspect-sftp-deployment-settings-package .\fleet.w11rollout
 w11term-cli compare-sftp-deployment-settings-packages .\fleet.w11rollout .\candidate.w11rollout
-w11term-cli compare-sftp-deployment-settings-packages .\fleet.w11rollout .\candidate.w11rollout --format markdown --output-file .\review.md
 w11term-cli unpack-sftp-deployment-settings .\fleet.w11rollout --output-directory .\restored-fleet
 w11term-cli verify-sftp-deployment-settings .\restored-fleet\deployment-settings.json
 ```
@@ -1487,8 +1486,6 @@ On the CLI, add `--format markdown` to print the report. Add `--output-file` to 
 ```powershell
 w11term-cli compare-sftp-deployment-settings-packages .\fleet.w11rollout .\candidate.w11rollout --format markdown --output-file .\review.md
 ```
-
-Omit `--output-file` to print Markdown to stdout. The default output is JSON. Markdown uses the same exit codes, and saving a report requires a new destination file.
 
 ### Share deployment batch evidence
 
