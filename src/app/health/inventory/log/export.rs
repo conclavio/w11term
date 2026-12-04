@@ -188,7 +188,7 @@ fn describe_source(target: &LogSource, name: &str) -> (String, Option<String>) {
     }
 }
 
-fn clock_label(timestamps: TimestampFormat, saved_clock: Option<Clock>) -> &'static str {
+pub(super) fn clock_label(timestamps: TimestampFormat, saved_clock: Option<Clock>) -> &'static str {
     match (timestamps, saved_clock) {
         (TimestampFormat::Windows, _) => Clock::Windows.label(),
         (TimestampFormat::Server, Some(Clock::Windows)) => {
@@ -424,6 +424,25 @@ impl TerminalApp {
             self.begin_text_export(
                 kind.subject(),
                 move |file| capture.write(BufWriter::new(file)),
+                ctx,
+            );
+        }
+    }
+
+    pub(in crate::app::health::inventory) fn save_health_log_bookmarks(
+        &mut self,
+        visit: &Arc<()>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.export.pending.is_some() || !self.health.open {
+            return;
+        }
+        if let Some(saved::ViewState::Log(state)) = &self.health.saved
+            && let Some(report) = state.bookmark_report(visit)
+        {
+            self.begin_text_export(
+                text_export::Subject::SshLogBookmarkExcerpts,
+                move |file| report.write(BufWriter::new(file)),
                 ctx,
             );
         }

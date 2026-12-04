@@ -178,6 +178,24 @@ impl State {
         }
     }
 
+    pub(super) fn bookmark_report(&self, visit: &Arc<()>) -> Option<bookmark_report::Capture> {
+        let Phase::Ready(ready) = &self.phase else {
+            return None;
+        };
+        if !Arc::ptr_eq(visit, &ready.document.visit) {
+            return None;
+        }
+        let (digest, entries) = ready.bookmarks.export_entries()?;
+        Some(bookmark_report::Capture {
+            path: ready.path.clone(),
+            header: ready.header.clone(),
+            digest,
+            entries,
+            timestamps: ready.document.timestamps,
+            log: ready.document.snapshot.index()?.clone(),
+        })
+    }
+
     pub(in crate::app::health) fn pending(&self) -> Option<Arc<()>> {
         match &self.phase {
             Phase::Loading(pending) => Some(pending.ticket.clone()),
@@ -315,7 +333,7 @@ impl Ready {
         }
         rows.push(KeyedView::new(
             "log-bookmarks",
-            self.bookmarks.view(&self.document, ctx),
+            self.bookmarks.view(&self.document, export_idle, ctx),
         ));
         rows.extend(self.document.view(
             "SSH log snapshot",

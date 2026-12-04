@@ -1363,6 +1363,10 @@ impl TerminalApp {
             self.save_health_log(visit, *kind, ctx);
             return;
         }
+        if let Action::Document(visit, log::Action::SaveBookmarkExcerpts) = &action {
+            self.save_health_log_bookmarks(visit, ctx);
+            return;
+        }
         if let Action::SaveOomEvidence(visit) = &action {
             self.save_health_oom_evidence(visit, ctx);
             return;

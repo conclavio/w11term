@@ -5,6 +5,7 @@ use std::{borrow::Cow, cell::OnceCell, path::Path};
 use w11term::sftp::TransferCancel;
 use w11term::ssh::health::LogFollowState;
 
+mod bookmark_report;
 mod bookmarks;
 mod disk;
 mod export;
@@ -120,6 +121,7 @@ impl Lines {
 pub enum Action {
     StartFollow,
     Save(SaveKind),
+    SaveBookmarkExcerpts,
     CopyEntry,
     Bookmark(bookmarks::Action),
     PauseFollow,

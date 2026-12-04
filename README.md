@@ -1344,6 +1344,8 @@ In a saved log, highlight a line with search, **Go to line**, or **Go to time**.
 
 Use **Find saved log bookmark…** in the command palette to search labels, snapshot filenames, SSH sources, and original line numbers. Opening a result verifies the snapshot before jumping. If the file moved, open a byte-identical copy once to update the bookmark’s location.
 
+Choose **Save bookmarked excerpts…** under **Log bookmarks** to share the bookmarked lines as Markdown. The report includes the original line numbers, bookmark names, and up to three lines before and after each bookmark. Overlapping excerpts share a single copy of each line. Timestamps use the viewer’s current format.
+
 Reopen the report from **Diagnostics overview → Open saved diagnostic…**, **Recent files**, or with `w11term --open-health-log PATH`. Add `--line N` to open a saved snapshot at an original line number from a report. The read-only viewer indexes the exported text and can search the full snapshot offline. By default it displays timestamps in the viewing machine’s Windows time zone. Clear **Windows local timestamps** to see the exact timestamps saved in the file.
 
 Use `w11term --open-health-log journal.txt --at-time '2026-11-01T01:30:00-07:00'` to open the earliest timestamped entry at or after an incident time. Include a UTC offset to distinguish repeated local times. With no offset, the command interprets the date and time in the Windows time zone. [Saved-log launch and receipt](CONTROL.md#open-ssh-diagnostics)

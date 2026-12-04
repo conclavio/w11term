@@ -70,6 +70,10 @@ impl State {
         self.entries.len().div_ceil(PAGE_SIZE).max(1)
     }
 
+    pub(super) fn export_entries(&self) -> Option<(Digest, Entries)> {
+        (!self.saving && !self.entries.is_empty()).then(|| (self.digest, self.entries.clone()))
+    }
+
     pub(super) fn update(
         &mut self,
         action: Action,
@@ -171,7 +175,12 @@ impl State {
         );
     }
 
-    pub(super) fn view(&self, document: &Document, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn view(
+        &self,
+        document: &Document,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let visit = document.visit.clone();
         Expander::new()
             .automation_name("Log bookmarks")
@@ -186,7 +195,7 @@ impl State {
                     ExpanderSlot::Content,
                     StackPanel::new().spacing(4.0).children((
                         self.edit.as_ref().map_or_else(
-                            || self.list(document, ctx),
+                            || self.list(document, export_idle, ctx),
                             |edit| self.editor(edit, document, ctx),
                         ),
                         self.error.as_ref().map_or_else(View::empty, |error| {
@@ -239,7 +248,7 @@ impl State {
         ))
     }
 
-    fn list(&self, document: &Document, ctx: &ViewContext<TerminalApp>) -> View {
+    fn list(&self, document: &Document, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
         let add = current_line(document).map_or_else(View::empty, |line| {
             let label = if self.entries.contains_key(&line) {
                 "Edit highlighted bookmark"
@@ -248,6 +257,22 @@ impl State {
             };
             button(label, true, Action::Edit(line), document, ctx)
         });
+        let export = if self.entries.is_empty() {
+            View::empty()
+        } else {
+            let visit = document.visit.clone();
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .is_enabled(export_idle && !self.saving)
+                .on_click(ctx.callback(move |_| {
+                    message(super::super::Action::Document(
+                        visit.clone(),
+                        super::Action::SaveBookmarkExcerpts,
+                    ))
+                }))
+                .content("Save bookmarked excerpts…")
+        };
         let enabled = document.search.is_none() && document.page_request.is_none();
         let rows = self
             .entries
@@ -272,6 +297,7 @@ impl State {
             });
         StackPanel::new().spacing(4.0).children((
             add,
+            export,
             if self.entries.is_empty() {
                 caption("No saved bookmarks").into()
             } else {

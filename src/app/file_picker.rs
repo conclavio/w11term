@@ -99,6 +99,7 @@ pub(super) enum Purpose {
     SshLogSnapshot,
     SshLogMatches,
     SshLogMatchContext,
+    SshLogBookmarkExcerpts,
     SshLogComparison,
     SshLogComparisonArchive,
     SshLogTimeline,
@@ -1503,6 +1504,21 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 dialog.SetDefaultExtension(w!("txt"))?;
                 options &= !FOS_OVERWRITEPROMPT;
                 options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE;
+                None
+            }
+            Purpose::SshLogBookmarkExcerpts => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                #[cfg(feature = "ui-smoke")]
+                fixture_picker_folder(&dialog, "W11TERM_EXPORT_SMOKE_DIR")?;
+                dialog.SetTitle(w!("Save SSH log bookmark excerpts"))?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("Markdown report (*.md)"),
+                    pszSpec: w!("*.md"),
+                }])?;
+                dialog.SetFileName(w!("ssh-log-bookmarks.md"))?;
+                dialog.SetDefaultExtension(w!("md"))?;
+                options &= !FOS_OVERWRITEPROMPT;
+                options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE | FOS_DONTADDTORECENT;
                 None
             }
             Purpose::SavePrivatePageMarkdown(_)

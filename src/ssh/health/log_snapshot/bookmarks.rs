@@ -187,12 +187,7 @@ impl Store {
     }
 
     fn path(&self, digest: &Digest) -> PathBuf {
-        let mut name = String::with_capacity(69);
-        for byte in digest {
-            write!(name, "{byte:02x}").expect("Writing to a string is infallible");
-        }
-        name.push_str(".json");
-        self.directory.join(name)
+        self.directory.join(format!("{}.json", digest_hex(digest)))
     }
 
     fn load(&self, path: &Path) -> Result<Record> {
@@ -226,6 +221,14 @@ impl Store {
         );
         Ok(record)
     }
+}
+
+pub fn digest_hex(digest: &Digest) -> String {
+    let mut name = String::with_capacity(64);
+    for byte in digest {
+        write!(name, "{byte:02x}").expect("Writing to a string is infallible");
+    }
+    name
 }
 
 fn filename_digest(name: &str) -> Option<Digest> {

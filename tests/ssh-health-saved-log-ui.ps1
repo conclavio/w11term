@@ -86,6 +86,41 @@ try {
             (Find-Element "Startup milestone${dot}Line 14350")
     }
     Set-NativeExpansion 'Log bookmarks' $false
+    Click-Snapshot 'Last log page'
+    Check-LastPage
+    Set-NativeExpansion 'Log bookmarks' $true
+    Click-Snapshot ('Save bookmarked excerpts' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save SSH log bookmark excerpts'
+    $bookmarkReportName = 'bookmarked incident.md'
+    $bookmarkReport = Join-Path $State $bookmarkReportName
+    $null = Wait-Until 'choose the bookmarked excerpts report name' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $bookmarkReportName) -or
+            [FixtureDialog]::SetFilename($dialog, $bookmarkReportName, 'ssh-log-bookmarks.md')
+    }
+    $null = Wait-Until 'save the bookmarked excerpts report' { [FixtureDialog]::ClickButton($dialog, 1) }
+    try {
+        $markdown = Wait-Until 'the bookmarked excerpts report is written' {
+            if ([IO.File]::Exists($bookmarkReport)) { [IO.File]::ReadAllText($bookmarkReport) }
+        }
+    } catch {
+        throw "$_ Review labels $((Get-NativeTextLabels) -join ' | ')"
+    }
+    $hasher = [Security.Cryptography.SHA256]::Create()
+    try {
+        $sha256 = [BitConverter]::ToString($hasher.ComputeHash([IO.File]::ReadAllBytes($saved))).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $hasher.Dispose()
+    }
+    foreach ($expected in "# Bookmarked SSH log excerpts", "## Lines 14347${dash}14353", $sha256,
+              'saved-journal.txt', 'Startup milestone', 'Startup diagnostic line marker.',
+              'Log timestamps in Windows local time') {
+        if (!$markdown.Contains($expected)) { throw "Bookmarked report omitted '$expected'" }
+    }
+    if ($markdown.Contains($State) -or $markdown.Contains('last archived event') -or
+        @($markdown -split "`n" | Where-Object { $_ -match '^- (\*\*)?Line 143[0-9]{2}\b' }).Count -ne 7) {
+        throw 'The bookmark export must include only the original marked line and its six context lines'
+    }
+    Set-NativeExpansion 'Log bookmarks' $false
     Search-LogBookmarks 'worker.service'
     $null = Wait-Until 'saved log bookmarks can be found by journal source' {
         Find-Element "Startup milestone    saved-journal.txt${dot}test@example:2222${dot}Line 14350" $button

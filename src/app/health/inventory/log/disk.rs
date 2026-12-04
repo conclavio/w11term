@@ -127,6 +127,28 @@ impl Snapshot {
         read_page(&index, first, cancel)
     }
 
+    pub(super) fn visit_lines(
+        &self,
+        range: std::ops::Range<usize>,
+        mut visit: impl FnMut(usize, &str, bool) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let index = self
+            .index
+            .lock()
+            .map_err(|_| io::Error::other("Log index unavailable"))?;
+        index
+            .visit_lines(
+                range,
+                LINE_LIMIT,
+                &TransferCancel::default(),
+                |line, bytes, clipped| {
+                    visit(line, &log_line(bytes), clipped)?;
+                    Ok(())
+                },
+            )
+            .map_err(io::Error::other)
+    }
+
     pub(super) fn page_at_time(
         &self,
         time: DateTime<Utc>,
