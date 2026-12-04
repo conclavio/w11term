@@ -40,13 +40,17 @@ function Choose-EarlierDeployment([string]$Path) {
 function Wait-EarlierDeployment([string]$Path) {
     try {
         $null = Wait-Until 'display the selected earlier run' {
-            foreach ($label in (Get-NativeTextLabels) -like 'Earlier run  *') {
-                if ([FixtureDialog]::SameFile($Path, $label.Substring('Earlier run  '.Length))) { return $true }
-            }
+            Test-DeploymentFileLabel 'Earlier run  ' $Path
         }
     } catch {
         throw "$_ Expected $Path. Review labels $((Get-NativeTextLabels) -join ' | ')"
     }
+}
+function Test-DeploymentFileLabel([string]$Prefix, [string]$Path) {
+    foreach ($label in (Get-NativeTextLabels) -like "$Prefix*") {
+        if ([FixtureDialog]::SameFile($Path, $label.Substring($Prefix.Length))) { return $true }
+    }
+    return $false
 }
 try {
     $window = Wait-InputWindow
@@ -372,7 +376,7 @@ try {
     $null = Wait-Until 'load the original settings without earlier evidence' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'loading plain settings clears the previous earlier ZIP' {
         (Find-Element 'Settings loaded. Review the hosts and inputs before running.') -and
-            !(Find-Element "Earlier run  $guiBundle")
+            !(Test-DeploymentFileLabel 'Earlier run  ' $guiBundle)
     }
     Invoke-Button (Get-NativeMenuAction 'Evidence output' 'Clear evidence destination')
     $null = Wait-Until 'the next run has no evidence destination' {
@@ -506,7 +510,7 @@ try {
     Enter-OpenDialogPath $dialog $nativePair
     $null = Wait-Until 'save both sides of the live comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the archive exists after export' {
-        (Test-Path -LiteralPath $nativePair) -and (Find-Element "Saved comparison bundle  $nativePair")
+        Test-DeploymentFileLabel 'Saved comparison bundle  ' $nativePair
     }
     Invoke-Button (Wait-Until 'open the captured current West report' {
         Find-Element "Open after deployment report for pane $west" $button
@@ -755,10 +759,13 @@ try {
     $recents = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
     $null = Wait-Until 'the history stores validated files and the before/after pair' {
         $catalog = [IO.File]::ReadAllText($recents) | ConvertFrom-Json
-        ($catalog.entries | Where-Object { $_.kind -ceq 'deployment-evidence' -and $_.paths -contains $historyEvidence }) -and
-            ($catalog.entries | Where-Object { $_.kind -ceq 'deployment-comparison-bundle' -and $_.paths -contains $portablePair }) -and
+        ($catalog.entries | Where-Object { $_.kind -ceq 'deployment-evidence' -and
+            [FixtureDialog]::SameFile($historyEvidence, $_.paths[0]) }) -and
+            ($catalog.entries | Where-Object { $_.kind -ceq 'deployment-comparison-bundle' -and
+                [FixtureDialog]::SameFile($portablePair, $_.paths[0]) }) -and
             ($catalog.comparisons | Where-Object { $_.kind -ceq 'deployment-evidence' -and
-                 $_.sides[0][0] -ceq $copiedBundle -and $_.sides[1][0] -ceq $afterBundle })
+                [FixtureDialog]::SameFile($copiedBundle, $_.sides[0][0]) -and
+                [FixtureDialog]::SameFile($afterBundle, $_.sides[1][0]) })
     }
     $pairName = [IO.Path]::GetFileName($portablePair)
     $pinScroll = @{ scroll = $null }
@@ -766,9 +773,9 @@ try {
         $trigger = Find-Element "File actions for $pairName" $button
         if ($trigger -and $trigger.Current.IsOffscreen) { Move-NativeControlIntoView $trigger $pinScroll }
     })
-    $null = Wait-Until 'the bundle is pinned in the saved catalog' {
+    $pinnedEntry = Wait-Until 'the bundle is pinned in the saved catalog' {
         $catalog = [IO.File]::ReadAllText($recents) | ConvertFrom-Json
-        $catalog.entries | Where-Object { $_.pinned -and $_.paths -contains $portablePair }
+        $catalog.entries | Where-Object { $_.pinned -and [FixtureDialog]::SameFile($portablePair, $_.paths[0]) }
     }
     $pairCaption = "Deployment evidence${dot}$([IO.Path]::GetFileName($copiedBundle)) $([char]0x2192) $([IO.Path]::GetFileName($afterBundle))"
     $comparisonScroll = @{ scroll = $null }
@@ -789,7 +796,7 @@ try {
     $searchSaved = Wait-PickerEditor 'Search saved diagnostics' 'find the pinned deployment bundle'
     $searchSaved.GetCurrentPattern($valuePattern).SetValue('pinned .w11deployment$')
     Invoke-Button (Wait-Until 'show the pinned deployment comparison in the palette' {
-        Find-Element "$pairName    Deployment comparison bundle${dot}Pinned${dot}$portablePair" $button
+        Find-Element "$pairName    Deployment comparison bundle${dot}Pinned${dot}$($pinnedEntry.paths[0])" $button
     })
     $null = Wait-Until 'reopen the verified comparison through the palette' {
         Find-Element "After${dot}portable after.zip"
@@ -821,7 +828,7 @@ try {
     }
     $null = Wait-Until 'verify that the invalid ZIP was not remembered' {
         $catalog = [IO.File]::ReadAllText($recents) | ConvertFrom-Json
-        !($catalog.entries | Where-Object { $_.paths -contains $invalidEarlier })
+        !($catalog.entries | Where-Object { [FixtureDialog]::SameFile($invalidEarlier, $_.paths[0]) })
     }
     Invoke-Button (Find-Element 'Close deployment evidence' $button -Visible)
     Close-FixtureApp $app
