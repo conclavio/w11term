@@ -151,8 +151,16 @@ try {
             [Globalization.CultureInfo]::InvariantCulture)
         if ($time.Offset -ne $time.ToLocalTime().Offset) { throw 'The Health report did not use Windows local time' }
     }
+    $notice = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'text-export-status')
+    $prefix = 'Saved SSH group Health report to '
     $null = Wait-Until 'the app reports the completed save' {
-        Find-Element "Saved SSH group Health report to $reportPath" $button
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $status = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $notice)
+        if (!$status) { return }
+        $name = $status.Current.Name
+        $name.StartsWith($prefix, [StringComparison]::Ordinal) -and
+            [FixtureDialog]::SameFile($reportPath, $name.Substring($prefix.Length))
     }
 
     Invoke-Button (Wait-Until 'Fleet South health link' { Find-Element $healthLinks['Fleet South'] $link -Visible })
