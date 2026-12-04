@@ -457,6 +457,47 @@ impl TerminalApp {
             );
         }
     }
+
+    pub(in crate::app::health::inventory) fn save_health_live_bookmark(
+        &mut self,
+        visit: &Arc<()>,
+        line: usize,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.export.pending.is_some()
+            || self.health.saved.is_some()
+            || self.health.connection.is_none()
+        {
+            return;
+        }
+        let Some((browser, endpoint)) = self
+            .health
+            .inventory
+            .as_ref()
+            .zip(self.health.endpoint.as_deref())
+        else {
+            return;
+        };
+        let Some(document) = &browser.log else {
+            return;
+        };
+        if document
+            .copyable_line()
+            .map(|index| document.snapshot.first + index + 1)
+            != Some(line)
+        {
+            return;
+        }
+        if let Some(line) = std::num::NonZeroUsize::new(line)
+            && let Some(capture) = Capture::live(browser, endpoint, visit, SaveKind::Snapshot)
+        {
+            self.begin_text_export(
+                text_export::Subject::SshBookmarkedLogSnapshot(line),
+                move |file| capture.write(BufWriter::new(file)),
+                ctx,
+            );
+        }
+    }
 }
 
 #[cfg(test)]

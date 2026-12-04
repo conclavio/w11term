@@ -2,6 +2,7 @@ use anyhow::{Context, Result, anyhow};
 use std::{
     cell::RefCell,
     ffi::OsString,
+    num::NonZeroUsize,
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     rc::Rc,
@@ -19,6 +20,8 @@ use windows::{
 };
 
 const INCLUDE_LOG_BOOKMARKS: u32 = 0x4b10;
+const LOG_BOOKMARK_GROUP: u32 = 0x4b11;
+const LOG_BOOKMARK_NAME: u32 = 0x4b12;
 
 pub(super) enum Purpose {
     UploadFiles,
@@ -99,6 +102,7 @@ pub(super) enum Purpose {
     GroupReport(String),
     SshLoginReport(String),
     SshLogSnapshot,
+    SshBookmarkedLogSnapshot(NonZeroUsize),
     SshLogMatches,
     SshLogMatchContext,
     SshLogBookmarkExcerpts,
@@ -259,6 +263,7 @@ pub(super) struct Selection {
     pub overwrite: bool,
     pub comparison_format: Option<ComparisonFormat>,
     pub include_log_bookmarks: bool,
+    pub log_bookmark_name: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -293,11 +298,12 @@ fn fixture_picker_folder(dialog: &IFileDialog, variable: &str) -> wincore::Resul
 // FOS_OVERWRITEPROMPT lets the shell ask for confirmation. Remember the destination it
 // asked about so a new file appearing after Save can't turn into an implicit overwrite.
 #[implement(IFileDialogEvents)]
-struct Overwrite {
+struct SaveEvents {
     path: Rc<RefCell<Option<PathBuf>>>,
+    bookmark_name: Option<Rc<RefCell<Option<String>>>>,
 }
 
-impl IFileDialogEvents_Impl for Overwrite_Impl {
+impl IFileDialogEvents_Impl for SaveEvents_Impl {
     fn OnOverwrite(
         &self,
         _: Ref<IFileDialog>,
@@ -306,7 +312,17 @@ impl IFileDialogEvents_Impl for Overwrite_Impl {
         *self.path.borrow_mut() = Some(shell_path(item.ok()?)?);
         Ok(FDEOR_DEFAULT)
     }
-    fn OnFileOk(&self, _: Ref<IFileDialog>) -> wincore::Result<()> {
+    fn OnFileOk(&self, dialog: Ref<IFileDialog>) -> wincore::Result<()> {
+        if let Some(bookmark_name) = &self.bookmark_name {
+            let controls = dialog.ok()?.cast::<IFileDialogCustomize>()?;
+            // A custom edit box belongs to the visible dialog, so read it before dismissal.
+            unsafe {
+                let wide = controls.GetEditBoxText(LOG_BOOKMARK_NAME)?;
+                let name = PCWSTR(wide).to_string();
+                CoTaskMemFree(Some(wide.cast()));
+                *bookmark_name.borrow_mut() = Some(name?.trim().to_owned());
+            }
+        }
         Ok(())
     }
     fn OnFolderChanging(&self, _: Ref<IFileDialog>, _: Ref<IShellItem>) -> wincore::Result<()> {
@@ -454,6 +470,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
         let setting_sftp_folder = matches!(purpose, Purpose::SftpStartFolder(_));
         let log_comparison = matches!(purpose, Purpose::SshLogComparison);
         let log_timeline_bundle = matches!(purpose, Purpose::SshLogTimelineBundle);
+        let bookmark_line = match &purpose {
+            Purpose::SshBookmarkedLogSnapshot(line) => Some(*line),
+            _ => None,
+        };
+        let bookmark_name = bookmark_line.map(|_| Rc::new(RefCell::new(None)));
         let comparison_formats = log_comparison
             || matches!(
                 purpose,
@@ -1572,6 +1593,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::GroupReport(_)
             | Purpose::SshLoginReport(_)
             | Purpose::SshLogSnapshot
+            | Purpose::SshBookmarkedLogSnapshot(_)
             | Purpose::SshLogMatches
             | Purpose::SshLogMatchContext
             | Purpose::SshLogComparison
@@ -1650,6 +1672,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     }
                     Purpose::SshLogSnapshot => (
                         w!("Save SSH log snapshot"),
+                        "ssh-log-snapshot.txt",
+                        w!("txt"),
+                    ),
+                    Purpose::SshBookmarkedLogSnapshot(_) => (
+                        w!("Save SSH log snapshot and bookmark"),
                         "ssh-log-snapshot.txt",
                         w!("txt"),
                     ),
@@ -1960,8 +1987,9 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     None
                 } else {
                     options |= FOS_OVERWRITEPROMPT;
-                    let sink: IFileDialogEvents = Overwrite {
+                    let sink: IFileDialogEvents = SaveEvents {
                         path: confirmed.clone(),
+                        bookmark_name: bookmark_name.clone(),
                     }
                     .into();
                     Some(dialog.Advise(&sink)?)
@@ -1975,6 +2003,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
         } else {
             None
         };
+        if let Some(line) = bookmark_line {
+            let controls = dialog.cast::<IFileDialogCustomize>()?;
+            let suggestion: Vec<_> = format!("Line {line}").encode_utf16().chain([0]).collect();
+            controls.StartVisualGroup(LOG_BOOKMARK_GROUP, w!("Bookmark name"))?;
+            controls.AddEditBox(LOG_BOOKMARK_NAME, PCWSTR(suggestion.as_ptr()))?;
+            controls.EndVisualGroup()?;
+        }
         dialog.SetOptions(options)?;
         if let Some(folder) = initial_folder {
             local_folder(&dialog, &folder);
@@ -2002,6 +2037,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         overwrite: false,
                         comparison_format: None,
                         include_log_bookmarks: false,
+                        log_bookmark_name: None,
                     })
                 })
                 .collect();
@@ -2034,6 +2070,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             overwrite,
             comparison_format,
             include_log_bookmarks,
+            log_bookmark_name: bookmark_name.and_then(|name| name.take()),
         }])
     }
 }

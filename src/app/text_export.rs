@@ -1,8 +1,18 @@
 use super::*;
-use std::{fs::File, io, io::Write, path::PathBuf};
+use std::{
+    fs::File,
+    io::{self, BufReader, Seek, Write},
+    num::NonZeroUsize,
+    path::{Path, PathBuf},
+};
 use tokio::sync::oneshot;
 use w11term::ssh::health::log_snapshot::{
-    bookmarks::Store as BookmarkStore,
+    Header,
+    bookmarks::{
+        Change as BookmarkChange, Digest, LABEL_LIMIT, Source as BookmarkSource,
+        Store as BookmarkStore, valid_label,
+    },
+    file::scan_snapshot,
     timeline_report::{
         Report,
         bundle::{self, Progress as BundleProgress},
@@ -94,6 +104,7 @@ pub enum Subject {
     SshGroupDefinition,
     SshLoginReport(u64),
     SshLogSnapshot,
+    SshBookmarkedLogSnapshot(NonZeroUsize),
     SshLogMatches,
     SshLogMatchContext,
     SshLogBookmarkExcerpts,
@@ -173,6 +184,7 @@ impl Subject {
                 kind: LogSaveKind::Snapshot,
                 ..
             } => "SSH log snapshot".into(),
+            Self::SshBookmarkedLogSnapshot(_) => "SSH log snapshot and bookmark".into(),
             Self::SshLogMatches
             | Self::SftpLog {
                 kind: LogSaveKind::Matches,
@@ -298,6 +310,9 @@ impl Subject {
                 kind: LogSaveKind::Snapshot,
                 ..
             } => file_picker::Purpose::SshLogSnapshot,
+            Self::SshBookmarkedLogSnapshot(line) => {
+                file_picker::Purpose::SshBookmarkedLogSnapshot(line)
+            }
             Self::SshLogMatches
             | Self::SftpLog {
                 kind: LogSaveKind::Matches,
@@ -374,10 +389,56 @@ pub enum Action {
     SaveFolderComparison(FolderComparisonTarget),
     CopiedPane(Subject, Result<bool, String>),
     Captured(u64, Result<String, String>),
-    Finished(Subject, Result<Option<PathBuf>, String>),
+    Finished(Subject, Result<Option<SavedFile>, String>),
     BundleProgress(Arc<timeline_bundle_job::Worker>, BundleProgress),
     CancelBundle(Arc<timeline_bundle_job::Worker>),
     Dismiss,
+}
+
+pub struct SavedFile {
+    path: PathBuf,
+    bookmark_error: Option<String>,
+}
+
+struct StagedBookmark {
+    source: BookmarkSource,
+    digest: Digest,
+    line: NonZeroUsize,
+    label: String,
+}
+
+impl StagedBookmark {
+    fn read(
+        file: &mut File,
+        path: &Path,
+        line: NonZeroUsize,
+        label: String,
+    ) -> anyhow::Result<Self> {
+        file.rewind()?;
+        let header = Header::read(&mut BufReader::new(&mut *file))?;
+        let digest = scan_snapshot(file, header.body_offset, || Ok(()), |_| Ok(()))?;
+        Ok(Self {
+            source: BookmarkSource::snapshot(path.to_owned(), &header),
+            digest,
+            line,
+            label,
+        })
+    }
+
+    fn register(self) -> anyhow::Result<()> {
+        let store = BookmarkStore::user()?;
+        // Publishing a byte-identical capture verifies this location for its existing bookmarks.
+        store.open(&self.digest, Some(&self.source))?;
+        store.update(
+            &self.digest,
+            BookmarkChange::Save {
+                line: self.line.get(),
+                label: self.label,
+            },
+            Some(&self.source),
+        )?;
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -504,6 +565,7 @@ impl TerminalApp {
                     }
                     Subject::SshHealthHistory => Some(Kind::HealthHistory),
                     Subject::SshLogSnapshot
+                    | Subject::SshBookmarkedLogSnapshot(_)
                     | Subject::SftpLog {
                         kind: LogSaveKind::Snapshot,
                         ..
@@ -514,8 +576,8 @@ impl TerminalApp {
                     Subject::TriageComparisonBundle => Some(Kind::TriageComparisonBundle),
                     _ => None,
                 };
-                if let (Some(kind), Ok(Some(path))) = (artifact, &result) {
-                    self.remember_diagnostic(kind, [path.clone()], context);
+                if let (Some(kind), Ok(Some(saved))) = (artifact, &result) {
+                    self.remember_diagnostic(kind, [saved.path.clone()], context);
                 }
                 self.export.finish(subject, result);
                 if let Subject::SftpLog {
@@ -764,7 +826,7 @@ impl TerminalApp {
         let owner = owner.0 as usize;
         context.spawn_background_with_rejection(
             move |cancel| {
-                let save = || -> anyhow::Result<Option<PathBuf>> {
+                let save = || -> anyhow::Result<Option<SavedFile>> {
                     if cancel.is_cancelled() {
                         return Ok(None);
                     }
@@ -777,10 +839,36 @@ impl TerminalApp {
                     if cancel.is_cancelled() {
                         return Ok(None);
                     }
+                    let bookmark = if let Subject::SshBookmarkedLogSnapshot(line) = subject {
+                        let label = file
+                            .log_bookmark_name
+                            .as_ref()
+                            .filter(|name| valid_label(name))
+                            .with_context(|| {
+                                format!("Enter a bookmark name of up to {LABEL_LIMIT} characters")
+                            })?;
+                        Some((line, label.clone()))
+                    } else {
+                        None
+                    };
+                    let mut staged = None;
                     w11term::transcript::save_with(&file.path, file.overwrite, |output| {
-                        write(output, &file)
+                        write(output, &file)?;
+                        if let Some((line, label)) = bookmark {
+                            staged = Some(
+                                StagedBookmark::read(output, &file.path, line, label)
+                                    .map_err(io::Error::other)?,
+                            );
+                        }
+                        Ok(())
                     })?;
-                    Ok(Some(file.path))
+                    let bookmark_error = staged
+                        .and_then(|bookmark| bookmark.register().err())
+                        .map(|error| format!("{error:#}"));
+                    Ok(Some(SavedFile {
+                        path: file.path,
+                        bookmark_error,
+                    }))
                 };
                 Message::Export(Action::Finished(
                     subject,
@@ -803,7 +891,7 @@ impl Export {
             .map(|(_, message)| message.as_str())
     }
 
-    fn finish(&mut self, subject: Subject, result: Result<Option<PathBuf>, String>) {
+    fn finish(&mut self, subject: Subject, result: Result<Option<SavedFile>, String>) {
         self.pending = None;
         if subject == Subject::SshLogTimelineBundle
             && self.bundle_job.take().is_some_and(|job| job.canceled())
@@ -812,7 +900,18 @@ impl Export {
             return;
         }
         self.status = match result {
-            Ok(Some(path)) => Some(format!("Saved {} to {}", subject.label(), path.display())),
+            Ok(Some(SavedFile {
+                path,
+                bookmark_error: Some(error),
+            })) => Some(format!(
+                "Saved SSH log snapshot to {}. Could not save its bookmark. {error}",
+                path.display(),
+            )),
+            Ok(Some(saved)) => Some(format!(
+                "Saved {} to {}",
+                subject.label(),
+                saved.path.display()
+            )),
             Ok(None) => None,
             Err(error) => Some(format!("Could not save {}. {error}", subject.label())),
         };

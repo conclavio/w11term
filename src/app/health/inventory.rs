@@ -1044,7 +1044,7 @@ impl Browser {
                     (false, true) => "No journal entries match this severity",
                     (false, false) => log_labels.empty,
                 };
-                body.extend(log.view(log_labels.name, empty, can_save, ctx));
+                body.extend(log.view(log_labels.name, empty, can_save, true, ctx));
             }
         } else if self.listing() {
             self.listing_view(&mut body, labels, ctx);
@@ -1365,6 +1365,10 @@ impl TerminalApp {
         }
         if let Action::Document(visit, log::Action::SaveBookmarks(kind)) = &action {
             self.save_health_log_bookmarks(visit, *kind, ctx);
+            return;
+        }
+        if let Action::Document(visit, log::Action::SaveLiveBookmark(line)) = &action {
+            self.save_health_live_bookmark(visit, *line, ctx);
             return;
         }
         if let Action::SaveOomEvidence(visit) = &action {

@@ -126,6 +126,16 @@ public static class FixtureDialog {
         return SetFilename(dialog, path, "terminal.txt");
     }
 
+    public static bool SetEditByValue(IntPtr dialog, string current, string value) {
+        bool changed = false;
+        EnumChildWindows(dialog, (hwnd, _) => {
+            if (!IsControl(hwnd, "Edit") || EditText(hwnd) != current) return true;
+            changed = TypeFilename(dialog, hwnd, value);
+            return false;
+        }, IntPtr.Zero);
+        return changed;
+    }
+
     public static bool SetFilename(IntPtr dialog, string path, string suggestedFilename) {
         bool changed = false;
         EnumChildWindows(dialog, (hwnd, _) => {

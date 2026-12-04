@@ -253,7 +253,7 @@ pub(super) fn parse_digest(hex: &str) -> Option<Digest> {
     Some(digest)
 }
 
-pub(super) fn valid_label(label: &str) -> bool {
+pub fn valid_label(label: &str) -> bool {
     !label.is_empty()
         && !label.chars().any(char::is_control)
         && label.chars().nth(LABEL_LIMIT).is_none()

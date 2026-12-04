@@ -122,6 +122,7 @@ pub enum Action {
     StartFollow,
     Save(SaveKind),
     SaveBookmarks(BookmarkSaveKind),
+    SaveLiveBookmark(usize),
     CopyEntry,
     Bookmark(bookmarks::Action),
     PauseFollow,
@@ -832,6 +833,7 @@ impl Document {
         name: &str,
         empty: &str,
         save_allowed: bool,
+        live: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let dispatch = || {
@@ -1049,11 +1051,22 @@ impl Document {
                 caption(&format!("Showing line {}", self.snapshot.first + line + 1)),
             ));
         }
-        if self.copyable_line().is_some() {
+        if let Some(line) = self.copyable_line() {
             let mut row = vec![KeyedView::new(
                 "copy",
                 button("Copy log entry", true, Action::CopyEntry),
             )];
+            if live {
+                row.push(KeyedView::new(
+                    "bookmark",
+                    page_button(
+                        "Bookmark highlighted live line…",
+                        "\u{e728}",
+                        save_allowed,
+                        Action::SaveLiveBookmark(self.snapshot.first + line + 1),
+                    ),
+                ));
+            }
             if let Some(status) = &self.copy_status {
                 row.push(KeyedView::new("status", caption(status)));
             }
