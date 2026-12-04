@@ -12,6 +12,9 @@ use std::{
     path::Path,
 };
 
+mod gate;
+pub use gate::{CheckReport, Limits};
+
 #[derive(Serialize)]
 pub struct Comparison {
     kind: &'static str,

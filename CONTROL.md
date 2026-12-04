@@ -2485,6 +2485,18 @@ w11term-cli compare-ssh-group-health .\before.json .\after.json --format markdow
 
 JSON is the default. The versioned comparison lists hosts in the current report's order, followed by baseline-only hosts. For matched readings, it reports `cpu_delta_percent_points`, `memory_used_delta_bytes`, and `load_one_minute_delta` as current minus baseline. A missing CPU measurement produces `null`. Separate statuses identify failed readings, ambiguous endpoints, and hosts present on only one side. Markdown displays completion times in Windows local time. `--output-file` requires a new path and returns it in a JSON reply on success.
 
+### Check saved SSH group Health reports
+
+Use `check-ssh-group-health` to apply limits to two saved group Health reports offline. Specify at least one limit. The same limits apply to each matched SSH endpoint.
+
+```powershell
+w11term-cli check-ssh-group-health .\before.json .\after.json --max-cpu-increase-pp 10 --max-ram-increase-mib 512 --max-load-increase 0.250 --output-file .\group-health-check.json
+```
+
+CPU limits are in percentage points, RAM limits are in whole MiB of used memory, and load limits accept up to three decimal places. The check treats a decrease as zero increase and rounds load increases to the nearest thousandth. An increase equal to its limit passes.
+
+Exit code 0 means every requested measurement was present and met its limit. Exit code 2 means a limit was exceeded, even if some other readings were inconclusive. Exit code 1 covers an inconclusive check or an input or output error. Checks are inconclusive when a requested measurement is missing, an endpoint occurs more than once in either input, or a host appears in only one input. A valid check always emits a JSON report, including per-host limits, observations, and outcomes. With `--output-file`, the report goes to a new file and the JSON reply identifies its path.
+
 The **Memory** section compares saved host swap-in, swap-out, and major page fault rates. **Process major page faults** ranks the measured process groups by the largest rate seen on either side. A group combines the processes with that exact name, with coverage shown for each snapshot. A partial rate is labeled **At least** and the comparison gives a delta only when both scans and matching groups are complete. In a single snapshot, the section ranks measured PIDs.
 
 #### Check saved SSH Health snapshot budgets

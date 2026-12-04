@@ -522,6 +522,7 @@ async fn main() -> ExitCode {
         println!("{}", log_capture::HELP);
         println!("{}", log_capture::OOM_HELP);
         println!("{}", health::CHECK_HELP);
+        println!("{}", health::CHECK_GROUP_HELP);
         println!("{}", health::CHECK_HISTORY_HELP);
         println!("{}", health::process_memory::CHECK_HELP);
         println!("{}", health::process_memory::HISTORY_CHECK_HELP);

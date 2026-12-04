@@ -60,6 +60,13 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
     if verb == health::CHECK_VERB {
         return Some(run_command(args, health::CHECK_HELP, health::check_files));
     }
+    if verb == health::CHECK_GROUP_VERB {
+        return Some(run_command(
+            args,
+            health::CHECK_GROUP_HELP,
+            health::check_group_files,
+        ));
+    }
     if verb == sftp_folder_check::VERB {
         return Some(run_command(
             args,

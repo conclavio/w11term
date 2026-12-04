@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{io::Write, path::Path, process::ExitCode};
 use w11term::ssh::health::{
     HISTORY_SLOTS,
-    group::comparison::Comparison as GroupComparison,
+    group::comparison::{Comparison as GroupComparison, Limits as GroupLimits},
     memory_activity::Metric as MemoryMetric,
     saved::{Archive, Budget, Document, Metric, Outcome, StorageDirection, history},
 };
@@ -23,6 +23,12 @@ pub(super) const COMPARE_VERB: &str = "compare-ssh-health";
 pub(super) const COMPARE_HELP: &str = "w11term-cli compare-ssh-health (BEFORE AFTER | COMPARISON) [--format markdown|json] [--changes-only] [--output-file PATH]";
 pub(super) const COMPARE_GROUP_VERB: &str = "compare-ssh-group-health";
 pub(super) const COMPARE_GROUP_HELP: &str = "w11term-cli compare-ssh-group-health BEFORE AFTER [--format json|markdown] [--output-file PATH]";
+pub(super) const CHECK_GROUP_VERB: &str = "check-ssh-group-health";
+pub(super) const CHECK_GROUP_HELP: &str = concat!(
+    "w11term-cli check-ssh-group-health BEFORE AFTER [--max-cpu-increase-pp N] ",
+    "[--max-ram-increase-mib N] [--max-load-increase N] [--output-file PATH]\n",
+    "Specify at least one limit. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
+);
 pub(super) const COMPARE_HISTORY_VERB: &str = "compare-ssh-health-history";
 pub(super) const COMPARE_HISTORY_HELP: &str = "w11term-cli compare-ssh-health-history (BEFORE AFTER | ARCHIVE) [--format json|markdown] [--changes-only | --archive] [--output-file PATH]";
 pub(super) const CHECK_VERB: &str = "check-ssh-health";
@@ -119,7 +125,7 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
     }
 }
 
-pub(super) fn compare_group_files(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+fn group_paths(args: &[String]) -> Result<(&Path, &Path, &[String])> {
     let [before, after, flags @ ..] = args else {
         bail!("Provide two saved SSH group Health reports");
     };
@@ -129,6 +135,11 @@ pub(super) fn compare_group_files(args: &[String], stdout: &mut dyn Write) -> Re
             .all(|path| !path.is_empty() && !path.starts_with("--")),
         "Provide two saved SSH group Health reports"
     );
+    Ok((Path::new(before), Path::new(after), flags))
+}
+
+pub(super) fn compare_group_files(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let (before, after, flags) = group_paths(args)?;
     let mut flags = flags.iter().peekable();
     let mut format = None;
     let mut output_file = None;
@@ -151,7 +162,7 @@ pub(super) fn compare_group_files(args: &[String], stdout: &mut dyn Write) -> Re
         Some("markdown") => true,
         Some(_) => bail!("--format requires json or markdown"),
     };
-    let comparison = GroupComparison::open(Path::new(before), Path::new(after))?;
+    let comparison = GroupComparison::open(before, after)?;
     offline::write_report(stdout, output_file, |dest| {
         if markdown {
             comparison.write_markdown(dest)
@@ -159,6 +170,62 @@ pub(super) fn compare_group_files(args: &[String], stdout: &mut dyn Write) -> Re
             comparison.write_json(dest)
         }
     })
+}
+
+pub(super) fn check_group_files(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
+    let (before, after, flags) = group_paths(args)?;
+    let mut flags = flags.iter().peekable();
+    let mut limits = GroupLimits::default();
+    let mut output_file = None;
+    while let Some(flag) = flags.next() {
+        let mut value = || {
+            flags
+                .next_if(|arg| !arg.is_empty() && !arg.starts_with("--"))
+                .with_context(|| format!("{flag} requires a value"))
+        };
+        match flag.as_str() {
+            "--max-cpu-increase-pp" => {
+                ensure!(
+                    limits.cpu_increase_hundredths_pp.is_none(),
+                    "specify {flag} only once"
+                );
+                limits.cpu_increase_hundredths_pp =
+                    Some(offline::parse_percentage_points(flag, value()?)?);
+            }
+            "--max-ram-increase-mib" => {
+                ensure!(
+                    limits.memory_used_increase_bytes.is_none(),
+                    "specify {flag} only once"
+                );
+                let bytes = value()?
+                    .parse::<u64>()
+                    .ok()
+                    .and_then(|mib| mib.checked_mul(1024 * 1024))
+                    .context(
+                        "--max-ram-increase-mib requires a nonnegative integer that fits in bytes",
+                    )?;
+                limits.memory_used_increase_bytes = Some(bytes);
+            }
+            "--max-load-increase" => {
+                ensure!(
+                    limits.load_increase_thousandths.is_none(),
+                    "specify {flag} only once"
+                );
+                limits.load_increase_thousandths = Some(
+                    history::parse_thousandths(value()?).context("Invalid --max-load-increase")?,
+                );
+            }
+            "--output-file" => {
+                ensure!(output_file.is_none(), "specify {flag} only once");
+                output_file = Some(value()?.as_str());
+            }
+            _ => bail!("unknown option {flag} for {CHECK_GROUP_VERB}"),
+        }
+    }
+    let comparison = GroupComparison::open(before, after)?;
+    let report = comparison.check(&limits)?;
+    offline::write_report(stdout, output_file, |dest| report.write(dest))?;
+    Ok(check_exit_code(report.outcome))
 }
 
 pub(super) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {

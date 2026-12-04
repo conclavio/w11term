@@ -50,6 +50,145 @@ fn group_host(endpoint: &str, name: &str, used_bytes: u64, load: f64) -> Value {
     })
 }
 
+fn gate_host(endpoint: &str, cpu: Option<u8>, used_mib: u64, load: f64) -> Value {
+    let mut host = group_host(endpoint, endpoint, used_mib * 1024 * 1024, load);
+    host["reading"]["cpu_percent"] = json!(cpu);
+    host["reading"]["memory_total_bytes"] = json!(16 * 1024 * 1024);
+    host
+}
+
+fn check_group(directory: &Path, flags: &[&str]) -> Output {
+    let mut args = vec!["before.json", "after.json"];
+    args.extend_from_slice(flags);
+    run(directory, "check-ssh-group-health", &args)
+}
+
+#[test]
+fn offline_group_health_check_uses_inclusive_limits_and_ignores_decreases() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let before = group_report(&[
+        gate_host("ops@WEB:22", Some(20), 3, 0.1),
+        gate_host("ops@db:22", Some(30), 4, 0.9),
+    ]);
+    let after = group_report(&[
+        gate_host("ops@web:22", Some(30), 5, 0.3),
+        gate_host("ops@db:22", Some(10), 3, 0.2),
+    ]);
+    fs::write(dir.join("before.json"), before.to_string()).unwrap();
+    fs::write(dir.join("after.json"), after.to_string()).unwrap();
+
+    let result = check_group(
+        dir,
+        &[
+            "--max-cpu-increase-pp",
+            "10",
+            "--max-ram-increase-mib",
+            "2",
+            "--max-load-increase",
+            "0.200",
+        ],
+    );
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["kind"], "w11term-ssh-group-health-check");
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["outcome"], "passed");
+    let web = &report["hosts"][0]["checks"];
+    assert_eq!(web["cpu_increase_percentage_points"]["observed"], 10.0);
+    assert_eq!(
+        web["memory_used_increase_bytes"]["observed"],
+        2 * 1024 * 1024
+    );
+    assert_eq!(web["load_one_minute_increase"]["observed"], 0.2);
+    let db = &report["hosts"][1]["checks"];
+    assert_eq!(db["cpu_increase_percentage_points"]["observed"], 0.0);
+    assert_eq!(db["memory_used_increase_bytes"]["observed"], 0);
+    assert_eq!(db["load_one_minute_increase"]["observed"], 0.0);
+
+    let mut without_cpu = after;
+    without_cpu["hosts"][1]["reading"]["cpu_percent"] = Value::Null;
+    fs::write(dir.join("after.json"), without_cpu.to_string()).unwrap();
+    let ram_only = check_group(dir, &["--max-ram-increase-mib", "2"]);
+    assert_eq!(ram_only.status.code(), Some(0), "{ram_only:?}");
+}
+
+#[test]
+fn offline_group_health_check_keeps_inconclusive_hosts_and_exits_two_on_a_breach() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let before = group_report(&[
+        gate_host("ops@web:22", Some(20), 3, 0.1),
+        gate_host("ops@missing-cpu:22", Some(25), 3, 0.1),
+        gate_host("ops@refused:22", Some(25), 3, 0.1),
+        gate_host("ops@duplicate:22", Some(25), 3, 0.1),
+        gate_host("ops@removed:22", Some(25), 3, 0.1),
+    ]);
+    let mut refused = gate_host("ops@refused:22", None, 3, 0.1);
+    refused["status"] = json!("error");
+    refused["reading"] = Value::Null;
+    refused["error"] = json!("Exec refused");
+    let after = group_report(&[
+        gate_host("ops@web:22", Some(27), 3, 0.3),
+        gate_host("ops@missing-cpu:22", None, 3, 0.1),
+        refused,
+        gate_host("ops@duplicate:22", Some(25), 3, 0.1),
+        gate_host("ops@DUPLICATE:22", Some(30), 3, 0.1),
+        gate_host("ops@added:22", Some(25), 3, 0.1),
+    ]);
+    fs::write(dir.join("before.json"), before.to_string()).unwrap();
+    fs::write(dir.join("after.json"), after.to_string()).unwrap();
+
+    let inconclusive = check_group(dir, &["--max-cpu-increase-pp", "7"]);
+    assert_eq!(inconclusive.status.code(), Some(1), "{inconclusive:?}");
+    let report: Value = serde_json::from_slice(&inconclusive.stdout).unwrap();
+    assert_eq!(report["outcome"], "inconclusive");
+    let hosts = report["hosts"].as_array().unwrap();
+    assert_eq!(hosts[0]["outcome"], "passed");
+    assert_eq!(hosts[1]["status"], "compared");
+    assert!(hosts[1]["checks"]["cpu_increase_percentage_points"]["observed"].is_null());
+    assert_eq!(hosts[2]["current_error"], "Exec refused");
+    assert_eq!(hosts[3]["status"], "ambiguous_endpoint");
+    assert_eq!(hosts[4]["status"], "only_in_current");
+    assert_eq!(hosts[5]["status"], "only_in_baseline");
+    assert!(
+        hosts[1..]
+            .iter()
+            .all(|host| host["outcome"] == "inconclusive")
+    );
+
+    let args = ["--max-load-increase", "0.199", "--output-file", "gate.json"];
+    let exceeded = check_group(dir, &args);
+    assert_eq!(exceeded.status.code(), Some(2), "{exceeded:?}");
+    let reply: Value = serde_json::from_slice(&exceeded.stdout).unwrap();
+    assert_eq!(reply["ok"], true);
+    let saved_text = fs::read_to_string(dir.join("gate.json")).unwrap();
+    let saved: Value = serde_json::from_str(&saved_text).unwrap();
+    assert_eq!(saved["outcome"], "exceeded");
+    assert_eq!(
+        saved["hosts"][0]["checks"]["load_one_minute_increase"]["outcome"],
+        "exceeded"
+    );
+    assert_eq!(saved["hosts"][5]["outcome"], "inconclusive");
+    assert_eq!(check_group(dir, &args).status.code(), Some(1));
+    assert_eq!(
+        fs::read_to_string(dir.join("gate.json")).unwrap(),
+        saved_text
+    );
+
+    for flags in [
+        &[][..],
+        &["--max-load-increase", "0.0001"],
+        &["--max-cpu-increase-pp", "101"],
+        &["--max-ram-increase-mib", "18446744073709551615"],
+        &["--max-cpu-increase-pp", "5", "--max-cpu-increase-pp", "10"],
+    ] {
+        let invalid = check_group(dir, flags);
+        assert_eq!(invalid.status.code(), Some(1), "{flags:?}: {invalid:?}");
+        assert!(invalid.stdout.is_empty(), "{flags:?}");
+    }
+}
+
 #[test]
 fn offline_group_health_comparison_preserves_numeric_deltas_and_host_outcomes() {
     let directory = tempfile::tempdir().unwrap();
