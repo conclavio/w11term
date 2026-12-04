@@ -74,11 +74,14 @@ $bookmarkData = [ordered]@{
     format = 'w11term-ssh-log-bookmarks'
     schema_version = 1
     snapshot_sha256 = $snapshotHash.Replace('-', '').ToLowerInvariant()
-    bookmarks = @(@{line = 2; label = 'Review application failure'})
+    bookmarks = @(
+        @{line = 1; label = 'Review application context'},
+        @{line = 2; label = 'Review application failure'}
+    )
 }
 [IO.File]::WriteAllText($bookmarks, ($bookmarkData | ConvertTo-Json -Depth 4), $utf8)
 $imported = & $Cli import-ssh-log-bookmarks $source $bookmarks | ConvertFrom-Json
-if ($LASTEXITCODE -ne 0 -or !$imported.ok -or $imported.result.added -ne 1) {
+if ($LASTEXITCODE -ne 0 -or !$imported.ok -or $imported.result.added -ne 2) {
     throw 'The bookmark fixture did not import into the source snapshot'
 }
 $app = Start-Process -FilePath $Gui -ArgumentList @('--open-health-log-timeline',('"' + $report + '"')) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -136,12 +139,12 @@ try {
         throw 'The CLI could not open a bundle saved by Diagnostics'
     }
     $restoredMarks = @($cliRestored.result.bookmark_files)
-    if ($restoredMarks.Count -ne 1 -or $restoredMarks[0].bookmark_count -ne 1 -or
+    if ($restoredMarks.Count -ne 1 -or $restoredMarks[0].bookmark_count -ne 2 -or
         ![FixtureDialog]::SameFile($restoredMarks[0].snapshot, (Join-Path $cliFolder 'snapshot-02.txt'))) {
         throw 'The bundle did not associate its bookmark file with the SFTP snapshot'
     }
     $restoredFile = [IO.File]::ReadAllText($restoredMarks[0].path) | ConvertFrom-Json
-    if ($restoredFile.bookmarks[0].label -cne 'Review application failure' -or $restoredFile.bookmarks[0].line -ne 2) {
+    if ($restoredFile.bookmarks[1].label -cne 'Review application failure' -or $restoredFile.bookmarks[1].line -ne 2) {
         throw 'The bundled bookmark lost its original line or label'
     }
 
@@ -398,17 +401,61 @@ try {
         throw 'Failed bundle import left files under the selected folder'
     }
 
-    Open-TimelineBundle $bundlePath
-    Click-Timeline 'Continue SSH log search'
-    $null = Wait-Until 'the unpacked report continues through its own snapshots' {
-        (Find-Element ("Entries 14{0}14" -f $dash)) -and
-            (Find-Element ("14 matching entries {0} 2 source files {0} 0 failed" -f $dot))
+    $catalogFolder = Join-Path $env:W11TERM_DATA_DIR 'ssh-log-bookmarks'
+    [IO.File]::Delete((Join-Path $catalogFolder ($bookmarkData.snapshot_sha256 + '.json')))
+    $bookmarkData.bookmarks = @(@{line = 2; label = 'My local label'})
+    $local = Join-Path $State 'local bookmark.w11bookmarks'
+    [IO.File]::WriteAllText($local, ($bookmarkData | ConvertTo-Json -Depth 4), $utf8)
+    $localImport = & $Cli import-ssh-log-bookmarks (Join-Path $cliFolder 'snapshot-02.txt') $local | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$localImport.ok -or $localImport.result.added -ne 1) {
+        throw 'The recipient label did not seed the local bookmark store'
     }
+
+    Open-TimelineBundle $bundlePath
+    $null = Wait-Until 'the restored timeline reopens' { Find-Element 'Saved SSH log timeline' }
     $folders = @([IO.Directory]::GetDirectories($restoreParent, 'ssh-log-timeline-*'))
     if ($folders.Count -ne 1 -or ![IO.File]::Exists((Join-Path $folders[0] 'timeline.w11timeline')) -or
         ![IO.File]::Exists((Join-Path $folders[0] 'snapshot-02.txt')) -or
         ![IO.File]::Exists((Join-Path $folders[0] 'snapshot-02.w11bookmarks'))) {
         throw 'Diagnostics did not publish the report, snapshots, and bookmarks under the selected folder'
+    }
+    Set-NativeExpansion 'Timeline sources' $true
+    $null = Wait-Until 'only the source accompanied by a bookmark file offers import' {
+        (Find-Element 'Import bookmarks for timeline source 2' $button) -and
+            !(Find-Element 'Import bookmarks for timeline source 1' $button)
+    }
+
+    $restoredSidecar = Join-Path $folders[0] 'snapshot-02.w11bookmarks'
+    $originalSidecar = [IO.File]::ReadAllText($restoredSidecar)
+    $mismatch = $originalSidecar | ConvertFrom-Json
+    $mismatch.snapshot_sha256 = '0' * 64
+    [IO.File]::WriteAllText($restoredSidecar, ($mismatch | ConvertTo-Json -Depth 4), $utf8)
+    Click-Timeline 'Import bookmarks for timeline source 2'
+    $null = Wait-Until 'direct import rejects a sidecar replaced after restore' {
+        (Get-NativeTextLabels) -match 'The bookmark file belongs to a different SSH log snapshot'
+    }
+    $listed = & $Cli list-ssh-log-bookmarks (Join-Path $folders[0] 'snapshot-02.txt') | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$listed.ok -or $listed.result.bookmarks.Count -ne 1 -or
+        $listed.result.bookmarks[0].label -cne 'My local label') {
+        throw 'The rejected file changed local bookmarks'
+    }
+
+    [IO.File]::WriteAllText($restoredSidecar, $originalSidecar, $utf8)
+    Click-Timeline 'Import bookmarks for timeline source 2'
+    $null = Wait-Until 'direct import reports the new bookmark and retained local label' {
+        Find-Element ("Imported 1 {0} Already matched 0 {0} Local labels kept 1" -f $dot)
+    }
+    $listed = & $Cli list-ssh-log-bookmarks (Join-Path $folders[0] 'snapshot-02.txt') | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$listed.ok -or $listed.result.bookmarks.Count -ne 2 -or
+        $listed.result.bookmarks[0].label -cne 'Review application context' -or
+        $listed.result.bookmarks[1].label -cne 'My local label') {
+        throw 'Direct import did not preserve the recipient label and add the missing line'
+    }
+
+    Click-Timeline 'Continue SSH log search'
+    $null = Wait-Until 'the unpacked report continues through its own snapshots' {
+        (Find-Element ("Entries 14{0}14" -f $dash)) -and
+            (Find-Element ("14 matching entries {0} 2 source files {0} 0 failed" -f $dot))
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

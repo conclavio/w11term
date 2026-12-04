@@ -27,10 +27,14 @@ pub struct Source {
 
 impl Source {
     pub fn snapshot(path: PathBuf, header: &super::Header) -> Self {
+        Self::new(path, &header.endpoint, &header.source)
+    }
+
+    pub(super) fn new(path: PathBuf, endpoint: &str, name: &str) -> Self {
         Self {
             path: std::path::absolute(&path).unwrap_or(path),
-            endpoint: header.endpoint.chars().take(MAX_SOURCE_CHARS).collect(),
-            name: header.source.chars().take(MAX_SOURCE_CHARS).collect(),
+            endpoint: endpoint.chars().take(MAX_SOURCE_CHARS).collect(),
+            name: name.chars().take(MAX_SOURCE_CHARS).collect(),
         }
     }
 

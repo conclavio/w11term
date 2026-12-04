@@ -26,7 +26,7 @@ pub enum Action {
     Continue(Arc<()>),
     ReturnSaved(Arc<()>),
     Search(search::Action),
-    Relink(sources::Action),
+    Sources(sources::Action),
 }
 
 pub(super) enum State {
@@ -43,7 +43,7 @@ pub struct Browser {
     origin: Origin,
     first: usize,
     selected: Option<usize>,
-    relink: sources::Relink,
+    sources: sources::Sources,
 }
 
 #[derive(Clone)]
@@ -130,7 +130,7 @@ impl Browser {
     }
 
     fn can_save(&self) -> bool {
-        !self.relink.busy() && (matches!(self.origin, Origin::Search(_)) || self.relink.changed())
+        !self.sources.busy() && (matches!(self.origin, Origin::Search(_)) || self.sources.changed())
     }
 
     fn save_actions(&self, idle: bool, ctx: &ViewContext<TerminalApp>) -> Option<View> {
@@ -141,7 +141,7 @@ impl Browser {
         let visit = self.visit.clone();
         let bundle = Button::new()
             .automation_name("Save portable SSH log timeline")
-            .is_enabled(idle && !self.relink.busy())
+            .is_enabled(idle && !self.sources.busy())
             .on_click(ctx.callback(move |_| message(Action::SaveBundle(visit.clone()))))
             .content(if report.is_some() {
                 "Bundle…"
@@ -161,7 +161,7 @@ impl Browser {
 
     fn save_button(&self, idle: bool, ctx: &ViewContext<TerminalApp>) -> Option<View> {
         let label = match &self.origin {
-            Origin::Saved(_) if self.relink.changed() => "Save relinked copy…".into(),
+            Origin::Saved(_) if self.sources.changed() => "Save relinked copy…".into(),
             Origin::Saved(_) => return None,
             Origin::Search(batch) => {
                 let count = self.report.timeline.len();
@@ -263,7 +263,7 @@ impl Browser {
         if matches!(self.origin, Origin::Saved(_)) {
             rows.push(KeyedView::new(
                 "timeline-sources",
-                self.relink.view(&self.visit, &self.report, ctx),
+                self.sources.view(&self.visit, &self.report, ctx),
             ));
         }
         let (has_earlier, has_later) = match &self.origin {
@@ -298,7 +298,7 @@ impl Browser {
             let more = if self.report.continuation().is_some() {
                 let visit = self.visit.clone();
                 Button::new()
-                    .is_enabled(!self.relink.busy())
+                    .is_enabled(!self.sources.busy())
                     .on_click(ctx.callback(move |_| message(Action::Continue(visit.clone()))))
                     .content("Continue SSH log search")
             } else {
@@ -401,7 +401,7 @@ impl Browser {
                 .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
                 .content(text),
             Button::new()
-                .is_enabled(!self.relink.busy())
+                .is_enabled(!self.sources.busy())
                 .on_click(ctx.callback(move |_| message(Action::OpenSource(visit.clone(), index))))
                 .content("Open original log line"),
         ))
@@ -446,13 +446,14 @@ impl TerminalApp {
                 } else {
                     Report::open(&path)
                         .map(|report| {
+                            let sources = sources::Sources::saved(&report, &path);
                             Some(Box::new(Browser {
                                 visit: Arc::new(()),
                                 origin: Origin::Saved(path),
                                 report: Arc::new(report),
                                 first: 0,
                                 selected: None,
-                                relink: sources::Relink::default(),
+                                sources,
                             }))
                         })
                         .map_err(|error| format!("{error:#}"))
@@ -496,8 +497,8 @@ impl TerminalApp {
             self.health_timeline_search_action(action, ctx);
             return;
         }
-        if let Action::Relink(action) = action {
-            self.health_timeline_relink_action(action, ctx);
+        if let Action::Sources(action) = action {
+            self.health_timeline_source_action(action, ctx);
             return;
         }
         let Some(saved::ViewState::LogTimeline(state)) = &mut self.health.saved else {
@@ -508,7 +509,7 @@ impl TerminalApp {
             Action::Continue(visit)
                 if Arc::ptr_eq(&visit, &browser.visit)
                     && matches!(browser.origin, Origin::Saved(_))
-                    && !browser.relink.busy() =>
+                    && !browser.sources.busy() =>
             {
                 if let Some(batch) = search::Batch::resume(browser) {
                     self.start_log_timeline_search(batch, false, ctx);
@@ -554,7 +555,7 @@ impl TerminalApp {
             }
             Action::SaveBundle(visit)
                 if Arc::ptr_eq(&visit, &browser.visit)
-                    && !browser.relink.busy()
+                    && !browser.sources.busy()
                     && bundle::can_pack(&browser.report) =>
             {
                 let report = browser.report.clone();
@@ -563,7 +564,7 @@ impl TerminalApp {
             Action::OpenSource(visit, index)
                 if Arc::ptr_eq(&visit, &browser.visit)
                     && browser.selected == Some(index)
-                    && !browser.relink.busy() =>
+                    && !browser.sources.busy() =>
             {
                 if let Some(link) = browser.link(index)
                     && let Some(saved::ViewState::LogTimeline(State::Ready(browser))) =

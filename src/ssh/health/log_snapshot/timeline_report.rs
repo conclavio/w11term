@@ -1,4 +1,5 @@
 use super::{
+    bookmarks,
     file::open_read_only,
     search::{
         TimeCoverage, TimeWindow,
@@ -152,6 +153,53 @@ impl Report {
 
     pub fn relinked(&self, index: usize, path: PathBuf, cancel: &TransferCancel) -> Result<Self> {
         self.relinked_sources(&[(index, path)], cancel)
+    }
+
+    pub fn source_bookmark_path(&self, index: usize) -> Option<PathBuf> {
+        let source = &self.files.get(index)?.path;
+        if !self.can_relink(index)
+            || !source.is_absolute()
+            || source
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("w11bookmarks"))
+        {
+            return None;
+        }
+        Some(source.with_extension("w11bookmarks"))
+    }
+
+    pub fn import_source_bookmarks(
+        &self,
+        index: usize,
+        store: &bookmarks::Store,
+        cancel: &TransferCancel,
+    ) -> Result<bookmarks::portable::Imported> {
+        let bookmark_path = self
+            .source_bookmark_path(index)
+            .context("This timeline source cannot import an adjacent bookmark file")?;
+        let input = open_read_only(&bookmark_path).context("Opening the timeline bookmark file")?;
+        ensure!(
+            input.metadata()?.is_file(),
+            "Choose a regular bookmark file"
+        );
+        let verified = self
+            .verified_source(index, &self.files[index].path, cancel)
+            .context("Verifying the bookmarked timeline snapshot")?;
+        let digest = verified.digest(cancel)?;
+        store.import_checked(
+            input,
+            &digest,
+            verified.retained,
+            Some(&verified.source),
+            || {
+                ensure!(
+                    !cancel.is_cancelled(),
+                    "Importing the timeline bookmarks was canceled"
+                );
+                Ok(())
+            },
+        )
     }
 
     pub fn relinked_sources(

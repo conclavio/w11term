@@ -3,7 +3,7 @@ use super::{MAX_REPORT_BYTES, MAX_SOURCES, Report, open_read_only};
 use crate::{
     local_files::publish_new_directory,
     sftp::TransferCancel,
-    ssh::health::log_snapshot::{MAX_BYTES, bookmarks, file::scan_snapshot},
+    ssh::health::log_snapshot::{MAX_BYTES, bookmarks},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -209,18 +209,7 @@ pub fn pack_reporting_with_bookmarks(
             .verified_source(index, &source.path, cancel)
             .with_context(|| format!("Verifying timeline source index {index}"))?;
         let bookmark_file = if let Some(store) = store {
-            let digest = scan_snapshot(
-                &verified.file,
-                0,
-                || {
-                    ensure!(
-                        !cancel.is_cancelled(),
-                        "Packing the SSH log timeline bundle was canceled"
-                    );
-                    Ok(())
-                },
-                |_| Ok(()),
-            )?;
+            let digest = verified.digest(cancel)?;
             let entries = store.open(&digest, None)?;
             if entries.is_empty() {
                 None

@@ -2,6 +2,8 @@ use super::{FileCoverage, SnapshotInput, SnapshotScan, TimeWindow, local_time, r
 use crate::{
     sftp::TransferCancel,
     ssh::health::log_snapshot::{
+        bookmarks,
+        file::scan_snapshot,
         text::{Query, TimestampFormat, log_line, without_timestamp},
         timeline_report::{
             ContextBlock, FORMAT, Hit, MAX_CONTEXT_LINES, MAX_HITS, MAX_SOURCES, Report,
@@ -159,6 +161,27 @@ impl Page {
 pub(in crate::ssh::health::log_snapshot) struct VerifiedSource {
     pub file: File,
     pub retained: RangeInclusive<usize>,
+    pub source: bookmarks::Source,
+}
+
+impl VerifiedSource {
+    pub(in crate::ssh::health::log_snapshot) fn digest(
+        &self,
+        cancel: &TransferCancel,
+    ) -> Result<bookmarks::Digest> {
+        scan_snapshot(
+            &self.file,
+            0,
+            || {
+                ensure!(
+                    !cancel.is_cancelled(),
+                    "Reading the SSH log snapshot was canceled"
+                );
+                Ok(())
+            },
+            |_| Ok(()),
+        )
+    }
 }
 
 pub(in crate::ssh::health::log_snapshot) fn verify_replacement<'a>(
@@ -222,6 +245,11 @@ pub(in crate::ssh::health::log_snapshot) fn verify_replacement<'a>(
     let count = scan.coverage.retained_lines;
     let last = if count == 0 { 0 } else { dropped + count };
     Ok(VerifiedSource {
+        source: bookmarks::Source::new(
+            path.to_owned(),
+            &scan.coverage.endpoint,
+            &scan.coverage.source,
+        ),
         file: scan.input.reader.into_inner(),
         retained: dropped.saturating_add(1)..=last,
     })

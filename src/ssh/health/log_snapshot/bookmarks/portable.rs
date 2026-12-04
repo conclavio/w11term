@@ -69,11 +69,23 @@ impl Store {
         retained: RangeInclusive<usize>,
         source: Option<&Source>,
     ) -> Result<Imported> {
+        self.import_checked(input, digest, retained, source, || Ok(()))
+    }
+
+    pub(in crate::ssh::health::log_snapshot) fn import_checked(
+        &self,
+        input: impl Read,
+        digest: &Digest,
+        retained: RangeInclusive<usize>,
+        source: Option<&Source>,
+        check: impl FnOnce() -> Result<()>,
+    ) -> Result<Imported> {
         let entries = read(input, digest, retained)?;
         let path = self.path(digest);
         let mut imported = Imported::default();
         let record = crate::stored_json::update(&path, "SSH log bookmarks", || {
             let mut record = self.load(&path)?;
+            check()?;
             for (line, label) in entries {
                 match record.entries.entry(line) {
                     Entry::Vacant(entry) => {

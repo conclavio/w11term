@@ -2333,7 +2333,7 @@ w11term --open-health-log-timeline $restored.result.report
 The unpack receipt includes the new `result.directory`, `result.report`, and the ordered `result.sources`
 paths. Choose a new directory in an existing parent folder.
 
-Use `--include-bookmarks` after the output path to include saved bookmarks in a CLI export. Restore verifies each bookmark file against the corresponding snapshot's SHA-256 and retained lines, then writes it next to that snapshot as `snapshot-NN.w11bookmarks`. When bookmarks are included, `result.bookmark_files` lists each `snapshot`, bookmark file `path`, and `bookmark_count`. Open the corresponding log and choose **Import bookmarks…** or use the offline import command to add the labels to your local collection. [Offline bookmark commands](#exchange-saved-ssh-log-bookmarks)
+Use `--include-bookmarks` after the output path to include saved bookmarks in a CLI export. Restore verifies each bookmark file against the corresponding snapshot's SHA-256 and retained lines, then writes it next to that snapshot as `snapshot-NN.w11bookmarks`. When bookmarks are included, `result.bookmark_files` lists each `snapshot`, bookmark file `path`, and `bookmark_count`. In the saved timeline, expand **Timeline sources** and choose **Import bookmarks** for a snapshot with a matching bookmark file. Import reports added bookmarks, matching labels, and local labels kept. Scripts can add the same labels with the offline import command. [Offline bookmark commands](#exchange-saved-ssh-log-bookmarks)
 
 #### SSH log comparison JSON
 
