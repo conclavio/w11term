@@ -296,9 +296,12 @@ try {
     $southPath = Join-Path $south 'health-sample'
     $higherLoad = [IO.File]::ReadAllText($southPath).Replace("load`t0.20", "load`t0.95")
     [IO.File]::WriteAllText($southPath, $higherLoad)
+    $policyPath = Join-Path $State 'health-policy.json'
+    $policyReply = & $Cli save-ssh-group-health-policy --max-load-increase 0.100 --output-file $policyPath | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$policyReply.ok) { throw 'The group Health policy could not be saved' }
     $liveCheckPath = Join-Path $State 'live-health-check.json'
     $liveArgs = @('check-live-ssh-group-health') + $scope +
-        @('--baseline', $reportPath, '--max-load-increase', '0.100', '--timeout', '8', '--output-file', $liveCheckPath)
+        @('--baseline', $reportPath, '--policy', $policyPath, '--timeout', '8', '--output-file', $liveCheckPath)
     $liveReply = & $Cli --pid $app.Id @liveArgs | ConvertFrom-Json
     if ($LASTEXITCODE -ne 2 -or !$liveReply.ok -or
         ![FixtureDialog]::SameFile($liveCheckPath, $liveReply.result.path)) {
@@ -308,6 +311,7 @@ try {
     $southCheck = $liveCheck.hosts | Where-Object name -eq 'Fleet South'
     $eastCheck = $liveCheck.hosts | Where-Object name -eq 'Fleet East'
     if ($liveCheck.outcome -cne 'exceeded' -or ($liveCheck.hosts.Count -ne 3) -or
+        $liveCheck.limits.load_increase_thousandths -ne 100 -or
         $southCheck.checks.load_one_minute_increase.observed -ne 0.75 -or
         $southCheck.outcome -cne 'exceeded' -or $eastCheck.outcome -cne 'inconclusive') {
         throw 'The live Health budget did not preserve the sampled regression and the refused probe'

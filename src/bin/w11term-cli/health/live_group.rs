@@ -1,4 +1,4 @@
-use super::{GroupComparison, GroupLimits, check_exit_code, group_limit, offline};
+use super::{GroupComparison, GroupLimitInput, GroupLimits, check_exit_code, offline};
 use anyhow::{Context, Result, ensure};
 use std::{
     io,
@@ -14,9 +14,9 @@ use w11term::{
 pub(crate) const VERB: &str = "check-live-ssh-group-health";
 pub(crate) const HELP: &str = concat!(
     "w11term-cli [--pid PID] check-live-ssh-group-health --window ID --tab ID --baseline FILE ",
-    "[--timeout SECONDS] [--max-cpu-increase-pp N] [--max-ram-increase-mib N] ",
-    "[--max-load-increase N] [--output-file PATH]\n",
-    "Specify at least one limit. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
+    "[--timeout SECONDS] [--policy PATH | LIMITS] [--output-file PATH]\n",
+    "LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N.\n",
+    "Specify a policy or at least one limit. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
 );
 
 struct LiveCheck<'a> {
@@ -38,7 +38,7 @@ impl<'a> LiveCheck<'a> {
         let mut tab_id = None;
         let mut timeout = None;
         let mut output_file = None;
-        let mut limits = GroupLimits::default();
+        let mut limits = GroupLimitInput::default();
         let mut flags = args.iter().peekable();
         while let Some(flag) = flags.next() {
             let value = flags
@@ -82,13 +82,12 @@ impl<'a> LiveCheck<'a> {
                         "specify --output-file only once"
                     );
                 }
-                _ => group_limit(&mut limits, flag, value, VERB)?,
+                _ => limits.apply(flag, value, VERB)?,
             }
         }
         let baseline = baseline.context("--baseline is required")?;
         let timeout_seconds = timeout.unwrap_or_else(default_snapshot_timeout);
         validate_snapshot_timeout(timeout_seconds)?;
-        limits.validate()?;
         Ok(Self {
             pid: pid.map(NonZeroU32::get),
             baseline,
@@ -98,7 +97,7 @@ impl<'a> LiveCheck<'a> {
                 timeout_seconds,
                 output_file: None,
             },
-            limits,
+            limits: limits.resolve()?,
             output_file,
         })
     }

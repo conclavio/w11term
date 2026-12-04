@@ -1,13 +1,19 @@
 use super::{Check, Comparison, HostChange, Outcome as Change};
 use crate::ssh::health::saved::Outcome;
 use anyhow::{Result, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::io::{self, BufWriter, Write};
 
-#[derive(Default)]
+mod policy;
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Limits {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cpu_increase_hundredths_pp: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_used_increase_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub load_increase_thousandths: Option<u64>,
 }
 
@@ -18,6 +24,7 @@ pub struct CheckReport<'a> {
     pub outcome: Outcome,
     baseline: &'a Check,
     current: &'a Check,
+    limits: Limits,
     hosts: Vec<HostReview<'a>>,
 }
 
@@ -47,12 +54,21 @@ struct Evaluation<T> {
 }
 
 impl Limits {
+    pub fn is_empty(&self) -> bool {
+        self.cpu_increase_hundredths_pp.is_none()
+            && self.memory_used_increase_bytes.is_none()
+            && self.load_increase_thousandths.is_none()
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            self.cpu_increase_hundredths_pp.is_some()
-                || self.memory_used_increase_bytes.is_some()
-                || self.load_increase_thousandths.is_some(),
+            !self.is_empty(),
             "Specify at least one SSH group Health limit"
+        );
+        ensure!(
+            self.cpu_increase_hundredths_pp
+                .is_none_or(|value| value <= 10_000),
+            "The CPU increase limit must be from 0 to 100 percentage points"
         );
         Ok(())
     }
@@ -76,6 +92,7 @@ impl Comparison {
             outcome,
             baseline: &self.baseline,
             current: &self.current,
+            limits: *limits,
             hosts,
         })
     }

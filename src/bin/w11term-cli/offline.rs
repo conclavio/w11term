@@ -185,6 +185,9 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             sftp_folder_check::SAVE_POLICY_HELP,
             sftp_folder_check::save_policy,
         ),
+        health::SAVE_GROUP_POLICY_VERB => {
+            (health::SAVE_GROUP_POLICY_HELP, health::save_group_policy)
+        }
         sftp_folder_capture::SAVE_SETTINGS_VERB => (
             sftp_folder_capture::SAVE_SETTINGS_HELP,
             sftp_folder_capture::save_settings,

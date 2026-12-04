@@ -2487,7 +2487,7 @@ JSON is the default. The versioned comparison lists hosts in the current report'
 
 ### Check saved SSH group Health reports
 
-Use `check-ssh-group-health` to apply limits to two saved group Health reports offline. Specify at least one limit. The same limits apply to each matched SSH endpoint.
+Use `check-ssh-group-health` to apply limits to two saved group Health reports offline. Provide at least one inline limit or use a saved policy. The same limits apply to each matched SSH endpoint.
 
 ```powershell
 w11term-cli check-ssh-group-health .\before.json .\after.json --max-cpu-increase-pp 10 --max-ram-increase-mib 512 --max-load-increase 0.250 --output-file .\group-health-check.json
@@ -2506,6 +2506,18 @@ w11term-cli --pid 12345 check-live-ssh-group-health --window 1 --tab 9 --baselin
 ```
 
 The command validates the baseline, limits, and any output path before asking w11term to sample the checked, shown hosts. Use `--timeout SECONDS` to change the shared sampling deadline from its default of 30 seconds. The check uses the same report and exit codes as the offline command. It writes JSON to standard output by default or saves it to a new file with `--output-file`.
+
+### Save and reuse group Health policies
+
+Use `save-ssh-group-health-policy` to write limits to a new JSON file. Both the offline and live checks accept the same file through `--policy`. Each invocation accepts either a policy file or inline limits.
+
+~~~powershell
+w11term-cli save-ssh-group-health-policy --max-cpu-increase-pp 10 --max-ram-increase-mib 512 --max-load-increase 0.250 --output-file .\rollout-policy.json
+w11term-cli check-ssh-group-health .\before.json .\after.json --policy .\rollout-policy.json
+w11term-cli --pid 12345 check-live-ssh-group-health --window 1 --tab 9 --baseline .\before.json --policy .\rollout-policy.json
+~~~
+
+Version 1 policies use the kind `w11term-ssh-group-health-policy`. The policy file and the resulting check report both record the effective `limits` in hundredths of a CPU percentage point, bytes of used memory, and thousandths of one-minute load.
 
 The **Memory** section compares saved host swap-in, swap-out, and major page fault rates. **Process major page faults** ranks the measured process groups by the largest rate seen on either side. A group combines the processes with that exact name, with coverage shown for each snapshot. A partial rate is labeled **At least** and the comparison gives a delta only when both scans and matching groups are complete. In a single snapshot, the section ranks measured PIDs.
 

@@ -64,6 +64,119 @@ fn check_group(directory: &Path, flags: &[&str]) -> Output {
 }
 
 #[test]
+fn saved_group_health_policy_reuses_the_inline_limits_without_overwriting() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let flags = [
+        "--max-cpu-increase-pp",
+        "8.50",
+        "--max-ram-increase-mib",
+        "2",
+        "--max-load-increase",
+        "0.125",
+    ];
+    let mut save_args = flags.to_vec();
+    save_args.extend(["--output-file", "policy.json"]);
+    let saved = run(dir, "save-ssh-group-health-policy", &save_args);
+    assert!(saved.status.success(), "{saved:?}");
+    let policy_path = dir.join("policy.json");
+    let original = fs::read(&policy_path).unwrap();
+    let limits = json!({
+        "cpu_increase_hundredths_pp": 850,
+        "memory_used_increase_bytes": 2 * 1024 * 1024,
+        "load_increase_thousandths": 125,
+    });
+    assert_eq!(
+        serde_json::from_slice::<Value>(&original).unwrap(),
+        json!({
+            "kind": "w11term-ssh-group-health-policy",
+            "schema_version": 1,
+            "limits": limits,
+        })
+    );
+    let duplicate = run(dir, "save-ssh-group-health-policy", &save_args);
+    assert_eq!(duplicate.status.code(), Some(1), "{duplicate:?}");
+    assert_eq!(fs::read(&policy_path).unwrap(), original);
+
+    let before = group_report(&[gate_host("ops@web:22", Some(20), 3, 0.1)]);
+    let after = group_report(&[gate_host("ops@web:22", Some(29), 5, 0.2)]);
+    fs::write(dir.join("before.json"), before.to_string()).unwrap();
+    fs::write(dir.join("after.json"), after.to_string()).unwrap();
+    let inline = check_group(dir, &flags);
+    let from_policy = check_group(dir, &["--policy", "policy.json"]);
+    assert_eq!(inline.status.code(), Some(2), "{inline:?}");
+    assert_eq!(from_policy.status.code(), Some(2), "{from_policy:?}");
+    let report = serde_json::from_slice::<Value>(&from_policy.stdout).unwrap();
+    assert_eq!(
+        report,
+        serde_json::from_slice::<Value>(&inline.stdout).unwrap()
+    );
+    assert_eq!(report["limits"], limits);
+}
+
+#[test]
+fn group_health_checks_reject_ambiguous_and_invalid_policies_before_reading_reports() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    for flags in [
+        ["--policy", "policy.json", "--max-cpu-increase-pp", "10"],
+        ["--max-cpu-increase-pp", "10", "--policy", "policy.json"],
+    ] {
+        let rejected = check_group(dir, &flags);
+        assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("cannot be combined"));
+    }
+    let rejected = check_group(dir, &["--policy", "policy.json", "--policy", "policy.json"]);
+    assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("specify --policy only once"));
+
+    for (version, limits, diagnostic) in [
+        (
+            2,
+            json!({ "load_increase_thousandths": 100 }),
+            "Expected a version 1",
+        ),
+        (1, json!({}), "at least one"),
+        (
+            1,
+            json!({ "cpu_increase_hundredths_pp": 10_001 }),
+            "0 to 100",
+        ),
+    ] {
+        let policy = json!({
+            "kind": "w11term-ssh-group-health-policy",
+            "schema_version": version,
+            "limits": limits,
+        });
+        fs::write(dir.join("policy.json"), policy.to_string()).unwrap();
+        let rejected = check_group(dir, &["--policy", "policy.json"]);
+        assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains(diagnostic),
+            "{rejected:?}"
+        );
+    }
+    let live = run(
+        dir,
+        "check-live-ssh-group-health",
+        &[
+            "--pid",
+            "4294967295",
+            "--window",
+            "1",
+            "--tab",
+            "7",
+            "--baseline",
+            "missing.json",
+            "--policy",
+            "policy.json",
+        ],
+    );
+    assert_eq!(live.status.code(), Some(1), "{live:?}");
+    assert!(String::from_utf8_lossy(&live.stderr).contains("Loading the SSH group Health policy"));
+}
+
+#[test]
 fn live_group_health_preflights_baseline_and_destination_before_a_control_request() {
     let directory = tempfile::tempdir().unwrap();
     let dir = directory.path();
