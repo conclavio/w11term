@@ -45,7 +45,12 @@ function Set-AgentPipe([string]$Pipe) {
     $field = Wait-Until 'SSH agent pipe field' { Find-Element 'SSH agent pipe (optional)' $edit }
     $field.GetCurrentPattern($value).SetValue($Pipe)
     $null = Wait-Until 'agent pipe updated' {
-        (Find-Element 'SSH agent pipe (optional)' $edit).GetCurrentPattern($value).Current.Value -ceq $Pipe
+        try {
+            $updated = Find-Element 'SSH agent pipe (optional)' $edit
+            $updated -and $updated.GetCurrentPattern($value).Current.Value -ceq $Pipe
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
     }
 }
 

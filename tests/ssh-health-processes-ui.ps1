@@ -1256,9 +1256,12 @@ try {
     $null = Control ($openHistoryArgs + @($recordingAlias))
     & $waitForRecentHistory $recordedMemory
 
+    # Earlier Diagnostics operations can evict this recording from the bounded Recent files list.
+    $null = Control ($openHistoryArgs + @($uiMemoryHistory))
+    & $waitForRecentHistory $uiMemoryHistory
     Click-ProcessView 'Return to diagnostics overview'
     Click-ProcessView 'Reopen GUI process memory recording.json'
-    $null = Wait-Until 'the GUI recording reopens offline after subsequent diagnostics' {
+    $null = Wait-Until 'the GUI recording reopens offline from Recent files' {
         (Find-Element 'Saved SSH process memory history') -and (Find-Element "RSS history${dot}Peak 8.0 MiB")
     }
 
