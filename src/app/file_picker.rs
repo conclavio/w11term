@@ -108,6 +108,7 @@ pub(super) enum Purpose {
     SshLogComparison,
     SshLogComparisonArchive,
     SshLogTimeline,
+    SshLogTimelineMarkdown,
     SshLogTimelineBundle,
     SshOomEvidence,
     SshHealthSnapshot,
@@ -1576,6 +1577,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshLogComparison
             | Purpose::SshLogComparisonArchive
             | Purpose::SshLogTimeline
+            | Purpose::SshLogTimelineMarkdown
             | Purpose::SshLogTimelineBundle
             | Purpose::SshOomEvidence
             | Purpose::SshHealthSnapshot
@@ -1678,6 +1680,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         w!("Save SSH log timeline"),
                         "ssh-log-timeline.w11timeline",
                         w!("w11timeline"),
+                    ),
+                    Purpose::SshLogTimelineMarkdown => (
+                        w!("Export SSH log timeline as Markdown"),
+                        "ssh-log-timeline.md",
+                        w!("md"),
                     ),
                     Purpose::SshLogComparisonArchive => (
                         w!("Save SSH log comparison"),
@@ -1860,6 +1867,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         | Purpose::SshHealthIntervalComparison
                         | Purpose::SshHealthHistoryComparisonMarkdown
                         | Purpose::SshProcessMemoryHistoryComparisonMarkdown
+                        | Purpose::SshLogTimelineMarkdown
                 ) {
                     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                     dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
@@ -1942,6 +1950,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             | Purpose::SyscallSummaryComparison
                             | Purpose::TriageComparisonBundle
                             | Purpose::SshLogTimeline
+                            | Purpose::SshLogTimelineMarkdown
                             | Purpose::SshLogTimelineBundle
                             | Purpose::SshOomEvidence
                     )

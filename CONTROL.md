@@ -2265,7 +2265,7 @@ w11term --open-health-log-timeline incident.w11timeline
 
 The report includes labels, excerpts, and original line numbers for the bookmarks that match the selected snapshots' SHA-256 fingerprints. Byte-identical copies contribute one set of bookmarks. Timestamped entries run in chronological order. Entries without a timestamp follow in source and line order. The receipt includes `path`, `bookmark_count`, `source_count`, and `untimestamped`.
 
-Choose **Open original log line** to see the entry in context. Opening or relinking a source verifies its saved fingerprint. Use **Save portable bundle…** to share the timeline with the source snapshots.
+Choose **Open original log line** to see the entry in context. Opening or relinking a source verifies its saved fingerprint. Choose **Export → Save as Markdown…** to share the recorded bookmark entries, or **Save portable bundle…** in the same menu to share the timeline with its source snapshots.
 
 #### Search several saved SSH logs
 
@@ -2296,7 +2296,7 @@ Reports with stored search options offer **Continue SSH log search** when more h
 original source order, query, match options, time bounds, and context size. It verifies the last saved line's
 position and timestamp in the original snapshot before returning later hits. In **Timeline sources**, use
 **Locate…** to select a moved snapshot. w11term checks its SSH source, retained coverage, and the report's
-saved entries for that file. **Save relinked copy…** saves the updated locations in a separate report.
+saved entries for that file. **Export → Save relinked copy…** saves the updated locations in a separate report.
 
 Use `resume-ssh-log-timeline REPORT [--limit N] [--output-file PATH]` to continue a saved search from a script.
 It uses the same cursor and source checks as Diagnostics and defaults to 50 hits per page. Without an output
@@ -2327,7 +2327,15 @@ if ($linked.ok -and $linked.result.has_more) {
 }
 ```
 
-Choose **Save portable bundle…** or **Bundle…** in the timeline header to save a report and its original snapshots.
+Choose **Export → Save as Markdown…** in the timeline header to write a report with entry times, bookmark labels, original line numbers, and any saved context. The report identifies snapshots by filename and source number. It uses the Windows client's time zone for entry times and identifies when the saved search has more results.
+
+```powershell
+w11term-cli export-ssh-log-timeline-markdown incident.w11timeline --output-file incident.md
+```
+
+Omit `--output-file` to print Markdown to stdout. With a destination, the CLI saves a new report and returns its path in JSON.
+
+Choose **Export → Save portable bundle…** to save a report and its original snapshots.
 Select **Include saved bookmarks** in the Save dialog to include local bookmark labels and original line numbers for the bundled snapshots.
 Open the bundle with **Open saved diagnostic…** or drop it in Diagnostics, then choose a folder. w11term creates a
 new subfolder there and opens the restored timeline. The window shows verification and copy progress. Choose

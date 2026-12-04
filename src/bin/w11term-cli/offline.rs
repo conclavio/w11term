@@ -267,6 +267,7 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         ),
         logs::search::VERB => (logs::search::HELP, logs::search::run),
         logs::search::RELINK_VERB => (logs::search::RELINK_HELP, logs::search::relink),
+        logs::search::MARKDOWN_VERB => (logs::search::MARKDOWN_HELP, logs::search::export_markdown),
         logs::timeline_bundle::PACK_VERB => (
             logs::timeline_bundle::PACK_HELP,
             logs::timeline_bundle::pack,

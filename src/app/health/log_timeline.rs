@@ -11,6 +11,7 @@ use w11term::{
     },
 };
 
+mod export;
 mod search;
 mod sources;
 
@@ -23,6 +24,7 @@ pub enum Action {
     Select(Arc<()>, usize),
     OpenSource(Arc<()>, usize),
     Save(Arc<()>),
+    SaveMarkdown(Arc<()>),
     SaveBundle(Arc<()>),
     Continue(Arc<()>),
     ReturnSaved(Arc<()>),
@@ -82,7 +84,7 @@ impl State {
             Self::Search(form) => form.view(ctx),
         };
         let save = match self {
-            Self::Ready(browser) => browser.save_actions(export_idle, ctx),
+            Self::Ready(browser) => Some(browser.save_actions(export_idle, ctx)),
             _ => None,
         };
         let back = match self {
@@ -135,34 +137,18 @@ impl Browser {
         !self.sources.busy() && (matches!(self.origin, Origin::Search(_)) || self.sources.changed())
     }
 
-    fn save_actions(&self, idle: bool, ctx: &ViewContext<TerminalApp>) -> Option<View> {
-        let report = self.save_button(idle, ctx);
-        if !bundle::can_pack(&self.report) {
-            return report;
-        }
-        let visit = self.visit.clone();
-        let bundle = Button::new()
-            .automation_name("Save portable SSH log timeline")
-            .is_enabled(idle && !self.sources.busy())
-            .on_click(ctx.callback(move |_| message(Action::SaveBundle(visit.clone()))))
-            .content(if report.is_some() {
-                "Bundle…"
-            } else {
-                "Save portable bundle…"
-            });
-        match report {
-            Some(report) => Some(
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(4.0)
-                    .children((report, bundle)),
-            ),
-            None => Some(bundle),
-        }
+    fn save_actions(&self, idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+        export::button(
+            &self.visit,
+            idle && !self.sources.busy(),
+            self.save_label(),
+            bundle::can_pack(&self.report),
+            ctx,
+        )
     }
 
-    fn save_button(&self, idle: bool, ctx: &ViewContext<TerminalApp>) -> Option<View> {
-        let label = match &self.origin {
+    fn save_label(&self) -> Option<String> {
+        Some(match &self.origin {
             Origin::Saved(_) if self.sources.changed() => "Save relinked copy…".into(),
             Origin::Saved(_) => return None,
             Origin::Search(batch) => {
@@ -178,15 +164,7 @@ impl Browser {
                     "Save timeline…".into()
                 }
             }
-        };
-        let visit = self.visit.clone();
-        Some(
-            Button::new()
-                .automation_name("Save SSH log timeline")
-                .is_enabled(idle && self.can_save())
-                .on_click(ctx.callback(move |_| message(Action::Save(visit.clone()))))
-                .content(label),
-        )
+        })
     }
 
     fn next_index(&self) -> usize {
@@ -574,6 +552,16 @@ impl TerminalApp {
                 self.begin_text_export(
                     text_export::Subject::SshLogTimeline,
                     move |file| report.write(BufWriter::new(file)),
+                    ctx,
+                );
+            }
+            Action::SaveMarkdown(visit)
+                if Arc::ptr_eq(&visit, &browser.visit) && !browser.sources.busy() =>
+            {
+                let report = browser.report.clone();
+                self.begin_text_export(
+                    text_export::Subject::SshLogTimelineMarkdown,
+                    move |file| report.write_markdown(BufWriter::new(file)),
                     ctx,
                 );
             }

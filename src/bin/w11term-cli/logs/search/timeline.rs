@@ -19,6 +19,24 @@ use w11term::{
 
 pub(super) use w11term::ssh::health::log_snapshot::search::timeline::Key;
 
+pub(crate) const MARKDOWN_VERB: &str = "export-ssh-log-timeline-markdown";
+pub(crate) const MARKDOWN_HELP: &str = concat!(
+    "w11term-cli export-ssh-log-timeline-markdown REPORT [--output-file PATH]\n",
+    "Exports the entries and context already captured in a saved timeline as Markdown."
+);
+
+pub(crate) fn export_markdown(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let (input, output) = match args {
+        [input] => (input, None),
+        [input, flag, output] if flag == "--output-file" => (input, Some(output.as_str())),
+        _ => bail!("{MARKDOWN_HELP}"),
+    };
+    let report = Report::open(Path::new(input))?;
+    offline::write_report(stdout, output, |file| {
+        report.write_markdown(BufWriter::new(file))
+    })
+}
+
 pub(crate) const RESUME_VERB: &str = "resume-ssh-log-timeline";
 pub(crate) const RESUME_HELP: &str = concat!(
     "w11term-cli resume-ssh-log-timeline REPORT [--limit N] [--output-file PATH]\n",

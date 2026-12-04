@@ -20,6 +20,7 @@ use std::{
 };
 
 pub mod bundle;
+mod markdown;
 
 pub const FORMAT: &str = "w11term-ssh-log-timeline-v1";
 pub(super) const BOOKMARK_FORMAT: &str = "w11term-ssh-log-bookmark-timeline-v1";

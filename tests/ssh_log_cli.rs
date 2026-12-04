@@ -1,4 +1,5 @@
 use chrono::{DateTime, Local, TimeZone};
+use pulldown_cmark::{Event, Parser, Tag};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -259,6 +260,20 @@ fn builds_an_incident_timeline_from_verified_saved_log_bookmarks() {
     assert_eq!(run(build, &args).status.code(), Some(1));
     assert_eq!(fs::read(&report_path).unwrap(), original);
 
+    let exported = run_verb(
+        root,
+        "export-ssh-log-timeline-markdown",
+        &["incident.w11timeline"],
+    );
+    assert!(exported.status.success(), "{exported:?}");
+    let markdown = String::from_utf8(exported.stdout).unwrap();
+    assert!(markdown.starts_with("# SSH log bookmark timeline\n"));
+    assert!(markdown.contains("No timestamp · Source 1 · Line 42 · ` Follow-up `"));
+    assert!(
+        markdown.find("` Database stopped `").unwrap() < markdown.find("` Recovery `").unwrap()
+    );
+    assert!(markdown.contains("Snapshot SHA-256"));
+
     report(run_verb(
         root,
         "pack-ssh-log-timeline",
@@ -354,6 +369,61 @@ fn bookmark_timeline_saves_more_than_a_search_page_of_bookmarks() {
     let hits = timeline["result"]["timeline"].as_array().unwrap();
     assert_eq!(hits.len(), lines);
     assert_eq!(hits.last().unwrap()["line"], lines);
+}
+
+#[test]
+fn exports_saved_timeline_markdown_with_context_after_the_sources_move() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    prepare_timeline_for_cli_resume(root);
+    let saved = root.join("initial.w11timeline");
+    let mut payload: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
+    let suspect_text = "literal `` [link](https://example.invalid) <img>\n# injected heading";
+    payload["result"]["query"] = suspect_text.into();
+    payload["result"]["timeline"][0]["text"] = suspect_text.into();
+    fs::write(&saved, serde_json::to_vec(&payload).unwrap()).unwrap();
+    fs::remove_file(root.join("first.txt")).unwrap();
+    fs::remove_file(root.join("next.txt")).unwrap();
+
+    let verb = "export-ssh-log-timeline-markdown";
+    let output = run_verb(root, verb, &["initial.w11timeline"]);
+    assert!(output.status.success(), "{output:?}");
+    let markdown = String::from_utf8(output.stdout).unwrap();
+    assert!(markdown.starts_with("# SSH log timeline\n"));
+    assert!(markdown.contains("More matching entries"));
+    assert!(markdown.contains("**Source 1** · ` first.txt `"));
+    assert!(markdown.contains("**Source 2** · ` next.txt `"));
+    assert!(!markdown.contains(root.to_string_lossy().as_ref()));
+    assert!(markdown.contains("### Source 1 · Lines 1–2"));
+    assert!(markdown.contains("Line 2 · ` 2026-11-01T08:30:00Z ERROR second `"));
+    let local_time = DateTime::parse_from_rfc3339("2026-11-01T08:30:00Z")
+        .unwrap()
+        .with_timezone(&Local)
+        .to_rfc3339();
+    assert!(markdown.contains(&format!("` {local_time} ` · Source 1 · Line 1")));
+    let events = Parser::new(&markdown).collect::<Vec<_>>();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::Code(text) if text.contains("[link](https://example.invalid) <img>\\n# injected heading")
+    )));
+    assert!(events.iter().all(|event| !matches!(
+        event,
+        Event::Html(_) | Event::InlineHtml(_) | Event::Start(Tag::Link { .. } | Tag::Image { .. })
+    )));
+
+    let args = ["initial.w11timeline", "--output-file", "handoff.md"];
+    let receipt = report(run_verb(root, verb, &args));
+    assert!(
+        receipt["result"]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("handoff.md")
+    );
+    assert_eq!(run_verb(root, verb, &args).status.code(), Some(1));
+    assert_eq!(
+        fs::read_to_string(root.join("handoff.md")).unwrap(),
+        markdown
+    );
 }
 
 #[test]

@@ -30,8 +30,8 @@ function Click-Timeline([string]$Name) {
 }
 
 $utf8 = [Text.UTF8Encoding]::new($false)
-function Save-TimelineReport([string]$Path) {
-    Click-Timeline 'Save SSH log timeline'
+function Save-TimelineReport([string]$Path, [string]$Choice) {
+    Invoke-NativeMenuAction 'Export SSH log timeline' $Choice
     $dialog = Wait-OwnedDialog 'Save SSH log timeline'
     $null = Wait-Until 'enter the timeline destination' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $Path) -or
@@ -94,7 +94,7 @@ try {
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening a timeline created a terminal session' }
 
     function Save-TimelineBundle([string]$Stem, [switch]$IncludeBookmarks) {
-        Click-Timeline 'Save portable SSH log timeline'
+        Invoke-NativeMenuAction 'Export SSH log timeline' ('Save portable bundle' + [char]0x2026)
         $saveBundle = Wait-OwnedDialog 'Save portable SSH log timeline'
         $option = 'Include saved bookmarks'
         $null = Wait-Until 'bookmarks start unchecked on the save dialog' {
@@ -216,7 +216,7 @@ try {
     Click-Timeline 'Return to SSH log timeline'
     $relinkedReport = Join-Path $State 'relinked-incident.w11timeline'
     $originalBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($report))
-    Save-TimelineReport $relinkedReport
+    Save-TimelineReport $relinkedReport ('Save relinked copy' + [char]0x2026)
     $null = Wait-Until 'the relinked copy is saved' { [IO.File]::Exists($relinkedReport) }
     $relinked = ([IO.File]::ReadAllText($relinkedReport) | ConvertFrom-Json).result
     if (![FixtureDialog]::SameFile($relocated, $relinked.files[1].path) -or
@@ -286,9 +286,12 @@ try {
     $null = Wait-Until 'the first result page counts hits across both sources and reports the failed file' {
         (Find-Element "Entries 1$($dash)12") -and (@(Get-NativeTextLabels) -like '50 matching entries*1 failed')
     }
-    if (Find-Element 'Save portable SSH log timeline' $button) {
+    $bundleAction = 'Save portable bundle' + [char]0x2026
+    $unavailableBundle = Get-NativeMenuAction 'Export SSH log timeline' $bundleAction -AllowDisabled
+    if ($unavailableBundle.Current.IsEnabled) {
         throw 'A search with an invalid source offered a complete bundle'
     }
+    Close-NativeMenu $bundleAction
     foreach ($page in 2..5) {
         Click-Timeline 'Next timeline page'
         $first = ($page - 1) * 12 + 1
@@ -309,7 +312,8 @@ try {
         (Find-Element "Entries 49$($dash)50") -and (Find-Element 'Open original log line' $button)
     }
     $localReport = Join-Path $State 'search-results.w11timeline'
-    Save-TimelineReport (Join-Path $State 'search-results')
+    $saveLastBatch = "Save entries 49$($dash)50" + [char]0x2026
+    Save-TimelineReport (Join-Path $State 'search-results') $saveLastBatch
     $null = Wait-Until 'the timeline is saved with its default extension' { [IO.File]::Exists($localReport) }
     $originalReport = [Convert]::ToBase64String([IO.File]::ReadAllBytes($localReport))
     $export = [IO.File]::ReadAllText($localReport) | ConvertFrom-Json
@@ -325,7 +329,7 @@ try {
         @($application[0].context[0].lines | Where-Object { $_.text -eq 'retry detail' }).Count -ne 1) {
         throw "Unexpected timeline export $([IO.File]::ReadAllText($localReport))"
     }
-    Save-TimelineReport (Join-Path $State 'search-results')
+    Save-TimelineReport (Join-Path $State 'search-results') $saveLastBatch
     $exportStatus = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'text-export-status')
     $null = Wait-Until 'saving again reports that the existing report was kept' {
@@ -476,6 +480,23 @@ try {
             (Find-Element ("2 bookmarks {0} 1 source file" -f $dot)) -and
             (Find-Element 'My local label') -and (Find-Element 'Review application context') -and
             (Find-Element ("No timestamp {0} snapshot-02.txt {0} Line 1" -f $dot))
+    }
+    Invoke-NativeMenuAction 'Export SSH log timeline' ('Save as Markdown' + [char]0x2026)
+    $markdownPicker = Wait-OwnedDialog 'Export SSH log timeline as Markdown'
+    $markdownStem = Join-Path $State 'incident handoff'
+    $null = Wait-Until 'enter the incident Markdown destination' {
+        [FixtureDialog]::SetCommonDialogFilename($markdownPicker, $markdownStem) -or
+            [FixtureDialog]::SetFilename($markdownPicker, $markdownStem, 'ssh-log-timeline.md')
+    }
+    $null = Wait-Until 'save the incident Markdown' { [FixtureDialog]::ClickButton($markdownPicker, 1) }
+    $markdownPath = "$markdownStem.md"
+    $null = Wait-Until 'the portable incident summary is written' { [IO.File]::Exists($markdownPath) }
+    $markdown = [IO.File]::ReadAllText($markdownPath)
+    if (!$markdown.StartsWith('# SSH log bookmark timeline') -or
+        !$markdown.Contains('My local label') -or !$markdown.Contains('Review application context') -or
+        !$markdown.Contains('No timestamp') -or !$markdown.Contains('snapshot-02.txt') -or
+        $markdown.Contains($folders[0])) {
+        throw 'The Markdown export did not preserve the bookmark labels and source references'
     }
     Click-Timeline 'Inspect timeline entry 2'
     Click-Timeline 'Open original log line'
