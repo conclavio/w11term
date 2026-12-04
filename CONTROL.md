@@ -2335,6 +2335,12 @@ w11term-cli export-ssh-log-timeline-markdown incident.w11timeline --output-file 
 
 Omit `--output-file` to print Markdown to stdout. With a destination, the CLI saves a new report and returns its path in JSON.
 
+Pass `--filter QUERY` for the same matching entries and source references as the viewer's **Save matching entries as Markdown…**. Combine terms, abbreviate bookmark labels and source names, use `^` for a prefix, or exclude a term with `!`. The filter runs over every entry saved in the report. A filter with zero matches produces a valid Markdown report showing a count of zero.
+
+```powershell
+w11term-cli export-ssh-log-timeline-markdown incident.w11timeline --filter 'timeout !retry' --output-file incident-timeouts.md
+```
+
 Choose **Export → Save portable bundle…** to save a report and its original snapshots.
 Select **Include saved bookmarks** in the Save dialog to include local bookmark labels and original line numbers for the bundled snapshots.
 Open the bundle with **Open saved diagnostic…** or drop it in Diagnostics, then choose a folder. w11term creates a

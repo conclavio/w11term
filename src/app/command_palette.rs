@@ -5,13 +5,12 @@ use host_groups::WindowRunScope;
 use w11term::shortcuts::BINDINGS;
 use w11term::terminal::BookmarkScreen;
 
-mod fuzzy;
 mod highlight;
 mod pins;
-pub(super) mod query;
 mod recent;
 pub(super) use pins::PinnedActions;
 pub(super) use recent::RecentActions;
+pub(super) use w11term::search::query;
 
 pub(super) const FIND_TAB_LABEL: &str = "Find tab…";
 pub(super) const FIND_WINDOW_LABEL: &str = "Find window…";

@@ -21,19 +21,49 @@ pub(super) use w11term::ssh::health::log_snapshot::search::timeline::Key;
 
 pub(crate) const MARKDOWN_VERB: &str = "export-ssh-log-timeline-markdown";
 pub(crate) const MARKDOWN_HELP: &str = concat!(
-    "w11term-cli export-ssh-log-timeline-markdown REPORT [--output-file PATH]\n",
-    "Exports the entries and context already captured in a saved timeline as Markdown."
+    "w11term-cli export-ssh-log-timeline-markdown REPORT [--filter QUERY] [--output-file PATH]\n",
+    "Exports a saved timeline as Markdown. ",
+    "--filter uses the Windows viewer's query syntax and includes only matching entries and their sources."
 );
 
 pub(crate) fn export_markdown(args: &[String], stdout: &mut dyn Write) -> Result<()> {
-    let (input, output) = match args {
-        [input] => (input, None),
-        [input, flag, output] if flag == "--output-file" => (input, Some(output.as_str())),
-        _ => bail!("{MARKDOWN_HELP}"),
-    };
+    let (input, flags) = args
+        .split_first()
+        .filter(|(input, _)| !input.is_empty())
+        .context("Provide a saved SSH log timeline report path")?;
+    let mut query = None;
+    let mut output = None;
+    let mut flags = flags.iter().map(String::as_str);
+    while let Some(flag) = flags.next() {
+        let slot = match flag {
+            "--filter" => &mut query,
+            "--output-file" => &mut output,
+            _ => bail!("Unknown option {flag} for {MARKDOWN_VERB}"),
+        };
+        ensure!(slot.is_none(), "Specify {flag} only once");
+        let value = flags
+            .next()
+            .filter(|value| {
+                !value.trim().is_empty() && !matches!(*value, "--filter" | "--output-file")
+            })
+            .with_context(|| format!("{flag} requires a value"))?;
+        *slot = Some(value);
+    }
     let report = Report::open(Path::new(input))?;
+    let selection = query
+        .map(|query| {
+            report
+                .matching_entries(query)
+                .context("--filter requires search terms")
+                .map(|entries| (query, entries))
+        })
+        .transpose()?;
     offline::write_report(stdout, output, |file| {
-        report.write_markdown(BufWriter::new(file))
+        let output = BufWriter::new(file);
+        match selection {
+            Some((query, entries)) => report.write_filtered_markdown(output, query, &entries),
+            None => report.write_markdown(output),
+        }
     })
 }
 

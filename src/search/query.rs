@@ -1,11 +1,15 @@
-use super::fuzzy::Label;
+//! Fuzzy text queries for pickers and saved reports.
+
+use self::fuzzy::Label;
 use std::{cmp::Reverse, ops::Range};
+
+mod fuzzy;
 
 type Rank = (usize, Reverse<i64>);
 type Highlights = [Vec<Range<usize>>; 2];
 type Token = Vec<(char, bool)>;
 
-pub(in crate::app) struct Query {
+pub struct Query {
     groups: Vec<Vec<Term>>,
     can_fuzz: fn(&str) -> bool,
 }
@@ -63,12 +67,12 @@ impl<'a> Field<'a> {
 }
 
 impl Query {
-    pub(super) fn new(input: &str) -> Self {
+    pub fn new(input: &str) -> Self {
         let folded = input.to_lowercase();
         Self::from_tokens(tokenize(&folded), |_| true, false)
     }
 
-    pub(in crate::app) fn within_window(input: &str) -> Option<(Option<u64>, String, Self)> {
+    pub fn within_window(input: &str) -> Option<(Option<u64>, String, Self)> {
         let folded = input.to_lowercase();
         let mut tokens = tokenize(&folded).peekable();
         let mut scope = None;
@@ -98,7 +102,7 @@ impl Query {
         Some((
             scope,
             ranking,
-            Self::from_tokens(terms.into_iter(), super::fuzzy::can_abbreviate_name, false),
+            Self::from_tokens(terms.into_iter(), fuzzy::can_abbreviate_name, false),
         ))
     }
 
@@ -124,39 +128,31 @@ impl Query {
         Self { groups, can_fuzz }
     }
 
-    pub(in crate::app) fn names_and_details(input: &str) -> Self {
+    pub fn names_and_details(input: &str) -> Self {
         Self {
-            can_fuzz: super::fuzzy::can_abbreviate_name,
+            can_fuzz: fuzzy::can_abbreviate_name,
             ..Self::new(input)
         }
     }
 
-    pub(in crate::app) fn group_runs(input: &str) -> Self {
+    pub fn group_runs(input: &str) -> Self {
         let folded = input.to_lowercase();
-        Self::from_tokens(tokenize(&folded), super::fuzzy::can_abbreviate_name, true)
+        Self::from_tokens(tokenize(&folded), fuzzy::can_abbreviate_name, true)
     }
 
-    pub(in crate::app) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.groups.is_empty()
     }
 
-    pub(in crate::app) fn has_exclusions(&self) -> bool {
+    pub fn has_exclusions(&self) -> bool {
         self.groups.iter().flatten().any(|term| term.excluded)
     }
 
-    pub(in crate::app) fn rank(
-        &self,
-        label: &str,
-        folded_label: &str,
-        folded_chord: &str,
-    ) -> Option<Rank> {
+    pub fn rank(&self, label: &str, folded_label: &str, folded_chord: &str) -> Option<Rank> {
         self.rank_fields([(label, folded_label, true), ("", folded_chord, false)])
     }
 
-    pub(in crate::app) fn rank_fields<const N: usize>(
-        &self,
-        fields: [(&str, &str, bool); N],
-    ) -> Option<Rank> {
+    pub fn rank_fields<const N: usize>(&self, fields: [(&str, &str, bool); N]) -> Option<Rank> {
         self.match_fields(
             &mut fields.map(|(text, folded, abbreviate)| Field::new(text, folded, abbreviate)),
             None,
@@ -164,14 +160,14 @@ impl Query {
         )
     }
 
-    pub(in crate::app) fn rank_text_fields<T: AsRef<str>>(
+    pub fn rank_text_fields<T: AsRef<str>>(
         &self,
         fields: impl Iterator<Item = (T, bool)>,
     ) -> Option<Rank> {
         self.rank_fields_with_run(fields, None)
     }
 
-    pub(in crate::app) fn rank_group_run<const N: usize>(
+    pub fn rank_group_run<const N: usize>(
         &self,
         run: u64,
         fields: [(&str, bool); N],
@@ -200,11 +196,11 @@ impl Query {
         self.match_fields(&mut fields, None, run)
     }
 
-    pub(super) fn highlights(&self, label: &str, chord: &str) -> Highlights {
+    pub fn highlights(&self, label: &str, chord: &str) -> Highlights {
         self.highlight_fields([(label, true), (chord, false)])
     }
 
-    pub(super) fn highlight_fields<const N: usize>(
+    pub fn highlight_fields<const N: usize>(
         &self,
         fields: [(&str, bool); N],
     ) -> [Vec<Range<usize>>; N] {

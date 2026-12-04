@@ -542,6 +542,12 @@ try {
         $filteredBookmarks.Contains('**Entry 1**') -or $filteredBookmarks.Contains('My local label')) {
         throw 'The filtered bookmark export did not preserve exactly the selected bookmark'
     }
+    $cliFilteredFile = Join-Path $State 'filtered bookmark CLI handoff.md'
+    $cliFiltered = & $Cli export-ssh-log-timeline-markdown $bookmarkTimeline --filter 'rvwctxt' --output-file $cliFilteredFile | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$cliFiltered.ok -or
+        [IO.File]::ReadAllText($cliFilteredFile) -cne $filteredBookmarks) {
+        throw 'The CLI and native filter produced different Markdown for the same bookmark query'
+    }
     Click-Timeline 'Inspect timeline entry 2'
     Click-Timeline 'Open original log line'
     $null = Wait-Until 'the untimestamped bookmark opens its verified original line' {

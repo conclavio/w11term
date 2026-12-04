@@ -427,6 +427,79 @@ fn exports_saved_timeline_markdown_with_context_after_the_sources_move() {
 }
 
 #[test]
+fn filters_the_saved_timeline_in_report_order_without_opening_snapshots() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    prepare_timeline_for_cli_resume(root);
+    report(run_verb(
+        root,
+        "resume-ssh-log-timeline",
+        &[
+            "initial.w11timeline",
+            "--limit",
+            "3",
+            "--output-file",
+            "page.w11timeline",
+        ],
+    ));
+    fs::remove_file(root.join("first.txt")).unwrap();
+    fs::remove_file(root.join("next.txt")).unwrap();
+
+    let verb = "export-ssh-log-timeline-markdown";
+    let query = "^next.txt error !fourth";
+    let filtered = run_verb(root, verb, &["page.w11timeline", "--filter", query]);
+    assert!(filtered.status.success(), "{filtered:?}");
+    let markdown = String::from_utf8(filtered.stdout).unwrap();
+    assert!(markdown.contains(query));
+    assert!(markdown.contains("1 of 3 saved entries"));
+    assert!(markdown.contains("**Entry 3**"));
+    assert!(markdown.contains("**Source 2**"));
+    assert!(markdown.contains("ERROR third"));
+    assert!(!markdown.contains("**Entry 2**"));
+    assert!(!markdown.contains("**Entry 4**"));
+    assert!(!markdown.contains("first.txt"));
+    assert!(!markdown.contains("## Saved context"));
+
+    let receipt = report(run_verb(
+        root,
+        verb,
+        &[
+            "page.w11timeline",
+            "--output-file",
+            "filtered.md",
+            "--filter",
+            query,
+        ],
+    ));
+    assert_eq!(receipt["ok"], true);
+    assert_eq!(
+        fs::read_to_string(root.join("filtered.md")).unwrap(),
+        markdown
+    );
+
+    let empty = run_verb(root, verb, &["page.w11timeline", "--filter", "absent"]);
+    assert!(empty.status.success(), "{empty:?}");
+    let empty = String::from_utf8(empty.stdout).unwrap();
+    assert!(empty.contains("0 of 3 saved entries"));
+    assert!(empty.contains("No entries match this filter."));
+    assert!(!empty.contains("**Entry"));
+
+    for flags in [
+        &["--filter"][..],
+        &["--filter", " "],
+        &["--filter", "--output-file", "invalid.md"],
+        &["--filter", "first", "--filter", "second"],
+    ] {
+        let mut args = vec!["page.w11timeline"];
+        args.extend_from_slice(flags);
+        let invalid = run_verb(root, verb, &args);
+        assert_eq!(invalid.status.code(), Some(1), "{invalid:?}");
+        assert!(String::from_utf8_lossy(&invalid.stderr).contains("--filter"));
+    }
+    assert!(!root.join("invalid.md").exists());
+}
+
+#[test]
 fn searches_a_saved_log_offline_and_pages_by_original_line() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

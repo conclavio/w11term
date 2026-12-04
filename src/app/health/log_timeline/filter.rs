@@ -1,5 +1,4 @@
 use super::*;
-use crate::app::command_palette::query::Query;
 
 #[derive(Clone, Default)]
 pub(super) struct Filter {
@@ -29,8 +28,7 @@ impl Filter {
     }
 
     pub(super) fn refresh(&mut self, report: &Report) -> bool {
-        let pattern = Query::names_and_details(&self.query);
-        let matches = (!pattern.is_empty()).then(|| matching_entries(&pattern, report));
+        let matches = report.matching_entries(&self.query).map(Arc::from);
         if self.matches == matches {
             return false;
         }
@@ -50,33 +48,4 @@ impl Filter {
             )
             .into()
     }
-}
-
-fn matching_entries(pattern: &Query, report: &Report) -> Arc<[usize]> {
-    let names: Vec<_> = report
-        .files
-        .iter()
-        .map(|file| {
-            file.path
-                .file_name()
-                .unwrap_or(file.path.as_os_str())
-                .to_string_lossy()
-        })
-        .collect();
-    report
-        .timeline
-        .iter()
-        .enumerate()
-        .filter_map(|(index, hit)| {
-            let source = &report.files[hit.file_index];
-            let fields = [
-                (hit.bookmark_label.as_deref().unwrap_or_default(), true),
-                (&hit.text, false),
-                (names[hit.file_index].as_ref(), true),
-                (source.endpoint.as_deref().unwrap_or_default(), false),
-                (source.source.as_deref().unwrap_or_default(), true),
-            ];
-            pattern.rank_text_fields(fields.into_iter()).map(|_| index)
-        })
-        .collect()
 }

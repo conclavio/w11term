@@ -20,6 +20,7 @@ use std::{
 };
 
 pub mod bundle;
+mod filter;
 mod markdown;
 
 pub const FORMAT: &str = "w11term-ssh-log-timeline-v1";

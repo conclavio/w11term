@@ -1,4 +1,4 @@
-//! Literal and regular expression scrollback search with stable cell coordinates, including soft wraps.
+//! Scrollback search with stable cell coordinates and text queries for pickers and saved reports.
 use crate::interaction::Point;
 use regex::{Regex, RegexBuilder};
 use std::sync::Arc;
@@ -6,6 +6,7 @@ use wezterm_term::{SemanticType, Terminal};
 
 mod literal;
 mod panes;
+pub mod query;
 pub use panes::{PaneSearchAnchor, PaneSearchPreview, PaneSearchQuery};
 
 const LIMIT: usize = 10_000;
