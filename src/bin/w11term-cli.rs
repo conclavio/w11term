@@ -150,6 +150,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
             | "wait-command"
             | "inspect"
             | "ssh-health-snapshot"
+            | "ssh-group-health-snapshot"
             | "ssh-health-history"
             | "ssh-health-record"
             | "ssh-descriptor-record"
@@ -476,6 +477,9 @@ async fn main() -> ExitCode {
             "w11term-cli [--pid PID] ssh-health-snapshot --pane ID [--connection-generation N] [--processes] [--process-io] [--output-file PATH]"
         );
         println!(
+            "w11term-cli [--pid PID] ssh-group-health-snapshot --window ID --tab ID [--timeout SECONDS] [--output-file PATH]"
+        );
+        println!(
             "w11term-cli [--pid PID] ssh-health-history --pane ID [--connection-generation N] [--output-file PATH]"
         );
         println!(
@@ -494,6 +498,7 @@ async fn main() -> ExitCode {
             "w11term-cli [--pid PID] ssh-process-memory-record --pane ID --connection-generation N --process-pid PID --process-start-ticks N --seconds SECONDS [--output-file PATH]"
         );
         println!("{}", health::COMPARE_HELP);
+        println!("{}", health::COMPARE_GROUP_HELP);
         println!("{}", health::COMPARE_HISTORY_HELP);
         println!("{}", health::process_memory::HELP);
         println!("{}", health::process_memory::SUMMARY_HELP);
@@ -517,6 +522,9 @@ async fn main() -> ExitCode {
         println!("{}", log_capture::HELP);
         println!("{}", log_capture::OOM_HELP);
         println!("{}", health::CHECK_HELP);
+        println!("{}", health::CHECK_GROUP_HELP);
+        println!("{}", health::SAVE_GROUP_POLICY_HELP);
+        println!("{}", health::live_group::HELP);
         println!("{}", health::CHECK_HISTORY_HELP);
         println!("{}", health::process_memory::CHECK_HELP);
         println!("{}", health::process_memory::HISTORY_CHECK_HELP);
@@ -630,6 +638,16 @@ async fn main() -> ExitCode {
     {
         println!("{}", command_reference::OPEN_HELP);
         return ExitCode::SUCCESS;
+    }
+    let live_group = match args.as_slice() {
+        [verb, flags @ ..] if verb == health::live_group::VERB => Some((None, flags)),
+        [flag, pid, verb, flags @ ..] if flag == "--pid" && verb == health::live_group::VERB => {
+            Some((Some(pid.as_str()), flags))
+        }
+        _ => None,
+    };
+    if let Some((pid, flags)) = live_group {
+        return health::live_group::run(pid, flags).await;
     }
     if let Some(exit) = offline::run(&args) {
         return exit;

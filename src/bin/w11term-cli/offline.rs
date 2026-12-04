@@ -60,6 +60,13 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
     if verb == health::CHECK_VERB {
         return Some(run_command(args, health::CHECK_HELP, health::check_files));
     }
+    if verb == health::CHECK_GROUP_VERB {
+        return Some(run_command(
+            args,
+            health::CHECK_GROUP_HELP,
+            health::check_group_files,
+        ));
+    }
     if verb == sftp_folder_check::VERB {
         return Some(run_command(
             args,
@@ -178,6 +185,9 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             sftp_folder_check::SAVE_POLICY_HELP,
             sftp_folder_check::save_policy,
         ),
+        health::SAVE_GROUP_POLICY_VERB => {
+            (health::SAVE_GROUP_POLICY_HELP, health::save_group_policy)
+        }
         sftp_folder_capture::SAVE_SETTINGS_VERB => (
             sftp_folder_capture::SAVE_SETTINGS_HELP,
             sftp_folder_capture::save_settings,
@@ -238,6 +248,7 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         triage::COMPARE_VERB => (triage::COMPARE_HELP, triage::compare_files),
         triage::SAVE_SETTINGS_VERB => (triage::SAVE_SETTINGS_HELP, triage::save_settings),
         health::COMPARE_VERB => (health::COMPARE_HELP, health::compare_files),
+        health::COMPARE_GROUP_VERB => (health::COMPARE_GROUP_HELP, health::compare_group_files),
         health::COMPARE_HISTORY_VERB => (health::COMPARE_HISTORY_HELP, health::compare_histories),
         health::process_memory::VERB => (
             health::process_memory::HELP,

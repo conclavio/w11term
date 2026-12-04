@@ -3,20 +3,30 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 $profiles = Join-Path $State 'profiles.json'
 $west = [IO.File]::ReadAllText((Join-Path $State 'Fleet West'))
+$south = [IO.File]::ReadAllText((Join-Path $State 'Fleet South'))
 $sample = Join-Path $west 'health-sample'
 $mode = Join-Path $west 'health-mode'
 $trace = Join-Path $west 'health-trace'
+$southTrace = Join-Path $south 'health-trace'
 $release = Join-Path $west 'health-release'
 $ready = Join-Path $west 'health-ready'
 $button = [System.Windows.Automation.ControlType]::Button
+$link = [System.Windows.Automation.ControlType]::Hyperlink
 $text = [System.Windows.Automation.ControlType]::Text
 $edit = [System.Windows.Automation.ControlType]::Edit
 $ellipsis = [char]0x2026
 $dot = [char]0xb7
+$saveReport = "Save Health report$ellipsis"
+$reportTitle = 'Save SSH group Health report'
+$reportPath = Join-Path $State 'ssh-group-health.json'
+$compareReport = "Compare with baseline$ellipsis"
+$baselineTitle = 'Choose baseline SSH group Health report'
 
 function Write-Sample([bool]$Second) {
     $uptime = if ($Second) { 12 } else { 10 }
@@ -32,20 +42,48 @@ function Click([string]$Name) {
     Invoke-Button (Wait-Until "'$Name' is available" { Find-Element $Name $button -Visible })
 }
 
+function Wait-HealthOrder([string]$First, [string]$Second) {
+    $null = Wait-Until "SSH Health for '$First' sorts above '$Second'" {
+        $top = Find-Element $healthLinks[$First] $link -Visible
+        $bottom = Find-Element $healthLinks[$Second] $link -Visible
+        $top -and $bottom -and ($top.Current.BoundingRectangle.Top -lt $bottom.Current.BoundingRectangle.Top)
+    }
+}
+
+function Wait-SaveReportEnabled([bool]$Expected) {
+    $null = Wait-Until "save Health report enabled = $Expected" {
+        $control = Find-Element $saveReport $button -Visible
+        $control -and ($control.Current.IsEnabled -eq $Expected)
+    }
+}
+
 $launch = @('--profiles', ('"' + $profiles + '"'), '--profile','"Fleet West"',
-    '--tab','"Fleet East"','--tab','Witness','--cols','110','--rows','32')
+    '--tab','"Fleet East"','--tab','"Fleet South"','--tab','Witness','--cols','110','--rows','32')
 Write-Sample $false
+$southSample = @('w11term-health-v1', "uptime`t60", "load`t0.20`t0.15`t0.10",
+    "cpu`tcpu`t50`t0`t0`t60", "memory`tMemTotal`t2097152", "memory`tMemAvailable`t262144",
+    "memory`tMemFree`t131072", 'end')
+[IO.File]::WriteAllText((Join-Path $south 'health-sample'), ($southSample -join "`n") + "`n")
 $app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -PassThru `
     -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control manifest' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $sessions = @((Control @('list')).sessions)
-    if ($sessions.Count -ne 3) { throw 'Expected three SSH panes' }
+    if ($sessions.Count -ne 4) { throw 'Expected four SSH panes' }
+    $catalog = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles
+    $healthLinks = @{}
+    $endpoints = @{}
     foreach ($session in $sessions) {
         $null = Control @('wait-ssh-connected','--pane',"$($session.id)",'--timeout','15')
+        $profile = $catalog.($session.label)
+        $endpoint = "$($profile.user)@$($profile.host):$($profile.port)"
+        $endpoints[$session.label] = $endpoint
+        $healthLinks[$session.label] = "Open SSH Health for $($session.label) $dot $endpoint $dot Pane $($session.id)"
     }
     $westPane = ($sessions | Where-Object label -eq 'Fleet West').id
+    $southSession = (Control @('list')).sessions | Where-Object label -eq 'Fleet South'
+    $southEndpoint = $endpoints['Fleet South']
     Run-Palette 'SSH host group'
     Click 'Select shown'
     $field = Wait-Until 'host filter' { Find-Element 'Host filter' $edit -Visible }
@@ -53,6 +91,7 @@ try {
     $null = Wait-Until 'Witness is outside the group check' { Find-Element '1 selected host is hidden by the filter.' }
     Invoke-NativeMenuAction 'Roster actions' "Check SSH Health$ellipsis"
     $null = Wait-Until 'the first West sample is held' { Test-Path -LiteralPath $ready }
+    Wait-SaveReportEnabled $false
 
     $null = Control @('send-text','--pane',"$westPane",'--no-paste','shell-kept-working')
     $null = Control @('wait-for-text','--pane',"$westPane",'--timeout','3','shell-kept-working')
@@ -60,12 +99,130 @@ try {
     Write-Sample $true
     [IO.File]::WriteAllText($mode, 'normal')
     [IO.File]::WriteAllText($release, '')
-    $null = Wait-Until 'the mixed health check has one reading and one error' {
+    $null = Wait-Until 'the mixed health check has two readings and one error' {
         $labels = @(Get-NativeTextLabels)
-        ($labels -contains '1 of 2 hosts sampled') -and
+        ($labels -contains '2 of 3 hosts sampled') -and
             ($labels | Where-Object { $_ -like "CPU 25% $dot RAM 3.0 GiB / 8.0 GiB*" }) -and
+            ($labels | Where-Object { $_ -like '*RAM 1.8 GiB / 2.0 GiB (87.5%)*' }) -and
             ($labels | Where-Object { $_ -like '*server rejected the SSH exec request for SSH Health*' })
     }
+
+    Select-NativeComboItem 'Sort Health readings' 'Highest CPU' -Close
+    Wait-HealthOrder 'Fleet West' 'Fleet South'
+    Wait-HealthOrder 'Fleet West' 'Fleet East'
+    Select-NativeComboItem 'Sort Health readings' 'Highest one-minute load' -Close
+    Wait-HealthOrder 'Fleet West' 'Fleet South'
+    Wait-HealthOrder 'Fleet South' 'Fleet East'
+    Select-NativeComboItem 'Sort Health readings' 'Highest RAM utilization' -Close
+    Wait-HealthOrder 'Fleet South' 'Fleet West'
+    Wait-HealthOrder 'Fleet West' 'Fleet East'
+
+    Wait-SaveReportEnabled $true
+    Click $saveReport
+    $dialog = Wait-OwnedDialog $reportTitle
+    $null = Wait-Until 'cancel the Health report save' { [FixtureDialog]::ClickButton($dialog, 2) }
+    Wait-SaveReportEnabled $true
+    if ([IO.File]::Exists($reportPath)) { throw 'Cancelling the save published a report' }
+
+    Click $saveReport
+    $dialog = Wait-OwnedDialog $reportTitle
+    $null = Wait-Until 'accept the group Health report destination' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $reportText = Wait-Until 'the complete group Health report exists' {
+        if ([IO.File]::Exists($reportPath)) { [IO.File]::ReadAllText($reportPath, [Text.UTF8Encoding]::new($false, $true)) }
+    }
+    $report = $reportText | ConvertFrom-Json
+    if ($report.kind -cne 'w11term-ssh-group-health' -or $report.schema_version -ne 1 -or
+        !$report.group -or $report.sort -cne 'memory' -or
+        ($report.hosts.name -join ',') -cne 'Fleet South,Fleet West,Fleet East') {
+        throw "The saved report has the wrong schema, host scope, or order. $reportText"
+    }
+    $savedSouth, $savedWest, $savedEast = $report.hosts
+    if ($savedWest.status -cne 'sampled' -or $savedWest.pane_id -ne $westPane -or
+        $savedWest.reading.cpu_percent -ne 25 -or $savedWest.reading.memory_used_bytes -ne 3221225472 -or
+        $savedWest.reading.memory_total_bytes -ne 8589934592 -or $savedWest.reading.load_one_minute -ne 0.5 -or
+        $savedSouth.status -cne 'sampled' -or $savedSouth.profile -cne 'Fleet South' -or
+        $savedSouth.endpoint -cne $southEndpoint -or $null -ne $savedSouth.reading.cpu_percent -or
+        $savedSouth.reading.memory_used_bytes -ne 1879048192 -or $savedEast.status -cne 'error' -or
+        $null -ne $savedEast.reading -or $savedEast.error -notlike '*server rejected the SSH exec request for SSH Health*') {
+        throw "The saved report did not preserve the readings and refusal. $reportText"
+    }
+    $stamps = [regex]::Matches($reportText, '"(?:started_at|completed_at|sampled_at)"\s*:\s*"([^"]+)"')
+    if ($stamps.Count -ne 4) { throw 'The report is missing its check or sample timestamps' }
+    foreach ($stamp in $stamps) {
+        $time = [DateTimeOffset]::ParseExact($stamp.Groups[1].Value, "yyyy-MM-dd'T'HH:mm:ss.fffzzz",
+            [Globalization.CultureInfo]::InvariantCulture)
+        if ($time.Offset -ne $time.ToLocalTime().Offset) { throw 'The Health report did not use Windows local time' }
+    }
+    $notice = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'text-export-status')
+    $prefix = 'Saved SSH group Health report to '
+    $null = Wait-Until 'the app reports the completed save' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $status = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $notice)
+        if (!$status) { return }
+        $name = $status.Current.Name
+        $name.StartsWith($prefix, [StringComparison]::Ordinal) -and
+            [FixtureDialog]::SameFile($reportPath, $name.Substring($prefix.Length))
+    }
+
+    $baseline = $reportText | ConvertFrom-Json
+    $baseline.group = 'Earlier check'
+    $baseline.started_at = '2026-01-10T12:00:00.000-08:00'
+    $baseline.completed_at = '2026-01-10T12:00:02.000-08:00'
+    $beforeWest = $baseline.hosts | Where-Object name -eq 'Fleet West'
+    $beforeWest.name = 'Former West label'
+    $beforeWest.pane_id = 900
+    $beforeWest.reading.sampled_at = '2026-01-10T12:00:01.000-08:00'
+    $beforeWest.reading.cpu_percent = 15
+    $beforeWest.reading.memory_used_bytes = 2147483648
+    $beforeWest.reading.load_one_minute = 0.25
+    $beforeEast = $baseline.hosts | Where-Object name -eq 'Fleet East'
+    $beforeEast.error = 'Earlier probe refused'
+    $baseline.hosts = @($beforeWest, $beforeEast, @{
+        pane_id = 901; name = 'Retired host'; profile = $null; endpoint = 'test@retired.invalid:22'
+        status = 'error'; reading = $null; error = 'Offline in baseline'
+    })
+    $baselinePath = Join-Path $State 'earlier-health.json'
+    [IO.File]::WriteAllText($baselinePath, ($baseline | ConvertTo-Json -Depth 8))
+    $offlineComparison = & $Cli compare-ssh-group-health $baselinePath $reportPath | ConvertFrom-Json
+    $westChange = $offlineComparison.hosts | Where-Object name -eq 'Fleet West'
+    if ($LASTEXITCODE -ne 0 -or $westChange.status -cne 'compared' -or
+        $westChange.cpu_delta_percent_points -ne 10 -or $westChange.memory_used_delta_bytes -ne 1073741824 -or
+        $westChange.load_one_minute_delta -ne 0.25) {
+        throw 'The offline command did not compare the exported group Health reports'
+    }
+    Click $compareReport
+    $dialog = Wait-OwnedDialog $baselineTitle
+    $null = Wait-Until 'cancel choosing a baseline' { [FixtureDialog]::ClickButton($dialog, 2) }
+    Wait-SaveReportEnabled $true
+    Click $compareReport
+    $dialog = Wait-OwnedDialog $baselineTitle
+    Enter-OpenDialogPath $dialog $baselinePath
+    $null = Wait-Until 'open the saved Health baseline' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the comparison shows deltas, both scopes, and probe failures' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'SSH group Health comparison') -and
+            ($labels | Where-Object { $_ -like "Baseline $dot Earlier check $dot *" }) -and
+            ($labels -contains "CPU +10 pp $dot RAM +1.0 GiB used $dot 1 min load +0.25") -and
+            ($labels -contains 'Only in current check') -and
+            ($labels | Where-Object { $_ -like 'Only in baseline report*Offline in baseline' }) -and
+            ($labels | Where-Object { $_ -like '*Earlier probe refused*' -and $_ -like '*server rejected the SSH exec request for SSH Health*' })
+    }
+    Click 'Back to Health report'
+    $null = Wait-Until 'comparison returns to the same completed report' { Find-Element '2 of 3 hosts sampled' $text }
+    Wait-HealthOrder 'Fleet South' 'Fleet West'
+
+    Invoke-Button (Wait-Until 'Fleet South health link' { Find-Element $healthLinks['Fleet South'] $link -Visible })
+    $null = Wait-Until 'Fleet South is active with its own SSH Health sidebar' {
+        $active = (Control @('list')).sessions | Where-Object id -eq $southSession.id
+        $active.active -and $active.connection_generation -eq $southSession.connection_generation -and
+            (Find-Element 'Close SSH Health' $button) -and (Find-Element $southEndpoint $text) -and
+            @(Get-Content -LiteralPath $southTrace | Where-Object { $_ -like 'probe *' }).Count -gt 2
+    }
+    Click 'Close SSH Health'
+    Run-Palette 'SSH host group'
+    $null = Wait-Until 'the same group report remains open' { Find-Element '2 of 3 hosts sampled' $text }
+    Wait-HealthOrder 'Fleet South' 'Fleet West'
 
     [IO.File]::Delete($ready)
     [IO.File]::Delete($release)
@@ -76,11 +233,91 @@ try {
     $closeLine = $probe -replace '^probe ', 'close '
     Click 'Cancel health check'
     $null = Wait-Until 'the check reports cancellation' { Find-Element 'Health check canceled' $text }
+    Wait-SaveReportEnabled $false
     $null = Wait-Until "cancel closes $probe" {
         (Get-Content -LiteralPath $trace) -contains $closeLine
     }
     Click 'Back to host group'
     $null = Wait-Until 'the checked roster retains its filter' { Find-Element '1 selected host is hidden by the filter.' }
+
+    $windowGroups = (Control @('list-ssh-groups')).windows | Where-Object { $_.groups.Count -eq 1 }
+    $tabId = $windowGroups.groups[0].tab_id
+    $scope = @('--window', "$($windowGroups.window_id)", '--tab', "$tabId")
+    $roster = (Control (@('get-ssh-group-roster') + $scope)).roster
+    $expectedOrder = ($roster.hosts | Where-Object { $_.shown -and $_.checked }).pane_id -join ','
+    $witnessPane = ($sessions | Where-Object label -eq 'Witness').id
+    $null = Control @('focus-pane', '--pane', "$witnessPane")
+    $snapshotPath = Join-Path $State 'cli-health.json'
+    $capture = @('ssh-group-health-snapshot') + $scope
+    $saved = Control ($capture + @('--timeout', '4', '--output-file', $snapshotPath))
+    if ($saved.snapshot_path -ne $snapshotPath) { throw 'The control reply did not identify the saved file' }
+    $savedText = [IO.File]::ReadAllText($snapshotPath)
+    $snapshot = $savedText | ConvertFrom-Json
+    $cliWest = $snapshot.hosts | Where-Object name -eq 'Fleet West'
+    $cliEast = $snapshot.hosts | Where-Object name -eq 'Fleet East'
+    $cliSouth = $snapshot.hosts | Where-Object name -eq 'Fleet South'
+    if ($snapshot.kind -cne 'w11term-ssh-group-health' -or $snapshot.schema_version -ne 1 -or
+        $snapshot.group -cne $roster.label -or ($snapshot.hosts.pane_id -join ',') -ne $expectedOrder -or
+        $cliWest.status -cne 'error' -or $cliWest.error -notlike '*timed out*' -or
+        $cliEast.status -cne 'error' -or $cliEast.error -notlike '*server rejected*' -or
+        $cliSouth.status -cne 'sampled' -or $cliSouth.reading.memory_used_bytes -ne 1879048192) {
+        throw "The background snapshot did not preserve the requested hosts, successful reading, and errors. $savedText"
+    }
+    $cliComparison = & $Cli compare-ssh-group-health $reportPath $snapshotPath | ConvertFrom-Json
+    $westDifference = $cliComparison.hosts | Where-Object name -eq 'Fleet West'
+    if ($LASTEXITCODE -ne 0 -or $cliComparison.hosts.Count -ne 3 -or
+        $westDifference.status -cne 'reading_unavailable' -or $westDifference.current_error -notlike '*timed out*') {
+        throw 'The saved control snapshot did not round-trip through the offline comparison'
+    }
+    $lastProbe = (Get-Content -LiteralPath $trace | Where-Object { $_ -like 'probe *' } | Select-Object -Last 1)
+    $cliClose = $lastProbe -replace '^probe ', 'close '
+    $null = Wait-Until 'the CLI deadline closed its held probe' {
+        (Get-Content -LiteralPath $trace) -contains $cliClose
+    }
+    $overwriteRejected = $false
+    try {
+        $null = Control ($capture + @('--output-file', $snapshotPath))
+    } catch {
+        if ($_ -notlike '*destination already exists*') { throw }
+        $overwriteRejected = $true
+    }
+    if (!$overwriteRejected -or [IO.File]::ReadAllText($snapshotPath) -cne $savedText) {
+        throw 'The command overwrote an existing report'
+    }
+
+    [IO.File]::WriteAllText($mode, 'normal')
+    [IO.File]::WriteAllText($release, '')
+    $inline = (Control $capture).snapshot
+    if ($inline.kind -cne $snapshot.kind -or ($inline.hosts.pane_id -join ',') -ne $expectedOrder -or
+        ($inline.hosts | Where-Object name -eq 'Fleet West').status -cne 'sampled') {
+        throw 'The inline report did not capture the same roster with West available'
+    }
+
+    $southPath = Join-Path $south 'health-sample'
+    $higherLoad = [IO.File]::ReadAllText($southPath).Replace("load`t0.20", "load`t0.95")
+    [IO.File]::WriteAllText($southPath, $higherLoad)
+    $policyPath = Join-Path $State 'health-policy.json'
+    $policyReply = & $Cli save-ssh-group-health-policy --max-load-increase 0.100 --output-file $policyPath | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$policyReply.ok) { throw 'The group Health policy could not be saved' }
+    $liveCheckPath = Join-Path $State 'live-health-check.json'
+    $liveArgs = @('check-live-ssh-group-health') + $scope +
+        @('--baseline', $reportPath, '--policy', $policyPath, '--timeout', '8', '--output-file', $liveCheckPath)
+    $liveReply = & $Cli --pid $app.Id @liveArgs | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$liveReply.ok -or
+        ![FixtureDialog]::SameFile($liveCheckPath, $liveReply.result.path)) {
+        throw 'The live Health budget did not report the breach and save its result'
+    }
+    $liveCheck = [IO.File]::ReadAllText($liveCheckPath) | ConvertFrom-Json
+    $southCheck = $liveCheck.hosts | Where-Object name -eq 'Fleet South'
+    $eastCheck = $liveCheck.hosts | Where-Object name -eq 'Fleet East'
+    if ($liveCheck.outcome -cne 'exceeded' -or ($liveCheck.hosts.Count -ne 3) -or
+        $liveCheck.limits.load_increase_thousandths -ne 100 -or
+        $southCheck.checks.load_one_minute_increase.observed -ne 0.75 -or
+        $southCheck.outcome -cne 'exceeded' -or $eastCheck.outcome -cne 'inconclusive') {
+        throw 'The live Health budget did not preserve the sampled regression and the refused probe'
+    }
+    $activePane = (Control @('list')).sessions | Where-Object active
+    if ($activePane.id -ne $witnessPane) { throw 'Collecting and checking group Health changed the active pane' }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)`nHealth trace: $((Get-Content -LiteralPath $trace) -join ' | ')`nUI: $((Get-NativeTextLabels) -join ' | ')"
 } finally {

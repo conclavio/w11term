@@ -1032,6 +1032,22 @@ Open **SSH Health** and expand **CPU** to see recent utilization for the whole h
 
 In an SSH host group, use **Roster actions → Check SSH Health…** to compare total CPU, RAM used and capacity, and one-minute load for the checked hosts shown by the current filter. Each host gets a reading or its own error. The check uses two samples per host on separate SSH tool channels, so you can keep using the shells while it runs. **Refresh readings** collects again, and **Cancel health check** stops an in-progress check.
 
+Sort the readings by CPU, percentage of RAM used, or one-minute load. Hosts without a reading for the selected metric appear below measured hosts. Select a host name to open the SSH Health sidebar beside its existing shell. Return to the group tab to see the same readings and sort order.
+
+Choose **Save Health report…** after a check finishes to save a versioned JSON report in the displayed order. The file includes each checked host's identity, Windows-local sample time, raw CPU, memory and load values, or the error that prevented a reading.
+
+Use **Compare with baseline…** after a check finishes to compare it with a saved group Health report. It matches the SSH username, host, and port across checks and shows changes in CPU percentage points, used RAM, and one-minute load. The comparison flags repeated endpoints, failed probes, and hosts present in only one report.
+
+Use `w11term-cli compare-ssh-group-health BEFORE AFTER` to compare two saved group reports offline. The default is JSON. Use `--format markdown` for a report you can share. [CLI options](CONTROL.md#compare-saved-ssh-group-health-reports)
+
+Use `w11term-cli ssh-group-health-snapshot --window ID --tab ID` to collect a report from an open group's checked, shown hosts. Add `--output-file PATH` to save the report for a later comparison. [CLI options](CONTROL.md#collect-an-ssh-group-health-snapshot)
+
+Use `w11term-cli check-ssh-group-health BEFORE AFTER` with CPU, RAM, or load limits to use those saved reports as a regression check. The JSON records each host's outcome, including cases where a reading is missing. [CLI options and exit codes](CONTROL.md#check-saved-ssh-group-health-reports)
+
+Use `w11term-cli check-live-ssh-group-health` to collect a fresh reading from a running group's checked hosts and check it against a saved baseline in one invocation. [Live check options](CONTROL.md#check-a-live-ssh-group-against-a-baseline)
+
+Use `w11term-cli save-ssh-group-health-policy` to reuse the same limits across live and offline group checks. [Group Health policies](CONTROL.md#save-and-reuse-group-health-policies)
+
 Expand **Memory** to see RAM used and swap used over the same window. RAM used is total RAM minus Linux's estimate of available memory. Each chart uses the capacity reported with that sample. Swap history appears when the host reports configured swap during the window.
 
 **Swap in**, **Swap out**, and **Major page faults** show activity per second from comparable samples on the same Linux boot. Their charts keep peaks in the two-minute history, including brief bursts that have already settled. Saved histories retain the same rates for interval inspection and Before and After comparisons. [Linux virtual memory counters](https://man7.org/linux/man-pages/man5/proc_vmstat.5.html)

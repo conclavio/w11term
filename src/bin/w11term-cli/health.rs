@@ -3,12 +3,15 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{io::Write, path::Path, process::ExitCode};
 use w11term::ssh::health::{
     HISTORY_SLOTS,
+    group::comparison::{Comparison as GroupComparison, Limits as GroupLimits},
     memory_activity::Metric as MemoryMetric,
     saved::{Archive, Budget, Document, Metric, Outcome, StorageDirection, history},
 };
 
 #[path = "health/descriptor.rs"]
 pub(super) mod descriptor;
+#[path = "health/live_group.rs"]
+pub(super) mod live_group;
 #[path = "health/oom.rs"]
 pub(super) mod oom;
 #[path = "health/oom_bundle.rs"]
@@ -20,6 +23,20 @@ pub(super) mod process_storage_history;
 
 pub(super) const COMPARE_VERB: &str = "compare-ssh-health";
 pub(super) const COMPARE_HELP: &str = "w11term-cli compare-ssh-health (BEFORE AFTER | COMPARISON) [--format markdown|json] [--changes-only] [--output-file PATH]";
+pub(super) const COMPARE_GROUP_VERB: &str = "compare-ssh-group-health";
+pub(super) const COMPARE_GROUP_HELP: &str = "w11term-cli compare-ssh-group-health BEFORE AFTER [--format json|markdown] [--output-file PATH]";
+pub(super) const CHECK_GROUP_VERB: &str = "check-ssh-group-health";
+pub(super) const CHECK_GROUP_HELP: &str = concat!(
+    "w11term-cli check-ssh-group-health BEFORE AFTER [--policy PATH | LIMITS] [--output-file PATH]\n",
+    "LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N.\n",
+    "Specify a policy or at least one limit. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
+);
+pub(super) const SAVE_GROUP_POLICY_VERB: &str = "save-ssh-group-health-policy";
+pub(super) const SAVE_GROUP_POLICY_HELP: &str = concat!(
+    "w11term-cli save-ssh-group-health-policy --output-file PATH ",
+    "[--max-cpu-increase-pp N] [--max-ram-increase-mib N] [--max-load-increase N]\n",
+    "Specify at least one limit."
+);
 pub(super) const COMPARE_HISTORY_VERB: &str = "compare-ssh-health-history";
 pub(super) const COMPARE_HISTORY_HELP: &str = "w11term-cli compare-ssh-health-history (BEFORE AFTER | ARCHIVE) [--format json|markdown] [--changes-only | --archive] [--output-file PATH]";
 pub(super) const CHECK_VERB: &str = "check-ssh-health";
@@ -114,6 +131,181 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
             .context("An SSH Health comparison is required")?;
         offline::write_report(stdout, output_file, |dest| archive.write(dest))
     }
+}
+
+fn group_paths(args: &[String]) -> Result<(&Path, &Path, &[String])> {
+    let [before, after, flags @ ..] = args else {
+        bail!("Provide two saved SSH group Health reports");
+    };
+    ensure!(
+        [before, after]
+            .iter()
+            .all(|path| !path.is_empty() && !path.starts_with("--")),
+        "Provide two saved SSH group Health reports"
+    );
+    Ok((Path::new(before), Path::new(after), flags))
+}
+
+pub(super) fn compare_group_files(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let (before, after, flags) = group_paths(args)?;
+    let mut flags = flags.iter().peekable();
+    let mut format = None;
+    let mut output_file = None;
+    while let Some(flag) = flags.next() {
+        let target = match flag.as_str() {
+            "--format" => &mut format,
+            "--output-file" => &mut output_file,
+            _ => bail!("unknown option {flag} for {COMPARE_GROUP_VERB}"),
+        };
+        ensure!(target.is_none(), "specify {flag} only once");
+        *target = Some(
+            flags
+                .next_if(|arg| !arg.is_empty() && !arg.starts_with("--"))
+                .with_context(|| format!("{flag} requires a value"))?
+                .as_str(),
+        );
+    }
+    let markdown = match format {
+        None | Some("json") => false,
+        Some("markdown") => true,
+        Some(_) => bail!("--format requires json or markdown"),
+    };
+    let comparison = GroupComparison::open(before, after)?;
+    offline::write_report(stdout, output_file, |dest| {
+        if markdown {
+            comparison.write_markdown(dest)
+        } else {
+            comparison.write_json(dest)
+        }
+    })
+}
+
+pub(super) fn check_group_files(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
+    let (before, after, flags) = group_paths(args)?;
+    let mut flags = flags.iter().peekable();
+    let mut limits = GroupLimitInput::default();
+    let mut output_file = None;
+    while let Some(flag) = flags.next() {
+        let mut value = || {
+            flags
+                .next_if(|arg| !arg.is_empty() && !arg.starts_with("--"))
+                .with_context(|| format!("{flag} requires a value"))
+        };
+        match flag.as_str() {
+            "--output-file" => {
+                ensure!(output_file.is_none(), "specify {flag} only once");
+                output_file = Some(value()?.as_str());
+            }
+            _ => limits.apply(flag, value()?, CHECK_GROUP_VERB)?,
+        }
+    }
+    let limits = limits.resolve()?;
+    let comparison = GroupComparison::open(before, after)?;
+    let report = comparison.check(&limits)?;
+    offline::write_report(stdout, output_file, |dest| report.write(dest))?;
+    Ok(check_exit_code(report.outcome))
+}
+
+enum GroupLimitInput<'a> {
+    Inline(GroupLimits),
+    Policy(&'a Path),
+}
+
+impl Default for GroupLimitInput<'_> {
+    fn default() -> Self {
+        Self::Inline(GroupLimits::default())
+    }
+}
+
+impl<'a> GroupLimitInput<'a> {
+    fn apply(&mut self, flag: &str, value: &'a str, verb: &str) -> Result<()> {
+        const MIXED: &str = "--policy cannot be combined with inline Health limits";
+        if let Self::Inline(limits) = self
+            && flag == "--policy"
+        {
+            ensure!(limits.is_empty(), "{MIXED}");
+            *self = Self::Policy(Path::new(value));
+            return Ok(());
+        }
+        match (self, flag) {
+            (Self::Policy(_), "--policy") => bail!("specify --policy only once"),
+            (Self::Inline(limits), _) => group_limit(limits, flag, value, verb),
+            (
+                Self::Policy(_),
+                "--max-cpu-increase-pp" | "--max-ram-increase-mib" | "--max-load-increase",
+            ) => bail!("{MIXED}"),
+            (Self::Policy(_), _) => bail!("unknown option {flag} for {verb}"),
+        }
+    }
+
+    fn resolve(self) -> Result<GroupLimits> {
+        match self {
+            Self::Inline(limits) => {
+                limits.validate()?;
+                Ok(limits)
+            }
+            Self::Policy(path) => {
+                GroupLimits::load_policy(path).context("Loading the SSH group Health policy")
+            }
+        }
+    }
+}
+
+pub(super) fn save_group_policy(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let mut flags = args.iter().peekable();
+    let mut limits = GroupLimits::default();
+    let mut output_file = None;
+    while let Some(flag) = flags.next() {
+        let value = flags
+            .next_if(|arg| !arg.is_empty() && !arg.starts_with("--"))
+            .with_context(|| format!("{flag} requires a value"))?;
+        if flag == "--output-file" {
+            ensure!(output_file.is_none(), "specify --output-file only once");
+            output_file = Some(value.as_str());
+        } else {
+            group_limit(&mut limits, flag, value, SAVE_GROUP_POLICY_VERB)?;
+        }
+    }
+    let output_file = output_file.context("--output-file is required")?;
+    limits.validate()?;
+    offline::write_report(stdout, Some(output_file), |dest| limits.write_policy(dest))
+}
+
+fn group_limit(limits: &mut GroupLimits, flag: &str, value: &str, verb: &str) -> Result<()> {
+    match flag {
+        "--max-cpu-increase-pp" => {
+            ensure!(
+                limits.cpu_increase_hundredths_pp.is_none(),
+                "specify {flag} only once"
+            );
+            limits.cpu_increase_hundredths_pp =
+                Some(offline::parse_percentage_points(flag, value)?);
+        }
+        "--max-ram-increase-mib" => {
+            ensure!(
+                limits.memory_used_increase_bytes.is_none(),
+                "specify {flag} only once"
+            );
+            let bytes = value
+                .parse::<u64>()
+                .ok()
+                .and_then(|mib| mib.checked_mul(1024 * 1024))
+                .context(
+                    "--max-ram-increase-mib requires a nonnegative integer that fits in bytes",
+                )?;
+            limits.memory_used_increase_bytes = Some(bytes);
+        }
+        "--max-load-increase" => {
+            ensure!(
+                limits.load_increase_thousandths.is_none(),
+                "specify {flag} only once"
+            );
+            limits.load_increase_thousandths =
+                Some(history::parse_thousandths(value).context("Invalid --max-load-increase")?);
+        }
+        _ => bail!("unknown option {flag} for {verb}"),
+    }
+    Ok(())
 }
 
 pub(super) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {

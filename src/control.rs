@@ -81,6 +81,14 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_file: Option<PathBuf>,
     },
+    SshGroupHealthSnapshot {
+        window_id: NonZeroU64,
+        tab_id: NonZeroU64,
+        #[serde(default = "crate::ssh::health::group::default_snapshot_timeout")]
+        timeout_seconds: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_file: Option<PathBuf>,
+    },
     SshHealthHistory {
         pane: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -903,6 +911,10 @@ pub enum UiRequest {
         tab_id: u64,
         reply: oneshot::Sender<Result<SftpRosterSnapshot, String>>,
     },
+    GetSshGroupHealthPlan {
+        tab_id: u64,
+        reply: oneshot::Sender<Result<crate::ssh::health::group::SnapshotPlan, String>>,
+    },
     SubmitSshGroupCommand {
         tab_id: u64,
         pane_ids: Vec<u64>,
@@ -1067,6 +1079,10 @@ impl UiRequest {
                 return;
             }
             Self::GetSftpDeploymentRoster { reply, .. } => {
+                let _ = reply.send(Err(message.into()));
+                return;
+            }
+            Self::GetSshGroupHealthPlan { reply, .. } => {
                 let _ = reply.send(Err(message.into()));
                 return;
             }
@@ -1804,6 +1820,20 @@ impl Registry {
                 };
                 self.ssh_health_snapshot(pane, connection_generation, scope, output_file)
                     .await
+            }
+            Request::SshGroupHealthSnapshot {
+                window_id,
+                tab_id,
+                timeout_seconds,
+                output_file,
+            } => {
+                self.ssh_group_health_snapshot(
+                    window_id.get(),
+                    tab_id.get(),
+                    timeout_seconds,
+                    output_file,
+                )
+                .await
             }
             Request::SshHealthHistory {
                 pane,
@@ -3199,6 +3229,7 @@ async fn serve(
                 let is_wait = matches!(
                     r,
                     Request::SshHealthSnapshot { .. }
+                        | Request::SshGroupHealthSnapshot { .. }
                         | Request::SshHealthHistory { .. }
                         | Request::SshHealthLog { .. }
                         | Request::SshHealthOomLog { .. }
@@ -3605,6 +3636,13 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
             | Request::SshProcessMemorySnapshot { .. }
             | Request::SshHealthHistory { .. }
             | Request::SshHealthServiceRuns { .. } => TIMEOUT.as_secs() + 20,
+            Request::SshGroupHealthSnapshot {
+                timeout_seconds, ..
+            } => {
+                (*timeout_seconds).clamp(1, crate::ssh::health::group::SNAPSHOT_TIMEOUT_MAX_SECONDS)
+                    + TIMEOUT.as_secs()
+                    + 10
+            }
             Request::SshHealthLog { .. } | Request::SshHealthOomLog { .. } => {
                 TIMEOUT.as_secs() + 55
             }

@@ -1,9 +1,32 @@
 use super::{ProcessScope, Target};
-use anyhow::{Context, Result, bail};
-use chrono::{DateTime, FixedOffset};
-use tokio::{sync::oneshot, task::JoinSet};
+use anyhow::{Context, Result, bail, ensure};
+use chrono::{DateTime, FixedOffset, Local};
+use std::{collections::BTreeMap, time::Duration};
+use tokio::{
+    sync::oneshot,
+    task::JoinSet,
+    time::{Instant, timeout_at},
+};
+
+pub mod comparison;
+pub mod report;
 
 const MAX_CONCURRENT_HOSTS: usize = 4;
+const TIMEOUT_ERROR: &str =
+    "The SSH group Health collection timed out before this reading finished";
+pub const SNAPSHOT_TIMEOUT_MAX_SECONDS: u64 = 300;
+
+pub const fn default_snapshot_timeout() -> u64 {
+    30
+}
+
+pub fn validate_snapshot_timeout(seconds: u64) -> Result<Duration> {
+    ensure!(
+        (1..=SNAPSHOT_TIMEOUT_MAX_SECONDS).contains(&seconds),
+        "SSH group Health timeout must be from 1 to {SNAPSHOT_TIMEOUT_MAX_SECONDS} seconds"
+    );
+    Ok(Duration::from_secs(seconds))
+}
 
 #[derive(Debug)]
 pub struct Reading {
@@ -16,33 +39,113 @@ pub struct Reading {
 
 pub type Results = Vec<(u64, Result<Reading, String>)>;
 
+#[derive(Debug)]
+pub struct SnapshotPlan {
+    pub label: String,
+    pub hosts: Vec<SnapshotHost>,
+}
+
+#[derive(Debug)]
+pub struct SnapshotHost {
+    pub pane_id: u64,
+    pub name: String,
+    pub profile: Option<String>,
+    pub endpoint: String,
+    pub source: Result<Target, String>,
+}
+
+impl SnapshotPlan {
+    pub async fn collect(self, timeout: Duration) -> Result<report::Report> {
+        let started_at = Local::now().fixed_offset();
+        let deadline = Instant::now() + timeout;
+        let mut rows = Vec::with_capacity(self.hosts.len());
+        let mut targets = Vec::new();
+        let mut readings = BTreeMap::new();
+        for SnapshotHost {
+            pane_id,
+            name,
+            profile,
+            endpoint,
+            source,
+        } in self.hosts
+        {
+            match source {
+                Ok(source) => targets.push((pane_id, source)),
+                Err(error) => {
+                    readings.insert(pane_id, Err(error));
+                }
+            }
+            rows.push((pane_id, name, profile, endpoint));
+        }
+        readings.extend(collect(targets, Some(deadline)).await?);
+        let hosts = rows
+            .into_iter()
+            .map(|(pane_id, name, profile, endpoint)| {
+                let reading = readings
+                    .remove(&pane_id)
+                    .context("A group Health reading is missing")?;
+                Ok(report::Host::new(
+                    pane_id,
+                    &name,
+                    profile.as_deref(),
+                    &endpoint,
+                    reading.as_ref().map_err(String::as_str),
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(report::Report::new(
+            &self.label,
+            started_at,
+            Local::now().fixed_offset(),
+            report::Sort::Roster,
+            hosts,
+        ))
+    }
+}
+
 /// Collect two bounded samples per host on the existing authenticated connections.
 pub fn check_blocking(
     targets: Vec<(u64, Target)>,
     mut cancel: oneshot::Receiver<()>,
 ) -> Result<Results> {
     crate::ssh::NETWORK.block_on(async move {
-        let mut pending = targets.into_iter();
-        let mut checked = Vec::with_capacity(pending.len());
-        let mut workers = JoinSet::new();
-        loop {
-            while workers.len() < MAX_CONCURRENT_HOSTS && let Some((pane, target)) = pending.next() {
-                workers.spawn(async move {
-                    let reading = target.collect_report(ProcessScope::None).await
-                        .map(|report| report.group_reading())
-                        .map_err(|error| format!("{error:#}"));
-                    (pane, reading)
-                });
-            }
-            if workers.is_empty() {
-                return Ok(checked);
-            }
-            let result = tokio::select! {
-                biased;
-                _ = &mut cancel => bail!("SSH group health check canceled"),
-                result = workers.join_next() => result.context("SSH group health worker disappeared")?,
-            };
-            checked.push(result.context("SSH group health worker stopped")?);
+        tokio::select! {
+            biased;
+            _ = &mut cancel => bail!("SSH group health check canceled"),
+            result = collect(targets, None) => result,
         }
     })
+}
+
+async fn collect(targets: Vec<(u64, Target)>, deadline: Option<Instant>) -> Result<Results> {
+    let mut pending = targets.into_iter();
+    let mut checked = Vec::with_capacity(pending.len());
+    let mut workers = JoinSet::new();
+    loop {
+        while workers.len() < MAX_CONCURRENT_HOSTS
+            && let Some((pane, target)) = pending.next()
+        {
+            workers.spawn(async move {
+                let probe = async {
+                    target
+                        .collect_report(ProcessScope::None)
+                        .await
+                        .map(|report| report.group_reading())
+                        .map_err(|error| format!("{error:#}"))
+                };
+                let reading = match deadline {
+                    Some(deadline) if Instant::now() >= deadline => Err(TIMEOUT_ERROR.into()),
+                    Some(deadline) => timeout_at(deadline, probe)
+                        .await
+                        .unwrap_or_else(|_| Err(TIMEOUT_ERROR.into())),
+                    None => probe.await,
+                };
+                (pane, reading)
+            });
+        }
+        let Some(result) = workers.join_next().await else {
+            return Ok(checked);
+        };
+        checked.push(result.context("SSH group health worker stopped")?);
+    }
 }

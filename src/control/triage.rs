@@ -531,6 +531,37 @@ impl Registry {
         }
     }
 
+    pub(super) async fn ssh_group_health_snapshot(
+        &self,
+        window_id: WindowId,
+        tab_id: u64,
+        timeout_seconds: u64,
+        output_file: Option<PathBuf>,
+    ) -> Result<Value> {
+        let timeout = crate::ssh::health::group::validate_snapshot_timeout(timeout_seconds)?;
+        if let Some(path) = &output_file {
+            diagnostic_destination(path, "SSH group Health report")?;
+        }
+        let (reply, response) = oneshot::channel();
+        self.window_ui(window_id)?(UiRequest::GetSshGroupHealthPlan { tab_id, reply });
+        let plan = tokio::time::timeout(TIMEOUT, response)
+            .await
+            .context("Timed out reading the SSH group Health roster")?
+            .context("The SSH group window closed during roster selection")?
+            .map_err(anyhow::Error::msg)?;
+        let report = plan.collect(timeout).await?;
+        if let Some(path) = output_file {
+            let path = tokio::task::spawn_blocking(move || -> Result<_> {
+                crate::transcript::save_with(&path, false, |file| report.write(file))?;
+                Ok(path)
+            })
+            .await??;
+            Ok(json!({ "window_id": window_id, "tab_id": tab_id, "snapshot_path": path }))
+        } else {
+            Ok(json!({ "window_id": window_id, "tab_id": tab_id, "snapshot": report }))
+        }
+    }
+
     pub(super) async fn ssh_health_record(
         &self,
         pane: u64,

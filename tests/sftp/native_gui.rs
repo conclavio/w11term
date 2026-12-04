@@ -3516,6 +3516,7 @@ async fn native_ssh_group_health_reports_mixed_results_and_cancels_pending_reads
     for (name, mode) in [
         ("Fleet West", "hold"),
         ("Fleet East", "reject"),
+        ("Fleet South", "sample"),
         ("Witness", "reject"),
     ] {
         let accepted = Arc::new(AtomicUsize::new(0));
@@ -3544,10 +3545,17 @@ async fn native_ssh_group_health_reports_mixed_results_and_cancels_pending_reads
             .filter(|line| line.starts_with("probe "))
             .count();
         match name {
-            "Fleet West" => assert_eq!(samples, 3, "two readings and one cancelled probe"),
+            "Fleet West" => assert_eq!(
+                samples, 8,
+                "six samples, one canceled GUI probe, and one timed-out CLI probe"
+            ),
             "Fleet East" => assert!(
-                (1..=2).contains(&samples),
+                (4..=5).contains(&samples),
                 "the refused probes are reported per host"
+            ),
+            "Fleet South" => assert!(
+                samples >= 9,
+                "the sidebar and all three CLI collections sampled South"
             ),
             _ => assert_eq!(samples, 0, "a filtered host received a probe"),
         }

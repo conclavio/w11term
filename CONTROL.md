@@ -2462,6 +2462,63 @@ Add `--compare-with AFTER` to either command to compare two saved SSH logs offli
 
 Use `w11term-cli compare-ssh-health BEFORE AFTER` to compare saved snapshots from the command line. One self-contained comparison file is also accepted as input. The default output is Markdown. Add `--changes-only` to keep just changed readings and coverage changes, or use `--format json` to create a self-contained file for the viewer. Use `--output-file PATH` to save to a new file.
 
+### Collect an SSH group Health snapshot
+
+Use `list-ssh-groups` to find the window and tab IDs, then collect a snapshot from the checked hosts shown by that group's current roster filter. The command captures the roster order and connection generations at launch and leaves the active pane in place.
+
+```powershell
+w11term-cli --pid 12345 ssh-group-health-snapshot --window 1 --tab 9 --output-file .\current-health.json
+```
+
+Without `--output-file`, the control reply includes the report in `result.snapshot`. Saving returns `result.snapshot_path` and requires a new destination. Both forms produce the same versioned report as **Save Health report…**. The command samples up to four hosts at once. Use `--timeout SECONDS` to set the shared collection deadline from 1 to 300 seconds. The default is 30 seconds. Failed or unfinished hosts appear as error rows alongside completed readings.
+
+Direct clients can send `"verb":"ssh-group-health-snapshot"` with `window_id`, `tab_id`, optional `timeout_seconds`, and an optional absolute Windows `output_file`.
+
+### Compare saved SSH group Health reports
+
+Use saved reports from **Save Health report…** or `ssh-group-health-snapshot`. Run the command with the baseline file first.
+
+```powershell
+w11term-cli compare-ssh-group-health .\before.json .\after.json
+w11term-cli compare-ssh-group-health .\before.json .\after.json --format markdown --output-file .\health-comparison.md
+```
+
+JSON is the default. The versioned comparison lists hosts in the current report's order, followed by baseline-only hosts. For matched readings, it reports `cpu_delta_percent_points`, `memory_used_delta_bytes`, and `load_one_minute_delta` as current minus baseline. A missing CPU measurement produces `null`. Separate statuses identify failed readings, ambiguous endpoints, and hosts present on only one side. Markdown displays completion times in Windows local time. `--output-file` requires a new path and returns it in a JSON reply on success.
+
+### Check saved SSH group Health reports
+
+Use `check-ssh-group-health` to apply limits to two saved group Health reports offline. Provide at least one inline limit or use a saved policy. The same limits apply to each matched SSH endpoint.
+
+```powershell
+w11term-cli check-ssh-group-health .\before.json .\after.json --max-cpu-increase-pp 10 --max-ram-increase-mib 512 --max-load-increase 0.250 --output-file .\group-health-check.json
+```
+
+CPU limits are in percentage points, RAM limits are in whole MiB of used memory, and load limits accept up to three decimal places. The check treats a decrease as zero increase and rounds load increases to the nearest thousandth. An increase equal to its limit passes.
+
+Exit code 0 means every requested measurement was present and met its limit. Exit code 2 means a limit was exceeded, even if some other readings were inconclusive. Exit code 1 covers an inconclusive check or an input or output error. Checks are inconclusive when a requested measurement is missing, an endpoint occurs more than once in either input, or a host appears in only one input. A valid check always emits a JSON report, including per-host limits, observations, and outcomes. With `--output-file`, the report goes to a new file and the JSON reply identifies its path.
+
+### Check a live SSH group against a baseline
+
+Use `list-ssh-groups` to find the window and tab. Select the hosts in that group's roster, then run the check against a previously saved group Health report.
+
+```powershell
+w11term-cli --pid 12345 check-live-ssh-group-health --window 1 --tab 9 --baseline .\before.json --max-cpu-increase-pp 10 --max-load-increase 0.250 --output-file .\rollout-check.json
+```
+
+The command validates the baseline, limits, and any output path before asking w11term to sample the checked, shown hosts. Use `--timeout SECONDS` to change the shared sampling deadline from its default of 30 seconds. The check uses the same report and exit codes as the offline command. It writes JSON to standard output by default or saves it to a new file with `--output-file`.
+
+### Save and reuse group Health policies
+
+Use `save-ssh-group-health-policy` to write limits to a new JSON file. Both the offline and live checks accept the same file through `--policy`. Each invocation accepts either a policy file or inline limits.
+
+~~~powershell
+w11term-cli save-ssh-group-health-policy --max-cpu-increase-pp 10 --max-ram-increase-mib 512 --max-load-increase 0.250 --output-file .\rollout-policy.json
+w11term-cli check-ssh-group-health .\before.json .\after.json --policy .\rollout-policy.json
+w11term-cli --pid 12345 check-live-ssh-group-health --window 1 --tab 9 --baseline .\before.json --policy .\rollout-policy.json
+~~~
+
+Version 1 policies use the kind `w11term-ssh-group-health-policy`. The policy file and the resulting check report both record the effective `limits` in hundredths of a CPU percentage point, bytes of used memory, and thousandths of one-minute load.
+
 The **Memory** section compares saved host swap-in, swap-out, and major page fault rates. **Process major page faults** ranks the measured process groups by the largest rate seen on either side. A group combines the processes with that exact name, with coverage shown for each snapshot. A partial rate is labeled **At least** and the comparison gives a delta only when both scans and matching groups are complete. In a single snapshot, the section ranks measured PIDs.
 
 #### Check saved SSH Health snapshot budgets

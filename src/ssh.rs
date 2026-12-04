@@ -2,6 +2,7 @@
 pub mod agent;
 mod authentication;
 mod durability;
+mod endpoint;
 #[cfg(test)]
 mod folder_mount_fixture;
 mod folder_share;
@@ -18,6 +19,7 @@ pub use authentication::{AdditionalSshAuthentication, SshKeySource, VerifiedSshA
 pub(crate) use durability::DurableControl;
 pub(crate) use durability::Start as DurableStart;
 pub use durability::{DurableAction, DurablePhase, DurableState};
+pub use endpoint::Endpoint;
 pub use folder_share::{
     FolderMount, FolderMountStatus, FolderRoot, MountedFolder, valid_mount_name,
 };

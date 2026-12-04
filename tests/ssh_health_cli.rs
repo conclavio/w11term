@@ -20,6 +20,428 @@ fn compare(directory: &Path, args: &[&str]) -> Output {
     run(directory, "compare-ssh-health", args)
 }
 
+fn group_report(hosts: &[Value]) -> Value {
+    json!({
+        "kind": "w11term-ssh-group-health",
+        "schema_version": 1,
+        "group": "Cluster <ops>",
+        "started_at": "2026-11-01T01:00:10.000-08:00",
+        "completed_at": "2026-11-01T01:00:12.000-08:00",
+        "sort": "roster",
+        "hosts": hosts,
+    })
+}
+
+fn group_host(endpoint: &str, name: &str, used_bytes: u64, load: f64) -> Value {
+    json!({
+        "pane_id": 7,
+        "name": name,
+        "profile": null,
+        "endpoint": endpoint,
+        "status": "sampled",
+        "reading": {
+            "sampled_at": "2026-11-01T01:00:11.000-08:00",
+            "cpu_percent": 20,
+            "memory_used_bytes": used_bytes,
+            "memory_total_bytes": 8192,
+            "load_one_minute": load,
+        },
+        "error": null,
+    })
+}
+
+fn gate_host(endpoint: &str, cpu: Option<u8>, used_mib: u64, load: f64) -> Value {
+    let mut host = group_host(endpoint, endpoint, used_mib * 1024 * 1024, load);
+    host["reading"]["cpu_percent"] = json!(cpu);
+    host["reading"]["memory_total_bytes"] = json!(16 * 1024 * 1024);
+    host
+}
+
+fn check_group(directory: &Path, flags: &[&str]) -> Output {
+    let mut args = vec!["before.json", "after.json"];
+    args.extend_from_slice(flags);
+    run(directory, "check-ssh-group-health", &args)
+}
+
+#[test]
+fn saved_group_health_policy_reuses_the_inline_limits_without_overwriting() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let flags = [
+        "--max-cpu-increase-pp",
+        "8.50",
+        "--max-ram-increase-mib",
+        "2",
+        "--max-load-increase",
+        "0.125",
+    ];
+    let mut save_args = flags.to_vec();
+    save_args.extend(["--output-file", "policy.json"]);
+    let saved = run(dir, "save-ssh-group-health-policy", &save_args);
+    assert!(saved.status.success(), "{saved:?}");
+    let policy_path = dir.join("policy.json");
+    let original = fs::read(&policy_path).unwrap();
+    let limits = json!({
+        "cpu_increase_hundredths_pp": 850,
+        "memory_used_increase_bytes": 2 * 1024 * 1024,
+        "load_increase_thousandths": 125,
+    });
+    assert_eq!(
+        serde_json::from_slice::<Value>(&original).unwrap(),
+        json!({
+            "kind": "w11term-ssh-group-health-policy",
+            "schema_version": 1,
+            "limits": limits,
+        })
+    );
+    let duplicate = run(dir, "save-ssh-group-health-policy", &save_args);
+    assert_eq!(duplicate.status.code(), Some(1), "{duplicate:?}");
+    assert_eq!(fs::read(&policy_path).unwrap(), original);
+
+    let before = group_report(&[gate_host("ops@web:22", Some(20), 3, 0.1)]);
+    let after = group_report(&[gate_host("ops@web:22", Some(29), 5, 0.2)]);
+    fs::write(dir.join("before.json"), before.to_string()).unwrap();
+    fs::write(dir.join("after.json"), after.to_string()).unwrap();
+    let inline = check_group(dir, &flags);
+    let from_policy = check_group(dir, &["--policy", "policy.json"]);
+    assert_eq!(inline.status.code(), Some(2), "{inline:?}");
+    assert_eq!(from_policy.status.code(), Some(2), "{from_policy:?}");
+    let report = serde_json::from_slice::<Value>(&from_policy.stdout).unwrap();
+    assert_eq!(
+        report,
+        serde_json::from_slice::<Value>(&inline.stdout).unwrap()
+    );
+    assert_eq!(report["limits"], limits);
+}
+
+#[test]
+fn group_health_checks_reject_ambiguous_and_invalid_policies_before_reading_reports() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    for flags in [
+        ["--policy", "policy.json", "--max-cpu-increase-pp", "10"],
+        ["--max-cpu-increase-pp", "10", "--policy", "policy.json"],
+    ] {
+        let rejected = check_group(dir, &flags);
+        assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("cannot be combined"));
+    }
+    let rejected = check_group(dir, &["--policy", "policy.json", "--policy", "policy.json"]);
+    assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("specify --policy only once"));
+
+    for (version, limits, diagnostic) in [
+        (
+            2,
+            json!({ "load_increase_thousandths": 100 }),
+            "Expected a version 1",
+        ),
+        (1, json!({}), "at least one"),
+        (
+            1,
+            json!({ "cpu_increase_hundredths_pp": 10_001 }),
+            "0 to 100",
+        ),
+    ] {
+        let policy = json!({
+            "kind": "w11term-ssh-group-health-policy",
+            "schema_version": version,
+            "limits": limits,
+        });
+        fs::write(dir.join("policy.json"), policy.to_string()).unwrap();
+        let rejected = check_group(dir, &["--policy", "policy.json"]);
+        assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains(diagnostic),
+            "{rejected:?}"
+        );
+    }
+    let live = run(
+        dir,
+        "check-live-ssh-group-health",
+        &[
+            "--pid",
+            "4294967295",
+            "--window",
+            "1",
+            "--tab",
+            "7",
+            "--baseline",
+            "missing.json",
+            "--policy",
+            "policy.json",
+        ],
+    );
+    assert_eq!(live.status.code(), Some(1), "{live:?}");
+    assert!(String::from_utf8_lossy(&live.stderr).contains("Loading the SSH group Health policy"));
+}
+
+#[test]
+fn live_group_health_preflights_baseline_and_destination_before_a_control_request() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let args = [
+        "--pid",
+        "4294967295",
+        "--window",
+        "1",
+        "--tab",
+        "7",
+        "--baseline",
+        "baseline.json",
+        "--max-load-increase",
+        "0.100",
+    ];
+    let missing = run(dir, "check-live-ssh-group-health", &args);
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert!(
+        String::from_utf8_lossy(&missing.stderr)
+            .contains("Loading the baseline group Health report")
+    );
+    let baseline = group_report(&[gate_host("ops@web:22", Some(20), 3, 0.1)]).to_string();
+    fs::write(dir.join("baseline.json"), &baseline).unwrap();
+    let mut overwrite = args.to_vec();
+    overwrite.extend(["--output-file", "baseline.json"]);
+    let rejected = run(dir, "check-live-ssh-group-health", &overwrite);
+    assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("destination already exists"));
+    assert_eq!(
+        fs::read_to_string(dir.join("baseline.json")).unwrap(),
+        baseline
+    );
+}
+
+#[test]
+fn offline_group_health_check_uses_inclusive_limits_and_ignores_decreases() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let before = group_report(&[
+        gate_host("ops@WEB:22", Some(20), 3, 0.1),
+        gate_host("ops@db:22", Some(30), 4, 0.9),
+    ]);
+    let after = group_report(&[
+        gate_host("ops@web:22", Some(30), 5, 0.3),
+        gate_host("ops@db:22", Some(10), 3, 0.2),
+    ]);
+    fs::write(dir.join("before.json"), before.to_string()).unwrap();
+    fs::write(dir.join("after.json"), after.to_string()).unwrap();
+
+    let result = check_group(
+        dir,
+        &[
+            "--max-cpu-increase-pp",
+            "10",
+            "--max-ram-increase-mib",
+            "2",
+            "--max-load-increase",
+            "0.200",
+        ],
+    );
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["kind"], "w11term-ssh-group-health-check");
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["outcome"], "passed");
+    let web = &report["hosts"][0]["checks"];
+    assert_eq!(web["cpu_increase_percentage_points"]["observed"], 10.0);
+    assert_eq!(
+        web["memory_used_increase_bytes"]["observed"],
+        2 * 1024 * 1024
+    );
+    assert_eq!(web["load_one_minute_increase"]["observed"], 0.2);
+    let db = &report["hosts"][1]["checks"];
+    assert_eq!(db["cpu_increase_percentage_points"]["observed"], 0.0);
+    assert_eq!(db["memory_used_increase_bytes"]["observed"], 0);
+    assert_eq!(db["load_one_minute_increase"]["observed"], 0.0);
+
+    let mut without_cpu = after;
+    without_cpu["hosts"][1]["reading"]["cpu_percent"] = Value::Null;
+    fs::write(dir.join("after.json"), without_cpu.to_string()).unwrap();
+    let ram_only = check_group(dir, &["--max-ram-increase-mib", "2"]);
+    assert_eq!(ram_only.status.code(), Some(0), "{ram_only:?}");
+}
+
+#[test]
+fn offline_group_health_check_keeps_inconclusive_hosts_and_exits_two_on_a_breach() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let before = group_report(&[
+        gate_host("ops@web:22", Some(20), 3, 0.1),
+        gate_host("ops@missing-cpu:22", Some(25), 3, 0.1),
+        gate_host("ops@refused:22", Some(25), 3, 0.1),
+        gate_host("ops@duplicate:22", Some(25), 3, 0.1),
+        gate_host("ops@removed:22", Some(25), 3, 0.1),
+    ]);
+    let mut refused = gate_host("ops@refused:22", None, 3, 0.1);
+    refused["status"] = json!("error");
+    refused["reading"] = Value::Null;
+    refused["error"] = json!("Exec refused");
+    let after = group_report(&[
+        gate_host("ops@web:22", Some(27), 3, 0.3),
+        gate_host("ops@missing-cpu:22", None, 3, 0.1),
+        refused,
+        gate_host("ops@duplicate:22", Some(25), 3, 0.1),
+        gate_host("ops@DUPLICATE:22", Some(30), 3, 0.1),
+        gate_host("ops@added:22", Some(25), 3, 0.1),
+    ]);
+    fs::write(dir.join("before.json"), before.to_string()).unwrap();
+    fs::write(dir.join("after.json"), after.to_string()).unwrap();
+
+    let inconclusive = check_group(dir, &["--max-cpu-increase-pp", "7"]);
+    assert_eq!(inconclusive.status.code(), Some(1), "{inconclusive:?}");
+    let report: Value = serde_json::from_slice(&inconclusive.stdout).unwrap();
+    assert_eq!(report["outcome"], "inconclusive");
+    let hosts = report["hosts"].as_array().unwrap();
+    assert_eq!(hosts[0]["outcome"], "passed");
+    assert_eq!(hosts[1]["status"], "compared");
+    assert!(hosts[1]["checks"]["cpu_increase_percentage_points"]["observed"].is_null());
+    assert_eq!(hosts[2]["current_error"], "Exec refused");
+    assert_eq!(hosts[3]["status"], "ambiguous_endpoint");
+    assert_eq!(hosts[4]["status"], "only_in_current");
+    assert_eq!(hosts[5]["status"], "only_in_baseline");
+    assert!(
+        hosts[1..]
+            .iter()
+            .all(|host| host["outcome"] == "inconclusive")
+    );
+
+    let args = ["--max-load-increase", "0.199", "--output-file", "gate.json"];
+    let exceeded = check_group(dir, &args);
+    assert_eq!(exceeded.status.code(), Some(2), "{exceeded:?}");
+    let reply: Value = serde_json::from_slice(&exceeded.stdout).unwrap();
+    assert_eq!(reply["ok"], true);
+    let saved_text = fs::read_to_string(dir.join("gate.json")).unwrap();
+    let saved: Value = serde_json::from_str(&saved_text).unwrap();
+    assert_eq!(saved["outcome"], "exceeded");
+    assert_eq!(
+        saved["hosts"][0]["checks"]["load_one_minute_increase"]["outcome"],
+        "exceeded"
+    );
+    assert_eq!(saved["hosts"][5]["outcome"], "inconclusive");
+    assert_eq!(check_group(dir, &args).status.code(), Some(1));
+    assert_eq!(
+        fs::read_to_string(dir.join("gate.json")).unwrap(),
+        saved_text
+    );
+
+    for flags in [
+        &[][..],
+        &["--max-load-increase", "0.0001"],
+        &["--max-cpu-increase-pp", "101"],
+        &["--max-ram-increase-mib", "18446744073709551615"],
+        &["--max-cpu-increase-pp", "5", "--max-cpu-increase-pp", "10"],
+    ] {
+        let invalid = check_group(dir, flags);
+        assert_eq!(invalid.status.code(), Some(1), "{flags:?}: {invalid:?}");
+        assert!(invalid.stdout.is_empty(), "{flags:?}");
+    }
+}
+
+#[test]
+fn offline_group_health_comparison_preserves_numeric_deltas_and_host_outcomes() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let mut baseline_only = group_host("ops@retired:22", "Removed", 1024, 0.5);
+    baseline_only["status"] = json!("error");
+    baseline_only["reading"] = Value::Null;
+    baseline_only["error"] = json!("Connection dropped");
+    let baseline = group_report(&[
+        group_host("ops@WEB:22", "Previous name", 2048, 0.75),
+        group_host("ops@db:22", "Old database", 1024, 0.25),
+        baseline_only,
+    ]);
+    let mut current_web = group_host("ops@web:22", "New name", 3072, 0.5);
+    current_web["pane_id"] = json!(99);
+    current_web["reading"]["cpu_percent"] = Value::Null;
+    let mut current_db = group_host("ops@db:22", "Database", 0, 0.0);
+    current_db["status"] = json!("error");
+    current_db["reading"] = Value::Null;
+    current_db["error"] = json!("Exec refused");
+    let current = group_report(&[
+        current_web,
+        current_db,
+        group_host("ops@duplicate:22", "Duplicate one", 1024, 0.25),
+        group_host("ops@DUPLICATE:22", "Duplicate two", 1024, 0.25),
+        group_host("ops@added:22", "Added", 4096, 0.5),
+    ]);
+    fs::write(dir.join("before.json"), baseline.to_string()).unwrap();
+    fs::write(dir.join("after.json"), current.to_string()).unwrap();
+
+    let output = run(
+        dir,
+        "compare-ssh-group-health",
+        &["before.json", "after.json"],
+    );
+    assert!(output.status.success(), "{:?}", output);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["kind"], "w11term-ssh-group-health-comparison");
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(
+        report["current"]["completed_at"],
+        "2026-11-01T01:00:12.000-08:00"
+    );
+    let hosts = report["hosts"].as_array().unwrap();
+    assert_eq!(hosts.len(), 5);
+    assert_eq!(hosts[0]["status"], "compared");
+    assert_eq!(hosts[0]["name"], "New name");
+    assert!(hosts[0]["cpu_delta_percent_points"].is_null());
+    assert_eq!(hosts[0]["memory_used_delta_bytes"], 1024);
+    assert_eq!(hosts[0]["load_one_minute_delta"], -0.25);
+    assert_eq!(hosts[1]["status"], "reading_unavailable");
+    assert_eq!(hosts[1]["current_error"], "Exec refused");
+    assert_eq!(hosts[2]["status"], "ambiguous_endpoint");
+    assert_eq!(hosts[2]["current_entries"], 2);
+    assert_eq!(hosts[3]["status"], "only_in_current");
+    assert_eq!(hosts[4]["status"], "only_in_baseline");
+    assert_eq!(hosts[4]["baseline_error"], "Connection dropped");
+}
+
+#[test]
+fn offline_group_health_markdown_saves_to_a_new_file_and_rejects_invalid_inputs() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let report = group_report(&[group_host("ops@web:22", "Sensitive <label>", 2048, 0.5)]);
+    fs::write(dir.join("before.json"), report.to_string()).unwrap();
+    fs::write(dir.join("after.json"), report.to_string()).unwrap();
+    let args = [
+        "before.json",
+        "after.json",
+        "--format",
+        "markdown",
+        "--output-file",
+        "report.md",
+    ];
+    let output = run(dir, "compare-ssh-group-health", &args);
+    assert!(output.status.success(), "{:?}", output);
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["ok"], true);
+    let text = fs::read_to_string(dir.join("report.md")).unwrap();
+    assert!(text.contains("# SSH group Health comparison"));
+    assert!(text.contains("## ` Sensitive <label> · ops@web:22 `"));
+    let local = DateTime::parse_from_rfc3339("2026-11-01T01:00:12.000-08:00")
+        .unwrap()
+        .with_timezone(&Local)
+        .format("%Y-%m-%d %H:%M:%S %:z")
+        .to_string();
+    assert!(text.contains(&local));
+    assert!(!run(dir, "compare-ssh-group-health", &args).status.success());
+    assert_eq!(fs::read_to_string(dir.join("report.md")).unwrap(), text);
+
+    let mut invalid = report;
+    invalid["schema_version"] = json!(42);
+    fs::write(dir.join("after.json"), invalid.to_string()).unwrap();
+    let invalid_result = run(
+        dir,
+        "compare-ssh-group-health",
+        &["before.json", "after.json", "--output-file", "invalid.json"],
+    );
+    assert!(!invalid_result.status.success());
+    assert!(
+        String::from_utf8_lossy(&invalid_result.stderr).contains("current group Health report")
+    );
+    assert!(!dir.join("invalid.json").exists());
+}
+
 fn check(directory: &Path, args: &[&str]) -> Output {
     run(directory, "check-ssh-health", args)
 }
