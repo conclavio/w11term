@@ -71,6 +71,7 @@ impl Worker {
 pub(super) enum Kind {
     Save,
     Restore,
+    BuildBookmarks,
 }
 
 impl Kind {
@@ -78,6 +79,7 @@ impl Kind {
         match self {
             Self::Save => "Saving portable SSH log timeline",
             Self::Restore => "Restoring portable SSH log timeline",
+            Self::BuildBookmarks => "Building SSH log bookmark timeline",
         }
     }
 
@@ -85,6 +87,7 @@ impl Kind {
         match self {
             Self::Save => "Cancel portable timeline save",
             Self::Restore => "Cancel portable timeline restore",
+            Self::BuildBookmarks => "Cancel bookmark timeline build",
         }
     }
 
@@ -92,6 +95,7 @@ impl Kind {
         match self {
             Self::Save => "Canceling portable timeline save…",
             Self::Restore => "Canceling portable timeline restore…",
+            Self::BuildBookmarks => "Canceling bookmark timeline build…",
         }
     }
 }
@@ -152,6 +156,14 @@ impl Job {
 
     pub(super) fn canceled(&self) -> bool {
         self.worker.state.load(Ordering::Acquire) == CANCELED
+    }
+
+    pub(super) fn canceled_label(&self) -> &'static str {
+        match self.kind {
+            Kind::Save => "Portable timeline save canceled",
+            Kind::Restore => "Portable timeline restore canceled",
+            Kind::BuildBookmarks => "Bookmark timeline build canceled",
+        }
     }
 
     pub(super) fn view(&self, cancel: Callback<()>) -> View {

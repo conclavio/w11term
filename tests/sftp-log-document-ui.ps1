@@ -23,6 +23,7 @@ $invariant = [Globalization.CultureInfo]::InvariantCulture
 $winter = '2026-01-01T00:05:00.001020300Z'
 $summer = '2026-07-01T00:05:00.001020300Z'
 $saveMatches = 'Save matches' + [char]0x2026
+$bookmarkLog = 'Bookmark highlighted log line' + [char]0x2026
 $dot = ' ' + [char]0xb7 + ' '
 $dash = [char]0x2013
 $source = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'
@@ -112,6 +113,7 @@ try {
     Wait-Log ((Shown-Time $summer) + ' ERROR [redacted] late marker')
     Expect-LogStyle
     if (Find-Element 'Copy log entry' $button) { throw 'Copy was offered before highlighting a log entry' }
+    if (Find-Element $bookmarkLog $button) { throw 'Bookmark was offered before highlighting a log entry' }
     $null = Wait-Until 'last page has 10,000 lines' { Find-Element ("Lines 9985" + [char]0x2013 + "10000 of 10000") }
     $timestampField = Wait-Until 'log timestamp field' { Find-Element 'Log timestamp' }
     $value = [System.Windows.Automation.ValuePattern]::Pattern
@@ -131,6 +133,29 @@ try {
         $copied -ceq $expectedEntry
     }
     $null = Wait-Until 'the SFTP log reports that the entry was copied' { Find-Element 'Copied log entry at line 9999' }
+
+    Click $bookmarkLog
+    $bookmarkDialog = Wait-OwnedDialog 'Save SSH log snapshot and bookmark'
+    $bookmarkName = 'Rotation incident'
+    $bookmarkPath = Join-Path $State 'bookmarked SFTP log.txt'
+    $null = Wait-Until 'name the bookmark for the selected SFTP line' {
+        [FixtureDialog]::SetEditByValue($bookmarkDialog, 'Line 9999', $bookmarkName)
+    }
+    $bookmarked = Save-LogTo $bookmarkDialog $bookmarkPath 'SSH log snapshot and bookmark' 'ssh-log-snapshot.txt'
+    $bookmarkHeader, $bookmarkBody = $bookmarked -split '\n\n', 2
+    if (!$bookmarkHeader.Contains('Captured SFTP file') -or
+        $bookmarkBody -cne [IO.File]::ReadAllText($disk, $utf8)) {
+        throw 'The bookmark save changed the original SFTP snapshot'
+    }
+    $listed = & $Cli list-ssh-log-bookmarks $bookmarkPath | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$listed.ok -or $listed.result.bookmarks.Count -ne 1 -or
+        $listed.result.bookmarks[0].line -ne 9999 -or $listed.result.bookmarks[0].label -cne $bookmarkName) {
+        throw "The bookmark save did not preserve the marked line. $($listed | ConvertTo-Json -Compress -Depth 5)"
+    }
+    $null = Wait-Until 'the SFTP viewer keeps the highlighted line after saving' {
+        (Find-Element 'Copy log entry' $button) -and
+            (Read-NativeDocumentText (Find-Element 'Log lines')) -like '*9999 *late marker*'
+    }
     Go-ToLine 5000
     $null = Wait-Until 'the exact middle line opens directly' { Find-Element 'Showing line 5000' }
     Wait-Log 'heartbeat number 5000'
@@ -322,7 +347,7 @@ try {
         $search.result.matches[1].text -cne "$summer ERROR [redacted] late marker") {
         throw 'Offline CLI search lost the original SFTP source, line number, or timestamp'
     }
-    $app = Start-Process -FilePath $Gui -ArgumentList @('--open-health-log',('"' + $snapshotPath + '"'),'--line','9999') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'offline-gui.log')
+    $app = Start-Process -FilePath $Gui -ArgumentList @('--open-health-log',('"' + $bookmarkPath + '"'),'--line','9999') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'offline-gui.log')
     $window = Wait-InputWindow
     $null = Wait-Until 'the saved SFTP log opens offline at the original line' {
         (Find-Element 'Saved SSH log snapshot') -and (Find-Element 'Captured SFTP file') -and
@@ -331,6 +356,10 @@ try {
     }
     $null = Wait-Until 'the offline control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening a saved SFTP snapshot created a terminal session' }
+    Set-NativeExpansion 'Log bookmarks' $true
+    $null = Wait-Until 'the named SFTP bookmark is visible offline' {
+        (Find-Element 'Open bookmark line 9999' $button) -and (Find-Element "${bookmarkName}${dot}Line 9999")
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {

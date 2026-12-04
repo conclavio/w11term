@@ -56,6 +56,7 @@ impl SaveKind {
     fn subject(self) -> text_export::Subject {
         match self {
             Self::Snapshot => text_export::Subject::SshLogSnapshot,
+            Self::BookmarkedSnapshot(line) => text_export::Subject::SshBookmarkedLogSnapshot(line),
             Self::Matches => text_export::Subject::SshLogMatches,
             Self::MatchContext => text_export::Subject::SshLogMatchContext,
         }
@@ -285,6 +286,12 @@ impl Document {
         }
         let search = match kind {
             SaveKind::Snapshot => None,
+            SaveKind::BookmarkedSnapshot(line) => {
+                if self.snapshot.first + self.copyable_line()? + 1 != line.get() {
+                    return None;
+                }
+                None
+            }
             SaveKind::Matches | SaveKind::MatchContext => {
                 let matches = self
                     .matches
@@ -405,7 +412,7 @@ impl TerminalApp {
             return;
         }
         let capture = match &self.health.saved {
-            Some(saved::ViewState::Log(state)) if kind != SaveKind::Snapshot => {
+            Some(saved::ViewState::Log(state)) if !kind.is_snapshot() => {
                 state.export_source().and_then(|(header, document)| {
                     document
                         .capture(visit, kind)

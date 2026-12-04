@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use std::{
     cell::OnceCell,
     io::{self, BufWriter, Write},
+    num::NonZeroUsize,
     sync::Mutex,
 };
 use w11term::{
@@ -590,20 +591,23 @@ impl Document {
             && !self.saving
             && match kind {
                 LogSaveKind::Snapshot => self.snapshot.is_some(),
+                LogSaveKind::BookmarkedSnapshot(line) => self
+                    .copyable_entry()
+                    .is_some_and(|(selected, _)| selected == line),
                 LogSaveKind::Matches | LogSaveKind::MatchContext => {
                     self.has_current_match() || (self.show_match_list && self.match_list.is_some())
                 }
             }
     }
 
-    fn copyable_entry(&self) -> Option<(usize, &str)> {
+    fn copyable_entry(&self) -> Option<(NonZeroUsize, &str)> {
         if self.working || self.following || self.show_match_list {
             return None;
         }
         let page = self.page.as_ref()?;
         let line = self.selected_line.or(page.matched)?;
         let text = page.lines.get(line.checked_sub(page.first)?)?;
-        Some((line + 1, text))
+        Some((NonZeroUsize::new(line + 1)?, text))
     }
 
     pub(super) fn copy_entry(&mut self, endpoint: &str) {
@@ -613,7 +617,7 @@ impl Document {
                 endpoint,
                 &format!("SFTP {}", self.path),
                 None,
-                number,
+                number.get(),
                 &text,
             ));
             self.view.take();
@@ -632,6 +636,7 @@ impl Document {
         self.saving = true;
         self.export_status = Some(match kind {
             LogSaveKind::Snapshot => "Saving log snapshot…".into(),
+            LogSaveKind::BookmarkedSnapshot(_) => "Saving log snapshot and bookmark…".into(),
             LogSaveKind::Matches | LogSaveKind::MatchContext => "Saving log matches…".into(),
         });
         self.view.take();
@@ -639,7 +644,7 @@ impl Document {
             endpoint,
             path: self.path.clone(),
             snapshot,
-            search: (kind != LogSaveKind::Snapshot).then(|| MatchSearch {
+            search: (!kind.is_snapshot()).then(|| MatchSearch {
                 query: self.query.clone(),
                 timestamps: self.timestamps,
                 with_context: kind == LogSaveKind::MatchContext,
@@ -668,7 +673,7 @@ impl Document {
                 let save = |kind: LogSaveKind| {
                     button(kind.label(), self.can_save(kind), Action::Save(kind))
                 };
-                let match_button = |label, glyph, enabled, action: Action| {
+                let icon_button = |label, glyph, enabled, action: Action| {
                     crate::app::title_tools::button(label)
                         .is_enabled(enabled)
                         .on_click(context.callback(move |_| dispatch(action.clone())))
@@ -803,13 +808,13 @@ impl Document {
                                     .orientation(Orientation::Horizontal)
                                     .spacing(6.0)
                                     .children((
-                                        match_button(
+                                        icon_button(
                                             "Previous match",
                                             "\u{e76b}",
                                             more_matches,
                                             Action::PreviousMatch,
                                         ),
-                                        match_button(
+                                        icon_button(
                                             "Next match",
                                             "\u{e76c}",
                                             more_matches,
@@ -873,10 +878,28 @@ impl Document {
                                     )),
                             ),
                         ]);
-                        if self.copyable_entry().is_some() {
+                        if let Some((line, _)) = self.copyable_entry() {
+                            let kind = LogSaveKind::BookmarkedSnapshot(line);
                             fields.push(KeyedView::new(
                                 "copy-entry",
-                                button("Copy log entry", true, Action::CopyEntry),
+                                StackPanel::new()
+                                    .orientation(Orientation::Horizontal)
+                                    .spacing(6.0)
+                                    .keyed_children([
+                                        KeyedView::new(
+                                            "copy",
+                                            button("Copy log entry", true, Action::CopyEntry),
+                                        ),
+                                        KeyedView::new(
+                                            "bookmark",
+                                            icon_button(
+                                                kind.label(),
+                                                "\u{e728}",
+                                                self.can_save(kind),
+                                                Action::Save(kind),
+                                            ),
+                                        ),
+                                    ]),
                             ));
                         }
                     }

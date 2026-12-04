@@ -215,14 +215,20 @@ impl State {
         ctx.spawn_background_with_rejection(
             move |_| {
                 let result = (|| -> anyhow::Result<_> {
-                    let Some(selected) = file_picker::pick(
+                    let folder = source
+                        .as_ref()
+                        .and_then(|source| source.path.parent())
+                        .map(ToOwned::to_owned);
+                    let Some(path) = file_picker::pick_paths_from_folder(
                         owner,
                         file_picker::Purpose::SshLogBookmarkFile { save: false },
+                        folder,
                     )?
-                    else {
+                    .into_iter()
+                    .next() else {
                         return Ok(None);
                     };
-                    let input = std::fs::File::open(&selected.path)?;
+                    let input = std::fs::File::open(path)?;
                     let imported =
                         Store::user()?.import(input, &digest, first..=last, source.as_ref())?;
                     Ok(Some(imported))

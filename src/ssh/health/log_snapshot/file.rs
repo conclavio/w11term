@@ -1,8 +1,9 @@
 use super::{Header, MAX_BYTES};
-use anyhow::Context;
+use anyhow::{Context, Result, ensure};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{File, OpenOptions},
-    io::BufReader,
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     os::windows::{
         fs::OpenOptionsExt,
         io::{AsRawHandle, FromRawHandle},
@@ -27,6 +28,40 @@ pub fn open_snapshot_file(path: &Path) -> anyhow::Result<(File, Header)> {
     );
     let header = Header::read(&mut BufReader::new(&file))?;
     Ok((file, header))
+}
+
+/// Hash the complete open snapshot and visit only the bytes after its header.
+pub fn scan_snapshot(
+    file: &File,
+    body_offset: u64,
+    mut check: impl FnMut() -> Result<()>,
+    mut visit: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<super::bookmarks::Digest> {
+    let end = file.metadata()?.len();
+    ensure!(body_offset <= end, "The log header extends beyond the file");
+    let mut reader = BufReader::with_capacity(64 * 1024, file.try_clone()?);
+    reader.seek(SeekFrom::Start(0))?;
+    let mut reader = reader.take(end);
+    let mut header_left = body_offset;
+    let mut digest = Sha256::new();
+    loop {
+        check()?;
+        let bytes = reader.fill_buf()?;
+        if bytes.is_empty() {
+            break;
+        }
+        digest.update(bytes);
+        let header_bytes = header_left.min(bytes.len() as u64) as usize;
+        header_left -= header_bytes as u64;
+        let body = &bytes[header_bytes..];
+        if !body.is_empty() {
+            visit(body)?;
+        }
+        let consumed = bytes.len();
+        reader.consume(consumed);
+    }
+    ensure!(reader.limit() == 0, "The log became shorter while indexing");
+    Ok(digest.finalize().into())
 }
 
 pub(in crate::ssh::health) fn open_read_only(path: &Path) -> std::io::Result<File> {

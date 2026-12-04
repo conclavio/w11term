@@ -1,3 +1,5 @@
+//! Scores ordered character matches and tracks their source ranges.
+
 use std::{cmp::Reverse, ops::Range};
 
 const WORD_START: i64 = 12;

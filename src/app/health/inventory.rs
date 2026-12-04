@@ -1044,7 +1044,7 @@ impl Browser {
                     (false, true) => "No journal entries match this severity",
                     (false, false) => log_labels.empty,
                 };
-                body.extend(log.view(log_labels.name, empty, can_save, ctx));
+                body.extend(log.view(log_labels.name, empty, can_save, true, ctx));
             }
         } else if self.listing() {
             self.listing_view(&mut body, labels, ctx);

@@ -482,10 +482,15 @@ async fn main() -> ExitCode {
         println!("{}", logs::HELP);
         println!("{}", logs::CHECK_HELP);
         println!("{}", logs::UNPACK_HELP);
+        println!("{}", logs::bookmarks::LIST_HELP);
+        println!("{}", logs::bookmarks::EXPORT_HELP);
+        println!("{}", logs::bookmarks::IMPORT_HELP);
+        println!("{}", logs::bookmarks::TIMELINE_HELP);
         println!("{}", logs::search::HELP);
         println!("{}", logs::search::BATCH_HELP);
         println!("{}", logs::search::RESUME_HELP);
         println!("{}", logs::search::RELINK_HELP);
+        println!("{}", logs::search::MARKDOWN_HELP);
         println!("{}", logs::timeline_bundle::PACK_HELP);
         println!("{}", logs::timeline_bundle::UNPACK_HELP);
         println!("{}", log_capture::SERVICE_RUNS_HELP);

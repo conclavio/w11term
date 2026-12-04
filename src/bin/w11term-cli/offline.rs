@@ -101,6 +101,13 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             logs::search::resume,
         ));
     }
+    if verb == logs::search::CORRELATE_VERB {
+        return Some(run_command(
+            args,
+            logs::search::CORRELATE_HELP,
+            logs::search::correlate,
+        ));
+    }
     if verb == logs::search::BATCH_VERB {
         return Some(run_command(
             args,
@@ -258,8 +265,16 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         ),
         logs::VERB => (logs::HELP, logs::compare_files),
         logs::UNPACK_VERB => (logs::UNPACK_HELP, logs::unpack),
+        logs::bookmarks::LIST_VERB => (logs::bookmarks::LIST_HELP, logs::bookmarks::list),
+        logs::bookmarks::EXPORT_VERB => (logs::bookmarks::EXPORT_HELP, logs::bookmarks::export),
+        logs::bookmarks::IMPORT_VERB => (logs::bookmarks::IMPORT_HELP, logs::bookmarks::import),
+        logs::bookmarks::TIMELINE_VERB => (
+            logs::bookmarks::TIMELINE_HELP,
+            logs::bookmarks::build_timeline,
+        ),
         logs::search::VERB => (logs::search::HELP, logs::search::run),
         logs::search::RELINK_VERB => (logs::search::RELINK_HELP, logs::search::relink),
+        logs::search::MARKDOWN_VERB => (logs::search::MARKDOWN_HELP, logs::search::export_markdown),
         logs::timeline_bundle::PACK_VERB => (
             logs::timeline_bundle::PACK_HELP,
             logs::timeline_bundle::pack,

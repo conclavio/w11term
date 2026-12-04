@@ -6,14 +6,17 @@ use std::{
 };
 use w11term::{
     sftp::TransferCancel,
-    ssh::health::log_snapshot::timeline_report::{Report, bundle},
+    ssh::health::log_snapshot::{
+        bookmarks::Store,
+        timeline_report::{Report, bundle},
+    },
     transcript,
 };
 
 pub(crate) const PACK_VERB: &str = "pack-ssh-log-timeline";
 pub(crate) const PACK_HELP: &str = concat!(
-    "w11term-cli pack-ssh-log-timeline REPORT --output-file BUNDLE\n",
-    "Packages a saved timeline with all of its verified source snapshots into a new .w11timelinebundle file."
+    "w11term-cli pack-ssh-log-timeline REPORT --output-file BUNDLE [--include-bookmarks]\n",
+    "Packages a saved timeline with its verified snapshots and optionally their saved bookmarks."
 );
 pub(crate) const UNPACK_VERB: &str = "unpack-ssh-log-timeline";
 pub(crate) const UNPACK_HELP: &str = concat!(
@@ -22,14 +25,21 @@ pub(crate) const UNPACK_HELP: &str = concat!(
 );
 
 pub(crate) fn pack(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let include_bookmarks = args
+        .last()
+        .is_some_and(|flag| flag == "--include-bookmarks");
+    let args = &args[..args.len() - usize::from(include_bookmarks)];
     let (report, destination) = arguments(args, "--output-file", PACK_HELP)?;
     let report = Report::open(report)?;
     let source_count = report.files.len();
+    let store = include_bookmarks.then(Store::user).transpose()?;
     transcript::save_with(&destination, false, |file| {
-        bundle::pack(
+        bundle::pack_reporting_with_bookmarks(
             &mut BufWriter::new(file),
             report,
             &TransferCancel::default(),
+            store.as_ref(),
+            |_| Ok(()),
         )
         .map_err(|error| io::Error::other(format!("{error:#}")))
     })?;

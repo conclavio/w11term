@@ -1,19 +1,34 @@
 use super::*;
-use anyhow::Context;
-use w11term::sftp::TransferCancel;
+use anyhow::{Context, Result};
+use std::{os::windows::fs::MetadataExt, path::Path};
+use w11term::{
+    sftp::TransferCancel,
+    ssh::health::log_snapshot::bookmarks::{Store, portable::Imported},
+};
+use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 pub enum Action {
     Expand(Arc<()>, bool),
     Pick(Arc<()>, usize),
-    Loaded(Arc<()>, Result<Option<Arc<Report>>, String>),
+    Import(Arc<()>, usize),
+    Finished(Arc<()>, Result<Option<Finished>, String>),
+}
+
+pub enum Finished {
+    Relinked {
+        report: Arc<Report>,
+        has_bookmarks: bool,
+    },
+    Imported(Imported),
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Relink {
+pub(super) struct Sources {
     expanded: bool,
     pending: Option<Arc<Pending>>,
     status: Option<String>,
     changed: bool,
+    bookmarks: Vec<bool>,
 }
 
 struct Pending {
@@ -29,16 +44,78 @@ impl Drop for Pending {
 }
 
 fn event(action: Action) -> Message {
-    message(super::Action::Relink(action))
+    message(super::Action::Sources(action))
 }
 
-impl Relink {
+fn has_bookmarks(report: &Report, index: usize) -> bool {
+    report.source_bookmark_path(index).is_some_and(|path| {
+        path.symlink_metadata().is_ok_and(|info| {
+            info.is_file() && info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
+        })
+    })
+}
+
+impl Sources {
+    pub(super) fn saved(report: &Report, timeline: &Path) -> Self {
+        let timeline = std::path::absolute(timeline).ok();
+        let directory = timeline.as_deref().and_then(Path::parent);
+        Self {
+            // Restored bundles put the report, snapshots, and bookmarks together.
+            // Opening a report need not query directories named by its source paths.
+            bookmarks: report
+                .files
+                .iter()
+                .enumerate()
+                .map(|(index, source)| {
+                    directory.is_some()
+                        && source.path.parent() == directory
+                        && has_bookmarks(report, index)
+                })
+                .collect(),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn busy(&self) -> bool {
         self.pending.is_some()
     }
 
     pub(super) fn changed(&self) -> bool {
         self.changed
+    }
+
+    fn can_import(&self, index: usize) -> bool {
+        self.bookmarks.get(index).copied().unwrap_or_default()
+    }
+
+    fn start(
+        &mut self,
+        index: usize,
+        status: &str,
+        work: impl FnOnce(&TransferCancel) -> Result<Option<Finished>> + Send + 'static,
+        ctx: &ComponentContext<TerminalApp>,
+    ) {
+        let ticket = Arc::new(());
+        let cancel = TransferCancel::default();
+        self.status = Some(status.into());
+        self.pending = Some(Arc::new(Pending {
+            ticket: ticket.clone(),
+            index,
+            cancel: cancel.clone(),
+        }));
+        let rejected = event(Action::Finished(
+            ticket.clone(),
+            Err("SSH log timeline source worker unavailable".into()),
+        ));
+        ctx.spawn_background_with_rejection(
+            move |_| {
+                event(Action::Finished(
+                    ticket,
+                    work(&cancel).map_err(|error| format!("{error:#}")),
+                ))
+            },
+            rejected,
+        );
     }
 
     pub(super) fn view(
@@ -79,6 +156,23 @@ impl Relink {
                 } else {
                     View::empty()
                 };
+                let import = if self.can_import(index) {
+                    let visit = visit.clone();
+                    Button::new()
+                        .style(ButtonStyle::Subtle)
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .automation_name(format!(
+                            "Import bookmarks for timeline source {}",
+                            index + 1
+                        ))
+                        .is_enabled(!self.busy())
+                        .on_click(
+                            ctx.callback(move |_| event(Action::Import(visit.clone(), index))),
+                        )
+                        .content("Import bookmarks")
+                } else {
+                    View::empty()
+                };
                 rows.push(KeyedView::new(
                     format!("source-{index}"),
                     Grid::new()
@@ -88,6 +182,7 @@ impl Relink {
                             StackPanel::new().spacing(2.0).children((
                                 caption(&label).text_wrapping(TextWrapping::Wrap),
                                 metadata,
+                                import,
                             )),
                             button,
                         )),
@@ -115,7 +210,7 @@ impl Relink {
 }
 
 impl TerminalApp {
-    pub(super) fn health_timeline_relink_action(
+    pub(super) fn health_timeline_source_action(
         &mut self,
         action: Action,
         ctx: &ComponentContext<Self>,
@@ -129,70 +224,84 @@ impl TerminalApp {
         }
         match action {
             Action::Expand(visit, expanded) if Arc::ptr_eq(&visit, &browser.visit) => {
-                browser.relink.expanded = expanded;
+                browser.sources.expanded = expanded;
             }
             Action::Pick(visit, index)
                 if Arc::ptr_eq(&visit, &browser.visit)
-                    && !browser.relink.busy()
+                    && !browser.sources.busy()
                     && browser.report.can_relink(index) =>
             {
                 let Some(owner) = self.keyboard.hwnd().map(|hwnd| hwnd.0 as usize) else {
                     return;
                 };
                 let report = browser.report.clone();
-                let ticket = Arc::new(());
-                let cancel = TransferCancel::default();
                 let previous = report.files[index].path.clone();
-                browser.relink.status = Some("Locating SSH log snapshot…".into());
-                browser.relink.pending = Some(Arc::new(Pending {
-                    ticket: ticket.clone(),
+                browser.sources.start(
                     index,
-                    cancel: cancel.clone(),
-                }));
-                let rejected = event(Action::Loaded(
-                    ticket.clone(),
-                    Err("SSH log snapshot worker unavailable".into()),
-                ));
-                ctx.spawn_background_with_rejection(
-                    move |_| {
-                        let locate = || -> anyhow::Result<_> {
-                            let picked = file_picker::pick(
-                                owner,
-                                file_picker::Purpose::RelinkLogTimelineSource(previous),
-                            )?;
-                            let Some(picked) = picked.filter(|_| !cancel.is_cancelled()) else {
-                                return Ok(None);
-                            };
-                            let report = report
-                                .relinked(index, picked.path, &cancel)
-                                .context("Could not relink SSH log snapshot")?;
-                            Ok(Some(Arc::new(report)))
+                    "Locating SSH log snapshot…",
+                    move |cancel| {
+                        let picked = file_picker::pick(
+                            owner,
+                            file_picker::Purpose::RelinkLogTimelineSource(previous),
+                        )?;
+                        let Some(picked) = picked.filter(|_| !cancel.is_cancelled()) else {
+                            return Ok(None);
                         };
-                        event(Action::Loaded(
-                            ticket,
-                            locate().map_err(|error| format!("{error:#}")),
-                        ))
+                        let report = report
+                            .relinked(index, picked.path, cancel)
+                            .context("Could not relink SSH log snapshot")?;
+                        let has_bookmarks = has_bookmarks(&report, index);
+                        Ok(Some(Finished::Relinked {
+                            report: Arc::new(report),
+                            has_bookmarks,
+                        }))
                     },
-                    rejected,
+                    ctx,
                 );
             }
-            Action::Loaded(ticket, result) => {
+            Action::Import(visit, index)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && !browser.sources.busy()
+                    && browser.sources.can_import(index) =>
+            {
+                let report = browser.report.clone();
+                browser.sources.start(
+                    index,
+                    "Importing timeline bookmarks…",
+                    move |cancel| {
+                        let imported =
+                            report.import_source_bookmarks(index, &Store::user()?, cancel)?;
+                        Ok(Some(Finished::Imported(imported)))
+                    },
+                    ctx,
+                );
+            }
+            Action::Finished(ticket, result) => {
                 let Some(pending) = browser
-                    .relink
+                    .sources
                     .pending
                     .take_if(|pending| Arc::ptr_eq(&ticket, &pending.ticket))
                 else {
                     return;
                 };
                 let index = pending.index;
-                browser.relink.status = match result {
-                    Ok(Some(report)) => {
+                browser.sources.status = match result {
+                    Ok(Some(Finished::Relinked {
+                        report,
+                        has_bookmarks,
+                    })) => {
                         let path = &report.files[index].path;
-                        browser.relink.changed |= browser.report.files[index].path != *path;
+                        browser.sources.changed |= browser.report.files[index].path != *path;
+                        browser.sources.bookmarks[index] = has_bookmarks;
                         let status = format!("SSH log snapshot linked · {}", path.display());
                         browser.report = report;
+                        browser.refresh_filter();
                         Some(status)
                     }
+                    Ok(Some(Finished::Imported(imported))) => Some(format!(
+                        "Imported {} · Already matched {} · Local labels kept {}",
+                        imported.added, imported.unchanged, imported.conflicts
+                    )),
                     Ok(None) => None,
                     Err(error) => Some(error),
                 };

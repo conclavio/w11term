@@ -404,7 +404,8 @@ impl TerminalApp {
                             origin: Origin::Search(batch),
                             first,
                             selected: None,
-                            relink: sources::Relink::default(),
+                            filter: filter::Filter::default(),
+                            sources: sources::Sources::default(),
                         }));
                     }
                     Err(error) => form.error = Some(error),

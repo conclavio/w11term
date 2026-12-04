@@ -1,19 +1,22 @@
-//! A portable timeline report followed by its verified SSH log snapshots.
+//! A portable timeline report with verified SSH log snapshots and optional bookmarks.
 use super::{MAX_REPORT_BYTES, MAX_SOURCES, Report, open_read_only};
 use crate::{
-    local_files::publish_new_directory, sftp::TransferCancel, ssh::health::log_snapshot::MAX_BYTES,
+    local_files::publish_new_directory,
+    sftp::TransferCancel,
+    ssh::health::log_snapshot::{MAX_BYTES, bookmarks},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{BufRead, BufReader, BufWriter, Read, Seek, Write},
+    io::{BufRead, BufReader, BufWriter, Cursor, Read, Seek, Write},
     path::{Path, PathBuf},
 };
 
 const MAGIC: &[u8] = b"w11term SSH log timeline bundle\n";
-const VERSION: u8 = 1;
+const ORIGINAL_VERSION: u8 = 1;
+const BOOKMARK_VERSION: u8 = 2;
 const HEADER_LIMIT: u64 = 4096;
 const HASH_BYTES: usize = 32;
 const REPORT_NAME: &str = "timeline.w11timeline";
@@ -25,12 +28,14 @@ struct Manifest {
     version: u8,
     report_bytes: u64,
     snapshots: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bookmarks: Vec<Option<u64>>,
 }
 
 impl Manifest {
     fn validate(&self) -> Result<()> {
         ensure!(
-            self.version == VERSION,
+            matches!(self.version, ORIGINAL_VERSION | BOOKMARK_VERSION),
             "Unsupported SSH log timeline bundle version"
         );
         ensure!(
@@ -47,13 +52,39 @@ impl Manifest {
                 .all(|size| (1..=MAX_BYTES).contains(size)),
             "A bundled SSH log snapshot is empty or exceeds its size limit"
         );
+        if self.version == ORIGINAL_VERSION {
+            ensure!(
+                self.bookmarks.is_empty(),
+                "The original SSH log timeline bundle format cannot contain bookmark files"
+            );
+        } else {
+            ensure!(
+                self.bookmarks.len() == self.snapshots.len()
+                    && self.bookmarks.iter().any(Option::is_some)
+                    && self
+                        .bookmarks
+                        .iter()
+                        .flatten()
+                        .all(|size| { (1..=bookmarks::portable::MAX_FILE_BYTES).contains(size) }),
+                "Invalid bookmark layout in the SSH log timeline bundle"
+            );
+        }
         Ok(())
     }
 
-    fn payload_bytes(&self) -> u64 {
+    fn record_bytes(&self) -> u64 {
         self.report_bytes
             + self.snapshots.iter().sum::<u64>()
-            + (self.snapshots.len() as u64 + 1) * HASH_BYTES as u64
+            + self.bookmarks.iter().flatten().sum::<u64>()
+    }
+
+    fn payload_bytes(&self) -> u64 {
+        let record_count = 1 + self.snapshots.len() + self.bookmarks.iter().flatten().count();
+        self.record_bytes() + record_count as u64 * HASH_BYTES as u64
+    }
+
+    fn bookmark_bytes(&self, index: usize) -> Option<u64> {
+        self.bookmarks.get(index).copied().flatten()
     }
 }
 
@@ -79,7 +110,7 @@ impl<'a> CopyProgress<'a> {
         Ok(Self {
             observe,
             copied: 0,
-            total: manifest.report_bytes + manifest.snapshots.iter().sum::<u64>(),
+            total: manifest.record_bytes(),
             percent: 0,
         })
     }
@@ -110,6 +141,15 @@ pub struct Unpacked {
     directory: PathBuf,
     pub report: PathBuf,
     sources: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bookmark_files: Vec<RestoredBookmarks>,
+}
+
+#[derive(Serialize)]
+pub struct RestoredBookmarks {
+    pub snapshot: PathBuf,
+    pub path: PathBuf,
+    pub bookmark_count: usize,
 }
 
 fn snapshot_name(index: usize) -> PathBuf {
@@ -137,24 +177,59 @@ pub fn pack(output: &mut impl Write, report: Report, cancel: &TransferCancel) ->
 
 pub fn pack_reporting(
     output: &mut impl Write,
+    report: Report,
+    cancel: &TransferCancel,
+    observe: impl FnMut(Progress) -> Result<()>,
+) -> Result<()> {
+    pack_reporting_with_bookmarks(output, report, cancel, None, observe)
+}
+
+struct CapturedSource {
+    file: File,
+    bytes: u64,
+    bookmarks: Option<Vec<u8>>,
+}
+
+pub fn pack_reporting_with_bookmarks(
+    output: &mut impl Write,
     mut report: Report,
     cancel: &TransferCancel,
+    store: Option<&bookmarks::Store>,
     mut observe: impl FnMut(Progress) -> Result<()>,
 ) -> Result<()> {
     report.validate()?;
     check_sources(&report)?;
     let mut snapshots = Vec::with_capacity(report.files.len());
-    let mut sizes = Vec::with_capacity(report.files.len());
     for (index, source) in report.files.iter().enumerate() {
         observe(Progress::Verifying {
             current: index + 1,
             total: report.files.len(),
         })?;
-        let file = report
+        let verified = report
             .verified_source(index, &source.path, cancel)
             .with_context(|| format!("Verifying timeline source index {index}"))?;
-        sizes.push(file.metadata()?.len());
-        snapshots.push(file);
+        let bookmark_file = if let Some(store) = store {
+            let digest = verified.digest(cancel)?;
+            let entries = store.open(&digest, None)?;
+            if entries.is_empty() {
+                None
+            } else {
+                ensure!(
+                    entries.keys().all(|line| verified.retained.contains(line)),
+                    "A bookmark for timeline source index {index} refers to an unavailable line"
+                );
+                let mut encoded = Vec::new();
+                bookmarks::portable::write(&mut encoded, &digest, &entries)?;
+                Some(encoded)
+            }
+        } else {
+            None
+        };
+        snapshots.push(CapturedSource {
+            bytes: verified.file.metadata()?.len(),
+            file: verified.file,
+            bookmarks: bookmark_file,
+        });
     }
 
     // The internal report refers only to the fixed names carried by the bundle.
@@ -163,11 +238,19 @@ pub fn pack_reporting(
     }
     let mut encoded = tempfile::tempfile()?;
     report.write_json(BufWriter::new(&mut encoded))?;
-    let manifest = Manifest {
-        version: VERSION,
+    let mut manifest = Manifest {
+        version: ORIGINAL_VERSION,
         report_bytes: encoded.metadata()?.len(),
-        snapshots: sizes,
+        snapshots: snapshots.iter().map(|source| source.bytes).collect(),
+        bookmarks: Vec::new(),
     };
+    if snapshots.iter().any(|source| source.bookmarks.is_some()) {
+        manifest.version = BOOKMARK_VERSION;
+        manifest.bookmarks = snapshots
+            .iter()
+            .map(|source| source.bookmarks.as_ref().map(|file| file.len() as u64))
+            .collect();
+    }
     manifest.validate()?;
     output.write_all(MAGIC)?;
     serde_json::to_writer(&mut *output, &manifest)?;
@@ -180,8 +263,24 @@ pub fn pack_reporting(
         cancel,
         &mut progress,
     )?;
-    for (file, bytes) in snapshots.iter_mut().zip(manifest.snapshots) {
-        write_record(file, output, bytes, cancel, &mut progress)?;
+    for mut source in snapshots {
+        write_record(
+            &mut source.file,
+            output,
+            source.bytes,
+            cancel,
+            &mut progress,
+        )?;
+        if let Some(bookmarks) = source.bookmarks {
+            let bytes = bookmarks.len() as u64;
+            write_record(
+                &mut Cursor::new(bookmarks),
+                output,
+                bytes,
+                cancel,
+                &mut progress,
+            )?;
+        }
     }
     ensure!(
         !cancel.is_cancelled(),
@@ -285,22 +384,40 @@ fn unpack_into(
 
     let total_sources = manifest.snapshots.len();
     let mut sources = Vec::with_capacity(total_sources);
-    for (index, bytes) in manifest.snapshots.into_iter().enumerate() {
+    let mut bookmark_files = Vec::new();
+    for (index, &bytes) in manifest.snapshots.iter().enumerate() {
         if index > 0 {
             progress.copying()?;
         }
         let name = snapshot_name(index);
         let staged_path = stage.path().join(&name);
         let mut snapshot = BufWriter::new(File::create_new(&staged_path)?);
-        read_record(&mut input, &mut snapshot, bytes, cancel, &mut progress)
+        let digest = read_record(&mut input, &mut snapshot, bytes, cancel, &mut progress)
             .with_context(|| format!("Extracting timeline source index {index}"))?;
         snapshot.flush()?;
         drop(snapshot);
         progress.verifying(index + 1, total_sources)?;
-        report
+        let verified = report
             .verified_source(index, &staged_path, cancel)
             .with_context(|| format!("Validating bundled timeline source index {index}"))?;
-        let path = destination.join(name);
+        let path = destination.join(&name);
+        if let Some(bytes) = manifest.bookmark_bytes(index) {
+            let mut encoded = Vec::with_capacity(bytes as usize);
+            read_record(&mut input, &mut encoded, bytes, cancel, &mut progress).with_context(
+                || format!("Extracting bookmarks for timeline source index {index}"),
+            )?;
+            let entries = bookmarks::portable::read(&encoded[..], &digest, verified.retained)
+                .with_context(|| {
+                    format!("Validating bookmarks for timeline source index {index}")
+                })?;
+            let name = name.with_extension("w11bookmarks");
+            File::create_new(stage.path().join(&name))?.write_all(&encoded)?;
+            bookmark_files.push(RestoredBookmarks {
+                snapshot: path.clone(),
+                path: destination.join(name),
+                bookmark_count: entries.len(),
+            });
+        }
         report.set_source_path(index, path.clone());
         sources.push(path);
     }
@@ -326,6 +443,7 @@ fn unpack_into(
         report: destination.join(REPORT_NAME),
         directory: destination,
         sources,
+        bookmark_files,
     })
 }
 
@@ -352,7 +470,7 @@ fn read_manifest(input: &mut impl BufRead, length: u64) -> Result<Manifest> {
 }
 
 fn write_record(
-    file: &mut File,
+    file: &mut (impl Read + Seek),
     output: &mut impl Write,
     bytes: u64,
     cancel: &TransferCancel,
@@ -370,7 +488,7 @@ fn read_record(
     bytes: u64,
     cancel: &TransferCancel,
     progress: &mut CopyProgress<'_>,
-) -> Result<()> {
+) -> Result<[u8; HASH_BYTES]> {
     let actual = copy_record(input, output, bytes, cancel, progress)?;
     let mut stored = [0; HASH_BYTES];
     input.read_exact(&mut stored)?;
@@ -378,7 +496,7 @@ fn read_record(
         actual == stored,
         "SSH log timeline bundle checksum does not match"
     );
-    Ok(())
+    Ok(actual)
 }
 
 fn copy_record(

@@ -126,6 +126,16 @@ public static class FixtureDialog {
         return SetFilename(dialog, path, "terminal.txt");
     }
 
+    public static bool SetEditByValue(IntPtr dialog, string current, string value) {
+        bool changed = false;
+        EnumChildWindows(dialog, (hwnd, _) => {
+            if (!IsControl(hwnd, "Edit") || EditText(hwnd) != current) return true;
+            changed = TypeFilename(dialog, hwnd, value);
+            return false;
+        }, IntPtr.Zero);
+        return changed;
+    }
+
     public static bool SetFilename(IntPtr dialog, string path, string suggestedFilename) {
         bool changed = false;
         EnumChildWindows(dialog, (hwnd, _) => {
@@ -205,6 +215,33 @@ public static class FixtureDialog {
             return !clicked;
         }, IntPtr.Zero);
         return clicked;
+    }
+
+    private static IntPtr FindNamedButton(IntPtr dialog, string label) {
+        IntPtr button = IntPtr.Zero;
+        EnumChildWindows(dialog, (hwnd, _) => {
+            if (!IsControl(hwnd, "Button") || WindowCaption(hwnd) != label) return true;
+            button = hwnd;
+            return false;
+        }, IntPtr.Zero);
+        return button;
+    }
+
+    public static int CheckButtonState(IntPtr dialog, string label) {
+        var button = FindNamedButton(dialog, label);
+        IntPtr state;
+        return button == IntPtr.Zero ||
+            SendMessageTimeout(button, 0x00F0, IntPtr.Zero, IntPtr.Zero, 2, 1000, out state) == IntPtr.Zero
+            ? -1 : state.ToInt32(); // BM_GETCHECK
+    }
+
+    public static bool SetCheckButton(IntPtr dialog, string label) {
+        var button = FindNamedButton(dialog, label);
+        IntPtr ignored;
+        // The Shell exposes custom checkboxes as HWND buttons on desktops without a UIA toggle provider.
+        return button != IntPtr.Zero &&
+            SendMessageTimeout(button, 0x00F1, (IntPtr)1, IntPtr.Zero, 2, 1000, out ignored) != IntPtr.Zero && // BM_SETCHECK
+            PostMessage(GetParent(button), 0x0111, (IntPtr)GetDlgCtrlID(button), button); // BN_CLICKED
     }
 
     public static bool ConfirmReplace(IntPtr dialog) {

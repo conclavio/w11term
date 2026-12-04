@@ -1,6 +1,5 @@
 use crate::app::log_text::{Query, TimestampFormat};
 use anyhow::{Result, ensure};
-use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Take, Write},
@@ -8,7 +7,10 @@ use std::{
     sync::Arc,
 };
 pub(super) use w11term::ssh::health::log_snapshot::text::LINE_LIMIT;
-use w11term::{sftp::TransferCancel, ssh::health::log_snapshot::text::read_line};
+use w11term::{
+    sftp::TransferCancel,
+    ssh::health::log_snapshot::{file::scan_snapshot, text::read_line},
+};
 
 const STRIDE: usize = 256;
 pub(super) const PAGE_LINES: usize = 48;
@@ -42,6 +44,14 @@ mod matches;
 pub(super) use matches::MatchLines;
 
 impl Scan {
+    fn at(start: u64) -> Self {
+        Self {
+            bytes: start,
+            line_start: start,
+            ..Self::default()
+        }
+    }
+
     fn consume(&mut self, bytes: &[u8], offsets: &mut Vec<u64>, reject_nul: bool) -> Result<()> {
         for (i, &byte) in bytes.iter().enumerate() {
             if byte == b'\n' {
@@ -89,7 +99,7 @@ fn check_cancel(cancel: &TransferCancel) -> Result<()> {
 
 impl Index {
     pub(super) fn build(source: Arc<File>, cancel: &TransferCancel) -> Result<Self> {
-        Self::build_checked(source, 0, true, None, || check_cancel(cancel))
+        Self::build_checked(source, 0, true, || check_cancel(cancel))
     }
 
     pub(super) fn build_log_range(
@@ -97,7 +107,7 @@ impl Index {
         start: u64,
         check: impl FnMut() -> Result<()>,
     ) -> Result<Self> {
-        Self::build_checked(source, start, false, None, check)
+        Self::build_checked(source, start, false, check)
     }
 
     pub(super) fn build_saved_log(
@@ -105,50 +115,43 @@ impl Index {
         start: u64,
         check: impl FnMut() -> Result<()>,
     ) -> Result<(Self, [u8; 32])> {
-        let mut digest = Sha256::new();
-        let index = Self::build_checked(source, start, false, Some(&mut digest), check)?;
-        Ok((index, digest.finalize().into()))
+        let mut offsets = vec![start];
+        let mut scan = Scan::at(start);
+        let digest = scan_snapshot(&source, start, check, |bytes| {
+            scan.consume(bytes, &mut offsets, false)
+        })?;
+        let index = Self {
+            source,
+            offsets,
+            scan,
+        };
+        Ok((index, digest))
     }
 
     fn build_checked(
         source: Arc<File>,
         start: u64,
         reject_nul: bool,
-        mut digest: Option<&mut Sha256>,
         mut check: impl FnMut() -> Result<()>,
     ) -> Result<Self> {
         let end = source.metadata()?.len();
         ensure!(start <= end, "The log header extends beyond the file");
         let mut reader = BufReader::with_capacity(64 * 1024, source.try_clone()?);
-        let scan_start = if digest.is_some() { 0 } else { start };
-        reader.seek(SeekFrom::Start(scan_start))?;
-        let mut reader = reader.take(end - scan_start);
-        let mut header_left = start - scan_start;
+        reader.seek(SeekFrom::Start(start))?;
+        let mut reader = reader.take(end - start);
         let mut offsets = vec![start];
-        let mut scan = Scan {
-            bytes: start,
-            line_start: start,
-            ..Scan::default()
-        };
+        let mut scan = Scan::at(start);
         loop {
             check()?;
             let bytes = reader.fill_buf()?;
             if bytes.is_empty() {
                 break;
             }
-            if let Some(digest) = digest.as_deref_mut() {
-                digest.update(bytes);
-            }
-            let header_bytes = header_left.min(bytes.len() as u64) as usize;
-            header_left -= header_bytes as u64;
-            scan.consume(&bytes[header_bytes..], &mut offsets, reject_nul)?;
+            scan.consume(bytes, &mut offsets, reject_nul)?;
             let consumed = bytes.len();
             reader.consume(consumed);
         }
-        ensure!(
-            header_left == 0 && scan.bytes == end,
-            "The log became shorter while indexing"
-        );
+        ensure!(scan.bytes == end, "The log became shorter while indexing");
         Ok(Self {
             source,
             offsets,
@@ -381,6 +384,7 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
     use std::io::{BufWriter, Write};
 
     #[test]

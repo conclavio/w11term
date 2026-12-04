@@ -40,7 +40,12 @@ function Save-To([IntPtr]$Dialog, [string]$Path, [string]$Default = $suggestion)
         [FixtureDialog]::SetFilename($Dialog, $Path, $Default)
     }
     $null = Wait-Until 'accept the snapshot destination' { [FixtureDialog]::ClickButton($Dialog, 1) }
+    $notice = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'text-export-status')
     Wait-Until 'the complete UTF-8 snapshot file exists' {
+        $ui = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $status = $ui.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $notice)
+        if ($status -and $status.Current.Name -like 'Could not save*') { throw $status.Current.Name }
         if ([IO.File]::Exists($Path)) { [IO.File]::ReadAllText($Path, $utf8) }
     }
 }
@@ -96,6 +101,32 @@ try {
             (Read-DisplayedHealthLog $window) -like '*3  retained event 2*'
     }
     Wait-LiveLogClose $followTrace $channel
+
+    $bookmarkButton = 'Bookmark highlighted live line' + [char]0x2026
+    $bookmarkTitle = 'Save SSH log snapshot and bookmark'
+    $bookmarkedPath = Join-Path $State 'bookmarked live capture.txt'
+    $bookmarkName = 'Container incident'
+    Click-Log $bookmarkButton
+    $dialog = Wait-OwnedDialog $bookmarkTitle
+    $null = Wait-Until 'cancel saving the live bookmark' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'the bookmark dialog closes' { !(Find-OwnedDialog $bookmarkTitle) }
+    if ([IO.File]::Exists((Join-Path $State $suggestion))) { throw 'Cancel wrote a bookmarked snapshot' }
+
+    Click-Log $bookmarkButton
+    $dialog = Wait-OwnedDialog $bookmarkTitle
+    $null = Wait-Until 'name the bookmark for the highlighted line' {
+        [FixtureDialog]::SetEditByValue($dialog, 'Line 3', $bookmarkName)
+    }
+    $bookmarked = Save-To $dialog $bookmarkedPath
+    if (!$bookmarked.Contains('retained event 2') -or !$bookmarked.Contains('arrived after the dialog opened')) {
+        throw 'The bookmarked snapshot did not capture the latest retained log'
+    }
+    $null = Wait-Until 'the saved snapshot has its bookmark and the live log stays open' {
+        $listed = & $Cli list-ssh-log-bookmarks $bookmarkedPath | ConvertFrom-Json
+        ($LASTEXITCODE -eq 0) -and $listed.ok -and $listed.result.bookmarks.Count -eq 1 -and
+            $listed.result.bookmarks[0].line -eq 3 -and $listed.result.bookmarks[0].label -ceq $bookmarkName -and
+            (Find-Element 'Showing line 3') -and (Find-Element 'Back to containers' $button)
+    }
 
     $regex = Wait-Until 'regex checkbox' {
         Find-Element 'Regex' ([System.Windows.Automation.ControlType]::CheckBox)

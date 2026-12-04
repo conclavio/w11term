@@ -4,7 +4,7 @@ use std::{
 };
 
 pub const REPORT_CONTEXT_LINES: usize = 3;
-const EXCERPT_TEXT_LIMIT: usize = 2 * 1024;
+pub(super) const EXCERPT_TEXT_LIMIT: usize = 2 * 1024;
 
 pub fn excerpt_text(text: &str, clipped: bool) -> (String, bool) {
     let shortened = clipped || text.len() > EXCERPT_TEXT_LIMIT;

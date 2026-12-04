@@ -2240,6 +2240,33 @@ Use an inclusive `--from TIME`, an exclusive `--before TIME`, or both to limit m
 
 With either bound, the per-file result includes `time_window`. Its `from` and `before` fields give the resolved bounds in Windows local time, with `null` at an open end. `lines_in_window` and `untimestamped_lines` describe the full retained capture, including any oversized lines. The match count and cursor still apply to searchable lines after the cursor within the window.
 
+#### Exchange saved SSH log bookmarks
+
+The bookmark commands work offline and share the Windows viewer's local bookmark store. Share a `.w11bookmarks` file alongside the saved log.
+
+```powershell
+w11term-cli list-ssh-log-bookmarks 'web journal.txt'
+w11term-cli export-ssh-log-bookmarks 'web journal.txt' --output-file incident.w11bookmarks
+w11term-cli import-ssh-log-bookmarks 'copied journal.txt' incident.w11bookmarks
+```
+
+Successful JSON replies include the snapshot's SHA-256 as `snapshot_sha256`. The list returns `bookmarks` with each original `line` and `label`. An empty list succeeds. Export requires at least one bookmark and returns the new file's `path` and `bookmark_count`. An existing destination is preserved.
+
+Import accepts byte-identical copies under different filenames. Its receipt reports `added`, `unchanged`, `conflicts`, and the resulting `bookmark_count`. A conflicting local label stays in place. A mismatched snapshot or bookmark outside the retained line range fails before updating the local store.
+
+#### Build a timeline from saved SSH log bookmarks
+
+In **Diagnostics → More diagnostic file actions**, choose **Build SSH log bookmark timeline…**, select up to 32 saved snapshots, and save the timeline. The CLI builds the same report offline.
+
+```powershell
+w11term-cli build-ssh-log-bookmark-timeline 'web journal.txt' 'database journal.txt' --output-file incident.w11timeline
+w11term --open-health-log-timeline incident.w11timeline
+```
+
+The report includes labels, excerpts, and original line numbers for the bookmarks that match the selected snapshots' SHA-256 fingerprints. Byte-identical copies contribute one set of bookmarks. Timestamped entries run in chronological order. Entries without a timestamp follow in source and line order. The receipt includes `path`, `bookmark_count`, `source_count`, and `untimestamped`.
+
+Choose **Open original log line** to see the entry in context. Opening or relinking a source verifies its saved fingerprint. Choose **Export → Save as Markdown…** to share the recorded bookmark entries, or **Save portable bundle…** in the same menu to share the timeline with its source snapshots.
+
 #### Search several saved SSH logs
 
 `w11term-cli search-ssh-logs SNAPSHOT... [--regex] [--match-case] [--original-timestamps] [--from TIME] [--before TIME] [--limit N] [--context N] [--timeline [--after-entry TOKEN] [--output-file PATH]] [--] TEXT` applies a single search to up to 32 saved logs offline. List the snapshot paths before the search options. In file order, the match limit and context apply separately to each capture.
@@ -2269,7 +2296,7 @@ Reports with stored search options offer **Continue SSH log search** when more h
 original source order, query, match options, time bounds, and context size. It verifies the last saved line's
 position and timestamp in the original snapshot before returning later hits. In **Timeline sources**, use
 **Locate…** to select a moved snapshot. w11term checks its SSH source, retained coverage, and the report's
-saved entries for that file. **Save relinked copy…** saves the updated locations in a separate report.
+saved entries for that file. **Export → Save relinked copy…** saves the updated locations in a separate report.
 
 Use `resume-ssh-log-timeline REPORT [--limit N] [--output-file PATH]` to continue a saved search from a script.
 It uses the same cursor and source checks as Diagnostics and defaults to 50 hits per page. Without an output
@@ -2300,7 +2327,37 @@ if ($linked.ok -and $linked.result.has_more) {
 }
 ```
 
-Choose **Save portable bundle…** or **Bundle…** in the timeline header to save a report and its original snapshots.
+Choose **Export → Save as Markdown…** in the timeline header to write a report with entry times, bookmark labels, original line numbers, and any saved context. The report identifies snapshots by filename and source number. It uses the Windows client's time zone for entry times and identifies when the saved search has more results.
+
+```powershell
+w11term-cli export-ssh-log-timeline-markdown incident.w11timeline --output-file incident.md
+```
+
+Omit `--output-file` to print Markdown to stdout. With a destination, the CLI saves a new report and returns its path in JSON.
+
+Pass `--filter QUERY` for the same matching entries and source references as the viewer's **Save matching entries as Markdown…**. Combine terms, abbreviate bookmark labels and source names, use `^` for a prefix, or exclude a term with `!`. The filter runs over every entry saved in the report. A filter with zero matches produces a valid Markdown report showing a count of zero.
+
+```powershell
+w11term-cli export-ssh-log-timeline-markdown incident.w11timeline --filter 'timeout !retry' --output-file incident-timeouts.md
+```
+
+Use `correlate-ssh-log-timeline REPORT --entry N` to check every saved source at a timestamped hit. Pass the displayed one-based entry number, including the offset in a continued report. The command verifies each source and searches its full saved capture for the earliest timestamp at or after the selected hit.
+
+```powershell
+$related = w11term-cli correlate-ssh-log-timeline 'incident.w11timeline' --entry 13 | ConvertFrom-Json
+$related.result.sources | Select-Object source, status, line, timestamp, delta_ms, text
+```
+
+`result.anchor` identifies the selected entry. `result.sources` follows the report's source order. A `matched` source includes the original line number, the timestamp, the elapsed milliseconds from the anchor, and up to 2 KiB of captured text. Timestamp fields use the Windows client's time zone. A `no_entry` source includes its latest recognized timestamp, or `null` if it has no timestamped entries. An `unavailable` source includes an error. The CLI returns exit code 1 and includes the partial results when any source is unavailable.
+
+Choose **Export SSH log source comparison as Markdown** in the comparison header to share the anchor, matched excerpts, timing offsets, and coverage. The Markdown lists source filenames, SSH endpoints, and log names. For a script, use `--format markdown`. The optional `--output-file PATH` saves either format and returns a JSON receipt, including for a partial comparison.
+
+```powershell
+w11term-cli correlate-ssh-log-timeline 'incident.w11timeline' --entry 13 --format markdown --output-file 'source-comparison.md'
+```
+
+Choose **Export → Save portable bundle…** to save a report and its original snapshots.
+Select **Include saved bookmarks** in the Save dialog to include local bookmark labels and original line numbers for the bundled snapshots.
 Open the bundle with **Open saved diagnostic…** or drop it in Diagnostics, then choose a folder. w11term creates a
 new subfolder there and opens the restored timeline. The window shows verification and copy progress. Choose
 **Cancel** before the finishing step to stop the operation and discard its temporary files.
@@ -2317,6 +2374,8 @@ w11term --open-health-log-timeline $restored.result.report
 
 The unpack receipt includes the new `result.directory`, `result.report`, and the ordered `result.sources`
 paths. Choose a new directory in an existing parent folder.
+
+Use `--include-bookmarks` after the output path to include saved bookmarks in a CLI export. Restore verifies each bookmark file against the corresponding snapshot's SHA-256 and retained lines, then writes it next to that snapshot as `snapshot-NN.w11bookmarks`. When bookmarks are included, `result.bookmark_files` lists each `snapshot`, bookmark file `path`, and `bookmark_count`. In the saved timeline, expand **Timeline sources** and choose **Import bookmarks** for a snapshot with a matching bookmark file. Import reports added bookmarks, matching labels, and local labels kept. Scripts can add the same labels with the offline import command. [Offline bookmark commands](#exchange-saved-ssh-log-bookmarks)
 
 #### SSH log comparison JSON
 

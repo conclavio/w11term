@@ -9,7 +9,7 @@ use std::{
 
 const FORMAT: &str = "w11term-ssh-log-bookmarks";
 const VERSION: u8 = 1;
-const MAX_FILE_BYTES: u64 = 256 * 1024;
+pub(in crate::ssh::health::log_snapshot) const MAX_FILE_BYTES: u64 = 256 * 1024;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -69,11 +69,23 @@ impl Store {
         retained: RangeInclusive<usize>,
         source: Option<&Source>,
     ) -> Result<Imported> {
+        self.import_checked(input, digest, retained, source, || Ok(()))
+    }
+
+    pub(in crate::ssh::health::log_snapshot) fn import_checked(
+        &self,
+        input: impl Read,
+        digest: &Digest,
+        retained: RangeInclusive<usize>,
+        source: Option<&Source>,
+        check: impl FnOnce() -> Result<()>,
+    ) -> Result<Imported> {
         let entries = read(input, digest, retained)?;
         let path = self.path(digest);
         let mut imported = Imported::default();
         let record = crate::stored_json::update(&path, "SSH log bookmarks", || {
             let mut record = self.load(&path)?;
+            check()?;
             for (line, label) in entries {
                 match record.entries.entry(line) {
                     Entry::Vacant(entry) => {
@@ -98,7 +110,11 @@ impl Store {
     }
 }
 
-fn read(input: impl Read, digest: &Digest, retained: RangeInclusive<usize>) -> Result<Entries> {
+pub(in crate::ssh::health::log_snapshot) fn read(
+    input: impl Read,
+    digest: &Digest,
+    retained: RangeInclusive<usize>,
+) -> Result<Entries> {
     let mut bytes = Vec::new();
     input.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
     ensure!(

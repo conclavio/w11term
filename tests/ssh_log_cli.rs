@@ -1,11 +1,16 @@
 use chrono::{DateTime, Local, TimeZone};
-use serde_json::Value;
+use pulldown_cmark::{Event, Parser, Tag};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     path::Path,
     process::{Command, Output},
 };
-use w11term::ssh::health::log_snapshot::{Header, archive};
+use w11term::ssh::health::log_snapshot::{
+    Header, archive,
+    bookmarks::{digest_hex, portable},
+};
 
 fn run(directory: &Path, args: &[&str]) -> Output {
     run_verb(directory, "compare-ssh-logs", args)
@@ -14,6 +19,16 @@ fn run(directory: &Path, args: &[&str]) -> Output {
 fn run_verb(directory: &Path, verb: &str, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
         .current_dir(directory)
+        .arg(verb)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn run_with_data_dir(directory: &Path, data: &str, verb: &str, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+        .current_dir(directory)
+        .env("W11TERM_DATA_DIR", directory.join(data))
         .arg(verb)
         .args(args)
         .output()
@@ -59,6 +74,643 @@ fn report(output: Output) -> Value {
         String::from_utf8_lossy(&output.stderr)
     );
     serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn exchanges_saved_log_bookmarks_offline() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let snapshot = root.join("web journal.txt");
+    write_snapshot(
+        &snapshot,
+        "1000 earlier live lines dropped\n",
+        "Startup\r\n\r\nLast retained entry",
+    );
+    fs::copy(&snapshot, root.join("moved journal.txt")).unwrap();
+    write_snapshot(
+        &root.join("changed journal.txt"),
+        "1000 earlier live lines dropped\n",
+        "Startup\r\n\r\nDifferent entry",
+    );
+    let digest = Sha256::digest(fs::read(&snapshot).unwrap()).into();
+    let sha = digest_hex(&digest);
+    let create = |name, rows: &[(usize, &str)]| {
+        let entries = rows
+            .iter()
+            .map(|&(line, label)| (line, label.to_owned()))
+            .collect();
+        portable::write(File::create(root.join(name)).unwrap(), &digest, &entries).unwrap();
+    };
+    create(
+        "initial.w11bookmarks",
+        &[
+            (1001, "Original startup"),
+            (1002, "Blank"),
+            (1003, "Final entry"),
+        ],
+    );
+    create(
+        "local.w11bookmarks",
+        &[(1001, "Local startup"), (1002, "Blank")],
+    );
+    create("out-of-range.w11bookmarks", &[(1004, "Missing")]);
+
+    let run = |store, verb, args: &[&str]| run_with_data_dir(root, store, verb, args);
+    let import = "import-ssh-log-bookmarks";
+    let export = "export-ssh-log-bookmarks";
+    let list = "list-ssh-log-bookmarks";
+    let initial = report(run(
+        "pc-a",
+        import,
+        &["web journal.txt", "initial.w11bookmarks"],
+    ));
+    assert_eq!(initial["result"]["added"], 3);
+    let export_args = ["web journal.txt", "--output-file", "handoff.w11bookmarks"];
+    let saved = report(run("pc-a", export, &export_args));
+    assert_eq!(saved["result"]["bookmark_count"], 3);
+    assert_eq!(saved["result"]["snapshot_sha256"], sha);
+    let handoff = root.join("handoff.w11bookmarks");
+    let original_export = fs::read(&handoff).unwrap();
+    assert_eq!(
+        original_export,
+        fs::read(root.join("initial.w11bookmarks")).unwrap()
+    );
+
+    let empty = report(run("pc-b", list, &["web journal.txt"]));
+    assert_eq!(empty["result"]["bookmarks"], json!([]));
+    report(run(
+        "pc-b",
+        import,
+        &["web journal.txt", "local.w11bookmarks"],
+    ));
+    let imported = report(run(
+        "pc-b",
+        import,
+        &["moved journal.txt", "handoff.w11bookmarks"],
+    ));
+    assert_eq!(imported["result"]["added"], 1);
+    assert_eq!(imported["result"]["unchanged"], 1);
+    assert_eq!(imported["result"]["conflicts"], 1);
+
+    for (input, sidecar, message) in [
+        (
+            "changed journal.txt",
+            "handoff.w11bookmarks",
+            "different SSH log snapshot",
+        ),
+        (
+            "web journal.txt",
+            "out-of-range.w11bookmarks",
+            "line 1004 is unavailable",
+        ),
+    ] {
+        let rejected = run("pc-b", import, &[input, sidecar]);
+        assert_eq!(rejected.status.code(), Some(1));
+        let error = String::from_utf8_lossy(&rejected.stderr);
+        assert!(error.contains(message), "{error}");
+    }
+    let existing = run("pc-b", export, &export_args);
+    assert_eq!(existing.status.code(), Some(1));
+    assert_eq!(fs::read(handoff).unwrap(), original_export);
+    let listed = report(run("pc-b", list, &["web journal.txt"]));
+    assert_eq!(listed["result"]["snapshot_sha256"], sha);
+    assert_eq!(
+        listed["result"]["bookmarks"],
+        json!([
+            {"line": 1001, "label": "Local startup"},
+            {"line": 1002, "label": "Blank"},
+            {"line": 1003, "label": "Final entry"}
+        ])
+    );
+}
+
+#[test]
+fn builds_an_incident_timeline_from_verified_saved_log_bookmarks() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let first = root.join("web.txt");
+    let web = format!(
+        "2026-11-01T08:11:00Z Web recovered\r\nBookmark without time\n2026-11-01T09:00:00Z {}\nUnmarked debug event",
+        "oversized message ".repeat(5000)
+    );
+    write_snapshot(&first, "40 earlier live lines dropped\n", &web);
+    write_snapshot(
+        &root.join("database.txt"),
+        "",
+        "2026-11-01T00:10:00-08:00 Database stopped\n",
+    );
+    fs::copy(&first, root.join("duplicate.txt")).unwrap();
+    let run = |verb, args: &[&str]| run_with_data_dir(root, "pc", verb, args);
+    for (snapshot, rows) in [
+        (
+            "web.txt",
+            vec![(41, "Recovery"), (42, "Follow-up"), (43, "Large entry")],
+        ),
+        ("database.txt", vec![(1, "Database stopped")]),
+    ] {
+        let digest = Sha256::digest(fs::read(root.join(snapshot)).unwrap()).into();
+        let entries = rows
+            .into_iter()
+            .map(|(line, label)| (line, label.to_owned()))
+            .collect();
+        let sidecar = format!("{snapshot}.w11bookmarks");
+        portable::write(
+            File::create(root.join(&sidecar)).unwrap(),
+            &digest,
+            &entries,
+        )
+        .unwrap();
+        report(run("import-ssh-log-bookmarks", &[snapshot, &sidecar]));
+    }
+
+    let build = "build-ssh-log-bookmark-timeline";
+    let args = [
+        "web.txt",
+        "duplicate.txt",
+        "database.txt",
+        "--output-file",
+        "incident.w11timeline",
+    ];
+    let receipt = report(run(build, &args));
+    let result = &receipt["result"];
+    assert_eq!(result["source_count"], 2);
+    assert_eq!(result["bookmark_count"], 4);
+    assert_eq!(result["untimestamped"], 1);
+    let untimed = run(
+        "correlate-ssh-log-timeline",
+        &["incident.w11timeline", "--entry", "4"],
+    );
+    assert_eq!(untimed.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&untimed.stderr).contains("no timestamp"));
+    let report_path = root.join("incident.w11timeline");
+    let original = fs::read(&report_path).unwrap();
+    let saved: Value = serde_json::from_slice(&original).unwrap();
+    let incident = &saved["result"];
+    assert_eq!(incident["format"], "w11term-ssh-log-bookmark-timeline-v1");
+    let hits = incident["timeline"].as_array().unwrap();
+    assert_eq!(
+        hits.iter()
+            .map(|hit| hit["bookmark_label"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["Database stopped", "Recovery", "Large entry", "Follow-up"]
+    );
+    assert_eq!(hits[1]["line"], 41);
+    assert_eq!(hits[2]["line"], 43);
+    assert!(hits[2]["text"].as_str().unwrap().ends_with('…'));
+    assert_eq!(hits[3]["text"], "Bookmark without time");
+    assert!(hits[3]["timestamp"].is_null());
+    assert_eq!(
+        DateTime::parse_from_rfc3339(hits[0]["timestamp"].as_str().unwrap()).unwrap(),
+        DateTime::parse_from_rfc3339("2026-11-01T08:10:00Z").unwrap()
+    );
+    assert_eq!(run(build, &args).status.code(), Some(1));
+    assert_eq!(fs::read(&report_path).unwrap(), original);
+
+    let exported = run_verb(
+        root,
+        "export-ssh-log-timeline-markdown",
+        &["incident.w11timeline"],
+    );
+    assert!(exported.status.success(), "{exported:?}");
+    let markdown = String::from_utf8(exported.stdout).unwrap();
+    assert!(markdown.starts_with("# SSH log bookmark timeline\n"));
+    assert!(markdown.contains("No timestamp · Source 1 · Line 42 · ` Follow-up `"));
+    assert!(
+        markdown.find("` Database stopped `").unwrap() < markdown.find("` Recovery `").unwrap()
+    );
+    assert!(markdown.contains("Snapshot SHA-256"));
+
+    report(run_verb(
+        root,
+        "pack-ssh-log-timeline",
+        &[
+            "incident.w11timeline",
+            "--output-file",
+            "incident.w11timelinebundle",
+        ],
+    ));
+    let restored = report(run_verb(
+        root,
+        "unpack-ssh-log-timeline",
+        &["incident.w11timelinebundle", "--output-dir", "restored"],
+    ));
+    let restored_report = restored["result"]["report"].as_str().unwrap();
+    let restored: Value = serde_json::from_slice(&fs::read(restored_report).unwrap()).unwrap();
+    assert_eq!(restored["result"]["timeline"], incident["timeline"]);
+
+    let changed = web.replace("Unmarked debug event", "Altered debug event!");
+    write_snapshot(
+        &root.join("changed.txt"),
+        "40 earlier live lines dropped\n",
+        &changed,
+    );
+    let refused = run_verb(
+        root,
+        "relink-ssh-log-timeline",
+        &[
+            "incident.w11timeline",
+            "--source",
+            "0",
+            "changed.txt",
+            "--output-file",
+            "changed.w11timeline",
+        ],
+    );
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("bookmarked timeline fingerprint"));
+    assert!(!root.join("changed.w11timeline").exists());
+
+    let missing = run_with_data_dir(
+        root,
+        "other-pc",
+        build,
+        &["web.txt", "--output-file", "empty.w11timeline"],
+    );
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no saved bookmarks"));
+    assert!(!root.join("empty.w11timeline").exists());
+}
+
+#[test]
+fn bookmark_timeline_saves_more_than_a_search_page_of_bookmarks() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let snapshot = root.join("journal.txt");
+    let lines = 256;
+    write_snapshot(&snapshot, "", &"Log entry\n".repeat(lines));
+    let digest = Sha256::digest(fs::read(&snapshot).unwrap()).into();
+    let bookmarks = (1..=lines)
+        .map(|line| (line, format!("Bookmark {line}")))
+        .collect();
+    portable::write(
+        File::create(root.join("all.w11bookmarks")).unwrap(),
+        &digest,
+        &bookmarks,
+    )
+    .unwrap();
+    report(run_with_data_dir(
+        root,
+        "pc",
+        "import-ssh-log-bookmarks",
+        &["journal.txt", "all.w11bookmarks"],
+    ));
+    report(run_with_data_dir(
+        root,
+        "pc",
+        "build-ssh-log-bookmark-timeline",
+        &["journal.txt", "--output-file", "bookmarks.w11timeline"],
+    ));
+    let result = report(run_verb(
+        root,
+        "pack-ssh-log-timeline",
+        &[
+            "bookmarks.w11timeline",
+            "--output-file",
+            "all.w11timelinebundle",
+        ],
+    ));
+    assert_eq!(result["result"]["source_count"], 1);
+    let timeline: Value =
+        serde_json::from_slice(&fs::read(root.join("bookmarks.w11timeline")).unwrap()).unwrap();
+    let hits = timeline["result"]["timeline"].as_array().unwrap();
+    assert_eq!(hits.len(), lines);
+    assert_eq!(hits.last().unwrap()["line"], lines);
+}
+
+#[test]
+fn exports_saved_timeline_markdown_with_context_after_the_sources_move() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    prepare_timeline_for_cli_resume(root);
+    let saved = root.join("initial.w11timeline");
+    let mut payload: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
+    let suspect_text = "literal `` [link](https://example.invalid) <img>\n# injected heading";
+    payload["result"]["query"] = suspect_text.into();
+    payload["result"]["timeline"][0]["text"] = suspect_text.into();
+    fs::write(&saved, serde_json::to_vec(&payload).unwrap()).unwrap();
+    fs::remove_file(root.join("first.txt")).unwrap();
+    fs::remove_file(root.join("next.txt")).unwrap();
+
+    let verb = "export-ssh-log-timeline-markdown";
+    let output = run_verb(root, verb, &["initial.w11timeline"]);
+    assert!(output.status.success(), "{output:?}");
+    let markdown = String::from_utf8(output.stdout).unwrap();
+    assert!(markdown.starts_with("# SSH log timeline\n"));
+    assert!(markdown.contains("More matching entries"));
+    assert!(markdown.contains("**Source 1** · ` first.txt `"));
+    assert!(markdown.contains("**Source 2** · ` next.txt `"));
+    assert!(!markdown.contains(root.to_string_lossy().as_ref()));
+    assert!(markdown.contains("### Source 1 · Lines 1–2"));
+    assert!(markdown.contains("Line 2 · ` 2026-11-01T08:30:00Z ERROR second `"));
+    let local_time = DateTime::parse_from_rfc3339("2026-11-01T08:30:00Z")
+        .unwrap()
+        .with_timezone(&Local)
+        .to_rfc3339();
+    assert!(markdown.contains(&format!("` {local_time} ` · Source 1 · Line 1")));
+    let events = Parser::new(&markdown).collect::<Vec<_>>();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::Code(text) if text.contains("[link](https://example.invalid) <img>\\n# injected heading")
+    )));
+    assert!(events.iter().all(|event| !matches!(
+        event,
+        Event::Html(_) | Event::InlineHtml(_) | Event::Start(Tag::Link { .. } | Tag::Image { .. })
+    )));
+
+    let args = ["initial.w11timeline", "--output-file", "handoff.md"];
+    let receipt = report(run_verb(root, verb, &args));
+    assert!(
+        receipt["result"]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("handoff.md")
+    );
+    assert_eq!(run_verb(root, verb, &args).status.code(), Some(1));
+    assert_eq!(
+        fs::read_to_string(root.join("handoff.md")).unwrap(),
+        markdown
+    );
+}
+
+#[test]
+fn filters_the_saved_timeline_in_report_order_without_opening_snapshots() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    prepare_timeline_for_cli_resume(root);
+    report(run_verb(
+        root,
+        "resume-ssh-log-timeline",
+        &[
+            "initial.w11timeline",
+            "--limit",
+            "3",
+            "--output-file",
+            "page.w11timeline",
+        ],
+    ));
+    fs::remove_file(root.join("first.txt")).unwrap();
+    fs::remove_file(root.join("next.txt")).unwrap();
+
+    let verb = "export-ssh-log-timeline-markdown";
+    let query = "^next.txt error !fourth";
+    let filtered = run_verb(root, verb, &["page.w11timeline", "--filter", query]);
+    assert!(filtered.status.success(), "{filtered:?}");
+    let markdown = String::from_utf8(filtered.stdout).unwrap();
+    assert!(markdown.contains(query));
+    assert!(markdown.contains("1 of 3 saved entries"));
+    assert!(markdown.contains("**Entry 3**"));
+    assert!(markdown.contains("**Source 2**"));
+    assert!(markdown.contains("ERROR third"));
+    assert!(!markdown.contains("**Entry 2**"));
+    assert!(!markdown.contains("**Entry 4**"));
+    assert!(!markdown.contains("first.txt"));
+    assert!(!markdown.contains("## Saved context"));
+
+    let receipt = report(run_verb(
+        root,
+        verb,
+        &[
+            "page.w11timeline",
+            "--output-file",
+            "filtered.md",
+            "--filter",
+            query,
+        ],
+    ));
+    assert_eq!(receipt["ok"], true);
+    assert_eq!(
+        fs::read_to_string(root.join("filtered.md")).unwrap(),
+        markdown
+    );
+
+    let empty = run_verb(root, verb, &["page.w11timeline", "--filter", "absent"]);
+    assert!(empty.status.success(), "{empty:?}");
+    let empty = String::from_utf8(empty.stdout).unwrap();
+    assert!(empty.contains("0 of 3 saved entries"));
+    assert!(empty.contains("No entries match this filter."));
+    assert!(!empty.contains("**Entry"));
+
+    for flags in [
+        &["--filter"][..],
+        &["--filter", " "],
+        &["--filter", "--output-file", "invalid.md"],
+        &["--filter", "first", "--filter", "second"],
+    ] {
+        let mut args = vec!["page.w11timeline"];
+        args.extend_from_slice(flags);
+        let invalid = run_verb(root, verb, &args);
+        assert_eq!(invalid.status.code(), Some(1), "{invalid:?}");
+        assert!(String::from_utf8_lossy(&invalid.stderr).contains("--filter"));
+    }
+    assert!(!root.join("invalid.md").exists());
+}
+
+#[test]
+fn correlates_a_continued_timeline_entry_across_all_sources() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let anchor = concat!(
+        "2026-11-01T08:00:00Z ANCHOR warmup\n",
+        "2026-11-01T08:30:00.250Z ANCHOR incident [report](https://example.invalid) <b>\n",
+    );
+    write_snapshot(&root.join("anchor.txt"), "", anchor);
+    write_snapshot(
+        &root.join("nearby.txt"),
+        "40 earlier live lines dropped\n",
+        &format!(
+            concat!(
+                "2026-11-01T01:30:00.250-08:00 repeated hour\n",
+                "2026-11-01T01:30:00.200-07:00 too early\n",
+                "2026-11-01T01:30:00.750-07:00 nearby {}\n",
+                "2026-11-01T01:30:00.750-07:00 duplicate timestamp\n",
+            ),
+            "雪".repeat(1000)
+        ),
+    );
+    write_snapshot(
+        &root.join("early.txt"),
+        "",
+        "2026-11-01T08:29:00Z prior record\n",
+    );
+    write_snapshot(&root.join("untimed.txt"), "", "plain message\n");
+    write_snapshot(
+        &root.join("optional.txt"),
+        "",
+        "2026-11-01T08:31:00Z optional record\n",
+    );
+    report(run_verb(
+        root,
+        "search-ssh-logs",
+        &[
+            "anchor.txt",
+            "nearby.txt",
+            "early.txt",
+            "untimed.txt",
+            "optional.txt",
+            "--timeline",
+            "--limit",
+            "1",
+            "--output-file",
+            "initial.w11timeline",
+            "ANCHOR",
+        ],
+    ));
+    report(run_verb(
+        root,
+        "resume-ssh-log-timeline",
+        &[
+            "initial.w11timeline",
+            "--output-file",
+            "continued.w11timeline",
+        ],
+    ));
+
+    let correlate = |entry| {
+        run_verb(
+            root,
+            "correlate-ssh-log-timeline",
+            &["continued.w11timeline", "--entry", entry],
+        )
+    };
+    let reply = report(correlate("2"));
+    let result = &reply["result"];
+    let local_stamp = |time| {
+        DateTime::parse_from_rfc3339(time)
+            .unwrap()
+            .with_timezone(&Local)
+            .to_rfc3339()
+    };
+    assert_eq!(result["anchor"]["entry"], 2);
+    assert_eq!(result["anchor"]["line"], 2);
+    assert_eq!(
+        result["anchor"]["timestamp"],
+        local_stamp("2026-11-01T08:30:00.250Z")
+    );
+    let sources = result["sources"].as_array().unwrap();
+    assert_eq!(sources.len(), 5);
+    assert_eq!(sources[0]["status"], "matched");
+    assert_eq!(sources[0]["delta_ms"], 0);
+    assert_eq!(sources[1]["file_index"], 1);
+    assert_eq!(sources[1]["line"], 43);
+    assert_eq!(
+        sources[1]["timestamp"],
+        local_stamp("2026-11-01T08:30:00.750Z")
+    );
+    assert_eq!(sources[1]["delta_ms"], 500);
+    assert_eq!(sources[1]["shortened"], true);
+    let excerpt = sources[1]["text"].as_str().unwrap();
+    assert!(excerpt.starts_with("2026-11-01T01:30:00.750-07:00 nearby "));
+    assert!(excerpt.ends_with('…') && excerpt.len() <= 2048);
+    assert_eq!(sources[2]["status"], "no_entry");
+    assert_eq!(
+        sources[2]["latest_timestamp"],
+        local_stamp("2026-11-01T08:29:00Z")
+    );
+    assert_eq!(sources[3]["status"], "no_entry");
+    assert!(sources[3]["latest_timestamp"].is_null());
+    assert_eq!(sources[4]["status"], "matched");
+
+    let markdown = run_verb(
+        root,
+        "correlate-ssh-log-timeline",
+        &[
+            "continued.w11timeline",
+            "--entry",
+            "2",
+            "--format",
+            "markdown",
+        ],
+    );
+    assert!(markdown.status.success(), "{markdown:?}");
+    let markdown = String::from_utf8(markdown.stdout).unwrap();
+    assert!(markdown.starts_with("# SSH log source comparison\n"));
+    assert!(markdown.contains("**Timeline entry 2**"));
+    assert!(markdown.contains("### Source 2 · ` nearby.txt `"));
+    assert!(markdown.contains("Line 43"));
+    assert!(markdown.contains("+500 ms"));
+    assert!(markdown.contains("shortened excerpt"));
+    assert!(markdown.contains("Latest captured time"));
+    assert!(markdown.contains("No timestamped entries"));
+    assert!(!markdown.contains(root.to_string_lossy().as_ref()));
+    let events = Parser::new(&markdown).collect::<Vec<_>>();
+    assert!(events.iter().any(|event| matches!(event, Event::Code(text) if text.contains("[report](https://example.invalid) <b>"))));
+    assert!(events.iter().all(|event| !matches!(
+        event,
+        Event::Html(_) | Event::InlineHtml(_) | Event::Start(Tag::Link { .. })
+    )));
+
+    let saved_json = report(run_verb(
+        root,
+        "correlate-ssh-log-timeline",
+        &[
+            "continued.w11timeline",
+            "--entry",
+            "2",
+            "--output-file",
+            "handoff.json",
+        ],
+    ));
+    assert!(
+        saved_json["result"]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("handoff.json")
+    );
+    let json_content: Value =
+        serde_json::from_slice(&fs::read(root.join("handoff.json")).unwrap()).unwrap();
+    assert_eq!(json_content, reply);
+
+    let invalid = correlate("1");
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("not in this saved report"));
+    fs::remove_file(root.join("optional.txt")).unwrap();
+    write_snapshot(
+        &root.join("anchor.txt"),
+        "",
+        &anchor.replace("ANCHOR incident", "changed incident"),
+    );
+    let partial = correlate("2");
+    assert_eq!(partial.status.code(), Some(1), "{partial:?}");
+    let partial: Value = serde_json::from_slice(&partial.stdout).unwrap();
+    assert_eq!(partial["ok"], false);
+    let sources = partial["result"]["sources"].as_array().unwrap();
+    assert_eq!(sources[0]["status"], "unavailable");
+    assert!(
+        sources[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("saved entry at line 2")
+    );
+    assert_eq!(sources[1]["line"], 43);
+    assert_eq!(sources[4]["status"], "unavailable");
+
+    let args = [
+        "continued.w11timeline",
+        "--entry",
+        "2",
+        "--format",
+        "markdown",
+        "--output-file",
+        "partial.md",
+    ];
+    let saved = run_verb(root, "correlate-ssh-log-timeline", &args);
+    assert_eq!(saved.status.code(), Some(1), "{saved:?}");
+    let receipt: Value = serde_json::from_slice(&saved.stdout).unwrap();
+    assert_eq!(receipt["ok"], false);
+    assert!(
+        receipt["result"]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("partial.md")
+    );
+    let saved = fs::read_to_string(root.join("partial.md")).unwrap();
+    assert_eq!(saved.matches("Source unavailable").count(), 2);
+    assert!(saved.contains("Line 43"));
+    assert!(!saved.contains(root.to_string_lossy().as_ref()));
+    let duplicate = run_verb(root, "correlate-ssh-log-timeline", &args);
+    assert_eq!(duplicate.status.code(), Some(1));
+    assert!(duplicate.stdout.is_empty());
+    assert_eq!(fs::read_to_string(root.join("partial.md")).unwrap(), saved);
 }
 
 #[test]
@@ -1478,6 +2130,124 @@ fn portable_timeline_restores_snapshot_bytes_and_resumes_in_a_new_directory() {
 
     assert_eq!(unpack().status.code(), Some(1));
     assert_eq!(fs::read(timeline).unwrap(), restored_json);
+}
+
+#[test]
+fn portable_timeline_includes_only_requested_and_verified_bookmark_files() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    prepare_timeline_for_cli_resume(root);
+    let source = root.join("first.txt");
+    let digest = Sha256::digest(fs::read(source).unwrap()).into();
+    let mut expected = Vec::new();
+    portable::write(
+        &mut expected,
+        &digest,
+        &[(2, "Review second event".into())].into(),
+    )
+    .unwrap();
+    fs::write(root.join("marks.w11bookmarks"), &expected).unwrap();
+    let send = |verb, args: &[&str]| run_with_data_dir(root, "sender", verb, args);
+    let receive = |verb, args: &[&str]| run_with_data_dir(root, "recipient", verb, args);
+    report(send(
+        "import-ssh-log-bookmarks",
+        &["first.txt", "marks.w11bookmarks"],
+    ));
+
+    for (name, destination, include) in [
+        ("plain.w11timelinebundle", "plain", false),
+        ("marked.w11timelinebundle", "with marks", true),
+    ] {
+        let mut args = vec!["initial.w11timeline", "--output-file", name];
+        if include {
+            args.push("--include-bookmarks");
+        }
+        report(send("pack-ssh-log-timeline", &args));
+        let archive = fs::read(root.join(name)).unwrap();
+        let manifest: Value =
+            serde_json::from_slice(archive.split(|&byte| byte == b'\n').nth(1).unwrap()).unwrap();
+        let restored = report(receive(
+            "unpack-ssh-log-timeline",
+            &[name, "--output-dir", destination],
+        ));
+        let result = &restored["result"];
+        let first = root.join(destination).join("snapshot-01.w11bookmarks");
+        assert!(
+            !root
+                .join(destination)
+                .join("snapshot-02.w11bookmarks")
+                .exists()
+        );
+        if include {
+            assert_eq!(manifest["version"], 2);
+            assert_eq!(fs::read(first).unwrap(), expected);
+            assert_eq!(
+                result["bookmark_files"],
+                json!([{
+                    "snapshot": result["sources"][0],
+                    "path": root.join(destination).join("snapshot-01.w11bookmarks"),
+                    "bookmark_count": 1
+                }])
+            );
+        } else {
+            assert_eq!(manifest["version"], 1);
+            assert!(manifest.get("bookmarks").is_none());
+            assert!(!first.exists());
+            assert!(result.get("bookmark_files").is_none());
+        }
+    }
+
+    let snapshot = "with marks/snapshot-01.txt";
+    let sidecar = "with marks/snapshot-01.w11bookmarks";
+    let listed = report(receive("list-ssh-log-bookmarks", &[snapshot]));
+    assert_eq!(listed["result"]["bookmarks"], json!([]));
+    let imported = report(receive("import-ssh-log-bookmarks", &[snapshot, sidecar]));
+    assert_eq!(imported["result"]["added"], 1);
+    let listed = report(receive("list-ssh-log-bookmarks", &[snapshot]));
+    assert_eq!(
+        listed["result"]["bookmarks"],
+        json!([{"line": 2, "label": "Review second event"}])
+    );
+
+    // Recompute the record checksum to exercise content verification after the checksum passes.
+    let marked = fs::read(root.join("marked.w11timelinebundle")).unwrap();
+    let offset = marked
+        .windows(expected.len())
+        .position(|bytes| bytes == expected)
+        .unwrap();
+    let end = offset + expected.len();
+    let hash_end = end + digest.len();
+    for (pattern, replacement, reason) in [
+        (
+            digest_hex(&digest),
+            "0".repeat(64),
+            "different SSH log snapshot",
+        ),
+        (
+            r#""line": 2"#.into(),
+            r#""line": 9"#.into(),
+            "line 9 is unavailable",
+        ),
+    ] {
+        let mut forged = marked.clone();
+        let position = expected
+            .windows(pattern.len())
+            .position(|bytes| bytes == pattern.as_bytes())
+            .unwrap();
+        forged[offset + position..offset + position + pattern.len()]
+            .copy_from_slice(replacement.as_bytes());
+        let checksum = Sha256::digest(&forged[offset..end]);
+        forged[end..hash_end].copy_from_slice(&checksum);
+        fs::write(root.join("forged.w11timelinebundle"), forged).unwrap();
+        let rejected = receive(
+            "unpack-ssh-log-timeline",
+            &["forged.w11timelinebundle", "--output-dir", "rejected"],
+        );
+        assert_eq!(rejected.status.code(), Some(1));
+        let error = String::from_utf8_lossy(&rejected.stderr);
+        assert!(error.contains(reason), "{error}");
+        assert!(!root.join("rejected").exists());
+    }
 }
 
 #[test]

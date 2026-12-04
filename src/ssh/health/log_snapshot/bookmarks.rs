@@ -11,7 +11,7 @@ use std::{
 pub type Digest = [u8; 32];
 pub type Entries = BTreeMap<usize, String>;
 pub const LABEL_LIMIT: usize = 120;
-const MAX_BOOKMARKS: usize = 256;
+pub(super) const MAX_BOOKMARKS: usize = 256;
 const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_SOURCE_CHARS: usize = 1024;
 
@@ -27,10 +27,14 @@ pub struct Source {
 
 impl Source {
     pub fn snapshot(path: PathBuf, header: &super::Header) -> Self {
+        Self::new(path, &header.endpoint, &header.source)
+    }
+
+    pub(super) fn new(path: PathBuf, endpoint: &str, name: &str) -> Self {
         Self {
             path: std::path::absolute(&path).unwrap_or(path),
-            endpoint: header.endpoint.chars().take(MAX_SOURCE_CHARS).collect(),
-            name: header.source.chars().take(MAX_SOURCE_CHARS).collect(),
+            endpoint: endpoint.chars().take(MAX_SOURCE_CHARS).collect(),
+            name: name.chars().take(MAX_SOURCE_CHARS).collect(),
         }
     }
 
@@ -234,7 +238,10 @@ pub fn digest_hex(digest: &Digest) -> String {
 }
 
 fn filename_digest(name: &str) -> Option<Digest> {
-    let hex = name.strip_suffix(".json")?;
+    parse_digest(name.strip_suffix(".json")?)
+}
+
+pub(super) fn parse_digest(hex: &str) -> Option<Digest> {
     if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
@@ -246,7 +253,7 @@ fn filename_digest(name: &str) -> Option<Digest> {
     Some(digest)
 }
 
-fn valid_label(label: &str) -> bool {
+pub fn valid_label(label: &str) -> bool {
     !label.is_empty()
         && !label.chars().any(char::is_control)
         && label.chars().nth(LABEL_LIMIT).is_none()

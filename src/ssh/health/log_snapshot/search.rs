@@ -1,4 +1,5 @@
 use super::{
+    Header,
     context::excerpt_text,
     file::open_snapshot_file,
     text::{LINE_LIMIT, TimestampFormat, leading_timestamp, log_line, read_line},
@@ -15,6 +16,7 @@ use std::{
     path::Path,
 };
 
+pub mod bookmarked;
 pub mod timeline;
 
 #[derive(Clone, Copy, Default)]
@@ -46,7 +48,7 @@ impl TimeWindow {
     }
 }
 
-fn local_time(instant: DateTime<Utc>) -> String {
+pub(super) fn local_time(instant: DateTime<Utc>) -> String {
     instant.with_timezone(&Local).to_rfc3339()
 }
 
@@ -87,6 +89,7 @@ pub struct Entry<'a> {
     pub line: usize,
     instant: Option<DateTime<Utc>>,
     pub bytes: &'a [u8],
+    shortened: bool,
 }
 
 impl SnapshotScan {
@@ -98,6 +101,16 @@ impl SnapshotScan {
     ) -> Result<Self> {
         ensure!(!cancel.is_cancelled(), "SSH log search canceled");
         let (file, header) = open_snapshot_file(path)?;
+        Self::from_snapshot(file, header, window, timestamp_required, cancel)
+    }
+
+    fn from_snapshot(
+        file: File,
+        header: Header,
+        window: TimeWindow,
+        timestamp_required: bool,
+        cancel: &TransferCancel,
+    ) -> Result<Self> {
         let mut reader = BufReader::with_capacity(LINE_LIMIT, file);
         reader.seek(SeekFrom::Start(header.body_offset))?;
         Ok(Self {
@@ -124,6 +137,10 @@ impl SnapshotScan {
     }
 
     pub fn next_entry(&mut self) -> Result<Option<Entry<'_>>> {
+        self.next_record(false)
+    }
+
+    fn next_record(&mut self, include_oversized: bool) -> Result<Option<Entry<'_>>> {
         let SnapshotInput { reader, cancel, .. } = &mut self.input;
         while !reader.fill_buf()?.is_empty() {
             self.coverage.retained_lines += 1;
@@ -147,11 +164,12 @@ impl SnapshotScan {
             } else {
                 None
             };
-            if !oversized {
+            if !oversized || include_oversized {
                 return Ok(Some(Entry {
                     line,
                     instant,
                     bytes: &self.bytes,
+                    shortened: oversized,
                 }));
             }
         }

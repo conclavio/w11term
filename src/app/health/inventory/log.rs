@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::log_text::{self, Query, TimestampFormat};
 use chrono::{DateTime, Utc};
-use std::{borrow::Cow, cell::OnceCell, path::Path};
+use std::{borrow::Cow, cell::OnceCell, num::NonZeroUsize, path::Path};
 use w11term::sftp::TransferCancel;
 use w11term::ssh::health::LogFollowState;
 
@@ -832,6 +832,7 @@ impl Document {
         name: &str,
         empty: &str,
         save_allowed: bool,
+        live: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let dispatch = || {
@@ -1049,11 +1050,22 @@ impl Document {
                 caption(&format!("Showing line {}", self.snapshot.first + line + 1)),
             ));
         }
-        if self.copyable_line().is_some() {
+        if let Some(line) = self.copyable_line() {
             let mut row = vec![KeyedView::new(
                 "copy",
                 button("Copy log entry", true, Action::CopyEntry),
             )];
+            if live && let Some(line) = NonZeroUsize::new(self.snapshot.first + line + 1) {
+                row.push(KeyedView::new(
+                    "bookmark",
+                    page_button(
+                        "Bookmark highlighted live line…",
+                        "\u{e728}",
+                        save_allowed,
+                        Action::Save(SaveKind::BookmarkedSnapshot(line)),
+                    ),
+                ));
+            }
             if let Some(status) = &self.copy_status {
                 row.push(KeyedView::new("status", caption(status)));
             }
