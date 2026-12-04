@@ -493,6 +493,7 @@ async fn main() -> ExitCode {
         println!("{}", health::process_storage_history::HELP);
         println!("{}", sftp_folder_capture::HELP);
         println!("{}", sftp_folder_capture::SAVE_SETTINGS_HELP);
+        println!("{}", sftp_folder_capture::VERIFY_SETTINGS_HELP);
         println!("{}", deployment_evidence::SUMMARY_HELP);
         println!("{}", deployment_evidence::EXTRACT_HELP);
         println!("{}", deployment_evidence::EXTRACT_RUN_HELP);

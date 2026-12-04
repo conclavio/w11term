@@ -9,6 +9,9 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
+mod verify;
+pub use verify::{DeploymentSettingsSourceIssue, DeploymentSettingsVerification};
+
 const FORMAT: &str = "w11term-sftp-deployment-settings";
 const VERSION_BASE: u8 = 1;
 const VERSION_UNPINNED_EVIDENCE: u8 = 2;

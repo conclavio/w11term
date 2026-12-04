@@ -371,6 +371,27 @@ try {
         $savedComparison.options.earlier_evidence.sha256 -cne $archiveHash) {
         throw 'The native settings should record the earlier ZIP as a relative path and an exact SHA-256'
     }
+    $preflight = & $Cli verify-sftp-deployment-settings $guiComparisonSettings | ConvertFrom-Json
+    $localCheck = $preflight.result.check
+    if ($LASTEXITCODE -ne 0 -or !$preflight.ok -or !$localCheck.ready -or
+        $localCheck.baseline.archive_sha256 -cne $guiSummary.reference.archive_sha256 -or
+        $localCheck.earlier_comparison.baseline_match -cne 'same' -or
+        $localCheck.earlier_comparison.policy_match -cne 'same' -or
+        $localCheck.earlier_comparison.eligible_reports -ne 2) {
+        throw 'The exported settings should verify with the same deployment inputs before connecting'
+    }
+    $otherPolicy = Join-Path $State 'revised fleet policy.json'
+    $otherSettings = Join-Path $State 'revised fleet settings.json'
+    $revised = [IO.File]::ReadAllText($policy) | ConvertFrom-Json
+    $revised.criteria.max_changed_paths += 1
+    [IO.File]::WriteAllText($otherPolicy, ($revised | ConvertTo-Json -Depth 10))
+    $savedComparison.options.policy_file = [IO.Path]::GetFileName($otherPolicy)
+    [IO.File]::WriteAllText($otherSettings, ($savedComparison | ConvertTo-Json -Depth 10))
+    $incompatible = & $Cli verify-sftp-deployment-settings $otherSettings | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$incompatible.ok -or $incompatible.result.check.ready -or
+        $incompatible.result.check.earlier_comparison.policy_match -cne 'different') {
+        throw 'Preflight should flag a changed policy before submitting a comparison'
+    }
     $savedCompareArgs = @('check-sftp-deployments','--settings',$guiComparisonSettings) + $argsForGroup
     $sameLive = & $Cli --pid $app.Id @savedCompareArgs --require-no-regressions | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or !$sameLive.ok -or $sameLive.result.status -cne 'exceeded' -or

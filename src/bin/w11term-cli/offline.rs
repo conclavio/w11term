@@ -67,6 +67,13 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             sftp_folder_check::check,
         ));
     }
+    if verb == sftp_folder_capture::VERIFY_SETTINGS_VERB {
+        return Some(run_command(
+            args,
+            sftp_folder_capture::VERIFY_SETTINGS_HELP,
+            sftp_folder_capture::verify_settings,
+        ));
+    }
     if verb == triage::CHECK_VERB {
         return Some(run_command(args, triage::CHECK_HELP, triage::check_files));
     }

@@ -1436,6 +1436,10 @@ Select an earlier ZIP before **Save settings…**, or pass `--compare-with EARLI
 
 Version 1 covers plain checks. Existing version 2 settings still load by path and gain a SHA-256 when saved again. Use `check-sftp-deployments` with comparison settings, including for a single pane. `--compare-with` on the check selects an earlier ZIP for that invocation. Add `--require-no-regressions` when the comparison should determine the exit code. Keep referenced files with the settings file when moving a review that uses relative paths.
 
+Run `w11term-cli verify-sftp-deployment-settings .\rollout-settings.json` to check the saved setup offline. The command resolves the paths, validates the baseline and policy, verifies any earlier ZIP and its SHA-256 pin when present, and reports policy source conflicts or required digests missing from the baseline. For a comparison, it checks the baseline archive and policy criteria against the earlier run and counts unambiguous reports with a conclusive outcome for the selected folder and any host specified by the policy.
+
+The JSON reply includes the resolved options and `result.check`. Exit 0 means the local checks passed, exit 2 reports findings with `result.check.ready: false`, and exit 1 means a file could not be read or verified. The live check still verifies the selected SSH hosts, folder contents, and whether the earlier reports cover the whole roster.
+
 ### Share deployment batch evidence
 
 Use `--evidence-bundle ZIP` on `check-sftp-deployments` to save the batch as one portable ZIP. The manifest records the ordered outcomes, including panes that could not be checked. The archive contains the original comparison report for each captured pane. The destination must be new. Choose either `--evidence-bundle` or `--report-directory` for a run.

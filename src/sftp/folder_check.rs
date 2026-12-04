@@ -87,6 +87,23 @@ pub struct SourceIssue<'a> {
     pub recorded: Option<String>,
 }
 
+impl<'a> SourceIssue<'a> {
+    pub(super) fn check(
+        side: &'static str,
+        field: &'static str,
+        expected: Option<&'a str>,
+        recorded: Option<&str>,
+    ) -> Option<Self> {
+        let expected = expected?;
+        (Some(expected) != recorded).then(|| Self {
+            side,
+            field,
+            expected,
+            recorded: recorded.map(str::to_owned),
+        })
+    }
+}
+
 #[derive(Serialize)]
 pub struct CheckResult<'a> {
     format: &'static str,
@@ -334,16 +351,7 @@ fn check_sources<'a>(
                 observed.ssh_destination.as_deref(),
             ),
         ] {
-            if let Some(expected) = expected
-                && Some(expected) != recorded
-            {
-                issues.push(SourceIssue {
-                    side,
-                    field,
-                    expected,
-                    recorded: recorded.map(str::to_owned),
-                });
-            }
+            issues.extend(SourceIssue::check(side, field, expected, recorded));
         }
     }
     issues

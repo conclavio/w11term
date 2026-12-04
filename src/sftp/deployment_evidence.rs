@@ -1,7 +1,7 @@
 //! Portable evidence for a completed batch of SSH deployment checks.
 
 use super::{
-    DEPLOYMENT_TARGET_LIMIT, FolderComparisonReport, TransferCancel,
+    DEPLOYMENT_TARGET_LIMIT, FolderComparisonReport, FolderInventory, TransferCancel,
     folder_check::{Criteria, Status, evaluate},
     folder_comparison::REPORT_LIMIT,
     text_preview::read_local_bytes,
@@ -53,6 +53,24 @@ pub struct Reference {
     saved_unix_seconds: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     archive_sha256: Option<String>,
+}
+
+impl Reference {
+    pub(super) fn from_saved_inventory(
+        inventory: &FolderInventory,
+        archive_sha256: String,
+    ) -> Result<Self> {
+        let source = inventory
+            .saved_source
+            .as_ref()
+            .context("Missing saved folder source")?;
+        Ok(Self {
+            path: inventory.root.clone(),
+            ssh_destination: source.endpoint.clone(),
+            saved_unix_seconds: source.saved_unix_seconds,
+            archive_sha256: Some(archive_sha256),
+        })
+    }
 }
 
 #[derive(Deserialize, Serialize)]

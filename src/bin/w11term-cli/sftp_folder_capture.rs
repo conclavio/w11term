@@ -5,10 +5,14 @@ use std::{
     io::Write,
     num::NonZeroU64,
     path::{self, PathBuf},
+    process::ExitCode,
 };
 use w11term::{
     control::{Request, SftpFolderReference, SftpFolderSelection, SftpRosterSelection},
-    sftp::{DEFAULT_TIMEOUT, DeploymentCheckSettings, deployment_evidence::EarlierEvidence},
+    sftp::{
+        DEFAULT_TIMEOUT, DeploymentCheckSettings, TransferCancel,
+        deployment_evidence::EarlierEvidence,
+    },
 };
 
 pub(super) const VERB: &str = "compare-sftp-folders";
@@ -20,6 +24,9 @@ pub(super) const SAVE_SETTINGS_HELP: &str = concat!(
     "w11term-cli save-sftp-deployment-settings --reference-file PATH --policy PATH ",
     "--current-root REMOTE [--timeout SECONDS] [--compare-with EARLIER_ZIP] --output-file PATH"
 );
+pub(super) const VERIFY_SETTINGS_VERB: &str = "verify-sftp-deployment-settings";
+pub(super) const VERIFY_SETTINGS_HELP: &str =
+    "w11term-cli verify-sftp-deployment-settings SETTINGS_JSON";
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] save-sftp-folder-reference --pane ID --root REMOTE --output-file PATH ",
     "[--connection-generation N] [--verify-sha256 RELATIVE]... [--timeout SECONDS]\n",
@@ -249,6 +256,25 @@ pub(super) fn save_settings(args: &[String], stdout: &mut dyn Write) -> Result<(
     serde_json::to_writer_pretty(&mut *stdout, &serde_json::json!({ "file": output }))?;
     writeln!(stdout)?;
     Ok(())
+}
+
+pub(super) fn verify_settings(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
+    let [settings_path] = args else {
+        bail!("{VERIFY_SETTINGS_HELP}");
+    };
+    let file = path::absolute(settings_path)?;
+    let settings = DeploymentCheckSettings::load(&file)?;
+    let verification = settings.verify(&TransferCancel::default())?;
+    let exit = if verification.ready {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    };
+    super::offline::write_reply(
+        stdout,
+        serde_json::json!({ "file": file, "options": settings, "check": verification }),
+    )?;
+    Ok(exit)
 }
 
 fn check_settings(
