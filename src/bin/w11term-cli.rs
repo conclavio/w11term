@@ -200,7 +200,10 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 );
                 return Ok(Invocation::new(pid, diagnostics::parse(args)?));
             }
-            local_forwards::LIST | local_forwards::START | local_forwards::STOP
+            local_forwards::LIST
+            | local_forwards::START
+            | local_forwards::STOP
+            | local_forwards::WAIT
                 if verb.is_none() =>
             {
                 ensure!(

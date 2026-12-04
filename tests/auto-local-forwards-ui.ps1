@@ -67,8 +67,17 @@ try {
     $null = Control @('focus-pane','--pane',"$demo")
     Wait-Focus $demo
     $pane = (Control @('open','--profile','palette-ssh')).pane
-    $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15','ready')
-    $generation = ((Control @('list')).sessions | Where-Object id -eq $pane).connection_generation
+    $generation = (Control @('wait-ssh-connected','--pane',"$pane",'--timeout','15')).connection_generation
+    $wait = @('wait-local-forward','--pane',"$pane",'--local-port',"$automatic",'--timeout','10')
+    $started = Control ($wait + @('--connection-generation',"$generation"))
+    if ($started.pane -ne $pane -or $started.connection_generation -ne $generation -or
+        $started.forward.local_address -cne "127.0.0.1:$automatic" -or $started.forward.stopping) {
+        throw "Invalid forward readiness reply: $($started | ConvertTo-Json -Depth 3 -Compress)"
+    }
+    $failure = & $Cli --pid $app.Id wait-local-forward --pane $pane --local-port $occupied --timeout 10 | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $failure.ok -or $failure.error -notlike "*Could not listen on 127.0.0.1:$occupied*") {
+        throw "Waiting for the occupied port lost its bind error: $($failure | ConvertTo-Json -Compress)"
+    }
     Wait-Focus $demo
     Run-Palette $overview
     Wait-ForAutomaticForward
@@ -84,9 +93,11 @@ try {
 
     [IO.File]::Delete($gate)
     Expect-Closed $first
-    $null = Wait-Until 'the same SSH pane reconnects in the background' {
-        $session = (Control @('list')).sessions | Where-Object id -eq $pane
-        $session -and $session.connection_generation -gt $generation -and !$session.active
+    $reconnected = Control @('wait-ssh-connected','--pane',"$pane",'--after-generation',"$generation",'--timeout','15')
+    $restored = Control ($wait + @('--connection-generation',"$($reconnected.connection_generation)"))
+    $session = (Control @('list')).sessions | Where-Object id -eq $pane
+    if ($restored.connection_generation -le $generation -or $restored.forward.id -eq $started.forward.id -or $session.active) {
+        throw 'The replacement listener did not belong to a fresh SSH connection in the background'
     }
     Wait-ForAutomaticForward
     $second = Open-Client $automatic

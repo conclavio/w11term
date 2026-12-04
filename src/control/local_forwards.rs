@@ -1,8 +1,11 @@
 use super::{Registry, TIMEOUT, UiRequest};
 use crate::ssh::LocalForwardStatus;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde_json::Value;
-use std::num::{NonZeroU16, NonZeroU64};
+use std::{
+    num::{NonZeroU16, NonZeroU64},
+    time::Duration,
+};
 use tokio::{
     sync::{oneshot, watch},
     time::{Instant, timeout_at},
@@ -18,6 +21,10 @@ pub enum LocalForwardOperation {
     Stop {
         forward_id: NonZeroU64,
     },
+    Wait {
+        local_port: NonZeroU16,
+        timeout_seconds: u64,
+    },
 }
 
 #[derive(Debug)]
@@ -27,44 +34,88 @@ pub enum LocalForwardReply {
         receipt: Value,
         status: watch::Receiver<LocalForwardStatus>,
     },
+    Waiting {
+        generation: NonZeroU64,
+        routes: watch::Receiver<()>,
+        connection: watch::Receiver<()>,
+    },
 }
 
 impl Registry {
     pub(super) async fn local_forward(
         &self,
         pane: u64,
-        connection_generation: Option<NonZeroU64>,
+        mut connection_generation: Option<NonZeroU64>,
         operation: LocalForwardOperation,
     ) -> Result<Value> {
-        let deadline = Instant::now() + TIMEOUT;
-        let (reply, response) = oneshot::channel();
-        self.post_pane_request(
-            pane,
-            UiRequest::LocalForward {
-                pane,
-                connection_generation,
-                operation,
-                reply,
-            },
-        );
-        let response = timeout_at(deadline, response)
-            .await
-            .context(
-                "Local forward request timed out. Use list-local-forwards to check its state.",
-            )?
-            .context("GUI is closed")?
-            .map_err(anyhow::Error::msg)?;
-        match response {
-            LocalForwardReply::Ready(value) => Ok(value),
-            LocalForwardReply::Stopping {
-                receipt,
-                mut status,
+        let (timeout, timeout_message) = match operation {
+            LocalForwardOperation::Wait {
+                local_port,
+                timeout_seconds,
             } => {
-                timeout_at(deadline, status.wait_for(|status| !status.running))
+                ensure!(
+                    (1..=3600).contains(&timeout_seconds),
+                    "wait timeout must be 1..=3600 seconds"
+                );
+                (
+                    Duration::from_secs(timeout_seconds),
+                    format!(
+                        "Timed out waiting for local forward 127.0.0.1:{local_port} in pane {pane}"
+                    ),
+                )
+            }
+            _ => (
+                TIMEOUT,
+                "Local forward request timed out. Use list-local-forwards to check its state."
+                    .to_owned(),
+            ),
+        };
+        let deadline = Instant::now() + timeout;
+        loop {
+            let (reply, response) = oneshot::channel();
+            self.post_pane_request(
+                pane,
+                UiRequest::LocalForward {
+                    pane,
+                    connection_generation,
+                    operation,
+                    reply,
+                },
+            );
+            let response = timeout_at(deadline, response)
+                .await
+                .with_context(|| timeout_message.clone())?
+                .context("GUI is closed")?
+                .map_err(anyhow::Error::msg)?;
+            match response {
+                LocalForwardReply::Ready(value) => return Ok(value),
+                LocalForwardReply::Stopping {
+                    receipt,
+                    mut status,
+                } => {
+                    timeout_at(deadline, status.wait_for(|status| !status.running))
+                        .await
+                        .context("Timed out waiting for the local listener and clients to close")?
+                        .context("Lost the local listener before confirming closure")?;
+                    return Ok(receipt);
+                }
+                LocalForwardReply::Waiting {
+                    generation,
+                    mut routes,
+                    mut connection,
+                } => {
+                    // Keep the first authenticated generation even if the caller omitted it.
+                    connection_generation = Some(generation);
+                    timeout_at(deadline, async {
+                        tokio::select! {
+                            changed = routes.changed() => changed,
+                            changed = connection.changed() => changed,
+                        }
+                    })
                     .await
-                    .context("Timed out waiting for the local listener and clients to close")?
-                    .context("Lost the local listener before confirming closure")?;
-                Ok(receipt)
+                    .with_context(|| timeout_message.clone())?
+                    .context("The pane closed while waiting for a local forward")?;
+                }
             }
         }
     }

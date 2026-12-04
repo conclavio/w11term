@@ -19,6 +19,14 @@ impl Route {
             "last_error": status.last_error,
         })
     }
+
+    fn control_reply(&self, pane: u64, status: LocalForwardStatus) -> LocalForwardReply {
+        LocalForwardReply::Ready(json!({
+            "pane": pane,
+            "connection_generation": self.generation,
+            "forward": self.control_receipt(status),
+        }))
+    }
 }
 
 impl TerminalApp {
@@ -33,6 +41,9 @@ impl TerminalApp {
         let Some(Page::Terminal(tab)) = self.tabs.get_mut(id).map(|entry| &mut entry.page) else {
             anyhow::bail!("Select a connected SSH pane");
         };
+        // Authentication can change on the SSH worker while the UI samples it.
+        let connection_changes = matches!(operation, LocalForwardOperation::Wait { .. })
+            .then(|| tab.session.ssh_connection_changes());
         let origin =
             Origin::from_tab(tab).context("The pane does not have a connected SSH shell")?;
         let generation = origin.generation;
@@ -69,17 +80,39 @@ impl TerminalApp {
                     "automatic_errors": automatic_errors,
                 })));
             }
+            LocalForwardOperation::Wait { local_port, .. } => {
+                let port = local_port.get();
+                for route in routes.entries.iter().filter(|route| {
+                    route.generation == generation
+                        && route.handle.local_port() == port
+                        && !route.stopping
+                }) {
+                    let status = route.handle.status();
+                    if status.running {
+                        return Ok(route.control_reply(pane, status));
+                    }
+                }
+                if let Some((_, error)) = routes
+                    .automatic_errors(generation)
+                    .find(|((local, _), _)| *local == port)
+                {
+                    anyhow::bail!("{error}");
+                }
+                return Ok(LocalForwardReply::Waiting {
+                    generation: NonZeroU64::new(generation)
+                        .context("SSH connection has no generation")?,
+                    routes: routes.watch_readiness(),
+                    connection: connection_changes
+                        .expect("forward wait subscribes before reading the connection"),
+                });
+            }
             LocalForwardOperation::Start {
                 local_port,
                 remote_port,
             } => {
                 let local = local_port.map_or(0, NonZeroU16::get);
                 let route = routes.start(&tab.session, generation, local, remote_port.get())?;
-                LocalForwardReply::Ready(json!({
-                    "pane": pane,
-                    "connection_generation": generation,
-                    "forward": route.control_receipt(route.handle.status()),
-                }))
+                route.control_reply(pane, route.handle.status())
             }
             LocalForwardOperation::Stop { forward_id } => {
                 let route = routes

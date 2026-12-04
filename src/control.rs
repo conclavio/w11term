@@ -494,6 +494,14 @@ pub enum Request {
         connection_generation: Option<NonZeroU64>,
         forward_id: NonZeroU64,
     },
+    WaitLocalForward {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<NonZeroU64>,
+        local_port: NonZeroU16,
+        #[serde(default = "default_wait_timeout")]
+        timeout_seconds: u64,
+    },
     List,
     ListWindows,
     ListTabs {
@@ -2264,6 +2272,22 @@ impl Registry {
                 )
                 .await
             }
+            Request::WaitLocalForward {
+                pane,
+                connection_generation,
+                local_port,
+                timeout_seconds,
+            } => {
+                self.local_forward(
+                    pane,
+                    connection_generation,
+                    LocalForwardOperation::Wait {
+                        local_port,
+                        timeout_seconds,
+                    },
+                )
+                .await
+            }
             Request::WorkspaceIdentity => Ok(json!(self.legacy_workspace())),
             Request::WorkspaceWindows { key } => Ok(json!(self.workspace_windows(&key))),
             Request::ListSshGroups => self.list_ssh_groups().await,
@@ -3177,6 +3201,7 @@ async fn serve(
                         | Request::WaitCommandCapture { .. }
                         | Request::WaitRunningOutput { .. }
                         | Request::WaitSshConnected { .. }
+                        | Request::WaitLocalForward { .. }
                         | Request::WaitPaneExit { .. }
                         | Request::WaitSftpTransfer { .. }
                         | Request::WaitSshGroupRun { .. }
@@ -3642,6 +3667,9 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
                 timeout_seconds, ..
             }
             | Request::WaitSshConnected {
+                timeout_seconds, ..
+            }
+            | Request::WaitLocalForward {
                 timeout_seconds, ..
             }
             | Request::WaitPaneExit {

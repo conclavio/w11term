@@ -5,10 +5,12 @@ use w11term::control::Request;
 pub(super) const LIST: &str = "list-local-forwards";
 pub(super) const START: &str = "start-local-forward";
 pub(super) const STOP: &str = "stop-local-forward";
+pub(super) const WAIT: &str = "wait-local-forward";
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] list-local-forwards --pane ID [--connection-generation N]\n",
     "w11term-cli [--pid PID] start-local-forward --pane ID --remote-port PORT [--local-port PORT] [--connection-generation N]\n",
-    "w11term-cli [--pid PID] stop-local-forward --pane ID --forward ID [--connection-generation N]",
+    "w11term-cli [--pid PID] stop-local-forward --pane ID --forward ID [--connection-generation N]\n",
+    "w11term-cli [--pid PID] wait-local-forward --pane ID --local-port PORT [--connection-generation N] [--timeout SECONDS]",
 );
 
 pub(super) fn parse(
@@ -20,6 +22,7 @@ pub(super) fn parse(
     let mut local_port = None;
     let mut remote_port = None;
     let mut forward_id = None;
+    let mut timeout_seconds = None;
     while let Some(flag) = args.next() {
         let mut value = || {
             args.next()
@@ -41,7 +44,7 @@ pub(super) fn parse(
                         .context("--connection-generation requires a positive integer")?,
                 );
             }
-            "--local-port" if verb == START => {
+            "--local-port" if matches!(verb, START | WAIT) => {
                 ensure!(local_port.is_none(), "specify --local-port only once");
                 local_port = Some(
                     value()?
@@ -65,6 +68,17 @@ pub(super) fn parse(
                         .context("--forward requires a positive ID")?,
                 );
             }
+            "--timeout" if verb == WAIT => {
+                ensure!(timeout_seconds.is_none(), "specify --timeout only once");
+                let seconds = value()?
+                    .parse()
+                    .context("--timeout must be 1–3600 seconds")?;
+                ensure!(
+                    (1..=3600).contains(&seconds),
+                    "--timeout must be 1–3600 seconds"
+                );
+                timeout_seconds = Some(seconds);
+            }
             _ => bail!("unknown option {flag} for {verb}"),
         }
     }
@@ -86,6 +100,12 @@ pub(super) fn parse(
             pane,
             connection_generation,
             forward_id: forward_id.context("provide --forward from list-local-forwards")?,
+        },
+        WAIT => Request::WaitLocalForward {
+            pane,
+            connection_generation,
+            local_port: local_port.context("provide --local-port")?,
+            timeout_seconds: timeout_seconds.unwrap_or(30),
         },
         _ => bail!("unknown local forward command {verb}"),
     })
@@ -115,6 +135,13 @@ mod tests {
                     "verb":"stop-local-forward", "pane":5, "forward_id":9,
                 }),
             ),
+            (
+                "wait-local-forward --pane 5 --local-port 9000 --timeout 6 --connection-generation 2",
+                json!({
+                    "verb":"wait-local-forward", "pane":5, "local_port":9000,
+                    "connection_generation":2, "timeout_seconds":6,
+                }),
+            ),
         ] {
             let call = parse_invocation(
                 ["--pid", "42"]
@@ -141,6 +168,11 @@ mod tests {
             "start-local-forward --pane 1 --remote-port 9000 --bind 0.0.0.0",
             "stop-local-forward --pane 1 --forward 0",
             "stop-local-forward --pane 1 --forward 3 --remote-port 9000",
+            "wait-local-forward --pane 1 --local-port 9000 --timeout 0",
+            "wait-local-forward --pane 1 --local-port 9000 --timeout 3601",
+            "wait-local-forward --pane 1 --local-port 9000 --remote-port 8000",
+            "wait-local-forward --pane 1 --timeout 1",
+            "start-local-forward --pane 1 --remote-port 9000 --timeout 1",
         ] {
             assert!(
                 parse_invocation(input.split_whitespace().map(str::to_owned)).is_err(),

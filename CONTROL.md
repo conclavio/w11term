@@ -1186,13 +1186,21 @@ $started.forward.local_address
 
 `list-local-forwards` returns the active listeners in `forwards`, together with `pane`, `connection_generation`, and any `automatic_errors` for that generation. Each automatic error identifies the local and remote ports and why the listener could not start. An open listener can report an SSH channel error from a forwarded client in `last_error`.
 
-`stop-local-forward` waits for the listener and its clients to close, then returns `pane`, `connection_generation`, `forward_id`, and `stopped: true`. With `--connection-generation`, any of these three commands rejects a connection that has changed since the script last inspected it. A forward ID belongs to the pane and connection that started it. Stopping an automatic listener lasts for the current connection.
+Use `wait-local-forward --pane ID --local-port PORT [--connection-generation N] [--timeout SECONDS]` after `wait-ssh-connected` when a script needs a saved listener to be ready. The wait returns the same `forward` object as a successful start once the Windows listener is accepting connections. A known automatic-start error for that port ends the wait with its reason. The wait stays on the initial authenticated connection, including when you omit `--connection-generation`. Disconnecting or closing that pane ends the wait. The timeout defaults to 30 seconds and accepts 1–3600 seconds.
+
+```powershell
+$ready = (& $ctl --pid 12345 wait-local-forward --pane 2 --local-port 15432 --connection-generation $connection.connection_generation | ConvertFrom-Json).result
+$ready.forward.local_address
+```
+
+`stop-local-forward` waits for the listener and its clients to close, then returns `pane`, `connection_generation`, `forward_id`, and `stopped: true`. Use `--connection-generation` to reject a connection that has changed since the script last inspected it. A forward ID belongs to the pane and connection that started it. Stopping an automatic listener lasts for the current connection.
 
 Send the same commands as JSON objects over the pipe. Omit `local_port` to assign an available Windows port and omit `connection_generation` to use the pane's current authenticated connection.
 
 ```jsonl
 {"verb":"list-local-forwards","pane":2}
 {"verb":"start-local-forward","pane":2,"connection_generation":4,"remote_port":8000}
+{"verb":"wait-local-forward","pane":2,"connection_generation":4,"local_port":15432,"timeout_seconds":10}
 {"verb":"stop-local-forward","pane":2,"connection_generation":4,"forward_id":9}
 ```
 

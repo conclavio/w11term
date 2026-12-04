@@ -81,6 +81,7 @@ pub(super) struct Routes {
     connection: watch::Receiver<()>,
     automatic_generation: Option<u64>,
     automatic_errors: BTreeMap<(u16, u16), String>,
+    readiness: Option<watch::Sender<()>>,
 }
 
 impl Routes {
@@ -90,6 +91,7 @@ impl Routes {
             connection: session.ssh_connection_changes(),
             automatic_generation: None,
             automatic_errors: BTreeMap::new(),
+            readiness: None,
         }
     }
 
@@ -99,6 +101,18 @@ impl Routes {
             return true;
         }
         false
+    }
+
+    fn watch_readiness(&mut self) -> watch::Receiver<()> {
+        self.readiness
+            .get_or_insert_with(|| watch::channel(()).0)
+            .subscribe()
+    }
+
+    fn notify_readiness(&self) {
+        if let Some(changes) = &self.readiness {
+            changes.send_replace(());
+        }
     }
 
     fn start(
@@ -120,6 +134,7 @@ impl Routes {
             stopping: false,
         });
         self.automatic_errors.remove(&(local, remote));
+        self.notify_readiness();
         Ok(self.entries.last().expect("listener was just inserted"))
     }
 
@@ -160,6 +175,7 @@ impl Routes {
                 );
             }
         }
+        self.notify_readiness();
         false
     }
 

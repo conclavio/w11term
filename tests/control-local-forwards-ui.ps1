@@ -63,6 +63,7 @@ try {
     }
     Expect-Closed $first
     Expect-Refused $local
+    Expect-ControlFailure (@('wait-local-forward') + $scope + @('--local-port',"$local",'--timeout','1')) '*Timed out waiting for local forward*'
 
     [IO.File]::Delete($gate)
     $next = (Control @('wait-ssh-connected','--pane',"$pane",'--after-generation',"$generation",'--timeout','15')).connection_generation
