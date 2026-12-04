@@ -292,8 +292,28 @@ try {
         ($inline.hosts | Where-Object name -eq 'Fleet West').status -cne 'sampled') {
         throw 'The inline report did not capture the same roster with West available'
     }
+
+    $southPath = Join-Path $south 'health-sample'
+    $higherLoad = [IO.File]::ReadAllText($southPath).Replace("load`t0.20", "load`t0.95")
+    [IO.File]::WriteAllText($southPath, $higherLoad)
+    $liveCheckPath = Join-Path $State 'live-health-check.json'
+    $liveArgs = @('check-live-ssh-group-health') + $scope +
+        @('--baseline', $reportPath, '--max-load-increase', '0.100', '--timeout', '8', '--output-file', $liveCheckPath)
+    $liveReply = & $Cli --pid $app.Id @liveArgs | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$liveReply.ok -or
+        ![FixtureDialog]::SameFile($liveCheckPath, $liveReply.result.path)) {
+        throw 'The live Health budget did not report the breach and save its result'
+    }
+    $liveCheck = [IO.File]::ReadAllText($liveCheckPath) | ConvertFrom-Json
+    $southCheck = $liveCheck.hosts | Where-Object name -eq 'Fleet South'
+    $eastCheck = $liveCheck.hosts | Where-Object name -eq 'Fleet East'
+    if ($liveCheck.outcome -cne 'exceeded' -or ($liveCheck.hosts.Count -ne 3) -or
+        $southCheck.checks.load_one_minute_increase.observed -ne 0.75 -or
+        $southCheck.outcome -cne 'exceeded' -or $eastCheck.outcome -cne 'inconclusive') {
+        throw 'The live Health budget did not preserve the sampled regression and the refused probe'
+    }
     $activePane = (Control @('list')).sessions | Where-Object active
-    if ($activePane.id -ne $witnessPane) { throw 'Collecting group Health changed the active pane' }
+    if ($activePane.id -ne $witnessPane) { throw 'Collecting and checking group Health changed the active pane' }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)`nHealth trace: $((Get-Content -LiteralPath $trace) -join ' | ')`nUI: $((Get-NativeTextLabels) -join ' | ')"
 } finally {

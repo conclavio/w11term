@@ -10,6 +10,8 @@ use w11term::ssh::health::{
 
 #[path = "health/descriptor.rs"]
 pub(super) mod descriptor;
+#[path = "health/live_group.rs"]
+pub(super) mod live_group;
 #[path = "health/oom.rs"]
 pub(super) mod oom;
 #[path = "health/oom_bundle.rs"]
@@ -184,48 +186,54 @@ pub(super) fn check_group_files(args: &[String], stdout: &mut dyn Write) -> Resu
                 .with_context(|| format!("{flag} requires a value"))
         };
         match flag.as_str() {
-            "--max-cpu-increase-pp" => {
-                ensure!(
-                    limits.cpu_increase_hundredths_pp.is_none(),
-                    "specify {flag} only once"
-                );
-                limits.cpu_increase_hundredths_pp =
-                    Some(offline::parse_percentage_points(flag, value()?)?);
-            }
-            "--max-ram-increase-mib" => {
-                ensure!(
-                    limits.memory_used_increase_bytes.is_none(),
-                    "specify {flag} only once"
-                );
-                let bytes = value()?
-                    .parse::<u64>()
-                    .ok()
-                    .and_then(|mib| mib.checked_mul(1024 * 1024))
-                    .context(
-                        "--max-ram-increase-mib requires a nonnegative integer that fits in bytes",
-                    )?;
-                limits.memory_used_increase_bytes = Some(bytes);
-            }
-            "--max-load-increase" => {
-                ensure!(
-                    limits.load_increase_thousandths.is_none(),
-                    "specify {flag} only once"
-                );
-                limits.load_increase_thousandths = Some(
-                    history::parse_thousandths(value()?).context("Invalid --max-load-increase")?,
-                );
-            }
             "--output-file" => {
                 ensure!(output_file.is_none(), "specify {flag} only once");
                 output_file = Some(value()?.as_str());
             }
-            _ => bail!("unknown option {flag} for {CHECK_GROUP_VERB}"),
+            _ => group_limit(&mut limits, flag, value()?, CHECK_GROUP_VERB)?,
         }
     }
     let comparison = GroupComparison::open(before, after)?;
     let report = comparison.check(&limits)?;
     offline::write_report(stdout, output_file, |dest| report.write(dest))?;
     Ok(check_exit_code(report.outcome))
+}
+
+fn group_limit(limits: &mut GroupLimits, flag: &str, value: &str, verb: &str) -> Result<()> {
+    match flag {
+        "--max-cpu-increase-pp" => {
+            ensure!(
+                limits.cpu_increase_hundredths_pp.is_none(),
+                "specify {flag} only once"
+            );
+            limits.cpu_increase_hundredths_pp =
+                Some(offline::parse_percentage_points(flag, value)?);
+        }
+        "--max-ram-increase-mib" => {
+            ensure!(
+                limits.memory_used_increase_bytes.is_none(),
+                "specify {flag} only once"
+            );
+            let bytes = value
+                .parse::<u64>()
+                .ok()
+                .and_then(|mib| mib.checked_mul(1024 * 1024))
+                .context(
+                    "--max-ram-increase-mib requires a nonnegative integer that fits in bytes",
+                )?;
+            limits.memory_used_increase_bytes = Some(bytes);
+        }
+        "--max-load-increase" => {
+            ensure!(
+                limits.load_increase_thousandths.is_none(),
+                "specify {flag} only once"
+            );
+            limits.load_increase_thousandths =
+                Some(history::parse_thousandths(value).context("Invalid --max-load-increase")?);
+        }
+        _ => bail!("unknown option {flag} for {verb}"),
+    }
+    Ok(())
 }
 
 pub(super) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {

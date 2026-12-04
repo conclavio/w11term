@@ -523,6 +523,7 @@ async fn main() -> ExitCode {
         println!("{}", log_capture::OOM_HELP);
         println!("{}", health::CHECK_HELP);
         println!("{}", health::CHECK_GROUP_HELP);
+        println!("{}", health::live_group::HELP);
         println!("{}", health::CHECK_HISTORY_HELP);
         println!("{}", health::process_memory::CHECK_HELP);
         println!("{}", health::process_memory::HISTORY_CHECK_HELP);
@@ -636,6 +637,16 @@ async fn main() -> ExitCode {
     {
         println!("{}", command_reference::OPEN_HELP);
         return ExitCode::SUCCESS;
+    }
+    let live_group = match args.as_slice() {
+        [verb, flags @ ..] if verb == health::live_group::VERB => Some((None, flags)),
+        [flag, pid, verb, flags @ ..] if flag == "--pid" && verb == health::live_group::VERB => {
+            Some((Some(pid.as_str()), flags))
+        }
+        _ => None,
+    };
+    if let Some((pid, flags)) = live_group {
+        return health::live_group::run(pid, flags).await;
     }
     if let Some(exit) = offline::run(&args) {
         return exit;

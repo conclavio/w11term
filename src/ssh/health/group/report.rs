@@ -97,18 +97,28 @@ impl Report {
     pub(super) fn parse(bytes: &[u8]) -> Result<Self> {
         let report: Self =
             serde_json::from_slice(bytes).context("Invalid SSH group Health report")?;
+        report.validate()
+    }
+
+    pub fn from_document(document: serde_json::Value) -> Result<Self> {
+        let report: Self =
+            serde_json::from_value(document).context("Invalid SSH group Health report")?;
+        report.validate()
+    }
+
+    fn validate(self) -> Result<Self> {
         ensure!(
-            report.kind == KIND && report.schema_version == VERSION && !report.hosts.is_empty(),
+            self.kind == KIND && self.schema_version == VERSION && !self.hosts.is_empty(),
             "Expected a version 1 SSH group Health report with at least one host"
         );
-        DateTime::parse_from_rfc3339(&report.started_at).context("Invalid check start time")?;
-        DateTime::parse_from_rfc3339(&report.completed_at)
+        DateTime::parse_from_rfc3339(&self.started_at).context("Invalid check start time")?;
+        DateTime::parse_from_rfc3339(&self.completed_at)
             .context("Invalid check completion time")?;
-        for host in &report.hosts {
+        for host in &self.hosts {
             host.validate()
                 .with_context(|| format!("Invalid host {}", host.endpoint))?;
         }
-        Ok(report)
+        Ok(self)
     }
 }
 

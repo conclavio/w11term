@@ -64,6 +64,41 @@ fn check_group(directory: &Path, flags: &[&str]) -> Output {
 }
 
 #[test]
+fn live_group_health_preflights_baseline_and_destination_before_a_control_request() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let args = [
+        "--pid",
+        "4294967295",
+        "--window",
+        "1",
+        "--tab",
+        "7",
+        "--baseline",
+        "baseline.json",
+        "--max-load-increase",
+        "0.100",
+    ];
+    let missing = run(dir, "check-live-ssh-group-health", &args);
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert!(
+        String::from_utf8_lossy(&missing.stderr)
+            .contains("Loading the baseline group Health report")
+    );
+    let baseline = group_report(&[gate_host("ops@web:22", Some(20), 3, 0.1)]).to_string();
+    fs::write(dir.join("baseline.json"), &baseline).unwrap();
+    let mut overwrite = args.to_vec();
+    overwrite.extend(["--output-file", "baseline.json"]);
+    let rejected = run(dir, "check-live-ssh-group-health", &overwrite);
+    assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("destination already exists"));
+    assert_eq!(
+        fs::read_to_string(dir.join("baseline.json")).unwrap(),
+        baseline
+    );
+}
+
+#[test]
 fn offline_group_health_check_uses_inclusive_limits_and_ignores_decreases() {
     let directory = tempfile::tempdir().unwrap();
     let dir = directory.path();

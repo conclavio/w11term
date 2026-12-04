@@ -46,14 +46,21 @@ struct Evaluation<T> {
     outcome: Outcome,
 }
 
-impl Comparison {
-    pub fn check(&self, limits: &Limits) -> Result<CheckReport<'_>> {
+impl Limits {
+    pub fn validate(&self) -> Result<()> {
         ensure!(
-            limits.cpu_increase_hundredths_pp.is_some()
-                || limits.memory_used_increase_bytes.is_some()
-                || limits.load_increase_thousandths.is_some(),
+            self.cpu_increase_hundredths_pp.is_some()
+                || self.memory_used_increase_bytes.is_some()
+                || self.load_increase_thousandths.is_some(),
             "Specify at least one SSH group Health limit"
         );
+        Ok(())
+    }
+}
+
+impl Comparison {
+    pub fn check(&self, limits: &Limits) -> Result<CheckReport<'_>> {
+        limits.validate()?;
         let hosts: Vec<_> = self
             .hosts
             .iter()
