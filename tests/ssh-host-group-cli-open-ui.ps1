@@ -777,6 +777,19 @@ try {
         $catalog = [IO.File]::ReadAllText($recents) | ConvertFrom-Json
         $catalog.entries | Where-Object { $_.pinned -and [FixtureDialog]::SameFile($portablePair, $_.paths[0]) }
     }
+    $listedPins = & $Cli list-saved-diagnostics --section pinned --kind deployment-comparison-bundle | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$listedPins.ok -or $listedPins.result.entries.Count -ne 1 -or
+        !$listedPins.result.entries[0].pinned -or
+        ![FixtureDialog]::SameFile($portablePair, $listedPins.result.entries[0].paths[0])) {
+        throw 'The CLI did not list the pinned bundle from Diagnostics'
+    }
+    $listedPairs = & $Cli list-saved-diagnostics --section comparisons --kind deployment-evidence | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$listedPairs.ok -or !($listedPairs.result.comparisons | Where-Object {
+        [FixtureDialog]::SameFile($copiedBundle, $_.sides[0][0]) -and
+            [FixtureDialog]::SameFile($afterBundle, $_.sides[1][0])
+    })) {
+        throw 'The CLI did not preserve the saved deployment comparison order'
+    }
     $pairCaption = "Deployment evidence${dot}$([IO.Path]::GetFileName($copiedBundle)) $([char]0x2192) $([IO.Path]::GetFileName($afterBundle))"
     $comparisonScroll = @{ scroll = $null }
     Invoke-Button (Wait-Until 'open the earlier and later ZIPs from Recent comparisons' {

@@ -539,7 +539,7 @@ async fn main() -> ExitCode {
             syscall_capture::SAVE_SETTINGS_HELP,
             syscall_capture::VERIFY_REPORT_HELP,
         );
-        println!("\n{}", diagnostics::HELP);
+        println!("\n{}\n{}", diagnostics::HELP, diagnostics::LIST_HELP);
         println!("\n{}", command_reference::HELP);
         println!(
             "\n{}\n{}\n{}",

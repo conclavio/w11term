@@ -1505,6 +1505,8 @@ Archive output retains all captured evidence and uses a new destination. Use `--
 
 To launch the app directly, use `w11term --open-deployment-evidence EVIDENCE_ZIP` or `w11term --open-deployment-comparison BUNDLE`. Use `--compare-with AFTER_ZIP` with the evidence option to open two saved runs. In a running app, use `w11term-cli open-diagnostic --window ID --kind deployment-evidence --file EVIDENCE_ZIP` or choose kind `deployment-comparison-bundle` with the bundle path. The control reply waits for verification and preserves desktop focus.
 
+Find the original ZIPs for offline automation with [List saved diagnostics](#list-saved-diagnostics).
+
 ### Preview and apply SSH dotfiles
 
 From a connected SSH pane, open **More → Command reference → Apply SSH dotfiles**. The panel starts with the profile's bundle and shell if set. You can also choose a local bundle and Bash, Zsh, or Fish as the target. Zsh accepts an optional startup directory. Select **Review dotfiles changes** to see the account, resolved SFTP home, planned file changes, and any conflicts. Check that the resolved directory is the shell account's home, then select **Apply reviewed dotfiles** on the same connection. A changed bundle or remote startup file requires another review. Applying updates the managed startup files for future shells and leaves the profile's login-sync settings in place.
@@ -1964,6 +1966,20 @@ To start in the comparison view, supply the Before or Working files with the `--
 ```
 
 Use `open-diagnostic` to open files in a running instance. Get the target ID with `list-windows`. The control command preserves desktop focus and returns the window ID, artifact kind, and whether it loaded a comparison. A load error produces a failed reply. Repeat `--file` or `--compare-with` for the parts of a split syscall trace.
+
+#### List saved diagnostics
+
+`w11term-cli list-saved-diagnostics` reads the current user's Diagnostics catalog while the app is open or closed. The JSON reply contains `result.entries` and `result.comparisons`. Each entry gives its `kind`, absolute `paths`, an optional `capture_report`, and `pinned: true` for a pin. Each comparison gives its `kind`, two sets of paths in `sides`, and the corresponding optional paths in `capture_reports`. Index 0 is Before or Working and index 1 is After or Failing. Split traces retain every member path.
+
+Use `--section pinned`, `--section recent`, or `--section comparisons` to select one part of the catalog. Combine it with `--kind KIND` from `open-diagnostic --help` and `--path-contains TEXT` for a case-insensitive literal match on any source or associated capture report path. Each section retains the catalog order. A new or unmatched catalog returns empty arrays. Entries remain listed if their files moved. Opening or comparing the source files performs the normal verification.
+
+```powershell
+$reply = w11term-cli list-saved-diagnostics --kind deployment-evidence --section comparisons | ConvertFrom-Json
+$comparison = $reply.result.comparisons | Select-Object -First 1
+if ($comparison) {
+    w11term-cli compare-sftp-deployment-evidence ($comparison.sides[0][0]) ($comparison.sides[1][0])
+}
+```
 
 For saved SSH Health readings, use `open-diagnostic --window ID --kind health-snapshot --file PATH`. Add `--compare-with AFTER` to compare two snapshots offline. The viewer shows the recorded SSH endpoints and converts the sample times to the viewing machine's Windows time zone.
 

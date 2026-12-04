@@ -1,7 +1,7 @@
 use super::{
-    command_reference, cpu_profile, deployment_evidence, dotfile_profiles, dotfiles, health, logs,
-    packet_capture, sftp_folder_capture, sftp_folder_check, syscall_capture, tool_bundles, triage,
-    workspace_file,
+    command_reference, cpu_profile, deployment_evidence, diagnostics, dotfile_profiles, dotfiles,
+    health, logs, packet_capture, sftp_folder_capture, sftp_folder_check, syscall_capture,
+    tool_bundles, triage, workspace_file,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -145,6 +145,7 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
     }
     let (help, command): (&str, OfflineCommand) = match verb.as_str() {
         command_reference::VERB => (command_reference::HELP, command_reference::lookup),
+        diagnostics::LIST_VERB => (diagnostics::LIST_HELP, diagnostics::list_saved),
         sftp_folder_check::SAVE_POLICY_VERB => (
             sftp_folder_check::SAVE_POLICY_HELP,
             sftp_folder_check::save_policy,
