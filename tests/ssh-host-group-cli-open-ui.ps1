@@ -37,6 +37,22 @@ function Choose-EarlierDeployment([string]$Path) {
     $null = Wait-Until 'accept the earlier rollout archive' { [FixtureDialog]::ClickButton($dialog, 1) }
     Wait-EarlierDeployment $Path
 }
+function Open-DeploymentSettingsPackage([string]$Path) {
+    Invoke-Button (Get-NativeMenuAction 'Deployment settings' "Restore settings package$ellipsis")
+    $dialog = Wait-OwnedDialog 'Open deployment settings package'
+    Enter-OpenDialogPath $dialog $Path
+    $null = Wait-Until 'open the deployment settings package' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-OwnedDialog 'Choose a parent folder for restored deployment settings'
+}
+function Open-ReviewedCandidateRestore([string]$Action) {
+    $scroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until 'choose the verified candidate directly from the comparison' {
+        $restore = Find-Element $Action $button
+        if ($restore -and !$restore.Current.IsOffscreen) { return $restore }
+        Move-NativeControlIntoView $restore $scroll
+    })
+    Wait-OwnedDialog 'Choose a parent folder for restored deployment settings'
+}
 function Wait-EarlierDeployment([string]$Path) {
     try {
         $null = Wait-Until 'display the selected earlier run' {
@@ -165,6 +181,24 @@ try {
         throw 'The fleet check changed the active tab or foreground window'
     }
 
+    $directPackage = Join-Path $State 'direct input.w11rollout'
+    $packed = & $Cli bundle-sftp-deployment-settings $cliSettings --output-file $directPackage | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$packed.ok -or !$packed.result.check.ready) {
+        throw 'Could not package the deployment inputs for direct execution'
+    }
+    $singleFromPackage = & $Cli --pid $app.Id check-sftp-deployment --settings-package $directPackage --current-pane $west | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$singleFromPackage.ok -or
+        $singleFromPackage.result.check.status -cne 'passed' -or
+        $singleFromPackage.result.current.path -cne '/deployment') {
+        throw 'The single-pane deployment check should run directly from the package'
+    }
+    $panesFromPackage = & $Cli --pid $app.Id check-sftp-deployments --settings-package $directPackage `
+        --current-pane $east --current-pane $west | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$panesFromPackage.ok -or
+        ($panesFromPackage.result.targets.pane -join ',') -cne "$east,$west" -or
+        ($panesFromPackage.result.targets.check.status -join ',') -cne 'exceeded,passed') {
+        throw 'The explicit-pane deployment batch should use the package and preserve pane order'
+    }
     $bundlePath = Join-Path $State 'deployment evidence.zip'
     $missingPane = 900001
     $bundleArgs = @('check-sftp-deployments','--settings',$cliSettings,
@@ -389,18 +423,24 @@ try {
         $localCheck.earlier_comparison.eligible_reports -ne 2) {
         throw 'The exported settings should verify with the same deployment inputs before connecting'
     }
-    $portableSettings = Join-Path $State 'portable fleet settings.w11rollout'
-    $packedSettings = & $Cli bundle-sftp-deployment-settings $guiComparisonSettings --output-file $portableSettings | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0 -or !$packedSettings.ok -or !$packedSettings.result.check.ready) {
-        throw 'The CLI did not bundle the verified roster settings'
+    $portableSettings = Join-Path $State 'portable fleet.w11rollout'
+    Invoke-Button (Get-NativeMenuAction 'Deployment settings' "Save settings package$ellipsis")
+    $dialog = Wait-OwnedDialog 'Save deployment settings package'
+    Enter-OpenDialogPath $dialog $portableSettings
+    $null = Wait-Until 'save the deployment settings package' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'verified package is available' {
+        (Test-Path -LiteralPath $portableSettings) -and (Get-NativeExpanderElement 'Settings package saved')
     }
-    $restoredFolder = Join-Path $State 'restored fleet settings'
-    $unpacked = & $Cli unpack-sftp-deployment-settings $portableSettings --output-directory $restoredFolder | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0 -or !$unpacked.ok -or !$unpacked.result.check.ready -or
-        $unpacked.result.check.earlier_comparison.eligible_reports -ne 2) {
-        throw 'The restored settings lost their verified earlier comparison'
+    $packageEntry = Wait-Until 'saving the package records it in Diagnostics' {
+        $packages = & $Cli list-saved-diagnostics --kind deployment-settings-package | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or !$packages.ok) { throw 'Could not read deployment settings packages' }
+        $packages.result.entries | Where-Object { [FixtureDialog]::SameFile($portableSettings, $_.paths[0]) }
     }
-    $restoredSettings = $unpacked.result.settings
+    $packageName = [IO.Path]::GetFileName($portableSettings)
+    $restoreParent = Join-Path $env:W11TERM_SFTP_PICKER_SMOKE_DIR 'imported settings'
+    $null = [IO.Directory]::CreateDirectory($restoreParent)
+    $restoredFolder = Join-Path $restoreParent 'portable fleet-settings'
+    $restoredSettings = Join-Path $restoredFolder 'deployment-settings.json'
     $rootField = Find-Element 'Deployment remote folder' $edit -Visible
     $rootField.GetCurrentPattern($valuePattern).SetValue('/preflight-unmatched')
     Invoke-Button (Get-NativeMenuAction 'Deployment settings' 'Verify local inputs')
@@ -408,10 +448,56 @@ try {
     $null = Wait-Until 'preflight flags the folder that has no earlier report' {
         Find-Element 'No eligible earlier reports for this folder and policy' -Visible
     }
-    $rootField = Find-Element 'Deployment remote folder' $edit -Visible
-    $rootField.GetCurrentPattern($valuePattern).SetValue('/deployment')
-    $null = Wait-Until 'restoring the folder clears the stale input verification' {
-        !(Get-NativeExpanderElement $inputsAttention)
+    $dialog = Open-DeploymentSettingsPackage $portableSettings
+    $null = Wait-Until 'cancel choosing a settings parent' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'cancelling restore leaves the current draft and preflight in place' {
+        $field = Find-Element 'Deployment remote folder' $edit -Visible
+        $field -and $field.Current.IsEnabled -and
+            $field.GetCurrentPattern($valuePattern).Current.Value -ceq '/preflight-unmatched' -and
+            (Get-NativeExpanderElement $inputsAttention) -and !(Test-Path -LiteralPath $restoredFolder)
+    }
+    $restoreHistoryMenu = "Restore package from Diagnostics$ellipsis"
+    $packageSearchLabel = 'Search deployment settings packages'
+    Invoke-Button (Get-NativeMenuAction 'Deployment settings' $restoreHistoryMenu)
+    $packageSearch = Wait-PickerEditor $packageSearchLabel 'search for packages to restore'
+    $packageSearch.GetCurrentPattern($valuePattern).SetValue('.zip$')
+    $null = Wait-Until 'the settings package picker excludes rollout evidence ZIPs' {
+        Find-Element 'No matching deployment settings packages' -Visible
+    }
+    Press-Key 27
+    $null = Wait-Until 'canceling the history picker preserves the draft and preflight' {
+        $field = Find-Element 'Deployment remote folder' $edit -Visible
+        !(Find-Element $packageSearchLabel $edit) -and $field -and
+            $field.GetCurrentPattern($valuePattern).Current.Value -ceq '/preflight-unmatched' -and
+            (Get-NativeExpanderElement $inputsAttention) -and !(Test-Path -LiteralPath $restoredFolder)
+    }
+    Invoke-Button (Get-NativeMenuAction 'Deployment settings' $restoreHistoryMenu)
+    $packageSearch = Wait-PickerEditor $packageSearchLabel 'find the portable package'
+    $packageSearch.GetCurrentPattern($valuePattern).SetValue('^portable\ fleet.w11rollout$')
+    Invoke-Button (Wait-Until 'select the package from Diagnostics' {
+        Find-Element "$packageName    Deployment settings package${dot}Recent${dot}$($packageEntry.paths[0])" $button -Visible
+    })
+    $dialog = Wait-OwnedDialog 'Choose a parent folder for restored deployment settings'
+    Select-DialogItem $dialog 'imported settings'
+    $null = Wait-Until 'accept the restore parent folder' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $restoredCaption = 'Settings package restored'
+    $null = Wait-Until 'the verified package replaces the draft and keeps the two hosts selected' {
+        $field = Find-Element 'Deployment remote folder' $edit -Visible
+        $field -and $field.GetCurrentPattern($valuePattern).Current.Value -ceq '/deployment' -and
+            (Get-NativeExpanderElement $restoredCaption) -and !(Get-NativeExpanderElement $inputsAttention) -and
+            (Find-Element "$westLabel${dot}Selected" -Visible) -and (Find-Element "$eastLabel${dot}Selected" -Visible)
+    }
+    Wait-EarlierDeployment (Join-Path $restoredFolder 'earlier.zip')
+    Set-NativeExpansion $restoredCaption $true
+    $null = Wait-Until 'restored preflight displays two eligible reports' {
+        Find-Element 'Eligible earlier reports  2' -Visible
+    }
+    Set-NativeExpansion $restoredCaption $false
+    $unpacked = & $Cli verify-sftp-deployment-settings $restoredSettings | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$unpacked.ok -or !$unpacked.result.check.ready -or
+        $unpacked.result.check.earlier_comparison.eligible_reports -ne 2 -or
+        $unpacked.result.check.baseline.archive_sha256 -cne $guiSummary.reference.archive_sha256) {
+        throw 'Windows restore should write independently verifiable inputs and earlier evidence'
     }
     $otherPolicy = Join-Path $State 'revised fleet policy.json'
     $otherSettings = Join-Path $State 'revised fleet settings.json'
@@ -425,7 +511,6 @@ try {
         $incompatible.result.check.earlier_comparison.policy_match -cne 'different') {
         throw 'Preflight should flag a changed policy before submitting a comparison'
     }
-    $savedCompareArgs = @('check-sftp-deployments','--settings',$guiComparisonSettings) + $argsForGroup
     $restoredArgs = @('check-sftp-deployments','--settings',$restoredSettings) + $argsForGroup
     $sameLive = & $Cli --pid $app.Id @restoredArgs --require-no-regressions | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or !$sameLive.ok -or $sameLive.result.status -cne 'exceeded' -or
@@ -434,14 +519,42 @@ try {
         @($sameLive.result.targets | Where-Object report_path).Count -or $sameLive.result.evidence_bundle) {
         throw 'A complete live gate should exit 0 on unchanged policy outcomes and keep transient paths private'
     }
-    $infoLive = & $Cli --pid $app.Id @savedCompareArgs --compare-with $copiedBundle | ConvertFrom-Json
+    $directZip = Join-Path $State 'direct package evidence.zip'
+    $directArgs = @('check-sftp-deployments','--settings-package',$portableSettings) + $argsForGroup
+    $temporary = Join-Path $State 'direct package staging'
+    $null = [IO.Directory]::CreateDirectory($temporary)
+    $originalTemp = $env:TEMP
+    $originalTmp = $env:TMP
+    try {
+        $env:TEMP = $temporary
+        $env:TMP = $temporary
+        $directLive = & $Cli --pid $app.Id @directArgs --require-no-regressions --evidence-bundle $directZip | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or !$directLive.ok -or $directLive.result.status -cne 'exceeded' -or
+            $directLive.result.comparison.regression_gate.status -cne 'passed' -or
+            $directLive.result.comparison.regression_gate.verified_pairs -ne 2 -or
+            $directLive.result.evidence_bundle -cne $directZip -or
+            @($directLive.result.targets | Where-Object report_path).Count -or
+            @(Get-ChildItem -LiteralPath $temporary -Force).Count -or
+            ![IO.File]::Exists($directZip)) {
+            throw 'The packaged roster check should use its earlier ZIP, publish evidence, and remove temporary inputs'
+        }
+    } finally {
+        $env:TEMP = $originalTemp
+        $env:TMP = $originalTmp
+    }
+    $infoLive = & $Cli --pid $app.Id @directArgs --compare-with $copiedBundle | ConvertFrom-Json
     if ($LASTEXITCODE -ne 2 -or !$infoLive.ok -or $infoLive.result.comparison.regression_gate.status -cne 'inconclusive' -or
         $infoLive.result.comparison.regression_gate.unresolved_entries -ne 1) {
-        throw 'An explicit earlier ZIP should override the saved path while preserving the informational exit code'
+        throw 'An explicit earlier ZIP should override the packaged evidence while preserving the informational exit code'
     }
     $singleWithEarlier = & $Cli --pid $app.Id check-sftp-deployment --settings $guiComparisonSettings --current-pane $west | ConvertFrom-Json
     if ($LASTEXITCODE -ne 1 -or $singleWithEarlier.ok -or $singleWithEarlier.error -cnotlike '*Use check-sftp-deployments*') {
         throw 'The single deployment command should reject settings whose comparison it cannot apply'
+    }
+    $singleFromComparisonPackage = & $Cli --pid $app.Id check-sftp-deployment --settings-package $portableSettings --current-pane $west | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $singleFromComparisonPackage.ok -or
+        $singleFromComparisonPackage.error -cnotlike '*Use check-sftp-deployments*') {
+        throw 'The single deployment command should reject a package that includes earlier evidence'
     }
     $cliComparisonSettings = Join-Path $State 'scripted deployment comparison.json'
     $pinnedEarlier = Join-Path $State 'pinned earlier deployment.zip'
@@ -654,6 +767,13 @@ try {
         $partialLive.result.evidence_bundle) {
         throw 'An incomplete live comparison should exit 1 and retain the explicit per-host report'
     }
+    $candidateBaseline = Join-Path $State 'candidate baseline.w11folder'
+    foreach ($index in 1..13) {
+        $relative = 'artifact-{0:00}[candidate].txt' -f $index
+        [IO.File]::WriteAllText((Join-Path $westRoot "deployment/$relative"), 'candidate')
+    }
+    $null = Control @('save-sftp-folder-reference','--pane',"$laterWest",'--root','/deployment',
+        '--verify-sha256','verify.txt','--output-file',$candidateBaseline)
     foreach ($member in @($opened.members) + @($again.members)) {
         $pane = $sessions | Where-Object id -eq $member.pane_id
         if ($pane.tab_id -ne $member.tab_id -or $pane.label -cne $member.profile) {
@@ -924,6 +1044,323 @@ try {
     }
     Invoke-Button (Find-Element 'Close deployment comparison' $button -Visible)
     Run-PaletteAfterDialog 'Diagnostics overview'
+    Run-PaletteAfterDialog "Find saved diagnostic$ellipsis"
+    $searchSaved = Wait-PickerEditor 'Search saved diagnostics' 'find the saved deployment package'
+    $searchSaved.GetCurrentPattern($valuePattern).SetValue('^portable\ fleet.w11rollout$')
+    Invoke-Button (Wait-Until 'the saved package appears in Diagnostics search' {
+        Find-Element "$packageName    Deployment settings package${dot}Recent${dot}$($packageEntry.paths[0])" $button
+    })
+    $closePackage = 'Close deployment settings package'
+    $null = Wait-Until 'preview checks the package without a deployment review' {
+        (Find-Element 'Package inputs verified') -and (Find-Element 'Remote folder  /deployment') -and
+            (Find-Element 'Eligible earlier reports  2') -and (Find-Element $closePackage $button)
+    }
+    Invoke-Button (Find-Element $closePackage $button -Visible)
+    $foregroundBeforeOpen = [FixtureMessages]::GetForegroundWindow()
+    $settingsReceipt = Control @('open-diagnostic','--window',$owner,'--kind','deployment-settings-package','--file',$portableSettings)
+    if ($settingsReceipt.kind -cne 'deployment-settings-package' -or $settingsReceipt.comparison -or
+        !$settingsReceipt.ready -or $settingsReceipt.window_id -ne $owner -or
+        [FixtureMessages]::GetForegroundWindow() -ne $foregroundBeforeOpen) {
+        throw 'Opening the package from the control pipe should verify it without taking focus'
+    }
+    Invoke-Button (Wait-Until 'close the control-opened package' { Find-Element $closePackage $button -Visible })
+    $brokenPackage = Join-Path $State 'invalid inputs.w11rollout'
+    [IO.File]::WriteAllText($brokenPackage, 'not a ZIP')
+    $failedPreview = & $Cli --pid $app.Id open-diagnostic --window $owner --kind deployment-settings-package --file $brokenPackage | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $failedPreview.ok -or $failedPreview.error -cnotlike '*Reading the deployment settings bundle ZIP*') {
+        throw 'The control response should report the package verification error'
+    }
+    $packages = & $Cli list-saved-diagnostics --kind deployment-settings-package | ConvertFrom-Json
+    if (!$packages.ok -or ($packages.result.entries | Where-Object { [FixtureDialog]::SameFile($brokenPackage, $_.paths[0]) })) {
+        throw 'An unreadable package must be omitted from Diagnostics'
+    }
+    Invoke-Button (Wait-Until 'close the package verification error' { Find-Element $closePackage $button -Visible })
+    $candidateSettings = Join-Path $State 'candidate settings.json'
+    $candidatePackage = Join-Path $State 'candidate fleet.w11rollout'
+    $candidatePolicy = Join-Path $State 'candidate policy.json'
+    $candidate = [IO.File]::ReadAllText($otherSettings) | ConvertFrom-Json
+    $candidateOptions = [IO.File]::ReadAllText($otherPolicy) | ConvertFrom-Json
+    $candidateOptions.criteria.require_matching_sha256 += @(1..13 | ForEach-Object { 'version-proof-{0:00}.txt' -f $_ })
+    $candidateOptions.criteria | Add-Member -NotePropertyName current -NotePropertyValue @{ root = '/candidate-deployment' }
+    [IO.File]::WriteAllText($candidatePolicy, ($candidateOptions | ConvertTo-Json -Depth 10))
+    $candidate.options.policy_file = [IO.Path]::GetFileName($candidatePolicy)
+    $candidate.options.reference_file = [IO.Path]::GetFileName($candidateBaseline)
+    $candidate.options.current_root = '/candidate-deployment'
+    $candidate.options.timeout_seconds = 27
+    [IO.File]::WriteAllText($candidateSettings, ($candidate | ConvertTo-Json -Depth 10))
+    $candidateResult = & $Cli bundle-sftp-deployment-settings $candidateSettings --output-file $candidatePackage | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$candidateResult.ok -or $candidateResult.result.check.ready) {
+        throw 'The candidate package should carry the revised policy and report its preflight finding'
+    }
+    $candidateDiff = & $Cli compare-sftp-deployment-settings-packages $portableSettings $candidatePackage | ConvertFrom-Json
+    $digestChange = $candidateDiff.result.baseline_changes.paths | Where-Object path -ceq 'verify.txt'
+    if ($LASTEXITCODE -ne 2 -or !$candidateDiff.ok -or !$digestChange.sha256_change -or $digestChange.entry_change) {
+        throw "The reference fixture should change the recorded digest with unchanged metadata. $($digestChange | ConvertTo-Json -Depth 6 -Compress)"
+    }
+    $foregroundBeforeOpen = [FixtureMessages]::GetForegroundWindow()
+    $packagePair = Control @('open-diagnostic','--window',$owner,'--kind','deployment-settings-package',
+        '--file',$portableSettings,'--compare-with',$candidatePackage)
+    if (!$packagePair.comparison -or $packagePair.identical -or !$packagePair.before_ready -or
+        $packagePair.policy_preserved -ne $false -or
+        $packagePair.after_ready -or [FixtureMessages]::GetForegroundWindow() -ne $foregroundBeforeOpen) {
+        throw 'The package comparison should report both verified sides without taking focus'
+    }
+    $closePackageComparison = 'Close deployment settings comparison'
+    $null = Wait-Until 'the comparison shows settings changes and separate preflight results' {
+        (Find-Element 'Package inputs differ') -and
+            (Find-Element "Remote folder  /deployment $([char]0x2192) /candidate-deployment") -and
+            (Find-Element 'Baseline archive  Changed') -and
+            (Find-Element 'Policy criteria  Changed') -and
+            (Find-Element 'Policy checks weakened') -and
+            (Find-Element 'Earlier evidence  Same') -and
+            (Get-NativeExpanderElement 'Before preflight  Ready') -and
+            (Get-NativeExpanderElement 'After preflight  Needs attention')
+    }
+    $saveReviewScroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until 'the verified comparison can be saved as Markdown' {
+        $save = Find-Element "Save comparison as Markdown$ellipsis" $button
+        if ($save -and !$save.Current.IsOffscreen) { return $save }
+        Move-NativeControlIntoView $save $saveReviewScroll
+    })
+    $dialog = Wait-OwnedDialog 'Save deployment settings comparison'
+    $reviewName = 'deployment settings review.md'
+    $reviewMarkdown = Join-Path $env:W11TERM_SFTP_PICKER_SMOKE_DIR $reviewName
+    $null = Wait-Until 'enter the review name in the Markdown save dialog' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $reviewName) -or
+            [FixtureDialog]::SetFilename($dialog, $reviewName, 'deployment-settings-comparison.md')
+    }
+    $null = Wait-Until 'save the package comparison Markdown' { [FixtureDialog]::ClickButton($dialog, 1) }
+    try {
+        $null = Wait-Until 'the comparison reports its saved Markdown location' {
+            (Test-Path -LiteralPath $reviewMarkdown) -and
+                (Test-DeploymentFileLabel 'Saved Markdown comparison  ' $reviewMarkdown)
+        }
+    } catch {
+        $labels = (Get-NativeTextLabels) -match 'Markdown|Save deployment settings'
+        $files = Get-ChildItem -LiteralPath $env:W11TERM_SFTP_PICKER_SMOKE_DIR -Name
+        throw "$_ Expected $reviewMarkdown. Review labels $($labels -join ' | '). Picker files $($files -join ' | ')"
+    }
+    $cliMarkdown = Join-Path $State 'deployment settings CLI review.md'
+    $markdownReceipt = & $Cli compare-sftp-deployment-settings-packages $portableSettings $candidatePackage --format markdown --output-file $cliMarkdown | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$markdownReceipt.ok -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($reviewMarkdown)) -cne
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($cliMarkdown))) {
+        throw 'Diagnostics and CLI should export the same complete verified report'
+    }
+    $markdownText = [IO.File]::ReadAllText($reviewMarkdown)
+    if (!$markdownText.Contains('artifact-13[candidate].txt') -or
+        !$markdownText.Contains('version-proof-13.txt') -or
+        !$markdownText.Contains($digestChange.sha256_change.before) -or
+        !$markdownText.Contains($digestChange.sha256_change.after) -or
+        !$markdownText.Contains('Policy checks weakened.') -or
+        !$markdownText.Contains('**Needs attention**') -or
+        $markdownText.Contains($State)) {
+        throw 'The exported review should include all findings without local package directories'
+    }
+    $baselineChanges = 'Baseline inventory changes'
+    Set-NativeExpansion $baselineChanges $true
+    $baselinePathFilter = 'Filter baseline paths'
+    $baselineTypeFilter = 'Baseline change filter'
+    $baselineCount = @($candidateDiff.result.baseline_changes.paths).Count
+    $filter = Wait-Until 'the candidate baseline spans multiple result pages' {
+        if ($baselineCount -gt 12 -and !(Find-Element 'verify.txt  SHA-256 changed')) {
+            Find-Element $baselinePathFilter $edit -Visible
+        }
+    }
+    $filter.GetCurrentPattern($valuePattern).SetValue('VERIFY.TXT')
+    try {
+        $null = Wait-Until 'the baseline inventory shows the changed digest despite unchanged metadata' {
+            (Find-Element 'verify.txt  SHA-256 changed') -and
+                (Find-Element "1 of $baselineCount path changes") -and
+                (Find-Element "Recorded SHA-256  1 changed${dot}0 added${dot}0 removed")
+        }
+    } catch {
+        throw "$_ Visible labels $((Get-NativeTextLabels) -join ' | ')"
+    }
+    Select-NativeComboItem $baselineTypeFilter 'Added paths' -Close
+    $null = Wait-Until 'the change type and current search must both match' {
+        Find-Element 'No matching baseline paths'
+    }
+    $filter = Find-Element $baselinePathFilter $edit -Visible
+    $filter.GetCurrentPattern($valuePattern).SetValue('13[CANDIDATE].TXT')
+    $null = Wait-Until 'literal search finds a later added path' {
+        (Find-Element 'artifact-13[candidate].txt  Added') -and
+            (Find-Element "1 of $baselineCount path changes")
+    }
+    $baselineScroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until 'the added path can be inspected' {
+        $path = Find-Element 'Inspect baseline path artifact-13[candidate].txt' $button
+        if ($path -and !$path.Current.IsOffscreen) { return $path }
+        Move-NativeControlIntoView $path $baselineScroll
+    })
+    $null = Wait-Until 'an added path shows only the recorded side' {
+        (Find-Element 'Before  Path absent') -and
+            (Find-Element 'After  File') -and
+            (Find-Element 'After SHA-256  Unrecorded')
+    }
+    Invoke-Button (Wait-Until 'return from the added path' {
+        Find-Element 'Back to baseline paths' $button -Visible
+    })
+    Select-NativeComboItem $baselineTypeFilter 'SHA-256 changed' -Close
+    $filter = Find-Element $baselinePathFilter $edit -Visible
+    $filter.GetCurrentPattern($valuePattern).SetValue('VERIFY')
+    $null = Wait-Until 'the hash filter isolates changes to recorded SHA-256 values' {
+        (Find-Element 'verify.txt  SHA-256 changed') -and
+            !(Find-Element 'artifact-13[candidate].txt  Added')
+    }
+    $baselineScroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until 'the hash change can be inspected' {
+        $path = Find-Element 'Inspect baseline path verify.txt' $button
+        if ($path -and !$path.Current.IsOffscreen) { return $path }
+        Move-NativeControlIntoView $path $baselineScroll
+    })
+    $modified = [DateTimeOffset]::FromUnixTimeSeconds($digestChange.before.mtime).ToLocalTime().ToString(
+        'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    $null = Wait-Until 'the file details expose both exact digests and the client-local modified time' {
+        (Find-Element "Before SHA-256  $($digestChange.sha256_change.before)") -and
+            (Find-Element "After SHA-256  $($digestChange.sha256_change.after)") -and
+            (Find-Element "Before size  $($digestChange.before.size) B") -and
+            (Find-Element "Before modified  $modified") -and
+            (Find-Element "After modified  $modified")
+    }
+    Invoke-Button (Wait-Until 'return from the digest comparison' {
+        Find-Element 'Back to baseline paths' $button -Visible
+    })
+    $filter = Wait-Until 'returning to the list preserves the case-insensitive query and active change type' {
+        $filter = Find-Element $baselinePathFilter $edit -Visible
+        if ($filter -and $filter.GetCurrentPattern($valuePattern).Current.Value -ceq 'VERIFY' -and
+            (Find-Element 'verify.txt  SHA-256 changed') -and (Find-Element "1 of $baselineCount path changes")) {
+            $filter
+        }
+    }
+    $filter.GetCurrentPattern($valuePattern).SetValue('')
+    $null = Wait-Until 'the preserved change type still excludes the added paths after clearing the query' {
+        (Find-Element 'verify.txt  SHA-256 changed') -and (Find-Element "1 of $baselineCount path changes")
+    }
+    Set-NativeExpansion $baselineChanges $false
+    $ruleChanges = 'Policy rule changes'
+    Set-NativeExpansion $ruleChanges $true
+    $arrow = [char]0x2192
+    $priorLimit = $candidateOptions.criteria.max_changed_paths - 1
+    $null = Wait-Until 'the expanded policy shows the exact threshold and source change' {
+        (Find-Element "Maximum changed paths increased from $priorLimit to $($candidateOptions.criteria.max_changed_paths)") -and
+            (Find-Element "Maximum changed paths  $priorLimit $arrow $($candidateOptions.criteria.max_changed_paths)") -and
+            (Find-Element "Current root  Any $arrow /candidate-deployment") -and
+            (Find-Element 'SHA-256 requirement added  version-proof-01.txt') -and
+            !(Find-Element 'SHA-256 requirement added  version-proof-13.txt')
+    }
+    $policyPagerScroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until 'the policy rules have a second page' {
+        $next = Find-Element 'Next policy changes page' $button
+        if ($next -and !$next.Current.IsOffscreen) { return $next }
+        Move-NativeControlIntoView $next $policyPagerScroll
+    })
+    $null = Wait-Until 'the final page shows the last added SHA-256 requirement' {
+        (Find-Element 'SHA-256 requirement added  version-proof-13.txt') -and
+            !(Find-Element 'SHA-256 requirement added  version-proof-01.txt')
+    }
+    Set-NativeExpansion $ruleChanges $false
+    $policyCloseScroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until 'close the package comparison after reviewing the rule changes' {
+        $close = Find-Element $closePackageComparison $button
+        if ($close -and !$close.Current.IsOffscreen) { return $close }
+        Move-NativeControlIntoView $close $policyCloseScroll
+    })
+    $null = Wait-Until 'package comparison history records the ordered files' {
+        $packageHistory = & $Cli list-saved-diagnostics --section comparisons --kind deployment-settings-package | ConvertFrom-Json
+        if (!$packageHistory.ok) { throw 'Could not list saved settings package comparisons' }
+        $packageHistory.result.comparisons | Where-Object {
+            [FixtureDialog]::SameFile($portableSettings, $_.sides[0][0]) -and
+                [FixtureDialog]::SameFile($candidatePackage, $_.sides[1][0])
+        }
+    }
+    Run-PaletteAfterDialog "Compare from Diagnostics history$ellipsis"
+    $baselineSearch = Wait-PickerEditor 'Search diagnostic baseline' 'find the before settings package'
+    $baselineSearch.GetCurrentPattern($valuePattern).SetValue('^portable\ fleet.w11rollout$')
+    Invoke-Button (Wait-Until 'choose the before settings package from Diagnostics' {
+        Find-Element "$packageName    Deployment settings package${dot}Recent${dot}$($packageEntry.paths[0])" $button
+    })
+    $candidateSearch = Wait-PickerEditor 'Search diagnostic candidate' 'find the after settings package'
+    $candidateSearch.GetCurrentPattern($valuePattern).SetValue('^candidate\ fleet.w11rollout$')
+    Invoke-Button (Wait-Until 'choose the after settings package from Diagnostics' {
+        Find-Element "candidate fleet.w11rollout    Deployment settings package${dot}Recent${dot}$candidatePackage" $button
+    })
+    $null = Wait-Until 'the saved files reopen in the selected order' {
+        Find-Element "Remote folder  /deployment $([char]0x2192) /candidate-deployment"
+    }
+    $restoreGroup = Control ($openArgs + @($fleet.name))
+    $restoreRoster = (Control @('wait-ssh-group-ready','--window',$owner,'--tab',"$($restoreGroup.tab_id)",'--timeout','15')).roster
+    if ($restoreRoster.counts.ready_checked_shown -ne 2) {
+        throw 'The reviewed restore needs a group with both hosts selected'
+    }
+    $restoreHosts = @($restoreRoster.hosts | ForEach-Object {
+        "$($_.name)$dot$($_.address)${dot}Pane $($_.pane_id)${dot}Selected"
+    })
+    $groupTab = Wait-Until 'select a live group for the reviewed candidate' {
+        Find-Element $restoreRoster.label $tabItem
+    }
+    $groupTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Invoke-Button (Get-NativeMenuAction 'Roster actions' "Check deployments$ellipsis")
+    $draftRoot = '/existing-draft'
+    $field = Wait-Until 'the SSH group has an editable deployment review' {
+        Find-Element 'Deployment remote folder' $edit -Visible
+    }
+    $field.GetCurrentPattern($valuePattern).SetValue($draftRoot)
+    $reviewedParent = Join-Path $env:W11TERM_SFTP_PICKER_SMOKE_DIR 'reviewed package restore'
+    $null = [IO.Directory]::CreateDirectory($reviewedParent)
+    $reviewedFolder = Join-Path $reviewedParent 'candidate fleet-settings'
+    $restoreReviewed = "Restore reviewed candidate$ellipsis"
+    $dialog = Open-ReviewedCandidateRestore $restoreReviewed
+    $null = Wait-Until 'cancel the reviewed candidate restore' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'cancel leaves the draft and verified comparison intact' {
+        $field = Find-Element 'Deployment remote folder' $edit -Visible
+        $field -and $field.Current.IsEnabled -and
+            $field.GetCurrentPattern($valuePattern).Current.Value -ceq $draftRoot -and
+            (Find-Element $restoreReviewed $button) -and !(Test-Path -LiteralPath $reviewedFolder)
+    }
+    $reviewedBackup = Join-Path $State 'reviewed candidate backup.w11rollout'
+    [IO.File]::Copy($candidatePackage, $reviewedBackup)
+    try {
+        [IO.File]::Copy($portableSettings, $candidatePackage, $true)
+        $dialog = Open-ReviewedCandidateRestore $restoreReviewed
+        Select-DialogItem $dialog 'reviewed package restore'
+        $null = Wait-Until 'accept the parent for a replaced candidate' { [FixtureDialog]::ClickButton($dialog, 1) }
+        $null = Wait-Until 'a replaced package leaves the draft untouched and writes no destination' {
+            $field = Find-Element 'Deployment remote folder' $edit -Visible
+            $field -and $field.Current.IsEnabled -and
+                $field.GetCurrentPattern($valuePattern).Current.Value -ceq $draftRoot -and
+                ((Get-NativeTextLabels) -match 'The settings package changed since it was reviewed') -and
+                !(Test-Path -LiteralPath $reviewedFolder)
+        }
+    } finally {
+        [IO.File]::Copy($reviewedBackup, $candidatePackage, $true)
+    }
+    $dialog = Open-ReviewedCandidateRestore $restoreReviewed
+    Select-DialogItem $dialog 'reviewed package restore'
+    $null = Wait-Until 'accept the verified candidate restore' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the restored candidate fills the draft and retains the selected SSH hosts' {
+        $field = Find-Element 'Deployment remote folder' $edit -Visible
+        $timeout = Find-Element 'Deployment timeout' $edit -Visible
+        $field -and $timeout -and
+            $field.GetCurrentPattern($valuePattern).Current.Value -ceq '/candidate-deployment' -and
+            $timeout.GetCurrentPattern($valuePattern).Current.Value -ceq '27' -and
+            (Find-Element $restoreHosts[0] -Visible) -and (Find-Element $restoreHosts[1] -Visible) -and
+            (Test-Path -LiteralPath (Join-Path $reviewedFolder 'deployment-settings.json'))
+    }
+    $reviewCloseScroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until 'close the completed candidate comparison' {
+        $close = Find-Element $closePackageComparison $button
+        if ($close -and !$close.Current.IsOffscreen) { return $close }
+        Move-NativeControlIntoView $close $reviewCloseScroll
+    })
+    Invoke-Button (Wait-Until 'return to the roster after restoring the reviewed candidate' {
+        Find-Element 'Back to host group' $button -Visible
+    })
+    $null = Control @('focus-pane','--pane',"$($initial.id)")
+    Wait-Focus $initial.id
+    foreach ($member in $restoreGroup.members) {
+        $null = Control @('close-pane','--pane',"$($member.pane_id)")
+    }
     $foregroundBeforeOpen = [FixtureMessages]::GetForegroundWindow()
     $receipt = Control @('open-diagnostic','--window',$owner,'--kind','deployment-comparison-bundle','--file',$portablePair)
     if ($receipt.kind -cne 'deployment-comparison-bundle' -or !$receipt.comparison -or $receipt.window_id -ne $owner -or

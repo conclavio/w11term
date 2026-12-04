@@ -14,6 +14,7 @@ $env:W11TERM_HEALTH_PICKER_SMOKE_DIR = $State
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
 $saved = Join-Path $State 'saved-journal.txt'
 $checkbox = [System.Windows.Automation.ControlType]::CheckBox
+$edit = [System.Windows.Automation.ControlType]::Edit
 $dot = ' ' + [char]0xb7 + ' '
 $dash = [char]0x2013
 $invariant = [Globalization.CultureInfo]::InvariantCulture
@@ -46,6 +47,27 @@ function Check-LastPage {
     }
 }
 
+function Search-LogBookmarks([string]$Query) {
+    Run-PaletteAfterDialog ('Find saved log bookmark' + [char]0x2026)
+    $field = Wait-PickerEditor 'Search saved log bookmarks' 'open the saved log bookmark picker'
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
+}
+
+function Click-BookmarkFileAction([string]$Name) {
+    $scroll = @{ scroll = $null }
+    Invoke-Button (Get-NativeMenuAction 'Bookmark files' $Name -Reveal {
+        $action = Find-Element 'Bookmark files' $button
+        if ($action -and $action.Current.IsOffscreen) { Move-NativeControlIntoView $action $scroll }
+    })
+}
+
+function Import-BookmarkFile([string]$Path) {
+    Click-BookmarkFileAction ('Import bookmarks' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Import SSH log bookmarks'
+    Enter-OpenDialogPath $dialog $Path
+    $null = Wait-Until 'open the portable bookmark file' { [FixtureDialog]::ClickButton($dialog, 1) }
+}
+
 $search = & $Cli search-ssh-log $saved --regex '^Startup diagnostic line marker\.$' | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or !$search.ok -or $search.result.match_count -ne 1 -or
     $search.result.matches[0].line -ne 14350) {
@@ -67,6 +89,82 @@ try {
         (Find-Element 'SSH test@example:2222') -and (Find-Element 'Systemd journal for worker.service') -and
             (Find-Element "From $from${dot}Before $before")
     }
+    Set-NativeExpansion 'Log bookmarks' $true
+    Click-Snapshot 'Bookmark highlighted line'
+    $name = Wait-Until 'name the bookmark for the highlighted incident entry' {
+        Find-Element 'Bookmark name' $edit
+    }
+    $name.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Startup milestone')
+    Click-Snapshot 'Save bookmark'
+    $null = Wait-Until 'the named bookmark refers to the original log line' {
+        (Find-Element 'Open bookmark line 14350' $button) -and
+            (Find-Element "Startup milestone${dot}Line 14350")
+    }
+    Set-NativeExpansion 'Log bookmarks' $false
+    Click-Snapshot 'Last log page'
+    Check-LastPage
+    Set-NativeExpansion 'Log bookmarks' $true
+    Click-Snapshot ('Save bookmarked excerpts' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save SSH log bookmark excerpts'
+    $bookmarkReportName = 'bookmarked incident.md'
+    $bookmarkReport = Join-Path $State $bookmarkReportName
+    $null = Wait-Until 'choose the bookmarked excerpts report name' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $bookmarkReportName) -or
+            [FixtureDialog]::SetFilename($dialog, $bookmarkReportName, 'ssh-log-bookmarks.md')
+    }
+    $null = Wait-Until 'save the bookmarked excerpts report' { [FixtureDialog]::ClickButton($dialog, 1) }
+    try {
+        $markdown = Wait-Until 'the bookmarked excerpts report is written' {
+            if ([IO.File]::Exists($bookmarkReport)) { [IO.File]::ReadAllText($bookmarkReport) }
+        }
+    } catch {
+        throw "$_ Review labels $((Get-NativeTextLabels) -join ' | ')"
+    }
+    $hasher = [Security.Cryptography.SHA256]::Create()
+    try {
+        $sha256 = [BitConverter]::ToString($hasher.ComputeHash([IO.File]::ReadAllBytes($saved))).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $hasher.Dispose()
+    }
+    foreach ($expected in "# Bookmarked SSH log excerpts", "## Lines 14347${dash}14353", $sha256,
+              'saved-journal.txt', 'Startup milestone', 'Startup diagnostic line marker.',
+              'Log timestamps in Windows local time') {
+        if (!$markdown.Contains($expected)) { throw "Bookmarked report omitted '$expected'" }
+    }
+    if ($markdown.Contains($State) -or $markdown.Contains('last archived event') -or
+        @($markdown -split "`n" | Where-Object { $_ -match '^- (\*\*)?Line 143[0-9]{2}\b' }).Count -ne 7) {
+        throw 'The bookmark export must include only the original marked line and its six context lines'
+    }
+    Click-BookmarkFileAction ('Export bookmarks' + [char]0x2026)
+    try {
+        $dialog = Wait-OwnedDialog 'Export SSH log bookmarks'
+    } catch {
+        throw "$_ Review labels $((Get-NativeTextLabels) -join ' | ')"
+    }
+    $shareName = 'shared incident.w11bookmarks'
+    $sharePath = Join-Path $State $shareName
+    $null = Wait-Until 'choose the portable bookmark file name' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $shareName) -or
+            [FixtureDialog]::SetFilename($dialog, $shareName, 'ssh-log-bookmarks.w11bookmarks')
+    }
+    $null = Wait-Until 'save the portable bookmark file' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $sharedText = Wait-Until 'the bookmark file is published' {
+        if ([IO.File]::Exists($sharePath)) { [IO.File]::ReadAllText($sharePath) }
+    }
+    $shared = $sharedText | ConvertFrom-Json
+    if ($shared.format -cne 'w11term-ssh-log-bookmarks' -or $shared.schema_version -ne 1 -or
+        $shared.snapshot_sha256 -cne $sha256 -or @($shared.bookmarks).Count -ne 1 -or
+        $shared.bookmarks[0].line -ne 14350 -or $shared.bookmarks[0].label -cne 'Startup milestone' -or
+        $sharedText.Contains($State) -or $sharedText.Contains('Startup diagnostic line marker.')) {
+        throw 'Portable bookmarks should contain the snapshot digest, original line, and label'
+    }
+    Set-NativeExpansion 'Log bookmarks' $false
+    Search-LogBookmarks 'worker.service'
+    $null = Wait-Until 'saved log bookmarks can be found by journal source' {
+        Find-Element "Startup milestone    saved-journal.txt${dot}test@example:2222${dot}Line 14350" $button
+    }
+    Press-Key 27
+    $null = Wait-Until 'cancel the bookmark picker' { !(Find-Element 'Search saved log bookmarks' $edit) }
     Click-Snapshot 'First log page'
     $first = Local-LogTimestamp '2026-01-01T00:05:00Z' '.123'
     $null = Wait-Until 'first page shows Windows local timestamps' {
@@ -169,6 +267,121 @@ try {
     if ($opened.kind -cne 'health-log' -or $opened.comparison) { throw 'The control surface misidentified the saved log' }
     if ($null -ne $opened.line) { throw 'An untargeted log open reported a line' }
     Check-LastPage
+    Set-NativeExpansion 'Log bookmarks' $true
+    $null = Wait-Until 'the bookmark is available after reopening the snapshot' {
+        Find-Element 'Open bookmark line 14350' $button
+    }
+    $sameSnapshot = Join-Path $State 'relocated journal.txt'
+    [IO.File]::Copy($saved, $sameSnapshot)
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$sameSnapshot)
+    Check-LastPage
+    Set-NativeExpansion 'Log bookmarks' $true
+    Click-Snapshot 'Open bookmark line 14350'
+    $null = Wait-Until 'an identical copy jumps to the bookmarked original line' {
+        (Find-Element 'Showing line 14350') -and
+            (Read-DisplayedHealthLog $window) -like '*14350  Startup diagnostic line marker.*' -and
+            (Find-Element 'Copy log entry' $button)
+    }
+    Set-NativeExpansion 'Log bookmarks' $true
+    Click-Snapshot 'Edit highlighted bookmark'
+    $name = Wait-Until 'a bookmark keeps its current label when edited' {
+        $field = Find-Element 'Bookmark name' $edit
+        if ($field -and $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'Startup milestone') { $field }
+    }
+    $name.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Reviewed startup')
+    Click-Snapshot 'Save bookmark'
+    $null = Wait-Until 'renaming from an identical copy updates the shared bookmark' {
+        Find-Element "Reviewed startup${dot}Line 14350"
+    }
+    Search-LogBookmarks 'rvwdstrt'
+    $relocatedBookmark = "Reviewed startup    relocated journal.txt${dot}test@example:2222${dot}Line 14350"
+    Click-Snapshot $relocatedBookmark
+    $null = Wait-Until 'the palette opens the identical copy at the bookmarked line' {
+        !(Find-Element 'Search saved log bookmarks' $edit) -and
+            (Find-Element 'Opened at line 14350') -and
+            (Read-DisplayedHealthLog $window) -like '*14350  Startup diagnostic line marker.*'
+    }
+    $otherSnapshot = Join-Path $State 'retained-journal.txt'
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$otherSnapshot)
+    [IO.File]::AppendAllText($sameSnapshot, "A new record in the replacement snapshot.`n")
+    Search-LogBookmarks 'relocated journal'
+    Click-Snapshot $relocatedBookmark
+    $null = Wait-Until 'a stale bookmark reports that the selected snapshot changed' {
+        (Get-NativeTextLabels) -match 'The snapshot changed since this line was bookmarked'
+    }
+    $locate = 'Locate matching snapshot' + [char]0x2026
+    Click-Snapshot $locate
+    $dialog = Wait-OwnedDialog 'Locate matching SSH log snapshot'
+    $null = Wait-Until 'cancel the snapshot picker' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'cancel leaves the failed bookmark open with recovery available' {
+        $retry = Find-Element $locate $button
+        $retry -and $retry.Current.IsEnabled -and
+            ((Get-NativeTextLabels) -match 'The snapshot changed since this line was bookmarked')
+    }
+    Click-Snapshot $locate
+    $dialog = Wait-OwnedDialog 'Locate matching SSH log snapshot'
+    Enter-OpenDialogPath $dialog $otherSnapshot
+    $null = Wait-Until 'choose an unrelated saved snapshot' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'reject an unrelated snapshot even if it is a valid saved log' {
+        $labels = Get-NativeTextLabels
+        ($labels -match 'Opening bookmarked log .*retained-journal\.txt') -and
+            ($labels -match 'The snapshot changed since this line was bookmarked')
+    }
+    $matchingSnapshot = Join-Path $State 'matching journal.txt'
+    Copy-Item -LiteralPath $saved -Destination $matchingSnapshot
+    Click-Snapshot $locate
+    $dialog = Wait-OwnedDialog 'Locate matching SSH log snapshot'
+    Enter-OpenDialogPath $dialog $matchingSnapshot
+    $null = Wait-Until 'choose the byte-identical copy' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the replacement opens at the original bookmarked line' {
+        (Find-Element 'Opened at line 14350') -and
+            (Read-DisplayedHealthLog $window) -like '*14350  Startup diagnostic line marker.*'
+    }
+    Search-LogBookmarks 'matching journal'
+    Click-Snapshot "Reviewed startup    matching journal.txt${dot}test@example:2222${dot}Line 14350"
+    $null = Wait-Until 'the bookmark picker remembers the verified replacement' {
+        !(Find-Element 'Search saved log bookmarks' $edit) -and
+            (Find-Element 'Opened at line 14350') -and
+            ((Get-NativeTextLabels) -match 'matching journal\.txt$')
+    }
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$sameSnapshot)
+    $null = Wait-Until 'the same path now shows the changed capture' {
+        (Find-Element "Lines 19971${dash}20002 of 20002") -and
+            (Read-DisplayedHealthLog $window) -like '*new record in the replacement snapshot*'
+    }
+    Set-NativeExpansion 'Log bookmarks' $true
+    $null = Wait-Until 'an altered snapshot does not inherit the old bookmarks' {
+        (Find-Element 'No saved bookmarks') -and !(Find-Element 'Open bookmark line 14350' $button)
+    }
+    Import-BookmarkFile $sharePath
+    $null = Wait-Until 'a bookmark import cannot apply to a changed snapshot' {
+        (Find-Element 'The bookmark file belongs to a different SSH log snapshot') -and
+            (Find-Element 'No saved bookmarks') -and !(Find-Element 'Open bookmark line 14350' $button)
+    }
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$saved,'--line','14350')
+    Set-NativeExpansion 'Log bookmarks' $true
+    Click-Snapshot 'Edit highlighted bookmark'
+    Click-Snapshot 'Remove bookmark'
+    $null = Wait-Until 'the bookmark is removed before reopening' {
+        Find-Element 'No saved bookmarks'
+    }
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$saved)
+    Set-NativeExpansion 'Log bookmarks' $true
+    $null = Wait-Until 'removing a bookmark persists across reopening' {
+        (Find-Element 'No saved bookmarks') -and !(Find-Element 'Open bookmark line 14350' $button)
+    }
+    Search-LogBookmarks 'reviewed startup'
+    $null = Wait-Until 'a removed bookmark no longer matches in the palette' {
+        Find-Element 'No matching saved log bookmarks'
+    }
+    Press-Key 27
+    $null = Wait-Until 'close the empty bookmark search' { !(Find-Element 'Search saved log bookmarks' $edit) }
+    Import-BookmarkFile $sharePath
+    $null = Wait-Until 'import restores the portable label and original line' {
+        (Find-Element "Imported 1${dot}Already matched 0${dot}Local labels kept 0") -and
+            (Find-Element "Startup milestone${dot}Line 14350") -and
+            (Find-Element 'Open bookmark line 14350' $button)
+    }
 
     $retained = Join-Path $State 'retained-journal.txt'
     foreach ($invalidLine in '1000','1061') {

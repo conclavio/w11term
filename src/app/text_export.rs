@@ -93,6 +93,8 @@ pub enum Subject {
     SshLogSnapshot,
     SshLogMatches,
     SshLogMatchContext,
+    SshLogBookmarkExcerpts,
+    SshLogBookmarkFile,
     SftpLog {
         pane: u64,
         generation: u64,
@@ -177,6 +179,8 @@ impl Subject {
                 kind: LogSaveKind::MatchContext,
                 ..
             } => "SSH log matches with context".into(),
+            Self::SshLogBookmarkExcerpts => "SSH log bookmark excerpts".into(),
+            Self::SshLogBookmarkFile => "SSH log bookmarks".into(),
             Self::SshLogComparison => "SSH log comparison report".into(),
             Self::SshLogComparisonArchive => "SSH log comparison file".into(),
             Self::SshLogTimeline => "SSH log timeline".into(),
@@ -299,6 +303,8 @@ impl Subject {
                 kind: LogSaveKind::MatchContext,
                 ..
             } => file_picker::Purpose::SshLogMatchContext,
+            Self::SshLogBookmarkExcerpts => file_picker::Purpose::SshLogBookmarkExcerpts,
+            Self::SshLogBookmarkFile => file_picker::Purpose::SshLogBookmarkFile { save: true },
             Self::SshLogComparison => file_picker::Purpose::SshLogComparison,
             Self::SshLogComparisonArchive => file_picker::Purpose::SshLogComparisonArchive,
             Self::SshLogTimeline => file_picker::Purpose::SshLogTimeline,

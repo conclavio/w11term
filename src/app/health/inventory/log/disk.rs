@@ -16,6 +16,7 @@ use w11term::{
     options::LogLocation,
     sftp::TransferCancel,
     ssh::health::log_snapshot::{
+        bookmarks,
         context::MatchContext,
         text::{log_line, write_log},
         time_lookup,
@@ -57,15 +58,20 @@ impl Snapshot {
         start: u64,
         dropped: usize,
         location: Option<LogLocation>,
+        expected: Option<bookmarks::Digest>,
         cancel: &TransferCancel,
-    ) -> Result<(Self, Option<ResolvedEntry>)> {
-        let index = Index::build_log_range(Arc::new(file), start, || {
+    ) -> Result<(Self, Option<ResolvedEntry>, bookmarks::Digest)> {
+        let (index, digest) = Index::build_saved_log(Arc::new(file), start, || {
             anyhow::ensure!(
                 !cancel.is_cancelled(),
                 "Opening the log snapshot was canceled"
             );
             Ok(())
         })?;
+        ensure!(
+            expected.is_none_or(|expected| expected == digest),
+            "The snapshot changed since this line was bookmarked."
+        );
         let len = index.stats().lines;
         ensure!(
             dropped.checked_add(len).is_some(),
@@ -93,6 +99,7 @@ impl Snapshot {
         Ok((
             Self::prepare(index, entry.as_ref().map(|entry| entry.index), cancel)?,
             entry,
+            digest,
         ))
     }
 
@@ -118,6 +125,28 @@ impl Snapshot {
             .lock()
             .map_err(|_| anyhow::anyhow!("Log index unavailable"))?;
         read_page(&index, first, cancel)
+    }
+
+    pub(super) fn visit_lines(
+        &self,
+        range: std::ops::Range<usize>,
+        mut visit: impl FnMut(usize, &str, bool) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let index = self
+            .index
+            .lock()
+            .map_err(|_| io::Error::other("Log index unavailable"))?;
+        index
+            .visit_lines(
+                range,
+                LINE_LIMIT,
+                &TransferCancel::default(),
+                |line, bytes, clipped| {
+                    visit(line, &log_line(bytes), clipped)?;
+                    Ok(())
+                },
+            )
+            .map_err(io::Error::other)
     }
 
     pub(super) fn page_at_time(

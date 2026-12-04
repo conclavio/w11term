@@ -7,19 +7,23 @@ use w11term::{
     },
     sftp::{
         DEFAULT_TIMEOUT, DeploymentCheckSettings, TransferCancel,
-        deployment_evidence::EarlierEvidence, folder_check::Status, valid_deployment_timeout,
-        valid_folder_comparison_root,
+        deployment_evidence::EarlierEvidence, deployment_settings_bundle::ReviewedInputs,
+        folder_check::Status, valid_deployment_timeout, valid_folder_comparison_root,
     },
 };
 
 mod evidence;
 mod findings;
 mod preflight;
+pub(in crate::app) use preflight::verification_details;
 
 pub(super) const MENU_LABEL: &str = "Check deployments…";
 const LOAD_SETTINGS: &str = "Load settings…";
 const SAVE_SETTINGS: &str = "Save settings…";
 const VERIFY_INPUTS: &str = "Verify local inputs";
+const RESTORE_PACKAGE: &str = "Restore settings package…";
+const RESTORE_PACKAGE_HISTORY: &str = "Restore package from Diagnostics…";
+const SAVE_PACKAGE: &str = "Save settings package…";
 
 #[derive(Clone, Copy)]
 pub enum Input {
@@ -73,7 +77,7 @@ pub enum Action {
     Open,
     Pick(u64, Input),
     Picked(u64, Result<Option<PickedInput>, String>),
-    PickEarlierFromHistory(u64),
+    PickFromHistory(u64, diagnostics::DeploymentInput),
     Preflight(u64, preflight::Action),
     Root(u64, String),
     Timeout(u64, String),
@@ -141,11 +145,32 @@ impl Component for SettingsMenu {
                 [
                     MenuItem::item("load", LOAD_SETTINGS),
                     command_menu_item("save", SAVE_SETTINGS, has_inputs),
+                    MenuItem::item("restore-package", RESTORE_PACKAGE),
+                    MenuItem::item("restore-recent-package", RESTORE_PACKAGE_HISTORY),
+                    command_menu_item("save-package", SAVE_PACKAGE, has_inputs),
                     command_menu_item("verify", VERIFY_INPUTS, has_inputs),
                 ],
                 self.0.callback(move |label: String| match label.as_str() {
                     LOAD_SETTINGS => message(id, Action::Pick(revision, Input::LoadSettings)),
                     SAVE_SETTINGS => message(id, Action::Pick(revision, Input::SaveSettings)),
+                    RESTORE_PACKAGE | SAVE_PACKAGE => message(
+                        id,
+                        Action::Preflight(
+                            revision,
+                            preflight::Action::PickPackage(if label == SAVE_PACKAGE {
+                                preflight::PackagePicker::Save
+                            } else {
+                                preflight::PackagePicker::Browse
+                            }),
+                        ),
+                    ),
+                    RESTORE_PACKAGE_HISTORY => message(
+                        id,
+                        Action::PickFromHistory(
+                            revision,
+                            diagnostics::DeploymentInput::SettingsPackage,
+                        ),
+                    ),
                     VERIFY_INPUTS => {
                         message(id, Action::Preflight(revision, preflight::Action::Verify))
                     }
@@ -209,6 +234,10 @@ impl Review {
 
     fn busy(&self) -> bool {
         self.picking || self.running.is_some() || self.preflight.running()
+    }
+
+    fn editable(&self) -> bool {
+        !self.busy() && self.finding_pane.is_none()
     }
 
     fn valid_root(&self) -> bool {
@@ -594,11 +623,11 @@ impl TerminalApp {
             Action::Preflight(revision, action) => {
                 self.handle_deployment_preflight(id, revision, action, ctx);
             }
-            Action::PickEarlierFromHistory(revision) => {
+            Action::PickFromHistory(revision, input) => {
                 if self.picker.is_none() && self.editable_deployment_review(id, revision).is_some()
                 {
                     self.open_saved_diagnostics_picker(
-                        command_palette::Search::EarlierDeployment(id, revision),
+                        command_palette::Search::DeploymentInput(id, revision, input),
                         ctx,
                     );
                 }
@@ -751,7 +780,20 @@ impl TerminalApp {
             return None;
         }
         self.deployment_review(id, revision)
-            .filter(|review| !review.busy() && review.finding_pane.is_none())
+            .filter(|review| review.editable())
+    }
+
+    pub(in crate::app) fn deployment_package_review_target(&self) -> Option<(TabId, u64)> {
+        let id = self.tabs.active_id()?;
+        let Page::HostGroup(group) = &self.tabs.get(id)?.page else {
+            return None;
+        };
+        let deployment = &group.deployment;
+        deployment
+            .review
+            .as_deref()
+            .filter(|review| review.editable())?;
+        Some((id, deployment.revision))
     }
 
     pub(in crate::app) fn apply_earlier_deployment(
@@ -763,6 +805,25 @@ impl TerminalApp {
         if let Some(review) = self.editable_deployment_review(id, revision) {
             review.apply_picked(PickedInput::EarlierEvidence(path));
         }
+    }
+
+    pub(in crate::app) fn restore_deployment_package(
+        &mut self,
+        id: TabId,
+        revision: u64,
+        path: PathBuf,
+        reviewed: Option<ReviewedInputs>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.handle_deployment_preflight(
+            id,
+            revision,
+            preflight::Action::PickPackage(preflight::PackagePicker::Restore {
+                source: path,
+                reviewed,
+            }),
+            ctx,
+        );
     }
 
     fn pick_deployment_input(

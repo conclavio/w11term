@@ -1444,15 +1444,58 @@ In the Windows review, choose **Deployment settings → Verify local inputs** to
 
 ### Move deployment check inputs
 
-Package saved settings and the exact baseline, policy, and optional earlier evidence ZIP into a single `.w11rollout` file. Both commands work offline and require new destinations. Restoring verifies each input's SHA-256 and publishes one folder containing `deployment-settings.json` with relative paths. An earlier ZIP is pinned to its packaged digest.
+Package deployment settings and the exact baseline, policy, and optional earlier evidence ZIP into a single `.w11rollout` file. Packaging and restore work offline and require new destinations. Restore verifies each input's SHA-256 and writes `deployment-settings.json` with relative paths. An earlier ZIP is pinned to its packaged digest.
+
+In the Windows review, choose **Deployment settings → Save settings package…** to bundle the current inputs. Choose **Restore settings package…**, then select the package and a parent folder. For example, `fleet.w11rollout` creates a new `fleet-settings` folder. The review loads those inputs, shows the local verification result, and waits for you to start the deployment check. The selected roster and evidence output stay available.
+
+Diagnostics remembers packages after a successful save, restore, or inspection. Open one from **Open saved diagnostic**, **Find saved diagnostic**, or the recent files list to verify its inputs and review the folder and timeout. Inspection uses temporary storage. Use `list-saved-diagnostics --kind deployment-settings-package` to list them or `open-diagnostic --window ID --kind deployment-settings-package --file BUNDLE` to open one from a script. The control reply includes `ready`.
+
+In the deployment review, **Deployment settings → Restore package from Diagnostics…** searches recent and pinned settings packages. Choose a package and a parent folder to verify the current file and load its inputs into the open review. Escape in the search returns to the current draft.
 
 ```powershell
 w11term-cli bundle-sftp-deployment-settings .\rollout-settings.json --output-file .\fleet.w11rollout
+w11term-cli inspect-sftp-deployment-settings-package .\fleet.w11rollout
+w11term-cli compare-sftp-deployment-settings-packages .\fleet.w11rollout .\candidate.w11rollout
 w11term-cli unpack-sftp-deployment-settings .\fleet.w11rollout --output-directory .\restored-fleet
 w11term-cli verify-sftp-deployment-settings .\restored-fleet\deployment-settings.json
 ```
 
-The package keeps the remote folder and timeout. Its versioned ZIP uses fixed input names and a manifest with byte counts and SHA-256 digests. The JSON replies include `result.check`, so you can share settings with preflight findings. Invalid input files, changed pins, and failed checksum checks stop publication. Open the restored JSON from **Deployment settings → Load settings…** or pass it to `check-sftp-deployments --settings`.
+The package keeps the remote folder and timeout. Its versioned ZIP uses fixed input names and a manifest with byte counts and SHA-256 digests. You can share settings with preflight findings, which appear in the review and in the CLI's `result.check`. Invalid input files, changed pins, and failed checksum checks stop publication. Reopen the restored JSON from **Deployment settings → Load settings…** or pass it to `check-sftp-deployments --settings`.
+The inspection command exits with 0 for ready inputs, 2 for a verified package with preflight findings, and 1 if verification fails.
+
+To run a live check straight from a package, use `--settings-package` with either deployment check command. The CLI verifies the package locally, keeps the inputs available through the check and evidence processing, and removes the temporary files afterward. Use `check-sftp-deployments` for a package with earlier evidence. The batch uses that ZIP for comparison, with `--compare-with` available to select a different one explicitly.
+
+```powershell
+w11term-cli check-sftp-deployment --settings-package .\single.w11rollout --current-pane 3
+w11term-cli check-sftp-deployments --settings-package .\fleet.w11rollout --window 1 --tab 2 --require-no-regressions
+```
+
+Compare two packages before switching a deployment review to a new baseline or policy. The comparison verifies both files and reports changes to the remote folder, timeout, baseline archive, policy file, policy criteria, and earlier evidence. Each side includes its own preflight report. The comparison command exits with 0 when the settings and packaged inputs match, 2 when they differ, and 1 if verification fails. In Windows, use **Compare saved diagnostics…** to browse two packages or **Compare from Diagnostics history…** to choose remembered files. The control verb `open-diagnostic` accepts a second package with `--compare-with` and returns `identical`, `before_ready`, and `after_ready`.
+
+With an editable SSH group deployment review open, choose **Restore reviewed candidate…** in the comparison, or **Restore reviewed package…** in a single package preview. Choose a parent folder for the extracted inputs. The restore verifies the reviewed folder, timeout, and payload digests before publishing the folder and filling the draft. The draft retains its SSH host selection. If the package changes or you cancel, the current draft is kept.
+
+Expand **Policy rule changes** to see the before and after limit and the source constraints that changed. Added and removed include prefixes, exclude prefixes, and SHA-256 requirements are listed by page. The comparison command returns all rule changes in `result.policy_changes` when the criteria differ. A null source value means the corresponding policy allows any value.
+
+The policy assessment flags an increased change limit, reduced path coverage, fewer required path observations, removed SHA-256 checks, and removed source constraints. Replacing a pinned source requires review. Diagnostics and Markdown reports show the assessment. CLI JSON includes `result.policy_assessment` and the control receipt includes `policy_preserved`.
+
+```powershell
+w11term-cli compare-sftp-deployment-settings-packages .\approved.w11rollout .\candidate.w11rollout --require-preserved-policy
+```
+
+With `--require-preserved-policy`, exit 0 means the candidate preserves the existing checks, exit 2 means the checks weakened or a pinned source changed, and exit 1 means verification or export failed. The gate uses the policy criteria. The before and after preflight reports and differences in evidence remain available in the comparison.
+
+When the baseline archives differ, expand **Baseline inventory changes** to review recorded source and path changes, file metadata, and changes to SHA-256 coverage. Hash changes are checked for paths captured in both inventories, including files whose metadata still matches. The CLI includes the full path list in `result.baseline_changes`. Each changed path includes `before_sha256` and `after_sha256` for the sides that recorded a digest. Baselines can have different archive hashes after recapture while reporting the same inventory.
+
+Use **Filter paths** for a case-insensitive literal search across all changed relative paths. Combine it with a change type, such as **SHA-256 changed** for differing recorded hashes or **SHA-256 coverage** for hashes added or removed from an existing path.
+Select a path to see the recorded type, byte size, modification time in the Windows client's time zone, and SHA-256 for each package. **Back to baseline paths** returns to the same filter and page.
+
+Choose **Save comparison as Markdown…** in Diagnostics to share the verified inputs, preflight findings, policy criteria changes, and all recorded path changes. The report uses package file names and payload digests to identify its inputs. File modification times use the Windows client's time zone.
+
+On the CLI, add `--format markdown` to print the report. Add `--output-file` to write it to a new file and return a JSON receipt. The default comparison still returns JSON. Either format exits with 0 for matching package inputs, 2 for changed inputs, and 1 if verification or export fails.
+
+```powershell
+w11term-cli compare-sftp-deployment-settings-packages .\fleet.w11rollout .\candidate.w11rollout --format markdown --output-file .\review.md
+```
 
 ### Share deployment batch evidence
 

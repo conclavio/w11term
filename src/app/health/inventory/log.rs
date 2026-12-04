@@ -5,6 +5,8 @@ use std::{borrow::Cow, cell::OnceCell, path::Path};
 use w11term::sftp::TransferCancel;
 use w11term::ssh::health::LogFollowState;
 
+mod bookmark_report;
+mod bookmarks;
 mod disk;
 mod export;
 pub(in crate::app::health) mod offline;
@@ -119,7 +121,9 @@ impl Lines {
 pub enum Action {
     StartFollow,
     Save(SaveKind),
+    SaveBookmarks(BookmarkSaveKind),
     CopyEntry,
+    Bookmark(bookmarks::Action),
     PauseFollow,
     LocalTimestamps(bool),
     Query(String),
@@ -140,6 +144,12 @@ pub enum Action {
     Page(bool),
     Boundary(bool),
     PageReady(Arc<()>, Result<PageRead, String>),
+}
+
+#[derive(Clone, Copy)]
+pub enum BookmarkSaveKind {
+    Excerpts,
+    File,
 }
 
 #[derive(Clone)]
@@ -529,6 +539,12 @@ impl Document {
         .then_some(line)
     }
 
+    fn show_line(&mut self, line: usize, ctx: &ComponentContext<TerminalApp>) {
+        self.pause_follow();
+        self.selected_line = Some(line);
+        self.show_page(line.saturating_sub(log_text::LINE_CONTEXT), ctx);
+    }
+
     fn display_entry(&self, line: usize) -> Option<Cow<'_, str>> {
         let text = self.timestamps.for_line(self.line(line)?);
         let focus = self
@@ -723,11 +739,7 @@ impl Document {
                     self.snapshot.first,
                     self.snapshot.len(),
                 ) {
-                    Ok(line) => {
-                        self.pause_follow();
-                        self.selected_line = Some(line);
-                        self.show_page(line.saturating_sub(log_text::LINE_CONTEXT), ctx);
-                    }
+                    Ok(line) => self.show_line(line, ctx),
                     Err(error) => self.page_error = Some(error),
                 }
             }

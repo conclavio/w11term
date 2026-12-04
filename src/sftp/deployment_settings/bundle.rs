@@ -3,7 +3,7 @@ use super::{DeploymentCheckSettings, DeploymentSettingsVerification, EarlierEvid
 use crate::{
     local_files::publish_new_directory,
     sftp::{
-        TransferCancel,
+        FolderInventory, TransferCancel,
         deployment_evidence::{ZIP_LIMIT, copy_hashed, read_entry, validate_entry},
         folder_check::MAX_POLICY_BYTES,
         folder_comparison::REFERENCE_LIMIT,
@@ -22,6 +22,12 @@ use std::{
 };
 use windows::Win32::Storage::FileSystem::{FILE_READ_DATA, FILE_SHARE_READ};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+
+mod compare;
+pub use compare::{
+    BaselineChanges, BaselinePathChange, BaselineSha256Change, Comparison, EarlierChange,
+    PolicyAssessment, PolicyAssessmentStatus, PolicyChanges, PolicyFinding, ValueChange, compare,
+};
 
 const FORMAT: &str = "w11term-sftp-deployment-settings-bundle";
 const VERSION: u8 = 1;
@@ -55,6 +61,14 @@ struct Payload {
 }
 
 impl Manifest {
+    fn input_digests(&self) -> InputDigests {
+        InputDigests {
+            baseline: self.baseline.sha256.clone(),
+            policy: self.policy.sha256.clone(),
+            earlier_evidence: self.earlier.as_ref().map(|earlier| earlier.sha256.clone()),
+        }
+    }
+
     fn settings(&self, directory: &Path) -> DeploymentCheckSettings {
         DeploymentCheckSettings {
             reference_file: directory.join(BASELINE),
@@ -90,6 +104,67 @@ pub struct Restored {
     pub directory: PathBuf,
     pub settings: PathBuf,
     pub check: DeploymentSettingsVerification,
+    #[serde(skip)]
+    pub options: DeploymentCheckSettings,
+}
+
+#[derive(Serialize)]
+pub struct Inspection {
+    pub current_root: String,
+    pub timeout_seconds: u64,
+    pub sha256: InputDigests,
+    pub check: DeploymentSettingsVerification,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct InputDigests {
+    pub baseline: String,
+    pub policy: String,
+    pub earlier_evidence: Option<String>,
+}
+
+/// Settings and verified payloads that the user reviewed.
+pub struct ReviewedInputs {
+    current_root: String,
+    timeout_seconds: u64,
+    sha256: InputDigests,
+}
+
+impl Inspection {
+    pub fn reviewed_inputs(&self) -> ReviewedInputs {
+        ReviewedInputs {
+            current_root: self.current_root.clone(),
+            timeout_seconds: self.timeout_seconds,
+            sha256: self.sha256.clone(),
+        }
+    }
+}
+
+/// Holds the verified local inputs for as long as a live deployment check needs them.
+#[derive(Debug)]
+pub struct Prepared {
+    stage: tempfile::TempDir,
+    settings: DeploymentCheckSettings,
+}
+
+impl Prepared {
+    pub fn options(&self) -> &DeploymentCheckSettings {
+        &self.settings
+    }
+
+    pub fn redact_staging_path(&self, error: &str) -> String {
+        error.replace(
+            self.stage.path().to_string_lossy().as_ref(),
+            "temporary deployment settings",
+        )
+    }
+}
+
+struct Verified {
+    stage: tempfile::TempDir,
+    manifest: Manifest,
+    check: DeploymentSettingsVerification,
+    inventory: FolderInventory,
 }
 
 fn active(cancel: &TransferCancel) -> Result<()> {
@@ -213,9 +288,47 @@ fn write_bundle(
     Ok(())
 }
 
-/// Verify a portable bundle before publishing a fresh folder of ready-to-load local inputs.
-pub fn unpack(bundle: &Path, destination: &Path, cancel: &TransferCancel) -> Result<Restored> {
-    let parent = diagnostic_destination(destination, "deployment settings folder")?;
+/// Verify the package and its inputs using temporary storage.
+pub fn inspect(bundle: &Path, cancel: &TransferCancel) -> Result<Inspection> {
+    inspect_with_inventory(bundle, cancel).map(|(inspection, _)| inspection)
+}
+
+fn inspect_with_inventory(
+    bundle: &Path,
+    cancel: &TransferCancel,
+) -> Result<(Inspection, FolderInventory)> {
+    let Verified {
+        manifest,
+        check,
+        inventory,
+        ..
+    } = verify_archive(bundle, None, cancel)?;
+    let sha256 = manifest.input_digests();
+    Ok((
+        Inspection {
+            current_root: manifest.current_root,
+            timeout_seconds: manifest.timeout_seconds,
+            sha256,
+            check,
+        },
+        inventory,
+    ))
+}
+
+/// Verify the package, keeping its temporary inputs available to a local control client.
+pub fn prepare(bundle: &Path, cancel: &TransferCancel) -> Result<Prepared> {
+    let Verified {
+        stage, manifest, ..
+    } = verify_archive(bundle, None, cancel)?;
+    let settings = manifest.settings(stage.path());
+    Ok(Prepared { stage, settings })
+}
+
+fn verify_archive(
+    bundle: &Path,
+    parent: Option<&Path>,
+    cancel: &TransferCancel,
+) -> Result<Verified> {
     active(cancel)?;
     let (file, bytes) = open_file(bundle)?;
     ensure!(
@@ -242,9 +355,12 @@ pub fn unpack(bundle: &Path, destination: &Path, cancel: &TransferCancel) -> Res
         "Members differ from the deployment settings bundle manifest"
     );
 
-    let stage = tempfile::Builder::new()
-        .prefix(STAGING_PREFIX)
-        .tempdir_in(parent)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(STAGING_PREFIX);
+    let stage = match parent {
+        Some(parent) => builder.tempdir_in(parent)?,
+        None => builder.tempdir()?,
+    };
     let directory = stage.path();
     let settings = manifest.settings(directory);
     settings.validate()?;
@@ -258,9 +374,57 @@ pub fn unpack(bundle: &Path, destination: &Path, cancel: &TransferCancel) -> Res
         let found = copy_hashed(input, &mut output, payload.bytes, limit, cancel)
             .with_context(|| format!("Restoring {name}"))?;
         ensure!(found == payload.sha256, "SHA-256 differs for {name}");
-        output.sync_all()?;
+        if parent.is_some() {
+            output.sync_all()?;
+        }
     }
-    let check = settings.verify(cancel)?;
+    let (check, inventory) = settings.verify_with_inventory(cancel)?;
+    Ok(Verified {
+        stage,
+        manifest,
+        check,
+        inventory,
+    })
+}
+
+/// Verify a portable bundle before publishing a fresh folder of ready-to-load local inputs.
+pub fn unpack(bundle: &Path, destination: &Path, cancel: &TransferCancel) -> Result<Restored> {
+    unpack_verified(bundle, destination, None, cancel)
+}
+
+/// Restore the reviewed settings and payloads, requiring a fresh verification before publishing.
+pub fn unpack_reviewed(
+    bundle: &Path,
+    destination: &Path,
+    reviewed: &ReviewedInputs,
+    cancel: &TransferCancel,
+) -> Result<Restored> {
+    unpack_verified(bundle, destination, Some(reviewed), cancel)
+}
+
+fn unpack_verified(
+    bundle: &Path,
+    destination: &Path,
+    reviewed: Option<&ReviewedInputs>,
+    cancel: &TransferCancel,
+) -> Result<Restored> {
+    let parent = diagnostic_destination(destination, "deployment settings folder")?;
+    let Verified {
+        stage,
+        manifest,
+        check,
+        ..
+    } = verify_archive(bundle, Some(parent), cancel)?;
+    ensure!(
+        reviewed.is_none_or(|reviewed| {
+            reviewed.current_root == manifest.current_root
+                && reviewed.timeout_seconds == manifest.timeout_seconds
+                && reviewed.sha256 == manifest.input_digests()
+        }),
+        "The settings package changed since it was reviewed. Reopen the package to review its current contents."
+    );
+    let directory = stage.path();
+    let settings = manifest.settings(directory);
     settings.write_file(
         &directory.join(SETTINGS),
         directory,
@@ -278,5 +442,6 @@ pub fn unpack(bundle: &Path, destination: &Path, cancel: &TransferCancel) -> Res
         directory: destination.to_owned(),
         settings: destination.join(SETTINGS),
         check,
+        options: manifest.settings(destination),
     })
 }

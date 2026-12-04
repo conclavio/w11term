@@ -1,4 +1,5 @@
 use super::*;
+use std::path::PathBuf;
 use tokio::sync::oneshot;
 use w11term::diagnostic_text::bytes;
 use w11term::ssh::health::{JournalSeverity, Process, ProcessScope, Processes, Snapshot};
@@ -9,6 +10,7 @@ mod disk;
 mod history_comparison;
 mod inventory;
 mod inventory_control;
+pub(super) mod log_bookmarks;
 mod log_comparison;
 mod log_timeline;
 mod network;
@@ -96,6 +98,8 @@ pub enum Action {
         Arc<()>,
         Result<Option<Box<inventory::saved_log::Loaded>>, String>,
     ),
+    LocateSavedLogBookmark(Arc<()>),
+    SavedLogBookmarkLocated(Arc<()>, Result<Option<PathBuf>, String>),
     ToggleSavedHistoryBaseline(Arc<()>),
     SavedHistoryChangesOnly(Arc<()>, bool),
     ExportSavedHistoryIntervals(Arc<()>),
@@ -877,6 +881,10 @@ impl TerminalApp {
             Action::LogComparison(action) => self.health_log_comparison_action(action, ctx),
             Action::LogTimeline(action) => self.health_log_timeline_action(action, ctx),
             Action::ReturnFromSavedLog(ticket) => self.return_from_saved_log(&ticket),
+            Action::LocateSavedLogBookmark(visit) => self.locate_saved_log_bookmark(&visit, ctx),
+            Action::SavedLogBookmarkLocated(visit, result) => {
+                self.saved_log_bookmark_located(&visit, result, ctx)
+            }
             Action::Resize(epoch, action) => self.resize_health(epoch, action),
             Action::Sample(ticket, result)
                 if self

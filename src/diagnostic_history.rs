@@ -45,6 +45,7 @@ pub enum Kind {
     SyscallTrace,
     DeploymentEvidence,
     DeploymentComparisonBundle,
+    DeploymentSettingsPackage,
 }
 
 impl Kind {

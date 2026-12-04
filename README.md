@@ -1340,6 +1340,14 @@ Use **Go to time** beside the log navigation controls in SSH Health and saved lo
 
 Choose **Copy log entry** when a line is highlighted to copy the SSH endpoint, source, original line number, and displayed entry as plain text. For saved snapshots, the copied reference also includes the local path.
 
+In a saved log, highlight a line with search, **Go to line**, or **Go to time**. Open **Log bookmarks** to name the line and return to it later. Jump to a bookmark to highlight it, then choose **Edit highlighted bookmark** to rename or remove it. Bookmarks are stored on this PC and follow byte-identical copies of the snapshot.
+
+Use **Find saved log bookmark…** in the command palette to search labels, snapshot filenames, SSH sources, and original line numbers. Opening a result verifies the snapshot before jumping. If the file moved or changed, choose **Locate matching snapshot…** and open a byte-identical copy to jump to the line and update the bookmark’s location.
+
+Choose **Save bookmarked excerpts…** under **Log bookmarks** to share the bookmarked lines as Markdown. The report includes the original line numbers, bookmark names, and up to three lines before and after each bookmark. Overlapping excerpts share a single copy of each line. Timestamps use the viewer’s current format.
+
+Under **Log bookmarks → Bookmark files**, use **Export bookmarks…** to save a `.w11bookmarks` file containing labels, original line numbers, and the snapshot fingerprint. Share it alongside the log snapshot. On another PC, open the matching snapshot and choose **Import bookmarks…**. Import adds missing bookmarks and keeps local labels on lines already bookmarked.
+
 Reopen the report from **Diagnostics overview → Open saved diagnostic…**, **Recent files**, or with `w11term --open-health-log PATH`. Add `--line N` to open a saved snapshot at an original line number from a report. The read-only viewer indexes the exported text and can search the full snapshot offline. By default it displays timestamps in the viewing machine’s Windows time zone. Clear **Windows local timestamps** to see the exact timestamps saved in the file.
 
 Use `w11term --open-health-log journal.txt --at-time '2026-11-01T01:30:00-07:00'` to open the earliest timestamped entry at or after an incident time. Include a UTC offset to distinguish repeated local times. With no offset, the command interprets the date and time in the Windows time zone. [Saved-log launch and receipt](CONTROL.md#open-ssh-diagnostics)

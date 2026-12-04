@@ -41,6 +41,10 @@ pub(super) enum Purpose {
     DeploymentSettings {
         save: bool,
     },
+    DeploymentSettingsPackage {
+        save: bool,
+    },
+    SaveDeploymentSettingsComparison,
     FileComparisonArchive {
         save: bool,
     },
@@ -81,6 +85,7 @@ pub(super) enum Purpose {
     SftpStartFolder(SftpStartFolder),
     DownloadFolder,
     DeploymentEvidenceFolder,
+    DeploymentSettingsParent,
     Save(String),
     SaveWindowsZip(String),
     SaveSearchResults,
@@ -94,6 +99,10 @@ pub(super) enum Purpose {
     SshLogSnapshot,
     SshLogMatches,
     SshLogMatchContext,
+    SshLogBookmarkExcerpts,
+    SshLogBookmarkFile {
+        save: bool,
+    },
     SshLogComparison,
     SshLogComparisonArchive,
     SshLogTimeline,
@@ -140,6 +149,7 @@ pub(super) enum Purpose {
     },
     OpenLogTimelineSources(PathBuf),
     RelinkLogTimelineSource(PathBuf),
+    LocateSavedLogBookmark(PathBuf),
     RestoreLogTimelineBundle(PathBuf),
     OpenTriageReport(PathBuf),
     CompareTriageReport(PathBuf),
@@ -376,10 +386,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::DeploymentComparisonBundle { save: false }
                 | Purpose::OpenFolderCheckPolicy
                 | Purpose::DeploymentSettings { save: false }
+                | Purpose::DeploymentSettingsPackage { save: false }
+                | Purpose::SshLogBookmarkFile { save: false }
                 | Purpose::OpenRecording
                 | Purpose::OpenDiagnostic { .. }
                 | Purpose::OpenLogTimelineSources(_)
                 | Purpose::RelinkLogTimelineSource(_)
+                | Purpose::LocateSavedLogBookmark(_)
                 | Purpose::RestoreLogTimelineBundle(_)
                 | Purpose::OpenHealthBaseline
                 | Purpose::OpenHealthHistoryBaseline
@@ -412,6 +425,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::SftpStartFolder(_)
                 | Purpose::DownloadFolder
                 | Purpose::DeploymentEvidenceFolder
+                | Purpose::DeploymentSettingsParent
         ) {
             FileOpenDialog
         } else {
@@ -445,6 +459,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             Purpose::OpenDiagnostic { .. }
             | Purpose::OpenLogTimelineSources(_)
             | Purpose::RelinkLogTimelineSource(_)
+            | Purpose::LocateSavedLogBookmark(_)
             | Purpose::OpenHealthHistoryBaseline
             | Purpose::OpenProcessMemoryBaseline
             | Purpose::OpenProcessStorageBaseline => Some("W11TERM_HEALTH_PICKER_SMOKE_DIR"),
@@ -521,6 +536,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             Some(COMDLG_FILTERSPEC {
                                 pszName: w!("Deployment comparison bundles"),
                                 pszSpec: w!("*.w11deployment"),
+                            }),
+                        ),
+                        Kind::DeploymentSettingsPackage => (
+                            w!("Choose after deployment settings package"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("Deployment settings packages"),
+                                pszSpec: w!("*.w11rollout"),
                             }),
                         ),
                         Kind::HealthSnapshot | Kind::HealthComparison => (
@@ -640,8 +662,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
                 None
             }
-            Purpose::RelinkLogTimelineSource(path) => {
-                dialog.SetTitle(w!("Locate SSH log snapshot"))?;
+            Purpose::RelinkLogTimelineSource(ref path)
+            | Purpose::LocateSavedLogBookmark(ref path) => {
+                dialog.SetTitle(if matches!(purpose, Purpose::LocateSavedLogBookmark(_)) {
+                    w!("Locate matching SSH log snapshot")
+                } else {
+                    w!("Locate SSH log snapshot")
+                })?;
                 options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 if let Some(folder) = path.parent() {
                     local_folder(&dialog, folder);
@@ -1219,6 +1246,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SftpStartFolder(_)
             | Purpose::DownloadFolder
             | Purpose::DeploymentEvidenceFolder
+            | Purpose::DeploymentSettingsParent
             | Purpose::UploadFolder
             | Purpose::CompareLocalFolder => {
                 dialog.SetTitle(match purpose {
@@ -1231,6 +1259,9 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::DownloadFolder => w!("Choose a download destination folder"),
                     Purpose::DeploymentEvidenceFolder => {
                         w!("Choose a folder for deployment evidence")
+                    }
+                    Purpose::DeploymentSettingsParent => {
+                        w!("Choose a parent folder for restored deployment settings")
                     }
                     Purpose::UploadFolder => w!("Choose a folder to upload"),
                     Purpose::CompareLocalFolder => w!("Choose a Windows folder for comparison"),
@@ -1301,26 +1332,64 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
                 None
             }
-            Purpose::DeploymentComparisonBundle { save } => {
+            purpose @ (Purpose::DeploymentComparisonBundle { save }
+            | Purpose::DeploymentSettingsPackage { save }) => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-                dialog.SetTitle(if save {
-                    w!("Save deployment comparison bundle")
-                } else {
-                    w!("Open deployment comparison bundle")
-                })?;
+                let (title, label, filter, extension, suggestion) =
+                    if matches!(purpose, Purpose::DeploymentSettingsPackage { .. }) {
+                        (
+                            if save {
+                                w!("Save deployment settings package")
+                            } else {
+                                w!("Open deployment settings package")
+                            },
+                            w!("Deployment settings packages (*.w11rollout)"),
+                            w!("*.w11rollout"),
+                            w!("w11rollout"),
+                            w!("deployment.w11rollout"),
+                        )
+                    } else {
+                        (
+                            if save {
+                                w!("Save deployment comparison bundle")
+                            } else {
+                                w!("Open deployment comparison bundle")
+                            },
+                            w!("Deployment comparison bundles (*.w11deployment)"),
+                            w!("*.w11deployment"),
+                            w!("w11deployment"),
+                            w!("deployment-comparison.w11deployment"),
+                        )
+                    };
+                dialog.SetTitle(title)?;
                 dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
-                    pszName: w!("Deployment comparison bundles (*.w11deployment)"),
-                    pszSpec: w!("*.w11deployment"),
+                    pszName: label,
+                    pszSpec: filter,
                 }])?;
                 options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 if save {
-                    dialog.SetDefaultExtension(w!("w11deployment"))?;
-                    dialog.SetFileName(w!("deployment-comparison.w11deployment"))?;
+                    dialog.SetDefaultExtension(extension)?;
+                    dialog.SetFileName(suggestion)?;
                     options &= !FOS_OVERWRITEPROMPT;
                     options |= FOS_NOTESTFILECREATE;
                 } else {
                     options |= FOS_FILEMUSTEXIST;
                 }
+                None
+            }
+            Purpose::SaveDeploymentSettingsComparison => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                #[cfg(feature = "ui-smoke")]
+                fixture_picker_folder(&dialog, "W11TERM_SFTP_PICKER_SMOKE_DIR")?;
+                dialog.SetTitle(w!("Save deployment settings comparison"))?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("Markdown report (*.md)"),
+                    pszSpec: w!("*.md"),
+                }])?;
+                dialog.SetDefaultExtension(w!("md"))?;
+                dialog.SetFileName(w!("deployment-settings-comparison.md"))?;
+                options &= !FOS_OVERWRITEPROMPT;
+                options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE | FOS_DONTADDTORECENT;
                 None
             }
             purpose @ (Purpose::OpenFolderComparisonReport
@@ -1447,6 +1516,45 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 dialog.SetDefaultExtension(w!("txt"))?;
                 options &= !FOS_OVERWRITEPROMPT;
                 options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE;
+                None
+            }
+            Purpose::SshLogBookmarkFile { save } => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                #[cfg(feature = "ui-smoke")]
+                fixture_picker_folder(&dialog, "W11TERM_EXPORT_SMOKE_DIR")?;
+                dialog.SetTitle(if save {
+                    w!("Export SSH log bookmarks")
+                } else {
+                    w!("Import SSH log bookmarks")
+                })?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("SSH log bookmarks (*.w11bookmarks)"),
+                    pszSpec: w!("*.w11bookmarks"),
+                }])?;
+                options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                if save {
+                    dialog.SetFileName(w!("ssh-log-bookmarks.w11bookmarks"))?;
+                    dialog.SetDefaultExtension(w!("w11bookmarks"))?;
+                    options &= !FOS_OVERWRITEPROMPT;
+                    options |= FOS_NOTESTFILECREATE;
+                } else {
+                    options |= FOS_FILEMUSTEXIST;
+                }
+                None
+            }
+            Purpose::SshLogBookmarkExcerpts => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                #[cfg(feature = "ui-smoke")]
+                fixture_picker_folder(&dialog, "W11TERM_EXPORT_SMOKE_DIR")?;
+                dialog.SetTitle(w!("Save SSH log bookmark excerpts"))?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("Markdown report (*.md)"),
+                    pszSpec: w!("*.md"),
+                }])?;
+                dialog.SetFileName(w!("ssh-log-bookmarks.md"))?;
+                dialog.SetDefaultExtension(w!("md"))?;
+                options &= !FOS_OVERWRITEPROMPT;
+                options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE | FOS_DONTADDTORECENT;
                 None
             }
             Purpose::SavePrivatePageMarkdown(_)
