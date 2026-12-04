@@ -26,6 +26,7 @@ pub enum Kind {
     TriageReport,
     TriageComparisonBundle,
     HealthSnapshot,
+    GroupHealthReport,
     HealthComparison,
     HealthHistory,
     HealthOomEvidence,

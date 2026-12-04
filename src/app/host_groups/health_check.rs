@@ -1,20 +1,19 @@
 use super::*;
+use crate::app::health::group_comparison as comparison;
 use anyhow::{Context, Result};
 use chrono::{DateTime, FixedOffset, Local};
-use std::{io, sync::Arc};
+use std::sync::Arc;
 use w11term::{
     diagnostic_text::bytes,
     ssh::health::{
         self,
         group::{
             self,
-            comparison::{Comparison, Limits},
+            comparison::Comparison,
             report::{self, Sort as Order},
         },
     },
 };
-
-mod comparison;
 
 pub(super) const MENU_LABEL: &str = "Check SSH Health…";
 const SAVE_LABEL: &str = "Save Health report…";
@@ -70,13 +69,6 @@ pub enum Action {
     Save(u64),
     Compare(u64),
     BaselineLoaded(u64, Result<Option<Arc<Comparison>>, String>),
-    ChoosePolicy(u64),
-    EditPolicy(u64, comparison::Edit),
-    SavePolicyDraft(u64),
-    PolicyLoaded(u64, Result<Option<(String, Limits)>, String>),
-    ClearPolicy(u64),
-    SavePolicyCheck(u64),
-    CloseComparison(u64),
     Finished(u64, Result<group::Results, String>),
 }
 
@@ -225,7 +217,11 @@ impl State {
         let check = self.check.as_ref()?;
         let revision = self.revision;
         if let Some(comparison) = &check.comparison {
-            return Some(comparison.view(id, revision, export_busy, ctx));
+            return Some(comparison.view(
+                &comparison::Target::Live(id, revision),
+                export_busy,
+                ctx,
+            ));
         }
         let running = check.running.is_some();
         let summary = check.status.clone().unwrap_or_else(|| {
@@ -362,23 +358,6 @@ impl TerminalApp {
             Action::Inspect(revision, pane) => self.inspect_group_health(id, revision, pane, ctx),
             Action::Save(revision) => self.save_group_health(id, revision, ctx),
             Action::Compare(revision) => self.compare_group_health(id, revision, ctx),
-            Action::ChoosePolicy(revision) => {
-                self.pick_group_health_policy(id, revision, comparison::PolicyRequest::Open, ctx)
-            }
-            Action::SavePolicyDraft(revision) => {
-                self.pick_group_health_policy(id, revision, comparison::PolicyRequest::Save, ctx)
-            }
-            Action::EditPolicy(revision, edit) => {
-                if let Some(comparison) = self
-                    .host_group_mut(id)
-                    .and_then(|page| page.health_check.comparison_mut(revision))
-                {
-                    comparison.edit_policy(edit);
-                }
-            }
-            Action::SavePolicyCheck(revision) => {
-                self.save_group_health_policy_check(id, revision, ctx)
-            }
             Action::BaselineLoaded(revision, result) => {
                 if let Some(page) = self.host_group_by_id_mut(id)
                     && page.health_check.revision == revision
@@ -386,28 +365,15 @@ impl TerminalApp {
                     && std::mem::take(&mut check.baseline_loading)
                 {
                     match result {
-                        Ok(comparison) => check.comparison = comparison.map(comparison::Page::new),
+                        Ok(comparison) => {
+                            check.comparison =
+                                comparison.map(|value| comparison::Page::new(value, None));
+                        }
                         Err(error) => {
                             check.status =
                                 Some(format!("Could not compare Health reports. {error}"));
                         }
                     }
-                }
-            }
-            Action::PolicyLoaded(revision, result) => {
-                if let Some(comparison) = self
-                    .host_group_by_id_mut(id)
-                    .and_then(|page| page.health_check.comparison_mut(revision))
-                {
-                    comparison.finish_policy(result);
-                }
-            }
-            Action::ClearPolicy(revision) => {
-                if let Some(comparison) = self
-                    .host_group_mut(id)
-                    .and_then(|page| page.health_check.comparison_mut(revision))
-                {
-                    comparison.clear_policy();
                 }
             }
             Action::Finished(revision, result) => {
@@ -418,10 +384,7 @@ impl TerminalApp {
                     check.finish(result);
                 }
             }
-            Action::Refresh(revision)
-            | Action::Cancel(revision)
-            | Action::Back(revision)
-            | Action::CloseComparison(revision) => {
+            Action::Refresh(revision) | Action::Cancel(revision) | Action::Back(revision) => {
                 let Some(page) = self
                     .host_group_mut(id)
                     .filter(|page| page.health_check.revision == revision)
@@ -437,115 +400,32 @@ impl TerminalApp {
                     }
                     Action::Cancel(_) => check.finish(Err("Health check canceled".into())),
                     Action::Back(_) => page.health_check.check = None,
-                    Action::CloseComparison(_)
-                        if check
-                            .comparison
-                            .as_ref()
-                            .is_some_and(|comparison| !comparison.policy_loading()) =>
-                    {
-                        check.comparison = None;
-                    }
                     _ => {}
                 }
             }
         }
     }
 
-    fn pick_group_health_policy(
+    pub(in crate::app) fn live_group_health_comparison_mut(
         &mut self,
         id: TabId,
         revision: u64,
-        request: comparison::PolicyRequest,
-        ctx: &ComponentContext<Self>,
-    ) {
-        if self.export.pending.is_some() {
-            return;
-        }
-        let Some(owner) = self.keyboard.hwnd() else {
-            return;
-        };
-        let Some(file) = self
-            .host_group_mut(id)
-            .and_then(|page| page.health_check.comparison_mut(revision))
-            .and_then(|comparison| comparison.begin_policy(request))
-        else {
-            return;
-        };
-        let owner = owner.0 as usize;
-        ctx.spawn_background_with_rejection(
-            move |scope| {
-                let pick = || -> Result<_> {
-                    if scope.is_cancelled() {
-                        return Ok(None);
-                    }
-                    let purpose = match file {
-                        comparison::PolicyFile::Open => {
-                            file_picker::Purpose::OpenSshGroupHealthPolicy
-                        }
-                        comparison::PolicyFile::Save(_) => {
-                            file_picker::Purpose::SaveSshGroupHealthPolicy
-                        }
-                    };
-                    let Some(selected) = file_picker::pick(owner, purpose)? else {
-                        return Ok(None);
-                    };
-                    if scope.is_cancelled() {
-                        return Ok(None);
-                    }
-                    let name = selected
-                        .path
-                        .file_name()
-                        .context("The policy needs a file name")?;
-                    let name = w11term::diagnostic_text::safe_text(&name.to_string_lossy());
-                    let limits = match file {
-                        comparison::PolicyFile::Open => Limits::load_policy(&selected.path)?,
-                        comparison::PolicyFile::Save(limits) => {
-                            w11term::transcript::save_with(
-                                &selected.path,
-                                selected.overwrite,
-                                |file| limits.write_policy(file),
-                            )?;
-                            limits
-                        }
-                    };
-                    Ok(Some((name, limits)))
-                };
-                message(
-                    id,
-                    Action::PolicyLoaded(revision, pick().map_err(|error| format!("{error:#}"))),
-                )
-            },
-            message(
-                id,
-                Action::PolicyLoaded(revision, Err("The policy picker is unavailable".into())),
-            ),
-        );
+        active: bool,
+    ) -> Option<&mut comparison::Page> {
+        let page = if active {
+            self.host_group_mut(id)
+        } else {
+            self.host_group_by_id_mut(id)
+        }?;
+        page.health_check.comparison_mut(revision)
     }
 
-    fn save_group_health_policy_check(
-        &mut self,
-        id: TabId,
-        revision: u64,
-        ctx: &ComponentContext<Self>,
-    ) {
-        if self.export.pending.is_some() {
-            return;
-        }
-        if let Some((comparison, limits)) = self
-            .host_group_mut(id)
-            .and_then(|page| page.health_check.comparison_mut(revision))
-            .and_then(|page| page.policy_for_export())
+    pub(in crate::app) fn close_live_group_health_comparison(&mut self, id: TabId, revision: u64) {
+        if let Some(group) = self.host_group_mut(id)
+            && group.health_check.revision == revision
+            && let Some(check) = &mut group.health_check.check
         {
-            self.begin_text_export(
-                text_export::Subject::SshGroupHealthCheck,
-                move |file| {
-                    comparison
-                        .check(&limits)
-                        .map_err(io::Error::other)?
-                        .write(file)
-                },
-                ctx,
-            );
+            check.comparison = None;
         }
     }
 

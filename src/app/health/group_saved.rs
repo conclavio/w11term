@@ -1,0 +1,241 @@
+use super::{group_comparison, saved::ViewState, *};
+use w11term::{
+    diagnostic_history::Kind,
+    diagnostic_text::safe_text,
+    ssh::health::group::{comparison::Comparison, report::Report},
+};
+
+const REPORT_TITLE: &str = "Saved SSH group Health report";
+const COMPARISON_TITLE: &str = "SSH group Health comparison";
+
+enum Input {
+    Report(PathBuf),
+    Pair([PathBuf; 2]),
+}
+
+pub enum Loaded {
+    Report {
+        path: PathBuf,
+        report: Arc<Report>,
+    },
+    Comparison {
+        paths: [PathBuf; 2],
+        page: Box<group_comparison::Page>,
+    },
+}
+
+pub enum Action {
+    Loaded(Arc<()>, Result<Option<Loaded>, String>),
+}
+
+pub(super) enum State {
+    Loading { ticket: Arc<()>, comparing: bool },
+    Ready { visit: Arc<()>, loaded: Loaded },
+    Failed { error: String, comparing: bool },
+}
+
+impl Input {
+    fn load(self) -> anyhow::Result<Loaded> {
+        match self {
+            Self::Report(path) => {
+                let report = Arc::new(Report::load(&path)?);
+                Ok(Loaded::Report { path, report })
+            }
+            Self::Pair(paths) => {
+                let comparison = Arc::new(Comparison::open(&paths[0], &paths[1])?);
+                let page = Box::new(group_comparison::Page::new(comparison, Some(paths.clone())));
+                Ok(Loaded::Comparison { paths, page })
+            }
+        }
+    }
+}
+
+impl State {
+    pub(super) fn pending(&self) -> Option<Arc<()>> {
+        match self {
+            Self::Loading { ticket, .. } => Some(ticket.clone()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn title(&self) -> &'static str {
+        let comparing = match self {
+            Self::Loading { comparing, .. } | Self::Failed { comparing, .. } => *comparing,
+            Self::Ready { loaded, .. } => matches!(loaded, Loaded::Comparison { .. }),
+        };
+        if comparing {
+            COMPARISON_TITLE
+        } else {
+            REPORT_TITLE
+        }
+    }
+
+    pub(super) fn view(&self, export_busy: bool, ctx: &ViewContext<TerminalApp>) -> View {
+        let body = match self {
+            Self::Loading { .. } => caption("Opening saved SSH group Health data…").into(),
+            Self::Failed { error, .. } => caption(&safe_text(error)).into(),
+            Self::Ready { visit, loaded } => match loaded {
+                Loaded::Comparison { page, .. } => {
+                    return page.view(
+                        &group_comparison::Target::Saved(visit.clone()),
+                        export_busy,
+                        ctx,
+                    );
+                }
+                Loaded::Report { path, report } => {
+                    let heading = report.caption();
+                    let report = Arc::clone(report);
+                    let rows = report.hosts().len();
+                    StackPanel::new().spacing(12.0).children((
+                        caption(&safe_text(&path.to_string_lossy())),
+                        caption(&heading),
+                        ItemsRepeater::new().virtual_source(VirtualSource::new(
+                            rows as u64,
+                            rows,
+                            |i| i,
+                            move |i| {
+                                let host = &report.hosts()[i];
+                                StackPanel::new()
+                                    .margin(Thickness::new(0.0, 0.0, 0.0, 12.0))
+                                    .spacing(4.0)
+                                    .children((caption(&host.title()), caption(&host.detail())))
+                            },
+                        )),
+                    ))
+                }
+            },
+        };
+        Grid::new()
+            .margin(12.0)
+            .row_spacing(12.0)
+            .rows([GridLength::Auto, GridLength::STAR])
+            .children((
+                diagnostics::header_with_action(
+                    self.title(),
+                    "Close saved SSH group Health",
+                    ctx.callback(|_| Message::Health(super::Action::Close)),
+                    None,
+                    None,
+                    ctx,
+                ),
+                ScrollViewer::new().grid_row(1).content(body),
+            ))
+    }
+}
+
+impl TerminalApp {
+    pub(in crate::app) fn open_saved_group_health_report(
+        &mut self,
+        path: PathBuf,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.begin_saved_group_health(Input::Report(path), ctx);
+    }
+
+    pub(in crate::app) fn compare_saved_group_health_reports(
+        &mut self,
+        paths: [PathBuf; 2],
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        if self.health.snapshot_ticket().is_some() {
+            return false;
+        }
+        self.begin_saved_group_health(Input::Pair(paths), ctx);
+        true
+    }
+
+    fn begin_saved_group_health(&mut self, input: Input, ctx: &ComponentContext<Self>) {
+        self.close_health();
+        self.command_reference.close();
+        self.set_diagnostics_drawer(None);
+        let ticket = Arc::new(());
+        self.health.open = true;
+        self.health.saved = Some(ViewState::GroupHealth(State::Loading {
+            ticket: ticket.clone(),
+            comparing: matches!(input, Input::Pair(_)),
+        }));
+        let message = |ticket, outcome| {
+            Message::Health(super::Action::GroupSaved(Action::Loaded(ticket, outcome)))
+        };
+        let rejected = message(
+            ticket.clone(),
+            Err("SSH group Health worker unavailable".into()),
+        );
+        ctx.spawn_background_with_rejection(
+            move |scope| {
+                let loaded = if scope.is_cancelled() {
+                    Ok(None)
+                } else {
+                    input.load().map(Some).map_err(|error| format!("{error:#}"))
+                };
+                message(ticket, loaded)
+            },
+            rejected,
+        );
+    }
+
+    pub(super) fn group_saved_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
+        let Action::Loaded(ticket, result) = action;
+        self.diagnostic_control.finish(&ticket, &result);
+        let Some(ViewState::GroupHealth(State::Loading {
+            ticket: pending,
+            comparing,
+        })) = &self.health.saved
+        else {
+            return;
+        };
+        if !Arc::ptr_eq(pending, &ticket) {
+            return;
+        }
+        let comparing = *comparing;
+        let next = match result {
+            Ok(Some(loaded)) => {
+                let kind = Kind::GroupHealthReport;
+                match &loaded {
+                    Loaded::Report { path, .. } => {
+                        self.remember_diagnostic(kind, [path.clone()], ctx)
+                    }
+                    Loaded::Comparison {
+                        paths: [before, after],
+                        ..
+                    } => {
+                        self.remember_diagnostic(kind, [before.clone()], ctx);
+                        self.remember_diagnostic(kind, [after.clone()], ctx);
+                        self.remember_diagnostic_comparison(
+                            kind,
+                            [vec![before.clone()], vec![after.clone()]],
+                            ctx,
+                        );
+                    }
+                }
+                State::Ready {
+                    visit: ticket,
+                    loaded,
+                }
+            }
+            Ok(None) => State::Failed {
+                error: "Opening saved SSH group Health data was canceled.".into(),
+                comparing,
+            },
+            Err(error) => State::Failed { error, comparing },
+        };
+        self.health.saved = Some(ViewState::GroupHealth(next));
+    }
+
+    pub(super) fn saved_group_health_comparison_mut(
+        &mut self,
+        expected: &Arc<()>,
+    ) -> Option<&mut group_comparison::Page> {
+        let Some(ViewState::GroupHealth(State::Ready { visit, loaded })) = &mut self.health.saved
+        else {
+            return None;
+        };
+        if !Arc::ptr_eq(visit, expected) {
+            return None;
+        }
+        match loaded {
+            Loaded::Comparison { page, .. } => Some(page.as_mut()),
+            Loaded::Report { .. } => None,
+        }
+    }
+}

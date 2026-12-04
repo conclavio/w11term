@@ -181,13 +181,17 @@ impl Check {
     }
 
     fn caption(&self, label: &str) -> String {
-        format!("{label} · {} · {}", self.group, self.local_completed_at)
+        format!(
+            "{label} · {} · {}",
+            safe_text(&self.group),
+            self.local_completed_at
+        )
     }
 }
 
 impl HostChange {
     pub fn title(&self) -> String {
-        format!("{} · {}", self.name, self.endpoint)
+        format!("{} · {}", safe_text(&self.name), safe_text(&self.endpoint))
     }
 
     pub fn detail(&self) -> String {
@@ -213,7 +217,11 @@ impl HostChange {
             } => {
                 let baseline = baseline_error.as_deref().unwrap_or("Reading available");
                 let current = current_error.as_deref().unwrap_or("Reading available");
-                format!("Baseline · {baseline}\nCurrent · {current}")
+                format!(
+                    "Baseline · {}\nCurrent · {}",
+                    safe_text(baseline),
+                    safe_text(current)
+                )
             }
             Outcome::OnlyInCurrent { current_error } => {
                 unmatched("Only in current check", current_error.as_deref())
@@ -233,7 +241,7 @@ impl HostChange {
 
 fn unmatched(label: &str, error: Option<&str>) -> String {
     match error {
-        Some(error) => format!("{label}\n{error}"),
+        Some(error) => format!("{label}\n{}", safe_text(error)),
         None => label.into(),
     }
 }

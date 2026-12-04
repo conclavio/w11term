@@ -287,6 +287,9 @@ pub fn artifact_kind(path: &Path) -> Option<Kind> {
     let marker = serde_json::from_slice::<Marker>(&data).ok()?;
     match marker.kind.as_deref() {
         Some(KIND) if size <= ARCHIVE_BYTES => Some(Kind::HealthSnapshot),
+        Some(super::group::report::KIND) if size <= super::group::report::MAX_BYTES => {
+            Some(Kind::GroupHealthReport)
+        }
         Some(archive::KIND) if size <= ARCHIVE_BYTES => Some(Kind::HealthComparison),
         Some(HISTORY_KIND) if size <= HISTORY_BYTES => Some(Kind::HealthHistory),
         Some(history::ARCHIVE_KIND) => Some(Kind::HealthHistoryComparison),

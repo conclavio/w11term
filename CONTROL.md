@@ -2478,6 +2478,13 @@ Direct clients can send `"verb":"ssh-group-health-snapshot"` with `window_id`, `
 
 Use saved reports from **Save Health report…** or `ssh-group-health-snapshot`. Run the command with the baseline file first.
 
+In Windows, choose **Compare saved diagnostics…** and select the baseline first, then the current report. Use **Open saved diagnostic…** to review a single report. Both work without an SSH session. To open the comparison directly or target a running window, use either of these commands.
+
+~~~powershell
+w11term --open-group-health-report .\before.json --compare-with .\after.json
+w11term-cli --pid 12345 open-diagnostic --window 1 --kind group-health-report --file .\before.json --compare-with .\after.json
+~~~
+
 ```powershell
 w11term-cli compare-ssh-group-health .\before.json .\after.json
 w11term-cli compare-ssh-group-health .\before.json .\after.json --format markdown --output-file .\health-comparison.md

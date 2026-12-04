@@ -1,4 +1,4 @@
-use super::{Action, TabId, caption, message};
+use super::{Action, Target, caption};
 use crate::app::TerminalApp;
 use anyhow::{Context, Result, bail, ensure};
 use w11term::ssh::health::{group::comparison::Limits, saved::history::parse_thousandths};
@@ -13,6 +13,7 @@ pub enum Field {
     Load,
 }
 
+#[derive(Clone)]
 pub enum Edit {
     Begin,
     Change(Field, String),
@@ -68,14 +69,14 @@ impl Draft {
 
     pub(super) fn view(
         &self,
-        id: TabId,
-        revision: u64,
+        target: &Target,
         editing_existing: bool,
         busy: bool,
         error: Option<&str>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let input = |field, label: &'static str, value: &str| {
+            let target = target.clone();
             StackPanel::new().spacing(4.0).children((
                 TextBlock::new().text(label),
                 TextBox::new()
@@ -83,7 +84,7 @@ impl Draft {
                     .text(value)
                     .is_enabled(!busy)
                     .on_text_changed(ctx.callback(move |value| {
-                        message(id, Action::EditPolicy(revision, Edit::Change(field, value)))
+                        target.message(Action::EditPolicy(Edit::Change(field, value)))
                     })),
             ))
         };
@@ -115,15 +116,11 @@ impl Draft {
                         .children((
                             Button::new()
                                 .is_enabled(!busy)
-                                .on_click(ctx.callback(move |_| {
-                                    message(id, Action::SavePolicyDraft(revision))
-                                }))
+                                .on_click(target.click(Action::SavePolicyDraft, ctx))
                                 .content("Save and apply…"),
                             Button::new()
                                 .is_enabled(!busy)
-                                .on_click(ctx.callback(move |_| {
-                                    message(id, Action::EditPolicy(revision, Edit::Cancel))
-                                }))
+                                .on_click(target.click(Action::EditPolicy(Edit::Cancel), ctx))
                                 .content("Cancel policy edit"),
                         )),
                     error.map_or_else(View::empty, |error| caption(error.into()).into()),

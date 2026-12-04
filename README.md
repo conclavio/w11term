@@ -1038,6 +1038,8 @@ Choose **Save Health report…** after a check finishes to save a versioned JSON
 
 Use **Compare with baseline…** after a check finishes to compare it with a saved group Health report. It matches the SSH username, host, and port across checks and shows changes in CPU percentage points, used RAM, and one-minute load. The comparison flags repeated endpoints, failed probes, and hosts present in only one report.
 
+Use **Open saved diagnostic…** in Diagnostics to review a saved group Health report, or **Compare saved diagnostics…** to choose a baseline and current report. The offline comparison can apply policies and save a check report. Recent diagnostics remembers the two files in order. [Open reports from the command line](CONTROL.md#compare-saved-ssh-group-health-reports)
+
 Choose **Open policy…** in that comparison to apply the same saved thresholds as the CLI. Each host shows the observed increase, limit, and result for every configured metric. **Change policy…** reevaluates the same readings, and **Clear policy** returns to the deltas alone. [Create a group Health policy](CONTROL.md#save-and-reuse-group-health-policies)
 
 Choose **New policy…** or **Edit policy…** to set the thresholds in Windows. Leave unused limits blank and choose **Save and apply…** to write the policy file and evaluate the current comparison.
