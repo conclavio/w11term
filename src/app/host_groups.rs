@@ -28,6 +28,7 @@ mod dispatch_policy;
 mod dispatch_settings;
 mod environment;
 mod filter;
+mod health_check;
 mod host_list_export;
 mod import;
 mod live_output;
@@ -115,6 +116,7 @@ pub(super) struct HostGroup {
     prompt_setup: prompt_setup::State,
     transfer: transfer::State,
     deployment: deployment::State,
+    health_check: Box<health_check::State>,
     environment: environment::State,
 }
 
@@ -834,6 +836,7 @@ pub enum Action {
     PromptSetup(TabId, prompt_setup::Action),
     Transfer(TabId, transfer::Action),
     Deployment(TabId, deployment::Action),
+    HealthCheck(TabId, health_check::Action),
     Environment(TabId, environment::Action),
     OpenSavedCommands(TabId),
     OpenRecentCommands(TabId),
@@ -1421,6 +1424,7 @@ impl TerminalApp {
             Action::RecipientSets(id, action) => self.handle_recipient_sets(id, action),
             Action::Transfer(id, action) => self.handle_host_group_transfer(id, action, ctx),
             Action::Deployment(id, action) => self.handle_host_group_deployment(id, action, ctx),
+            Action::HealthCheck(id, action) => self.handle_host_group_health(id, action, ctx),
             Action::Environment(id, action) => self.handle_host_group_environment(id, action),
             Action::RecordedSend(id, action) => self.handle_recorded_send(id, action, ctx),
             Action::Tick => {
@@ -2010,6 +2014,9 @@ impl TerminalApp {
             return view;
         }
         if let Some(view) = page.deployment.view(id, ctx) {
+            return view;
+        }
+        if let Some(view) = page.health_check.view(id, ctx) {
             return view;
         }
         if let Some(view) = page.prompt_setup.view(id, ctx) {

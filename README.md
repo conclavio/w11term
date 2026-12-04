@@ -1030,6 +1030,8 @@ and each jump. Profiles store it in the optional `host_key_alias` field.
 
 Open **SSH Health** and expand **CPU** to see recent utilization for the whole host and each logical core. The newest reading is on the right. Each five-second slot keeps its highest measured utilization, with dots for missing samples. Hover over a chart to read its values and peak. History covers two minutes and starts fresh when the selected SSH connection changes.
 
+In an SSH host group, use **Roster actions → Check SSH Health…** to compare total CPU, RAM used and capacity, and one-minute load for the checked hosts shown by the current filter. Each host gets a reading or its own error. The check uses two samples per host on separate SSH tool channels, so you can keep using the shells while it runs. **Refresh readings** collects again, and **Cancel health check** stops an in-progress check.
+
 Expand **Memory** to see RAM used and swap used over the same window. RAM used is total RAM minus Linux's estimate of available memory. Each chart uses the capacity reported with that sample. Swap history appears when the host reports configured swap during the window.
 
 **Swap in**, **Swap out**, and **Major page faults** show activity per second from comparable samples on the same Linux boot. Their charts keep peaks in the two-minute history, including brief bursts that have already settled. Saved histories retain the same rates for interval inspection and Before and After comparisons. [Linux virtual memory counters](https://man7.org/linux/man-pages/man5/proc_vmstat.5.html)

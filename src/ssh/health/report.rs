@@ -34,6 +34,16 @@ pub struct Report {
 }
 
 impl Report {
+    pub(super) fn group_reading(&self) -> super::group::Reading {
+        super::group::Reading {
+            cpu_percent: self.cpu,
+            memory_used: self.snapshot.memory.used(),
+            memory_total: self.snapshot.memory.total,
+            load_one_minute: self.snapshot.load[0],
+            sampled_at: self.sampled_at,
+        }
+    }
+
     pub fn new(
         (host, user, port): (&str, &str, u16),
         current: ReportSample,

@@ -118,6 +118,9 @@ impl Scope {
             deployment::MENU_LABEL if !self.checked.is_empty() => {
                 Action::Deployment(id, deployment::Action::Open)
             }
+            health_check::MENU_LABEL if !self.checked.is_empty() => {
+                Action::HealthCheck(id, health_check::Action::Open(self.checked.clone()))
+            }
             EXPORT_VARIABLES if self.export_variables => {
                 Action::Environment(id, environment::Action::Open)
             }
@@ -156,6 +159,11 @@ impl Component for RosterMenu {
                 !scope.checked.is_empty(),
             ),
             MenuItem::separator("transfer-end"),
+            command_menu_item(
+                "health",
+                health_check::MENU_LABEL,
+                !scope.checked.is_empty(),
+            ),
             command_menu_item("variables", EXPORT_VARIABLES, scope.export_variables),
             command_menu_item("hosts", host_list_export::LABEL, !scope.checked.is_empty()),
             command_menu_item("copy", COPY, !scope.shown.is_empty()),

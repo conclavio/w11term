@@ -3508,6 +3508,59 @@ async fn native_cli_opens_saved_ssh_groups_without_switching_tabs() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "checks the selected SSH roster over separate tool channels while a shell stays interactive"]
+async fn native_ssh_group_health_reports_mixed_results_and_cancels_pending_reads() {
+    let state = tempfile::tempdir().unwrap();
+    let mut profiles = serde_json::Map::new();
+    let mut peers = Vec::new();
+    for (name, mode) in [
+        ("Fleet West", "hold"),
+        ("Fleet East", "reject"),
+        ("Witness", "reject"),
+    ] {
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let (Source::Ssh(ssh), root, _, server) =
+            fixture_counting_accepts(false, 1, accepted.clone()).await
+        else {
+            unreachable!()
+        };
+        fs::write(root.path().join("health-mode"), mode).unwrap();
+        fs::write(root.path().join("health-trace"), b"").unwrap();
+        fs::write(state.path().join(name), root.path().to_str().unwrap()).unwrap();
+        profiles.insert(name.into(), serde_json::to_value(ssh).unwrap());
+        peers.push((name, root, accepted, server));
+    }
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({"profiles": profiles})).unwrap(),
+    )
+    .unwrap();
+    drive_gui("ssh-group-health-ui.ps1", state.path());
+
+    for (name, root, accepted, server) in peers {
+        let trace = fs::read_to_string(root.path().join("health-trace")).unwrap();
+        let samples = trace
+            .lines()
+            .filter(|line| line.starts_with("probe "))
+            .count();
+        match name {
+            "Fleet West" => assert_eq!(samples, 3, "two readings and one cancelled probe"),
+            "Fleet East" => assert!(
+                (1..=2).contains(&samples),
+                "the refused probes are reported per host"
+            ),
+            _ => assert_eq!(samples, 0, "a filtered host received a probe"),
+        }
+        assert_eq!(
+            accepted.load(Ordering::Relaxed),
+            1,
+            "the tool channels reuse the existing SSH transport"
+        );
+        server.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens a saved group in a second native window and closes just its sessions"]
 async fn native_saved_ssh_group_opens_in_an_independent_window() {
     let state = tempfile::tempdir().unwrap();
