@@ -17,6 +17,8 @@ mod related;
 mod search;
 mod sources;
 
+pub(super) use related::Comparison;
+
 pub(super) const TITLE: &str = "Saved SSH log timeline";
 const PAGE_SIZE: usize = 12;
 
@@ -35,12 +37,14 @@ pub enum Action {
     ReturnSaved(Arc<()>),
     Search(search::Action),
     Sources(sources::Action),
+    Related(related::Action),
 }
 
 pub(super) enum State {
     Loading(Arc<()>),
     Ready(Box<Browser>),
     Search(Box<search::Form>),
+    Comparison(Box<Comparison>),
     Failed(String),
 }
 
@@ -100,6 +104,7 @@ impl State {
             Self::Failed(error) => caption(&diagnostics::safe_text(error)).into(),
             Self::Ready(browser) => browser.view(ctx),
             Self::Search(form) => form.view(ctx),
+            Self::Comparison(comparison) => comparison.view(ctx),
         };
         let save = match self {
             Self::Ready(browser) => Some(browser.save_actions(export_idle, ctx)),
@@ -108,6 +113,7 @@ impl State {
         let back = match self {
             Self::Ready(browser) => browser.back(ctx),
             Self::Search(form) => form.back(ctx),
+            Self::Comparison(comparison) => Some(comparison.back(ctx)),
             _ => None,
         };
         Grid::new()
@@ -116,7 +122,11 @@ impl State {
                 Border::new()
                     .margin(10.0)
                     .content(diagnostics::header_with_action(
-                        TITLE,
+                        if matches!(self, Self::Comparison(_)) {
+                            related::TITLE
+                        } else {
+                            TITLE
+                        },
                         "Close SSH log timeline",
                         ctx.callback(|_| Message::Health(super::Action::Close)),
                         save,
@@ -559,6 +569,10 @@ impl TerminalApp {
         }
         if let Action::Sources(action) = action {
             self.health_timeline_source_action(action, ctx);
+            return;
+        }
+        if let Action::Related(action) = action {
+            self.health_timeline_related_action(action, ctx);
             return;
         }
         let Some(saved::ViewState::LogTimeline(state)) = &mut self.health.saved else {

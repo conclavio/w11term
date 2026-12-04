@@ -168,6 +168,10 @@ enum Origin {
         browser: Box<log_timeline::Browser>,
         requested: Option<DateTime<Utc>>,
     },
+    TimelineComparison {
+        comparison: Box<log_timeline::Comparison>,
+        requested: DateTime<Utc>,
+    },
     OomBundle(Box<SavedHistoryState>),
     OomComparison(Box<oom_comparison::Browser>),
 }
@@ -281,6 +285,7 @@ impl State {
             Phase::Ready(ready) => {
                 let requested = match &self.origin {
                     Some((_, Origin::Timeline { requested, .. })) => *requested,
+                    Some((_, Origin::TimelineComparison { requested, .. })) => Some(*requested),
                     _ => None,
                 };
                 ready.view(requested, export_idle, ctx)
@@ -292,6 +297,7 @@ impl State {
                 match origin {
                     Origin::Comparison(_) => "Return to SSH log comparison",
                     Origin::Timeline { .. } => "Return to SSH log timeline",
+                    Origin::TimelineComparison { .. } => "Return to SSH log source comparison",
                     Origin::OomBundle(_) => "Return to SSH OOM evidence",
                     Origin::OomComparison(_) => "Return to SSH OOM evidence comparison",
                 },
@@ -581,6 +587,31 @@ impl TerminalApp {
         );
     }
 
+    pub(in crate::app::health) fn inspect_log_timeline_comparison(
+        &mut self,
+        comparison: Box<log_timeline::Comparison>,
+        entry: Entry,
+        requested: DateTime<Utc>,
+        actual: DateTime<Utc>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.load_saved_health_log(
+            Some(Origin::TimelineComparison {
+                comparison,
+                requested,
+            }),
+            None,
+            move |cancel| {
+                let mut loaded = Loaded::inspect(entry, cancel)?;
+                if let Some(entry) = &mut loaded.entry {
+                    entry.timestamp = Some(actual);
+                }
+                Ok(loaded)
+            },
+            ctx,
+        );
+    }
+
     pub(in crate::app::health) fn inspect_oom_bundle_journal(
         &mut self,
         visit: &Arc<()>,
@@ -699,6 +730,9 @@ impl TerminalApp {
                 }
                 Origin::Timeline { browser, .. } => {
                     saved::ViewState::LogTimeline(log_timeline::State::Ready(browser))
+                }
+                Origin::TimelineComparison { comparison, .. } => {
+                    saved::ViewState::LogTimeline(log_timeline::State::Comparison(comparison))
                 }
                 Origin::OomBundle(mut history) => {
                     if let SavedHistoryState::Ready { visit, .. } = history.as_mut() {

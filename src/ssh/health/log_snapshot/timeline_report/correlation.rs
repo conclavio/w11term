@@ -1,4 +1,4 @@
-use super::Report;
+use super::{Header, Report};
 use crate::{
     sftp::TransferCancel,
     ssh::health::log_snapshot::{
@@ -10,47 +10,53 @@ use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::{
+    fs::File,
     io::{BufReader, Seek, SeekFrom},
     num::NonZeroUsize,
-    path::Path,
+    path::PathBuf,
+    sync::Arc,
 };
 
 #[derive(Serialize)]
-pub struct Correlation<'a> {
-    anchor: Anchor<'a>,
-    sources: Vec<CorrelatedSource<'a>>,
+pub struct Correlation {
+    pub anchor: Anchor,
+    pub sources: Vec<CorrelatedSource>,
 }
 
 #[derive(Serialize)]
-struct Anchor<'a> {
-    entry: NonZeroUsize,
-    file_index: usize,
-    line: NonZeroUsize,
-    timestamp: String,
-    text: &'a str,
+pub struct Anchor {
+    pub entry: NonZeroUsize,
+    pub file_index: usize,
+    pub line: NonZeroUsize,
+    pub timestamp: String,
+    pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    bookmark_label: Option<&'a str>,
+    pub bookmark_label: Option<String>,
+    #[serde(skip)]
+    pub instant: DateTime<Utc>,
 }
 
 #[derive(Serialize)]
-struct CorrelatedSource<'a> {
-    file_index: usize,
-    path: &'a Path,
-    endpoint: Option<&'a str>,
-    source: Option<&'a str>,
+pub struct CorrelatedSource {
+    pub file_index: usize,
+    pub path: PathBuf,
+    pub endpoint: Option<String>,
+    pub source: Option<String>,
     #[serde(flatten)]
-    outcome: Outcome,
+    pub outcome: Outcome,
 }
 
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
-enum Outcome {
+pub enum Outcome {
     Matched {
         line: usize,
         timestamp: String,
         delta_ms: i64,
         text: String,
         shortened: bool,
+        #[serde(skip)]
+        original: Box<OriginalEntry>,
     },
     NoEntry {
         latest_timestamp: Option<String>,
@@ -60,7 +66,13 @@ enum Outcome {
     },
 }
 
-impl Correlation<'_> {
+pub struct OriginalEntry {
+    pub file: Arc<File>,
+    pub header: Header,
+    pub instant: DateTime<Utc>,
+}
+
+impl Correlation {
     pub fn has_unavailable_sources(&self) -> bool {
         self.sources
             .iter()
@@ -74,7 +86,7 @@ impl Report {
         &self,
         entry: NonZeroUsize,
         cancel: &TransferCancel,
-    ) -> Result<Correlation<'_>> {
+    ) -> Result<Correlation> {
         let hit = (entry.get() - 1)
             .checked_sub(self.entry_offset)
             .and_then(|index| self.timeline.get(index))
@@ -91,8 +103,9 @@ impl Report {
             file_index: hit.file_index,
             line: hit.line,
             timestamp: local_time(requested),
-            text: &hit.text,
-            bookmark_label: hit.bookmark_label.as_deref(),
+            text: hit.text.clone(),
+            bookmark_label: hit.bookmark_label.clone(),
+            instant: requested,
         };
         let mut sources = Vec::with_capacity(self.files.len());
         for (file_index, source) in self.files.iter().enumerate() {
@@ -112,9 +125,9 @@ impl Report {
             };
             sources.push(CorrelatedSource {
                 file_index,
-                path: &source.path,
-                endpoint: source.endpoint.as_deref(),
-                source: source.source.as_deref(),
+                path: source.path.clone(),
+                endpoint: source.endpoint.clone(),
+                source: source.source.clone(),
                 outcome,
             });
         }
@@ -152,6 +165,11 @@ impl Report {
                     delta_ms: (timestamp - requested).num_milliseconds(),
                     text,
                     shortened,
+                    original: Box::new(OriginalEntry {
+                        file: Arc::new(reader.into_inner()),
+                        header,
+                        instant: timestamp,
+                    }),
                 }
             }
             ExcerptLookup::NoEntry { latest } => Outcome::NoEntry {

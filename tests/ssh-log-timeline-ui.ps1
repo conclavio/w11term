@@ -18,6 +18,11 @@ $null = [IO.Directory]::CreateDirectory($restoreParent)
 $env:W11TERM_TIMELINE_RESTORE_SMOKE_DIR = $restoreParent
 $dash = [char]0x2013
 $dot = [char]0xb7
+$related = 'Open another source at this time' + [char]0x2026
+$compareSources = 'Compare all sources at this time'
+$journalChoice = "journal.txt ${dot} user@journal:22 ${dot} Source 1"
+$anchor = Local-LogTimestamp '2026-11-01T10:30:12Z'
+$actual = Local-LogTimestamp '2026-11-01T10:30:13Z'
 
 function Click-Timeline([string]$Name) {
     $scroll = @{ scroll = $null }
@@ -130,6 +135,36 @@ try {
         $filtered.Contains('## Saved context') -or $filtered.Contains('retry detail')) {
         throw 'The filtered export did not limit its entries and source references to the matches'
     }
+    Click-Timeline 'Inspect timeline entry 13'
+    Invoke-Button (Get-ScrollableMenuAction $related $compareSources)
+    $null = Wait-Until 'the comparison places both captured sources beside the selected time' {
+        (Find-Element 'SSH log source comparison') -and
+            (Find-Element "Timeline entry 13 ${dot} $anchor") -and
+            (Find-Element "$actual ${dot} +1000 ms ${dot} Line 53") -and
+            (Find-Element "$anchor ${dot} +0 ms ${dot} Line 2")
+    }
+    $frozenJournal = Join-Path $State 'journal moved during comparison.txt'
+    Move-Item -LiteralPath $journal -Destination $frozenJournal
+    try {
+        Click-Timeline 'Open matched line in source 1'
+        $null = Wait-Until 'the comparison opens the exact verified log line after a rename' {
+            (Find-Element 'Opened at line 53') -and
+                (Find-Element "Timeline entry time $anchor") -and
+                (Find-Element "Opened at timestamp $actual") -and
+                (Read-DisplayedHealthLog $window) -like '*lowercase decoy*'
+        }
+        Click-Timeline 'Return to SSH log source comparison'
+        $null = Wait-Until 'return restores the same comparison' {
+            (Find-Element 'SSH log source comparison') -and (Find-Element 'Open matched line in source 1' $button)
+        }
+    } finally {
+        Move-Item -LiteralPath $frozenJournal -Destination $journal
+    }
+    Click-Timeline 'Return to SSH log timeline'
+    $null = Wait-Until 'return from comparison restores the active timeline filter and hit' {
+        (Find-Element "Matches 1${dash}1 of 1 ${dot} 13 saved") -and
+            (Find-Element 'Open original log line' $button)
+    }
     Write-TimelineField $filter '^application.txt !failure'
     $null = Wait-Until 'excluded text removes the remaining hit' {
         (Find-Element 'No matching timeline entries') -and !(Find-Element 'Inspect timeline entry 13' $button)
@@ -200,11 +235,7 @@ try {
     $null = Wait-Until 'the SFTP hit shows its captured context' {
         (Read-NativeDocumentText (Find-Element 'Timeline source context')) -like '*untimestamped source context*application failure*retry detail*'
     }
-    $related = 'Open another source at this time' + [char]0x2026
-    $journalChoice = "journal.txt ${dot} user@journal:22 ${dot} Source 1"
     Invoke-Button (Get-ScrollableMenuAction $related $journalChoice)
-    $anchor = Local-LogTimestamp '2026-11-01T10:30:12Z'
-    $actual = Local-LogTimestamp '2026-11-01T10:30:13Z'
     $null = Wait-Until 'the other source opens at the nearest following time, including entries outside the search' {
         (Find-Element 'Opened at line 53') -and
             (Find-Element "Timeline entry time $anchor") -and
@@ -228,6 +259,12 @@ try {
         Invoke-Button (Get-ScrollableMenuAction $related $journalChoice)
         $null = Wait-Until 'a snapshot with a changed recorded hit is rejected' {
             @(Get-NativeTextLabels) -like '*does not match the saved entry at line 41*'
+        }
+        Click-Timeline 'Return to SSH log timeline'
+        Invoke-Button (Get-ScrollableMenuAction $related $compareSources)
+        $null = Wait-Until 'the comparison keeps a verified match beside an unavailable source' {
+            (@(Get-NativeTextLabels) -like 'Source unavailable*does not match the saved entry at line 41*') -and
+                (Find-Element 'Open matched line in source 2' $button)
         }
         Click-Timeline 'Return to SSH log timeline'
     } finally {
@@ -256,6 +293,12 @@ try {
     Invoke-Button (Get-ScrollableMenuAction $related "application.txt ${dot} user@app:22 ${dot} Source 2")
     $null = Wait-Until 'a related snapshot with no later entry reports its coverage' {
         @(Get-NativeTextLabels) -like '*No timestamped entry at or after*Latest captured timestamp*'
+    }
+    Click-Timeline 'Return to SSH log timeline'
+    Invoke-Button (Get-ScrollableMenuAction $related $compareSources)
+    $null = Wait-Until 'the comparison shows the latest time for a source with no later entry' {
+        (Find-Element "No later entry ${dot} Latest captured time $anchor") -and
+            (Find-Element 'Open matched line in source 1' $button)
     }
     Click-Timeline 'Return to SSH log timeline'
     Click-Timeline 'Previous timeline page'
