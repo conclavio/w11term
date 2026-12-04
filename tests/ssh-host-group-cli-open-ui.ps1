@@ -759,6 +759,10 @@ try {
         throw 'An incomplete live comparison should exit 1 and retain the explicit per-host report'
     }
     $candidateBaseline = Join-Path $State 'candidate baseline.w11folder'
+    foreach ($index in 1..13) {
+        $relative = 'artifact-{0:00}[candidate].txt' -f $index
+        [IO.File]::WriteAllText((Join-Path $westRoot "deployment/$relative"), 'candidate')
+    }
     $null = Control @('save-sftp-folder-reference','--pane',"$laterWest",'--root','/deployment',
         '--verify-sha256','verify.txt','--output-file',$candidateBaseline)
     foreach ($member in @($opened.members) + @($again.members)) {
@@ -1103,13 +1107,40 @@ try {
     }
     $baselineChanges = 'Baseline inventory changes'
     Set-NativeExpansion $baselineChanges $true
+    $baselinePathFilter = 'Filter baseline paths'
+    $baselineTypeFilter = 'Baseline change filter'
+    $baselineCount = @($candidateDiff.result.baseline_changes.paths).Count
+    $filter = Wait-Until 'the candidate baseline spans multiple result pages' {
+        if ($baselineCount -gt 12 -and !(Find-Element 'verify.txt  SHA-256 changed')) {
+            Find-Element $baselinePathFilter $edit -Visible
+        }
+    }
+    $filter.GetCurrentPattern($valuePattern).SetValue('VERIFY.TXT')
     try {
         $null = Wait-Until 'the baseline inventory shows the changed digest despite unchanged metadata' {
             (Find-Element 'verify.txt  SHA-256 changed') -and
+                (Find-Element "1 of $baselineCount path changes") -and
                 (Find-Element "Recorded SHA-256  1 changed${dot}0 added${dot}0 removed")
         }
     } catch {
         throw "$_ Visible labels $((Get-NativeTextLabels) -join ' | ')"
+    }
+    Select-NativeComboItem $baselineTypeFilter 'Added paths' -Close
+    $null = Wait-Until 'the change type and current search must both match' {
+        Find-Element 'No matching baseline paths'
+    }
+    $filter = Find-Element $baselinePathFilter $edit -Visible
+    $filter.GetCurrentPattern($valuePattern).SetValue('13[CANDIDATE].TXT')
+    $null = Wait-Until 'literal search finds a later added path' {
+        (Find-Element 'artifact-13[candidate].txt  Added') -and
+            (Find-Element "1 of $baselineCount path changes")
+    }
+    Select-NativeComboItem $baselineTypeFilter 'SHA-256 changed' -Close
+    $filter = Find-Element $baselinePathFilter $edit -Visible
+    $filter.GetCurrentPattern($valuePattern).SetValue('')
+    $null = Wait-Until 'the hash filter isolates changes to recorded SHA-256 values' {
+        (Find-Element 'verify.txt  SHA-256 changed') -and
+            !(Find-Element 'artifact-13[candidate].txt  Added')
     }
     Set-NativeExpansion $baselineChanges $false
     $ruleChanges = 'Policy rule changes'

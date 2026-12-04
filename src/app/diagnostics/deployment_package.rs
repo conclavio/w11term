@@ -10,6 +10,8 @@ use w11term::sftp::{
 
 type ResultView = Result<Opened, String>;
 
+mod baseline_filter;
+
 #[derive(Clone)]
 pub(super) enum Input {
     Package(PathBuf),
@@ -58,7 +60,7 @@ pub(super) enum State {
         input: Input,
         result: ResultView,
         policy: Details,
-        baseline: Details,
+        baseline: baseline_filter::Browser,
     },
 }
 
@@ -78,6 +80,7 @@ pub enum Action {
     Ready(Arc<()>, ResultView),
     Expand(Section, bool),
     Page(Section, usize),
+    FilterBaseline(baseline_filter::Action),
     Close,
 }
 
@@ -107,7 +110,7 @@ impl State {
     fn details_mut(&mut self, section: Section) -> Option<&mut Details> {
         match (self, section) {
             (Self::Open { policy, .. }, Section::Policy) => Some(policy),
-            (Self::Open { baseline, .. }, Section::Baseline) => Some(baseline),
+            (Self::Open { baseline, .. }, Section::Baseline) => Some(&mut baseline.details),
             _ => None,
         }
     }
@@ -152,7 +155,7 @@ impl State {
                         host_groups::verification_details(&inspection.check),
                     )),
                     Ok(Opened::Comparison(comparison)) => {
-                        comparison_details(comparison, *policy, *baseline, ctx)
+                        comparison_details(comparison, *policy, baseline, ctx)
                     }
                     Err(error) => StackPanel::new().spacing(4.0).children((
                         text(match input {
@@ -201,7 +204,7 @@ impl State {
 fn comparison_details(
     comparison: &Comparison,
     policy: Details,
-    baseline: Details,
+    baseline: &baseline_filter::Browser,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     let Comparison {
@@ -276,13 +279,14 @@ fn baseline_details(
     changes: &BaselineChanges,
     before: &Inspection,
     after: &Inspection,
-    details: Details,
+    browser: &baseline_filter::Browser,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     let counts = &changes.counts;
     let previous = &before.check.baseline;
     let current = &after.check.baseline;
-    let (page, pages) = page_for(details, changes.paths.len());
+    let matched = browser.match_count(changes.paths.len());
+    let (page, pages) = page_for(browser.details, matched);
     let mut rows = vec![KeyedView::new(
         "coverage",
         text(format!(
@@ -332,13 +336,16 @@ fn baseline_details(
                 counts.sha256_changed, counts.sha256_added, counts.sha256_removed,
             ))),
         ]);
+        if matched == 0 {
+            rows.push(KeyedView::new(
+                "no-matches",
+                text("No matching baseline paths"),
+            ));
+        }
     }
     rows.extend(
-        changes
-            .paths
-            .iter()
-            .skip(page * PATHS_PER_PAGE)
-            .take(PATHS_PER_PAGE)
+        browser
+            .page_rows(&changes.paths, page * PATHS_PER_PAGE, PATHS_PER_PAGE)
             .enumerate()
             .map(|(row, change)| {
                 let entry = change.entry_change.map(|change| match change {
@@ -366,7 +373,20 @@ fn baseline_details(
                 )
             }),
     );
-    change_details(Section::Baseline, details.expanded, page, pages, rows, ctx)
+    let controls = if changes.paths.is_empty() {
+        View::empty()
+    } else {
+        browser.filters(changes.paths.len(), ctx)
+    };
+    change_details(
+        Section::Baseline,
+        browser.details.expanded,
+        page,
+        pages,
+        rows,
+        controls,
+        ctx,
+    )
 }
 
 fn policy_details(
@@ -442,7 +462,15 @@ fn policy_details(
                 )
             }),
     );
-    change_details(Section::Policy, details.expanded, page, pages, rows, ctx)
+    change_details(
+        Section::Policy,
+        details.expanded,
+        page,
+        pages,
+        rows,
+        View::empty(),
+        ctx,
+    )
 }
 
 fn change_details(
@@ -451,6 +479,7 @@ fn change_details(
     page: usize,
     pages: usize,
     rows: Vec<KeyedView>,
+    controls: View,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     let (caption, topic) = match section {
@@ -492,7 +521,8 @@ fn change_details(
             SlotView::new(ExpanderSlot::Header, text(caption)),
             SlotView::new(
                 ExpanderSlot::Content,
-                StackPanel::new().children((
+                StackPanel::new().spacing(4.0).children((
+                    controls,
                     ScrollViewer::new()
                         .max_height(230.0)
                         .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
@@ -594,6 +624,17 @@ impl TerminalApp {
                     details.page = page;
                 }
             }
+            Action::FilterBaseline(action) => {
+                if let State::Open {
+                    baseline,
+                    result: Ok(Opened::Comparison(comparison)),
+                    ..
+                } = &mut self.diagnostics_recent.deployment_package
+                    && let Some(changes) = &comparison.baseline_changes
+                {
+                    baseline.update(changes, action);
+                }
+            }
             Action::Ready(ticket, result) => {
                 let State::Loading(job) = &self.diagnostics_recent.deployment_package else {
                     return;
@@ -637,7 +678,7 @@ impl TerminalApp {
                     input,
                     result,
                     policy: Details::default(),
-                    baseline: Details::default(),
+                    baseline: baseline_filter::Browser::default(),
                 };
             }
         }

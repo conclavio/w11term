@@ -6,7 +6,9 @@ use std::path::Path;
 
 mod baseline;
 mod policy;
-pub use baseline::BaselineChanges;
+pub use baseline::{
+    BaselineChanges, PathChange as BaselinePathChange, Sha256Change as BaselineSha256Change,
+};
 pub use policy::{PolicyChanges, ValueChange};
 
 #[derive(Serialize)]
