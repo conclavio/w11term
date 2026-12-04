@@ -7,7 +7,7 @@ use w11term::{
         self,
         group::{
             self,
-            comparison::Comparison,
+            comparison::{Comparison, Limits},
             report::{self, Sort as Order},
         },
     },
@@ -49,7 +49,7 @@ struct Check {
     running: Option<oneshot::Sender<()>>,
     status: Option<String>,
     baseline_loading: bool,
-    comparison: Option<Box<Comparison>>,
+    comparison: Option<comparison::Page>,
 }
 
 struct Row {
@@ -69,6 +69,9 @@ pub enum Action {
     Save(u64),
     Compare(u64),
     BaselineLoaded(u64, Result<Option<Box<Comparison>>, String>),
+    ChoosePolicy(u64),
+    PolicyLoaded(u64, Result<Option<(String, Limits)>, String>),
+    ClearPolicy(u64),
     CloseComparison(u64),
     Finished(u64, Result<group::Results, String>),
 }
@@ -202,6 +205,13 @@ impl Row {
 }
 
 impl State {
+    fn comparison_mut(&mut self, revision: u64) -> Option<&mut comparison::Page> {
+        if self.revision != revision {
+            return None;
+        }
+        self.check.as_mut()?.comparison.as_mut()
+    }
+
     pub(super) fn view(
         &self,
         id: TabId,
@@ -211,7 +221,7 @@ impl State {
         let check = self.check.as_ref()?;
         let revision = self.revision;
         if let Some(comparison) = &check.comparison {
-            return Some(comparison::view(comparison, id, revision, ctx));
+            return Some(comparison.view(id, revision, ctx));
         }
         let running = check.running.is_some();
         let summary = check.status.clone().unwrap_or_else(|| {
@@ -348,6 +358,7 @@ impl TerminalApp {
             Action::Inspect(revision, pane) => self.inspect_group_health(id, revision, pane, ctx),
             Action::Save(revision) => self.save_group_health(id, revision, ctx),
             Action::Compare(revision) => self.compare_group_health(id, revision, ctx),
+            Action::ChoosePolicy(revision) => self.choose_group_health_policy(id, revision, ctx),
             Action::BaselineLoaded(revision, result) => {
                 if let Some(page) = self.host_group_by_id_mut(id)
                     && page.health_check.revision == revision
@@ -355,12 +366,28 @@ impl TerminalApp {
                     && std::mem::take(&mut check.baseline_loading)
                 {
                     match result {
-                        Ok(comparison) => check.comparison = comparison,
+                        Ok(comparison) => check.comparison = comparison.map(comparison::Page::new),
                         Err(error) => {
                             check.status =
                                 Some(format!("Could not compare Health reports. {error}"));
                         }
                     }
+                }
+            }
+            Action::PolicyLoaded(revision, result) => {
+                if let Some(comparison) = self
+                    .host_group_by_id_mut(id)
+                    .and_then(|page| page.health_check.comparison_mut(revision))
+                {
+                    comparison.finish_policy(result);
+                }
+            }
+            Action::ClearPolicy(revision) => {
+                if let Some(comparison) = self
+                    .host_group_mut(id)
+                    .and_then(|page| page.health_check.comparison_mut(revision))
+                {
+                    comparison.clear_policy();
                 }
             }
             Action::Finished(revision, result) => {
@@ -390,11 +417,71 @@ impl TerminalApp {
                     }
                     Action::Cancel(_) => check.finish(Err("Health check canceled".into())),
                     Action::Back(_) => page.health_check.check = None,
-                    Action::CloseComparison(_) => check.comparison = None,
+                    Action::CloseComparison(_)
+                        if check
+                            .comparison
+                            .as_ref()
+                            .is_some_and(|comparison| !comparison.policy_loading()) =>
+                    {
+                        check.comparison = None;
+                    }
                     _ => {}
                 }
             }
         }
+    }
+
+    fn choose_group_health_policy(
+        &mut self,
+        id: TabId,
+        revision: u64,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(owner) = self.keyboard.hwnd() else {
+            return;
+        };
+        let Some(comparison) = self
+            .host_group_mut(id)
+            .and_then(|page| page.health_check.comparison_mut(revision))
+        else {
+            return;
+        };
+        if !comparison.begin_policy() {
+            return;
+        }
+        let owner = owner.0 as usize;
+        ctx.spawn_background_with_rejection(
+            move |scope| {
+                let load = || -> Result<_> {
+                    if scope.is_cancelled() {
+                        return Ok(None);
+                    }
+                    let Some(selected) =
+                        file_picker::pick(owner, file_picker::Purpose::OpenSshGroupHealthPolicy)?
+                    else {
+                        return Ok(None);
+                    };
+                    if scope.is_cancelled() {
+                        return Ok(None);
+                    }
+                    let name = selected
+                        .path
+                        .file_name()
+                        .context("The policy needs a file name")?;
+                    let name = w11term::diagnostic_text::safe_text(&name.to_string_lossy());
+                    let limits = Limits::load_policy(&selected.path)?;
+                    Ok(Some((name, limits)))
+                };
+                message(
+                    id,
+                    Action::PolicyLoaded(revision, load().map_err(|error| format!("{error:#}"))),
+                )
+            },
+            message(
+                id,
+                Action::PolicyLoaded(revision, Err("The policy picker is unavailable".into())),
+            ),
+        );
     }
 
     fn save_group_health(&mut self, id: TabId, revision: u64, ctx: &ComponentContext<Self>) {

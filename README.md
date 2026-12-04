@@ -1038,6 +1038,8 @@ Choose **Save Health report…** after a check finishes to save a versioned JSON
 
 Use **Compare with baseline…** after a check finishes to compare it with a saved group Health report. It matches the SSH username, host, and port across checks and shows changes in CPU percentage points, used RAM, and one-minute load. The comparison flags repeated endpoints, failed probes, and hosts present in only one report.
 
+Choose **Open policy…** in that comparison to apply the same saved thresholds as the CLI. Each host shows the observed increase, limit, and result for every configured metric. **Change policy…** reevaluates the same readings, and **Clear policy** returns to the deltas alone. [Create a group Health policy](CONTROL.md#save-and-reuse-group-health-policies)
+
 Use `w11term-cli compare-ssh-group-health BEFORE AFTER` to compare two saved group reports offline. The default is JSON. Use `--format markdown` for a report you can share. [CLI options](CONTROL.md#compare-saved-ssh-group-health-reports)
 
 Use `w11term-cli ssh-group-health-snapshot --window ID --tab ID` to collect a report from an open group's checked, shown hosts. Add `--output-file PATH` to save the report for a later comparison. [CLI options](CONTROL.md#collect-an-ssh-group-health-snapshot)

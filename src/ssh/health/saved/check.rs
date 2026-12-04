@@ -94,6 +94,16 @@ pub enum Outcome {
     Inconclusive,
 }
 
+impl Outcome {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Passed => "Passed",
+            Self::Exceeded => "Exceeded",
+            Self::Inconclusive => "Inconclusive",
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum InconclusiveReason {

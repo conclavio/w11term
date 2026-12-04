@@ -2519,6 +2519,8 @@ w11term-cli --pid 12345 check-live-ssh-group-health --window 1 --tab 9 --baselin
 
 Version 1 policies use the kind `w11term-ssh-group-health-policy`. The policy file and the resulting check report both record the effective `limits` in hundredths of a CPU percentage point, bytes of used memory, and thousandths of one-minute load.
 
+The Windows group Health comparison also accepts this file through **Open policy…**. It evaluates the two reports already shown and displays each metric's limit and outcome. Choose **Change policy…** to apply a different saved policy to the same comparison.
+
 The **Memory** section compares saved host swap-in, swap-out, and major page fault rates. **Process major page faults** ranks the measured process groups by the largest rate seen on either side. A group combines the processes with that exact name, with coverage shown for each snapshot. A partial rate is labeled **At least** and the comparison gives a delta only when both scans and matching groups are complete. In a single snapshot, the section ranks measured PIDs.
 
 #### Check saved SSH Health snapshot budgets

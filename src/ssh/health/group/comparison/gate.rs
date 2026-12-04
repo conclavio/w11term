@@ -1,4 +1,5 @@
 use super::{Check, Comparison, HostChange, Outcome as Change};
+use crate::diagnostic_text::bytes;
 use crate::ssh::health::saved::Outcome;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -99,11 +100,38 @@ impl Comparison {
 }
 
 impl CheckReport<'_> {
+    /// Policy results in comparison row order.
+    pub fn host_results(&self) -> impl Iterator<Item = (Outcome, String)> + '_ {
+        self.hosts
+            .iter()
+            .map(|host| (host.outcome, host.checks.caption()))
+    }
+
     pub fn write(&self, output: impl Write) -> io::Result<()> {
         let mut output = BufWriter::new(output);
         serde_json::to_writer_pretty(&mut output, self)?;
         writeln!(output)?;
         output.flush()
+    }
+}
+
+impl Checks {
+    fn caption(&self) -> String {
+        [
+            self.cpu_increase_percentage_points
+                .as_ref()
+                .map(|check| check.caption("CPU", |value| format!("{value:.2} pp"))),
+            self.memory_used_increase_bytes
+                .as_ref()
+                .map(|check| check.caption("RAM used", bytes)),
+            self.load_one_minute_increase
+                .as_ref()
+                .map(|check| check.caption("1 min load", |value| format!("{value:.3}"))),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
     }
 }
 
@@ -170,6 +198,17 @@ impl<T: Copy + PartialOrd> Evaluation<T> {
             observed,
             outcome,
         }
+    }
+
+    fn caption(&self, metric: &str, format_value: impl Fn(T) -> String) -> String {
+        let observed = self
+            .observed
+            .map_or_else(|| "unavailable".into(), &format_value);
+        format!(
+            "{metric} {observed}, limit {} ({})",
+            format_value(self.maximum),
+            self.outcome.label()
+        )
     }
 }
 

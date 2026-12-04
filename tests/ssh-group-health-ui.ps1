@@ -27,6 +27,7 @@ $reportTitle = 'Save SSH group Health report'
 $reportPath = Join-Path $State 'ssh-group-health.json'
 $compareReport = "Compare with baseline$ellipsis"
 $baselineTitle = 'Choose baseline SSH group Health report'
+$policyTitle = 'Open SSH group Health policy'
 
 function Write-Sample([bool]$Second) {
     $uptime = if ($Second) { 12 } else { 10 }
@@ -40,6 +41,13 @@ function Write-Sample([bool]$Second) {
 
 function Click([string]$Name) {
     Invoke-Button (Wait-Until "'$Name' is available" { Find-Element $Name $button -Visible })
+}
+
+function Pick-HealthPolicy([string]$Action, [string]$File) {
+    Click $Action
+    $dialog = Wait-OwnedDialog $policyTitle
+    Enter-OpenDialogPath $dialog $File
+    $null = Wait-Until 'open the selected Health policy' { [FixtureDialog]::ClickButton($dialog, 1) }
 }
 
 function Wait-HealthOrder([string]$First, [string]$Second) {
@@ -207,6 +215,50 @@ try {
             ($labels -contains 'Only in current check') -and
             ($labels | Where-Object { $_ -like 'Only in baseline report*Offline in baseline' }) -and
             ($labels | Where-Object { $_ -like '*Earlier probe refused*' -and $_ -like '*server rejected the SSH exec request for SSH Health*' })
+    }
+    $comparisonPolicy = Join-Path $State 'comparison-policy.json'
+    $limits = @('--max-cpu-increase-pp', '8.5', '--max-ram-increase-mib', '1024', '--max-load-increase', '0.300')
+    $policyReceipt = & $Cli save-ssh-group-health-policy @limits --output-file $comparisonPolicy | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$policyReceipt.ok) { throw 'Could not save the comparison policy' }
+    Pick-HealthPolicy "Open policy$ellipsis" $comparisonPolicy
+    $metricResults = "CPU 10.00 pp, limit 8.50 pp (Exceeded) $dot RAM used 1.0 GiB, limit 1.0 GiB (Passed) $dot 1 min load 0.250, limit 0.300 (Passed)"
+    $policyResult = "comparison-policy.json $dot Exceeded"
+    $null = Wait-Until 'the saved policy shows the breach, passing metrics, and inconclusive hosts' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains $policyResult) -and ($labels -contains $metricResults) -and
+            ($labels -contains "Policy result $dot Inconclusive")
+    }
+
+    Click "Change policy$ellipsis"
+    $dialog = Wait-OwnedDialog $policyTitle
+    $null = Wait-Until 'cancel replacing the Health policy' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'cancel keeps the applied Health policy' {
+        $change = Find-Element "Change policy$ellipsis" $button -Visible
+        $change -and $change.Current.IsEnabled -and (Find-Element $policyResult $text)
+    }
+    Pick-HealthPolicy "Change policy$ellipsis" $baselinePath
+    $null = Wait-Until 'an invalid policy leaves the prior policy and comparison visible' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains $policyResult) -and ($labels -contains $metricResults) -and
+            ($labels -like 'Could not open Health policy.*Invalid SSH group Health policy*')
+    }
+
+    $inclusivePolicy = Join-Path $State 'inclusive-policy.json'
+    $policyReceipt = & $Cli save-ssh-group-health-policy --max-cpu-increase-pp 10 --output-file $inclusivePolicy | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$policyReceipt.ok) { throw 'Could not save the replacement policy' }
+    Pick-HealthPolicy "Change policy$ellipsis" $inclusivePolicy
+    $null = Wait-Until 'the replacement policy passes the exact limit and clears the previous error' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "inclusive-policy.json $dot Inconclusive") -and
+            ($labels -contains 'CPU 10.00 pp, limit 10.00 pp (Passed)') -and
+            ($labels -notcontains $policyResult) -and -not ($labels -like 'Could not open Health policy.*')
+    }
+    Click 'Clear policy'
+    $null = Wait-Until 'clearing the policy leaves the original comparison' {
+        $labels = @(Get-NativeTextLabels)
+        (Find-Element "Open policy$ellipsis" $button -Visible) -and
+            ($labels -contains "CPU +10 pp $dot RAM +1.0 GiB used $dot 1 min load +0.25") -and
+            -not ($labels -like "Policy result $dot *")
     }
     Click 'Back to Health report'
     $null = Wait-Until 'comparison returns to the same completed report' { Find-Element '2 of 3 hosts sampled' $text }
