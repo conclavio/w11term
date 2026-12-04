@@ -1,4 +1,4 @@
-use super::{OpenedComparison, TransferCancel};
+use super::{OpenedComparison, Side, TransferCancel};
 use crate::{
     diagnostic_text::safe_text,
     sftp::{
@@ -72,6 +72,32 @@ pub fn save(
         destination,
         false,
         |output| write_bundle(comparison, labels, output, cancel).map_err(io::Error::other),
+        || check_cancel(cancel),
+    )
+}
+
+/// Publish the exact bytes of a verified run held by the comparison.
+pub fn save_run(
+    comparison: &OpenedComparison,
+    side: Side,
+    destination: &Path,
+    cancel: &TransferCancel,
+) -> Result<()> {
+    crate::ssh::triage::diagnostic_destination(destination, "deployment evidence ZIP")?;
+    check_cancel(cancel)?;
+    transcript::save_with_before_publish(
+        destination,
+        false,
+        |output| {
+            comparison
+                .source(side)
+                .with_file(|file| {
+                    let bytes = file.metadata()?.len();
+                    copy_hashed(file, output, bytes, cancel)?;
+                    Ok(())
+                })
+                .map_err(io::Error::other)
+        },
         || check_cancel(cancel),
     )
 }
@@ -246,7 +272,7 @@ mod tests {
         let after = local.path().join("second.zip");
         capture(&before, "first.json");
         capture(&after, "second.json");
-        let original = fs::read(&before).unwrap();
+        let original = [&before, &after].map(|path| fs::read(path).unwrap());
         let cancel = TransferCancel::default();
         let opened = OpenedComparison::open(&before, &after, &cancel).unwrap();
         let bundle = local.path().join("comparison.w11deployment");
@@ -259,17 +285,18 @@ mod tests {
         assert_eq!(labels, ["Earlier run", "Later run"]);
         assert_eq!(reopened.comparison.before.policy, "first.json");
         assert_eq!(reopened.comparison.after.policy, "second.json");
-        assert_eq!(
-            reopened
-                .before
-                .with_file(|file| {
-                    let mut actual = Vec::new();
-                    file.read_to_end(&mut actual)?;
-                    Ok(actual)
-                })
-                .unwrap(),
-            original
-        );
+        let restored = [Side::Before, Side::After].map(|side| {
+            let output = local.path().join(format!("restored-{}.zip", side.label()));
+            save_run(&reopened, side, &output, &cancel).unwrap();
+            output
+        });
+        assert!(save_run(&reopened, Side::After, &restored[0], &cancel).is_err());
+        assert_eq!(restored.map(|path| fs::read(path).unwrap()), original);
+
+        let cancelled = local.path().join("cancelled.zip");
+        cancel.cancel();
+        assert!(save_run(&reopened, Side::Before, &cancelled, &cancel).is_err());
+        assert!(!cancelled.exists());
     }
 
     #[test]

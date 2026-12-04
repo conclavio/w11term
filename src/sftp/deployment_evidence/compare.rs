@@ -364,9 +364,13 @@ impl OpenedComparison {
     }
 
     pub fn report(&self, side: Side, pane: NonZeroU64) -> Result<FolderComparisonReport> {
+        self.source(side).report(pane)
+    }
+
+    fn source(&self, side: Side) -> &OpenedDeploymentEvidence {
         match side {
-            Side::Before => self.before.report(pane),
-            Side::After => self.after.report(pane),
+            Side::Before => &self.before,
+            Side::After => &self.after,
         }
     }
 }

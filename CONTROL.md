@@ -1501,6 +1501,14 @@ w11term-cli compare-sftp-deployment-evidence --archive .\rollout.w11deployment -
 
 Archive output retains all captured evidence and uses a new destination. Use `--changes-only` with JSON or text output when reading the bundle.
 
+In the comparison view, choose **Save ZIP…** under **Before** or **After** to recover a standalone run. The app saves the exact verified ZIP and adds it to Diagnostics history. This works from a live comparison or a reopened bundle, even after the original files have moved. Choose a new destination for each export.
+
+```powershell
+w11term-cli extract-sftp-deployment-run .\rollout.w11deployment --side after --output-file .\verified-after.zip
+```
+
+The CLI verifies the bundle before writing the selected run. Use the recovered ZIP with `--compare-with` for a future deployment check, or reopen it as standalone deployment evidence.
+
 ### Reopen deployment evidence from Diagnostics
 
 **Recent files** in **Diagnostics overview** remembers reviewed deployment evidence ZIPs and `.w11deployment` bundles. Open or drop either file type in Diagnostics, pin a file from its actions menu, or find it by name with **Find saved diagnostic…**. **Recent comparisons** remembers the Before and After ZIP paths in order. Use **Compare saved diagnostics…** to select two deployment evidence ZIPs, or choose **Use as baseline** and **Compare with baseline** on remembered ZIPs.

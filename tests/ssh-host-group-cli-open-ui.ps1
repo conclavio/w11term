@@ -52,6 +52,12 @@ function Test-DeploymentFileLabel([string]$Prefix, [string]$Path) {
     }
     return $false
 }
+function Get-DeploymentZipHash([string]$Path) {
+    $hasher = [Security.Cryptography.SHA256]::Create()
+    try {
+        [BitConverter]::ToString($hasher.ComputeHash([IO.File]::ReadAllBytes($Path))).Replace('-', '').ToLowerInvariant()
+    } finally { $hasher.Dispose() }
+}
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'the fixture control pipe' {
@@ -360,10 +366,7 @@ try {
     $null = Wait-Until 'save the settings with earlier evidence' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the settings include the earlier rollout ZIP' { Test-Path -LiteralPath $guiComparisonSettings }
     $savedComparison = [IO.File]::ReadAllText($guiComparisonSettings) | ConvertFrom-Json
-    $archiveHasher = [Security.Cryptography.SHA256]::Create()
-    try {
-        $archiveHash = [BitConverter]::ToString($archiveHasher.ComputeHash([IO.File]::ReadAllBytes($guiBundle))).Replace('-', '').ToLowerInvariant()
-    } finally { $archiveHasher.Dispose() }
+    $archiveHash = Get-DeploymentZipHash $guiBundle
     if ($savedComparison.schema_version -ne 3 -or $savedComparison.options.earlier_evidence.path -cne 'native rollout.zip' -or
         $savedComparison.options.earlier_evidence.sha256 -cne $archiveHash) {
         throw 'The native settings should record the earlier ZIP as a relative path and an exact SHA-256'
@@ -745,6 +748,13 @@ try {
     }
     [IO.File]::Move($portableBefore, ($portableBefore + '.moved'))
     [IO.File]::Move($portableAfter, ($portableAfter + '.moved'))
+    $restoredBefore = Join-Path $State 'restored before.zip'
+    $extract = & $Cli extract-sftp-deployment-run $portablePair --side before --output-file $restoredBefore | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$extract.ok -or $extract.result.file -cne $restoredBefore -or
+        $extract.result.side -cne 'before' -or
+        (Get-DeploymentZipHash $restoredBefore) -cne (Get-DeploymentZipHash ($portableBefore + '.moved'))) {
+        throw 'The CLI did not extract the exact Before ZIP from the portable comparison'
+    }
     Run-PaletteAfterDialog "Open deployment comparison bundle$ellipsis"
     $dialog = Wait-OwnedDialog 'Open deployment comparison bundle'
     Enter-OpenDialogPath $dialog $portablePair
@@ -754,6 +764,25 @@ try {
             (Find-Element "After${dot}portable after.zip") -and
             (Find-Element "Regressed$dot$($westHost.address)") -and
             (Find-Element "Recovered$dot$($eastHost.address)")
+    }
+    $restoredAfter = Join-Path $State 'restored after.zip'
+    Invoke-Button (Wait-Until 'find the export beside the After run' {
+        Find-Element "Save after evidence ZIP$ellipsis" $button -Visible
+    })
+    $dialog = Wait-OwnedDialog 'Save deployment evidence ZIP'
+    Enter-OpenDialogPath $dialog $restoredAfter
+    $null = Wait-Until 'save the bundled After ZIP' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the After ZIP has been exported' {
+        Test-DeploymentFileLabel 'Saved evidence ZIP  ' $restoredAfter
+    }
+    if ((Get-DeploymentZipHash $restoredAfter) -cne (Get-DeploymentZipHash ($portableAfter + '.moved'))) {
+        throw 'The GUI did not export the exact After ZIP from the portable comparison'
+    }
+    $null = Wait-Until 'the exported evidence is available in Diagnostics history' {
+        $listed = & $Cli list-saved-diagnostics --kind deployment-evidence --path-contains 'restored after.zip' | ConvertFrom-Json
+        if ($LASTEXITCODE -eq 0 -and $listed.ok) {
+            $listed.result.entries | Where-Object { [FixtureDialog]::SameFile($restoredAfter, $_.paths[0]) }
+        }
     }
     Invoke-Button (Wait-Until 'open the bundled after report for East' {
         Find-Element "Open after deployment report for pane $laterEast" $button
