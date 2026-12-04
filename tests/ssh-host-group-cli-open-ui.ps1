@@ -35,7 +35,18 @@ function Choose-EarlierDeployment([string]$Path) {
     $dialog = Wait-OwnedDialog 'Choose before deployment evidence ZIP'
     Enter-OpenDialogPath $dialog $Path
     $null = Wait-Until 'accept the earlier rollout archive' { [FixtureDialog]::ClickButton($dialog, 1) }
-    $null = Wait-Until 'display the selected earlier run' { Find-Element "Earlier run  $Path" }
+    Wait-EarlierDeployment $Path
+}
+function Wait-EarlierDeployment([string]$Path) {
+    try {
+        $null = Wait-Until 'display the selected earlier run' {
+            foreach ($label in (Get-NativeTextLabels) -like 'Earlier run  *') {
+                if ([FixtureDialog]::SameFile($Path, $label.Substring('Earlier run  '.Length))) { return $true }
+            }
+        }
+    } catch {
+        throw "$_ Expected $Path. Review labels $((Get-NativeTextLabels) -join ' | ')"
+    }
 }
 try {
     $window = Wait-InputWindow
@@ -461,7 +472,7 @@ try {
     $dialog = Wait-OwnedDialog 'Open deployment check settings'
     Enter-OpenDialogPath $dialog $cliComparisonSettings
     $null = Wait-Until 'load the live comparison settings saved by the CLI' { [FixtureDialog]::ClickButton($dialog, 1) }
-    $null = Wait-Until 'the restored review shows the pinned path' { Find-Element "Earlier run  $pinnedEarlier" }
+    Wait-EarlierDeployment $pinnedEarlier
     Invoke-Button (Wait-Until 'attempt the gated check with a replacement ZIP' {
         $run = Find-Element 'Run deployment check' $button -Visible
         if ($run -and $run.Current.IsEnabled) { $run }
@@ -727,8 +738,113 @@ try {
         Find-Element 'Close deployment comparison' $button -Visible
     })
     Wait-Focus $initial.id
+    Run-PaletteAfterDialog 'Diagnostics overview'
+    $historyEvidence = Join-Path $State 'history opened deployment.zip'
+    [IO.File]::Copy($copiedBundle, $historyEvidence)
+    Invoke-Button (Wait-Until 'browse for an evidence ZIP from Diagnostics' {
+        Find-Element "Open saved diagnostic$ellipsis" $button -Visible
+    })
+    $dialog = Wait-OwnedDialog 'Open saved diagnostic'
+    Enter-OpenDialogPath $dialog $historyEvidence
+    $null = Wait-Until 'accept the deployment evidence in the generic chooser' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the generic chooser routes the deployment ZIP to its viewer' {
+        (Find-Element "Pane $missingPane${dot}Could not check") -and
+            (Find-Element 'Close deployment evidence' $button -Visible)
+    }
+    Invoke-Button (Find-Element 'Close deployment evidence' $button -Visible)
+    $recents = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
+    $null = Wait-Until 'the history stores validated files and the before/after pair' {
+        $catalog = [IO.File]::ReadAllText($recents) | ConvertFrom-Json
+        ($catalog.entries | Where-Object { $_.kind -ceq 'deployment-evidence' -and $_.paths -contains $historyEvidence }) -and
+            ($catalog.entries | Where-Object { $_.kind -ceq 'deployment-comparison-bundle' -and $_.paths -contains $portablePair }) -and
+            ($catalog.comparisons | Where-Object { $_.kind -ceq 'deployment-evidence' -and
+                 $_.sides[0][0] -ceq $copiedBundle -and $_.sides[1][0] -ceq $afterBundle })
+    }
+    $pairName = [IO.Path]::GetFileName($portablePair)
+    $pinScroll = @{ scroll = $null }
+    Invoke-Button (Get-NativeMenuAction "File actions for $pairName" 'Pin' -Reveal {
+        $trigger = Find-Element "File actions for $pairName" $button
+        if ($trigger -and $trigger.Current.IsOffscreen) { Move-NativeControlIntoView $trigger $pinScroll }
+    })
+    $null = Wait-Until 'the bundle is pinned in the saved catalog' {
+        $catalog = [IO.File]::ReadAllText($recents) | ConvertFrom-Json
+        $catalog.entries | Where-Object { $_.pinned -and $_.paths -contains $portablePair }
+    }
+    $pairCaption = "Deployment evidence${dot}$([IO.Path]::GetFileName($copiedBundle)) $([char]0x2192) $([IO.Path]::GetFileName($afterBundle))"
+    $comparisonScroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until 'open the earlier and later ZIPs from Recent comparisons' {
+        $row = Find-Element "Reopen comparison $pairCaption" $button
+        if ($row -and !$row.Current.IsOffscreen) { return $row }
+        Move-NativeControlIntoView $row $comparisonScroll
+    })
+    try {
+        $null = Wait-Until 'restore the earlier and later order from history' {
+            (Find-Element "Regressed$dot$($westHost.address)") -and (Find-Element "Recovered$dot$($eastHost.address)")
+        }
+    } catch {
+        throw "$_ Review labels $((Get-NativeTextLabels) -join ' | ')"
+    }
+    Invoke-Button (Find-Element 'Close deployment comparison' $button -Visible)
+    Run-PaletteAfterDialog "Find saved diagnostic$ellipsis"
+    $searchSaved = Wait-PickerEditor 'Search saved diagnostics' 'find the pinned deployment bundle'
+    $searchSaved.GetCurrentPattern($valuePattern).SetValue('pinned .w11deployment$')
+    Invoke-Button (Wait-Until 'show the pinned deployment comparison in the palette' {
+        Find-Element "$pairName    Deployment comparison bundle${dot}Pinned${dot}$portablePair" $button
+    })
+    $null = Wait-Until 'reopen the verified comparison through the palette' {
+        Find-Element "After${dot}portable after.zip"
+    }
+    Invoke-Button (Find-Element 'Close deployment comparison' $button -Visible)
+    Run-PaletteAfterDialog 'Diagnostics overview'
+    $foregroundBeforeOpen = [FixtureMessages]::GetForegroundWindow()
+    $receipt = Control @('open-diagnostic','--window',$owner,'--kind','deployment-comparison-bundle','--file',$portablePair)
+    if ($receipt.kind -cne 'deployment-comparison-bundle' -or !$receipt.comparison -or $receipt.window_id -ne $owner -or
+        [FixtureMessages]::GetForegroundWindow() -ne $foregroundBeforeOpen) {
+        throw 'The control command must acknowledge the verified bundle in the selected window'
+    }
+    $null = Wait-Until 'show the control-opened bundle' { Find-Element "Before${dot}portable before.zip" }
+    Invoke-Button (Find-Element 'Close deployment comparison' $button -Visible)
+    Run-PaletteAfterDialog 'Diagnostics overview'
+    $comparedReceipt = Control @('open-diagnostic','--window',$owner,'--kind','deployment-evidence',
+        '--file',$copiedBundle,'--compare-with',$afterBundle)
+    if ($comparedReceipt.kind -cne 'deployment-evidence' -or !$comparedReceipt.comparison) {
+        throw 'The control response must identify a verified pair of evidence ZIPs'
+    }
+    $null = Wait-Until 'show the pair opened by the control surface' {
+        Find-Element "Recovered$dot$($eastHost.address)"
+    }
+    Invoke-Button (Find-Element 'Close deployment comparison' $button -Visible)
+    Run-PaletteAfterDialog 'Diagnostics overview'
+    $failure = & $Cli --pid $app.Id open-diagnostic --window $owner --kind deployment-evidence --file $invalidEarlier | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $failure.ok -or $failure.error -cnotlike '*Reading the deployment evidence ZIP*') {
+        throw 'The deployment diagnostic control response must wait for the reader error'
+    }
+    $null = Wait-Until 'verify that the invalid ZIP was not remembered' {
+        $catalog = [IO.File]::ReadAllText($recents) | ConvertFrom-Json
+        !($catalog.entries | Where-Object { $_.paths -contains $invalidEarlier })
+    }
+    Invoke-Button (Find-Element 'Close deployment evidence' $button -Visible)
+    Close-FixtureApp $app
+    $app = $null
+    $openBundle = @('--profiles',('"' + $profiles + '"'),'--open-deployment-comparison',('"' + $portablePair + '"'))
+    $app = Start-Process -FilePath $Gui -ArgumentList $openBundle -WindowStyle Hidden -PassThru `
+        -RedirectStandardError (Join-Path $State 'deployment-launch.log')
+    $null = $app.Handle
+    $window = Wait-InputWindow
+    $null = Wait-Until 'the launched bundle opens with its verified reports' {
+        Find-Element "After${dot}portable after.zip"
+    }
+    if (@((Control @('list')).sessions).Count -ne 0) {
+        throw 'Opening a deployment bundle directly should leave terminal panes closed'
+    }
+    Invoke-Button (Find-Element 'Close deployment comparison' $button -Visible)
+    $closed = $app.WaitForExit(15000)
+    if (!$closed -or ($null -ne $app.ExitCode -and $app.ExitCode -ne 0)) {
+        $launchLog = [IO.File]::ReadAllText((Join-Path $State 'deployment-launch.log'))
+        throw "The standalone deployment window did not close cleanly. Exited=$closed Code=$($app.ExitCode). $launchLog"
+    }
 } catch {
     throw "$($_.Exception.Message)`n$($_.ScriptStackTrace)"
 } finally {
-    Close-FixtureApp $app
+    if ($app) { Close-FixtureApp $app }
 }

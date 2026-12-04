@@ -622,7 +622,21 @@ impl TerminalApp {
                     && review.running.take().is_some()
                 {
                     match result {
-                        Ok(batch) => review.result = Some(batch),
+                        Ok(batch) => {
+                            let archive = batch
+                                .archive
+                                .as_ref()
+                                .and_then(|archive| archive.as_ref().ok())
+                                .cloned();
+                            review.result = Some(batch);
+                            if let Some(path) = archive {
+                                self.remember_diagnostic(
+                                    w11term::diagnostic_history::Kind::DeploymentEvidence,
+                                    [path],
+                                    ctx,
+                                );
+                            }
+                        }
                         Err(error) => review.feedback = Some(error),
                     }
                 }

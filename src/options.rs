@@ -1410,6 +1410,7 @@ impl DiagnosticLaunch {
             Self::Compare { .. }
                 | Self::Open(Artifact {
                     kind: DiagnosticKind::TriageComparisonBundle
+                        | DiagnosticKind::DeploymentComparisonBundle
                         | DiagnosticKind::HealthComparison
                         | DiagnosticKind::HealthHistoryComparison
                         | DiagnosticKind::HealthProcessMemoryComparison
@@ -1485,6 +1486,8 @@ impl Options {
                 "--open-cpu-profile" => Some(DiagnosticKind::CpuProfile),
                 "--open-triage-report" => Some(DiagnosticKind::TriageReport),
                 "--open-triage-comparison" => Some(DiagnosticKind::TriageComparisonBundle),
+                "--open-deployment-evidence" => Some(DiagnosticKind::DeploymentEvidence),
+                "--open-deployment-comparison" => Some(DiagnosticKind::DeploymentComparisonBundle),
                 "--open-health-snapshot" => Some(DiagnosticKind::HealthSnapshot),
                 "--open-health-comparison" => Some(DiagnosticKind::HealthComparison),
                 "--open-health-history" => Some(DiagnosticKind::HealthHistory),
@@ -2394,6 +2397,14 @@ mod tests {
             (
                 "--open-triage-comparison",
                 DiagnosticKind::TriageComparisonBundle,
+            ),
+            (
+                "--open-deployment-evidence",
+                DiagnosticKind::DeploymentEvidence,
+            ),
+            (
+                "--open-deployment-comparison",
+                DiagnosticKind::DeploymentComparisonBundle,
             ),
             ("--open-health-snapshot", DiagnosticKind::HealthSnapshot),
             (

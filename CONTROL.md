@@ -1499,6 +1499,12 @@ w11term-cli compare-sftp-deployment-evidence --archive .\rollout.w11deployment -
 
 Archive output retains all captured evidence and uses a new destination. Use `--changes-only` with JSON or text output when reading the bundle.
 
+### Reopen deployment evidence from Diagnostics
+
+**Recent files** in **Diagnostics overview** remembers reviewed deployment evidence ZIPs and `.w11deployment` bundles. Open or drop either file type in Diagnostics, pin a file from its actions menu, or find it by name with **Find saved diagnostic…**. **Recent comparisons** remembers the Before and After ZIP paths in order. Use **Compare saved diagnostics…** to select two deployment evidence ZIPs, or choose **Use as baseline** and **Compare with baseline** on remembered ZIPs.
+
+To launch the app directly, use `w11term --open-deployment-evidence EVIDENCE_ZIP` or `w11term --open-deployment-comparison BUNDLE`. Use `--compare-with AFTER_ZIP` with the evidence option to open two saved runs. In a running app, use `w11term-cli open-diagnostic --window ID --kind deployment-evidence --file EVIDENCE_ZIP` or choose kind `deployment-comparison-bundle` with the bundle path. The control reply waits for verification and preserves desktop focus.
+
 ### Preview and apply SSH dotfiles
 
 From a connected SSH pane, open **More → Command reference → Apply SSH dotfiles**. The panel starts with the profile's bundle and shell if set. You can also choose a local bundle and Bash, Zsh, or Fish as the target. Zsh accepts an optional startup directory. Select **Review dotfiles changes** to see the account, resolved SFTP home, planned file changes, and any conflicts. Check that the resolved directory is the shell account's home, then select **Apply reviewed dotfiles** on the same connection. A changed bundle or remote startup file requires another review. Applying updates the managed startup files for future shells and leaves the profile's login-sync settings in place.

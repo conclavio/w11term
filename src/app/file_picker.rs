@@ -509,6 +509,20 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                                 pszSpec: w!("*.json"),
                             }),
                         ),
+                        Kind::DeploymentEvidence => (
+                            w!("Choose after deployment evidence ZIP"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("Deployment evidence ZIPs"),
+                                pszSpec: w!("*.zip"),
+                            }),
+                        ),
+                        Kind::DeploymentComparisonBundle => (
+                            w!("Open deployment comparison bundle"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("Deployment comparison bundles"),
+                                pszSpec: w!("*.w11deployment"),
+                            }),
+                        ),
                         Kind::HealthSnapshot | Kind::HealthComparison => (
                             w!("Choose after SSH Health snapshot"),
                             Some(COMDLG_FILTERSPEC {

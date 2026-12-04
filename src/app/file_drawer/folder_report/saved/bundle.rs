@@ -12,7 +12,7 @@ use w11term::{
 #[derive(Clone)]
 pub enum Action {
     Picked(u64, Result<Option<PathBuf>, String>),
-    Opened(u64, Result<Arc<OpenedDeploymentEvidence>, String>),
+    Opened(u64, PathBuf, Result<Arc<OpenedDeploymentEvidence>, String>),
     Report(u64, NonZeroU64),
     Back(u64),
 }
@@ -187,10 +187,12 @@ impl TerminalApp {
         &mut self,
         path: PathBuf,
         context: &ComponentContext<Self>,
-    ) {
-        if let Some(ticket) = self.begin_deployment_bundle(context) {
-            self.deployment_bundle_action(Action::Picked(ticket, Ok(Some(path))), context);
-        }
+    ) -> bool {
+        let Some(ticket) = self.begin_deployment_bundle(context) else {
+            return false;
+        };
+        self.deployment_bundle_action(Action::Picked(ticket, Ok(Some(path))), context);
+        true
     }
 
     pub(super) fn open_deployment_bundle(&mut self, context: &ComponentContext<Self>) {
@@ -220,7 +222,7 @@ impl TerminalApp {
     ) {
         let ticket = match &action {
             Action::Picked(ticket, _)
-            | Action::Opened(ticket, _)
+            | Action::Opened(ticket, _, _)
             | Action::Report(ticket, _)
             | Action::Back(ticket) => *ticket,
         };
@@ -239,7 +241,11 @@ impl TerminalApp {
                 Ok(Some(path)) => {
                     let cancel = TransferCancel::default();
                     bundle.state = State::Verifying(cancel.clone());
-                    let ready = move |result| message(Action::Opened(ticket, result));
+                    panel.diagnostic_ticket = Some(Arc::new(()));
+                    let opened_path = path.clone();
+                    let ready =
+                        move |result| message(Action::Opened(ticket, opened_path.clone(), result));
+                    let rejected = ready(Err("The evidence reader is unavailable.".into()));
                     context.spawn_background_with_rejection(
                         move |_| {
                             ready(
@@ -248,17 +254,29 @@ impl TerminalApp {
                                     .map_err(|error| format!("{error:#}")),
                             )
                         },
-                        ready(Err("The evidence reader is unavailable.".into())),
+                        rejected,
                     );
                 }
-                Ok(None) => self.close_saved_folder_comparison(),
+                Ok(None) => self.close_saved_folder_comparison(context),
                 Err(error) => bundle.state = State::Failed(error),
             },
-            Action::Opened(_, result) if matches!(bundle.state, State::Verifying(_)) => {
+            Action::Opened(_, path, result) if matches!(bundle.state, State::Verifying(_)) => {
+                if let Some(ticket) = panel.diagnostic_ticket.take() {
+                    self.diagnostic_control
+                        .finish(&ticket, &result.as_ref().map(Some).map_err(Clone::clone));
+                }
+                let verified = result.is_ok();
                 bundle.state = match result {
                     Ok(opened) => State::Open(opened),
                     Err(error) => State::Failed(error),
                 };
+                if verified {
+                    self.remember_diagnostic(
+                        w11term::diagnostic_history::Kind::DeploymentEvidence,
+                        [path],
+                        context,
+                    );
+                }
             }
             Action::Report(_, pane) if !bundle.report_open => {
                 let State::Open(opened) = &bundle.state else {

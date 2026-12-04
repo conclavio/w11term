@@ -1,6 +1,7 @@
 use super::{Action as SavedAction, Panel as SavedPanel, *};
 use std::{num::NonZeroU64, path::PathBuf};
 use w11term::{
+    diagnostic_history::Kind,
     diagnostic_text::safe_text,
     sftp::{
         TransferCancel,
@@ -13,7 +14,7 @@ use w11term::{
 #[derive(Clone)]
 pub enum Action {
     Picked(u64, Result<Option<Input>, String>),
-    Loaded(u64, Result<Arc<CapturedComparison>, String>),
+    Loaded(u64, Input, Result<Arc<CapturedComparison>, String>),
     ChangesOnly(u64, bool),
     Report(u64, Side, NonZeroU64),
     Back(u64),
@@ -315,12 +316,12 @@ fn pick_input(owner: usize, bundle: bool) -> Result<Option<Input>> {
     }
 }
 
-fn open_input(input: Input, cancel: &TransferCancel) -> Result<CapturedComparison> {
+fn open_input(input: &Input, cancel: &TransferCancel) -> Result<CapturedComparison> {
     match input {
-        Input::Pair([before, after]) => OpenedComparison::open(&before, &after, cancel)
-            .map(|opened| CapturedComparison::new(opened, &before, Some(&after))),
+        Input::Pair([before, after]) => OpenedComparison::open(before, after, cancel)
+            .map(|opened| CapturedComparison::new(opened, before, Some(after))),
         Input::Bundle(path) => {
-            archive::open(&path, cancel).map(|(opened, names)| CapturedComparison { opened, names })
+            archive::open(path, cancel).map(|(opened, names)| CapturedComparison { opened, names })
         }
     }
 }
@@ -356,6 +357,18 @@ impl TerminalApp {
         self.show_deployment_comparison(State::Ready(source), context);
     }
 
+    pub(in crate::app) fn open_deployment_comparison_input(
+        &mut self,
+        input: Input,
+        context: &ComponentContext<Self>,
+    ) -> bool {
+        let Some(ticket) = self.show_deployment_comparison(State::Picking, context) else {
+            return false;
+        };
+        self.deployment_comparison_action(Action::Picked(ticket, Ok(Some(input))), context);
+        true
+    }
+
     pub(super) fn open_deployment_comparison(
         &mut self,
         bundle: bool,
@@ -386,7 +399,7 @@ impl TerminalApp {
     ) {
         let ticket = match &action {
             Action::Picked(ticket, _)
-            | Action::Loaded(ticket, _)
+            | Action::Loaded(ticket, _, _)
             | Action::ChangesOnly(ticket, _)
             | Action::Report(ticket, _, _)
             | Action::Back(ticket)
@@ -412,26 +425,55 @@ impl TerminalApp {
                 Ok(Some(input)) => {
                     let cancel = TransferCancel::default();
                     comparison.state = State::Verifying(cancel.clone());
-                    let ready = move |result| message(Action::Loaded(ticket, result));
+                    panel.diagnostic_ticket = Some(Arc::new(()));
+                    let opened_input = input.clone();
+                    let ready =
+                        move |result| message(Action::Loaded(ticket, opened_input.clone(), result));
+                    let rejected =
+                        ready(Err("The deployment archive reader is unavailable.".into()));
                     context.spawn_background_with_rejection(
                         move |_| {
                             ready(
-                                open_input(input, &cancel)
+                                open_input(&input, &cancel)
                                     .map(Arc::new)
                                     .map_err(|error| format!("{error:#}")),
                             )
                         },
-                        ready(Err("The deployment archive reader is unavailable.".into())),
+                        rejected,
                     );
                 }
-                Ok(None) => self.close_saved_folder_comparison(),
+                Ok(None) => self.close_saved_folder_comparison(context),
                 Err(error) => comparison.state = State::Failed(error),
             },
-            Action::Loaded(_, result) if matches!(comparison.state, State::Verifying(_)) => {
+            Action::Loaded(_, input, result) if matches!(comparison.state, State::Verifying(_)) => {
+                if let Some(ticket) = panel.diagnostic_ticket.take() {
+                    self.diagnostic_control
+                        .finish(&ticket, &result.as_ref().map(Some).map_err(Clone::clone));
+                }
+                let verified = result.is_ok();
                 comparison.state = match result {
                     Ok(source) => State::Ready(source),
                     Err(error) => State::Failed(error),
                 };
+                if verified {
+                    match input {
+                        Input::Bundle(path) => self.remember_diagnostic(
+                            Kind::DeploymentComparisonBundle,
+                            [path],
+                            context,
+                        ),
+                        Input::Pair(paths) => {
+                            self.remember_diagnostic_comparison(
+                                Kind::DeploymentEvidence,
+                                paths.each_ref().map(|path| vec![path.clone()]),
+                                context,
+                            );
+                            for path in paths {
+                                self.remember_diagnostic(Kind::DeploymentEvidence, [path], context);
+                            }
+                        }
+                    }
+                }
             }
             Action::ChangesOnly(_, checked) if !comparison.report_open => {
                 comparison.changes_only = checked;
@@ -478,6 +520,7 @@ impl TerminalApp {
             }
             Action::Saved(_, result) => {
                 comparison.saving = None;
+                let saved_path = result.as_ref().ok().and_then(Option::as_ref).cloned();
                 comparison.feedback = match result {
                     Ok(None) => None,
                     Ok(Some(path)) => Some(format!("Saved comparison bundle  {}", path.display())),
@@ -486,6 +529,9 @@ impl TerminalApp {
                         safe_text(&error)
                     )),
                 };
+                if let Some(path) = saved_path {
+                    self.remember_diagnostic(Kind::DeploymentComparisonBundle, [path], context);
+                }
             }
             Action::Report(_, side, pane) if !comparison.report_open => {
                 let State::Ready(source) = &comparison.state else {

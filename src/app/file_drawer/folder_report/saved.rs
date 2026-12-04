@@ -55,6 +55,7 @@ impl LoadedReport {
 pub(in crate::app) struct Panel {
     ticket: u64,
     close_ticket: u64,
+    diagnostic_ticket: Option<Arc<()>>,
     report: Option<Result<Arc<FolderComparisonReport>, String>>,
     browser: comparison::Browser,
     policy: policy::Checker,
@@ -71,6 +72,7 @@ impl Panel {
         Self {
             ticket,
             close_ticket: ticket,
+            diagnostic_ticket: None,
             report: None,
             browser: comparison::Browser::default(),
             policy: policy::Checker::default(),
@@ -276,6 +278,13 @@ impl Panel {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn saved_deployment_open_ticket(&self) -> Option<Arc<()>> {
+        self.saved_folder_comparison
+            .as_ref()?
+            .diagnostic_ticket
+            .clone()
+    }
+
     pub(in crate::app::file_drawer) fn open_live_folder_check(
         &mut self,
         target: SftpFolderSelection,
@@ -330,7 +339,7 @@ impl TerminalApp {
                             panel.policy.set_outcome(outcome);
                         }
                     }
-                    Ok(None) => self.close_saved_folder_comparison(),
+                    Ok(None) => self.close_saved_folder_comparison(context),
                     Err(error) => panel.report = Some(Err(error)),
                 }
             }
@@ -416,7 +425,7 @@ impl TerminalApp {
                     .as_ref()
                     .is_some_and(|panel| panel.close_ticket == ticket) =>
             {
-                self.close_saved_folder_comparison();
+                self.close_saved_folder_comparison(context);
             }
             _ => {}
         }
@@ -450,11 +459,18 @@ impl TerminalApp {
         );
     }
 
-    fn close_saved_folder_comparison(&mut self) {
-        self.saved_folder_comparison = None;
+    fn close_saved_folder_comparison(&mut self, context: &ComponentContext<Self>) {
+        let deployment = self.saved_folder_comparison.take().is_some_and(|panel| {
+            if let Some(ticket) = &panel.diagnostic_ticket {
+                self.diagnostic_control.cancel(ticket);
+            }
+            panel.bundle.is_some() || panel.deployment_comparison.is_some()
+        });
         self.keyboard.set_modal(false);
         if let Some(id) = self.tabs.active_id() {
             self.connection_ui(id);
+        } else if deployment && self.diagnostics_title().is_none() {
+            self.close_empty_diagnostics_window(context);
         }
     }
 }

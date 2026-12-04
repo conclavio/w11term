@@ -58,6 +58,10 @@ fn artifact(paths: Vec<PathBuf>) -> Result<Artifact> {
                 Some("folded" | "collapsed") => Kind::CpuProfile,
                 Some("json") => health::saved_artifact_kind(path).unwrap_or(Kind::TriageReport),
                 Some("w11triage") => Kind::TriageComparisonBundle,
+                Some("w11deployment") => Kind::DeploymentComparisonBundle,
+                Some("zip") if w11term::sftp::deployment_evidence::has_format(path) => {
+                    Kind::DeploymentEvidence
+                }
                 Some("w11oom") => Kind::HealthOomEvidence,
                 Some("pcap" | "pcapng" | "cap") => Kind::PacketCapture,
                 Some("strace") => Kind::SyscallTrace,
@@ -117,6 +121,15 @@ fn open_selection(paths: Vec<PathBuf>) -> Result<Option<Selection>> {
                 return Ok(Some(Selection::LogTimelineBundle(path.clone())));
             }
             if extension.eq_ignore_ascii_case("zip") {
+                if w11term::sftp::deployment_evidence::has_format(path) {
+                    return Ok(Some(Selection::Files(
+                        Pick::Open,
+                        Artifact {
+                            kind: Kind::DeploymentEvidence,
+                            paths,
+                        },
+                    )));
+                }
                 return Ok(Some(Selection::ExcerptArchive(path.clone())));
             }
         }
@@ -536,6 +549,7 @@ mod tests {
             ("cpu.collapsed", Kind::CpuProfile),
             ("triage.json", Kind::TriageReport),
             ("comparison.W11TRIAGE", Kind::TriageComparisonBundle),
+            ("comparison.W11DEPLOYMENT", Kind::DeploymentComparisonBundle),
             ("network.PCAPNG", Kind::PacketCapture),
             ("network.cap", Kind::PacketCapture),
             ("trace.strace", Kind::SyscallTrace),

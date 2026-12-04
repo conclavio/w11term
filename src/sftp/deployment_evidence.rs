@@ -696,6 +696,18 @@ pub fn summarize(path: &Path) -> Result<DeploymentEvidence> {
     Ok(bundle.evidence)
 }
 
+/// Identify an evidence ZIP by its manifest format before opening its reports.
+pub fn has_format(path: &Path) -> bool {
+    let inspect = || -> Result<bool> {
+        let (file, _) = SavedBundle::open_file(path)?;
+        let mut archive = ZipArchive::new(BufReader::new(file))?;
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&read_entry(&mut archive, MANIFEST, MANIFEST_LIMIT, None)?)?;
+        Ok(manifest["format"].as_str() == Some(FORMAT))
+    };
+    inspect().unwrap_or(false)
+}
+
 /// Verify and publish one pane's original report. No archive entry supplies a local path.
 pub fn extract_report(path: &Path, pane: NonZeroU64, destination: &Path) -> Result<()> {
     let mut bundle = SavedBundle::open(path)?;
