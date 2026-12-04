@@ -1040,6 +1040,8 @@ Use **Compare with baseline…** after a check finishes to compare it with a sav
 
 Choose **Open policy…** in that comparison to apply the same saved thresholds as the CLI. Each host shows the observed increase, limit, and result for every configured metric. **Change policy…** reevaluates the same readings, and **Clear policy** returns to the deltas alone. [Create a group Health policy](CONTROL.md#save-and-reuse-group-health-policies)
 
+Choose **New policy…** or **Edit policy…** to set the thresholds in Windows. Leave unused limits blank and choose **Save and apply…** to write the policy file and evaluate the current comparison.
+
 Use **Save check report…** beside the applied policy to save the verdict, effective limits, and per-host results in the same JSON format as `check-ssh-group-health`.
 
 Use `w11term-cli compare-ssh-group-health BEFORE AFTER` to compare two saved group reports offline. The default is JSON. Use `--format markdown` for a report you can share. [CLI options](CONTROL.md#compare-saved-ssh-group-health-reports)

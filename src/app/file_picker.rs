@@ -119,6 +119,7 @@ pub(super) enum Purpose {
     SshHealthSnapshot,
     SshGroupHealth,
     SshGroupHealthCheck,
+    SaveSshGroupHealthPolicy,
     SshProcessHandles(String),
     SshProcessMemory(String),
     SshProcessMemoryHistory(String),
@@ -1623,6 +1624,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshHealthSnapshot
             | Purpose::SshGroupHealth
             | Purpose::SshGroupHealthCheck
+            | Purpose::SaveSshGroupHealthPolicy
             | Purpose::SshProcessHandles(_)
             | Purpose::SshProcessMemory(_)
             | Purpose::SshProcessMemoryHistory(_)
@@ -1761,6 +1763,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::SshGroupHealthCheck => (
                         w!("Save SSH group Health check report"),
                         "ssh-group-health-check.json",
+                        w!("json"),
+                    ),
+                    Purpose::SaveSshGroupHealthPolicy => (
+                        w!("Save SSH group Health policy"),
+                        "ssh-group-health-policy.json",
                         w!("json"),
                     ),
                     Purpose::SshProcessHandles(suggestion) => (

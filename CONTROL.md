@@ -2521,6 +2521,8 @@ Version 1 policies use the kind `w11term-ssh-group-health-policy`. The policy fi
 
 The Windows group Health comparison also accepts this file through **Open policy…**. It evaluates the two reports already shown and displays each metric's limit and outcome. Choose **Change policy…** to apply a different saved policy to the same comparison.
 
+Use **New policy…** or **Edit policy…** in the comparison to create or revise a policy. The editor accepts CPU percentage points with up to two decimals, whole MiB or exact bytes for RAM, and load with up to three decimals. Leave a field blank to skip that metric. **Save and apply…** saves a policy that the CLI can also read with `--policy` and applies it to the reports already shown.
+
 In the comparison, **Save check report…** writes the displayed policy result in the `w11term-ssh-group-health-check` JSON format described above. It uses the readings and limits that were in view when you opened the Save dialog.
 
 The **Memory** section compares saved host swap-in, swap-out, and major page fault rates. **Process major page faults** ranks the measured process groups by the largest rate seen on either side. A group combines the processes with that exact name, with coverage shown for each snapshot. A partial rate is labeled **At least** and the comparison gives a delta only when both scans and matching groups are complete. In a single snapshot, the section ranks measured PIDs.

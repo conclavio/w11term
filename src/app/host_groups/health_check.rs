@@ -71,6 +71,8 @@ pub enum Action {
     Compare(u64),
     BaselineLoaded(u64, Result<Option<Arc<Comparison>>, String>),
     ChoosePolicy(u64),
+    EditPolicy(u64, comparison::Edit),
+    SavePolicyDraft(u64),
     PolicyLoaded(u64, Result<Option<(String, Limits)>, String>),
     ClearPolicy(u64),
     SavePolicyCheck(u64),
@@ -360,7 +362,20 @@ impl TerminalApp {
             Action::Inspect(revision, pane) => self.inspect_group_health(id, revision, pane, ctx),
             Action::Save(revision) => self.save_group_health(id, revision, ctx),
             Action::Compare(revision) => self.compare_group_health(id, revision, ctx),
-            Action::ChoosePolicy(revision) => self.choose_group_health_policy(id, revision, ctx),
+            Action::ChoosePolicy(revision) => {
+                self.pick_group_health_policy(id, revision, comparison::PolicyRequest::Open, ctx)
+            }
+            Action::SavePolicyDraft(revision) => {
+                self.pick_group_health_policy(id, revision, comparison::PolicyRequest::Save, ctx)
+            }
+            Action::EditPolicy(revision, edit) => {
+                if let Some(comparison) = self
+                    .host_group_mut(id)
+                    .and_then(|page| page.health_check.comparison_mut(revision))
+                {
+                    comparison.edit_policy(edit);
+                }
+            }
             Action::SavePolicyCheck(revision) => {
                 self.save_group_health_policy_check(id, revision, ctx)
             }
@@ -436,10 +451,11 @@ impl TerminalApp {
         }
     }
 
-    fn choose_group_health_policy(
+    fn pick_group_health_policy(
         &mut self,
         id: TabId,
         revision: u64,
+        request: comparison::PolicyRequest,
         ctx: &ComponentContext<Self>,
     ) {
         if self.export.pending.is_some() {
@@ -448,25 +464,29 @@ impl TerminalApp {
         let Some(owner) = self.keyboard.hwnd() else {
             return;
         };
-        let Some(comparison) = self
+        let Some(file) = self
             .host_group_mut(id)
             .and_then(|page| page.health_check.comparison_mut(revision))
+            .and_then(|comparison| comparison.begin_policy(request))
         else {
             return;
         };
-        if !comparison.begin_policy() {
-            return;
-        }
         let owner = owner.0 as usize;
         ctx.spawn_background_with_rejection(
             move |scope| {
-                let load = || -> Result<_> {
+                let pick = || -> Result<_> {
                     if scope.is_cancelled() {
                         return Ok(None);
                     }
-                    let Some(selected) =
-                        file_picker::pick(owner, file_picker::Purpose::OpenSshGroupHealthPolicy)?
-                    else {
+                    let purpose = match file {
+                        comparison::PolicyFile::Open => {
+                            file_picker::Purpose::OpenSshGroupHealthPolicy
+                        }
+                        comparison::PolicyFile::Save(_) => {
+                            file_picker::Purpose::SaveSshGroupHealthPolicy
+                        }
+                    };
+                    let Some(selected) = file_picker::pick(owner, purpose)? else {
                         return Ok(None);
                     };
                     if scope.is_cancelled() {
@@ -477,12 +497,22 @@ impl TerminalApp {
                         .file_name()
                         .context("The policy needs a file name")?;
                     let name = w11term::diagnostic_text::safe_text(&name.to_string_lossy());
-                    let limits = Limits::load_policy(&selected.path)?;
+                    let limits = match file {
+                        comparison::PolicyFile::Open => Limits::load_policy(&selected.path)?,
+                        comparison::PolicyFile::Save(limits) => {
+                            w11term::transcript::save_with(
+                                &selected.path,
+                                selected.overwrite,
+                                |file| limits.write_policy(file),
+                            )?;
+                            limits
+                        }
+                    };
                     Ok(Some((name, limits)))
                 };
                 message(
                     id,
-                    Action::PolicyLoaded(revision, load().map_err(|error| format!("{error:#}"))),
+                    Action::PolicyLoaded(revision, pick().map_err(|error| format!("{error:#}"))),
                 )
             },
             message(
