@@ -2254,6 +2254,19 @@ Successful JSON replies include the snapshot's SHA-256 as `snapshot_sha256`. The
 
 Import accepts byte-identical copies under different filenames. Its receipt reports `added`, `unchanged`, `conflicts`, and the resulting `bookmark_count`. A conflicting local label stays in place. A mismatched snapshot or bookmark outside the retained line range fails before updating the local store.
 
+#### Build a timeline from saved SSH log bookmarks
+
+In **Diagnostics → More diagnostic file actions**, choose **Build SSH log bookmark timeline…**, select up to 32 saved snapshots, and save the timeline. The CLI builds the same report offline.
+
+```powershell
+w11term-cli build-ssh-log-bookmark-timeline 'web journal.txt' 'database journal.txt' --output-file incident.w11timeline
+w11term --open-health-log-timeline incident.w11timeline
+```
+
+The report includes labels, excerpts, and original line numbers for the bookmarks that match the selected snapshots' SHA-256 fingerprints. Byte-identical copies contribute one set of bookmarks. Timestamped entries run in chronological order. Entries without a timestamp follow in source and line order. The receipt includes `path`, `bookmark_count`, `source_count`, and `untimestamped`.
+
+Choose **Open original log line** to see the entry in context. Opening or relinking a source verifies its saved fingerprint. Use **Save portable bundle…** to share the timeline with the source snapshots.
+
 #### Search several saved SSH logs
 
 `w11term-cli search-ssh-logs SNAPSHOT... [--regex] [--match-case] [--original-timestamps] [--from TIME] [--before TIME] [--limit N] [--context N] [--timeline [--after-entry TOKEN] [--output-file PATH]] [--] TEXT` applies a single search to up to 32 saved logs offline. List the snapshot paths before the search options. In file order, the match limit and context apply separately to each capture.

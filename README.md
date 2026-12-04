@@ -1350,6 +1350,8 @@ Under **Log bookmarks → Bookmark files**, use **Export bookmarks…** to save 
 
 Scripts can list, export, and import the same bookmarks without opening a window. [Offline bookmark commands](CONTROL.md#exchange-saved-ssh-log-bookmarks)
 
+Choose **Build SSH log bookmark timeline…** in **Diagnostics → More diagnostic file actions** to turn bookmarked lines across several saved snapshots into an incident report. Timestamped entries appear in chronological order, followed by entries without a timestamp. Each entry keeps its label and original line and opens against the verified snapshot. [Offline timeline builder](CONTROL.md#build-a-timeline-from-saved-ssh-log-bookmarks)
+
 Reopen the report from **Diagnostics overview → Open saved diagnostic…**, **Recent files**, or with `w11term --open-health-log PATH`. Add `--line N` to open a saved snapshot at an original line number from a report. The read-only viewer indexes the exported text and can search the full snapshot offline. By default it displays timestamps in the viewing machine’s Windows time zone. Clear **Windows local timestamps** to see the exact timestamps saved in the file.
 
 Use `w11term --open-health-log journal.txt --at-time '2026-11-01T01:30:00-07:00'` to open the earliest timestamped entry at or after an incident time. Include a UTC offset to distinguish repeated local times. With no offset, the command interprets the date and time in the Windows time zone. [Saved-log launch and receipt](CONTROL.md#open-ssh-diagnostics)

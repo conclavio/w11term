@@ -1,14 +1,24 @@
 use super::file_picker::{DiagnosticStage, PacketExcerptFolderMode};
 use super::*;
 use anyhow::{Result, bail, ensure};
-use std::path::PathBuf;
-use w11term::ssh::{PacketCaptureExcerptPair, health::log_snapshot::timeline_report::bundle};
+use std::{
+    io::{self, BufWriter},
+    path::PathBuf,
+};
+use w11term::{
+    ssh::{
+        PacketCaptureExcerptPair,
+        health::log_snapshot::{bookmarks::Store, search::bookmarked, timeline_report::bundle},
+    },
+    transcript,
+};
 
 pub enum Action {
     Browse,
     BrowseExcerptFolder,
     BrowseComparison,
     BrowseLogTimelineSources,
+    BrowseBookmarkTimelineSources,
     Picked(Arc<()>, Result<Option<Selection>, String>),
     BundleProgress(Arc<timeline_bundle_job::Worker>, bundle::Progress),
     CancelBundle(Arc<timeline_bundle_job::Worker>),
@@ -28,7 +38,7 @@ pub enum Selection {
     ExcerptFolder(PathBuf),
     LogTimelineSources(Vec<PathBuf>),
     LogTimelineBundle(PathBuf),
-    RestoredLogTimeline(PathBuf),
+    OpenSavedLogTimeline(PathBuf),
     ExcerptArchive(PathBuf),
     ImportArchive { archive: PathBuf, parent: PathBuf },
     ArchiveSaved(PathBuf),
@@ -41,6 +51,7 @@ fn message(action: Action) -> Message {
 const COMPARE: &str = "Compare saved diagnostics…";
 const OPEN_EXCERPTS: &str = "Open paired packet excerpts…";
 const SEARCH_LOGS: &str = "Search saved SSH logs…";
+const BOOKMARK_TIMELINE: &str = "Build SSH log bookmark timeline…";
 
 fn artifact(paths: Vec<PathBuf>) -> Result<Artifact> {
     ensure!(
@@ -150,11 +161,13 @@ impl TerminalApp {
                 Menu::new(
                     [
                         MenuItem::item("search-logs", SEARCH_LOGS),
+                        MenuItem::item("bookmark-timeline", BOOKMARK_TIMELINE),
                         MenuItem::item("compare", COMPARE),
                         MenuItem::item("open-excerpts", OPEN_EXCERPTS),
                     ],
                     ctx.callback(|label: String| match label.as_str() {
                         SEARCH_LOGS => message(Action::BrowseLogTimelineSources),
+                        BOOKMARK_TIMELINE => message(Action::BrowseBookmarkTimelineSources),
                         COMPARE => message(Action::BrowseComparison),
                         OPEN_EXCERPTS => message(Action::BrowseExcerptFolder),
                         _ => Message::ControlIdle,
@@ -220,7 +233,8 @@ impl TerminalApp {
             Action::Browse
             | Action::BrowseComparison
             | Action::BrowseExcerptFolder
-            | Action::BrowseLogTimelineSources => {
+            | Action::BrowseLogTimelineSources
+            | Action::BrowseBookmarkTimelineSources => {
                 let path = self
                     .diagnostics_recent
                     .entries
@@ -231,6 +245,9 @@ impl TerminalApp {
                     Action::BrowseExcerptFolder => self.browse_packet_excerpts(path, ctx),
                     Action::BrowseComparison => self.browse_diagnostic(path, Pick::Baseline, ctx),
                     Action::BrowseLogTimelineSources => self.browse_log_timeline_sources(path, ctx),
+                    Action::BrowseBookmarkTimelineSources => {
+                        self.build_bookmark_timeline(path, ctx)
+                    }
                     _ => self.browse_diagnostic(path, Pick::Open, ctx),
                 }
                 return;
@@ -256,14 +273,10 @@ impl TerminalApp {
                 {
                     return;
                 }
-                if self
-                    .diagnostics_recent
-                    .bundle_job
-                    .take()
-                    .is_some_and(|job| job.canceled())
+                if let Some(job) = self.diagnostics_recent.bundle_job.take()
+                    && job.canceled()
                 {
-                    self.diagnostics_recent.status =
-                        Some("Portable timeline restore canceled".into());
+                    self.diagnostics_recent.status = Some(job.canceled_label().into());
                     return;
                 }
                 result
@@ -325,7 +338,7 @@ impl TerminalApp {
             Ok(Some(Selection::LogTimelineBundle(path))) => {
                 self.restore_log_timeline_bundle(path, ctx);
             }
-            Ok(Some(Selection::RestoredLogTimeline(path))) => {
+            Ok(Some(Selection::OpenSavedLogTimeline(path))) => {
                 self.diagnostics_recent.status = None;
                 self.open_saved_log_timeline(path, ctx);
             }
@@ -401,6 +414,46 @@ impl TerminalApp {
         });
     }
 
+    fn build_bookmark_timeline(&mut self, path: PathBuf, ctx: &ComponentContext<Self>) {
+        if self.diagnostics_recent.file_picker.is_some() {
+            return;
+        }
+        let Some(owner) = self.keyboard.hwnd().map(|hwnd| hwnd.0 as usize) else {
+            return;
+        };
+        let sender = ctx.sender();
+        let job = timeline_bundle_job::Job::new(timeline_bundle_job::Kind::BuildBookmarks)
+            .with_updates(move |worker, progress| {
+                sender.send(message(Action::BundleProgress(worker, progress)));
+            });
+        let worker = job.worker();
+        self.resolve_diagnostic_selection(ctx, move || {
+            let snapshots =
+                file_picker::pick_paths(owner, file_picker::Purpose::OpenLogTimelineSources(path))?;
+            if snapshots.is_empty() {
+                return Ok(None);
+            }
+            let Some(destination) = file_picker::pick(owner, file_picker::Purpose::SshLogTimeline)?
+            else {
+                return Ok(None);
+            };
+            let report = bookmarked::build_reporting(
+                &snapshots,
+                &Store::user()?,
+                worker.token(),
+                |current, total| worker.observe(bundle::Progress::Verifying { current, total }),
+            )?;
+            transcript::save_with(&destination.path, false, |file| {
+                report.write(BufWriter::new(file))?;
+                worker
+                    .observe(bundle::Progress::Publishing)
+                    .map_err(io::Error::other)
+            })?;
+            Ok(Some(Selection::OpenSavedLogTimeline(destination.path)))
+        });
+        self.diagnostics_recent.bundle_job = Some(job);
+    }
+
     fn restore_log_timeline_bundle(&mut self, archive: PathBuf, ctx: &ComponentContext<Self>) {
         if self.diagnostics_recent.file_picker.is_some() {
             return;
@@ -426,7 +479,7 @@ impl TerminalApp {
                 worker.token(),
                 |progress| worker.observe(progress),
             )?;
-            Ok(Some(Selection::RestoredLogTimeline(unpacked.report)))
+            Ok(Some(Selection::OpenSavedLogTimeline(unpacked.report)))
         });
         self.diagnostics_recent.bundle_job = Some(job);
     }

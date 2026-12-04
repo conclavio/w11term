@@ -77,7 +77,8 @@ impl Loaded {
             file,
             header,
             Some(LogLocation::Line(link.line)),
-            BookmarkOrigin::Snapshot,
+            link.snapshot_digest
+                .map_or(BookmarkOrigin::Snapshot, BookmarkOrigin::Bookmark),
             cancel,
         )?;
         if let Some(expected) = link.instant

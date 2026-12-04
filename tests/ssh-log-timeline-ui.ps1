@@ -457,6 +457,32 @@ try {
         (Find-Element ("Entries 14{0}14" -f $dash)) -and
             (Find-Element ("14 matching entries {0} 2 source files {0} 0 failed" -f $dot))
     }
+
+    Click-Timeline 'Return to saved SSH log timeline'
+    Click-Timeline 'Return to diagnostics overview'
+    Invoke-NativeMenuAction 'More diagnostic file actions' ('Build SSH log bookmark timeline' + [char]0x2026)
+    $picker = Wait-OwnedDialog 'Choose saved SSH log snapshots'
+    Enter-OpenDialogPath $picker (Join-Path $folders[0] 'snapshot-02.txt')
+    $null = Wait-Until 'choose the bookmarked snapshot' { [FixtureDialog]::ClickButton($picker, 1) }
+    $save = Wait-OwnedDialog 'Save SSH log timeline'
+    $bookmarkTimeline = Join-Path $State 'incident bookmarks.w11timeline'
+    $null = Wait-Until 'enter the bookmark timeline destination' {
+        [FixtureDialog]::SetCommonDialogFilename($save, $bookmarkTimeline) -or
+            [FixtureDialog]::SetFilename($save, $bookmarkTimeline, 'ssh-log-timeline.w11timeline')
+    }
+    $null = Wait-Until 'save the bookmark timeline' { [FixtureDialog]::ClickButton($save, 1) }
+    $null = Wait-Until 'the built timeline opens with timed and untimestamped bookmarks' {
+        [IO.File]::Exists($bookmarkTimeline) -and
+            (Find-Element ("2 bookmarks {0} 1 source file" -f $dot)) -and
+            (Find-Element 'My local label') -and (Find-Element 'Review application context') -and
+            (Find-Element ("No timestamp {0} snapshot-02.txt {0} Line 1" -f $dot))
+    }
+    Click-Timeline 'Inspect timeline entry 2'
+    Click-Timeline 'Open original log line'
+    $null = Wait-Until 'the untimestamped bookmark opens its verified original line' {
+        (Find-Element 'Opened at line 1') -and
+            (Read-DisplayedHealthLog $window) -like '*untimestamped source context*'
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {

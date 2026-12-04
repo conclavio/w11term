@@ -5,6 +5,7 @@ use std::{io::BufWriter, num::NonZeroUsize, path::PathBuf};
 use w11term::{
     diagnostic_history::Kind,
     ssh::health::log_snapshot::{
+        bookmarks,
         context::excerpt_text,
         timeline_report::{MAX_CONTEXT_LINES, Report, bundle},
     },
@@ -58,6 +59,7 @@ pub(super) struct SourceLink {
     pub(super) source: String,
     pub(super) line: NonZeroUsize,
     pub(super) instant: Option<DateTime<Utc>>,
+    pub(super) snapshot_digest: Option<bookmarks::Digest>,
 }
 
 fn message(action: Action) -> Message {
@@ -199,9 +201,12 @@ impl Browser {
             endpoint: source.endpoint.clone()?,
             source: source.source.clone()?,
             line: hit.line,
-            instant: DateTime::parse_from_rfc3339(&hit.timestamp)
-                .ok()
+            instant: hit
+                .timestamp
+                .as_deref()
+                .and_then(|timestamp| DateTime::parse_from_rfc3339(timestamp).ok())
                 .map(|stamp| stamp.to_utc()),
+            snapshot_digest: source.snapshot_digest(),
         })
     }
 
@@ -224,17 +229,26 @@ impl Browser {
         };
         let previous = self.visit.clone();
         let next = self.visit.clone();
+        let coverage = if self.report.is_bookmark_timeline() {
+            let entry_label = if count == 1 { "bookmark" } else { "bookmarks" };
+            let source_count = self.report.files.len();
+            let source_label = if source_count == 1 {
+                "source file"
+            } else {
+                "source files"
+            };
+            format!("{count} {entry_label} · {source_count} {source_label}")
+        } else {
+            format!(
+                "{} matching entries · {} source files · {} failed",
+                self.report.match_count.saturating_add(offset as u64),
+                self.report.files.len(),
+                self.report.failed_files,
+            )
+        };
         let mut rows = vec![
             KeyedView::new("query", caption(&visible(&self.report.query, 240))),
-            KeyedView::new(
-                "coverage",
-                caption(&format!(
-                    "{} matching entries · {} source files · {} failed",
-                    self.report.match_count.saturating_add(offset as u64),
-                    self.report.files.len(),
-                    self.report.failed_files,
-                )),
-            ),
+            KeyedView::new("coverage", caption(&coverage)),
             KeyedView::new("range", caption(&range)),
         ];
         match &self.origin {
@@ -321,10 +335,19 @@ impl Browser {
         for index in self.first..end {
             let hit = &self.report.timeline[index];
             let source = &self.report.files[hit.file_index];
-            let timestamp = DateTime::parse_from_rfc3339(&hit.timestamp).map_or_else(
-                |_| visible(&hit.timestamp, 80),
-                |time| time.with_timezone(&Local).to_rfc3339(),
+            let timestamp = hit.timestamp.as_deref().map_or_else(
+                || "No timestamp".into(),
+                |text| {
+                    DateTime::parse_from_rfc3339(text).map_or_else(
+                        |_| visible(text, 80),
+                        |time| time.with_timezone(&Local).to_rfc3339(),
+                    )
+                },
             );
+            let label = hit
+                .bookmark_label
+                .as_deref()
+                .map_or_else(View::empty, |label| caption(&visible(label, 140)).into());
             let name = source.path.file_name().unwrap_or(source.path.as_os_str());
             let visit = self.visit.clone();
             rows.push(KeyedView::new(
@@ -344,6 +367,7 @@ impl Browser {
                             visible(&name.to_string_lossy(), 140),
                             hit.line
                         )),
+                        label,
                         caption(&visible(&hit.text, 180)),
                     ))),
             ));

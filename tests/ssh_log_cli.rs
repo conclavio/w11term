@@ -184,6 +184,179 @@ fn exchanges_saved_log_bookmarks_offline() {
 }
 
 #[test]
+fn builds_an_incident_timeline_from_verified_saved_log_bookmarks() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let first = root.join("web.txt");
+    let web = format!(
+        "2026-11-01T08:11:00Z Web recovered\r\nBookmark without time\n2026-11-01T09:00:00Z {}\nUnmarked debug event",
+        "oversized message ".repeat(5000)
+    );
+    write_snapshot(&first, "40 earlier live lines dropped\n", &web);
+    write_snapshot(
+        &root.join("database.txt"),
+        "",
+        "2026-11-01T00:10:00-08:00 Database stopped\n",
+    );
+    fs::copy(&first, root.join("duplicate.txt")).unwrap();
+    let run = |verb, args: &[&str]| run_with_data_dir(root, "pc", verb, args);
+    for (snapshot, rows) in [
+        (
+            "web.txt",
+            vec![(41, "Recovery"), (42, "Follow-up"), (43, "Large entry")],
+        ),
+        ("database.txt", vec![(1, "Database stopped")]),
+    ] {
+        let digest = Sha256::digest(fs::read(root.join(snapshot)).unwrap()).into();
+        let entries = rows
+            .into_iter()
+            .map(|(line, label)| (line, label.to_owned()))
+            .collect();
+        let sidecar = format!("{snapshot}.w11bookmarks");
+        portable::write(
+            File::create(root.join(&sidecar)).unwrap(),
+            &digest,
+            &entries,
+        )
+        .unwrap();
+        report(run("import-ssh-log-bookmarks", &[snapshot, &sidecar]));
+    }
+
+    let build = "build-ssh-log-bookmark-timeline";
+    let args = [
+        "web.txt",
+        "duplicate.txt",
+        "database.txt",
+        "--output-file",
+        "incident.w11timeline",
+    ];
+    let receipt = report(run(build, &args));
+    let result = &receipt["result"];
+    assert_eq!(result["source_count"], 2);
+    assert_eq!(result["bookmark_count"], 4);
+    assert_eq!(result["untimestamped"], 1);
+    let report_path = root.join("incident.w11timeline");
+    let original = fs::read(&report_path).unwrap();
+    let saved: Value = serde_json::from_slice(&original).unwrap();
+    let incident = &saved["result"];
+    assert_eq!(incident["format"], "w11term-ssh-log-bookmark-timeline-v1");
+    let hits = incident["timeline"].as_array().unwrap();
+    assert_eq!(
+        hits.iter()
+            .map(|hit| hit["bookmark_label"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["Database stopped", "Recovery", "Large entry", "Follow-up"]
+    );
+    assert_eq!(hits[1]["line"], 41);
+    assert_eq!(hits[2]["line"], 43);
+    assert!(hits[2]["text"].as_str().unwrap().ends_with('…'));
+    assert_eq!(hits[3]["text"], "Bookmark without time");
+    assert!(hits[3]["timestamp"].is_null());
+    assert_eq!(
+        DateTime::parse_from_rfc3339(hits[0]["timestamp"].as_str().unwrap()).unwrap(),
+        DateTime::parse_from_rfc3339("2026-11-01T08:10:00Z").unwrap()
+    );
+    assert_eq!(run(build, &args).status.code(), Some(1));
+    assert_eq!(fs::read(&report_path).unwrap(), original);
+
+    report(run_verb(
+        root,
+        "pack-ssh-log-timeline",
+        &[
+            "incident.w11timeline",
+            "--output-file",
+            "incident.w11timelinebundle",
+        ],
+    ));
+    let restored = report(run_verb(
+        root,
+        "unpack-ssh-log-timeline",
+        &["incident.w11timelinebundle", "--output-dir", "restored"],
+    ));
+    let restored_report = restored["result"]["report"].as_str().unwrap();
+    let restored: Value = serde_json::from_slice(&fs::read(restored_report).unwrap()).unwrap();
+    assert_eq!(restored["result"]["timeline"], incident["timeline"]);
+
+    let changed = web.replace("Unmarked debug event", "Altered debug event!");
+    write_snapshot(
+        &root.join("changed.txt"),
+        "40 earlier live lines dropped\n",
+        &changed,
+    );
+    let refused = run_verb(
+        root,
+        "relink-ssh-log-timeline",
+        &[
+            "incident.w11timeline",
+            "--source",
+            "0",
+            "changed.txt",
+            "--output-file",
+            "changed.w11timeline",
+        ],
+    );
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("bookmarked timeline fingerprint"));
+    assert!(!root.join("changed.w11timeline").exists());
+
+    let missing = run_with_data_dir(
+        root,
+        "other-pc",
+        build,
+        &["web.txt", "--output-file", "empty.w11timeline"],
+    );
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no saved bookmarks"));
+    assert!(!root.join("empty.w11timeline").exists());
+}
+
+#[test]
+fn bookmark_timeline_saves_more_than_a_search_page_of_bookmarks() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let snapshot = root.join("journal.txt");
+    let lines = 256;
+    write_snapshot(&snapshot, "", &"Log entry\n".repeat(lines));
+    let digest = Sha256::digest(fs::read(&snapshot).unwrap()).into();
+    let bookmarks = (1..=lines)
+        .map(|line| (line, format!("Bookmark {line}")))
+        .collect();
+    portable::write(
+        File::create(root.join("all.w11bookmarks")).unwrap(),
+        &digest,
+        &bookmarks,
+    )
+    .unwrap();
+    report(run_with_data_dir(
+        root,
+        "pc",
+        "import-ssh-log-bookmarks",
+        &["journal.txt", "all.w11bookmarks"],
+    ));
+    report(run_with_data_dir(
+        root,
+        "pc",
+        "build-ssh-log-bookmark-timeline",
+        &["journal.txt", "--output-file", "bookmarks.w11timeline"],
+    ));
+    let result = report(run_verb(
+        root,
+        "pack-ssh-log-timeline",
+        &[
+            "bookmarks.w11timeline",
+            "--output-file",
+            "all.w11timelinebundle",
+        ],
+    ));
+    assert_eq!(result["result"]["source_count"], 1);
+    let timeline: Value =
+        serde_json::from_slice(&fs::read(root.join("bookmarks.w11timeline")).unwrap()).unwrap();
+    let hits = timeline["result"]["timeline"].as_array().unwrap();
+    assert_eq!(hits.len(), lines);
+    assert_eq!(hits.last().unwrap()["line"], lines);
+}
+
+#[test]
 fn searches_a_saved_log_offline_and_pages_by_original_line() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

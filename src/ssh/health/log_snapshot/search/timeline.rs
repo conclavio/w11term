@@ -17,6 +17,7 @@ use serde::Serialize;
 use std::{
     collections::BinaryHeap,
     fs::File,
+    io::{Seek, SeekFrom},
     num::NonZeroUsize,
     ops::RangeInclusive,
     path::{Path, PathBuf},
@@ -51,8 +52,9 @@ impl Key {
     pub(in crate::ssh::health::log_snapshot) fn identifies(self, hit: &Hit) -> bool {
         self.file == hit.file_index + 1
             && self.line == hit.line.get()
-            && DateTime::parse_from_rfc3339(&hit.timestamp)
-                .is_ok_and(|timestamp| timestamp == self.instant)
+            && hit.timestamp.as_deref().is_some_and(|time| {
+                DateTime::parse_from_rfc3339(time).is_ok_and(|timestamp| timestamp == self.instant)
+            })
     }
 
     pub fn token(self) -> String {
@@ -110,6 +112,7 @@ impl Page {
                         endpoint: Some(file.coverage.endpoint),
                         source: Some(file.coverage.source),
                         error: None,
+                        snapshot_sha256: None,
                         match_count: Some(file.match_count),
                         dropped_lines: Some(file.coverage.dropped_lines),
                         shortened: Some(file.coverage.shortened),
@@ -126,6 +129,7 @@ impl Page {
                         endpoint: None,
                         source: None,
                         error: Some(format!("{error:#}")),
+                        snapshot_sha256: None,
                         match_count: None,
                         dropped_lines: None,
                         shortened: None,
@@ -162,6 +166,7 @@ pub(in crate::ssh::health::log_snapshot) struct VerifiedSource {
     pub file: File,
     pub retained: RangeInclusive<usize>,
     pub source: bookmarks::Source,
+    digest: Option<bookmarks::Digest>,
 }
 
 impl VerifiedSource {
@@ -169,19 +174,27 @@ impl VerifiedSource {
         &self,
         cancel: &TransferCancel,
     ) -> Result<bookmarks::Digest> {
-        scan_snapshot(
-            &self.file,
-            0,
-            || {
-                ensure!(
-                    !cancel.is_cancelled(),
-                    "Reading the SSH log snapshot was canceled"
-                );
-                Ok(())
-            },
-            |_| Ok(()),
-        )
+        self.digest
+            .map_or_else(|| read_snapshot_digest(&self.file, cancel), Ok)
     }
+}
+
+pub(super) fn read_snapshot_digest(
+    file: &File,
+    cancel: &TransferCancel,
+) -> Result<bookmarks::Digest> {
+    scan_snapshot(
+        file,
+        0,
+        || {
+            ensure!(
+                !cancel.is_cancelled(),
+                "Reading the SSH log snapshot was canceled"
+            );
+            Ok(())
+        },
+        |_| Ok(()),
+    )
 }
 
 pub(in crate::ssh::health::log_snapshot) fn verify_replacement<'a>(
@@ -190,7 +203,8 @@ pub(in crate::ssh::health::log_snapshot) fn verify_replacement<'a>(
     hits: impl Iterator<Item = &'a Hit>,
     cancel: &TransferCancel,
 ) -> Result<VerifiedSource> {
-    let mut scan = SnapshotScan::open(path, TimeWindow::default(), true, cancel)?;
+    let digest = source.snapshot_digest();
+    let mut scan = SnapshotScan::open(path, TimeWindow::default(), digest.is_none(), cancel)?;
     let coverage = &scan.coverage;
     ensure!(
         source.endpoint.as_deref() == Some(coverage.endpoint.as_str())
@@ -207,34 +221,22 @@ pub(in crate::ssh::health::log_snapshot) fn verify_replacement<'a>(
         "The chosen snapshot has different retained coverage"
     );
 
-    let mut hits: Vec<_> = hits.collect();
-    hits.sort_unstable_by_key(|hit| hit.line);
-    let mut hits = hits.into_iter().peekable();
-    while let Some(entry) = scan.next_entry()? {
-        let Some(hit) = hits.peek().filter(|hit| hit.line.get() <= entry.line) else {
-            continue;
-        };
-        let expected = DateTime::parse_from_rfc3339(&hit.timestamp)
-            .context("The saved timeline entry has an invalid timestamp")?;
+    if let Some(expected) = digest {
         ensure!(
-            hit.line.get() == entry.line
-                && entry.instant.is_some_and(|stamp| stamp == expected)
-                && without_timestamp(&log_line(entry.bytes)) == without_timestamp(&hit.text),
-            "The chosen snapshot does not match the saved entry at line {}",
-            hit.line
+            read_snapshot_digest(scan.input.reader.get_ref(), cancel)? == expected,
+            "The chosen snapshot does not match the bookmarked timeline fingerprint"
         );
-        hits.next();
+        scan.input
+            .reader
+            .seek(SeekFrom::Start(scan.input.body_offset))?;
+        while scan.next_entry()?.is_some() {}
+    } else {
+        verify_search_hits(&mut scan, hits)?;
     }
     ensure!(
         !cancel.is_cancelled(),
         "Relinking the SSH log snapshot was canceled"
     );
-    if let Some(hit) = hits.next() {
-        anyhow::bail!(
-            "The chosen snapshot does not contain the saved entry at line {}",
-            hit.line
-        );
-    }
     ensure!(
         source
             .retained_lines
@@ -252,7 +254,43 @@ pub(in crate::ssh::health::log_snapshot) fn verify_replacement<'a>(
         ),
         file: scan.input.reader.into_inner(),
         retained: dropped.saturating_add(1)..=last,
+        digest,
     })
+}
+
+fn verify_search_hits<'a>(
+    scan: &mut SnapshotScan,
+    hits: impl Iterator<Item = &'a Hit>,
+) -> Result<()> {
+    let mut hits: Vec<_> = hits.collect();
+    hits.sort_unstable_by_key(|hit| hit.line);
+    let mut hits = hits.into_iter().peekable();
+    while let Some(entry) = scan.next_entry()? {
+        let Some(hit) = hits.peek().filter(|hit| hit.line.get() <= entry.line) else {
+            continue;
+        };
+        let expected = DateTime::parse_from_rfc3339(
+            hit.timestamp
+                .as_deref()
+                .context("The saved timeline entry has no timestamp")?,
+        )
+        .context("The saved timeline entry has an invalid timestamp")?;
+        ensure!(
+            hit.line.get() == entry.line
+                && entry.instant.is_some_and(|stamp| stamp == expected)
+                && without_timestamp(&log_line(entry.bytes)) == without_timestamp(&hit.text),
+            "The chosen snapshot does not match the saved entry at line {}",
+            hit.line
+        );
+        hits.next();
+    }
+    if let Some(hit) = hits.next() {
+        anyhow::bail!(
+            "The chosen snapshot does not contain the saved entry at line {}",
+            hit.line
+        );
+    }
+    Ok(())
 }
 
 type Matches = BinaryHeap<(Key, String)>;
@@ -359,11 +397,12 @@ pub fn search(
         .map(|(key, text)| {
             let file_index = key.file - 1;
             Hit {
-                timestamp: local_time(key.instant),
-                path: paths[file_index].clone(),
+                timestamp: Some(local_time(key.instant)),
+                path: Some(paths[file_index].clone()),
                 file_index,
                 line: NonZeroUsize::new(key.line).expect("snapshot line numbers start at one"),
                 text,
+                bookmark_label: None,
             }
         })
         .collect();

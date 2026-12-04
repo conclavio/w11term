@@ -1,5 +1,6 @@
 use super::{
     bookmarks,
+    context::EXCERPT_TEXT_LIMIT,
     file::open_read_only,
     search::{
         TimeCoverage, TimeWindow,
@@ -21,6 +22,7 @@ use std::{
 pub mod bundle;
 
 pub const FORMAT: &str = "w11term-ssh-log-timeline-v1";
+pub(super) const BOOKMARK_FORMAT: &str = "w11term-ssh-log-bookmark-timeline-v1";
 pub const MAX_SOURCES: usize = 32;
 pub const MAX_HITS: usize = 200;
 pub const MAX_CONTEXT_LINES: usize = 20;
@@ -95,6 +97,8 @@ pub struct Source {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) snapshot_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) match_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) dropped_lines: Option<usize>,
@@ -114,15 +118,24 @@ impl Source {
     pub fn context(&self) -> &[ContextBlock] {
         self.context.as_deref().unwrap_or_default()
     }
+
+    pub fn snapshot_digest(&self) -> Option<bookmarks::Digest> {
+        self.snapshot_sha256
+            .as_deref()
+            .and_then(bookmarks::parse_digest)
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Hit {
-    pub timestamp: String,
-    pub(super) path: PathBuf,
+    pub timestamp: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) path: Option<PathBuf>,
     pub file_index: usize,
     pub line: NonZeroUsize,
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bookmark_label: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -141,6 +154,10 @@ pub struct ContextLine {
 }
 
 impl Report {
+    pub fn is_bookmark_timeline(&self) -> bool {
+        self.format == BOOKMARK_FORMAT
+    }
+
     pub fn can_relink(&self, index: usize) -> bool {
         self.files.get(index).is_some_and(|file| {
             file.error.is_none()
@@ -249,7 +266,9 @@ impl Report {
             .iter_mut()
             .filter(|hit| hit.file_index == index)
         {
-            hit.path.clone_from(&path);
+            if let Some(hit_path) = &mut hit.path {
+                hit_path.clone_from(&path);
+            }
         }
         self.files[index].path = path;
     }
@@ -368,16 +387,22 @@ impl Report {
     }
 
     fn validate_content(&self) -> Result<()> {
+        let bookmark_timeline = self.is_bookmark_timeline();
         ensure!(
-            self.format == FORMAT,
+            self.format == FORMAT || bookmark_timeline,
             "Unsupported SSH log timeline report format"
         );
         ensure!(
             !self.files.is_empty() && self.files.len() <= MAX_SOURCES,
             "Invalid timeline source count"
         );
+        let max_hits = if bookmark_timeline {
+            MAX_SOURCES * bookmarks::MAX_BOOKMARKS
+        } else {
+            MAX_HITS
+        };
         ensure!(
-            self.timeline.len() <= MAX_HITS
+            self.timeline.len() <= max_hits
                 && self.timeline.len() as u64 <= self.match_count
                 && self.entry_offset.checked_add(self.timeline.len()).is_some(),
             "Invalid timeline match count"
@@ -391,6 +416,21 @@ impl Report {
                     .count(),
             "Invalid timeline failure count"
         );
+        if bookmark_timeline {
+            ensure!(
+                !self.timeline.is_empty()
+                    && self.timeline.len() as u64 == self.match_count
+                    && self.failed_files == 0
+                    && self.search.is_none()
+                    && self.entry_offset == 0
+                    && self.next_after_entry.is_none()
+                    && self
+                        .files
+                        .iter()
+                        .all(|file| file.snapshot_digest().is_some()),
+                "Invalid bookmark timeline metadata"
+            );
+        }
         let mut context_lines = 0;
         for block in self.files.iter().flat_map(Source::context) {
             let length = block.lines.len();
@@ -408,18 +448,54 @@ impl Report {
                 "Invalid timeline context line range"
             );
         }
+        let mut previous_bookmark = None;
+        let mut bookmarked_lines = HashSet::new();
         for hit in &self.timeline {
             let file = self
                 .files
                 .get(hit.file_index)
                 .context("Invalid timeline source index")?;
             ensure!(
-                hit.path == file.path
-                    && file.error.is_none()
-                    && file.endpoint.is_some()
-                    && file.source.is_some(),
+                file.error.is_none() && file.endpoint.is_some() && file.source.is_some(),
                 "The timeline entry does not identify a searched source"
             );
+            if bookmark_timeline {
+                let instant = hit
+                    .timestamp
+                    .as_deref()
+                    .map(DateTime::parse_from_rfc3339)
+                    .transpose()
+                    .context("Invalid bookmark timeline timestamp")?;
+                let key = (instant.is_none(), instant, hit.file_index, hit.line);
+                let retained =
+                    file.dropped_lines
+                        .zip(file.retained_lines)
+                        .and_then(|(dropped, retained)| {
+                            dropped.checked_add(retained).map(|last| (dropped, last))
+                        });
+                ensure!(
+                    hit.path.is_none()
+                        && hit
+                            .bookmark_label
+                            .as_deref()
+                            .is_some_and(bookmarks::valid_label)
+                        && hit.text.len() <= EXCERPT_TEXT_LIMIT
+                        && previous_bookmark.is_none_or(|previous| previous <= key)
+                        && retained.is_some_and(|(dropped, last)| {
+                            hit.line.get() > dropped && hit.line.get() <= last
+                        })
+                        && bookmarked_lines.insert((hit.file_index, hit.line)),
+                    "Invalid bookmark timeline entry"
+                );
+                previous_bookmark = Some(key);
+            } else {
+                ensure!(
+                    hit.path.as_ref() == Some(&file.path)
+                        && hit.timestamp.is_some()
+                        && hit.bookmark_label.is_none(),
+                    "Invalid search timeline entry"
+                );
+            }
         }
         Ok(())
     }

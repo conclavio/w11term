@@ -261,6 +261,10 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         logs::bookmarks::LIST_VERB => (logs::bookmarks::LIST_HELP, logs::bookmarks::list),
         logs::bookmarks::EXPORT_VERB => (logs::bookmarks::EXPORT_HELP, logs::bookmarks::export),
         logs::bookmarks::IMPORT_VERB => (logs::bookmarks::IMPORT_HELP, logs::bookmarks::import),
+        logs::bookmarks::TIMELINE_VERB => (
+            logs::bookmarks::TIMELINE_HELP,
+            logs::bookmarks::build_timeline,
+        ),
         logs::search::VERB => (logs::search::HELP, logs::search::run),
         logs::search::RELINK_VERB => (logs::search::RELINK_HELP, logs::search::relink),
         logs::timeline_bundle::PACK_VERB => (
