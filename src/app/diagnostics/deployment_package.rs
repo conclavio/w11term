@@ -2,7 +2,9 @@ use super::*;
 use std::path::PathBuf;
 use w11term::sftp::{
     TransferCancel,
-    deployment_settings_bundle::{Comparison, EarlierChange, Inspection, compare, inspect},
+    deployment_settings_bundle::{
+        Comparison, EarlierChange, Inspection, PolicyChanges, ValueChange, compare, inspect,
+    },
 };
 
 type ResultView = Result<Opened, String>;
@@ -54,6 +56,8 @@ pub(super) enum State {
     Open {
         input: Input,
         result: ResultView,
+        policy_expanded: bool,
+        policy_page: usize,
     },
 }
 
@@ -71,6 +75,8 @@ impl Drop for Job {
 
 pub enum Action {
     Ready(Arc<()>, ResultView),
+    ExpandPolicy(bool),
+    PolicyPage(usize),
     Close,
 }
 
@@ -104,7 +110,12 @@ impl State {
                 })
                 .into(),
             ),
-            Self::Open { input, result } => {
+            Self::Open {
+                input,
+                result,
+                policy_expanded,
+                policy_page,
+            } => {
                 let details = match result {
                     Ok(Opened::Package(inspection)) => StackPanel::new().spacing(4.0).children((
                         text(if inspection.check.ready {
@@ -119,7 +130,9 @@ impl State {
                         text(format!("Timeout  {} s", inspection.timeout_seconds)),
                         host_groups::verification_details(&inspection.check),
                     )),
-                    Ok(Opened::Comparison(comparison)) => comparison_details(comparison),
+                    Ok(Opened::Comparison(comparison)) => {
+                        comparison_details(comparison, *policy_expanded, *policy_page, ctx)
+                    }
                     Err(error) => StackPanel::new().spacing(4.0).children((
                         text(match input {
                             Input::Package(_) => "Could not verify the settings package",
@@ -164,11 +177,17 @@ impl State {
     }
 }
 
-fn comparison_details(comparison: &Comparison) -> View {
+fn comparison_details(
+    comparison: &Comparison,
+    policy_expanded: bool,
+    policy_page: usize,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
     let Comparison {
         before,
         after,
         changes,
+        policy_changes,
         identical,
     } = comparison;
     let root = if changes.remote_folder {
@@ -210,10 +229,146 @@ fn comparison_details(comparison: &Comparison) -> View {
             "Policy criteria  {}",
             changed(changes.policy_criteria)
         )),
+        policy_changes.as_ref().map_or_else(View::empty, |policy| {
+            policy_details(policy, policy_expanded, policy_page, ctx)
+        }),
         text(format!("Earlier evidence  {earlier}")),
         preflight("Before", before),
         preflight("After", after),
     ))
+}
+
+const POLICY_PATHS_PER_PAGE: usize = 12;
+
+fn policy_details(
+    policy: &PolicyChanges,
+    expanded: bool,
+    page: usize,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let caption = "Policy rule changes";
+    let mut rows = Vec::new();
+    if let Some(limit) = &policy.max_changed_paths {
+        rows.push(KeyedView::new(
+            "maximum",
+            text(format!(
+                "Maximum changed paths  {} → {}",
+                limit.before, limit.after
+            )),
+        ));
+    }
+    for (label, change) in [
+        ("Baseline root", policy.reference.root.as_ref()),
+        (
+            "Baseline SSH destination",
+            policy.reference.destination.as_ref(),
+        ),
+        ("Current root", policy.current.root.as_ref()),
+        (
+            "Current SSH destination",
+            policy.current.destination.as_ref(),
+        ),
+    ] {
+        if let Some(ValueChange { before, after }) = change {
+            rows.push(KeyedView::new(
+                label,
+                text(format!(
+                    "{label}  {} → {}",
+                    source_value(before.as_deref()),
+                    source_value(after.as_deref())
+                )),
+            ));
+        }
+    }
+    let groups = [
+        ("Include prefix", &policy.path_prefixes),
+        ("Exclude prefix", &policy.exclude_path_prefixes),
+        ("SHA-256 requirement", &policy.require_matching_sha256),
+    ];
+    let count: usize = groups
+        .iter()
+        .map(|(_, paths)| paths.added.len() + paths.removed.len())
+        .sum();
+    let pages = count.div_ceil(POLICY_PATHS_PER_PAGE).max(1);
+    let page = page.min(pages - 1);
+    rows.extend(
+        groups
+            .into_iter()
+            .flat_map(|(label, paths)| {
+                paths
+                    .added
+                    .iter()
+                    .map(move |path| (label, "added", path))
+                    .chain(
+                        paths
+                            .removed
+                            .iter()
+                            .map(move |path| (label, "removed", path)),
+                    )
+            })
+            .skip(page * POLICY_PATHS_PER_PAGE)
+            .take(POLICY_PATHS_PER_PAGE)
+            .enumerate()
+            .map(|(row, (label, action, path))| {
+                KeyedView::new(
+                    format!("path-{page}-{row}"),
+                    text(format!("{label} {action}  {}", safe_text(path))),
+                )
+            }),
+    );
+    let pager = if pages > 1 {
+        StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(4.0)
+            .children((
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .automation_name("Previous policy changes page")
+                    .is_enabled(page > 0)
+                    .on_click(
+                        ctx.callback(move |_| message(Action::PolicyPage(page.saturating_sub(1)))),
+                    )
+                    .content("Previous"),
+                text(format!("{} / {pages}", page + 1))
+                    .vertical_alignment(VerticalAlignment::Center),
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .automation_name("Next policy changes page")
+                    .is_enabled(page + 1 < pages)
+                    .on_click(ctx.callback(move |_| message(Action::PolicyPage(page + 1))))
+                    .content("Next"),
+            ))
+    } else {
+        View::empty()
+    };
+    Expander::new()
+        .automation_name(caption)
+        .horizontal_alignment(HorizontalAlignment::Stretch)
+        .is_expanded(expanded)
+        .on_is_expanded_changed(ctx.callback(|open| message(Action::ExpandPolicy(open))))
+        .slots([
+            SlotView::new(ExpanderSlot::Header, text(caption)),
+            SlotView::new(
+                ExpanderSlot::Content,
+                StackPanel::new().children((
+                    ScrollViewer::new()
+                        .max_height(230.0)
+                        .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                        .content(StackPanel::new().spacing(3.0).keyed_children(rows)),
+                    pager,
+                )),
+            ),
+        ])
+}
+
+fn source_value(value: Option<&str>) -> String {
+    let Some(value) = value else {
+        return "Any".into();
+    };
+    value.char_indices().nth(512).map_or_else(
+        || safe_text(value),
+        |(end, _)| format!("{}…", safe_text(&value[..end])),
+    )
 }
 
 fn preflight(side: &str, inspection: &Inspection) -> View {
@@ -279,6 +434,21 @@ impl TerminalApp {
     ) {
         match action {
             Action::Close => self.close_deployment_package_preview(),
+            Action::ExpandPolicy(open) => {
+                if let State::Open {
+                    policy_expanded, ..
+                } = &mut self.diagnostics_recent.deployment_package
+                {
+                    *policy_expanded = open;
+                }
+            }
+            Action::PolicyPage(page) => {
+                if let State::Open { policy_page, .. } =
+                    &mut self.diagnostics_recent.deployment_package
+                {
+                    *policy_page = page;
+                }
+            }
             Action::Ready(ticket, result) => {
                 let State::Loading(job) = &self.diagnostics_recent.deployment_package else {
                     return;
@@ -318,7 +488,12 @@ impl TerminalApp {
                         );
                     }
                 }
-                self.diagnostics_recent.deployment_package = State::Open { input, result };
+                self.diagnostics_recent.deployment_package = State::Open {
+                    input,
+                    result,
+                    policy_expanded: false,
+                    policy_page: 0,
+                };
             }
         }
     }

@@ -349,6 +349,7 @@ fn compares_verified_package_settings_and_separates_policy_formatting_from_crite
     assert_eq!(formatting["changes"]["policy_file"], true);
     assert_eq!(formatting["changes"]["policy_criteria"], false);
     assert_eq!(formatting["changes"]["baseline_archive"], false);
+    assert!(formatting.get("policy_changes").is_none());
     assert_ne!(
         formatting["before"]["sha256"]["policy"],
         formatting["after"]["sha256"]["policy"]
@@ -384,6 +385,10 @@ fn compares_verified_package_settings_and_separates_policy_formatting_from_crite
     assert_eq!(changes["after"]["timeout_seconds"], 24);
     assert_eq!(changes["before"]["check"]["ready"], true);
     assert_eq!(changes["after"]["check"]["ready"], false);
+    assert_eq!(
+        changes["policy_changes"],
+        json!({ "max_changed_paths": { "before": 0, "after": 2 } })
+    );
     assert_eq!(
         reply(compare(&after, &before), 2)["changes"]["earlier_evidence"],
         "removed"

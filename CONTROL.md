@@ -1472,6 +1472,8 @@ w11term-cli check-sftp-deployments --settings-package .\fleet.w11rollout --windo
 
 Compare two packages before switching a deployment review to a new baseline or policy. The comparison verifies both files and reports changes to the remote folder, timeout, baseline archive, policy file, policy criteria, and earlier evidence. Each side includes its own preflight report. The comparison command exits with 0 when the settings and packaged inputs match, 2 when they differ, and 1 if verification fails. In Windows, use **Compare saved diagnostics…** to browse two packages or **Compare from Diagnostics history…** to choose remembered files. The control verb `open-diagnostic` accepts a second package with `--compare-with` and returns `identical`, `before_ready`, and `after_ready`.
 
+Expand **Policy rule changes** to see the before and after limit and the source constraints that changed. Added and removed include prefixes, exclude prefixes, and SHA-256 requirements are listed by page. The comparison command returns all rule changes in `result.policy_changes` when the criteria differ. A null source value means the corresponding policy allows any value.
+
 ### Share deployment batch evidence
 
 Use `--evidence-bundle ZIP` on `check-sftp-deployments` to save the batch as one portable ZIP. The manifest records the ordered outcomes, including panes that could not be checked. The archive contains the original comparison report for each captured pane. The destination must be new. Choose either `--evidence-bundle` or `--report-directory` for a run.

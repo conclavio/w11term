@@ -1061,7 +1061,13 @@ try {
     Invoke-Button (Wait-Until 'close the package verification error' { Find-Element $closePackage $button -Visible })
     $candidateSettings = Join-Path $State 'candidate settings.json'
     $candidatePackage = Join-Path $State 'candidate fleet.w11rollout'
+    $candidatePolicy = Join-Path $State 'candidate policy.json'
     $candidate = [IO.File]::ReadAllText($otherSettings) | ConvertFrom-Json
+    $candidateOptions = [IO.File]::ReadAllText($otherPolicy) | ConvertFrom-Json
+    $candidateOptions.criteria.require_matching_sha256 += @(1..13 | ForEach-Object { 'version-proof-{0:00}.txt' -f $_ })
+    $candidateOptions.criteria | Add-Member -NotePropertyName current -NotePropertyValue @{ root = '/candidate-deployment' }
+    [IO.File]::WriteAllText($candidatePolicy, ($candidateOptions | ConvertTo-Json -Depth 10))
+    $candidate.options.policy_file = [IO.Path]::GetFileName($candidatePolicy)
     $candidate.options.current_root = '/candidate-deployment'
     $candidate.options.timeout_seconds = 27
     [IO.File]::WriteAllText($candidateSettings, ($candidate | ConvertTo-Json -Depth 10))
@@ -1086,7 +1092,33 @@ try {
             (Get-NativeExpanderElement 'Before preflight  Ready') -and
             (Get-NativeExpanderElement 'After preflight  Needs attention')
     }
-    Invoke-Button (Find-Element $closePackageComparison $button -Visible)
+    $ruleChanges = 'Policy rule changes'
+    Set-NativeExpansion $ruleChanges $true
+    $arrow = [char]0x2192
+    $priorLimit = $candidateOptions.criteria.max_changed_paths - 1
+    $null = Wait-Until 'the expanded policy shows the exact threshold and source change' {
+        (Find-Element "Maximum changed paths  $priorLimit $arrow $($candidateOptions.criteria.max_changed_paths)") -and
+            (Find-Element "Current root  Any $arrow /candidate-deployment") -and
+            (Find-Element 'SHA-256 requirement added  version-proof-01.txt') -and
+            !(Find-Element 'SHA-256 requirement added  version-proof-13.txt')
+    }
+    $policyPagerScroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until 'the policy rules have a second page' {
+        $next = Find-Element 'Next policy changes page' $button
+        if ($next -and !$next.Current.IsOffscreen) { return $next }
+        Move-NativeControlIntoView $next $policyPagerScroll
+    })
+    $null = Wait-Until 'the final page shows the last added SHA-256 requirement' {
+        (Find-Element 'SHA-256 requirement added  version-proof-13.txt') -and
+            !(Find-Element 'SHA-256 requirement added  version-proof-01.txt')
+    }
+    Set-NativeExpansion $ruleChanges $false
+    $policyCloseScroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until 'close the package comparison after reviewing the rule changes' {
+        $close = Find-Element $closePackageComparison $button
+        if ($close -and !$close.Current.IsOffscreen) { return $close }
+        Move-NativeControlIntoView $close $policyCloseScroll
+    })
     $null = Wait-Until 'package comparison history records the ordered files' {
         $packageHistory = & $Cli list-saved-diagnostics --section comparisons --kind deployment-settings-package | ConvertFrom-Json
         if (!$packageHistory.ok) { throw 'Could not list saved settings package comparisons' }

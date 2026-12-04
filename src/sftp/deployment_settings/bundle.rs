@@ -24,7 +24,7 @@ use windows::Win32::Storage::FileSystem::{FILE_READ_DATA, FILE_SHARE_READ};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 mod compare;
-pub use compare::{Comparison, EarlierChange, compare};
+pub use compare::{Comparison, EarlierChange, PolicyChanges, ValueChange, compare};
 
 const FORMAT: &str = "w11term-sftp-deployment-settings-bundle";
 const VERSION: u8 = 1;

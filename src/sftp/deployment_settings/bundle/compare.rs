@@ -4,11 +4,16 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use std::path::Path;
 
+mod policy;
+pub use policy::{PolicyChanges, ValueChange};
+
 #[derive(Serialize)]
 pub struct Comparison {
     pub before: Inspection,
     pub after: Inspection,
     pub changes: Changes,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_changes: Option<PolicyChanges>,
     pub identical: bool,
 }
 
@@ -46,12 +51,14 @@ pub fn compare(before: &Path, after: &Path, cancel: &TransferCancel) -> Result<C
         (Some(before), Some(after)) if before == after => EarlierChange::Same,
         (Some(_), Some(_)) => EarlierChange::Replaced,
     };
+    let policy_changes =
+        PolicyChanges::between(&before.check.policy.criteria, &after.check.policy.criteria);
     let changes = Changes {
         remote_folder: before.current_root != after.current_root,
         timeout: before.timeout_seconds != after.timeout_seconds,
         baseline_archive: before.sha256.baseline != after.sha256.baseline,
         policy_file: before.sha256.policy != after.sha256.policy,
-        policy_criteria: before.check.policy.criteria != after.check.policy.criteria,
+        policy_criteria: policy_changes.is_some(),
         earlier_evidence,
     };
     let identical = !changes.remote_folder
@@ -67,6 +74,7 @@ pub fn compare(before: &Path, after: &Path, cancel: &TransferCancel) -> Result<C
         before,
         after,
         changes,
+        policy_changes,
         identical,
     })
 }
