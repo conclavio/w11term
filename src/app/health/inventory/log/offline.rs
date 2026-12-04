@@ -97,6 +97,21 @@ impl Loaded {
         Ok(opened)
     }
 
+    fn open_timeline_time(
+        link: log_timeline::TimeLink,
+        cancel: &TransferCancel,
+    ) -> anyhow::Result<Self> {
+        let (file, header) = link.report.open_verified_source(link.source, cancel)?;
+        Self::index(
+            link.report.files[link.source].path.clone(),
+            file,
+            header,
+            Some(LogLocation::Time(link.instant)),
+            BookmarkOrigin::Snapshot,
+            cancel,
+        )
+    }
+
     fn index(
         path: PathBuf,
         file: File,
@@ -149,7 +164,10 @@ struct BookmarkRecovery {
 
 enum Origin {
     Comparison(Box<log_comparison::Browser>),
-    Timeline(Box<log_timeline::Browser>),
+    Timeline {
+        browser: Box<log_timeline::Browser>,
+        requested: Option<DateTime<Utc>>,
+    },
     OomBundle(Box<SavedHistoryState>),
     OomComparison(Box<oom_comparison::Browser>),
 }
@@ -260,14 +278,20 @@ impl State {
                     error.into()
                 }
             }
-            Phase::Ready(ready) => ready.view(export_idle, ctx),
+            Phase::Ready(ready) => {
+                let requested = match &self.origin {
+                    Some((_, Origin::Timeline { requested, .. })) => *requested,
+                    _ => None,
+                };
+                ready.view(requested, export_idle, ctx)
+            }
         };
         let back = self.origin.as_ref().map(|(ticket, origin)| {
             let ticket = ticket.clone();
             (
                 match origin {
                     Origin::Comparison(_) => "Return to SSH log comparison",
-                    Origin::Timeline(_) => "Return to SSH log timeline",
+                    Origin::Timeline { .. } => "Return to SSH log timeline",
                     Origin::OomBundle(_) => "Return to SSH OOM evidence",
                     Origin::OomComparison(_) => "Return to SSH OOM evidence comparison",
                 },
@@ -300,7 +324,12 @@ impl State {
 }
 
 impl Ready {
-    fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    fn view(
+        &self,
+        requested: Option<DateTime<Utc>>,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         use w11term::ssh::health::saved::display;
         let scope = match self.header.scope {
             Scope::Recent => caption("Recent entries"),
@@ -348,6 +377,15 @@ impl Ready {
             rows.push(KeyedView::new(
                 "opened-entry",
                 caption(&format!("Opened at line {number}")),
+            ));
+        }
+        if let Some(timestamp) = requested {
+            rows.push(KeyedView::new(
+                "timeline-timestamp",
+                caption(&format!(
+                    "Timeline entry time {}",
+                    timestamp.with_timezone(&Local).to_rfc3339()
+                )),
             ));
         }
         if let Some(timestamp) = self.opened_timestamp {
@@ -516,9 +554,29 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         self.load_saved_health_log(
-            Some(Origin::Timeline(browser)),
+            Some(Origin::Timeline {
+                browser,
+                requested: None,
+            }),
             None,
             move |cancel| Loaded::open_timeline(link, cancel),
+            ctx,
+        );
+    }
+
+    pub(in crate::app::health) fn inspect_log_timeline_time(
+        &mut self,
+        browser: Box<log_timeline::Browser>,
+        link: log_timeline::TimeLink,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.load_saved_health_log(
+            Some(Origin::Timeline {
+                browser,
+                requested: Some(link.instant),
+            }),
+            None,
+            move |cancel| Loaded::open_timeline_time(link, cancel),
             ctx,
         );
     }
@@ -639,7 +697,7 @@ impl TerminalApp {
                 Origin::Comparison(browser) => {
                     saved::ViewState::LogComparison(log_comparison::State::Ready(browser))
                 }
-                Origin::Timeline(browser) => {
+                Origin::Timeline { browser, .. } => {
                     saved::ViewState::LogTimeline(log_timeline::State::Ready(browser))
                 }
                 Origin::OomBundle(mut history) => {

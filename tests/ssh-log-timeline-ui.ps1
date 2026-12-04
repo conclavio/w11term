@@ -200,6 +200,33 @@ try {
     $null = Wait-Until 'the SFTP hit shows its captured context' {
         (Read-NativeDocumentText (Find-Element 'Timeline source context')) -like '*untimestamped source context*application failure*retry detail*'
     }
+    $related = 'Open another source at this time' + [char]0x2026
+    $journalChoice = "journal.txt ${dot} user@journal:22 ${dot} Source 1"
+    Invoke-Button (Get-ScrollableMenuAction $related $journalChoice)
+    $anchor = Local-LogTimestamp '2026-11-01T10:30:12Z'
+    $actual = Local-LogTimestamp '2026-11-01T10:30:13Z'
+    $null = Wait-Until 'the other source opens at the nearest following time, including entries outside the search' {
+        (Find-Element 'Opened at line 53') -and
+            (Find-Element "Timeline entry time $anchor") -and
+            (Find-Element "Opened at timestamp $actual") -and
+            (Read-DisplayedHealthLog $window) -like '*53  *lowercase decoy*'
+    }
+    Click-Timeline 'Return to SSH log timeline'
+    $null = Wait-Until 'return from a related source restores the active hit' {
+        (Find-Element "Entries 13${dash}13 of 13 saved") -and (Find-Element 'Open original log line' $button)
+    }
+
+    $originalJournal = [IO.File]::ReadAllText($journal)
+    try {
+        [IO.File]::WriteAllText($journal, $originalJournal.Replace('ERROR journal 0', 'ERROR different'), $utf8)
+        Invoke-Button (Get-ScrollableMenuAction $related $journalChoice)
+        $null = Wait-Until 'a snapshot with a changed recorded hit is rejected' {
+            @(Get-NativeTextLabels) -like '*does not match the saved entry at line 41*'
+        }
+        Click-Timeline 'Return to SSH log timeline'
+    } finally {
+        [IO.File]::WriteAllText($journal, $originalJournal, $utf8)
+    }
     Click-Timeline 'Open original log line'
     $null = Wait-Until 'the original SFTP log opens at line two' {
         (Find-Element 'Saved SSH log snapshot') -and (Find-Element 'Opened at line 2') -and
@@ -220,6 +247,11 @@ try {
         $context -like '*lowercase decoy*2026-11-01T10:30:14Z ERROR journal continuation*outside the bound*' -and
             $context -notlike '*ERROR journal 11*'
     }
+    Invoke-Button (Get-ScrollableMenuAction $related "application.txt ${dot} user@app:22 ${dot} Source 2")
+    $null = Wait-Until 'a related snapshot with no later entry reports its coverage' {
+        @(Get-NativeTextLabels) -like '*No timestamped entry at or after*Latest captured timestamp*'
+    }
+    Click-Timeline 'Return to SSH log timeline'
     Click-Timeline 'Previous timeline page'
     $null = Wait-Until 'previous restores the saved page and its selected hit' {
         (Find-Element "Entries 13$($dash)13 of 13 saved") -and (Find-Element 'Open original log line' $button)

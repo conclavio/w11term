@@ -7,12 +7,13 @@ use w11term::{
     ssh::health::log_snapshot::{
         bookmarks,
         context::excerpt_text,
-        timeline_report::{MAX_CONTEXT_LINES, Report, bundle},
+        timeline_report::{Hit, MAX_CONTEXT_LINES, Report, bundle},
     },
 };
 
 mod export;
 mod filter;
+mod related;
 mod search;
 mod sources;
 
@@ -25,6 +26,7 @@ pub enum Action {
     Page(Arc<()>, bool),
     Select(Arc<()>, usize),
     OpenSource(Arc<()>, usize),
+    OpenSourceAtTime(Arc<()>, usize, usize),
     Save(Arc<()>),
     SaveMarkdown(Arc<()>),
     SaveMatchingMarkdown(Arc<()>),
@@ -66,6 +68,18 @@ pub(super) struct SourceLink {
     pub(super) line: NonZeroUsize,
     pub(super) instant: Option<DateTime<Utc>>,
     pub(super) snapshot_digest: Option<bookmarks::Digest>,
+}
+
+pub(super) struct TimeLink {
+    pub(super) report: Arc<Report>,
+    pub(super) source: usize,
+    pub(super) instant: DateTime<Utc>,
+}
+
+fn entry_instant(hit: &Hit) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(hit.timestamp.as_deref()?)
+        .ok()
+        .map(|stamp| stamp.to_utc())
 }
 
 fn message(action: Action) -> Message {
@@ -202,12 +216,20 @@ impl Browser {
             endpoint: source.endpoint.clone()?,
             source: source.source.clone()?,
             line: hit.line,
-            instant: hit
-                .timestamp
-                .as_deref()
-                .and_then(|timestamp| DateTime::parse_from_rfc3339(timestamp).ok())
-                .map(|stamp| stamp.to_utc()),
+            instant: entry_instant(hit),
             snapshot_digest: source.snapshot_digest(),
+        })
+    }
+
+    fn time_link(&self, entry: usize, source: usize) -> Option<TimeLink> {
+        let hit = self.report.timeline.get(entry)?;
+        if hit.file_index == source || !self.report.can_relink(source) {
+            return None;
+        }
+        Some(TimeLink {
+            report: self.report.clone(),
+            source,
+            instant: entry_instant(hit)?,
         })
     }
 
@@ -440,6 +462,7 @@ impl Browser {
                 .is_enabled(!self.sources.busy())
                 .on_click(ctx.callback(move |_| message(Action::OpenSource(visit.clone(), index))))
                 .content("Open original log line"),
+            related::button(self, index, ctx),
         ))
     }
 }
@@ -641,6 +664,18 @@ impl TerminalApp {
                         self.health.saved.take()
                 {
                     self.inspect_log_timeline(browser, link, ctx);
+                }
+            }
+            Action::OpenSourceAtTime(visit, index, source)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && browser.selected == Some(index)
+                    && !browser.sources.busy() =>
+            {
+                if let Some(link) = browser.time_link(index, source)
+                    && let Some(saved::ViewState::LogTimeline(State::Ready(browser))) =
+                        self.health.saved.take()
+                {
+                    self.inspect_log_timeline_time(browser, link, ctx);
                 }
             }
             _ => {}

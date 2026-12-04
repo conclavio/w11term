@@ -1,5 +1,5 @@
 use super::{
-    bookmarks,
+    Header, bookmarks,
     context::EXCERPT_TEXT_LIMIT,
     file::open_read_only,
     search::{
@@ -14,7 +14,8 @@ use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    io::{self, BufReader, Read, Write},
+    fs::File,
+    io::{self, BufReader, Read, Seek, Write},
     num::NonZeroUsize,
     path::{Path, PathBuf},
 };
@@ -260,6 +261,26 @@ impl Report {
             report.set_source_path(*index, path.clone());
         }
         Ok(report)
+    }
+
+    /// Open a source from this report after checking its recorded identity and coverage.
+    pub fn open_verified_source(
+        &self,
+        index: usize,
+        cancel: &TransferCancel,
+    ) -> Result<(File, Header)> {
+        ensure!(
+            self.can_relink(index),
+            "This timeline source has no captured identity"
+        );
+        let path = &self.files[index].path;
+        let mut file = self
+            .verified_source(index, path, cancel)
+            .with_context(|| format!("Verifying timeline source {}", index + 1))?
+            .file;
+        file.rewind()?;
+        let header = Header::read(&mut BufReader::new(&file))?;
+        Ok((file, header))
     }
 
     fn set_source_path(&mut self, index: usize, path: PathBuf) {
