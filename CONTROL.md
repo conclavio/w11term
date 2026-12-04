@@ -2350,6 +2350,12 @@ $related.result.sources | Select-Object source, status, line, timestamp, delta_m
 
 `result.anchor` identifies the selected entry. `result.sources` follows the report's source order. A `matched` source includes the original line number, the timestamp, the elapsed milliseconds from the anchor, and up to 2 KiB of captured text. Timestamp fields use the Windows client's time zone. A `no_entry` source includes its latest recognized timestamp, or `null` if it has no timestamped entries. An `unavailable` source includes an error. The CLI returns exit code 1 and includes the partial results when any source is unavailable.
 
+Choose **Export SSH log source comparison as Markdown** in the comparison header to share the anchor, matched excerpts, timing offsets, and coverage. The Markdown lists source filenames, SSH endpoints, and log names. For a script, use `--format markdown`. The optional `--output-file PATH` saves either format and returns a JSON receipt, including for a partial comparison.
+
+```powershell
+w11term-cli correlate-ssh-log-timeline 'incident.w11timeline' --entry 13 --format markdown --output-file 'source-comparison.md'
+```
+
 Choose **Export → Save portable bundle…** to save a report and its original snapshots.
 Select **Include saved bookmarks** in the Save dialog to include local bookmark labels and original line numbers for the bundled snapshots.
 Open the bundle with **Open saved diagnostic…** or drop it in Diagnostics, then choose a folder. w11term creates a

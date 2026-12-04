@@ -7,13 +7,15 @@ use w11term::{
 
 const OPEN: &str = "Open another source at this time…";
 const COMPARE: &str = "Compare all sources at this time";
+const SAVE: &str = "Export SSH log source comparison as Markdown";
 pub(super) const TITLE: &str = "SSH log source comparison";
 
 pub enum Action {
     Compare(Arc<()>, usize),
-    Loaded(Arc<()>, Result<Box<Correlation>, String>),
+    Loaded(Arc<()>, Result<Arc<Correlation>, String>),
     Back(Arc<()>),
     Open(Arc<()>, usize),
+    Save(Arc<()>),
 }
 
 pub(in crate::app::health) struct Comparison {
@@ -24,7 +26,7 @@ pub(in crate::app::health) struct Comparison {
 
 enum Phase {
     Loading(Pending),
-    Ready(Box<Correlation>),
+    Ready(Arc<Correlation>),
     Failed(String),
 }
 
@@ -140,6 +142,29 @@ impl Component for RelatedMenu {
 }
 
 impl Comparison {
+    pub(super) fn save_action(
+        &self,
+        enabled: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<View> {
+        if !matches!(&self.phase, Phase::Ready(_)) {
+            return None;
+        }
+        let visit = self.visit.clone();
+        Some(
+            title_tools::button(SAVE)
+                .width(32.0)
+                .height(32.0)
+                .is_enabled(enabled)
+                .on_click(ctx.callback(move |_| related(Action::Save(visit.clone()))))
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e72d}")
+                        .tooltip_with(title_tools::below(SAVE)),
+                ),
+        )
+    }
+
     pub(super) fn back(&self, ctx: &ViewContext<TerminalApp>) -> (&'static str, Callback<()>) {
         let visit = self.visit.clone();
         (
@@ -275,6 +300,20 @@ impl TerminalApp {
                 }
             }
             Action::Open(visit, index) => self.open_compared_timeline_line(&visit, index, ctx),
+            Action::Save(visit) => {
+                if let Some(saved::ViewState::LogTimeline(State::Comparison(comparison))) =
+                    &self.health.saved
+                    && Arc::ptr_eq(&visit, &comparison.visit)
+                    && let Phase::Ready(report) = &comparison.phase
+                {
+                    let report = report.clone();
+                    self.begin_text_export(
+                        text_export::Subject::SshLogSourceComparisonMarkdown,
+                        move |file| report.write_markdown(BufWriter::new(file)),
+                        ctx,
+                    );
+                }
+            }
         }
     }
 
@@ -318,7 +357,7 @@ impl TerminalApp {
             move |_| {
                 let result = report
                     .correlate_entry(entry, &cancel)
-                    .map(Box::new)
+                    .map(Arc::new)
                     .map_err(|error| format!("{error:#}"));
                 related(Action::Loaded(visit, result))
             },

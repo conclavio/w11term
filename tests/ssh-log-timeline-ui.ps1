@@ -146,6 +146,23 @@ try {
     $frozenJournal = Join-Path $State 'journal moved during comparison.txt'
     Move-Item -LiteralPath $journal -Destination $frozenJournal
     try {
+        $saveComparison = 'Export SSH log source comparison as Markdown'
+        Click-Timeline $saveComparison
+        $dialog = Wait-OwnedDialog $saveComparison
+        $comparisonStem = Join-Path $State 'source comparison handoff'
+        $null = Wait-Until 'enter the comparison Markdown destination' {
+            [FixtureDialog]::SetCommonDialogFilename($dialog, $comparisonStem) -or
+                [FixtureDialog]::SetFilename($dialog, $comparisonStem, 'ssh-log-source-comparison.md')
+        }
+        $null = Wait-Until 'save the already-computed source comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
+        $markdown = Wait-Until 'the comparison handoff is written after the source moved' {
+            if ([IO.File]::Exists("$comparisonStem.md")) { [IO.File]::ReadAllText("$comparisonStem.md") }
+        }
+        if (!$markdown.StartsWith('# SSH log source comparison') -or !$markdown.Contains('**Timeline entry 13**') -or
+            !$markdown.Contains('Line 53') -or !$markdown.Contains('+1000 ms') -or !$markdown.Contains('lowercase decoy') -or
+            !$markdown.Contains('application failure') -or $markdown.Contains($State)) {
+            throw 'The exported comparison did not preserve both verified sources without their local paths'
+        }
         Click-Timeline 'Open matched line in source 1'
         $null = Wait-Until 'the comparison opens the exact verified log line after a rename' {
             (Find-Element 'Opened at line 53') -and

@@ -108,6 +108,7 @@ impl State {
         };
         let save = match self {
             Self::Ready(browser) => Some(browser.save_actions(export_idle, ctx)),
+            Self::Comparison(comparison) => comparison.save_action(export_idle, ctx),
             _ => None,
         };
         let back = match self {

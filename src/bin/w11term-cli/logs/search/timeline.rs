@@ -22,36 +22,87 @@ pub(super) use w11term::ssh::health::log_snapshot::search::timeline::Key;
 
 pub(crate) const CORRELATE_VERB: &str = "correlate-ssh-log-timeline";
 pub(crate) const CORRELATE_HELP: &str = concat!(
-    "w11term-cli correlate-ssh-log-timeline REPORT --entry N\n",
+    "w11term-cli correlate-ssh-log-timeline REPORT --entry N [--format json|markdown] [--output-file PATH]\n",
     "Checks every saved source at the displayed timeline entry's timestamp. ",
-    "Writes JSON with the earliest timestamped entry at or after that time for each source."
+    "Reports the earliest timestamped entry at or after that time for each source. ",
+    "The output defaults to JSON."
 );
 
 pub(crate) fn correlate(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
-    let [input, flag, entry] = args else {
+    let [input, flags @ ..] = args else {
         bail!("{CORRELATE_HELP}")
     };
-    ensure!(flag == "--entry", "{CORRELATE_HELP}");
-    let entry = entry
-        .parse::<NonZeroUsize>()
-        .context("--entry requires a positive timeline entry number")?;
+    let (mut entry, mut markdown, mut destination) = (None, None, None);
+    for pair in flags.chunks(2) {
+        let [flag, value] = pair else {
+            bail!("{} requires a value", pair[0])
+        };
+        match flag.as_str() {
+            "--entry" => {
+                ensure!(entry.is_none(), "Specify --entry only once");
+                entry = Some(
+                    value
+                        .parse::<NonZeroUsize>()
+                        .context("--entry requires a positive timeline entry number")?,
+                );
+            }
+            "--format" => {
+                ensure!(markdown.is_none(), "Specify --format only once");
+                markdown = Some(match value.as_str() {
+                    "markdown" => true,
+                    "json" => false,
+                    _ => bail!("--format requires json or markdown"),
+                });
+            }
+            "--output-file" => {
+                ensure!(destination.is_none(), "Specify --output-file only once");
+                ensure!(
+                    !value.is_empty(),
+                    "--output-file requires a destination path"
+                );
+                destination = Some(path::absolute(value)?);
+            }
+            _ => bail!("Unknown option {flag} for {CORRELATE_VERB}"),
+        }
+    }
+    let entry = entry.context("Specify a timeline entry with --entry N")?;
+    let markdown = markdown.unwrap_or_default();
     let report = Report::open(Path::new(input))?;
     let correlation = report.correlate_entry(entry, &TransferCancel::default())?;
     let ok = !correlation.has_unavailable_sources();
-    serde_json::to_writer(
-        &mut *stdout,
-        &Reply {
-            version: VERSION,
-            ok,
-            result: Some(serde_json::to_value(correlation)?),
-            error: (!ok).then(|| {
-                "Some SSH log timeline sources were unavailable. See the source results.".into()
-            }),
+    let mut reply = Reply {
+        version: VERSION,
+        ok,
+        result: if markdown {
+            None
+        } else {
+            Some(serde_json::to_value(&correlation)?)
         },
-    )?;
-    writeln!(stdout)?;
-    stdout.flush()?;
+        error: (!ok).then(|| {
+            "Some SSH log timeline sources were unavailable. See the source results.".into()
+        }),
+    };
+    let write = |output: &mut dyn Write| {
+        if markdown {
+            correlation.write_markdown(BufWriter::new(output))
+        } else {
+            write_correlation_reply(output, &reply)
+        }
+    };
+    if let Some(path) = destination {
+        transcript::save_with(&path, false, |file| write(file))?;
+        reply.result = Some(json!({ "path": path }));
+        write_correlation_reply(stdout, &reply)?;
+    } else {
+        write(stdout)?;
+    }
     Ok(ExitCode::from(u8::from(!ok)))
+}
+
+fn write_correlation_reply(output: &mut dyn Write, reply: &Reply) -> io::Result<()> {
+    serde_json::to_writer(&mut *output, reply).map_err(io::Error::other)?;
+    writeln!(output)?;
+    output.flush()
 }
 
 pub(crate) const MARKDOWN_VERB: &str = "export-ssh-log-timeline-markdown";

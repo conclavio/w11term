@@ -511,7 +511,7 @@ fn correlates_a_continued_timeline_entry_across_all_sources() {
     let root = workspace.path();
     let anchor = concat!(
         "2026-11-01T08:00:00Z ANCHOR warmup\n",
-        "2026-11-01T08:30:00.250Z ANCHOR incident\n",
+        "2026-11-01T08:30:00.250Z ANCHOR incident [report](https://example.invalid) <b>\n",
     );
     write_snapshot(&root.join("anchor.txt"), "", anchor);
     write_snapshot(
@@ -610,6 +610,56 @@ fn correlates_a_continued_timeline_entry_across_all_sources() {
     assert!(sources[3]["latest_timestamp"].is_null());
     assert_eq!(sources[4]["status"], "matched");
 
+    let markdown = run_verb(
+        root,
+        "correlate-ssh-log-timeline",
+        &[
+            "continued.w11timeline",
+            "--entry",
+            "2",
+            "--format",
+            "markdown",
+        ],
+    );
+    assert!(markdown.status.success(), "{markdown:?}");
+    let markdown = String::from_utf8(markdown.stdout).unwrap();
+    assert!(markdown.starts_with("# SSH log source comparison\n"));
+    assert!(markdown.contains("**Timeline entry 2**"));
+    assert!(markdown.contains("### Source 2 · ` nearby.txt `"));
+    assert!(markdown.contains("Line 43"));
+    assert!(markdown.contains("+500 ms"));
+    assert!(markdown.contains("shortened excerpt"));
+    assert!(markdown.contains("Latest captured time"));
+    assert!(markdown.contains("No timestamped entries"));
+    assert!(!markdown.contains(root.to_string_lossy().as_ref()));
+    let events = Parser::new(&markdown).collect::<Vec<_>>();
+    assert!(events.iter().any(|event| matches!(event, Event::Code(text) if text.contains("[report](https://example.invalid) <b>"))));
+    assert!(events.iter().all(|event| !matches!(
+        event,
+        Event::Html(_) | Event::InlineHtml(_) | Event::Start(Tag::Link { .. })
+    )));
+
+    let saved_json = report(run_verb(
+        root,
+        "correlate-ssh-log-timeline",
+        &[
+            "continued.w11timeline",
+            "--entry",
+            "2",
+            "--output-file",
+            "handoff.json",
+        ],
+    ));
+    assert!(
+        saved_json["result"]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("handoff.json")
+    );
+    let json_content: Value =
+        serde_json::from_slice(&fs::read(root.join("handoff.json")).unwrap()).unwrap();
+    assert_eq!(json_content, reply);
+
     let invalid = correlate("1");
     assert_eq!(invalid.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&invalid.stderr).contains("not in this saved report"));
@@ -633,6 +683,34 @@ fn correlates_a_continued_timeline_entry_across_all_sources() {
     );
     assert_eq!(sources[1]["line"], 43);
     assert_eq!(sources[4]["status"], "unavailable");
+
+    let args = [
+        "continued.w11timeline",
+        "--entry",
+        "2",
+        "--format",
+        "markdown",
+        "--output-file",
+        "partial.md",
+    ];
+    let saved = run_verb(root, "correlate-ssh-log-timeline", &args);
+    assert_eq!(saved.status.code(), Some(1), "{saved:?}");
+    let receipt: Value = serde_json::from_slice(&saved.stdout).unwrap();
+    assert_eq!(receipt["ok"], false);
+    assert!(
+        receipt["result"]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("partial.md")
+    );
+    let saved = fs::read_to_string(root.join("partial.md")).unwrap();
+    assert_eq!(saved.matches("Source unavailable").count(), 2);
+    assert!(saved.contains("Line 43"));
+    assert!(!saved.contains(root.to_string_lossy().as_ref()));
+    let duplicate = run_verb(root, "correlate-ssh-log-timeline", &args);
+    assert_eq!(duplicate.status.code(), Some(1));
+    assert!(duplicate.stdout.is_empty());
+    assert_eq!(fs::read_to_string(root.join("partial.md")).unwrap(), saved);
 }
 
 #[test]

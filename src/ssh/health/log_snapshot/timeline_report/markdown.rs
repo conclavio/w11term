@@ -247,7 +247,7 @@ fn local_timestamp(timestamp: &str) -> String {
     )
 }
 
-fn literal(text: &str) -> String {
+pub(super) fn literal(text: &str) -> String {
     let text = safe_text(text).replace('\t', "\\t");
     if text.is_empty() {
         "*(empty line)*".into()

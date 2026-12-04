@@ -17,6 +17,8 @@ use std::{
     sync::Arc,
 };
 
+mod markdown;
+
 #[derive(Serialize)]
 pub struct Correlation {
     pub anchor: Anchor,

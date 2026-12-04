@@ -125,6 +125,7 @@ pub enum Subject {
     SshLogComparisonArchive,
     SshLogTimeline,
     SshLogTimelineMarkdown,
+    SshLogSourceComparisonMarkdown,
     SshLogTimelineBundle,
     SshOomEvidence,
     SshHealthSnapshot,
@@ -211,6 +212,7 @@ impl Subject {
             Self::SshLogComparisonArchive => "SSH log comparison file".into(),
             Self::SshLogTimeline => "SSH log timeline".into(),
             Self::SshLogTimelineMarkdown => "SSH log timeline Markdown".into(),
+            Self::SshLogSourceComparisonMarkdown => "SSH log source comparison Markdown".into(),
             Self::SshLogTimelineBundle => "portable SSH log timeline".into(),
             Self::SshOomEvidence => "SSH OOM evidence bundle".into(),
             Self::SshHealthSnapshot => "SSH Health snapshot".into(),
@@ -341,6 +343,9 @@ impl Subject {
             Self::SshLogComparisonArchive => file_picker::Purpose::SshLogComparisonArchive,
             Self::SshLogTimeline => file_picker::Purpose::SshLogTimeline,
             Self::SshLogTimelineMarkdown => file_picker::Purpose::SshLogTimelineMarkdown,
+            Self::SshLogSourceComparisonMarkdown => {
+                file_picker::Purpose::SshLogSourceComparisonMarkdown
+            }
             Self::SshLogTimelineBundle => file_picker::Purpose::SshLogTimelineBundle,
             Self::SshOomEvidence => file_picker::Purpose::SshOomEvidence,
             Self::SshHealthSnapshot => file_picker::Purpose::SshHealthSnapshot,
