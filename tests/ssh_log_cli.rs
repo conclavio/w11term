@@ -236,6 +236,12 @@ fn builds_an_incident_timeline_from_verified_saved_log_bookmarks() {
     assert_eq!(result["source_count"], 2);
     assert_eq!(result["bookmark_count"], 4);
     assert_eq!(result["untimestamped"], 1);
+    let untimed = run(
+        "correlate-ssh-log-timeline",
+        &["incident.w11timeline", "--entry", "4"],
+    );
+    assert_eq!(untimed.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&untimed.stderr).contains("no timestamp"));
     let report_path = root.join("incident.w11timeline");
     let original = fs::read(&report_path).unwrap();
     let saved: Value = serde_json::from_slice(&original).unwrap();
@@ -497,6 +503,136 @@ fn filters_the_saved_timeline_in_report_order_without_opening_snapshots() {
         assert!(String::from_utf8_lossy(&invalid.stderr).contains("--filter"));
     }
     assert!(!root.join("invalid.md").exists());
+}
+
+#[test]
+fn correlates_a_continued_timeline_entry_across_all_sources() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let anchor = concat!(
+        "2026-11-01T08:00:00Z ANCHOR warmup\n",
+        "2026-11-01T08:30:00.250Z ANCHOR incident\n",
+    );
+    write_snapshot(&root.join("anchor.txt"), "", anchor);
+    write_snapshot(
+        &root.join("nearby.txt"),
+        "40 earlier live lines dropped\n",
+        &format!(
+            concat!(
+                "2026-11-01T01:30:00.250-08:00 repeated hour\n",
+                "2026-11-01T01:30:00.200-07:00 too early\n",
+                "2026-11-01T01:30:00.750-07:00 nearby {}\n",
+                "2026-11-01T01:30:00.750-07:00 duplicate timestamp\n",
+            ),
+            "雪".repeat(1000)
+        ),
+    );
+    write_snapshot(
+        &root.join("early.txt"),
+        "",
+        "2026-11-01T08:29:00Z prior record\n",
+    );
+    write_snapshot(&root.join("untimed.txt"), "", "plain message\n");
+    write_snapshot(
+        &root.join("optional.txt"),
+        "",
+        "2026-11-01T08:31:00Z optional record\n",
+    );
+    report(run_verb(
+        root,
+        "search-ssh-logs",
+        &[
+            "anchor.txt",
+            "nearby.txt",
+            "early.txt",
+            "untimed.txt",
+            "optional.txt",
+            "--timeline",
+            "--limit",
+            "1",
+            "--output-file",
+            "initial.w11timeline",
+            "ANCHOR",
+        ],
+    ));
+    report(run_verb(
+        root,
+        "resume-ssh-log-timeline",
+        &[
+            "initial.w11timeline",
+            "--output-file",
+            "continued.w11timeline",
+        ],
+    ));
+
+    let correlate = |entry| {
+        run_verb(
+            root,
+            "correlate-ssh-log-timeline",
+            &["continued.w11timeline", "--entry", entry],
+        )
+    };
+    let reply = report(correlate("2"));
+    let result = &reply["result"];
+    let local_stamp = |time| {
+        DateTime::parse_from_rfc3339(time)
+            .unwrap()
+            .with_timezone(&Local)
+            .to_rfc3339()
+    };
+    assert_eq!(result["anchor"]["entry"], 2);
+    assert_eq!(result["anchor"]["line"], 2);
+    assert_eq!(
+        result["anchor"]["timestamp"],
+        local_stamp("2026-11-01T08:30:00.250Z")
+    );
+    let sources = result["sources"].as_array().unwrap();
+    assert_eq!(sources.len(), 5);
+    assert_eq!(sources[0]["status"], "matched");
+    assert_eq!(sources[0]["delta_ms"], 0);
+    assert_eq!(sources[1]["file_index"], 1);
+    assert_eq!(sources[1]["line"], 43);
+    assert_eq!(
+        sources[1]["timestamp"],
+        local_stamp("2026-11-01T08:30:00.750Z")
+    );
+    assert_eq!(sources[1]["delta_ms"], 500);
+    assert_eq!(sources[1]["shortened"], true);
+    let excerpt = sources[1]["text"].as_str().unwrap();
+    assert!(excerpt.starts_with("2026-11-01T01:30:00.750-07:00 nearby "));
+    assert!(excerpt.ends_with('…') && excerpt.len() <= 2048);
+    assert_eq!(sources[2]["status"], "no_entry");
+    assert_eq!(
+        sources[2]["latest_timestamp"],
+        local_stamp("2026-11-01T08:29:00Z")
+    );
+    assert_eq!(sources[3]["status"], "no_entry");
+    assert!(sources[3]["latest_timestamp"].is_null());
+    assert_eq!(sources[4]["status"], "matched");
+
+    let invalid = correlate("1");
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("not in this saved report"));
+    fs::remove_file(root.join("optional.txt")).unwrap();
+    write_snapshot(
+        &root.join("anchor.txt"),
+        "",
+        &anchor.replace("ANCHOR incident", "changed incident"),
+    );
+    let partial = correlate("2");
+    assert_eq!(partial.status.code(), Some(1), "{partial:?}");
+    let partial: Value = serde_json::from_slice(&partial.stdout).unwrap();
+    assert_eq!(partial["ok"], false);
+    let sources = partial["result"]["sources"].as_array().unwrap();
+    assert_eq!(sources[0]["status"], "unavailable");
+    assert!(
+        sources[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("saved entry at line 2")
+    );
+    assert_eq!(sources[1]["line"], 43);
+    assert_eq!(sources[4]["status"], "unavailable");
 }
 
 #[test]

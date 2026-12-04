@@ -101,6 +101,13 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             logs::search::resume,
         ));
     }
+    if verb == logs::search::CORRELATE_VERB {
+        return Some(run_command(
+            args,
+            logs::search::CORRELATE_HELP,
+            logs::search::correlate,
+        ));
+    }
     if verb == logs::search::BATCH_VERB {
         return Some(run_command(
             args,

@@ -48,7 +48,7 @@ impl TimeWindow {
     }
 }
 
-fn local_time(instant: DateTime<Utc>) -> String {
+pub(super) fn local_time(instant: DateTime<Utc>) -> String {
     instant.with_timezone(&Local).to_rfc3339()
 }
 

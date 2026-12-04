@@ -211,6 +211,12 @@ try {
             (Find-Element "Opened at timestamp $actual") -and
             (Read-DisplayedHealthLog $window) -like '*53  *lowercase decoy*'
     }
+    $correlated = & $Cli correlate-ssh-log-timeline $report --entry 13 | ConvertFrom-Json
+    $journalResult = $correlated.result.sources[0]
+    if ($LASTEXITCODE -ne 0 -or !$correlated.ok -or $correlated.result.anchor.timestamp -cne $anchor -or
+        $journalResult.line -ne 53 -or $journalResult.timestamp -cne $actual -or $journalResult.delta_ms -ne 1000) {
+        throw 'The CLI resolved a different captured line or timestamp than the Windows timeline viewer'
+    }
     Click-Timeline 'Return to SSH log timeline'
     $null = Wait-Until 'return from a related source restores the active hit' {
         (Find-Element "Entries 13${dash}13 of 13 saved") -and (Find-Element 'Open original log line' $button)

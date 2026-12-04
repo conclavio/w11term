@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     io::{self, BufWriter, Write},
+    num::NonZeroUsize,
     path::{self, Path, PathBuf},
     process::ExitCode,
 };
@@ -18,6 +19,40 @@ use w11term::{
 };
 
 pub(super) use w11term::ssh::health::log_snapshot::search::timeline::Key;
+
+pub(crate) const CORRELATE_VERB: &str = "correlate-ssh-log-timeline";
+pub(crate) const CORRELATE_HELP: &str = concat!(
+    "w11term-cli correlate-ssh-log-timeline REPORT --entry N\n",
+    "Checks every saved source at the displayed timeline entry's timestamp. ",
+    "Writes JSON with the earliest timestamped entry at or after that time for each source."
+);
+
+pub(crate) fn correlate(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
+    let [input, flag, entry] = args else {
+        bail!("{CORRELATE_HELP}")
+    };
+    ensure!(flag == "--entry", "{CORRELATE_HELP}");
+    let entry = entry
+        .parse::<NonZeroUsize>()
+        .context("--entry requires a positive timeline entry number")?;
+    let report = Report::open(Path::new(input))?;
+    let correlation = report.correlate_entry(entry, &TransferCancel::default())?;
+    let ok = !correlation.has_unavailable_sources();
+    serde_json::to_writer(
+        &mut *stdout,
+        &Reply {
+            version: VERSION,
+            ok,
+            result: Some(serde_json::to_value(correlation)?),
+            error: (!ok).then(|| {
+                "Some SSH log timeline sources were unavailable. See the source results.".into()
+            }),
+        },
+    )?;
+    writeln!(stdout)?;
+    stdout.flush()?;
+    Ok(ExitCode::from(u8::from(!ok)))
+}
 
 pub(crate) const MARKDOWN_VERB: &str = "export-ssh-log-timeline-markdown";
 pub(crate) const MARKDOWN_HELP: &str = concat!(

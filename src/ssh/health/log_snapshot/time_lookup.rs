@@ -1,4 +1,7 @@
-use super::text::{TIMESTAMP_PREFIX_BYTES, leading_timestamp, read_line};
+use super::{
+    context::{EXCERPT_TEXT_LIMIT, excerpt_text},
+    text::{TIMESTAMP_PREFIX_BYTES, leading_timestamp, log_line, read_line},
+};
 use crate::sftp::TransferCancel;
 use anyhow::{Result, bail, ensure};
 use chrono::{DateTime, Local, Utc};
@@ -10,17 +13,71 @@ pub fn find_entry(
     requested: DateTime<Utc>,
     cancel: &TransferCancel,
 ) -> Result<(usize, DateTime<Utc>)> {
+    scan(reader, requested, cancel, TIMESTAMP_PREFIX_BYTES, |_, _| {}).and_then(Lookup::finish)
+}
+
+pub(super) enum ExcerptLookup {
+    Found {
+        index: usize,
+        timestamp: DateTime<Utc>,
+        text: String,
+        shortened: bool,
+    },
+    NoEntry {
+        latest: Option<DateTime<Utc>>,
+    },
+}
+
+pub(super) fn find_excerpt(
+    reader: &mut impl BufRead,
+    requested: DateTime<Utc>,
+    cancel: &TransferCancel,
+) -> Result<ExcerptLookup> {
+    let mut excerpt = (String::new(), false);
+    let lookup = scan(
+        reader,
+        requested,
+        cancel,
+        EXCERPT_TEXT_LIMIT,
+        |bytes, clipped| {
+            excerpt = excerpt_text(&log_line(bytes), clipped);
+        },
+    )?;
+    let Some((index, timestamp)) = lookup.best else {
+        return Ok(ExcerptLookup::NoEntry {
+            latest: lookup.latest,
+        });
+    };
+    let (text, shortened) = excerpt;
+    Ok(ExcerptLookup::Found {
+        index,
+        timestamp,
+        text,
+        shortened,
+    })
+}
+
+fn scan(
+    reader: &mut impl BufRead,
+    requested: DateTime<Utc>,
+    cancel: &TransferCancel,
+    limit: usize,
+    mut keep: impl FnMut(&[u8], bool),
+) -> Result<Lookup> {
     let mut prefix = Vec::new();
     let mut line = 0;
     let mut lookup = Lookup::new(requested);
     while !reader.fill_buf()?.is_empty() {
-        read_line(reader, &mut prefix, TIMESTAMP_PREFIX_BYTES, cancel)?;
-        if lookup.record(line, &prefix) {
-            break;
+        let clipped = read_line(reader, &mut prefix, limit, cancel)?;
+        if let Some(instant) = lookup.record(line, &prefix) {
+            keep(&prefix, clipped);
+            if instant == requested {
+                break;
+            }
         }
         line += 1;
     }
-    lookup.finish()
+    Ok(lookup)
 }
 
 /// Resolve the same timestamp against a retained, in-memory capture.
@@ -32,7 +89,7 @@ pub fn find_in_lines<'a>(
     let mut lookup = Lookup::new(requested);
     for (line, text) in lines.into_iter().enumerate() {
         ensure!(!cancel.is_cancelled(), "Log request cancelled");
-        if lookup.record(line, text.as_bytes()) {
+        if lookup.record(line, text.as_bytes()) == Some(requested) {
             break;
         }
     }
@@ -54,16 +111,14 @@ impl Lookup {
         }
     }
 
-    fn record(&mut self, line: usize, text: &[u8]) -> bool {
-        let Some(stamp) = leading_timestamp(text) else {
-            return false;
-        };
-        let instant = stamp.to_utc();
-        if instant >= self.requested && self.best.is_none_or(|(_, current)| instant < current) {
-            self.best = Some((line, instant));
-        }
+    fn record(&mut self, line: usize, text: &[u8]) -> Option<DateTime<Utc>> {
+        let instant = leading_timestamp(text)?.to_utc();
         self.latest = Some(self.latest.map_or(instant, |current| current.max(instant)));
-        instant == self.requested
+        if instant < self.requested || self.best.is_some_and(|(_, current)| instant >= current) {
+            return None;
+        }
+        self.best = Some((line, instant));
+        Some(instant)
     }
 
     fn finish(self) -> Result<(usize, DateTime<Utc>)> {

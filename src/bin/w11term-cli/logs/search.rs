@@ -23,8 +23,8 @@ use w11term::{
 #[path = "search/timeline.rs"]
 mod timeline;
 pub(crate) use timeline::{
-    MARKDOWN_HELP, MARKDOWN_VERB, RELINK_HELP, RELINK_VERB, RESUME_HELP, RESUME_VERB,
-    export_markdown, relink, resume,
+    CORRELATE_HELP, CORRELATE_VERB, MARKDOWN_HELP, MARKDOWN_VERB, RELINK_HELP, RELINK_VERB,
+    RESUME_HELP, RESUME_VERB, correlate, export_markdown, relink, resume,
 };
 
 pub(crate) const VERB: &str = "search-ssh-log";

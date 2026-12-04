@@ -21,8 +21,10 @@ use std::{
 };
 
 pub mod bundle;
+mod correlation;
 mod filter;
 mod markdown;
+pub use correlation::Correlation;
 
 pub const FORMAT: &str = "w11term-ssh-log-timeline-v1";
 pub(super) const BOOKMARK_FORMAT: &str = "w11term-ssh-log-bookmark-timeline-v1";

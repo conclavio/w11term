@@ -2341,6 +2341,15 @@ Pass `--filter QUERY` for the same matching entries and source references as the
 w11term-cli export-ssh-log-timeline-markdown incident.w11timeline --filter 'timeout !retry' --output-file incident-timeouts.md
 ```
 
+Use `correlate-ssh-log-timeline REPORT --entry N` to check every saved source at a timestamped hit. Pass the displayed one-based entry number, including the offset in a continued report. The command verifies each source and searches its full saved capture for the earliest timestamp at or after the selected hit.
+
+```powershell
+$related = w11term-cli correlate-ssh-log-timeline 'incident.w11timeline' --entry 13 | ConvertFrom-Json
+$related.result.sources | Select-Object source, status, line, timestamp, delta_ms, text
+```
+
+`result.anchor` identifies the selected entry. `result.sources` follows the report's source order. A `matched` source includes the original line number, the timestamp, the elapsed milliseconds from the anchor, and up to 2 KiB of captured text. Timestamp fields use the Windows client's time zone. A `no_entry` source includes its latest recognized timestamp, or `null` if it has no timestamped entries. An `unavailable` source includes an error. The CLI returns exit code 1 and includes the partial results when any source is unavailable.
+
 Choose **Export → Save portable bundle…** to save a report and its original snapshots.
 Select **Include saved bookmarks** in the Save dialog to include local bookmark labels and original line numbers for the bundled snapshots.
 Open the bundle with **Open saved diagnostic…** or drop it in Diagnostics, then choose a folder. w11term creates a
