@@ -1,5 +1,7 @@
 use super::*;
-use w11term::ssh::health::log_snapshot::bookmarks::{Change, Digest, Entries, LABEL_LIMIT, Store};
+use w11term::ssh::health::log_snapshot::bookmarks::{
+    Change, Digest, Entries, LABEL_LIMIT, Source, Store,
+};
 
 const PAGE_SIZE: usize = 8;
 
@@ -23,6 +25,7 @@ struct Edit {
 
 pub(super) struct State {
     digest: Digest,
+    source: Option<Source>,
     entries: Entries,
     expanded: bool,
     page: usize,
@@ -45,13 +48,15 @@ fn current_line(document: &Document) -> Option<usize> {
 }
 
 impl State {
-    pub(super) fn load(digest: Digest) -> Self {
-        let (entries, error) = match Store::user().and_then(|store| store.list(&digest)) {
-            Ok(entries) => (entries, None),
-            Err(error) => (Entries::new(), Some(format!("{error:#}"))),
-        };
+    pub(super) fn load(digest: Digest, source: Option<Source>) -> Self {
+        let (entries, error) =
+            match Store::user().and_then(|store| store.open(&digest, source.as_ref())) {
+                Ok(entries) => (entries, None),
+                Err(error) => (Entries::new(), Some(format!("{error:#}"))),
+            };
         Self {
             digest,
+            source,
             entries,
             expanded: false,
             page: 0,
@@ -151,13 +156,14 @@ impl State {
         self.saving = true;
         self.error = None;
         let digest = self.digest;
+        let source = self.source.clone();
         let finished = move |result| send(visit.clone(), Action::Updated(result));
         let rejected = finished(Err("The bookmark writer is unavailable".into()));
         ctx.spawn_background_with_rejection(
             move |_| {
                 finished(
                     Store::user()
-                        .and_then(|store| store.update(&digest, change))
+                        .and_then(|store| store.update(&digest, change, source.as_ref()))
                         .map_err(|error| format!("{error:#}")),
                 )
             },

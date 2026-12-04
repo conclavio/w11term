@@ -1526,6 +1526,7 @@ pub enum Message {
         Arc<()>,
         Result<command_reference::SavedManualLookup, String>,
     ),
+    SavedLogBookmarksRead(Arc<()>, Result<health::log_bookmarks::Lookup, String>),
     WorkspaceSearch(pane_picker::WorkspaceSearchAction),
     PickerChoose(u64),
     PlacePane(TabId, pane_picker::PlacementTarget, Direction),
@@ -6254,6 +6255,7 @@ impl Component for TerminalApp {
                 | Message::WindowSearchChanged
                 | Message::BookmarksRead(..)
                 | Message::SavedManualsRead(..)
+                | Message::SavedLogBookmarksRead(..)
                 | Message::WorkspaceSearch(..)
                 | Message::PickerFocus(..)
                 | Message::PickerFocusAfterMenu(..)
@@ -6547,6 +6549,9 @@ impl Component for TerminalApp {
             Message::PickerFrame(pane, generation) => self.picker_frame(pane, generation, context),
             Message::BookmarksRead(launch, entries) => self.bookmarks_received(&launch, entries),
             Message::SavedManualsRead(launch, result) => self.saved_manuals_read(&launch, result),
+            Message::SavedLogBookmarksRead(launch, result) => {
+                self.saved_log_bookmarks_read(&launch, result)
+            }
             Message::WorkspaceSearch(action) => self.workspace_search_action(action, context),
             Message::PickerChoose(pane) => self.choose_picker_pane(pane, context),
             Message::PlacePane(source, target, side) => {

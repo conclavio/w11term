@@ -22,6 +22,7 @@ pub(super) const FIND_BOOKMARK_LABEL: &str = "Find scrollback bookmark…";
 const RUN_SAVED_SFTP_SEARCH_LABEL: &str = "Run saved SFTP search…";
 pub(super) const FIND_SAVED_MANUAL_LABEL: &str = "Find saved manual…";
 const FIND_SAVED_DIAGNOSTIC_LABEL: &str = "Find saved diagnostic…";
+const FIND_SAVED_LOG_BOOKMARK_LABEL: &str = "Find saved log bookmark…";
 const COMPARE_DIAGNOSTIC_HISTORY_LABEL: &str = "Compare from Diagnostics history…";
 const FIND_SAVED_COMMAND_LABEL: &str = "Find saved command…";
 pub(super) const FIND_PROFILE_LABEL: &str = "Find profile…";
@@ -63,6 +64,7 @@ pub(super) enum Search {
     SavedSftpSearches(clipboard_paste::Origin),
     SavedManuals,
     SavedDiagnostics,
+    SavedLogBookmarks,
     CompareDiagnosticHistory,
     DeploymentInput(TabId, u64, DeploymentInput),
 }
@@ -92,6 +94,7 @@ impl Search {
                 | Self::SftpFolders(..)
                 | Self::SavedSftpSearches(_)
                 | Self::SavedManuals
+                | Self::SavedLogBookmarks
                 | Self::SavedCommands(_)
                 | Self::Profiles(_)
         ) || self.searches_diagnostics_history()
@@ -136,6 +139,7 @@ impl Search {
             Self::SavedSftpSearches(_) => "Find saved SFTP searches",
             Self::SavedManuals => "Search saved manuals",
             Self::SavedDiagnostics => "Search saved diagnostics",
+            Self::SavedLogBookmarks => "Search saved log bookmarks",
             Self::CompareDiagnosticHistory => "Search diagnostic baseline",
             Self::DeploymentInput(_, _, DeploymentInput::EarlierEvidence) => {
                 "Search earlier deployment ZIPs"
@@ -198,6 +202,8 @@ impl Search {
             Self::SavedManuals => "No matching saved manuals",
             Self::SavedDiagnostics if query.trim().is_empty() => "No saved diagnostics",
             Self::SavedDiagnostics => "No matching saved diagnostics",
+            Self::SavedLogBookmarks if query.trim().is_empty() => "No saved log bookmarks",
+            Self::SavedLogBookmarks => "No matching saved log bookmarks",
             Self::CompareDiagnosticHistory if query.trim().is_empty() => {
                 "No saved files to compare"
             }
@@ -258,11 +264,13 @@ pub enum CommandId {
     OpenScrollbackBookmark(clipboard_paste::Origin, BookmarkScreen, isize),
     FindSavedManuals,
     FindSavedDiagnostics,
+    FindSavedLogBookmarks,
     CompareDiagnosticHistory,
     FindSavedCommands(SavedCommandTarget),
     SwitchWorkspace(String),
     OpenSavedManual(w11term::saved_reference_pages::Entry),
     OpenHistoryDiagnostic(Arc<w11term::diagnostic_history::Entry>),
+    OpenSavedLogBookmark(w11term::ssh::health::log_snapshot::bookmarks::Target),
     ChooseDiagnosticBaseline(Arc<w11term::diagnostic_history::Entry>),
     CompareHistoryDiagnostics([Arc<w11term::diagnostic_history::Entry>; 2]),
     UseDeploymentInput(
@@ -714,6 +722,12 @@ impl TerminalApp {
             Row {
                 id: CommandId::FindSavedDiagnostics,
                 label: FIND_SAVED_DIAGNOSTIC_LABEL.into(),
+                chord: String::new(),
+                enabled: !self.command_reference.subpanel_open(),
+            },
+            Row {
+                id: CommandId::FindSavedLogBookmarks,
+                label: FIND_SAVED_LOG_BOOKMARK_LABEL.into(),
                 chord: String::new(),
                 enabled: !self.command_reference.subpanel_open(),
             },
@@ -1332,6 +1346,13 @@ impl TerminalApp {
             CommandId::FindSavedDiagnostics => {
                 return self.open_saved_diagnostics_picker(Search::SavedDiagnostics, ctx);
             }
+            CommandId::FindSavedLogBookmarks => return self.open_saved_log_bookmark_search(ctx),
+            CommandId::OpenSavedLogBookmark(target) => {
+                if !self.command_reference.subpanel_open() {
+                    self.open_saved_health_log_bookmark(target, ctx);
+                }
+                return;
+            }
             CommandId::CompareDiagnosticHistory => {
                 return self.open_saved_diagnostics_picker(Search::CompareDiagnosticHistory, ctx);
             }
@@ -1770,6 +1791,16 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 r"Use \ to escape a space or operator, as in ^team\ rg\ notes$.",
             ],
         ),
+        Search::SavedLogBookmarks => (
+            "Saved log bookmark search syntax",
+            [
+                "stmlstn matches Startup milestone by letters in order.",
+                "Search by bookmark name, snapshot filename, or SSH source.",
+                "14350 finds bookmarks by their original line number.",
+                "!healthy excludes a term. error | restart matches either term.",
+                r"Use \ to escape a space or operator, as in ^startup\ milestone$.",
+            ],
+        ),
         Search::SavedDiagnostics | Search::CompareDiagnosticHistory => (
             "Saved diagnostic search syntax",
             [
@@ -1984,7 +2015,11 @@ pub(super) fn view(
     };
     let split_details = matches!(
         mode,
-        Search::Windows | Search::Workspaces | Search::SavedManuals | Search::SavedSftpSearches(_)
+        Search::Windows
+            | Search::Workspaces
+            | Search::SavedManuals
+            | Search::SavedSftpSearches(_)
+            | Search::SavedLogBookmarks
     ) || mode.searches_diagnostics_history();
     let trimming = if matches!(
         mode,
@@ -2002,6 +2037,7 @@ pub(super) fn view(
             | Search::SftpFolders(..)
             | Search::SavedSftpSearches(_)
             | Search::SavedManuals
+            | Search::SavedLogBookmarks
     ) || mode.searches_diagnostics_history()
     {
         TextTrimming::CharacterEllipsis
@@ -2026,6 +2062,7 @@ pub(super) fn view(
             Search::SavedSftpSearches(_) => "saved SFTP search",
             Search::SavedManuals => "saved manual",
             Search::SavedDiagnostics => "saved diagnostic",
+            Search::SavedLogBookmarks => "saved log bookmark",
             Search::CompareDiagnosticHistory => "diagnostic comparison file",
             Search::DeploymentInput(_, _, DeploymentInput::EarlierEvidence) => "deployment ZIP",
             Search::DeploymentInput(_, _, DeploymentInput::SettingsPackage) => "deployment package",
@@ -2083,6 +2120,7 @@ pub(super) fn view(
                     Search::SavedSftpSearches(_) => "Close saved SFTP search",
                     Search::SavedManuals => "Close saved manual search",
                     Search::SavedDiagnostics => "Close saved diagnostic search",
+                    Search::SavedLogBookmarks => "Close saved log bookmark search",
                     Search::CompareDiagnosticHistory => "Cancel diagnostic comparison",
                     Search::DeploymentInput(_, _, DeploymentInput::EarlierEvidence) => {
                         "Cancel earlier deployment ZIP search"
@@ -2105,6 +2143,7 @@ pub(super) fn view(
         | Search::SavedSftpSearches(_)
         | Search::SavedManuals
         | Search::SavedDiagnostics
+        | Search::SavedLogBookmarks
         | Search::CompareDiagnosticHistory
         | Search::DeploymentInput(..) => Some(query::Query::names_and_details(query)),
         _ => None,
@@ -2250,6 +2289,7 @@ pub(super) fn view(
                             .or_else(|| picker.sftp_folder_error(app))
                             .or_else(|| picker.saved_sftp_search_error(app))
                             .or_else(|| picker.saved_manual_status())
+                            .or_else(|| picker.saved_log_bookmark_status())
                             .or_else(|| {
                                 mode.searches_diagnostics_history()
                                     .then(|| app.saved_diagnostic_search_status())

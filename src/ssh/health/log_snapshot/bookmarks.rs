@@ -3,21 +3,71 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fmt::Write as _,
-    fs::File,
+    fs::{self, File},
     io::{ErrorKind, Read},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 pub type Digest = [u8; 32];
 pub type Entries = BTreeMap<usize, String>;
 pub const LABEL_LIMIT: usize = 120;
 const MAX_BOOKMARKS: usize = 256;
-const MAX_BYTES: u64 = 256 * 1024;
+const MAX_BYTES: u64 = 1024 * 1024;
+const MAX_SOURCE_CHARS: usize = 1024;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    pub path: PathBuf,
+    pub endpoint: String,
+    pub name: String,
+}
+
+impl Source {
+    pub fn snapshot(path: PathBuf, header: &super::Header) -> Self {
+        Self {
+            path: std::path::absolute(&path).unwrap_or(path),
+            endpoint: header.endpoint.chars().take(MAX_SOURCE_CHARS).collect(),
+            name: header.source.chars().take(MAX_SOURCE_CHARS).collect(),
+        }
+    }
+
+    fn valid(&self) -> bool {
+        self.path.is_absolute()
+            && self
+                .path
+                .to_str()
+                .is_some_and(|path| path.len() <= 128 * 1024)
+            && self.endpoint.chars().nth(MAX_SOURCE_CHARS).is_none()
+            && self.name.chars().nth(MAX_SOURCE_CHARS).is_none()
+    }
+}
+
+pub struct Snapshot {
+    pub digest: Digest,
+    pub source: Source,
+    pub entries: Entries,
+}
+
+#[derive(Default)]
+pub struct Catalog {
+    pub snapshots: Vec<Snapshot>,
+    pub unreadable: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Target {
+    pub digest: Digest,
+    pub path: PathBuf,
+    pub line: usize,
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
     version: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<Source>,
     entries: Entries,
 }
 
@@ -37,14 +87,37 @@ impl Store {
         })
     }
 
-    pub fn list(&self, digest: &Digest) -> Result<Entries> {
-        self.load(self.path(digest)).map(|record| record.entries)
+    pub fn open(&self, digest: &Digest, source: Option<&Source>) -> Result<Entries> {
+        let path = self.path(digest);
+        let record = self.load(&path)?;
+        if let Some(source) = source
+            && source.valid()
+            && !record.entries.is_empty()
+            && record.source.as_ref() != Some(source)
+        {
+            match crate::stored_json::update(&path, "SSH log bookmarks", || {
+                let mut record = self.load(&path)?;
+                if !record.entries.is_empty() {
+                    record.source = Some(source.clone());
+                }
+                Ok(record)
+            }) {
+                Ok(updated) => return Ok(updated.entries),
+                Err(error) => log::warn!("Updating saved SSH log bookmark location: {error:#}"),
+            }
+        }
+        Ok(record.entries)
     }
 
-    pub fn update(&self, digest: &Digest, change: Change) -> Result<Entries> {
+    pub fn update(
+        &self,
+        digest: &Digest,
+        change: Change,
+        source: Option<&Source>,
+    ) -> Result<Entries> {
         let path = self.path(digest);
         let record = crate::stored_json::update(&path, "SSH log bookmarks", || {
-            let mut record = self.load(path.clone())?;
+            let mut record = self.load(&path)?;
             match change {
                 Change::Save { line, label } => {
                     let label = label.trim();
@@ -57,14 +130,60 @@ impl Store {
                         "This snapshot already has {MAX_BOOKMARKS} bookmarks"
                     );
                     record.entries.insert(line, label.to_owned());
+                    if record.source.is_none() {
+                        record.source = source.filter(|source| source.valid()).cloned();
+                    }
                 }
                 Change::Remove { line } => {
                     record.entries.remove(&line);
+                    if record.entries.is_empty() {
+                        record.source = None;
+                    }
                 }
             }
             Ok(record)
         })?;
         Ok(record.entries)
+    }
+
+    pub fn catalog(&self) -> Result<Catalog> {
+        let mut catalog = Catalog::default();
+        let files = match fs::read_dir(&self.directory) {
+            Ok(files) => files,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(catalog),
+            Err(error) => return Err(error).context("Reading saved log bookmark files"),
+        };
+        for entry in files {
+            let Ok(entry) = entry else {
+                catalog.unreadable += 1;
+                continue;
+            };
+            let Some(digest) = entry.file_name().to_str().and_then(filename_digest) else {
+                continue;
+            };
+            match self.load(&entry.path()) {
+                Ok(Record {
+                    source: Some(source),
+                    entries,
+                    ..
+                }) if !entries.is_empty() => {
+                    catalog.snapshots.push(Snapshot {
+                        digest,
+                        source,
+                        entries,
+                    });
+                }
+                Err(_) => catalog.unreadable += 1,
+                _ => {}
+            }
+        }
+        catalog.snapshots.sort_by(|left, right| {
+            left.source
+                .path
+                .cmp(&right.source.path)
+                .then_with(|| left.digest.cmp(&right.digest))
+        });
+        Ok(catalog)
     }
 
     fn path(&self, digest: &Digest) -> PathBuf {
@@ -76,12 +195,13 @@ impl Store {
         self.directory.join(name)
     }
 
-    fn load(&self, path: PathBuf) -> Result<Record> {
+    fn load(&self, path: &Path) -> Result<Record> {
         let file = match File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 return Ok(Record {
                     version: 1,
+                    source: None,
                     entries: Entries::new(),
                 });
             }
@@ -97,6 +217,7 @@ impl Store {
         ensure!(
             record.version == 1
                 && record.entries.len() <= MAX_BOOKMARKS
+                && record.source.as_ref().is_none_or(Source::valid)
                 && record
                     .entries
                     .iter()
@@ -105,6 +226,19 @@ impl Store {
         );
         Ok(record)
     }
+}
+
+fn filename_digest(name: &str) -> Option<Digest> {
+    let hex = name.strip_suffix(".json")?;
+    if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut digest = [0; 32];
+    for (index, byte) in digest.iter_mut().enumerate() {
+        let start = index * 2;
+        *byte = u8::from_str_radix(&hex[start..start + 2], 16).ok()?;
+    }
+    Some(digest)
 }
 
 fn valid_label(label: &str) -> bool {
@@ -134,6 +268,7 @@ mod tests {
                 line: 17,
                 label: " First failure ".into(),
             },
+            None,
         )?;
         reader.update(
             &original,
@@ -141,6 +276,7 @@ mod tests {
                 line: 20001,
                 label: "Recovered".into(),
             },
+            None,
         )?;
         writer.update(
             &original,
@@ -148,12 +284,13 @@ mod tests {
                 line: 17,
                 label: "First worker failure".into(),
             },
+            None,
         )?;
 
-        let saved = reader.list(&original)?;
+        let saved = reader.open(&original, None)?;
         assert_eq!(saved[&17], "First worker failure");
         assert_eq!(saved[&20001], "Recovered");
-        assert!(reader.list(&[6; 32])?.is_empty());
+        assert!(reader.open(&[6; 32], None)?.is_empty());
         assert!(
             writer
                 .update(
@@ -161,7 +298,8 @@ mod tests {
                     Change::Save {
                         line: 0,
                         label: "Invalid line".into()
-                    }
+                    },
+                    None,
                 )
                 .is_err()
         );
@@ -172,15 +310,55 @@ mod tests {
                     Change::Save {
                         line: 17,
                         label: "Invalid\nlabel".into()
-                    }
+                    },
+                    None,
                 )
                 .is_err()
         );
-        assert_eq!(reader.list(&original)?, saved);
+        assert_eq!(reader.open(&original, None)?, saved);
         assert_eq!(
-            reader.update(&original, Change::Remove { line: 17 })?,
+            reader.update(&original, Change::Remove { line: 17 }, None)?,
             Entries::from([(20001, "Recovered".into())])
         );
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_remembers_the_latest_verified_location_and_keeps_other_records() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store {
+            directory: directory.path().into(),
+        };
+        let digest = [5; 32];
+        let original = Source {
+            path: directory.path().join("original.txt"),
+            endpoint: "test@example:22".into(),
+            name: "Kernel journal".into(),
+        };
+        let moved = Source {
+            path: directory.path().join("relocated.txt"),
+            ..original.clone()
+        };
+        let save = || Change::Save {
+            line: 108,
+            label: "I/O resumed".into(),
+        };
+        store.update(&digest, save(), None)?;
+        assert!(store.catalog()?.snapshots.is_empty());
+        store.open(&digest, Some(&original))?;
+        store.open(&digest, Some(&moved))?;
+        store.update(&digest, save(), Some(&original))?;
+        fs::write(store.path(&[6; 32]), b"invalid bookmark record")?;
+
+        let catalog = store.catalog()?;
+        assert_eq!(catalog.unreadable, 1);
+        assert_eq!(catalog.snapshots.len(), 1);
+        let snapshot = &catalog.snapshots[0];
+        assert_eq!(snapshot.digest, digest);
+        assert_eq!(snapshot.source, moved);
+        assert_eq!(snapshot.entries[&108], "I/O resumed");
+        store.update(&digest, Change::Remove { line: 108 }, None)?;
+        assert!(store.catalog()?.snapshots.is_empty());
         Ok(())
     }
 }

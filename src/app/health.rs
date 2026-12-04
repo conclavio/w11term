@@ -9,6 +9,7 @@ mod disk;
 mod history_comparison;
 mod inventory;
 mod inventory_control;
+pub(super) mod log_bookmarks;
 mod log_comparison;
 mod log_timeline;
 mod network;

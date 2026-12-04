@@ -401,6 +401,7 @@ pub(super) struct Picker {
     sftp_folders: Option<Result<SftpFolders, String>>,
     saved_sftp_searches: Option<Result<SftpSearchEntries, String>>,
     saved_manuals: Option<Result<command_reference::SavedManualLookup, String>>,
+    saved_log_bookmarks: Option<Result<health::log_bookmarks::Lookup, String>>,
     diagnostic_baseline: Option<Arc<w11term::diagnostic_history::Entry>>,
     workspaces: workspace_search::State,
     text: text_search::Results,
@@ -544,6 +545,17 @@ impl Picker {
             None => Some("Loading saved manuals…"),
             Some(Err(error)) => Some(error),
             Some(Ok(_)) => None,
+        }
+    }
+
+    pub(super) fn saved_log_bookmark_status(&self) -> Option<&str> {
+        if self.mode != Mode::Commands(Search::SavedLogBookmarks) {
+            return None;
+        }
+        match &self.saved_log_bookmarks {
+            None => Some("Loading saved log bookmarks…"),
+            Some(Err(error)) => Some(error),
+            Some(Ok(lookup)) => lookup.warning(),
         }
     }
     pub(super) fn placement(&self) -> Option<(TabId, PlacementTarget)> {
@@ -1201,6 +1213,27 @@ impl TerminalApp {
         self.start_picker(Mode::Commands(search), ctx);
     }
 
+    pub(super) fn open_saved_log_bookmark_search(&mut self, ctx: &ComponentContext<Self>) {
+        if self.picker.is_some() || self.command_reference.subpanel_open() {
+            return;
+        }
+        self.start_picker(Mode::Commands(Search::SavedLogBookmarks), ctx);
+        let launch = self.picker.as_ref().unwrap().launch.clone();
+        let rejected = Message::SavedLogBookmarksRead(
+            launch.clone(),
+            Err("Saved log bookmark search is unavailable".into()),
+        );
+        ctx.spawn_background_with_rejection(
+            move |_| {
+                Message::SavedLogBookmarksRead(
+                    launch,
+                    health::log_bookmarks::Lookup::load().map_err(|error| format!("{error:#}")),
+                )
+            },
+            rejected,
+        );
+    }
+
     pub(super) fn choose_diagnostic_baseline(
         &mut self,
         baseline: Arc<w11term::diagnostic_history::Entry>,
@@ -1287,6 +1320,20 @@ impl TerminalApp {
             .saved_manuals
             .take()?
             .ok()
+    }
+
+    pub(super) fn saved_log_bookmarks_read(
+        &mut self,
+        launch: &Arc<()>,
+        result: Result<health::log_bookmarks::Lookup, String>,
+    ) {
+        if let Some(picker) = self.picker.as_mut().filter(|picker| {
+            picker.mode == Mode::Commands(Search::SavedLogBookmarks)
+                && Arc::ptr_eq(&picker.launch, launch)
+        }) {
+            picker.saved_log_bookmarks = Some(result);
+            self.refresh_open_commands();
+        }
     }
 
     pub(super) fn bookmarks_received(
@@ -1490,6 +1537,13 @@ impl TerminalApp {
             Mode::Commands(Search::SavedDiagnostics) => {
                 self.saved_diagnostic_rows(query, diagnostics::HistorySearch::Open)
             }
+            Mode::Commands(Search::SavedLogBookmarks) => self
+                .picker
+                .as_ref()
+                .filter(|picker| picker.mode == mode)
+                .and_then(|picker| picker.saved_log_bookmarks.as_ref()?.as_ref().ok())
+                .map(|lookup| lookup.rows(query))
+                .unwrap_or_default(),
             Mode::Commands(Search::DeploymentInput(tab, revision, input)) => self
                 .saved_diagnostic_rows(
                     query,
@@ -1836,6 +1890,7 @@ impl TerminalApp {
             sftp_folders: None,
             saved_sftp_searches: None,
             saved_manuals: None,
+            saved_log_bookmarks: None,
             diagnostic_baseline: None,
             workspaces: workspace_search::State::default(),
             text: text_search::Results::default(),

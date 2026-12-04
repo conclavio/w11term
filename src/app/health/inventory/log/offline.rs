@@ -8,12 +8,19 @@ use w11term::{
     options::LogLocation,
     ssh::health::log_snapshot::{
         Clock, Header, JOURNAL_BOOT_PREFIX, JOURNAL_SEVERITY_PREFIX, Scope,
+        bookmarks as saved_bookmarks,
         file::{open_snapshot_file, reopen_snapshot_source},
         text::leading_timestamp,
     },
     ssh::health::saved::history::oom_bundle::Journal,
 };
 pub(in crate::app::health) const TITLE: &str = "Saved SSH log snapshot";
+
+enum BookmarkOrigin {
+    Snapshot,
+    Bookmark(saved_bookmarks::Digest),
+    Temporary,
+}
 
 pub struct Loaded {
     path: PathBuf,
@@ -34,10 +41,11 @@ impl Loaded {
     fn open(
         path: PathBuf,
         location: Option<LogLocation>,
+        bookmark_origin: BookmarkOrigin,
         cancel: &TransferCancel,
     ) -> anyhow::Result<Self> {
         let (file, header) = open_snapshot_file(&path)?;
-        Self::index(path, file, header, location, cancel)
+        Self::index(path, file, header, location, bookmark_origin, cancel)
     }
 
     fn inspect(entry: Entry, cancel: &TransferCancel) -> anyhow::Result<Self> {
@@ -49,6 +57,7 @@ impl Loaded {
             file,
             entry.header,
             Some(LogLocation::Line(line)),
+            BookmarkOrigin::Snapshot,
             cancel,
         )
     }
@@ -67,6 +76,7 @@ impl Loaded {
             file,
             header,
             Some(LogLocation::Line(link.line)),
+            BookmarkOrigin::Snapshot,
             cancel,
         )?;
         if let Some(expected) = link.instant
@@ -90,10 +100,23 @@ impl Loaded {
         file: File,
         header: Header,
         location: Option<LogLocation>,
+        bookmark_origin: BookmarkOrigin,
         cancel: &TransferCancel,
     ) -> anyhow::Result<Self> {
-        let (disk, entry, digest) =
-            disk::Snapshot::reopen(file, header.body_offset, header.dropped, location, cancel)?;
+        let expected = match bookmark_origin {
+            BookmarkOrigin::Bookmark(digest) => Some(digest),
+            _ => None,
+        };
+        let (disk, entry, digest) = disk::Snapshot::reopen(
+            file,
+            header.body_offset,
+            header.dropped,
+            location,
+            expected,
+            cancel,
+        )?;
+        let source = (!matches!(bookmark_origin, BookmarkOrigin::Temporary))
+            .then(|| saved_bookmarks::Source::snapshot(path.clone(), &header));
         let snapshot = Snapshot {
             lines: Lines::Indexed(Arc::new(disk)),
             first: header.dropped,
@@ -105,7 +128,7 @@ impl Loaded {
             header,
             snapshot,
             entry,
-            bookmarks: bookmarks::State::load(digest),
+            bookmarks: bookmarks::State::load(digest, source),
         })
     }
 }
@@ -311,15 +334,43 @@ impl TerminalApp {
         location: Option<LogLocation>,
         ctx: &ComponentContext<Self>,
     ) {
+        self.show_saved_log(
+            move |cancel| Loaded::open(path, location, BookmarkOrigin::Snapshot, cancel),
+            ctx,
+        );
+    }
+
+    pub(in crate::app) fn open_saved_health_log_bookmark(
+        &mut self,
+        target: saved_bookmarks::Target,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.show_saved_log(
+            move |cancel| {
+                let line =
+                    NonZeroUsize::new(target.line).context("The bookmark has no line number")?;
+                Loaded::open(
+                    target.path.clone(),
+                    Some(LogLocation::Line(line)),
+                    BookmarkOrigin::Bookmark(target.digest),
+                    cancel,
+                )
+                .with_context(|| format!("Opening bookmarked log {}", target.path.display()))
+            },
+            ctx,
+        );
+    }
+
+    fn show_saved_log(
+        &mut self,
+        load: impl FnOnce(&TransferCancel) -> anyhow::Result<Loaded> + Send + 'static,
+        ctx: &ComponentContext<Self>,
+    ) {
         self.close_health();
         self.command_reference.close();
         self.set_diagnostics_drawer(None);
         self.health.open = true;
-        self.load_saved_health_log(
-            None,
-            move |cancel| Loaded::open(path, location, cancel),
-            ctx,
-        );
+        self.load_saved_health_log(None, load, ctx);
     }
 
     pub(in crate::app::health) fn inspect_saved_health_log(
@@ -400,7 +451,12 @@ impl TerminalApp {
         self.load_saved_health_log(
             Some(origin),
             move |cancel| {
-                let mut loaded = Loaded::open(journal.path(), line.map(LogLocation::Line), cancel)?;
+                let mut loaded = Loaded::open(
+                    journal.path(),
+                    line.map(LogLocation::Line),
+                    BookmarkOrigin::Temporary,
+                    cancel,
+                )?;
                 loaded.path = source_path;
                 Ok(loaded)
             },

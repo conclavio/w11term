@@ -47,6 +47,12 @@ function Check-LastPage {
     }
 }
 
+function Search-LogBookmarks([string]$Query) {
+    Run-PaletteAfterDialog ('Find saved log bookmark' + [char]0x2026)
+    $field = Wait-PickerEditor 'Search saved log bookmarks' 'open the saved log bookmark picker'
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
+}
+
 $search = & $Cli search-ssh-log $saved --regex '^Startup diagnostic line marker\.$' | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or !$search.ok -or $search.result.match_count -ne 1 -or
     $search.result.matches[0].line -ne 14350) {
@@ -80,6 +86,12 @@ try {
             (Find-Element "Startup milestone${dot}Line 14350")
     }
     Set-NativeExpansion 'Log bookmarks' $false
+    Search-LogBookmarks 'worker.service'
+    $null = Wait-Until 'saved log bookmarks can be found by journal source' {
+        Find-Element "Startup milestone    saved-journal.txt${dot}test@example:2222${dot}Line 14350" $button
+    }
+    Press-Key 27
+    $null = Wait-Until 'cancel the bookmark picker' { !(Find-Element 'Search saved log bookmarks' $edit) }
     Click-Snapshot 'First log page'
     $first = Local-LogTimestamp '2026-01-01T00:05:00Z' '.123'
     $null = Wait-Until 'first page shows Windows local timestamps' {
@@ -208,9 +220,22 @@ try {
     $null = Wait-Until 'renaming from an identical copy updates the shared bookmark' {
         Find-Element "Reviewed startup${dot}Line 14350"
     }
-    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$saved)
-    Check-LastPage
+    Search-LogBookmarks 'rvwdstrt'
+    $relocatedBookmark = "Reviewed startup    relocated journal.txt${dot}test@example:2222${dot}Line 14350"
+    Click-Snapshot $relocatedBookmark
+    $null = Wait-Until 'the palette opens the identical copy at the bookmarked line' {
+        !(Find-Element 'Search saved log bookmarks' $edit) -and
+            (Find-Element 'Opened at line 14350') -and
+            (Read-DisplayedHealthLog $window) -like '*14350  Startup diagnostic line marker.*'
+    }
+    $otherSnapshot = Join-Path $State 'retained-journal.txt'
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$otherSnapshot)
     [IO.File]::AppendAllText($sameSnapshot, "A new record in the replacement snapshot.`n")
+    Search-LogBookmarks 'relocated journal'
+    Click-Snapshot $relocatedBookmark
+    $null = Wait-Until 'a stale bookmark reports that the selected snapshot changed' {
+        (Get-NativeTextLabels) -match 'The snapshot changed since this line was bookmarked'
+    }
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$sameSnapshot)
     $null = Wait-Until 'the same path now shows the changed capture' {
         (Find-Element "Lines 19971${dash}20002 of 20002") -and
@@ -232,6 +257,12 @@ try {
     $null = Wait-Until 'removing a bookmark persists across reopening' {
         (Find-Element 'No saved bookmarks') -and !(Find-Element 'Open bookmark line 14350' $button)
     }
+    Search-LogBookmarks 'reviewed startup'
+    $null = Wait-Until 'a removed bookmark no longer matches in the palette' {
+        Find-Element 'No matching saved log bookmarks'
+    }
+    Press-Key 27
+    $null = Wait-Until 'close the empty bookmark search' { !(Find-Element 'Search saved log bookmarks' $edit) }
 
     $retained = Join-Path $State 'retained-journal.txt'
     foreach ($invalidLine in '1000','1061') {

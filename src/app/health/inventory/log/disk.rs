@@ -58,6 +58,7 @@ impl Snapshot {
         start: u64,
         dropped: usize,
         location: Option<LogLocation>,
+        expected: Option<bookmarks::Digest>,
         cancel: &TransferCancel,
     ) -> Result<(Self, Option<ResolvedEntry>, bookmarks::Digest)> {
         let (index, digest) = Index::build_saved_log(Arc::new(file), start, || {
@@ -67,6 +68,10 @@ impl Snapshot {
             );
             Ok(())
         })?;
+        ensure!(
+            expected.is_none_or(|expected| expected == digest),
+            "The snapshot changed since this line was bookmarked. Open a matching copy to update its location."
+        );
         let len = index.stats().lines;
         ensure!(
             dropped.checked_add(len).is_some(),
