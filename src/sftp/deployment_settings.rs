@@ -3,12 +3,13 @@ use super::{
     text_preview::{PreviewLimit, read_local_bytes},
     valid_folder_comparison_root,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
 const FORMAT: &str = "w11term-sftp-deployment-settings";
-const VERSION: u8 = 1;
+const VERSION_BASE: u8 = 1;
+const VERSION_WITH_EARLIER_EVIDENCE: u8 = 2;
 const LIMIT: PreviewLimit = PreviewLimit {
     bytes: 512 * 1024,
     name: "Deployment check settings",
@@ -21,6 +22,8 @@ pub struct DeploymentCheckSettings {
     pub reference_file: PathBuf,
     pub policy_file: PathBuf,
     pub current_root: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier_evidence: Option<PathBuf>,
     #[serde(default = "default_timeout")]
     pub timeout_seconds: u64,
 }
@@ -53,14 +56,25 @@ impl DeploymentCheckSettings {
             file.format == FORMAT,
             "Unrecognized deployment check settings format"
         );
-        ensure!(
-            file.schema_version == VERSION,
-            "Unsupported deployment check settings version {}",
-            file.schema_version
-        );
         let mut settings = file.options;
+        match file.schema_version {
+            VERSION_BASE => ensure!(
+                settings.earlier_evidence.is_none(),
+                "Earlier evidence requires deployment settings version 2"
+            ),
+            VERSION_WITH_EARLIER_EVIDENCE => ensure!(
+                settings.earlier_evidence.is_some(),
+                "Deployment settings version 2 require an earlier evidence path"
+            ),
+            version => bail!("Unsupported deployment check settings version {version}"),
+        }
         settings.reference_file = resolve(&settings.reference_file, parent, "baseline")?;
         settings.policy_file = resolve(&settings.policy_file, parent, "policy")?;
+        settings.earlier_evidence = settings
+            .earlier_evidence
+            .as_deref()
+            .map(|path| resolve(path, parent, "earlier evidence"))
+            .transpose()?;
         settings.validate()?;
         Ok(settings)
     }
@@ -78,11 +92,16 @@ impl DeploymentCheckSettings {
         let options = Self {
             reference_file: relative_when_possible(&self.reference_file),
             policy_file: relative_when_possible(&self.policy_file),
+            earlier_evidence: self.earlier_evidence.as_deref().map(relative_when_possible),
             ..self.clone()
         };
         let mut text = serde_json::to_string_pretty(&SettingsFile {
             format: FORMAT.into(),
-            schema_version: VERSION,
+            schema_version: if options.earlier_evidence.is_some() {
+                VERSION_WITH_EARLIER_EVIDENCE
+            } else {
+                VERSION_BASE
+            },
             options,
         })?;
         text.push('\n');
@@ -91,14 +110,20 @@ impl DeploymentCheckSettings {
     }
 
     fn validate(&self) -> Result<()> {
-        ensure!(
-            self.reference_file.is_absolute() && self.policy_file.is_absolute(),
-            "Choose absolute settings paths for the baseline and policy"
-        );
-        for path in [&self.reference_file, &self.policy_file] {
+        for (name, path) in [
+            ("baseline", self.reference_file.as_path()),
+            ("policy", self.policy_file.as_path()),
+        ]
+        .into_iter()
+        .chain(
+            self.earlier_evidence
+                .as_deref()
+                .map(|path| ("earlier evidence", path)),
+        ) {
+            ensure!(path.is_absolute(), "Choose an absolute {name} path");
             ensure!(
                 !path.as_os_str().as_encoded_bytes().contains(&0),
-                "The baseline or policy path contains a NUL character"
+                "The {name} path contains a NUL character"
             );
         }
         ensure!(
@@ -151,10 +176,14 @@ mod tests {
             reference_file: original.path().join("known good.w11folder"),
             policy_file: moved.path().join("external-policy.json"),
             current_root: "/opt/current".into(),
+            earlier_evidence: None,
             timeout_seconds: 25,
         };
         settings.save(&path).unwrap();
         assert!(settings.save(&path).is_err());
+        let plain: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(plain["schema_version"], VERSION_BASE);
+        assert!(plain["options"].get("earlier_evidence").is_none());
         assert_eq!(DeploymentCheckSettings::load(&path).unwrap(), settings);
         let copied = moved.path().join("settings.json");
         fs::copy(&path, &copied).unwrap();
@@ -168,12 +197,40 @@ mod tests {
     }
 
     #[test]
+    fn earlier_evidence_resolves_relative_to_relocated_settings() {
+        let original = tempfile::tempdir().unwrap();
+        let moved = tempfile::tempdir().unwrap();
+        let path = original.path().join("rollout.json");
+        let relative = Path::new("evidence").join("before.zip");
+        let settings = DeploymentCheckSettings {
+            reference_file: original.path().join("baseline.w11folder"),
+            policy_file: original.path().join("policy.json"),
+            current_root: "/current".into(),
+            timeout_seconds: 12,
+            earlier_evidence: Some(original.path().join(&relative)),
+        };
+        settings.save(&path).unwrap();
+        assert_eq!(DeploymentCheckSettings::load(&path).unwrap(), settings);
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["schema_version"], VERSION_WITH_EARLIER_EVIDENCE);
+        assert_eq!(saved["options"]["earlier_evidence"], json!(relative));
+        let copied = moved.path().join("rollout.json");
+        fs::copy(&path, &copied).unwrap();
+        assert_eq!(
+            DeploymentCheckSettings::load(&copied)
+                .unwrap()
+                .earlier_evidence,
+            Some(moved.path().join(&relative))
+        );
+    }
+
+    #[test]
     fn rejects_invalid_inputs_and_saved_target_selectors() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.json");
         let mut document = json!({
             "format": FORMAT,
-            "schema_version": VERSION,
+            "schema_version": VERSION_BASE,
             "options": {
                 "reference_file": "good.w11folder",
                 "policy_file": "policy.json",
@@ -197,8 +254,16 @@ mod tests {
             bad["options"][field] = value;
             assert!(load(&bad).is_err(), "{field}");
         }
-        document["schema_version"] = json!(2);
+        let mut legacy_with_evidence = document.clone();
+        legacy_with_evidence["options"]["earlier_evidence"] = json!("before.zip");
+        assert!(load(&legacy_with_evidence).is_err());
+        document["schema_version"] = json!(VERSION_WITH_EARLIER_EVIDENCE);
         assert!(load(&document).is_err());
+        for invalid in ["", "C:drive-relative.zip", "before\0.zip"] {
+            let mut bad = document.clone();
+            bad["options"]["earlier_evidence"] = json!(invalid);
+            assert!(load(&bad).is_err(), "{invalid:?}");
+        }
         fs::write(&path, vec![b' '; LIMIT.bytes as usize + 1]).unwrap();
         assert!(DeploymentCheckSettings::load(&path).is_err());
     }

@@ -231,6 +231,7 @@ impl Review {
             reference_file: self.baseline.clone()?,
             policy_file: self.policy.clone()?,
             current_root: self.root.clone(),
+            earlier_evidence: self.earlier.clone(),
             timeout_seconds: self.timeout_seconds()?,
         })
     }
@@ -253,6 +254,7 @@ impl Review {
             PickedInput::Loaded(settings) => {
                 self.baseline = Some(settings.reference_file);
                 self.policy = Some(settings.policy_file);
+                self.earlier = settings.earlier_evidence;
                 self.root = settings.current_root;
                 self.timeout = settings.timeout_seconds.to_string();
                 self.feedback =
@@ -790,7 +792,6 @@ impl TerminalApp {
             return;
         };
         let evidence = review.evidence.clone();
-        let earlier = review.earlier.clone();
         let (stop, stopped) = oneshot::channel();
         let cancel = TransferCancel::default();
         review.clear_result();
@@ -805,7 +806,8 @@ impl TerminalApp {
                     let runtime = tokio::runtime::Builder::new_current_thread()
                         .enable_time()
                         .build()?;
-                    let evidence = evidence::Prepared::new(evidence, earlier, &cancel)?;
+                    let evidence =
+                        evidence::Prepared::new(evidence, settings.earlier_evidence, &cancel)?;
                     let directory = evidence.directory();
                     let batch = runtime.block_on(async move {
                         tokio::select! {

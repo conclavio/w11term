@@ -313,18 +313,49 @@ try {
         ($guiSummary.targets.check.status -join ',') -cne 'passed,exceeded') {
         throw 'The CLI could not verify evidence written by the roster'
     }
-    $sameLive = & $Cli --pid $app.Id @settingsArgs --compare-with $guiBundle --require-no-regressions | ConvertFrom-Json
+    Choose-EarlierDeployment $guiBundle
+    $guiComparisonSettings = Join-Path $State 'native deployment comparison.json'
+    Invoke-Button (Get-NativeMenuAction 'Deployment settings' "Save settings$ellipsis")
+    $dialog = Wait-OwnedDialog 'Save deployment check settings'
+    Enter-OpenDialogPath $dialog $guiComparisonSettings
+    $null = Wait-Until 'save the settings with earlier evidence' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the settings include the earlier rollout ZIP' { Test-Path -LiteralPath $guiComparisonSettings }
+    $savedComparison = [IO.File]::ReadAllText($guiComparisonSettings) | ConvertFrom-Json
+    if ($savedComparison.schema_version -ne 2 -or $savedComparison.options.earlier_evidence -cne 'native rollout.zip') {
+        throw 'The native settings should record the earlier ZIP relative to their directory'
+    }
+    $savedCompareArgs = @('check-sftp-deployments','--settings',$guiComparisonSettings) + $argsForGroup
+    $sameLive = & $Cli --pid $app.Id @savedCompareArgs --require-no-regressions | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or !$sameLive.ok -or $sameLive.result.status -cne 'exceeded' -or
         $sameLive.result.comparison.regression_gate.status -cne 'passed' -or
         $sameLive.result.comparison.regression_gate.verified_pairs -ne 2 -or
         @($sameLive.result.targets | Where-Object report_path).Count -or $sameLive.result.evidence_bundle) {
         throw 'A complete live gate should exit 0 on unchanged policy outcomes and keep transient paths private'
     }
-    $infoLive = & $Cli --pid $app.Id @settingsArgs --compare-with $guiBundle | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 2 -or !$infoLive.ok -or $infoLive.result.comparison.regression_gate.status -cne 'passed') {
-        throw 'An informational live comparison should preserve the batch policy exit code'
+    $infoLive = & $Cli --pid $app.Id @savedCompareArgs --compare-with $copiedBundle | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$infoLive.ok -or $infoLive.result.comparison.regression_gate.status -cne 'inconclusive' -or
+        $infoLive.result.comparison.regression_gate.unresolved_entries -ne 1) {
+        throw 'An explicit earlier ZIP should override the saved path while preserving the informational exit code'
     }
-    Invoke-Button (Get-NativeMenuAction 'Evidence output' 'Clear earlier deployment ZIP')
+    $singleWithEarlier = & $Cli --pid $app.Id check-sftp-deployment --settings $guiComparisonSettings --current-pane $west | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $singleWithEarlier.ok -or $singleWithEarlier.error -cnotlike '*Use check-sftp-deployments*') {
+        throw 'The single deployment command should reject settings whose comparison it cannot apply'
+    }
+    $cliComparisonSettings = Join-Path $State 'scripted deployment comparison.json'
+    $saveGateArgs = @('save-sftp-deployment-settings','--reference-file',$baseline,'--policy',$policy,
+        '--current-root','/deployment','--timeout','15','--compare-with',$guiBundle,'--output-file',$cliComparisonSettings)
+    $savedFromCli = & $Cli @saveGateArgs | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $savedFromCli.file -cne $cliComparisonSettings) {
+        throw 'The CLI could not save deployment settings with earlier evidence'
+    }
+    Invoke-Button (Get-NativeMenuAction 'Deployment settings' "Load settings$ellipsis")
+    $dialog = Wait-OwnedDialog 'Open deployment check settings'
+    Enter-OpenDialogPath $dialog $cliSettings
+    $null = Wait-Until 'load the original settings without earlier evidence' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'loading plain settings clears the previous earlier ZIP' {
+        (Find-Element 'Settings loaded. Review the hosts and inputs before running.') -and
+            !(Find-Element "Earlier run  $guiBundle")
+    }
     Invoke-Button (Get-NativeMenuAction 'Evidence output' 'Clear evidence destination')
     $null = Wait-Until 'the next run has no evidence destination' {
         Find-Element 'Optional evidence destination' -Visible
@@ -411,7 +442,11 @@ try {
         ((Get-NativeTextLabels) -like 'Opening the earlier deployment evidence*') -and
             !(Find-Element 'Review deployment comparison' $button)
     }
-    Choose-EarlierDeployment $guiBundle
+    Invoke-Button (Get-NativeMenuAction 'Deployment settings' "Load settings$ellipsis")
+    $dialog = Wait-OwnedDialog 'Open deployment check settings'
+    Enter-OpenDialogPath $dialog $cliComparisonSettings
+    $null = Wait-Until 'load the live comparison settings saved by the CLI' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the restored review shows the valid earlier evidence' { Find-Element "Earlier run  $guiBundle" }
     Invoke-Button (Wait-Until 'check the latest roster against the earlier run' {
         $run = Find-Element 'Run deployment check' $button -Visible
         if ($run -and $run.Current.IsEnabled) { $run }
@@ -464,9 +499,9 @@ try {
     }
 
     $afterBundle = Join-Path $State 'later deployment.zip'
-    $afterArgs = @('check-sftp-deployments','--settings',$cliSettings,'--window',$owner,
+    $afterArgs = @('check-sftp-deployments','--settings',$cliComparisonSettings,'--window',$owner,
         '--tab',"$($again.tab_id)",'--evidence-bundle',$afterBundle)
-    $after = & $Cli --pid $app.Id @afterArgs --compare-with $guiBundle --require-no-regressions | ConvertFrom-Json
+    $after = & $Cli --pid $app.Id @afterArgs --require-no-regressions | ConvertFrom-Json
     if ($LASTEXITCODE -ne 2 -or !$after.ok -or ($after.result.targets.check.status -join ',') -cne 'exceeded,passed' -or
         $after.result.evidence_bundle -cne $afterBundle -or
         $after.result.comparison.regression_gate.status -cne 'regressed' -or

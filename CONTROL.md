@@ -1430,7 +1430,9 @@ w11term-cli save-sftp-deployment-settings --reference-file .\known-good.w11folde
 w11term-cli --pid 12345 check-sftp-deployments --settings .\rollout-settings.json --window 1 --tab 9 --report-directory .\rollout-evidence
 ```
 
-The versioned JSON file resolves relative baseline and policy paths from its own directory. The writer uses relative paths for inputs under that directory and keeps other inputs absolute. Use the SSH group review's **Deployment settings** menu to load or save the same format. Loading fills the review for the currently selected hosts. Choose **Run deployment check** to start.
+The versioned JSON file resolves relative baseline, policy, and earlier evidence paths from its own directory. The writer uses relative paths for inputs under that directory and keeps other inputs absolute. Use the SSH group review's **Deployment settings** menu to load or save the same format. Loading fills the review for the currently selected hosts. Choose **Run deployment check** to start.
+
+Select an earlier ZIP before **Save settings…**, or pass `--compare-with EARLIER_ZIP` to `save-sftp-deployment-settings`. The writer uses settings version 2 when an earlier ZIP is selected and version 1 for plain checks. Use `check-sftp-deployments` to run settings that include earlier evidence, even for one pane. `--compare-with` on the check replaces the saved ZIP for that invocation. Add `--require-no-regressions` when the comparison should determine the exit code. The saved settings retain paths to the inputs. Keep the referenced files with the settings file when moving a review that uses relative paths.
 
 ### Share deployment batch evidence
 
@@ -1458,7 +1460,7 @@ Run the same comparison from a script in one command.
 w11term-cli --pid PID check-sftp-deployments --settings .\fleet.json --window WINDOW --tab TAB --compare-with .\before.zip --require-no-regressions --evidence-bundle .\after.zip
 ```
 
-Both the roster and explicit `--current-pane` selectors support `--compare-with EARLIER_ZIP`. The CLI verifies the earlier ZIP before requesting the live scan. The reply includes the current policy status in `result.status` and the full comparison in `result.comparison`. If current evidence could not be packaged or verified, the reply includes `result.comparison_error` and the command exits 1. ZIP and folder output remain optional.
+Both the roster and explicit `--current-pane` selectors support `--compare-with EARLIER_ZIP` or an earlier ZIP loaded through `--settings`. The CLI verifies the earlier ZIP before requesting the live scan. The reply includes the current policy status in `result.status` and the full comparison in `result.comparison`. If current evidence could not be packaged or verified, the reply includes `result.comparison_error` and the command exits 1. ZIP and folder output remain optional.
 
 `--require-no-regressions` bases the process exit on the regression gate. Exit 0 requires complete paired evidence and no newly exceeded policy, exit 2 indicates a verified regression, and exit 1 indicates inconclusive or failed verification. A violation present in both runs still appears in the current policy outcome. With `--compare-with` alone, a completed comparison uses the current policy's usual exit code.
 
