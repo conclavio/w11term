@@ -1105,6 +1105,35 @@ try {
             (Get-NativeExpanderElement 'Before preflight  Ready') -and
             (Get-NativeExpanderElement 'After preflight  Needs attention')
     }
+    $saveReviewScroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until 'the verified comparison can be saved as Markdown' {
+        $save = Find-Element "Save comparison as Markdown$ellipsis" $button
+        if ($save -and !$save.Current.IsOffscreen) { return $save }
+        Move-NativeControlIntoView $save $saveReviewScroll
+    })
+    $dialog = Wait-OwnedDialog 'Save deployment settings comparison'
+    $reviewMarkdown = Join-Path $State 'deployment settings review.md'
+    Enter-OpenDialogPath $dialog $reviewMarkdown
+    $null = Wait-Until 'save the package comparison Markdown' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the comparison reports its saved Markdown location' {
+        (Test-Path -LiteralPath $reviewMarkdown) -and (Find-Element "Saved Markdown comparison  $reviewMarkdown")
+    }
+    $cliMarkdown = Join-Path $State 'deployment settings CLI review.md'
+    $markdownReceipt = & $Cli compare-sftp-deployment-settings-packages $portableSettings $candidatePackage --format markdown --output-file $cliMarkdown | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$markdownReceipt.ok -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($reviewMarkdown)) -cne
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($cliMarkdown))) {
+        throw 'Diagnostics and CLI should export the same complete verified report'
+    }
+    $markdownText = [IO.File]::ReadAllText($reviewMarkdown)
+    if (!$markdownText.Contains('artifact-13[candidate].txt') -or
+        !$markdownText.Contains('version-proof-13.txt') -or
+        !$markdownText.Contains($digestChange.sha256_change.before) -or
+        !$markdownText.Contains($digestChange.sha256_change.after) -or
+        !$markdownText.Contains('**Needs attention**') -or
+        $markdownText.Contains($State)) {
+        throw 'The exported review should include all findings without local package directories'
+    }
     $baselineChanges = 'Baseline inventory changes'
     Set-NativeExpansion $baselineChanges $true
     $baselinePathFilter = 'Filter baseline paths'

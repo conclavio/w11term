@@ -1456,6 +1456,7 @@ In the deployment review, **Deployment settings → Restore package from Diagnos
 w11term-cli bundle-sftp-deployment-settings .\rollout-settings.json --output-file .\fleet.w11rollout
 w11term-cli inspect-sftp-deployment-settings-package .\fleet.w11rollout
 w11term-cli compare-sftp-deployment-settings-packages .\fleet.w11rollout .\candidate.w11rollout
+w11term-cli compare-sftp-deployment-settings-packages .\fleet.w11rollout .\candidate.w11rollout --format markdown --output-file .\review.md
 w11term-cli unpack-sftp-deployment-settings .\fleet.w11rollout --output-directory .\restored-fleet
 w11term-cli verify-sftp-deployment-settings .\restored-fleet\deployment-settings.json
 ```
@@ -1478,6 +1479,16 @@ When the baseline archives differ, expand **Baseline inventory changes** to revi
 
 Use **Filter paths** for a case-insensitive literal search across all changed relative paths. Combine it with a change type, such as **SHA-256 changed** for differing recorded hashes or **SHA-256 coverage** for hashes added or removed from an existing path.
 Select a path to see the recorded type, byte size, modification time in the Windows client's time zone, and SHA-256 for each package. **Back to baseline paths** returns to the same filter and page.
+
+Choose **Save comparison as Markdown…** in Diagnostics to share the verified inputs, preflight findings, policy criteria changes, and all recorded path changes. The report uses package file names and payload digests to identify its inputs. File modification times use the Windows client's time zone.
+
+On the CLI, add `--format markdown` to print the report. Add `--output-file` to write it to a new file and return a JSON receipt. The default comparison still returns JSON. Either format exits with 0 for matching package inputs, 2 for changed inputs, and 1 if verification or export fails.
+
+```powershell
+w11term-cli compare-sftp-deployment-settings-packages .\fleet.w11rollout .\candidate.w11rollout --format markdown --output-file .\review.md
+```
+
+Omit `--output-file` to print Markdown to stdout. The default output is JSON. Markdown uses the same exit codes, and saving a report requires a new destination file.
 
 ### Share deployment batch evidence
 

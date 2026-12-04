@@ -5,6 +5,7 @@ use serde::Serialize;
 use std::path::Path;
 
 mod baseline;
+mod markdown;
 mod policy;
 pub use baseline::{
     BaselineChanges, PathChange as BaselinePathChange, Sha256Change as BaselineSha256Change,

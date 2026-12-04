@@ -38,8 +38,10 @@ pub(super) const INSPECT_SETTINGS_BUNDLE_VERB: &str = "inspect-sftp-deployment-s
 pub(super) const INSPECT_SETTINGS_BUNDLE_HELP: &str =
     "w11term-cli inspect-sftp-deployment-settings-package BUNDLE";
 pub(super) const COMPARE_SETTINGS_BUNDLES_VERB: &str = "compare-sftp-deployment-settings-packages";
-pub(super) const COMPARE_SETTINGS_BUNDLES_HELP: &str =
-    "w11term-cli compare-sftp-deployment-settings-packages BEFORE AFTER";
+pub(super) const COMPARE_SETTINGS_BUNDLES_HELP: &str = concat!(
+    "w11term-cli compare-sftp-deployment-settings-packages BEFORE AFTER ",
+    "[--format json | --format markdown [--output-file PATH]]"
+);
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] save-sftp-folder-reference --pane ID --root REMOTE --output-file PATH ",
     "[--connection-generation N] [--verify-sha256 RELATIVE]... [--timeout SECONDS]\n",
@@ -349,20 +351,47 @@ pub(super) fn compare_settings_bundles(
     args: &[String],
     stdout: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let [before, after] = args else {
+    let [before, after, options @ ..] = args else {
         bail!("{COMPARE_SETTINGS_BUNDLES_HELP}");
     };
-    let comparison = deployment_settings_bundle::compare(
-        &path::absolute(before)?,
-        &path::absolute(after)?,
-        &TransferCancel::default(),
-    )?;
+    let mut format = None;
+    let mut output = None;
+    for option in options.chunks(2) {
+        match option {
+            [flag, value] if flag == "--format" && format.is_none() => {
+                format = Some(value.as_str());
+            }
+            [flag, value] if flag == "--output-file" && output.is_none() && !value.is_empty() => {
+                output = Some(value.as_str());
+            }
+            _ => bail!("{COMPARE_SETTINGS_BUNDLES_HELP}"),
+        }
+    }
+    let markdown = match format {
+        None | Some("json") => false,
+        Some("markdown") => true,
+        Some(_) => bail!("--format requires json or markdown"),
+    };
+    ensure!(
+        markdown || output.is_none(),
+        "--output-file requires Markdown output"
+    );
+    let before = path::absolute(before)?;
+    let after = path::absolute(after)?;
+    let cancel = TransferCancel::default();
+    let comparison = deployment_settings_bundle::compare(&before, &after, &cancel)?;
     let exit = if comparison.identical {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(2)
     };
-    super::offline::write_reply(stdout, comparison)?;
+    if markdown {
+        super::offline::write_report(stdout, output, |file| {
+            comparison.write_markdown(file, [&before, &after], &cancel)
+        })?;
+    } else {
+        super::offline::write_reply(stdout, comparison)?;
+    }
     Ok(exit)
 }
 

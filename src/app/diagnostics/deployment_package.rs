@@ -11,6 +11,7 @@ use w11term::sftp::{
 type ResultView = Result<Opened, String>;
 
 mod baseline_filter;
+mod export;
 
 #[derive(Clone)]
 pub(super) enum Input {
@@ -29,7 +30,7 @@ impl Input {
     fn open(&self, cancel: &TransferCancel) -> anyhow::Result<Opened> {
         match self {
             Self::Package(path) => Ok(Opened::Package(Box::new(inspect(path, cancel)?))),
-            Self::Pair([before, after]) => Ok(Opened::Comparison(Box::new(compare(
+            Self::Pair([before, after]) => Ok(Opened::Comparison(Arc::new(compare(
                 before, after, cancel,
             )?))),
         }
@@ -48,7 +49,7 @@ impl Input {
 
 pub enum Opened {
     Package(Box<Inspection>),
-    Comparison(Box<Comparison>),
+    Comparison(Arc<Comparison>),
 }
 
 #[derive(Default)]
@@ -61,6 +62,7 @@ pub(super) enum State {
         result: ResultView,
         policy: Details,
         baseline: baseline_filter::Browser,
+        export: export::State,
     },
 }
 
@@ -81,6 +83,8 @@ pub enum Action {
     Expand(Section, bool),
     Page(Section, usize),
     BrowseBaseline(baseline_filter::Action),
+    ExportMarkdown,
+    MarkdownExported(Arc<()>, Result<Option<PathBuf>, String>),
     Close,
 }
 
@@ -139,6 +143,7 @@ impl State {
                 result,
                 policy,
                 baseline,
+                export,
             } => {
                 let details = match result {
                     Ok(Opened::Package(inspection)) => StackPanel::new().spacing(4.0).children((
@@ -155,7 +160,10 @@ impl State {
                         host_groups::verification_details(&inspection.check),
                     )),
                     Ok(Opened::Comparison(comparison)) => {
-                        comparison_details(comparison, *policy, baseline, ctx)
+                        StackPanel::new().spacing(4.0).children((
+                            export.view(ctx),
+                            comparison_details(comparison, *policy, baseline, ctx),
+                        ))
                     }
                     Err(error) => StackPanel::new().spacing(4.0).children((
                         text(match input {
@@ -701,6 +709,23 @@ impl TerminalApp {
                     baseline.update(changes, action);
                 }
             }
+            Action::ExportMarkdown => {
+                if let State::Open {
+                    input: Input::Pair(paths),
+                    result: Ok(Opened::Comparison(comparison)),
+                    export,
+                    ..
+                } = &mut self.diagnostics_recent.deployment_package
+                {
+                    export.start(paths, comparison, ctx);
+                }
+            }
+            Action::MarkdownExported(ticket, result) => {
+                if let State::Open { export, .. } = &mut self.diagnostics_recent.deployment_package
+                {
+                    export.complete(&ticket, result);
+                }
+            }
             Action::Ready(ticket, result) => {
                 let State::Loading(job) = &self.diagnostics_recent.deployment_package else {
                     return;
@@ -745,6 +770,7 @@ impl TerminalApp {
                     result,
                     policy: Details::default(),
                     baseline: baseline_filter::Browser::default(),
+                    export: export::State::default(),
                 };
             }
         }

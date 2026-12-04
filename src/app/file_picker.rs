@@ -44,6 +44,7 @@ pub(super) enum Purpose {
     DeploymentSettingsPackage {
         save: bool,
     },
+    SaveDeploymentSettingsComparison,
     FileComparisonArchive {
         save: bool,
     },
@@ -1361,6 +1362,19 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 } else {
                     options |= FOS_FILEMUSTEXIST;
                 }
+                None
+            }
+            Purpose::SaveDeploymentSettingsComparison => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                dialog.SetTitle(w!("Save deployment settings comparison"))?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("Markdown report (*.md)"),
+                    pszSpec: w!("*.md"),
+                }])?;
+                dialog.SetDefaultExtension(w!("md"))?;
+                dialog.SetFileName(w!("deployment-settings-comparison.md"))?;
+                options &= !FOS_OVERWRITEPROMPT;
+                options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE | FOS_DONTADDTORECENT;
                 None
             }
             purpose @ (Purpose::OpenFolderComparisonReport

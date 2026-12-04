@@ -116,6 +116,15 @@ fn compare(before: &Path, after: &Path) -> Output {
         .unwrap()
 }
 
+fn compare_markdown(before: &Path, after: &Path) -> Command {
+    let mut command = cli("compare-sftp-deployment-settings-packages");
+    command
+        .arg(before)
+        .arg(after)
+        .args(["--format", "markdown"]);
+    command
+}
+
 fn failure(output: Output, expected: &str) {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
@@ -285,6 +294,16 @@ fn rejects_a_modified_payload_with_a_valid_zip_crc_and_protects_existing_destina
     );
     failure(compare(&path, &modified), "Verifying the after package");
     failure(compare(&modified, &path), "Verifying the before package");
+    let rejected_report = local.path().join("rejected.md");
+    failure(
+        compare_markdown(&path, &modified)
+            .arg("--output-file")
+            .arg(&rejected_report)
+            .output()
+            .unwrap(),
+        "Verifying the after package",
+    );
+    assert!(!rejected_report.exists());
     for command in ["check-sftp-deployment", "check-sftp-deployments"] {
         let output = Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
             .args(["--pid", "4294967295", command, "--settings-package"])
@@ -373,6 +392,12 @@ fn compares_verified_package_settings_and_separates_policy_formatting_from_crite
     settings.save(&after_settings).unwrap();
     success(bundle(&after_settings, &after));
     let changes = reply(compare(&before, &after), 2);
+    let explicit_json = cli("compare-sftp-deployment-settings-packages")
+        .args([&before, &after])
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(reply(explicit_json, 2), changes);
     assert_eq!(changes["identical"], false);
     assert_eq!(
         changes["changes"],
@@ -395,6 +420,26 @@ fn compares_verified_package_settings_and_separates_policy_formatting_from_crite
         reply(compare(&after, &before), 2)["changes"]["earlier_evidence"],
         "removed"
     );
+    let markdown = compare_markdown(&before, &after).output().unwrap();
+    assert_eq!(markdown.status.code(), Some(2));
+    let markdown = String::from_utf8(markdown.stdout).unwrap();
+    for line in [
+        "# Deployment settings comparison",
+        "- Preflight: **Ready**",
+        "- Preflight: **Needs attention**",
+        "- Maximum changed paths: 0 → 2",
+        "- Earlier evidence: Added",
+        "No recorded path or SHA-256 changes.",
+    ] {
+        assert!(markdown.contains(line), "Missing {line}");
+    }
+    assert!(!markdown.contains(&local.path().to_string_lossy().to_string()));
+
+    let identical = compare_markdown(&before, &before).output().unwrap();
+    assert!(identical.status.success());
+    let identical = String::from_utf8(identical.stdout).unwrap();
+    assert!(identical.contains("Package inputs match."));
+    assert!(identical.contains("Baseline archives match."));
 }
 
 #[test]
@@ -515,4 +560,38 @@ fn compares_baseline_inventory_rows_and_recorded_hashes_offline() {
     assert!(paths[5].get("sha256_change").is_none());
     assert_eq!(paths[6]["entry_change"], "Type");
     assert_eq!(paths[7]["entry_change"], "Unknown");
+
+    let report_file = local.path().join("deployment review.md");
+    let receipt = reply(
+        compare_markdown(&before, &after)
+            .arg("--output-file")
+            .arg(&report_file)
+            .output()
+            .unwrap(),
+        2,
+    );
+    assert_eq!(receipt["path"], report_file.to_string_lossy().as_ref());
+    let report = fs::read_to_string(&report_file).unwrap();
+    for line in [
+        "- ` added ` · Added",
+        "  - Before: Path absent",
+        "- ` contents ` · SHA-256 changed",
+        "- ` removed ` · Removed",
+        "  - After: Path absent",
+        "- ` uncertain ` · Needs inspection",
+    ] {
+        assert!(report.contains(line), "Missing {line}");
+    }
+    for digit in ['1', '3', '5', '6', '7'] {
+        assert!(report.contains(&digit.to_string().repeat(64)));
+    }
+    failure(
+        compare_markdown(&after, &before)
+            .arg("--output-file")
+            .arg(&report_file)
+            .output()
+            .unwrap(),
+        "Saving",
+    );
+    assert_eq!(fs::read_to_string(&report_file).unwrap(), report);
 }
