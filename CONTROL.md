@@ -1448,13 +1448,17 @@ Package deployment settings and the exact baseline, policy, and optional earlier
 
 In the Windows review, choose **Deployment settings → Save settings package…** to bundle the current inputs. Choose **Restore settings package…**, then select the package and a parent folder. For example, `fleet.w11rollout` creates a new `fleet-settings` folder. The review loads those inputs, shows the local verification result, and waits for you to start the deployment check. The selected roster and evidence output stay available.
 
+Diagnostics remembers packages after a successful save, restore, or inspection. Open one from **Open saved diagnostic**, **Find saved diagnostic**, or the recent files list to verify its inputs and review the folder and timeout. Inspection uses temporary storage. Use `list-saved-diagnostics --kind deployment-settings-package` to list them or `open-diagnostic --window ID --kind deployment-settings-package --file BUNDLE` to open one from a script. The control reply includes `ready`.
+
 ```powershell
 w11term-cli bundle-sftp-deployment-settings .\rollout-settings.json --output-file .\fleet.w11rollout
+w11term-cli inspect-sftp-deployment-settings-package .\fleet.w11rollout
 w11term-cli unpack-sftp-deployment-settings .\fleet.w11rollout --output-directory .\restored-fleet
 w11term-cli verify-sftp-deployment-settings .\restored-fleet\deployment-settings.json
 ```
 
 The package keeps the remote folder and timeout. Its versioned ZIP uses fixed input names and a manifest with byte counts and SHA-256 digests. You can share settings with preflight findings, which appear in the review and in the CLI's `result.check`. Invalid input files, changed pins, and failed checksum checks stop publication. Reopen the restored JSON from **Deployment settings → Load settings…** or pass it to `check-sftp-deployments --settings`.
+The inspection command exits with 0 for ready inputs, 2 for a verified package with preflight findings, and 1 if verification fails.
 
 ### Share deployment batch evidence
 

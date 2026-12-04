@@ -33,6 +33,9 @@ pub(super) const BUNDLE_SETTINGS_HELP: &str =
 pub(super) const UNPACK_SETTINGS_VERB: &str = "unpack-sftp-deployment-settings";
 pub(super) const UNPACK_SETTINGS_HELP: &str =
     "w11term-cli unpack-sftp-deployment-settings BUNDLE --output-directory DIRECTORY";
+pub(super) const INSPECT_SETTINGS_BUNDLE_VERB: &str = "inspect-sftp-deployment-settings-package";
+pub(super) const INSPECT_SETTINGS_BUNDLE_HELP: &str =
+    "w11term-cli inspect-sftp-deployment-settings-package BUNDLE";
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] save-sftp-folder-reference --pane ID --root REMOTE --output-file PATH ",
     "[--connection-generation N] [--verify-sha256 RELATIVE]... [--timeout SECONDS]\n",
@@ -308,6 +311,21 @@ pub(super) fn unpack_settings(args: &[String], stdout: &mut dyn Write) -> Result
         &TransferCancel::default(),
     )?;
     super::offline::write_reply(stdout, restored)
+}
+
+pub(super) fn inspect_settings_bundle(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
+    let [bundle] = args else {
+        bail!("{INSPECT_SETTINGS_BUNDLE_HELP}");
+    };
+    let inspection =
+        deployment_settings_bundle::inspect(&path::absolute(bundle)?, &TransferCancel::default())?;
+    let exit = if inspection.check.ready {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    };
+    super::offline::write_reply(stdout, inspection)?;
+    Ok(exit)
 }
 
 fn check_settings(

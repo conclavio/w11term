@@ -83,6 +83,15 @@ fn unpack(bundle: &Path, destination: &Path) -> Output {
         .unwrap()
 }
 
+fn inspect(bundle: &Path, temporary: &Path) -> Output {
+    cli("inspect-sftp-deployment-settings-package")
+        .arg(bundle)
+        .env("TEMP", temporary)
+        .env("TMP", temporary)
+        .output()
+        .unwrap()
+}
+
 fn success(output: Output) -> Value {
     assert!(output.status.success(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
@@ -138,6 +147,16 @@ fn restores_exact_inputs_with_a_pin_after_the_source_folder_is_gone() {
     assert!(!rejected.exists());
     source.close().unwrap();
 
+    let temporary = tempfile::tempdir_in(local.path()).unwrap();
+    let inspected = inspect(&path, temporary.path());
+    assert_eq!(inspected.status.code(), Some(2), "{inspected:?}");
+    let reply: Value = serde_json::from_slice(&inspected.stdout).unwrap();
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["result"]["current_root"], "/deployment");
+    assert_eq!(reply["result"]["timeout_seconds"], 41);
+    assert_eq!(reply["result"]["check"], packed["check"]);
+    assert_eq!(fs::read_dir(temporary.path()).unwrap().count(), 0);
+
     let destination = local.path().join("different install");
     let restored = success(unpack(&path, &destination));
     let settings_path = destination.join("deployment-settings.json");
@@ -183,6 +202,11 @@ fn rejects_a_modified_payload_with_a_valid_zip_crc_and_protects_existing_destina
     settings.save(&source).unwrap();
     let path = local.path().join("plain.w11rollout");
     assert_eq!(success(bundle(&source, &path))["check"]["ready"], true);
+    let temporary = tempfile::tempdir_in(local.path()).unwrap();
+    let inspected = success(inspect(&path, temporary.path()));
+    assert_eq!(inspected["check"]["ready"], true);
+    assert!(inspected["check"]["earlier_comparison"].is_null());
+    assert_eq!(fs::read_dir(temporary.path()).unwrap().count(), 0);
     let plain = local.path().join("plain restored");
     assert_eq!(success(unpack(&path, &plain))["check"]["ready"], true);
     assert!(
@@ -220,6 +244,11 @@ fn rejects_a_modified_payload_with_a_valid_zip_crc_and_protects_existing_destina
         }
     }
     output.finish().unwrap();
+    failure(
+        inspect(&modified, temporary.path()),
+        "SHA-256 differs for policy.json",
+    );
+    assert_eq!(fs::read_dir(temporary.path()).unwrap().count(), 0);
     let rejected = local.path().join("rejected");
     failure(
         unpack(&modified, &rejected),

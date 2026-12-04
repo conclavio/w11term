@@ -404,6 +404,11 @@ try {
     $null = Wait-Until 'verified package is available' {
         (Test-Path -LiteralPath $portableSettings) -and (Get-NativeExpanderElement 'Settings package saved')
     }
+    $packageEntry = Wait-Until 'saving the package records it in Diagnostics' {
+        $packages = & $Cli list-saved-diagnostics --kind deployment-settings-package | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or !$packages.ok) { throw 'Could not read deployment settings packages' }
+        $packages.result.entries | Where-Object { [FixtureDialog]::SameFile($portableSettings, $_.paths[0]) }
+    }
     $restoreParent = Join-Path $env:W11TERM_SFTP_PICKER_SMOKE_DIR 'imported settings'
     $null = [IO.Directory]::CreateDirectory($restoreParent)
     $restoredFolder = Join-Path $restoreParent 'portable fleet-settings'
@@ -956,6 +961,38 @@ try {
     }
     Invoke-Button (Find-Element 'Close deployment comparison' $button -Visible)
     Run-PaletteAfterDialog 'Diagnostics overview'
+    Run-PaletteAfterDialog "Find saved diagnostic$ellipsis"
+    $packageName = [IO.Path]::GetFileName($portableSettings)
+    $searchSaved = Wait-PickerEditor 'Search saved diagnostics' 'find the saved deployment package'
+    $searchSaved.GetCurrentPattern($valuePattern).SetValue('^portable\ fleet.w11rollout$')
+    Invoke-Button (Wait-Until 'the saved package appears in Diagnostics search' {
+        Find-Element "$packageName    Deployment settings package${dot}Recent${dot}$($packageEntry.paths[0])" $button
+    })
+    $closePackage = 'Close deployment settings package'
+    $null = Wait-Until 'preview checks the package without a deployment review' {
+        (Find-Element 'Package inputs verified') -and (Find-Element 'Remote folder  /deployment') -and
+            (Find-Element 'Eligible earlier reports  2') -and (Find-Element $closePackage $button)
+    }
+    Invoke-Button (Find-Element $closePackage $button -Visible)
+    $foregroundBeforeOpen = [FixtureMessages]::GetForegroundWindow()
+    $settingsReceipt = Control @('open-diagnostic','--window',$owner,'--kind','deployment-settings-package','--file',$portableSettings)
+    if ($settingsReceipt.kind -cne 'deployment-settings-package' -or $settingsReceipt.comparison -or
+        !$settingsReceipt.ready -or $settingsReceipt.window_id -ne $owner -or
+        [FixtureMessages]::GetForegroundWindow() -ne $foregroundBeforeOpen) {
+        throw 'Opening the package from the control pipe should verify it without taking focus'
+    }
+    Invoke-Button (Wait-Until 'close the control-opened package' { Find-Element $closePackage $button -Visible })
+    $brokenPackage = Join-Path $State 'invalid inputs.w11rollout'
+    [IO.File]::WriteAllText($brokenPackage, 'not a ZIP')
+    $failedPreview = & $Cli --pid $app.Id open-diagnostic --window $owner --kind deployment-settings-package --file $brokenPackage | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $failedPreview.ok -or $failedPreview.error -cnotlike '*Reading the deployment settings bundle ZIP*') {
+        throw 'The control response should report the package verification error'
+    }
+    $packages = & $Cli list-saved-diagnostics --kind deployment-settings-package | ConvertFrom-Json
+    if (!$packages.ok -or ($packages.result.entries | Where-Object { [FixtureDialog]::SameFile($brokenPackage, $_.paths[0]) })) {
+        throw 'An unreadable package must be omitted from Diagnostics'
+    }
+    Invoke-Button (Wait-Until 'close the package verification error' { Find-Element $closePackage $button -Visible })
     $foregroundBeforeOpen = [FixtureMessages]::GetForegroundWindow()
     $receipt = Control @('open-diagnostic','--window',$owner,'--kind','deployment-comparison-bundle','--file',$portablePair)
     if ($receipt.kind -cne 'deployment-comparison-bundle' -or !$receipt.comparison -or $receipt.window_id -ne $owner -or

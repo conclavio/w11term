@@ -94,6 +94,19 @@ pub struct Restored {
     pub options: DeploymentCheckSettings,
 }
 
+#[derive(Serialize)]
+pub struct Inspection {
+    pub current_root: String,
+    pub timeout_seconds: u64,
+    pub check: DeploymentSettingsVerification,
+}
+
+struct Verified {
+    stage: tempfile::TempDir,
+    manifest: Manifest,
+    check: DeploymentSettingsVerification,
+}
+
 fn active(cancel: &TransferCancel) -> Result<()> {
     ensure!(
         !cancel.is_cancelled(),
@@ -215,9 +228,23 @@ fn write_bundle(
     Ok(())
 }
 
-/// Verify a portable bundle before publishing a fresh folder of ready-to-load local inputs.
-pub fn unpack(bundle: &Path, destination: &Path, cancel: &TransferCancel) -> Result<Restored> {
-    let parent = diagnostic_destination(destination, "deployment settings folder")?;
+/// Verify the package and its inputs using temporary storage.
+pub fn inspect(bundle: &Path, cancel: &TransferCancel) -> Result<Inspection> {
+    let Verified {
+        manifest, check, ..
+    } = verify_archive(bundle, None, cancel)?;
+    Ok(Inspection {
+        current_root: manifest.current_root,
+        timeout_seconds: manifest.timeout_seconds,
+        check,
+    })
+}
+
+fn verify_archive(
+    bundle: &Path,
+    parent: Option<&Path>,
+    cancel: &TransferCancel,
+) -> Result<Verified> {
     active(cancel)?;
     let (file, bytes) = open_file(bundle)?;
     ensure!(
@@ -244,9 +271,12 @@ pub fn unpack(bundle: &Path, destination: &Path, cancel: &TransferCancel) -> Res
         "Members differ from the deployment settings bundle manifest"
     );
 
-    let stage = tempfile::Builder::new()
-        .prefix(STAGING_PREFIX)
-        .tempdir_in(parent)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(STAGING_PREFIX);
+    let stage = match parent {
+        Some(parent) => builder.tempdir_in(parent)?,
+        None => builder.tempdir()?,
+    };
     let directory = stage.path();
     let settings = manifest.settings(directory);
     settings.validate()?;
@@ -260,9 +290,28 @@ pub fn unpack(bundle: &Path, destination: &Path, cancel: &TransferCancel) -> Res
         let found = copy_hashed(input, &mut output, payload.bytes, limit, cancel)
             .with_context(|| format!("Restoring {name}"))?;
         ensure!(found == payload.sha256, "SHA-256 differs for {name}");
-        output.sync_all()?;
+        if parent.is_some() {
+            output.sync_all()?;
+        }
     }
     let check = settings.verify(cancel)?;
+    Ok(Verified {
+        stage,
+        manifest,
+        check,
+    })
+}
+
+/// Verify a portable bundle before publishing a fresh folder of ready-to-load local inputs.
+pub fn unpack(bundle: &Path, destination: &Path, cancel: &TransferCancel) -> Result<Restored> {
+    let parent = diagnostic_destination(destination, "deployment settings folder")?;
+    let Verified {
+        stage,
+        manifest,
+        check,
+    } = verify_archive(bundle, Some(parent), cancel)?;
+    let directory = stage.path();
+    let settings = manifest.settings(directory);
     settings.write_file(
         &directory.join(SETTINGS),
         directory,

@@ -45,6 +45,7 @@ pub enum Kind {
     SyscallTrace,
     DeploymentEvidence,
     DeploymentComparisonBundle,
+    DeploymentSettingsPackage,
 }
 
 impl Kind {
@@ -53,6 +54,7 @@ impl Kind {
             self,
             Self::TriageComparisonBundle
                 | Self::DeploymentComparisonBundle
+                | Self::DeploymentSettingsPackage
                 | Self::HealthComparison
                 | Self::HealthHistoryComparison
                 | Self::HealthProcessMemoryComparison

@@ -22,6 +22,7 @@ mod completion;
 mod connection_notice;
 mod control_api;
 mod deployment;
+pub(super) use deployment::verification_details;
 mod disconnect;
 mod dispatch_policy;
 mod dispatch_settings;

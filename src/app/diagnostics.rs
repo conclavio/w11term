@@ -6,6 +6,7 @@ pub(super) use w11term::diagnostic_text::{safe_text, ssh_endpoint};
 use w11term::options::DiagnosticLaunch;
 use w11term::syscall_trace::{Trace, TraceInput};
 
+mod deployment_package;
 mod files;
 mod search;
 pub(super) use search::{HistorySearch, baseline_caption};
@@ -28,6 +29,7 @@ pub enum Action {
     ReopenComparison(Arc<SavedComparison>),
     ForgetComparison(Arc<SavedComparison>),
     Files(files::Action),
+    DeploymentPackage(deployment_package::Action),
 }
 
 pub enum RecentAction {
@@ -79,6 +81,7 @@ pub(super) struct Recent {
     catalog_error: Option<String>,
     file_picker: Option<Arc<()>>,
     bundle_job: Option<timeline_bundle_job::Job>,
+    deployment_package: deployment_package::State,
     file_menu: RefCell<Option<Menu>>,
 }
 
@@ -476,6 +479,7 @@ fn artifact_kind(artifact: &Artifact) -> &'static str {
         Kind::TriageComparisonBundle => "Linux triage comparison",
         Kind::DeploymentEvidence => "Deployment evidence",
         Kind::DeploymentComparisonBundle => "Deployment comparison bundle",
+        Kind::DeploymentSettingsPackage => "Deployment settings package",
         Kind::HealthSnapshot => "SSH Health snapshot",
         Kind::HealthComparison => "SSH Health comparison",
         Kind::HealthHistory => "SSH Health history",
@@ -679,6 +683,7 @@ impl TerminalApp {
             Kind::DeploymentEvidence | Kind::DeploymentComparisonBundle => {
                 self.saved_deployment_open_ticket()
             }
+            Kind::DeploymentSettingsPackage => self.diagnostics_recent.deployment_package.ticket(),
             Kind::HealthSnapshot
             | Kind::HealthComparison
             | Kind::HealthHistory
@@ -707,6 +712,7 @@ impl TerminalApp {
         if !self.diagnostics_open {
             self.diagnostics_recent.file_picker = None;
             self.diagnostics_recent.bundle_job = None;
+            self.close_deployment_package_preview();
         }
         self.triage.open = drawer == Some(Drawer::Triage);
         self.flame_graph.open = drawer == Some(Drawer::FlameGraph);
@@ -725,9 +731,11 @@ impl TerminalApp {
                 self.diagnostics_open = false;
                 self.diagnostics_recent.file_picker = None;
                 self.diagnostics_recent.bundle_job = None;
+                self.close_deployment_package_preview();
                 self.close_empty_diagnostics_window(ctx);
             }
             Action::Files(action) => self.diagnostic_files_action(action, ctx),
+            Action::DeploymentPackage(action) => self.deployment_package_action(action, ctx),
             Action::ReopenComparison(comparison) if self.diagnostics_open => {
                 self.reopen_diagnostic_comparison(&comparison, ctx);
             }
@@ -949,6 +957,7 @@ impl TerminalApp {
                 return;
             }
             Kind::DeploymentComparisonBundle
+            | Kind::DeploymentSettingsPackage
             | Kind::TriageComparisonBundle
             | Kind::HealthComparison
             | Kind::HealthHistoryComparison
@@ -1040,6 +1049,10 @@ impl TerminalApp {
                     DeploymentComparisonInput::Bundle(path.clone()),
                     ctx,
                 );
+                self.note_comparison_busy(started);
+            }
+            (Kind::DeploymentSettingsPackage, [path]) => {
+                let started = self.open_deployment_package_preview(path.clone(), ctx);
                 self.note_comparison_busy(started);
             }
             (Kind::HealthSnapshot, [path]) => self.open_saved_health_snapshot(path.clone(), ctx),
@@ -1378,6 +1391,7 @@ impl TerminalApp {
                             StackPanel::new().spacing(5.0).keyed_children(
                                 bundle_progress
                                     .into_iter()
+                                    .chain(history.deployment_package.view(ctx))
                                     .chain(status)
                                     .chain(baseline)
                                     .chain(activity)
@@ -1407,6 +1421,7 @@ impl TerminalApp {
                 Kind::TriageComparisonBundle => "Linux triage comparisons",
                 Kind::DeploymentEvidence => "Deployment evidence",
                 Kind::DeploymentComparisonBundle => "Deployment comparison bundles",
+                Kind::DeploymentSettingsPackage => "Deployment settings packages",
                 Kind::HealthSnapshot => "SSH Health snapshots",
                 Kind::HealthComparison => "SSH Health comparisons",
                 Kind::HealthHistory => "SSH Health histories",

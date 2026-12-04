@@ -15,6 +15,7 @@ use w11term::{
 mod evidence;
 mod findings;
 mod preflight;
+pub(in crate::app) use preflight::verification_details;
 
 pub(super) const MENU_LABEL: &str = "Check deployments…";
 const LOAD_SETTINGS: &str = "Load settings…";

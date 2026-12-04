@@ -59,6 +59,7 @@ fn artifact(paths: Vec<PathBuf>) -> Result<Artifact> {
                 Some("json") => health::saved_artifact_kind(path).unwrap_or(Kind::TriageReport),
                 Some("w11triage") => Kind::TriageComparisonBundle,
                 Some("w11deployment") => Kind::DeploymentComparisonBundle,
+                Some("w11rollout") => Kind::DeploymentSettingsPackage,
                 Some("zip") if w11term::sftp::deployment_evidence::has_format(path) => {
                     Kind::DeploymentEvidence
                 }
@@ -550,6 +551,7 @@ mod tests {
             ("triage.json", Kind::TriageReport),
             ("comparison.W11TRIAGE", Kind::TriageComparisonBundle),
             ("comparison.W11DEPLOYMENT", Kind::DeploymentComparisonBundle),
+            ("fleet.W11ROLLOUT", Kind::DeploymentSettingsPackage),
             ("network.PCAPNG", Kind::PacketCapture),
             ("network.cap", Kind::PacketCapture),
             ("trace.strace", Kind::SyscallTrace),

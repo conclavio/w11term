@@ -69,6 +69,7 @@ impl Operation {
                 (
                     restored.check,
                     Change::Restored {
+                        package: source,
                         path: restored.settings,
                         settings: Box::new(restored.options),
                     },
@@ -91,6 +92,7 @@ enum Change {
     None,
     Saved(PathBuf),
     Restored {
+        package: PathBuf,
         path: PathBuf,
         settings: Box<DeploymentCheckSettings>,
     },
@@ -274,27 +276,38 @@ fn start_operation(
     );
 }
 
-fn complete_operation(review: &mut Review, ticket: &Arc<()>, result: Result<Outcome, String>) {
+fn complete_operation(
+    review: &mut Review,
+    ticket: &Arc<()>,
+    result: Result<Outcome, String>,
+) -> Option<PathBuf> {
     let State::Running(job) = &review.preflight else {
-        return;
+        return None;
     };
     if !Arc::ptr_eq(&job.ticket, ticket) {
-        return;
+        return None;
     }
     if job.cancel.is_cancelled() && result.is_err() {
         review.preflight = State::Idle;
-        return;
+        return None;
     }
     let kind = job.kind;
+    let mut remembered = None;
     let result = result.map(|outcome| {
         match outcome.change {
             Change::None => {}
             Change::Saved(path) => {
                 review.feedback = Some(format!("Saved deployment package  {}", path.display()));
+                remembered = Some(path);
             }
-            Change::Restored { path, settings } => {
+            Change::Restored {
+                package,
+                path,
+                settings,
+            } => {
                 review.apply_picked(PickedInput::Loaded(*settings));
                 review.feedback = Some(format!("Restored deployment settings  {}", path.display()));
+                remembered = Some(package);
             }
         }
         outcome.check
@@ -304,9 +317,10 @@ fn complete_operation(review: &mut Review, ticket: &Arc<()>, result: Result<Outc
         expanded: kind != Kind::Verify && result.is_err(),
         result,
     };
+    remembered
 }
 
-fn verification_details(report: &DeploymentSettingsVerification) -> View {
+pub(in crate::app) fn verification_details(report: &DeploymentSettingsVerification) -> View {
     let baseline = &report.baseline;
     let location = match baseline.ssh_destination.as_deref() {
         Some(destination) => format!("{} · {}", safe_text(destination), safe_text(&baseline.path)),
@@ -438,8 +452,14 @@ impl TerminalApp {
                 }
             }
             Action::Finished(ticket, result) => {
-                if let Some(review) = self.deployment_review(id, revision) {
-                    complete_operation(review, &ticket, result);
+                if let Some(review) = self.deployment_review(id, revision)
+                    && let Some(path) = complete_operation(review, &ticket, result)
+                {
+                    self.remember_diagnostic(
+                        w11term::diagnostic_history::Kind::DeploymentSettingsPackage,
+                        [path],
+                        ctx,
+                    );
                 }
             }
             Action::Cancel => {
