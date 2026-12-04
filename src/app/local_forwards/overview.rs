@@ -213,6 +213,22 @@ impl TerminalApp {
                 TextBlock::new().text("No active port forwards in this window"),
             ));
         }
+        for entry in self.tabs.entries() {
+            let Page::Terminal(tab) = &entry.value.page else {
+                continue;
+            };
+            let Some(origin) = Origin::from_tab(tab) else {
+                continue;
+            };
+            for (&(local, remote), error) in tab.forwards.automatic_errors(origin.generation) {
+                rows.push(KeyedView::new(
+                    format!("automatic/{}/{local}/{remote}", origin.pane),
+                    TextBlock::new()
+                        .text(format!("{} · {error}", entry.value.label))
+                        .text_wrapping(TextWrapping::Wrap),
+                ));
+            }
+        }
         if !feedback.is_empty() {
             rows.push(KeyedView::new(
                 "feedback",

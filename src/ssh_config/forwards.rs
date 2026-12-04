@@ -232,5 +232,6 @@ fn parse(args: &[String], gateway_may_enable: bool) -> Result<LocalForwardPreset
     Ok(LocalForwardPreset {
         local_port,
         remote_port: port(value)?,
+        start_on_connect: false,
     })
 }

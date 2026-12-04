@@ -407,11 +407,19 @@ impl TryFrom<String> for TerminalType {
     }
 }
 
-/// The two IPv4 loopback ports offered by a profile’s forward manager.
+/// A profile's saved IPv4 loopback port pair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
 pub struct LocalForwardPreset {
     pub local_port: std::num::NonZeroU16,
     pub remote_port: std::num::NonZeroU16,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub start_on_connect: bool,
+}
+
+impl LocalForwardPreset {
+    pub fn ports(self) -> (u16, u16) {
+        (self.local_port.get(), self.remote_port.get())
+    }
 }
 
 /// Transport keepalives for one authenticated SSH endpoint.

@@ -1402,9 +1402,11 @@ Both endpoints use IPv4 loopback. Each client connection uses the pane's authent
 
 Choose **More → Active port forwards** or find the same action in the command palette to see listeners across the current window, including background tabs. Each row shows its SSH pane, Windows and remote endpoints, and active client count. Copy the Windows address, focus the owning pane, or stop that listener from the list.
 
-The OpenSSH profile importer recognizes loopback port pairs such as `LocalForward 15432 127.0.0.1:5432`. The import preview lists the saved pairs and identifies rules it skips by alias and source line. In the profile's SSH pane, choose **Forward a local port… → Use saved forward… → Windows 15432 → remote 5432** to fill in both ports. Choose **Start forwarding** when you need the connection. After reconnecting, you can select and start the saved pair again. [OpenSSH LocalForward](https://man.openbsd.org/ssh_config#LocalForward)
+The OpenSSH profile importer recognizes loopback port pairs such as `LocalForward 15432 127.0.0.1:5432`. The import preview lists the saved pairs and identifies rules it skips by alias and source line. In the profile's SSH pane, choose **Forward a local port… → Use saved forward… → Windows 15432 → remote 5432** to fill in both ports. Choose **Start forwarding** when you need the connection. Existing and imported pairs default to manual start. [OpenSSH LocalForward](https://man.openbsd.org/ssh_config#LocalForward)
 
-To manage these pairs directly, open **Settings → Profiles → Edit… → Saved local forwards**. Enter the Windows and remote loopback ports and choose **Add saved forward**, or remove an existing pair. Save the profile and open a new session to use the updated list. Saving the profile leaves listeners under manual control.
+To manage these pairs directly, open **Settings → Profiles → Edit… → Saved local forwards**. Enter the Windows and remote loopback ports and choose **Add saved forward**, or remove an existing pair. Enable **Start on connect** on the pairs you want to open automatically. Save the profile and open a new session to use the updated list.
+
+An automatic listener starts after SSH authentication and is restored after reconnect, including in background tabs. **Stop** closes it for the current connection. If the Windows port is already in use, **Active port forwards** shows the error and the other saved pairs can still start. You can free the port and start that pair manually, or let it try again on the next connection.
 
 ## Browse existing Herdr terminals
 

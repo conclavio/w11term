@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeMap;
 use std::num::NonZeroU16;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::watch;
@@ -27,10 +28,9 @@ pub struct Origin {
 impl Origin {
     fn from_tab(tab: &LiveTab) -> Option<Self> {
         let session = &tab.session;
-        let generation = session.frames.load().connection_generation;
-        session.ssh_connection_at(generation).map(|_| Self {
+        Some(Self {
             pane: session.pane_id,
-            generation,
+            generation: session.ssh_connection_generation()?,
         })
     }
 }
@@ -78,6 +78,8 @@ impl Route {
 pub(super) struct Routes {
     entries: Vec<Route>,
     connection: watch::Receiver<()>,
+    automatic_generation: Option<u64>,
+    automatic_errors: BTreeMap<(u16, u16), String>,
 }
 
 impl Routes {
@@ -85,6 +87,8 @@ impl Routes {
         Self {
             entries: Vec::new(),
             connection: session.ssh_connection_changes(),
+            automatic_generation: None,
+            automatic_errors: BTreeMap::new(),
         }
     }
 
@@ -94,6 +98,71 @@ impl Routes {
             return true;
         }
         false
+    }
+
+    fn start(
+        &mut self,
+        session: &Session,
+        generation: u64,
+        local: u16,
+        remote: u16,
+    ) -> anyhow::Result<()> {
+        static NEXT_ROUTE: AtomicU64 = AtomicU64::new(1);
+        let handle = session.start_local_forward(generation, local, remote)?;
+        self.entries.push(Route {
+            id: NEXT_ROUTE.fetch_add(1, Ordering::Relaxed),
+            generation,
+            handle,
+            stopping: false,
+        });
+        self.automatic_errors.remove(&(local, remote));
+        Ok(())
+    }
+
+    // Return true while a revoked listener is still releasing its port or permit.
+    fn start_automatic(&mut self, session: &Session, presets: &[LocalForwardPreset]) -> bool {
+        let Some(generation) = session.ssh_connection_generation() else {
+            return false;
+        };
+        if self.automatic_generation == Some(generation) {
+            return false;
+        }
+        self.entries
+            .retain(|route| route.generation == generation || route.handle.status().running);
+        if self
+            .entries
+            .iter()
+            .any(|route| route.generation != generation)
+        {
+            return true;
+        }
+        self.automatic_generation = Some(generation);
+        self.automatic_errors.clear();
+        let mut seen = std::collections::HashSet::new();
+        for &preset in presets.iter().filter(|preset| preset.start_on_connect) {
+            let (local, remote) = preset.ports();
+            if seen.insert((local, remote))
+                && !self.entries.iter().any(|route| {
+                    (route.handle.local_port(), route.handle.remote_port()) == (local, remote)
+                })
+                && let Err(error) = self.start(session, generation, local, remote)
+            {
+                self.automatic_errors.insert(
+                    (local, remote),
+                    format!(
+                        "Could not start {} on connect · {error:#}",
+                        preset_label(preset)
+                    ),
+                );
+            }
+        }
+        false
+    }
+
+    fn automatic_errors(&self, generation: u64) -> impl Iterator<Item = (&(u16, u16), &String)> {
+        self.automatic_errors
+            .iter()
+            .filter(move |_| self.automatic_generation == Some(generation))
     }
 }
 
@@ -207,6 +276,7 @@ pub enum Action {
     Panel(TabId, Origin, Edit),
     OpenOverview,
     Overview(TabId, overview::Edit),
+    ReconcileAutomatic,
 }
 
 pub enum Edit {
@@ -262,6 +332,12 @@ fn changed<T>(watches: &mut Vec<watch::Receiver<T>>) -> bool {
     changed
 }
 
+pub(super) struct AutomaticWatch {
+    panes: Vec<(TabId, u64)>,
+    pending: Rc<Cell<bool>>,
+    _timer: crate::ui_timer::RetryTimer,
+}
+
 fn watch_updates(
     ctx: &ComponentContext<TerminalApp>,
     mut connections: Vec<watch::Receiver<()>>,
@@ -284,6 +360,82 @@ fn watch_updates(
 }
 
 impl TerminalApp {
+    pub(super) fn watch_automatic_forwards(&mut self, ctx: &ComponentContext<Self>) {
+        let panes: Vec<_> = self
+            .tabs
+            .entries()
+            .iter()
+            .filter_map(|entry| {
+                let Page::Terminal(tab) = &entry.value.page else {
+                    return None;
+                };
+                let Source::Ssh(options) = &tab.source else {
+                    return None;
+                };
+                options
+                    .local_forwards
+                    .iter()
+                    .any(|preset| preset.start_on_connect)
+                    .then_some((entry.id, tab.session.pane_id))
+            })
+            .collect();
+        if panes.is_empty() {
+            self.automatic_forward_watch = None;
+            return;
+        }
+        if self
+            .automatic_forward_watch
+            .as_ref()
+            .is_some_and(|watch| watch.panes == panes)
+        {
+            return;
+        }
+        let mut connections = panes
+            .iter()
+            .filter_map(|(id, _)| match &self.tabs.get(*id)?.page {
+                Page::Terminal(tab) => Some(tab.session.ssh_connection_changes()),
+                _ => None,
+            })
+            .collect();
+        let pending = Rc::new(Cell::new(true));
+        let retry = pending.clone();
+        let sender = ctx.sender();
+        const INTERVAL: u32 = 250;
+        self.automatic_forward_watch =
+            crate::ui_timer::RetryTimer::with_next_delay(INTERVAL, move || {
+                let due = retry.replace(false);
+                if changed(&mut connections) || due {
+                    sender.send(Message::LocalForward(Action::ReconcileAutomatic));
+                }
+                INTERVAL
+            })
+            .ok()
+            .map(|timer| AutomaticWatch {
+                panes,
+                pending,
+                _timer: timer,
+            });
+    }
+
+    fn reconcile_automatic_forwards(&mut self, ctx: &ComponentContext<Self>) {
+        let Some(watch) = &self.automatic_forward_watch else {
+            return;
+        };
+        let mut retry = false;
+        for &(id, pane) in &watch.panes {
+            if let Some(Page::Terminal(tab)) = self.tabs.get_mut(id).map(|entry| &mut entry.page)
+                && tab.session.pane_id == pane
+                && let Source::Ssh(options) = &tab.source
+            {
+                retry |= tab
+                    .forwards
+                    .start_automatic(&tab.session, &options.local_forwards);
+            }
+        }
+        watch.pending.set(retry);
+        self.watch_forward_panel(ctx);
+    }
+
     pub(super) fn forward_origin(&self) -> Option<Origin> {
         let Page::Terminal(tab) = &self.tabs.active()?.page else {
             return None;
@@ -378,7 +530,7 @@ impl TerminalApp {
                 };
                 tab.forwards
                     .entries
-                    .retain(|r| r.generation == origin.generation);
+                    .retain(|r| r.generation == origin.generation || r.handle.status().running);
                 let fresh = AppTab {
                     label: TITLE.into(),
                     page: Page::LocalForwards(Panel::new(origin, link.options(), &tab.source)),
@@ -399,6 +551,7 @@ impl TerminalApp {
             Action::Panel(id, origin, action) => (id, origin, action),
             Action::OpenOverview => return self.open_forward_overview(ctx),
             Action::Overview(id, action) => return self.edit_forward_overview(id, action, ctx),
+            Action::ReconcileAutomatic => return self.reconcile_automatic_forwards(ctx),
         };
         if self.tabs.active_id() != Some(id) {
             return;
@@ -463,19 +616,10 @@ impl TerminalApp {
             match action {
                 Edit::Start { local, remote } => {
                     match tab
-                        .session
-                        .start_local_forward(origin.generation, local, remote)
+                        .forwards
+                        .start(&tab.session, origin.generation, local, remote)
                     {
-                        Ok(handle) => {
-                            static NEXT_ROUTE: AtomicU64 = AtomicU64::new(1);
-                            tab.forwards.entries.push(Route {
-                                id: NEXT_ROUTE.fetch_add(1, Ordering::Relaxed),
-                                generation: origin.generation,
-                                handle,
-                                stopping: false,
-                            });
-                            String::new()
-                        }
+                        Ok(()) => String::new(),
                         Err(error) => format!("Could not start forwarding · {error:#}"),
                     }
                 }
@@ -634,6 +778,14 @@ impl TerminalApp {
                     StackPanel::new().spacing(4.0).keyed_children(details),
                 ));
             }
+            for (&(local, remote), error) in tab.forwards.automatic_errors(origin.generation) {
+                items.push(KeyedView::new(
+                    format!("automatic/{local}/{remote}"),
+                    TextBlock::new()
+                        .text(error)
+                        .text_wrapping(TextWrapping::Wrap),
+                ));
+            }
             if !panel.feedback.is_empty() {
                 items.push(KeyedView::new(
                     "feedback",
@@ -666,6 +818,7 @@ mod tests {
         let preset = |local: u16, remote: u16| LocalForwardPreset {
             local_port: local.try_into().unwrap(),
             remote_port: remote.try_into().unwrap(),
+            start_on_connect: false,
         };
         let first = preset(15432, 5432);
         let second = preset(15432, 8080);

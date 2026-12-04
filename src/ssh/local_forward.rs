@@ -20,7 +20,7 @@ pub struct LocalForwardStatus {
     pub last_error: Option<String>,
 }
 
-/// A manually opened Windows loopback listener owned by one authenticated pane.
+/// A Windows loopback listener owned by one authenticated pane.
 /// Dropping the handle stops the listener and closes its clients.
 pub struct LocalForward {
     local: u16,

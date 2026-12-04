@@ -16,6 +16,7 @@ pub enum Edit {
     Remote(String),
     Add(LocalForwardPreset),
     Remove(LocalForwardPreset),
+    StartOnConnect(LocalForwardPreset, bool),
 }
 
 impl Editor {
@@ -23,6 +24,7 @@ impl Editor {
         Some(LocalForwardPreset {
             local_port: local_forwards::parse_port(&self.local)?,
             remote_port: local_forwards::parse_port(&self.remote)?,
+            start_on_connect: false,
         })
     }
 
@@ -32,7 +34,9 @@ impl Editor {
             Edit::Local(text) => self.local = text,
             Edit::Remote(text) => self.remote = text,
             Edit::Add(preset) => {
-                if self.candidate() == Some(preset) && !presets.contains(&preset) {
+                if self.candidate() == Some(preset)
+                    && !presets.iter().any(|saved| saved.ports() == preset.ports())
+                {
                     presets.push(preset);
                     self.local.clear();
                     self.remote.clear();
@@ -41,8 +45,19 @@ impl Editor {
             }
             Edit::Remove(preset) => {
                 let count = presets.len();
-                presets.retain(|saved| *saved != preset);
+                presets.retain(|saved| saved.ports() != preset.ports());
                 return count != presets.len();
+            }
+            Edit::StartOnConnect(preset, enabled) => {
+                let mut changed = false;
+                for saved in presets
+                    .iter_mut()
+                    .filter(|saved| saved.ports() == preset.ports())
+                {
+                    changed |= saved.start_on_connect != enabled;
+                    saved.start_on_connect = enabled;
+                }
+                return changed;
             }
         }
         false
@@ -58,21 +73,36 @@ impl Editor {
         let rows = presets
             .iter()
             .copied()
-            .filter(|preset| seen.insert(*preset))
+            .filter(|preset| seen.insert(preset.ports()))
             .map(|preset| {
                 let label = local_forwards::preset_label(preset);
+                let enabled = presets
+                    .iter()
+                    .any(|saved| saved.ports() == preset.ports() && saved.start_on_connect);
                 KeyedView::new(
                     label.clone(),
                     Grid::new()
                         .columns([GridLength::STAR, GridLength::Auto])
                         .column_spacing(8.0)
                         .children((
-                            TextBlock::new()
-                                .text(&label)
-                                .text_wrapping(TextWrapping::Wrap)
-                                .vertical_alignment(VerticalAlignment::Center),
+                            StackPanel::new().children((
+                                TextBlock::new()
+                                    .text(&label)
+                                    .text_wrapping(TextWrapping::Wrap),
+                                CheckBox::new()
+                                    .automation_name(format!("Start on connect: {label}"))
+                                    .is_checked(enabled)
+                                    .on_is_checked_changed(context.callback(move |checked| {
+                                        Message::ProfileForward(
+                                            id,
+                                            Edit::StartOnConnect(preset, checked),
+                                        )
+                                    }))
+                                    .content("Start on connect"),
+                            )),
                             Button::new()
                                 .grid_column(1)
+                                .vertical_alignment(VerticalAlignment::Top)
                                 .automation_name(format!("Remove {label}"))
                                 .on_click(context.callback(move |_| {
                                     Message::ProfileForward(id, Edit::Remove(preset))
@@ -83,7 +113,9 @@ impl Editor {
             })
             .collect::<Vec<_>>();
         let count = rows.len();
-        let candidate = self.candidate().filter(|preset| !presets.contains(preset));
+        let candidate = self
+            .candidate()
+            .filter(|preset| !presets.iter().any(|saved| saved.ports() == preset.ports()));
         let fields =
             Grid::new()
                 .columns([GridLength::STAR, GridLength::STAR])
@@ -124,9 +156,6 @@ impl Editor {
                 SlotView::new(
                     ExpanderSlot::Content,
                     StackPanel::new().spacing(8.0).children((
-                        TextBlock::new()
-                            .text("Ports 1–65535. Start a saved forward from the connected pane.")
-                            .text_wrapping(TextWrapping::Wrap),
                         StackPanel::new().spacing(4.0).keyed_children(rows),
                         fields,
                         Button::new()

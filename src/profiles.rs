@@ -264,8 +264,16 @@ fn preserve_forward_preset_fields(previous: &serde_json::Value, next: &mut serde
         raw.entry(ports(entry)).or_default().push_back(entry);
     }
     for entry in next {
-        if let Some(saved) = raw.get_mut(&ports(entry)).and_then(VecDeque::pop_front) {
-            *entry = saved.clone();
+        let saved = raw
+            .get_mut(&ports(entry))
+            .and_then(VecDeque::pop_front)
+            .and_then(serde_json::Value::as_object);
+        if let (Some(saved), Some(fields)) = (saved, entry.as_object_mut()) {
+            for (key, value) in saved {
+                if key != "start_on_connect" {
+                    fields.entry(key.clone()).or_insert_with(|| value.clone());
+                }
+            }
         }
     }
 }
@@ -2786,6 +2794,17 @@ mod jump_tests {
         let (_, copy) = store.inspect("copy").unwrap();
         assert_eq!(copy.raw["local_forwards"][0], forwards[0]);
         assert_eq!(copy.raw["local_forwards"][1]["remote_port"], 9000);
+        assert!(!copy.options.local_forwards[0].start_on_connect);
+        edited.local_forwards[0].start_on_connect = true;
+        store.edit("copy", "copy", &edited, &copy.options).unwrap();
+        let (_, copy) = store.inspect("copy").unwrap();
+        assert!(copy.options.local_forwards[0].start_on_connect);
+        assert_eq!(copy.raw["local_forwards"][0]["label"], "preview");
+        assert_eq!(copy.raw["local_forwards"][0]["start_on_connect"], true);
+        edited.local_forwards[0].start_on_connect = false;
+        store.edit("copy", "copy", &edited, &copy.options).unwrap();
+        let (_, copy) = store.inspect("copy").unwrap();
+        assert_eq!(copy.raw["local_forwards"][0], forwards[0]);
         edited.local_forwards.clear();
         store.edit("copy", "copy", &edited, &copy.options).unwrap();
         let (_, copy) = store.inspect("copy").unwrap();
