@@ -205,7 +205,10 @@ struct VerifiedArchive {
 
 impl VerifiedArchive {
     fn open(path: &Path, cancel: Option<&TransferCancel>) -> Result<Self> {
-        let mut bundle = SavedBundle::open(path)?;
+        Self::verify(SavedBundle::open(path)?, cancel)
+    }
+
+    fn verify(mut bundle: SavedBundle, cancel: Option<&TransferCancel>) -> Result<Self> {
         let mut check_fingerprints = BTreeMap::new();
         let criteria = bundle.verify_all_with(cancel, |target, report| {
             let policy = report
@@ -280,9 +283,53 @@ pub struct OpenedComparison {
 /// A verified earlier run kept open until a new deployment check completes.
 pub struct EarlierRun(VerifiedArchive);
 
+/// A selected earlier archive or a path and digest recorded together in saved settings.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum EarlierEvidence {
+    Pinned { path: PathBuf, sha256: String },
+    Unpinned(PathBuf),
+}
+
+impl EarlierEvidence {
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Pinned { path, .. } | Self::Unpinned(path) => path,
+        }
+    }
+
+    pub(in crate::sftp) fn path_mut(&mut self) -> &mut PathBuf {
+        match self {
+            Self::Pinned { path, .. } | Self::Unpinned(path) => path,
+        }
+    }
+
+    pub(in crate::sftp) fn pin(&self, cancel: &TransferCancel) -> Result<Self> {
+        let expected = match self {
+            Self::Pinned { sha256, .. } => Some(sha256.as_str()),
+            Self::Unpinned(_) => None,
+        };
+        let (mut bundle, sha256) =
+            SavedBundle::open_fingerprinted(self.path(), expected, cancel)
+                .context("Verifying the earlier deployment evidence for settings")?;
+        bundle.verify_all(Some(cancel))?;
+        Ok(Self::Pinned {
+            path: self.path().to_owned(),
+            sha256,
+        })
+    }
+}
+
 impl EarlierRun {
-    pub fn open(path: &Path, cancel: &TransferCancel) -> Result<Self> {
-        open_archive(path, Some(cancel))
+    pub fn open(input: &EarlierEvidence, cancel: &TransferCancel) -> Result<Self> {
+        let opened = match input {
+            EarlierEvidence::Pinned { path, sha256 } => {
+                SavedBundle::open_fingerprinted(path, Some(sha256), cancel)
+                    .and_then(|(bundle, _)| VerifiedArchive::verify(bundle, Some(cancel)))
+            }
+            EarlierEvidence::Unpinned(path) => open_archive(path, Some(cancel)),
+        };
+        opened
             .map(Self)
             .context("Opening the earlier deployment evidence")
     }

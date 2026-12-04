@@ -8,7 +8,7 @@ use std::{
 };
 use w11term::{
     control::{Request, SftpFolderReference, SftpFolderSelection, SftpRosterSelection},
-    sftp::{DEFAULT_TIMEOUT, DeploymentCheckSettings},
+    sftp::{DEFAULT_TIMEOUT, DeploymentCheckSettings, deployment_evidence::EarlierEvidence},
 };
 
 pub(super) const VERB: &str = "compare-sftp-folders";
@@ -245,7 +245,7 @@ pub(super) fn save_settings(args: &[String], stdout: &mut dyn Write) -> Result<(
     let mut settings = manual_settings(&mut options, timeout_seconds)?;
     settings.earlier_evidence = take_earlier_evidence(&mut options)?;
     require_no_options(&options, SAVE_SETTINGS_VERB)?;
-    settings.save(&output)?;
+    let _ = settings.save(&output)?;
     serde_json::to_writer_pretty(&mut *stdout, &serde_json::json!({ "file": output }))?;
     writeln!(stdout)?;
     Ok(())
@@ -284,10 +284,12 @@ fn manual_settings(
     })
 }
 
-fn take_earlier_evidence(options: &mut BTreeMap<String, String>) -> Result<Option<PathBuf>> {
+fn take_earlier_evidence(
+    options: &mut BTreeMap<String, String>,
+) -> Result<Option<EarlierEvidence>> {
     options
         .remove("--compare-with")
-        .map(path::absolute)
+        .map(|path| path::absolute(path).map(EarlierEvidence::Unpinned))
         .transpose()
         .context("Resolving the earlier deployment evidence path")
 }

@@ -747,6 +747,7 @@ mod tests {
                 .deployment_evidence
                 .compare_with
                 .unwrap()
+                .path()
                 .ends_with("before.zip")
         );
         assert_eq!(

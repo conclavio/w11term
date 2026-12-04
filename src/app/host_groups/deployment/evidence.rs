@@ -127,7 +127,7 @@ pub(super) struct Prepared {
 impl Prepared {
     pub(super) fn new(
         output: Option<Output>,
-        earlier: Option<PathBuf>,
+        earlier: Option<EarlierEvidence>,
         cancel: &TransferCancel,
     ) -> Result<Self> {
         let (zip, folder) = match output {
@@ -136,7 +136,9 @@ impl Prepared {
             Some(Output::Zip(zip)) => (Some(zip), None),
         };
         let earlier = earlier
-            .map(|path| -> Result<_> { Ok((path.clone(), EarlierRun::open(&path, cancel)?)) })
+            .map(|input| -> Result<_> {
+                Ok((input.path().to_owned(), EarlierRun::open(&input, cancel)?))
+            })
             .transpose()?;
         let capture = (zip.is_some() || earlier.is_some())
             .then(|| BatchArchive::new(zip, folder.clone()))

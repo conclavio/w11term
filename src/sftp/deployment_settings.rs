@@ -1,5 +1,7 @@
 use super::{
-    DEFAULT_TIMEOUT,
+    DEFAULT_TIMEOUT, TransferCancel,
+    deployment_evidence::EarlierEvidence,
+    normalize_sha256,
     text_preview::{PreviewLimit, read_local_bytes},
     valid_folder_comparison_root,
 };
@@ -9,7 +11,8 @@ use std::path::{Component, Path, PathBuf};
 
 const FORMAT: &str = "w11term-sftp-deployment-settings";
 const VERSION_BASE: u8 = 1;
-const VERSION_WITH_EARLIER_EVIDENCE: u8 = 2;
+const VERSION_UNPINNED_EVIDENCE: u8 = 2;
+const VERSION_PINNED_EVIDENCE: u8 = 3;
 const LIMIT: PreviewLimit = PreviewLimit {
     bytes: 512 * 1024,
     name: "Deployment check settings",
@@ -23,7 +26,7 @@ pub struct DeploymentCheckSettings {
     pub policy_file: PathBuf,
     pub current_root: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub earlier_evidence: Option<PathBuf>,
+    pub earlier_evidence: Option<EarlierEvidence>,
     #[serde(default = "default_timeout")]
     pub timeout_seconds: u64,
 }
@@ -60,28 +63,44 @@ impl DeploymentCheckSettings {
         match file.schema_version {
             VERSION_BASE => ensure!(
                 settings.earlier_evidence.is_none(),
-                "Earlier evidence requires deployment settings version 2"
+                "Earlier evidence requires a newer deployment settings version"
             ),
-            VERSION_WITH_EARLIER_EVIDENCE => ensure!(
-                settings.earlier_evidence.is_some(),
+            VERSION_UNPINNED_EVIDENCE => ensure!(
+                matches!(
+                    settings.earlier_evidence,
+                    Some(EarlierEvidence::Unpinned(_))
+                ),
                 "Deployment settings version 2 require an earlier evidence path"
             ),
+            VERSION_PINNED_EVIDENCE => {
+                let Some(EarlierEvidence::Pinned { sha256, .. }) = &mut settings.earlier_evidence
+                else {
+                    bail!(
+                        "Deployment settings version 3 require an earlier evidence path and SHA-256"
+                    );
+                };
+                *sha256 = normalize_sha256(sha256).context("Invalid earlier evidence SHA-256")?;
+            }
             version => bail!("Unsupported deployment check settings version {version}"),
         }
         settings.reference_file = resolve(&settings.reference_file, parent, "baseline")?;
         settings.policy_file = resolve(&settings.policy_file, parent, "policy")?;
-        settings.earlier_evidence = settings
-            .earlier_evidence
-            .as_deref()
-            .map(|path| resolve(path, parent, "earlier evidence"))
-            .transpose()?;
+        if let Some(earlier) = &mut settings.earlier_evidence {
+            *earlier.path_mut() = resolve(earlier.path(), parent, "earlier evidence")?;
+        }
         settings.validate()?;
         Ok(settings)
     }
 
-    pub fn save(&self, path: &Path) -> Result<()> {
+    /// Save the settings and return the verified earlier archive reference, if selected.
+    pub fn save(&self, path: &Path) -> Result<Option<EarlierEvidence>> {
         let parent = settings_parent(path)?;
         self.validate()?;
+        let earlier_evidence = self
+            .earlier_evidence
+            .as_ref()
+            .map(|earlier| earlier.pin(&TransferCancel::default()))
+            .transpose()?;
         let relative_when_possible = |file: &Path| {
             file.strip_prefix(parent)
                 .ok()
@@ -89,16 +108,19 @@ impl DeploymentCheckSettings {
                 .unwrap_or(file)
                 .to_owned()
         };
-        let options = Self {
+        let mut options = Self {
             reference_file: relative_when_possible(&self.reference_file),
             policy_file: relative_when_possible(&self.policy_file),
-            earlier_evidence: self.earlier_evidence.as_deref().map(relative_when_possible),
+            earlier_evidence: earlier_evidence.clone(),
             ..self.clone()
         };
+        if let Some(earlier) = &mut options.earlier_evidence {
+            *earlier.path_mut() = relative_when_possible(earlier.path());
+        }
         let mut text = serde_json::to_string_pretty(&SettingsFile {
             format: FORMAT.into(),
             schema_version: if options.earlier_evidence.is_some() {
-                VERSION_WITH_EARLIER_EVIDENCE
+                VERSION_PINNED_EVIDENCE
             } else {
                 VERSION_BASE
             },
@@ -106,7 +128,9 @@ impl DeploymentCheckSettings {
         })?;
         text.push('\n');
         LIMIT.check_size(Some(text.len() as u64))?;
-        crate::transcript::save(path, &text, false).context("Saving new deployment check settings")
+        crate::transcript::save(path, &text, false)
+            .context("Saving new deployment check settings")?;
+        Ok(earlier_evidence)
     }
 
     fn validate(&self) -> Result<()> {
@@ -117,8 +141,8 @@ impl DeploymentCheckSettings {
         .into_iter()
         .chain(
             self.earlier_evidence
-                .as_deref()
-                .map(|path| ("earlier evidence", path)),
+                .as_ref()
+                .map(|evidence| ("earlier evidence", evidence.path())),
         ) {
             ensure!(path.is_absolute(), "Choose an absolute {name} path");
             ensure!(
@@ -164,6 +188,7 @@ fn resolve(path: &Path, parent: &Path, name: &str) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sftp::deployment_evidence::{Export, compare::EarlierRun};
     use serde_json::{Value, json};
     use std::fs;
 
@@ -202,26 +227,72 @@ mod tests {
         let moved = tempfile::tempdir().unwrap();
         let path = original.path().join("rollout.json");
         let relative = Path::new("evidence").join("before.zip");
+        let before = original.path().join(&relative);
+        fs::create_dir(before.parent().unwrap()).unwrap();
+        let write_run = |path, policy| {
+            Export::new(path)
+                .unwrap()
+                .publish(
+                    &json!({
+                        "format": "w11term-sftp-deployment-batch",
+                        "schema_version": 1,
+                        "status": "inconclusive",
+                        "reference": {"path": "/baseline", "saved_unix_seconds": 1},
+                        "policy": policy,
+                        "targets": [{"pane":1,"path":"/current","error":"Unavailable"}],
+                    }),
+                    &TransferCancel::default(),
+                )
+                .unwrap();
+        };
+        write_run(before.clone(), "policy.json");
         let settings = DeploymentCheckSettings {
             reference_file: original.path().join("baseline.w11folder"),
             policy_file: original.path().join("policy.json"),
             current_root: "/current".into(),
             timeout_seconds: 12,
-            earlier_evidence: Some(original.path().join(&relative)),
+            earlier_evidence: Some(EarlierEvidence::Unpinned(before.clone())),
         };
-        settings.save(&path).unwrap();
-        assert_eq!(DeploymentCheckSettings::load(&path).unwrap(), settings);
-        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(saved["schema_version"], VERSION_WITH_EARLIER_EVIDENCE);
-        assert_eq!(saved["options"]["earlier_evidence"], json!(relative));
-        let copied = moved.path().join("rollout.json");
-        fs::copy(&path, &copied).unwrap();
+        let earlier = settings.save(&path).unwrap().unwrap();
         assert_eq!(
-            DeploymentCheckSettings::load(&copied)
+            DeploymentCheckSettings::load(&path)
                 .unwrap()
                 .earlier_evidence,
-            Some(moved.path().join(&relative))
+            Some(earlier)
         );
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["schema_version"], VERSION_PINNED_EVIDENCE);
+        let sha256 =
+            crate::sftp::checksum::local_sha256(&before, &TransferCancel::default()).unwrap();
+        assert_eq!(
+            saved["options"]["earlier_evidence"],
+            json!({"path": relative, "sha256": sha256})
+        );
+        let copied = moved.path().join("rollout.json");
+        fs::copy(&path, &copied).unwrap();
+        let moved_archive = moved.path().join(&relative);
+        fs::create_dir(moved_archive.parent().unwrap()).unwrap();
+        fs::copy(&before, &moved_archive).unwrap();
+        let relocated = DeploymentCheckSettings::load(&copied).unwrap();
+        assert_eq!(
+            relocated.earlier_evidence.as_ref(),
+            Some(&EarlierEvidence::Pinned {
+                path: moved_archive.clone(),
+                sha256
+            })
+        );
+        let cancel = TransferCancel::default();
+        assert!(EarlierRun::open(relocated.earlier_evidence.as_ref().unwrap(), &cancel).is_ok());
+        let replacement = moved.path().join("replacement.zip");
+        write_run(replacement.clone(), "other policy.json");
+        fs::copy(replacement, &moved_archive).unwrap();
+        let error = EarlierRun::open(relocated.earlier_evidence.as_ref().unwrap(), &cancel)
+            .err()
+            .unwrap();
+        assert!(format!("{error:#}").contains("SHA-256 differs"));
+        let rejected = moved.path().join("changed.json");
+        assert!(relocated.save(&rejected).is_err());
+        assert!(!rejected.exists());
     }
 
     #[test]
@@ -257,13 +328,28 @@ mod tests {
         let mut legacy_with_evidence = document.clone();
         legacy_with_evidence["options"]["earlier_evidence"] = json!("before.zip");
         assert!(load(&legacy_with_evidence).is_err());
-        document["schema_version"] = json!(VERSION_WITH_EARLIER_EVIDENCE);
+        document["schema_version"] = json!(VERSION_UNPINNED_EVIDENCE);
         assert!(load(&document).is_err());
         for invalid in ["", "C:drive-relative.zip", "before\0.zip"] {
             let mut bad = document.clone();
             bad["options"]["earlier_evidence"] = json!(invalid);
             assert!(load(&bad).is_err(), "{invalid:?}");
         }
+        let mut legacy = document.clone();
+        legacy["options"]["earlier_evidence"] = json!("before.zip");
+        assert_eq!(
+            load(&legacy).unwrap().earlier_evidence,
+            Some(EarlierEvidence::Unpinned(
+                directory.path().join("before.zip")
+            ))
+        );
+        legacy["schema_version"] = json!(VERSION_PINNED_EVIDENCE);
+        assert!(load(&legacy).is_err());
+        legacy["options"]["earlier_evidence"] = json!({"path":"before.zip", "sha256":"invalid"});
+        assert!(load(&legacy).is_err());
+        legacy["options"]["earlier_evidence"] =
+            json!({"path":"before.zip", "sha256":"0".repeat(64), "extra":1});
+        assert!(load(&legacy).is_err());
         fs::write(&path, vec![b' '; LIMIT.bytes as usize + 1]).unwrap();
         assert!(DeploymentCheckSettings::load(&path).is_err());
     }

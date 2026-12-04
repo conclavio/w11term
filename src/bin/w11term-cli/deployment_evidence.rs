@@ -10,7 +10,7 @@ use w11term::{
     sftp::{
         TransferCancel,
         deployment_evidence::{
-            self, BatchArchive,
+            self, BatchArchive, EarlierEvidence,
             compare::{Comparison, EarlierRun, GateStatus, RegressionGate},
         },
     },
@@ -30,7 +30,7 @@ pub(super) const COMPARE_HELP: &str = concat!(
 #[derive(Debug, Default)]
 pub(super) struct BatchOptions {
     pub bundle: Option<PathBuf>,
-    pub compare_with: Option<PathBuf>,
+    pub compare_with: Option<EarlierEvidence>,
     pub require_no_regressions: bool,
 }
 
@@ -51,7 +51,7 @@ impl BatchOptions {
         let cancel = TransferCancel::default();
         let earlier = self
             .compare_with
-            .map(|path| EarlierRun::open(&path, &cancel))
+            .map(|input| EarlierRun::open(&input, &cancel))
             .transpose()?;
         let archive = BatchArchive::new(self.bundle, report_directory.clone())?;
         *report_directory = Some(archive.directory().to_owned());

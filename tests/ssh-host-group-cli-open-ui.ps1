@@ -321,8 +321,13 @@ try {
     $null = Wait-Until 'save the settings with earlier evidence' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the settings include the earlier rollout ZIP' { Test-Path -LiteralPath $guiComparisonSettings }
     $savedComparison = [IO.File]::ReadAllText($guiComparisonSettings) | ConvertFrom-Json
-    if ($savedComparison.schema_version -ne 2 -or $savedComparison.options.earlier_evidence -cne 'native rollout.zip') {
-        throw 'The native settings should record the earlier ZIP relative to their directory'
+    $archiveHasher = [Security.Cryptography.SHA256]::Create()
+    try {
+        $archiveHash = [BitConverter]::ToString($archiveHasher.ComputeHash([IO.File]::ReadAllBytes($guiBundle))).Replace('-', '').ToLowerInvariant()
+    } finally { $archiveHasher.Dispose() }
+    if ($savedComparison.schema_version -ne 3 -or $savedComparison.options.earlier_evidence.path -cne 'native rollout.zip' -or
+        $savedComparison.options.earlier_evidence.sha256 -cne $archiveHash) {
+        throw 'The native settings should record the earlier ZIP as a relative path and an exact SHA-256'
     }
     $savedCompareArgs = @('check-sftp-deployments','--settings',$guiComparisonSettings) + $argsForGroup
     $sameLive = & $Cli --pid $app.Id @savedCompareArgs --require-no-regressions | ConvertFrom-Json
@@ -342,8 +347,10 @@ try {
         throw 'The single deployment command should reject settings whose comparison it cannot apply'
     }
     $cliComparisonSettings = Join-Path $State 'scripted deployment comparison.json'
+    $pinnedEarlier = Join-Path $State 'pinned earlier deployment.zip'
+    [IO.File]::Copy($guiBundle, $pinnedEarlier)
     $saveGateArgs = @('save-sftp-deployment-settings','--reference-file',$baseline,'--policy',$policy,
-        '--current-root','/deployment','--timeout','15','--compare-with',$guiBundle,'--output-file',$cliComparisonSettings)
+        '--current-root','/deployment','--timeout','15','--compare-with',$pinnedEarlier,'--output-file',$cliComparisonSettings)
     $savedFromCli = & $Cli @saveGateArgs | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or $savedFromCli.file -cne $cliComparisonSettings) {
         throw 'The CLI could not save deployment settings with earlier evidence'
@@ -442,11 +449,28 @@ try {
         ((Get-NativeTextLabels) -like 'Opening the earlier deployment evidence*') -and
             !(Find-Element 'Review deployment comparison' $button)
     }
+    [IO.File]::Copy($copiedBundle, $pinnedEarlier, $true)
+    $replacedArgs = @('check-sftp-deployments','--settings',$cliComparisonSettings) + $argsForGroup
+    $replaced = & $Cli --pid $app.Id @replacedArgs --require-no-regressions --evidence-bundle $invalidDestination | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $replaced.ok -or
+        $replaced.error -cnotlike '*Earlier deployment evidence SHA-256 differs from the saved settings*' -or
+        (Test-Path -LiteralPath $invalidDestination)) {
+        throw 'Replacing the saved earlier ZIP with another valid run should stop the CLI gate before capture'
+    }
     Invoke-Button (Get-NativeMenuAction 'Deployment settings' "Load settings$ellipsis")
     $dialog = Wait-OwnedDialog 'Open deployment check settings'
     Enter-OpenDialogPath $dialog $cliComparisonSettings
     $null = Wait-Until 'load the live comparison settings saved by the CLI' { [FixtureDialog]::ClickButton($dialog, 1) }
-    $null = Wait-Until 'the restored review shows the valid earlier evidence' { Find-Element "Earlier run  $guiBundle" }
+    $null = Wait-Until 'the restored review shows the pinned path' { Find-Element "Earlier run  $pinnedEarlier" }
+    Invoke-Button (Wait-Until 'attempt the gated check with a replacement ZIP' {
+        $run = Find-Element 'Run deployment check' $button -Visible
+        if ($run -and $run.Current.IsEnabled) { $run }
+    })
+    $null = Wait-Until 'the native gate rejects the replacement without a comparison' {
+        ((Get-NativeTextLabels) -like '*Earlier deployment evidence SHA-256 differs from the saved settings*') -and
+            !(Find-Element 'Review deployment comparison' $button)
+    }
+    [IO.File]::Copy($guiBundle, $pinnedEarlier, $true)
     Invoke-Button (Wait-Until 'check the latest roster against the earlier run' {
         $run = Find-Element 'Run deployment check' $button -Visible
         if ($run -and $run.Current.IsEnabled) { $run }

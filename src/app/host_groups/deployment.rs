@@ -6,8 +6,9 @@ use w11term::{
         SFTP_DEPLOYMENT_MAX_TARGETS, SftpDeploymentBatch, SftpDeploymentTarget, SftpRosterMember,
     },
     sftp::{
-        DEFAULT_TIMEOUT, DeploymentCheckSettings, TransferCancel, folder_check::Status,
-        valid_deployment_timeout, valid_folder_comparison_root,
+        DEFAULT_TIMEOUT, DeploymentCheckSettings, TransferCancel,
+        deployment_evidence::EarlierEvidence, folder_check::Status, valid_deployment_timeout,
+        valid_folder_comparison_root,
     },
 };
 
@@ -63,7 +64,7 @@ pub enum PickedInput {
     Evidence(evidence::Output),
     EarlierEvidence(PathBuf),
     Loaded(DeploymentCheckSettings),
-    Saved(PathBuf),
+    Saved(PathBuf, Option<EarlierEvidence>),
 }
 
 pub enum Action {
@@ -170,7 +171,7 @@ struct Review {
     baseline: Option<PathBuf>,
     policy: Option<PathBuf>,
     evidence: Option<evidence::Output>,
-    earlier: Option<PathBuf>,
+    earlier: Option<EarlierEvidence>,
     picking: bool,
     running: Option<Running>,
     result: Option<Completed>,
@@ -243,14 +244,16 @@ impl Review {
     }
 
     fn apply_picked(&mut self, picked: PickedInput) {
-        if !matches!(picked, PickedInput::Saved(_)) {
+        if !matches!(picked, PickedInput::Saved(..)) {
             self.clear_result();
         }
         match picked {
             PickedInput::Baseline(path) => self.baseline = Some(path),
             PickedInput::Policy(path) => self.policy = Some(path),
             PickedInput::Evidence(output) => self.evidence = Some(output),
-            PickedInput::EarlierEvidence(path) => self.earlier = Some(path),
+            PickedInput::EarlierEvidence(path) => {
+                self.earlier = Some(EarlierEvidence::Unpinned(path))
+            }
             PickedInput::Loaded(settings) => {
                 self.baseline = Some(settings.reference_file);
                 self.policy = Some(settings.policy_file);
@@ -260,7 +263,8 @@ impl Review {
                 self.feedback =
                     Some("Settings loaded. Review the hosts and inputs before running.".into());
             }
-            PickedInput::Saved(path) => {
+            PickedInput::Saved(path, earlier) => {
+                self.earlier = earlier;
                 self.feedback = Some(format!("Saved settings  {}", path.display()));
             }
         }
@@ -497,7 +501,7 @@ impl State {
                         ),
                         evidence::field(
                             review.evidence.as_ref(),
-                            review.earlier.as_deref(),
+                            review.earlier.as_ref().map(EarlierEvidence::path),
                             id,
                             revision,
                             enabled,
@@ -747,10 +751,10 @@ impl TerminalApp {
                             PickedInput::Loaded(DeploymentCheckSettings::load(&file.path)?)
                         }
                         Input::SaveSettings => {
-                            settings
+                            let earlier = settings
                                 .context("Choose deployment inputs to save")?
                                 .save(&file.path)?;
-                            PickedInput::Saved(file.path)
+                            PickedInput::Saved(file.path, earlier)
                         }
                     };
                     Ok(Some(picked))

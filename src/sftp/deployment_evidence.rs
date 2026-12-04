@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     fs::File,
-    io::{self, BufReader, Read, Write},
+    io::{self, BufReader, Read, Seek, Write},
     num::NonZeroU64,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -30,6 +30,7 @@ const MANIFEST_LIMIT: u64 = 512 * 1024;
 const ZIP_LIMIT: u64 = DEPLOYMENT_TARGET_LIMIT as u64 * REPORT_LIMIT.bytes + 16 * 1024 * 1024;
 
 pub mod compare;
+pub use compare::EarlierEvidence;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -483,6 +484,26 @@ struct SavedBundle {
 
 impl SavedBundle {
     fn open(path: &Path) -> Result<Self> {
+        let (file, _) = Self::open_file(path)?;
+        Self::read(file)
+    }
+
+    fn open_fingerprinted(
+        path: &Path,
+        expected: Option<&str>,
+        cancel: &TransferCancel,
+    ) -> Result<(Self, String)> {
+        let (mut file, size) = Self::open_file(path)?;
+        let sha256 = super::checksum::hash_local_handle(&mut file, size, Some(ZIP_LIMIT), cancel)?;
+        ensure!(
+            expected.is_none_or(|expected| expected == sha256),
+            "Earlier deployment evidence SHA-256 differs from the saved settings"
+        );
+        file.rewind()?;
+        Ok((Self::read(file)?, sha256))
+    }
+
+    fn open_file(path: &Path) -> Result<(File, u64)> {
         let Source::File(file, size) = open_source(path, FILE_READ_DATA, FILE_SHARE_READ)? else {
             anyhow::bail!("Choose a regular deployment evidence ZIP");
         };
@@ -490,6 +511,10 @@ impl SavedBundle {
             size <= ZIP_LIMIT,
             "The deployment evidence ZIP exceeds its size limit"
         );
+        Ok((file, size))
+    }
+
+    fn read(file: File) -> Result<Self> {
         let mut archive =
             ZipArchive::new(BufReader::new(file)).context("Reading the deployment evidence ZIP")?;
         ensure!(
