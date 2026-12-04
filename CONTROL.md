@@ -2315,6 +2315,7 @@ if ($linked.ok -and $linked.result.has_more) {
 ```
 
 Choose **Save portable bundle…** or **Bundle…** in the timeline header to save a report and its original snapshots.
+Select **Include saved bookmarks** in the Save dialog to include local bookmark labels and original line numbers for the bundled snapshots.
 Open the bundle with **Open saved diagnostic…** or drop it in Diagnostics, then choose a folder. w11term creates a
 new subfolder there and opens the restored timeline. The window shows verification and copy progress. Choose
 **Cancel** before the finishing step to stop the operation and discard its temporary files.
@@ -2331,6 +2332,8 @@ w11term --open-health-log-timeline $restored.result.report
 
 The unpack receipt includes the new `result.directory`, `result.report`, and the ordered `result.sources`
 paths. Choose a new directory in an existing parent folder.
+
+Use `--include-bookmarks` after the output path to include saved bookmarks in a CLI export. Restore verifies each bookmark file against the corresponding snapshot's SHA-256 and retained lines, then writes it next to that snapshot as `snapshot-NN.w11bookmarks`. When bookmarks are included, `result.bookmark_files` lists each `snapshot`, bookmark file `path`, and `bookmark_count`. Open the corresponding log and choose **Import bookmarks…** or use the offline import command to add the labels to your local collection. [Offline bookmark commands](#exchange-saved-ssh-log-bookmarks)
 
 #### SSH log comparison JSON
 

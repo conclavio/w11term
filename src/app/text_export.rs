@@ -1,9 +1,12 @@
 use super::*;
 use std::{fs::File, io, io::Write, path::PathBuf};
 use tokio::sync::oneshot;
-use w11term::ssh::health::log_snapshot::timeline_report::{
-    Report,
-    bundle::{self, Progress as BundleProgress},
+use w11term::ssh::health::log_snapshot::{
+    bookmarks::Store as BookmarkStore,
+    timeline_report::{
+        Report,
+        bundle::{self, Progress as BundleProgress},
+    },
 };
 
 pub(super) const SCROLLBACK_LABEL: &str = "Save scrollback as text…";
@@ -676,13 +679,19 @@ impl TerminalApp {
         );
         let worker = job.worker();
         self.export.bundle_job = Some(job);
-        self.begin_text_export(
+        self.begin_export(
             Subject::SshLogTimelineBundle,
-            move |file| {
-                bundle::pack_reporting(
+            move |file, selection| {
+                let store = selection
+                    .include_log_bookmarks
+                    .then(BookmarkStore::user)
+                    .transpose()
+                    .map_err(io::Error::other)?;
+                bundle::pack_reporting_with_bookmarks(
                     &mut io::BufWriter::new(file),
                     report.as_ref().clone(),
                     worker.token(),
+                    store.as_ref(),
                     |progress| worker.observe(progress),
                 )
                 .map_err(|error| io::Error::other(format!("{error:#}")))
@@ -708,8 +717,8 @@ impl TerminalApp {
     ) {
         self.begin_export(
             subject,
-            move |file, format| {
-                let format = format.ok_or_else(|| {
+            move |file, selection| {
+                let format = selection.comparison_format.ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::InvalidInput,
                         "No comparison file type selected",
@@ -724,9 +733,7 @@ impl TerminalApp {
     fn begin_export(
         &mut self,
         subject: Subject,
-        write: impl FnOnce(&mut File, Option<file_picker::ComparisonFormat>) -> io::Result<()>
-        + Send
-        + 'static,
+        write: impl FnOnce(&mut File, &file_picker::Selection) -> io::Result<()> + Send + 'static,
         context: &ComponentContext<Self>,
     ) {
         if self.export.pending.is_some() {
@@ -743,9 +750,7 @@ impl TerminalApp {
     fn save_export(
         &mut self,
         subject: Subject,
-        write: impl FnOnce(&mut File, Option<file_picker::ComparisonFormat>) -> io::Result<()>
-        + Send
-        + 'static,
+        write: impl FnOnce(&mut File, &file_picker::Selection) -> io::Result<()> + Send + 'static,
         context: &ComponentContext<Self>,
     ) {
         let Some(owner) = self.keyboard.hwnd() else {
@@ -770,7 +775,7 @@ impl TerminalApp {
                         return Ok(None);
                     }
                     w11term::transcript::save_with(&file.path, file.overwrite, |output| {
-                        write(output, file.comparison_format)
+                        write(output, &file)
                     })?;
                     Ok(Some(file.path))
                 };

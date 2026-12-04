@@ -24,6 +24,16 @@ fn run_verb(directory: &Path, verb: &str, args: &[&str]) -> Output {
         .unwrap()
 }
 
+fn run_with_data_dir(directory: &Path, data: &str, verb: &str, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+        .current_dir(directory)
+        .env("W11TERM_DATA_DIR", directory.join(data))
+        .arg(verb)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
 fn check(directory: &Path, args: &[&str], exit: i32) -> Value {
     let output = run_verb(directory, "check-ssh-logs", args);
     assert_eq!(
@@ -104,15 +114,7 @@ fn exchanges_saved_log_bookmarks_offline() {
     );
     create("out-of-range.w11bookmarks", &[(1004, "Missing")]);
 
-    let run = |store: &str, verb: &str, args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
-            .current_dir(root)
-            .env("W11TERM_DATA_DIR", root.join(store))
-            .arg(verb)
-            .args(args)
-            .output()
-            .unwrap()
-    };
+    let run = |store, verb, args: &[&str]| run_with_data_dir(root, store, verb, args);
     let import = "import-ssh-log-bookmarks";
     let export = "export-ssh-log-bookmarks";
     let list = "list-ssh-log-bookmarks";
@@ -1598,6 +1600,124 @@ fn portable_timeline_restores_snapshot_bytes_and_resumes_in_a_new_directory() {
 
     assert_eq!(unpack().status.code(), Some(1));
     assert_eq!(fs::read(timeline).unwrap(), restored_json);
+}
+
+#[test]
+fn portable_timeline_includes_only_requested_and_verified_bookmark_files() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    prepare_timeline_for_cli_resume(root);
+    let source = root.join("first.txt");
+    let digest = Sha256::digest(fs::read(source).unwrap()).into();
+    let mut expected = Vec::new();
+    portable::write(
+        &mut expected,
+        &digest,
+        &[(2, "Review second event".into())].into(),
+    )
+    .unwrap();
+    fs::write(root.join("marks.w11bookmarks"), &expected).unwrap();
+    let send = |verb, args: &[&str]| run_with_data_dir(root, "sender", verb, args);
+    let receive = |verb, args: &[&str]| run_with_data_dir(root, "recipient", verb, args);
+    report(send(
+        "import-ssh-log-bookmarks",
+        &["first.txt", "marks.w11bookmarks"],
+    ));
+
+    for (name, destination, include) in [
+        ("plain.w11timelinebundle", "plain", false),
+        ("marked.w11timelinebundle", "with marks", true),
+    ] {
+        let mut args = vec!["initial.w11timeline", "--output-file", name];
+        if include {
+            args.push("--include-bookmarks");
+        }
+        report(send("pack-ssh-log-timeline", &args));
+        let archive = fs::read(root.join(name)).unwrap();
+        let manifest: Value =
+            serde_json::from_slice(archive.split(|&byte| byte == b'\n').nth(1).unwrap()).unwrap();
+        let restored = report(receive(
+            "unpack-ssh-log-timeline",
+            &[name, "--output-dir", destination],
+        ));
+        let result = &restored["result"];
+        let first = root.join(destination).join("snapshot-01.w11bookmarks");
+        assert!(
+            !root
+                .join(destination)
+                .join("snapshot-02.w11bookmarks")
+                .exists()
+        );
+        if include {
+            assert_eq!(manifest["version"], 2);
+            assert_eq!(fs::read(first).unwrap(), expected);
+            assert_eq!(
+                result["bookmark_files"],
+                json!([{
+                    "snapshot": result["sources"][0],
+                    "path": root.join(destination).join("snapshot-01.w11bookmarks"),
+                    "bookmark_count": 1
+                }])
+            );
+        } else {
+            assert_eq!(manifest["version"], 1);
+            assert!(manifest.get("bookmarks").is_none());
+            assert!(!first.exists());
+            assert!(result.get("bookmark_files").is_none());
+        }
+    }
+
+    let snapshot = "with marks/snapshot-01.txt";
+    let sidecar = "with marks/snapshot-01.w11bookmarks";
+    let listed = report(receive("list-ssh-log-bookmarks", &[snapshot]));
+    assert_eq!(listed["result"]["bookmarks"], json!([]));
+    let imported = report(receive("import-ssh-log-bookmarks", &[snapshot, sidecar]));
+    assert_eq!(imported["result"]["added"], 1);
+    let listed = report(receive("list-ssh-log-bookmarks", &[snapshot]));
+    assert_eq!(
+        listed["result"]["bookmarks"],
+        json!([{"line": 2, "label": "Review second event"}])
+    );
+
+    // Recompute the record checksum to exercise content verification after the checksum passes.
+    let marked = fs::read(root.join("marked.w11timelinebundle")).unwrap();
+    let offset = marked
+        .windows(expected.len())
+        .position(|bytes| bytes == expected)
+        .unwrap();
+    let end = offset + expected.len();
+    let hash_end = end + digest.len();
+    for (pattern, replacement, reason) in [
+        (
+            digest_hex(&digest),
+            "0".repeat(64),
+            "different SSH log snapshot",
+        ),
+        (
+            r#""line": 2"#.into(),
+            r#""line": 9"#.into(),
+            "line 9 is unavailable",
+        ),
+    ] {
+        let mut forged = marked.clone();
+        let position = expected
+            .windows(pattern.len())
+            .position(|bytes| bytes == pattern.as_bytes())
+            .unwrap();
+        forged[offset + position..offset + position + pattern.len()]
+            .copy_from_slice(replacement.as_bytes());
+        let checksum = Sha256::digest(&forged[offset..end]);
+        forged[end..hash_end].copy_from_slice(&checksum);
+        fs::write(root.join("forged.w11timelinebundle"), forged).unwrap();
+        let rejected = receive(
+            "unpack-ssh-log-timeline",
+            &["forged.w11timelinebundle", "--output-dir", "rejected"],
+        );
+        assert_eq!(rejected.status.code(), Some(1));
+        let error = String::from_utf8_lossy(&rejected.stderr);
+        assert!(error.contains(reason), "{error}");
+        assert!(!root.join("rejected").exists());
+    }
 }
 
 #[test]

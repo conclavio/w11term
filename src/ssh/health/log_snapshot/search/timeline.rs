@@ -16,6 +16,7 @@ use std::{
     collections::BinaryHeap,
     fs::File,
     num::NonZeroUsize,
+    ops::RangeInclusive,
     path::{Path, PathBuf},
 };
 
@@ -155,12 +156,17 @@ impl Page {
     }
 }
 
+pub(in crate::ssh::health::log_snapshot) struct VerifiedSource {
+    pub file: File,
+    pub retained: RangeInclusive<usize>,
+}
+
 pub(in crate::ssh::health::log_snapshot) fn verify_replacement<'a>(
     path: &Path,
     source: &Source,
     hits: impl Iterator<Item = &'a Hit>,
     cancel: &TransferCancel,
-) -> Result<File> {
+) -> Result<VerifiedSource> {
     let mut scan = SnapshotScan::open(path, TimeWindow::default(), true, cancel)?;
     let coverage = &scan.coverage;
     ensure!(
@@ -212,7 +218,13 @@ pub(in crate::ssh::health::log_snapshot) fn verify_replacement<'a>(
             .is_none_or(|count| count == scan.coverage.retained_lines),
         "The chosen snapshot has different retained coverage"
     );
-    Ok(scan.input.reader.into_inner())
+    let dropped = scan.coverage.dropped_lines;
+    let count = scan.coverage.retained_lines;
+    let last = if count == 0 { 0 } else { dropped + count };
+    Ok(VerifiedSource {
+        file: scan.input.reader.into_inner(),
+        retained: dropped.saturating_add(1)..=last,
+    })
 }
 
 type Matches = BinaryHeap<(Key, String)>;

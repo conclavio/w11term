@@ -2,7 +2,7 @@ use super::{
     file::open_read_only,
     search::{
         TimeCoverage, TimeWindow,
-        timeline::{Key, Request, search, verify_replacement},
+        timeline::{Key, Request, VerifiedSource, search, verify_replacement},
     },
     text::{QUERY_LIMIT, Query, TimestampFormat},
 };
@@ -12,7 +12,6 @@ use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    fs::File,
     io::{self, BufReader, Read, Write},
     num::NonZeroUsize,
     path::{Path, PathBuf},
@@ -207,7 +206,12 @@ impl Report {
         self.files[index].path = path;
     }
 
-    fn verified_source(&self, index: usize, path: &Path, cancel: &TransferCancel) -> Result<File> {
+    fn verified_source(
+        &self,
+        index: usize,
+        path: &Path,
+        cancel: &TransferCancel,
+    ) -> Result<VerifiedSource> {
         verify_replacement(
             path,
             &self.files[index],

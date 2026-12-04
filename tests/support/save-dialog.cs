@@ -207,6 +207,33 @@ public static class FixtureDialog {
         return clicked;
     }
 
+    private static IntPtr FindNamedButton(IntPtr dialog, string label) {
+        IntPtr button = IntPtr.Zero;
+        EnumChildWindows(dialog, (hwnd, _) => {
+            if (!IsControl(hwnd, "Button") || WindowCaption(hwnd) != label) return true;
+            button = hwnd;
+            return false;
+        }, IntPtr.Zero);
+        return button;
+    }
+
+    public static int CheckButtonState(IntPtr dialog, string label) {
+        var button = FindNamedButton(dialog, label);
+        IntPtr state;
+        return button == IntPtr.Zero ||
+            SendMessageTimeout(button, 0x00F0, IntPtr.Zero, IntPtr.Zero, 2, 1000, out state) == IntPtr.Zero
+            ? -1 : state.ToInt32(); // BM_GETCHECK
+    }
+
+    public static bool SetCheckButton(IntPtr dialog, string label) {
+        var button = FindNamedButton(dialog, label);
+        IntPtr ignored;
+        // The Shell exposes custom checkboxes as HWND buttons on desktops without a UIA toggle provider.
+        return button != IntPtr.Zero &&
+            SendMessageTimeout(button, 0x00F1, (IntPtr)1, IntPtr.Zero, 2, 1000, out ignored) != IntPtr.Zero && // BM_SETCHECK
+            PostMessage(GetParent(button), 0x0111, (IntPtr)GetDlgCtrlID(button), button); // BN_CLICKED
+    }
+
     public static bool ConfirmReplace(IntPtr dialog) {
         // The shell can render a Task Dialog instead of a standard HWND button.
         return PostMessage(dialog, 0x0400 + 102, (IntPtr)6, IntPtr.Zero); // TDM_CLICK_BUTTON / IDYES

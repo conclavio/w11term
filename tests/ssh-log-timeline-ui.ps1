@@ -63,6 +63,24 @@ $saved = & $Cli @searchArgs | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or !$saved.ok -or ![FixtureDialog]::SameFile($report, $saved.result.path)) {
     throw 'CLI did not save the timeline at the requested path'
 }
+$bookmarks = Join-Path $State 'source bookmarks.w11bookmarks'
+$hasher = [Security.Cryptography.SHA256]::Create()
+try {
+    $snapshotHash = [BitConverter]::ToString($hasher.ComputeHash([IO.File]::ReadAllBytes($source)))
+} finally {
+    $hasher.Dispose()
+}
+$bookmarkData = [ordered]@{
+    format = 'w11term-ssh-log-bookmarks'
+    schema_version = 1
+    snapshot_sha256 = $snapshotHash.Replace('-', '').ToLowerInvariant()
+    bookmarks = @(@{line = 2; label = 'Review application failure'})
+}
+[IO.File]::WriteAllText($bookmarks, ($bookmarkData | ConvertTo-Json -Depth 4), $utf8)
+$imported = & $Cli import-ssh-log-bookmarks $source $bookmarks | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or !$imported.ok -or $imported.result.added -ne 1) {
+    throw 'The bookmark fixture did not import into the source snapshot'
+}
 $app = Start-Process -FilePath $Gui -ArgumentList @('--open-health-log-timeline',('"' + $report + '"')) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -72,9 +90,18 @@ try {
     $null = Wait-Until 'the control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening a timeline created a terminal session' }
 
-    function Save-TimelineBundle([string]$Stem) {
+    function Save-TimelineBundle([string]$Stem, [switch]$IncludeBookmarks) {
         Click-Timeline 'Save portable SSH log timeline'
         $saveBundle = Wait-OwnedDialog 'Save portable SSH log timeline'
+        $option = 'Include saved bookmarks'
+        $null = Wait-Until 'bookmarks start unchecked on the save dialog' {
+            [FixtureDialog]::CheckButtonState($saveBundle, $option) -eq 0
+        }
+        if ($IncludeBookmarks) {
+            $null = Wait-Until 'include the bookmarked entries in the bundle' {
+                [FixtureDialog]::SetCheckButton($saveBundle, $option)
+            }
+        }
         $null = Wait-Until 'enter the portable timeline destination' {
             [FixtureDialog]::SetCommonDialogFilename($saveBundle, $Stem) -or
                 [FixtureDialog]::SetFilename($saveBundle, $Stem, 'ssh-log-timeline.w11timelinebundle')
@@ -98,7 +125,7 @@ try {
     }
 
     $bundlePath = Join-Path $State 'incident.w11timelinebundle'
-    Save-TimelineBundle (Join-Path $State 'incident')
+    Save-TimelineBundle (Join-Path $State 'incident') -IncludeBookmarks
     $null = Wait-Until 'the GUI publishes the bundle with its default extension' {
         [IO.File]::Exists($bundlePath)
     }
@@ -107,6 +134,15 @@ try {
     $cliRestored = & $Cli unpack-ssh-log-timeline $bundlePath --output-dir $cliFolder | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or !$cliRestored.ok -or ![IO.File]::Exists($cliRestored.result.report)) {
         throw 'The CLI could not open a bundle saved by Diagnostics'
+    }
+    $restoredMarks = @($cliRestored.result.bookmark_files)
+    if ($restoredMarks.Count -ne 1 -or $restoredMarks[0].bookmark_count -ne 1 -or
+        ![FixtureDialog]::SameFile($restoredMarks[0].snapshot, (Join-Path $cliFolder 'snapshot-02.txt'))) {
+        throw 'The bundle did not associate its bookmark file with the SFTP snapshot'
+    }
+    $restoredFile = [IO.File]::ReadAllText($restoredMarks[0].path) | ConvertFrom-Json
+    if ($restoredFile.bookmarks[0].label -cne 'Review application failure' -or $restoredFile.bookmarks[0].line -ne 2) {
+        throw 'The bundled bookmark lost its original line or label'
     }
 
     Click-Timeline 'Next timeline page'
@@ -370,8 +406,9 @@ try {
     }
     $folders = @([IO.Directory]::GetDirectories($restoreParent, 'ssh-log-timeline-*'))
     if ($folders.Count -ne 1 -or ![IO.File]::Exists((Join-Path $folders[0] 'timeline.w11timeline')) -or
-        ![IO.File]::Exists((Join-Path $folders[0] 'snapshot-02.txt'))) {
-        throw 'Diagnostics did not publish the report and snapshots under the selected folder'
+        ![IO.File]::Exists((Join-Path $folders[0] 'snapshot-02.txt')) -or
+        ![IO.File]::Exists((Join-Path $folders[0] 'snapshot-02.w11bookmarks'))) {
+        throw 'Diagnostics did not publish the report, snapshots, and bookmarks under the selected folder'
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

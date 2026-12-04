@@ -18,6 +18,8 @@ use windows::{
     core::{self as wincore, HRESULT, Interface, PCWSTR, Ref, implement, w},
 };
 
+const INCLUDE_LOG_BOOKMARKS: u32 = 0x4b10;
+
 pub(super) enum Purpose {
     UploadFiles,
     UploadFolder,
@@ -255,8 +257,10 @@ pub(super) struct Selection {
     pub path: PathBuf,
     pub overwrite: bool,
     pub comparison_format: Option<ComparisonFormat>,
+    pub include_log_bookmarks: bool,
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum ComparisonFormat {
     Text,
     Json,
@@ -448,6 +452,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
         );
         let setting_sftp_folder = matches!(purpose, Purpose::SftpStartFolder(_));
         let log_comparison = matches!(purpose, Purpose::SshLogComparison);
+        let log_timeline_bundle = matches!(purpose, Purpose::SshLogTimelineBundle);
         let comparison_formats = log_comparison
             || matches!(
                 purpose,
@@ -1954,6 +1959,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
             }
         };
+        let bookmark_option = if log_timeline_bundle {
+            let controls = dialog.cast::<IFileDialogCustomize>()?;
+            controls.AddCheckButton(INCLUDE_LOG_BOOKMARKS, w!("Include saved bookmarks"), false)?;
+            Some(controls)
+        } else {
+            None
+        };
         dialog.SetOptions(options)?;
         if let Some(folder) = initial_folder {
             local_folder(&dialog, &folder);
@@ -1980,6 +1992,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         path: shell_path(&items.GetItemAt(index)?)?,
                         overwrite: false,
                         comparison_format: None,
+                        include_log_bookmarks: false,
                     })
                 })
                 .collect();
@@ -2001,10 +2014,17 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
         } else {
             None
         };
+        let include_log_bookmarks = match bookmark_option {
+            Some(controls) => controls
+                .GetCheckButtonState(INCLUDE_LOG_BOOKMARKS)?
+                .as_bool(),
+            None => false,
+        };
         Ok(vec![Selection {
             path,
             overwrite,
             comparison_format,
+            include_log_bookmarks,
         }])
     }
 }

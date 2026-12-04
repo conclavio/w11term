@@ -9,7 +9,7 @@ use std::{
 
 const FORMAT: &str = "w11term-ssh-log-bookmarks";
 const VERSION: u8 = 1;
-const MAX_FILE_BYTES: u64 = 256 * 1024;
+pub(in crate::ssh::health::log_snapshot) const MAX_FILE_BYTES: u64 = 256 * 1024;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -98,7 +98,11 @@ impl Store {
     }
 }
 
-fn read(input: impl Read, digest: &Digest, retained: RangeInclusive<usize>) -> Result<Entries> {
+pub(in crate::ssh::health::log_snapshot) fn read(
+    input: impl Read,
+    digest: &Digest,
+    retained: RangeInclusive<usize>,
+) -> Result<Entries> {
     let mut bytes = Vec::new();
     input.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
     ensure!(
