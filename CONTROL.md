@@ -1463,6 +1463,13 @@ w11term-cli verify-sftp-deployment-settings .\restored-fleet\deployment-settings
 The package keeps the remote folder and timeout. Its versioned ZIP uses fixed input names and a manifest with byte counts and SHA-256 digests. You can share settings with preflight findings, which appear in the review and in the CLI's `result.check`. Invalid input files, changed pins, and failed checksum checks stop publication. Reopen the restored JSON from **Deployment settings → Load settings…** or pass it to `check-sftp-deployments --settings`.
 The inspection command exits with 0 for ready inputs, 2 for a verified package with preflight findings, and 1 if verification fails.
 
+To run a live check straight from a package, use `--settings-package` with either deployment check command. The CLI verifies the package locally, keeps the inputs available through the check and evidence processing, and removes the temporary files afterward. Use `check-sftp-deployments` for a package with earlier evidence. The batch uses that ZIP for comparison, with `--compare-with` available to select a different one explicitly.
+
+```powershell
+w11term-cli check-sftp-deployment --settings-package .\single.w11rollout --current-pane 3
+w11term-cli check-sftp-deployments --settings-package .\fleet.w11rollout --window 1 --tab 2 --require-no-regressions
+```
+
 Compare two packages before switching a deployment review to a new baseline or policy. The comparison verifies both files and reports changes to the remote folder, timeout, baseline archive, policy file, policy criteria, and earlier evidence. Each side includes its own preflight report. The comparison command exits with 0 when the settings and packaged inputs match, 2 when they differ, and 1 if verification fails. In Windows, use **Compare saved diagnostics…** to browse two packages or **Compare from Diagnostics history…** to choose remembered files. The control verb `open-diagnostic` accepts a second package with `--compare-with` and returns `identical`, `before_ready`, and `after_ready`.
 
 ### Share deployment batch evidence

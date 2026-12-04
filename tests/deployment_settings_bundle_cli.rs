@@ -9,6 +9,7 @@ use std::{
 use w11term::sftp::{
     DeploymentCheckSettings, FolderInventory, FolderOrigin, TransferCancel,
     deployment_evidence::{EarlierEvidence, Export},
+    deployment_settings_bundle,
     folder_check::{Criteria, write_policy},
     write_folder_reference,
 };
@@ -172,6 +173,25 @@ fn restores_exact_inputs_with_a_pin_after_the_source_folder_is_gone() {
     assert_eq!(reply["result"]["check"], packed["check"]);
     assert_eq!(fs::read_dir(temporary.path()).unwrap().count(), 0);
 
+    let prepared = deployment_settings_bundle::prepare(&path, &TransferCancel::default()).unwrap();
+    let prepared_settings = prepared.options();
+    let stage = prepared_settings
+        .reference_file
+        .parent()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        [
+            prepared_settings.reference_file.as_path(),
+            prepared_settings.policy_file.as_path(),
+            prepared_settings.earlier_evidence.as_ref().unwrap().path(),
+        ]
+        .map(|path| fs::read(path).unwrap()),
+        original
+    );
+    drop(prepared);
+    assert!(!stage.exists());
+
     let destination = local.path().join("different install");
     let restored = success(unpack(&path, &destination));
     let settings_path = destination.join("deployment-settings.json");
@@ -265,6 +285,26 @@ fn rejects_a_modified_payload_with_a_valid_zip_crc_and_protects_existing_destina
     );
     failure(compare(&path, &modified), "Verifying the after package");
     failure(compare(&modified, &path), "Verifying the before package");
+    for command in ["check-sftp-deployment", "check-sftp-deployments"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+            .args(["--pid", "4294967295", command, "--settings-package"])
+            .arg(&modified)
+            .args(["--current-pane", "1"])
+            .env("TEMP", temporary.path())
+            .env("TMP", temporary.path())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["ok"], false);
+        assert!(
+            reply["error"]
+                .as_str()
+                .unwrap()
+                .contains("SHA-256 differs for policy.json"),
+            "{reply}"
+        );
+    }
     assert_eq!(fs::read_dir(temporary.path()).unwrap().count(), 0);
     let rejected = local.path().join("rejected");
     failure(

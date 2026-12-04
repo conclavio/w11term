@@ -11,7 +11,8 @@ use w11term::{
     control::{Request, SftpFolderReference, SftpFolderSelection, SftpRosterSelection},
     sftp::{
         DEFAULT_TIMEOUT, DeploymentCheckSettings, TransferCancel,
-        deployment_evidence::EarlierEvidence, deployment_settings_bundle,
+        deployment_evidence::EarlierEvidence,
+        deployment_settings_bundle::{self, Prepared},
     },
 };
 
@@ -48,10 +49,10 @@ pub(super) const HELP: &str = concat!(
     "[--current-connection-generation N] ",
     "[--verify-sha256 RELATIVE]... [--timeout SECONDS]\n",
     "w11term-cli [--pid PID] check-sftp-deployment ",
-    "(--settings PATH | --reference-file PATH --policy PATH --current-root REMOTE [--timeout SECONDS]) ",
+    "(--settings PATH | --settings-package BUNDLE | --reference-file PATH --policy PATH --current-root REMOTE [--timeout SECONDS]) ",
     "--current-pane ID [--current-connection-generation N] [--report-file PATH]\n",
     "w11term-cli [--pid PID] check-sftp-deployments ",
-    "(--settings PATH | --reference-file PATH --policy PATH --current-root REMOTE [--timeout SECONDS]) ",
+    "(--settings PATH | --settings-package BUNDLE | --reference-file PATH --policy PATH --current-root REMOTE [--timeout SECONDS]) ",
     "(--current-pane ID[:GENERATION]... | --window ID --tab ID) ",
     "[--report-directory PATH | --evidence-bundle ZIP] ",
     "[--compare-with EARLIER_ZIP] [--require-no-regressions]"
@@ -98,6 +99,7 @@ fn read_arguments(verb: &str, args: impl Iterator<Item = String>) -> Result<Argu
             | "--evidence-bundle"
             | "--compare-with"
             | "--settings"
+            | "--settings-package"
             | "--window"
             | "--tab"
             | "--output-file" => {
@@ -112,10 +114,14 @@ fn read_arguments(verb: &str, args: impl Iterator<Item = String>) -> Result<Argu
     Ok(parsed)
 }
 
-pub(super) fn parse(
-    verb: &str,
-    args: impl Iterator<Item = String>,
-) -> Result<(Request, BatchOptions)> {
+#[derive(Debug)]
+pub(super) struct Parsed {
+    pub request: Request,
+    pub evidence: BatchOptions,
+    pub package: Option<Prepared>,
+}
+
+pub(super) fn parse(verb: &str, args: impl Iterator<Item = String>) -> Result<Parsed> {
     let Arguments {
         mut options,
         sha256_paths,
@@ -125,6 +131,7 @@ pub(super) fn parse(
     let timeout = timeout(&mut options)?;
     let timeout_seconds = timeout.unwrap_or(DEFAULT_TIMEOUT);
     let mut evidence = BatchOptions::default();
+    let mut package = None;
     let request = match verb {
         SAVE_VERB => Request::SaveSftpFolderReference {
             source: source(&mut options, "")?,
@@ -152,7 +159,8 @@ pub(super) fn parse(
                 sha256_paths.is_empty(),
                 "The policy selects files to verify for {CHECK_VERB}"
             );
-            let settings = check_settings(&mut options, timeout)?;
+            let (settings, prepared) = check_settings(&mut options, timeout)?;
+            package = prepared;
             ensure!(
                 settings.earlier_evidence.is_none(),
                 "Use check-sftp-deployments with settings that include earlier evidence"
@@ -173,13 +181,15 @@ pub(super) fn parse(
                 sha256_paths.is_empty(),
                 "The policy selects files to verify for {BATCH_VERB}"
             );
+            let (settings, prepared) = check_settings(&mut options, timeout)?;
+            package = prepared;
             let DeploymentCheckSettings {
                 reference_file,
                 policy_file,
                 current_root: root,
                 timeout_seconds,
                 earlier_evidence,
-            } = check_settings(&mut options, timeout)?;
+            } = settings;
             let report_directory = options
                 .remove("--report-directory")
                 .map(path::absolute)
@@ -195,7 +205,7 @@ pub(super) fn parse(
             evidence.compare_with = take_earlier_evidence(&mut options)?.or(earlier_evidence);
             ensure!(
                 !require_no_regressions || evidence.compare_with.is_some(),
-                "--require-no-regressions needs earlier evidence from --compare-with or --settings"
+                "--require-no-regressions needs earlier evidence from --compare-with, --settings, or --settings-package"
             );
             evidence.require_no_regressions = require_no_regressions;
             match (options.remove("--window"), options.remove("--tab")) {
@@ -246,7 +256,11 @@ pub(super) fn parse(
         _ => bail!("Unknown SFTP folder command {verb}"),
     };
     require_no_options(&options, verb)?;
-    Ok((request, evidence))
+    Ok(Parsed {
+        request,
+        evidence,
+        package,
+    })
 }
 
 pub(super) fn save_settings(args: &[String], stdout: &mut dyn Write) -> Result<()> {
@@ -355,18 +369,34 @@ pub(super) fn compare_settings_bundles(
 fn check_settings(
     options: &mut BTreeMap<String, String>,
     timeout: Option<u64>,
-) -> Result<DeploymentCheckSettings> {
-    if let Some(file) = options.remove("--settings") {
+) -> Result<(DeploymentCheckSettings, Option<Prepared>)> {
+    let settings = options.remove("--settings");
+    let package = options.remove("--settings-package");
+    ensure!(
+        settings.is_none() || package.is_none(),
+        "Choose --settings or --settings-package"
+    );
+    if settings.is_some() || package.is_some() {
         ensure!(
             timeout.is_none()
                 && !["--reference-file", "--policy", "--current-root"]
                     .iter()
                     .any(|flag| options.contains_key(*flag)),
-            "Use --settings or specify the baseline, policy, root, and optional timeout"
+            "Use --settings, --settings-package, or specify the baseline, policy, root, and optional timeout"
         );
-        DeploymentCheckSettings::load(&path::absolute(file)?)
+    }
+    if let Some(package) = package {
+        let path = path::absolute(package)?;
+        let package = deployment_settings_bundle::prepare(&path, &TransferCancel::default())
+            .with_context(|| format!("Preparing deployment settings package {}", path.display()))?;
+        Ok((package.options().clone(), Some(package)))
+    } else if let Some(file) = settings {
+        Ok((DeploymentCheckSettings::load(&path::absolute(file)?)?, None))
     } else {
-        manual_settings(options, timeout.unwrap_or(DEFAULT_TIMEOUT))
+        Ok((
+            manual_settings(options, timeout.unwrap_or(DEFAULT_TIMEOUT))?,
+            None,
+        ))
     }
 }
 
@@ -474,27 +504,43 @@ mod tests {
 
     #[test]
     fn deployment_settings_reject_conflicting_inputs_before_opening_the_file() {
-        for (flag, value) in [
-            ("--reference-file", "ref.w11folder"),
-            ("--policy", "policy.json"),
-            ("--current-root", "/deployment"),
-            ("--timeout", "15"),
-        ] {
-            let error = parse(
-                BATCH_VERB,
-                [
-                    "--current-pane",
-                    "1",
-                    "--settings",
-                    "absent.json",
-                    flag,
-                    value,
-                ]
-                .into_iter()
-                .map(str::to_owned),
-            )
-            .unwrap_err();
-            assert!(error.to_string().contains("Use --settings"), "{flag}");
+        for source in ["--settings", "--settings-package"] {
+            for (flag, value) in [
+                ("--reference-file", "ref.w11folder"),
+                ("--policy", "policy.json"),
+                ("--current-root", "/deployment"),
+                ("--timeout", "15"),
+            ] {
+                let error = parse(
+                    BATCH_VERB,
+                    ["--current-pane", "1", source, "absent", flag, value]
+                        .into_iter()
+                        .map(str::to_owned),
+                )
+                .unwrap_err();
+                assert!(
+                    error.to_string().contains("Use --settings"),
+                    "{source} {flag}"
+                );
+            }
         }
+        let conflict = parse(
+            CHECK_VERB,
+            [
+                "--current-pane",
+                "1",
+                "--settings",
+                "absent.json",
+                "--settings-package",
+                "absent.w11rollout",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        )
+        .unwrap_err();
+        assert_eq!(
+            conflict.to_string(),
+            "Choose --settings or --settings-package"
+        );
     }
 }

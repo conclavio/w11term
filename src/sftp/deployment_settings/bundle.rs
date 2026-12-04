@@ -112,6 +112,26 @@ pub struct InputDigests {
     pub earlier_evidence: Option<String>,
 }
 
+/// Holds the verified local inputs for as long as a live deployment check needs them.
+#[derive(Debug)]
+pub struct Prepared {
+    stage: tempfile::TempDir,
+    settings: DeploymentCheckSettings,
+}
+
+impl Prepared {
+    pub fn options(&self) -> &DeploymentCheckSettings {
+        &self.settings
+    }
+
+    pub fn redact_staging_path(&self, error: &str) -> String {
+        error.replace(
+            self.stage.path().to_string_lossy().as_ref(),
+            "temporary deployment settings",
+        )
+    }
+}
+
 struct Verified {
     stage: tempfile::TempDir,
     manifest: Manifest,
@@ -254,6 +274,15 @@ pub fn inspect(bundle: &Path, cancel: &TransferCancel) -> Result<Inspection> {
         },
         check,
     })
+}
+
+/// Verify the package, keeping its temporary inputs available to a local control client.
+pub fn prepare(bundle: &Path, cancel: &TransferCancel) -> Result<Prepared> {
+    let Verified {
+        stage, manifest, ..
+    } = verify_archive(bundle, None, cancel)?;
+    let settings = manifest.settings(stage.path());
+    Ok(Prepared { stage, settings })
 }
 
 fn verify_archive(

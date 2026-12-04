@@ -172,6 +172,24 @@ try {
         throw 'The fleet check changed the active tab or foreground window'
     }
 
+    $directPackage = Join-Path $State 'direct input.w11rollout'
+    $packed = & $Cli bundle-sftp-deployment-settings $cliSettings --output-file $directPackage | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$packed.ok -or !$packed.result.check.ready) {
+        throw 'Could not package the deployment inputs for direct execution'
+    }
+    $singleFromPackage = & $Cli --pid $app.Id check-sftp-deployment --settings-package $directPackage --current-pane $west | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$singleFromPackage.ok -or
+        $singleFromPackage.result.check.status -cne 'passed' -or
+        $singleFromPackage.result.current.path -cne '/deployment') {
+        throw 'The single-pane deployment check should run directly from the package'
+    }
+    $panesFromPackage = & $Cli --pid $app.Id check-sftp-deployments --settings-package $directPackage `
+        --current-pane $east --current-pane $west | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$panesFromPackage.ok -or
+        ($panesFromPackage.result.targets.pane -join ',') -cne "$east,$west" -or
+        ($panesFromPackage.result.targets.check.status -join ',') -cne 'exceeded,passed') {
+        throw 'The explicit-pane deployment batch should use the package and preserve pane order'
+    }
     $bundlePath = Join-Path $State 'deployment evidence.zip'
     $missingPane = 900001
     $bundleArgs = @('check-sftp-deployments','--settings',$cliSettings,
@@ -484,7 +502,6 @@ try {
         $incompatible.result.check.earlier_comparison.policy_match -cne 'different') {
         throw 'Preflight should flag a changed policy before submitting a comparison'
     }
-    $savedCompareArgs = @('check-sftp-deployments','--settings',$guiComparisonSettings) + $argsForGroup
     $restoredArgs = @('check-sftp-deployments','--settings',$restoredSettings) + $argsForGroup
     $sameLive = & $Cli --pid $app.Id @restoredArgs --require-no-regressions | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or !$sameLive.ok -or $sameLive.result.status -cne 'exceeded' -or
@@ -493,14 +510,42 @@ try {
         @($sameLive.result.targets | Where-Object report_path).Count -or $sameLive.result.evidence_bundle) {
         throw 'A complete live gate should exit 0 on unchanged policy outcomes and keep transient paths private'
     }
-    $infoLive = & $Cli --pid $app.Id @savedCompareArgs --compare-with $copiedBundle | ConvertFrom-Json
+    $directZip = Join-Path $State 'direct package evidence.zip'
+    $directArgs = @('check-sftp-deployments','--settings-package',$portableSettings) + $argsForGroup
+    $temporary = Join-Path $State 'direct package staging'
+    $null = [IO.Directory]::CreateDirectory($temporary)
+    $originalTemp = $env:TEMP
+    $originalTmp = $env:TMP
+    try {
+        $env:TEMP = $temporary
+        $env:TMP = $temporary
+        $directLive = & $Cli --pid $app.Id @directArgs --require-no-regressions --evidence-bundle $directZip | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or !$directLive.ok -or $directLive.result.status -cne 'exceeded' -or
+            $directLive.result.comparison.regression_gate.status -cne 'passed' -or
+            $directLive.result.comparison.regression_gate.verified_pairs -ne 2 -or
+            $directLive.result.evidence_bundle -cne $directZip -or
+            @($directLive.result.targets | Where-Object report_path).Count -or
+            @(Get-ChildItem -LiteralPath $temporary -Force).Count -or
+            ![IO.File]::Exists($directZip)) {
+            throw 'The packaged roster check should use its earlier ZIP, publish evidence, and remove temporary inputs'
+        }
+    } finally {
+        $env:TEMP = $originalTemp
+        $env:TMP = $originalTmp
+    }
+    $infoLive = & $Cli --pid $app.Id @directArgs --compare-with $copiedBundle | ConvertFrom-Json
     if ($LASTEXITCODE -ne 2 -or !$infoLive.ok -or $infoLive.result.comparison.regression_gate.status -cne 'inconclusive' -or
         $infoLive.result.comparison.regression_gate.unresolved_entries -ne 1) {
-        throw 'An explicit earlier ZIP should override the saved path while preserving the informational exit code'
+        throw 'An explicit earlier ZIP should override the packaged evidence while preserving the informational exit code'
     }
     $singleWithEarlier = & $Cli --pid $app.Id check-sftp-deployment --settings $guiComparisonSettings --current-pane $west | ConvertFrom-Json
     if ($LASTEXITCODE -ne 1 -or $singleWithEarlier.ok -or $singleWithEarlier.error -cnotlike '*Use check-sftp-deployments*') {
         throw 'The single deployment command should reject settings whose comparison it cannot apply'
+    }
+    $singleFromComparisonPackage = & $Cli --pid $app.Id check-sftp-deployment --settings-package $portableSettings --current-pane $west | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $singleFromComparisonPackage.ok -or
+        $singleFromComparisonPackage.error -cnotlike '*Use check-sftp-deployments*') {
+        throw 'The single deployment command should reject a package that includes earlier evidence'
     }
     $cliComparisonSettings = Join-Path $State 'scripted deployment comparison.json'
     $pinnedEarlier = Join-Path $State 'pinned earlier deployment.zip'

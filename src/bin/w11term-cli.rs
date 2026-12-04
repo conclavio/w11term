@@ -55,6 +55,7 @@ struct Invocation {
     success_check: Option<SuccessCheck>,
     wireshark: Option<PathBuf>,
     deployment_evidence: deployment_evidence::BatchOptions,
+    deployment_package: Option<w11term::sftp::deployment_settings_bundle::Prepared>,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -75,6 +76,7 @@ impl Invocation {
             success_check: None,
             wireshark: None,
             deployment_evidence: deployment_evidence::BatchOptions::default(),
+            deployment_package: None,
         }
     }
 
@@ -83,6 +85,11 @@ impl Invocation {
         let mut reply = control::call(self.pid, &self.request).await?;
         if let Some(evidence) = evidence {
             evidence.finish(&mut reply);
+        }
+        if let Some(package) = self.deployment_package
+            && let Some(error) = &mut reply.error
+        {
+            *error = package.redact_staging_path(error);
         }
         if let Some(executable) = self.wireshark {
             packet_capture::open_in_wireshark(&mut reply, executable);
@@ -205,7 +212,11 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                         && connection_generation.is_none(),
                     "{arg} accepts --pid before the command"
                 );
-                let (request, evidence) = sftp_folder_capture::parse(&arg, args)?;
+                let sftp_folder_capture::Parsed {
+                    request,
+                    evidence,
+                    package,
+                } = sftp_folder_capture::parse(&arg, args)?;
                 let mut invocation = Invocation::new(pid, request);
                 invocation.success_check = match arg.as_str() {
                     sftp_folder_capture::CHECK_VERB => Some(SuccessCheck::SftpDeployment),
@@ -216,6 +227,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                     _ => None,
                 };
                 invocation.deployment_evidence = evidence;
+                invocation.deployment_package = package;
                 return Ok(invocation);
             }
             log_capture::VERB
