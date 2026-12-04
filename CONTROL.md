@@ -1444,7 +1444,9 @@ In the Windows review, choose **Deployment settings → Verify local inputs** to
 
 ### Move deployment check inputs
 
-Package saved settings and the exact baseline, policy, and optional earlier evidence ZIP into a single `.w11rollout` file. Both commands work offline and require new destinations. Restoring verifies each input's SHA-256 and publishes one folder containing `deployment-settings.json` with relative paths. An earlier ZIP is pinned to its packaged digest.
+Package deployment settings and the exact baseline, policy, and optional earlier evidence ZIP into a single `.w11rollout` file. Packaging and restore work offline and require new destinations. Restore verifies each input's SHA-256 and writes `deployment-settings.json` with relative paths. An earlier ZIP is pinned to its packaged digest.
+
+In the Windows review, choose **Deployment settings → Save settings package…** to bundle the current inputs. Choose **Restore settings package…**, then select the package and a parent folder. For example, `fleet.w11rollout` creates a new `fleet-settings` folder. The review loads those inputs, shows the local verification result, and waits for you to start the deployment check. The selected roster and evidence output stay available.
 
 ```powershell
 w11term-cli bundle-sftp-deployment-settings .\rollout-settings.json --output-file .\fleet.w11rollout
@@ -1452,7 +1454,7 @@ w11term-cli unpack-sftp-deployment-settings .\fleet.w11rollout --output-director
 w11term-cli verify-sftp-deployment-settings .\restored-fleet\deployment-settings.json
 ```
 
-The package keeps the remote folder and timeout. Its versioned ZIP uses fixed input names and a manifest with byte counts and SHA-256 digests. The JSON replies include `result.check`, so you can share settings with preflight findings. Invalid input files, changed pins, and failed checksum checks stop publication. Open the restored JSON from **Deployment settings → Load settings…** or pass it to `check-sftp-deployments --settings`.
+The package keeps the remote folder and timeout. Its versioned ZIP uses fixed input names and a manifest with byte counts and SHA-256 digests. You can share settings with preflight findings, which appear in the review and in the CLI's `result.check`. Invalid input files, changed pins, and failed checksum checks stop publication. Reopen the restored JSON from **Deployment settings → Load settings…** or pass it to `check-sftp-deployments --settings`.
 
 ### Share deployment batch evidence
 

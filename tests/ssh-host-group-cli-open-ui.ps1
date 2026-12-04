@@ -37,6 +37,13 @@ function Choose-EarlierDeployment([string]$Path) {
     $null = Wait-Until 'accept the earlier rollout archive' { [FixtureDialog]::ClickButton($dialog, 1) }
     Wait-EarlierDeployment $Path
 }
+function Open-DeploymentSettingsPackage([string]$Path) {
+    Invoke-Button (Get-NativeMenuAction 'Deployment settings' "Restore settings package$ellipsis")
+    $dialog = Wait-OwnedDialog 'Open deployment settings package'
+    Enter-OpenDialogPath $dialog $Path
+    $null = Wait-Until 'open the deployment settings package' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-OwnedDialog 'Choose a parent folder for restored deployment settings'
+}
 function Wait-EarlierDeployment([string]$Path) {
     try {
         $null = Wait-Until 'display the selected earlier run' {
@@ -389,18 +396,18 @@ try {
         $localCheck.earlier_comparison.eligible_reports -ne 2) {
         throw 'The exported settings should verify with the same deployment inputs before connecting'
     }
-    $portableSettings = Join-Path $State 'portable fleet settings.w11rollout'
-    $packedSettings = & $Cli bundle-sftp-deployment-settings $guiComparisonSettings --output-file $portableSettings | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0 -or !$packedSettings.ok -or !$packedSettings.result.check.ready) {
-        throw 'The CLI did not bundle the verified roster settings'
+    $portableSettings = Join-Path $State 'portable fleet.w11rollout'
+    Invoke-Button (Get-NativeMenuAction 'Deployment settings' "Save settings package$ellipsis")
+    $dialog = Wait-OwnedDialog 'Save deployment settings package'
+    Enter-OpenDialogPath $dialog $portableSettings
+    $null = Wait-Until 'save the deployment settings package' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'verified package is available' {
+        (Test-Path -LiteralPath $portableSettings) -and (Get-NativeExpanderElement 'Settings package saved')
     }
-    $restoredFolder = Join-Path $State 'restored fleet settings'
-    $unpacked = & $Cli unpack-sftp-deployment-settings $portableSettings --output-directory $restoredFolder | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0 -or !$unpacked.ok -or !$unpacked.result.check.ready -or
-        $unpacked.result.check.earlier_comparison.eligible_reports -ne 2) {
-        throw 'The restored settings lost their verified earlier comparison'
-    }
-    $restoredSettings = $unpacked.result.settings
+    $restoreParent = Join-Path $env:W11TERM_SFTP_PICKER_SMOKE_DIR 'imported settings'
+    $null = [IO.Directory]::CreateDirectory($restoreParent)
+    $restoredFolder = Join-Path $restoreParent 'portable fleet-settings'
+    $restoredSettings = Join-Path $restoredFolder 'deployment-settings.json'
     $rootField = Find-Element 'Deployment remote folder' $edit -Visible
     $rootField.GetCurrentPattern($valuePattern).SetValue('/preflight-unmatched')
     Invoke-Button (Get-NativeMenuAction 'Deployment settings' 'Verify local inputs')
@@ -408,10 +415,35 @@ try {
     $null = Wait-Until 'preflight flags the folder that has no earlier report' {
         Find-Element 'No eligible earlier reports for this folder and policy' -Visible
     }
-    $rootField = Find-Element 'Deployment remote folder' $edit -Visible
-    $rootField.GetCurrentPattern($valuePattern).SetValue('/deployment')
-    $null = Wait-Until 'restoring the folder clears the stale input verification' {
-        !(Get-NativeExpanderElement $inputsAttention)
+    $dialog = Open-DeploymentSettingsPackage $portableSettings
+    $null = Wait-Until 'cancel choosing a settings parent' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'cancelling restore leaves the current draft and preflight in place' {
+        $field = Find-Element 'Deployment remote folder' $edit -Visible
+        $field -and $field.Current.IsEnabled -and
+            $field.GetCurrentPattern($valuePattern).Current.Value -ceq '/preflight-unmatched' -and
+            (Get-NativeExpanderElement $inputsAttention) -and !(Test-Path -LiteralPath $restoredFolder)
+    }
+    $dialog = Open-DeploymentSettingsPackage $portableSettings
+    Select-DialogItem $dialog 'imported settings'
+    $null = Wait-Until 'accept the restore parent folder' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $restoredCaption = 'Settings package restored'
+    $null = Wait-Until 'the verified package replaces the draft and keeps the two hosts selected' {
+        $field = Find-Element 'Deployment remote folder' $edit -Visible
+        $field -and $field.GetCurrentPattern($valuePattern).Current.Value -ceq '/deployment' -and
+            (Get-NativeExpanderElement $restoredCaption) -and !(Get-NativeExpanderElement $inputsAttention) -and
+            (Find-Element "$westLabel${dot}Selected" -Visible) -and (Find-Element "$eastLabel${dot}Selected" -Visible)
+    }
+    Wait-EarlierDeployment (Join-Path $restoredFolder 'earlier.zip')
+    Set-NativeExpansion $restoredCaption $true
+    $null = Wait-Until 'restored preflight displays two eligible reports' {
+        Find-Element 'Eligible earlier reports  2' -Visible
+    }
+    Set-NativeExpansion $restoredCaption $false
+    $unpacked = & $Cli verify-sftp-deployment-settings $restoredSettings | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$unpacked.ok -or !$unpacked.result.check.ready -or
+        $unpacked.result.check.earlier_comparison.eligible_reports -ne 2 -or
+        $unpacked.result.check.baseline.archive_sha256 -cne $guiSummary.reference.archive_sha256) {
+        throw 'Windows restore should write independently verifiable inputs and earlier evidence'
     }
     $otherPolicy = Join-Path $State 'revised fleet policy.json'
     $otherSettings = Join-Path $State 'revised fleet settings.json'

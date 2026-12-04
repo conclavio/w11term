@@ -41,6 +41,9 @@ pub(super) enum Purpose {
     DeploymentSettings {
         save: bool,
     },
+    DeploymentSettingsPackage {
+        save: bool,
+    },
     FileComparisonArchive {
         save: bool,
     },
@@ -81,6 +84,7 @@ pub(super) enum Purpose {
     SftpStartFolder(SftpStartFolder),
     DownloadFolder,
     DeploymentEvidenceFolder,
+    DeploymentSettingsParent,
     Save(String),
     SaveWindowsZip(String),
     SaveSearchResults,
@@ -376,6 +380,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::DeploymentComparisonBundle { save: false }
                 | Purpose::OpenFolderCheckPolicy
                 | Purpose::DeploymentSettings { save: false }
+                | Purpose::DeploymentSettingsPackage { save: false }
                 | Purpose::OpenRecording
                 | Purpose::OpenDiagnostic { .. }
                 | Purpose::OpenLogTimelineSources(_)
@@ -412,6 +417,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::SftpStartFolder(_)
                 | Purpose::DownloadFolder
                 | Purpose::DeploymentEvidenceFolder
+                | Purpose::DeploymentSettingsParent
         ) {
             FileOpenDialog
         } else {
@@ -1219,6 +1225,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SftpStartFolder(_)
             | Purpose::DownloadFolder
             | Purpose::DeploymentEvidenceFolder
+            | Purpose::DeploymentSettingsParent
             | Purpose::UploadFolder
             | Purpose::CompareLocalFolder => {
                 dialog.SetTitle(match purpose {
@@ -1231,6 +1238,9 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::DownloadFolder => w!("Choose a download destination folder"),
                     Purpose::DeploymentEvidenceFolder => {
                         w!("Choose a folder for deployment evidence")
+                    }
+                    Purpose::DeploymentSettingsParent => {
+                        w!("Choose a parent folder for restored deployment settings")
                     }
                     Purpose::UploadFolder => w!("Choose a folder to upload"),
                     Purpose::CompareLocalFolder => w!("Choose a Windows folder for comparison"),
@@ -1301,21 +1311,44 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
                 None
             }
-            Purpose::DeploymentComparisonBundle { save } => {
+            purpose @ (Purpose::DeploymentComparisonBundle { save }
+            | Purpose::DeploymentSettingsPackage { save }) => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-                dialog.SetTitle(if save {
-                    w!("Save deployment comparison bundle")
-                } else {
-                    w!("Open deployment comparison bundle")
-                })?;
+                let (title, label, filter, extension, suggestion) =
+                    if matches!(purpose, Purpose::DeploymentSettingsPackage { .. }) {
+                        (
+                            if save {
+                                w!("Save deployment settings package")
+                            } else {
+                                w!("Open deployment settings package")
+                            },
+                            w!("Deployment settings packages (*.w11rollout)"),
+                            w!("*.w11rollout"),
+                            w!("w11rollout"),
+                            w!("deployment.w11rollout"),
+                        )
+                    } else {
+                        (
+                            if save {
+                                w!("Save deployment comparison bundle")
+                            } else {
+                                w!("Open deployment comparison bundle")
+                            },
+                            w!("Deployment comparison bundles (*.w11deployment)"),
+                            w!("*.w11deployment"),
+                            w!("w11deployment"),
+                            w!("deployment-comparison.w11deployment"),
+                        )
+                    };
+                dialog.SetTitle(title)?;
                 dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
-                    pszName: w!("Deployment comparison bundles (*.w11deployment)"),
-                    pszSpec: w!("*.w11deployment"),
+                    pszName: label,
+                    pszSpec: filter,
                 }])?;
                 options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 if save {
-                    dialog.SetDefaultExtension(w!("w11deployment"))?;
-                    dialog.SetFileName(w!("deployment-comparison.w11deployment"))?;
+                    dialog.SetDefaultExtension(extension)?;
+                    dialog.SetFileName(suggestion)?;
                     options &= !FOS_OVERWRITEPROMPT;
                     options |= FOS_NOTESTFILECREATE;
                 } else {

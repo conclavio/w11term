@@ -20,6 +20,8 @@ pub(super) const MENU_LABEL: &str = "Check deployments…";
 const LOAD_SETTINGS: &str = "Load settings…";
 const SAVE_SETTINGS: &str = "Save settings…";
 const VERIFY_INPUTS: &str = "Verify local inputs";
+const RESTORE_PACKAGE: &str = "Restore settings package…";
+const SAVE_PACKAGE: &str = "Save settings package…";
 
 #[derive(Clone, Copy)]
 pub enum Input {
@@ -141,11 +143,22 @@ impl Component for SettingsMenu {
                 [
                     MenuItem::item("load", LOAD_SETTINGS),
                     command_menu_item("save", SAVE_SETTINGS, has_inputs),
+                    MenuItem::item("restore-package", RESTORE_PACKAGE),
+                    command_menu_item("save-package", SAVE_PACKAGE, has_inputs),
                     command_menu_item("verify", VERIFY_INPUTS, has_inputs),
                 ],
                 self.0.callback(move |label: String| match label.as_str() {
                     LOAD_SETTINGS => message(id, Action::Pick(revision, Input::LoadSettings)),
                     SAVE_SETTINGS => message(id, Action::Pick(revision, Input::SaveSettings)),
+                    RESTORE_PACKAGE | SAVE_PACKAGE => message(
+                        id,
+                        Action::Preflight(
+                            revision,
+                            preflight::Action::PickPackage {
+                                save: label == SAVE_PACKAGE,
+                            },
+                        ),
+                    ),
                     VERIFY_INPUTS => {
                         message(id, Action::Preflight(revision, preflight::Action::Verify))
                     }

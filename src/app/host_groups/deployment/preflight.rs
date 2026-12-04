@@ -1,14 +1,99 @@
 use super::*;
-use w11term::{diagnostic_text::safe_text, sftp::DeploymentSettingsVerification};
+use w11term::{
+    diagnostic_text::safe_text,
+    sftp::{DeploymentSettingsVerification, deployment_settings_bundle as bundle},
+};
 
 const MAX_VISIBLE_MISSING: usize = 12;
 type Verification = Result<Box<DeploymentSettingsVerification>, String>;
 
 pub enum Action {
     Verify,
-    Verified(Arc<()>, Verification),
+    PickPackage { save: bool },
+    PackagePicked(Result<Option<Operation>, String>),
+    Finished(Arc<()>, Result<Outcome, String>),
     Cancel,
     Expand(bool),
+}
+
+pub enum Operation {
+    Verify,
+    Save(PathBuf),
+    Restore {
+        source: PathBuf,
+        destination: PathBuf,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Verify,
+    Save,
+    Restore,
+}
+
+impl Operation {
+    fn kind(&self) -> Kind {
+        match self {
+            Self::Verify => Kind::Verify,
+            Self::Save(_) => Kind::Save,
+            Self::Restore { .. } => Kind::Restore,
+        }
+    }
+
+    fn execute(
+        self,
+        settings: Option<DeploymentCheckSettings>,
+        cancel: &TransferCancel,
+    ) -> anyhow::Result<Outcome> {
+        let (check, change) = match self {
+            Self::Verify => (
+                settings
+                    .context("Choose deployment inputs to verify")?
+                    .verify(cancel)?,
+                Change::None,
+            ),
+            Self::Save(path) => (
+                bundle::pack(
+                    &settings.context("Choose deployment inputs to pack")?,
+                    &path,
+                    cancel,
+                )?,
+                Change::Saved(path),
+            ),
+            Self::Restore {
+                source,
+                destination,
+            } => {
+                let restored = bundle::unpack(&source, &destination, cancel)?;
+                (
+                    restored.check,
+                    Change::Restored {
+                        path: restored.settings,
+                        settings: Box::new(restored.options),
+                    },
+                )
+            }
+        };
+        Ok(Outcome {
+            check: Box::new(check),
+            change,
+        })
+    }
+}
+
+pub struct Outcome {
+    check: Box<DeploymentSettingsVerification>,
+    change: Change,
+}
+
+enum Change {
+    None,
+    Saved(PathBuf),
+    Restored {
+        path: PathBuf,
+        settings: Box<DeploymentCheckSettings>,
+    },
 }
 
 #[derive(Default)]
@@ -17,12 +102,14 @@ pub(super) enum State {
     Idle,
     Running(Job),
     Finished {
+        kind: Kind,
         result: Verification,
         expanded: bool,
     },
 }
 
 pub(super) struct Job {
+    kind: Kind,
     ticket: Arc<()>,
     cancel: TransferCancel,
 }
@@ -38,49 +125,66 @@ impl State {
         matches!(self, Self::Running(_))
     }
 
-    fn start(&mut self) -> (Arc<()>, TransferCancel) {
+    fn start(&mut self, kind: Kind) -> (Arc<()>, TransferCancel) {
         let ticket = Arc::new(());
         let cancel = TransferCancel::default();
         *self = Self::Running(Job {
+            kind,
             ticket: ticket.clone(),
             cancel: cancel.clone(),
         });
         (ticket, cancel)
     }
 
-    fn finish(&mut self, ticket: &Arc<()>, result: Verification) {
-        if matches!(self, Self::Running(job) if Arc::ptr_eq(&job.ticket, ticket)) {
-            *self = Self::Finished {
-                result,
-                expanded: false,
-            };
-        }
-    }
-
-    fn cancel(&mut self) {
-        if self.running() {
-            *self = Self::Idle;
+    fn cancel(&self) {
+        if let Self::Running(job) = self {
+            job.cancel.cancel();
         }
     }
 
     pub(super) fn view(&self, id: TabId, revision: u64, ctx: &ViewContext<TerminalApp>) -> View {
         match self {
             Self::Idle => View::empty(),
-            Self::Running(_) => StackPanel::new()
+            Self::Running(job) => StackPanel::new()
                 .orientation(Orientation::Horizontal)
                 .spacing(8.0)
                 .children((
-                    text("Verifying local inputs…"),
+                    text(if job.cancel.is_cancelled() {
+                        "Stopping…"
+                    } else {
+                        match job.kind {
+                            Kind::Verify => "Verifying local inputs…",
+                            Kind::Save => "Saving deployment settings package…",
+                            Kind::Restore => "Verifying and restoring deployment settings…",
+                        }
+                    }),
                     Button::new()
                         .style(ButtonStyle::Subtle)
+                        .is_enabled(!job.cancel.is_cancelled())
                         .on_click(ctx.callback(move |_| dispatch(id, revision, Action::Cancel)))
-                        .content("Cancel input verification"),
+                        .content(if job.kind == Kind::Verify {
+                            "Cancel input verification"
+                        } else {
+                            "Cancel package operation"
+                        }),
                 )),
-            Self::Finished { result, expanded } => {
-                let caption = match result {
-                    Ok(report) if report.ready => "Local inputs verified",
-                    Ok(_) => "Local inputs need attention",
-                    Err(_) => "Could not verify local inputs",
+            Self::Finished {
+                kind,
+                result,
+                expanded,
+            } => {
+                let caption = match (kind, result.as_ref().map(|report| report.ready)) {
+                    (Kind::Verify, Ok(true)) => "Local inputs verified",
+                    (Kind::Verify, Ok(false)) => "Local inputs need attention",
+                    (Kind::Verify, Err(_)) => "Could not verify local inputs",
+                    (Kind::Save, Ok(true)) => "Settings package saved",
+                    (Kind::Save, Ok(false)) => "Settings package saved · inputs need attention",
+                    (Kind::Save, Err(_)) => "Could not save the settings package",
+                    (Kind::Restore, Ok(true)) => "Settings package restored",
+                    (Kind::Restore, Ok(false)) => {
+                        "Settings package restored · inputs need attention"
+                    }
+                    (Kind::Restore, Err(_)) => "Could not restore the settings package",
                 };
                 let details = match result {
                     Ok(report) => verification_details(report),
@@ -110,6 +214,96 @@ impl State {
 
 fn dispatch(id: TabId, revision: u64, action: Action) -> Message {
     message(id, super::Action::Preflight(revision, action))
+}
+
+fn pick_package(owner: usize, save: bool) -> anyhow::Result<Option<Operation>> {
+    let Some(file) = file_picker::pick(
+        owner,
+        file_picker::Purpose::DeploymentSettingsPackage { save },
+    )?
+    else {
+        return Ok(None);
+    };
+    if save {
+        return Ok(Some(Operation::Save(file.path)));
+    }
+    let Some(parent) = file_picker::pick(owner, file_picker::Purpose::DeploymentSettingsParent)?
+    else {
+        return Ok(None);
+    };
+    let mut name = file
+        .path
+        .file_stem()
+        .context("Choose a named deployment settings package")?
+        .to_os_string();
+    name.push("-settings");
+    Ok(Some(Operation::Restore {
+        source: file.path,
+        destination: parent.path.join(name),
+    }))
+}
+
+fn start_operation(
+    review: &mut Review,
+    id: TabId,
+    revision: u64,
+    operation: Operation,
+    ctx: &ComponentContext<TerminalApp>,
+) {
+    let kind = operation.kind();
+    let settings = if kind == Kind::Restore {
+        None
+    } else {
+        let Some(settings) = review.settings() else {
+            return;
+        };
+        Some(settings)
+    };
+    let (ticket, cancel) = review.preflight.start(kind);
+    let finished = move |result| dispatch(id, revision, Action::Finished(ticket.clone(), result));
+    let rejected = finished(Err("The local deployment worker is unavailable.".into()));
+    ctx.spawn_background_with_rejection(
+        move |_| {
+            finished(
+                operation
+                    .execute(settings, &cancel)
+                    .map_err(|error| format!("{error:#}")),
+            )
+        },
+        rejected,
+    );
+}
+
+fn complete_operation(review: &mut Review, ticket: &Arc<()>, result: Result<Outcome, String>) {
+    let State::Running(job) = &review.preflight else {
+        return;
+    };
+    if !Arc::ptr_eq(&job.ticket, ticket) {
+        return;
+    }
+    if job.cancel.is_cancelled() && result.is_err() {
+        review.preflight = State::Idle;
+        return;
+    }
+    let kind = job.kind;
+    let result = result.map(|outcome| {
+        match outcome.change {
+            Change::None => {}
+            Change::Saved(path) => {
+                review.feedback = Some(format!("Saved deployment package  {}", path.display()));
+            }
+            Change::Restored { path, settings } => {
+                review.apply_picked(PickedInput::Loaded(*settings));
+                review.feedback = Some(format!("Restored deployment settings  {}", path.display()));
+            }
+        }
+        outcome.check
+    });
+    review.preflight = State::Finished {
+        kind,
+        expanded: kind != Kind::Verify && result.is_err(),
+        result,
+    };
 }
 
 fn verification_details(report: &DeploymentSettingsVerification) -> View {
@@ -205,30 +399,47 @@ impl TerminalApp {
                 let Some(review) = self.editable_deployment_review(id, revision) else {
                     return;
                 };
-                let Some(settings) = review.settings() else {
+                start_operation(review, id, revision, Operation::Verify, ctx);
+            }
+            Action::PickPackage { save } => {
+                let owner = self.keyboard.hwnd();
+                let Some(review) = self.editable_deployment_review(id, revision) else {
                     return;
                 };
-                let (ticket, cancel) = review.preflight.start();
-                let finished =
-                    move |result| dispatch(id, revision, Action::Verified(ticket.clone(), result));
-                let rejected = finished(Err(
-                    "The deployment verification worker is unavailable.".into()
-                ));
+                if save && !review.has_inputs() {
+                    return;
+                }
+                let Some(owner) = owner else {
+                    review.feedback = Some("The window is unavailable.".into());
+                    return;
+                };
+                review.picking = true;
+                let owner = owner.0 as usize;
+                let picked = move |result| dispatch(id, revision, Action::PackagePicked(result));
                 ctx.spawn_background_with_rejection(
                     move |_| {
-                        finished(
-                            settings
-                                .verify(&cancel)
-                                .map(Box::new)
-                                .map_err(|error| format!("{error:#}")),
-                        )
+                        picked(pick_package(owner, save).map_err(|error| format!("{error:#}")))
                     },
-                    rejected,
+                    picked(Err("The file picker is unavailable.".into())),
                 );
             }
-            Action::Verified(ticket, result) => {
+            Action::PackagePicked(result) => {
+                if let Some(review) = self.deployment_review(id, revision)
+                    && review.picking
+                {
+                    review.picking = false;
+                    match result {
+                        Ok(Some(operation)) => {
+                            start_operation(review, id, revision, operation, ctx)
+                        }
+                        Ok(None) => {}
+                        Err(error) => review.feedback = Some(error),
+                    }
+                }
+            }
+            Action::Finished(ticket, result) => {
                 if let Some(review) = self.deployment_review(id, revision) {
-                    review.preflight.finish(&ticket, result);
+                    complete_operation(review, &ticket, result);
                 }
             }
             Action::Cancel => {
@@ -252,17 +463,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cancel_stops_the_worker_and_a_late_result_cannot_replace_a_new_verification() {
-        let mut state = State::default();
-        let (previous, cancel) = state.start();
-        state.cancel();
+    fn cancelled_package_waits_for_the_worker_and_ignores_an_old_result() {
+        let mut review = Review::new(Vec::new());
+        let (previous, cancel) = review.preflight.start(Kind::Restore);
+        review.preflight.cancel();
         assert!(cancel.is_cancelled());
-        let (current, _) = state.start();
-        state.finish(&previous, Err("obsolete".into()));
-        assert!(state.running());
-        state.finish(&current, Err("current failure".into()));
+        assert!(review.preflight.running());
+        complete_operation(&mut review, &previous, Err("cancelled".into()));
+        assert!(matches!(review.preflight, State::Idle));
+        let (current, _) = review.preflight.start(Kind::Verify);
+        complete_operation(&mut review, &previous, Err("obsolete".into()));
+        assert!(review.preflight.running());
+        complete_operation(&mut review, &current, Err("current failure".into()));
         assert!(
-            matches!(state, State::Finished { result: Err(error), expanded: false } if error == "current failure")
+            matches!(review.preflight, State::Finished { kind: Kind::Verify, result: Err(error), expanded: false } if error == "current failure")
         );
     }
 }

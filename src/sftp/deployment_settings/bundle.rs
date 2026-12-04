@@ -90,6 +90,8 @@ pub struct Restored {
     pub directory: PathBuf,
     pub settings: PathBuf,
     pub check: DeploymentSettingsVerification,
+    #[serde(skip)]
+    pub options: DeploymentCheckSettings,
 }
 
 fn active(cancel: &TransferCancel) -> Result<()> {
@@ -278,5 +280,6 @@ pub fn unpack(bundle: &Path, destination: &Path, cancel: &TransferCancel) -> Res
         directory: destination.to_owned(),
         settings: destination.join(SETTINGS),
         check,
+        options: manifest.settings(destination),
     })
 }
