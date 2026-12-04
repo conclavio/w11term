@@ -19,7 +19,10 @@ pub enum Action {
 pub enum PackagePicker {
     Save,
     Browse,
-    Restore(PathBuf),
+    Restore {
+        source: PathBuf,
+        reviewed: Option<bundle::ReviewedInputs>,
+    },
 }
 
 pub enum Operation {
@@ -28,6 +31,7 @@ pub enum Operation {
     Restore {
         source: PathBuf,
         destination: PathBuf,
+        reviewed: Option<bundle::ReviewedInputs>,
     },
 }
 
@@ -70,8 +74,14 @@ impl Operation {
             Self::Restore {
                 source,
                 destination,
+                reviewed,
             } => {
-                let restored = bundle::unpack(&source, &destination, cancel)?;
+                let restored = match reviewed {
+                    Some(reviewed) => {
+                        bundle::unpack_reviewed(&source, &destination, &reviewed, cancel)
+                    }
+                    None => bundle::unpack(&source, &destination, cancel),
+                }?;
                 (
                     restored.check,
                     Change::Restored {
@@ -225,7 +235,7 @@ fn dispatch(id: TabId, revision: u64, action: Action) -> Message {
 }
 
 fn pick_package(owner: usize, picker: PackagePicker) -> anyhow::Result<Option<Operation>> {
-    let source = match picker {
+    let (source, reviewed) = match picker {
         PackagePicker::Save | PackagePicker::Browse => {
             let save = matches!(picker, PackagePicker::Save);
             let Some(file) = file_picker::pick(
@@ -238,9 +248,9 @@ fn pick_package(owner: usize, picker: PackagePicker) -> anyhow::Result<Option<Op
             if save {
                 return Ok(Some(Operation::Save(file.path)));
             }
-            file.path
+            (file.path, None)
         }
-        PackagePicker::Restore(path) => path,
+        PackagePicker::Restore { source, reviewed } => (source, reviewed),
     };
     let Some(parent) = file_picker::pick(owner, file_picker::Purpose::DeploymentSettingsParent)?
     else {
@@ -254,6 +264,7 @@ fn pick_package(owner: usize, picker: PackagePicker) -> anyhow::Result<Option<Op
     Ok(Some(Operation::Restore {
         source,
         destination: parent.path.join(name),
+        reviewed,
     }))
 }
 

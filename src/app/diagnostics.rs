@@ -1399,7 +1399,11 @@ impl TerminalApp {
                             StackPanel::new().spacing(5.0).keyed_children(
                                 bundle_progress
                                     .into_iter()
-                                    .chain(history.deployment_package.view(ctx))
+                                    .chain(
+                                        history
+                                            .deployment_package
+                                            .view(self.deployment_package_review_target(), ctx),
+                                    )
                                     .chain(status)
                                     .chain(baseline)
                                     .chain(activity)

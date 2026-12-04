@@ -44,6 +44,15 @@ function Open-DeploymentSettingsPackage([string]$Path) {
     $null = Wait-Until 'open the deployment settings package' { [FixtureDialog]::ClickButton($dialog, 1) }
     Wait-OwnedDialog 'Choose a parent folder for restored deployment settings'
 }
+function Open-ReviewedCandidateRestore([string]$Action) {
+    $scroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until 'choose the verified candidate directly from the comparison' {
+        $restore = Find-Element $Action $button
+        if ($restore -and !$restore.Current.IsOffscreen) { return $restore }
+        Move-NativeControlIntoView $restore $scroll
+    })
+    Wait-OwnedDialog 'Choose a parent folder for restored deployment settings'
+}
 function Wait-EarlierDeployment([string]$Path) {
     try {
         $null = Wait-Until 'display the selected earlier run' {
@@ -1268,7 +1277,79 @@ try {
     $null = Wait-Until 'the saved files reopen in the selected order' {
         Find-Element "Remote folder  /deployment $([char]0x2192) /candidate-deployment"
     }
-    Invoke-Button (Find-Element $closePackageComparison $button -Visible)
+    $restoreGroup = Control ($openArgs + @($fleet.name))
+    $restoreRoster = (Control @('wait-ssh-group-ready','--window',$owner,'--tab',"$($restoreGroup.tab_id)",'--timeout','15')).roster
+    if ($restoreRoster.counts.ready_checked_shown -ne 2) {
+        throw 'The reviewed restore needs a group with both hosts selected'
+    }
+    $restoreHosts = @($restoreRoster.hosts | ForEach-Object {
+        "$($_.name)$dot$($_.address)${dot}Pane $($_.pane_id)${dot}Selected"
+    })
+    $groupTab = Wait-Until 'select a live group for the reviewed candidate' {
+        Find-Element $restoreRoster.label $tabItem
+    }
+    $groupTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Invoke-Button (Get-NativeMenuAction 'Roster actions' "Check deployments$ellipsis")
+    $draftRoot = '/existing-draft'
+    $field = Wait-Until 'the SSH group has an editable deployment review' {
+        Find-Element 'Deployment remote folder' $edit -Visible
+    }
+    $field.GetCurrentPattern($valuePattern).SetValue($draftRoot)
+    $reviewedParent = Join-Path $env:W11TERM_SFTP_PICKER_SMOKE_DIR 'reviewed package restore'
+    $null = [IO.Directory]::CreateDirectory($reviewedParent)
+    $reviewedFolder = Join-Path $reviewedParent 'candidate fleet-settings'
+    $restoreReviewed = "Restore reviewed candidate$ellipsis"
+    $dialog = Open-ReviewedCandidateRestore $restoreReviewed
+    $null = Wait-Until 'cancel the reviewed candidate restore' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'cancel leaves the draft and verified comparison intact' {
+        $field = Find-Element 'Deployment remote folder' $edit -Visible
+        $field -and $field.Current.IsEnabled -and
+            $field.GetCurrentPattern($valuePattern).Current.Value -ceq $draftRoot -and
+            (Find-Element $restoreReviewed $button) -and !(Test-Path -LiteralPath $reviewedFolder)
+    }
+    $reviewedBackup = Join-Path $State 'reviewed candidate backup.w11rollout'
+    [IO.File]::Copy($candidatePackage, $reviewedBackup)
+    try {
+        [IO.File]::Copy($portableSettings, $candidatePackage, $true)
+        $dialog = Open-ReviewedCandidateRestore $restoreReviewed
+        Select-DialogItem $dialog 'reviewed package restore'
+        $null = Wait-Until 'accept the parent for a replaced candidate' { [FixtureDialog]::ClickButton($dialog, 1) }
+        $null = Wait-Until 'a replaced package leaves the draft untouched and writes no destination' {
+            $field = Find-Element 'Deployment remote folder' $edit -Visible
+            $field -and $field.Current.IsEnabled -and
+                $field.GetCurrentPattern($valuePattern).Current.Value -ceq $draftRoot -and
+                ((Get-NativeTextLabels) -match 'The settings package changed since it was reviewed') -and
+                !(Test-Path -LiteralPath $reviewedFolder)
+        }
+    } finally {
+        [IO.File]::Copy($reviewedBackup, $candidatePackage, $true)
+    }
+    $dialog = Open-ReviewedCandidateRestore $restoreReviewed
+    Select-DialogItem $dialog 'reviewed package restore'
+    $null = Wait-Until 'accept the verified candidate restore' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the restored candidate fills the draft and retains the selected SSH hosts' {
+        $field = Find-Element 'Deployment remote folder' $edit -Visible
+        $timeout = Find-Element 'Deployment timeout' $edit -Visible
+        $field -and $timeout -and
+            $field.GetCurrentPattern($valuePattern).Current.Value -ceq '/candidate-deployment' -and
+            $timeout.GetCurrentPattern($valuePattern).Current.Value -ceq '27' -and
+            (Find-Element $restoreHosts[0] -Visible) -and (Find-Element $restoreHosts[1] -Visible) -and
+            (Test-Path -LiteralPath (Join-Path $reviewedFolder 'deployment-settings.json'))
+    }
+    $reviewCloseScroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until 'close the completed candidate comparison' {
+        $close = Find-Element $closePackageComparison $button
+        if ($close -and !$close.Current.IsOffscreen) { return $close }
+        Move-NativeControlIntoView $close $reviewCloseScroll
+    })
+    Invoke-Button (Wait-Until 'return to the roster after restoring the reviewed candidate' {
+        Find-Element 'Back to host group' $button -Visible
+    })
+    $null = Control @('focus-pane','--pane',"$($initial.id)")
+    Wait-Focus $initial.id
+    foreach ($member in $restoreGroup.members) {
+        $null = Control @('close-pane','--pane',"$($member.pane_id)")
+    }
     $foregroundBeforeOpen = [FixtureMessages]::GetForegroundWindow()
     $receipt = Control @('open-diagnostic','--window',$owner,'--kind','deployment-comparison-bundle','--file',$portablePair)
     if ($receipt.kind -cne 'deployment-comparison-bundle' -or !$receipt.comparison -or $receipt.window_id -ne $owner -or

@@ -68,7 +68,7 @@ impl TerminalApp {
                     self.apply_earlier_deployment(tab, revision, path)
                 }
                 DeploymentInput::SettingsPackage => {
-                    self.restore_deployment_package(tab, revision, path, ctx);
+                    self.restore_deployment_package(tab, revision, path, None, ctx);
                 }
             }
         }

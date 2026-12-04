@@ -670,3 +670,70 @@ fn can_gate_candidate_packages_on_preserving_policy_checks() {
         "Verifying the after package",
     );
 }
+
+#[test]
+fn reviewed_restore_rejects_replacement_settings_and_payloads_before_publication() {
+    let local = tempfile::tempdir().unwrap();
+    let settings = inputs(local.path());
+    let cancel = TransferCancel::default();
+    let package = local.path().join("reviewed.w11rollout");
+    deployment_settings_bundle::pack(&settings, &package, &cancel).unwrap();
+    let reviewed = deployment_settings_bundle::inspect(&package, &cancel)
+        .unwrap()
+        .reviewed_inputs();
+    let destination = local.path().join("restored");
+    let check_replacement = |candidate: &DeploymentCheckSettings, name: &str| {
+        let replacement = local.path().join(name);
+        deployment_settings_bundle::pack(candidate, &replacement, &cancel).unwrap();
+        let result = deployment_settings_bundle::unpack_reviewed(
+            &replacement,
+            &destination,
+            &reviewed,
+            &cancel,
+        );
+        assert!(
+            result
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("changed since it was reviewed"),
+            "Replaced input {name} should be rejected"
+        );
+        assert!(!destination.exists());
+    };
+
+    let mut candidate = settings.clone();
+    candidate.current_root = "/replacement".into();
+    check_replacement(&candidate, "changed root.w11rollout");
+    candidate = settings.clone();
+    candidate.timeout_seconds += 1;
+    check_replacement(&candidate, "changed timeout.w11rollout");
+    candidate = settings.clone();
+    candidate.reference_file = local.path().join("other baseline.w11folder");
+    baseline(&candidate.reference_file, "test@new.example:22");
+    check_replacement(&candidate, "changed baseline.w11rollout");
+    candidate = settings.clone();
+    candidate.policy_file = local.path().join("other policy.json");
+    write_policy(
+        Criteria {
+            max_changed_paths: 1,
+            ..Criteria::default()
+        },
+        &mut File::create(&candidate.policy_file).unwrap(),
+    )
+    .unwrap();
+    check_replacement(&candidate, "changed policy.w11rollout");
+    candidate = settings.clone();
+    let earlier = local.path().join("added evidence.zip");
+    evidence(&earlier, "earlier policy.json");
+    candidate.earlier_evidence = Some(EarlierEvidence::Unpinned(earlier));
+    check_replacement(&candidate, "changed earlier evidence.w11rollout");
+
+    let restored =
+        deployment_settings_bundle::unpack_reviewed(&package, &destination, &reviewed, &cancel)
+            .unwrap();
+    assert_eq!(restored.options.current_root, settings.current_root);
+    assert_eq!(restored.options.timeout_seconds, settings.timeout_seconds);
+    assert!(restored.check.ready);
+    assert!(restored.settings.is_file());
+}

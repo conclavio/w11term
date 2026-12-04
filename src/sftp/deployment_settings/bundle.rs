@@ -61,6 +61,14 @@ struct Payload {
 }
 
 impl Manifest {
+    fn input_digests(&self) -> InputDigests {
+        InputDigests {
+            baseline: self.baseline.sha256.clone(),
+            policy: self.policy.sha256.clone(),
+            earlier_evidence: self.earlier.as_ref().map(|earlier| earlier.sha256.clone()),
+        }
+    }
+
     fn settings(&self, directory: &Path) -> DeploymentCheckSettings {
         DeploymentCheckSettings {
             reference_file: directory.join(BASELINE),
@@ -108,11 +116,28 @@ pub struct Inspection {
     pub check: DeploymentSettingsVerification,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct InputDigests {
     pub baseline: String,
     pub policy: String,
     pub earlier_evidence: Option<String>,
+}
+
+/// Settings and verified payloads that the user reviewed.
+pub struct ReviewedInputs {
+    current_root: String,
+    timeout_seconds: u64,
+    sha256: InputDigests,
+}
+
+impl Inspection {
+    pub fn reviewed_inputs(&self) -> ReviewedInputs {
+        ReviewedInputs {
+            current_root: self.current_root.clone(),
+            timeout_seconds: self.timeout_seconds,
+            sha256: self.sha256.clone(),
+        }
+    }
 }
 
 /// Holds the verified local inputs for as long as a live deployment check needs them.
@@ -278,15 +303,12 @@ fn inspect_with_inventory(
         inventory,
         ..
     } = verify_archive(bundle, None, cancel)?;
+    let sha256 = manifest.input_digests();
     Ok((
         Inspection {
             current_root: manifest.current_root,
             timeout_seconds: manifest.timeout_seconds,
-            sha256: InputDigests {
-                baseline: manifest.baseline.sha256,
-                policy: manifest.policy.sha256,
-                earlier_evidence: manifest.earlier.map(|earlier| earlier.sha256),
-            },
+            sha256,
             check,
         },
         inventory,
@@ -367,6 +389,25 @@ fn verify_archive(
 
 /// Verify a portable bundle before publishing a fresh folder of ready-to-load local inputs.
 pub fn unpack(bundle: &Path, destination: &Path, cancel: &TransferCancel) -> Result<Restored> {
+    unpack_verified(bundle, destination, None, cancel)
+}
+
+/// Restore the reviewed settings and payloads, requiring a fresh verification before publishing.
+pub fn unpack_reviewed(
+    bundle: &Path,
+    destination: &Path,
+    reviewed: &ReviewedInputs,
+    cancel: &TransferCancel,
+) -> Result<Restored> {
+    unpack_verified(bundle, destination, Some(reviewed), cancel)
+}
+
+fn unpack_verified(
+    bundle: &Path,
+    destination: &Path,
+    reviewed: Option<&ReviewedInputs>,
+    cancel: &TransferCancel,
+) -> Result<Restored> {
     let parent = diagnostic_destination(destination, "deployment settings folder")?;
     let Verified {
         stage,
@@ -374,6 +415,14 @@ pub fn unpack(bundle: &Path, destination: &Path, cancel: &TransferCancel) -> Res
         check,
         ..
     } = verify_archive(bundle, Some(parent), cancel)?;
+    ensure!(
+        reviewed.is_none_or(|reviewed| {
+            reviewed.current_root == manifest.current_root
+                && reviewed.timeout_seconds == manifest.timeout_seconds
+                && reviewed.sha256 == manifest.input_digests()
+        }),
+        "The settings package changed since it was reviewed. Reopen the package to review its current contents."
+    );
     let directory = stage.path();
     let settings = manifest.settings(directory);
     settings.write_file(

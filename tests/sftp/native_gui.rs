@@ -3358,7 +3358,7 @@ async fn native_cli_opens_saved_ssh_groups_without_switching_tabs() {
     for name in ["West", "East"] {
         let accepted = Arc::new(AtomicUsize::new(0));
         let (Source::Ssh(ssh), root, _, server) =
-            fixture_counting_accepts(false, 2, accepted.clone()).await
+            fixture_counting_accepts(false, 3, accepted.clone()).await
         else {
             unreachable!()
         };
@@ -3406,7 +3406,7 @@ async fn native_cli_opens_saved_ssh_groups_without_switching_tabs() {
     .unwrap();
     drive_gui("ssh-host-group-cli-open-ui.ps1", state.path());
     for (_, accepted, server) in peers {
-        assert_eq!(accepted.load(Ordering::Relaxed), 2);
+        assert_eq!(accepted.load(Ordering::Relaxed), 3);
         server.abort();
     }
 }

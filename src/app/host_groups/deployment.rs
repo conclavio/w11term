@@ -7,8 +7,8 @@ use w11term::{
     },
     sftp::{
         DEFAULT_TIMEOUT, DeploymentCheckSettings, TransferCancel,
-        deployment_evidence::EarlierEvidence, folder_check::Status, valid_deployment_timeout,
-        valid_folder_comparison_root,
+        deployment_evidence::EarlierEvidence, deployment_settings_bundle::ReviewedInputs,
+        folder_check::Status, valid_deployment_timeout, valid_folder_comparison_root,
     },
 };
 
@@ -234,6 +234,10 @@ impl Review {
 
     fn busy(&self) -> bool {
         self.picking || self.running.is_some() || self.preflight.running()
+    }
+
+    fn editable(&self) -> bool {
+        !self.busy() && self.finding_pane.is_none()
     }
 
     fn valid_root(&self) -> bool {
@@ -776,7 +780,20 @@ impl TerminalApp {
             return None;
         }
         self.deployment_review(id, revision)
-            .filter(|review| !review.busy() && review.finding_pane.is_none())
+            .filter(|review| review.editable())
+    }
+
+    pub(in crate::app) fn deployment_package_review_target(&self) -> Option<(TabId, u64)> {
+        let id = self.tabs.active_id()?;
+        let Page::HostGroup(group) = &self.tabs.get(id)?.page else {
+            return None;
+        };
+        let deployment = &group.deployment;
+        deployment
+            .review
+            .as_deref()
+            .filter(|review| review.editable())?;
+        Some((id, deployment.revision))
     }
 
     pub(in crate::app) fn apply_earlier_deployment(
@@ -795,12 +812,16 @@ impl TerminalApp {
         id: TabId,
         revision: u64,
         path: PathBuf,
+        reviewed: Option<ReviewedInputs>,
         ctx: &ComponentContext<Self>,
     ) {
         self.handle_deployment_preflight(
             id,
             revision,
-            preflight::Action::PickPackage(preflight::PackagePicker::Restore(path)),
+            preflight::Action::PickPackage(preflight::PackagePicker::Restore {
+                source: path,
+                reviewed,
+            }),
             ctx,
         );
     }

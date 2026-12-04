@@ -60,6 +60,7 @@ pub(super) enum State {
     Open {
         input: Input,
         result: ResultView,
+        ticket: Arc<()>,
         policy: Details,
         baseline: baseline_filter::Browser,
         export: export::State,
@@ -85,6 +86,11 @@ pub enum Action {
     BrowseBaseline(baseline_filter::Action),
     ExportMarkdown,
     MarkdownExported(Arc<()>, Result<Option<PathBuf>, String>),
+    RestoreReviewed {
+        ticket: Arc<()>,
+        tab: TabId,
+        revision: u64,
+    },
     Close,
 }
 
@@ -127,7 +133,11 @@ impl State {
         }
     }
 
-    pub(super) fn view(&self, ctx: &ViewContext<TerminalApp>) -> Option<KeyedView> {
+    pub(super) fn view(
+        &self,
+        review_target: Option<(TabId, u64)>,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<KeyedView> {
         let (input, details): (&Input, View) = match self {
             Self::Idle => return None,
             Self::Loading(job) => (
@@ -144,6 +154,7 @@ impl State {
                 policy,
                 baseline,
                 export,
+                ..
             } => {
                 let details = match result {
                     Ok(Opened::Package(inspection)) => StackPanel::new().spacing(4.0).children((
@@ -203,9 +214,39 @@ impl State {
                             ),
                     )),
                 input.view(),
+                review_target.map_or_else(View::empty, |(tab, revision)| {
+                    self.restore_action(tab, revision, ctx)
+                }),
                 details,
             )),
         ))
+    }
+
+    fn restore_action(&self, tab: TabId, revision: u64, ctx: &ViewContext<TerminalApp>) -> View {
+        let Self::Open {
+            result: Ok(opened),
+            ticket,
+            ..
+        } = self
+        else {
+            return View::empty();
+        };
+        let label = match opened {
+            Opened::Package(_) => "Restore reviewed package…",
+            Opened::Comparison(_) => "Restore reviewed candidate…",
+        };
+        let ticket = ticket.clone();
+        Button::new()
+            .style(ButtonStyle::Subtle)
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .on_click(ctx.callback(move |_| {
+                message(Action::RestoreReviewed {
+                    ticket: ticket.clone(),
+                    tab,
+                    revision,
+                })
+            }))
+            .content(label)
     }
 }
 
@@ -738,6 +779,35 @@ impl TerminalApp {
                     export.complete(&ticket, result);
                 }
             }
+            Action::RestoreReviewed {
+                ticket,
+                tab,
+                revision,
+            } => {
+                let State::Open {
+                    input,
+                    result: Ok(opened),
+                    ticket: current,
+                    ..
+                } = &self.diagnostics_recent.deployment_package
+                else {
+                    return;
+                };
+                if !Arc::ptr_eq(&ticket, current) {
+                    return;
+                }
+                let (source, reviewed) = match (input, opened) {
+                    (Input::Package(source), Opened::Package(inspection)) => {
+                        (source, inspection.as_ref())
+                    }
+                    (Input::Pair([_, source]), Opened::Comparison(comparison)) => {
+                        (source, &comparison.after)
+                    }
+                    _ => return,
+                };
+                let reviewed = reviewed.reviewed_inputs();
+                self.restore_deployment_package(tab, revision, source.clone(), Some(reviewed), ctx);
+            }
             Action::Ready(ticket, result) => {
                 let State::Loading(job) = &self.diagnostics_recent.deployment_package else {
                     return;
@@ -782,6 +852,7 @@ impl TerminalApp {
                 self.diagnostics_recent.deployment_package = State::Open {
                     input,
                     result,
+                    ticket,
                     policy: Details::default(),
                     baseline: baseline_filter::Browser::default(),
                     export: export::State::default(),
