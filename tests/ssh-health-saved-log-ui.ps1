@@ -14,6 +14,7 @@ $env:W11TERM_HEALTH_PICKER_SMOKE_DIR = $State
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
 $saved = Join-Path $State 'saved-journal.txt'
 $checkbox = [System.Windows.Automation.ControlType]::CheckBox
+$edit = [System.Windows.Automation.ControlType]::Edit
 $dot = ' ' + [char]0xb7 + ' '
 $dash = [char]0x2013
 $invariant = [Globalization.CultureInfo]::InvariantCulture
@@ -67,6 +68,18 @@ try {
         (Find-Element 'SSH test@example:2222') -and (Find-Element 'Systemd journal for worker.service') -and
             (Find-Element "From $from${dot}Before $before")
     }
+    Set-NativeExpansion 'Log bookmarks' $true
+    Click-Snapshot 'Bookmark highlighted line'
+    $name = Wait-Until 'name the bookmark for the highlighted incident entry' {
+        Find-Element 'Bookmark name' $edit
+    }
+    $name.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Startup milestone')
+    Click-Snapshot 'Save bookmark'
+    $null = Wait-Until 'the named bookmark refers to the original log line' {
+        (Find-Element 'Open bookmark line 14350' $button) -and
+            (Find-Element "Startup milestone${dot}Line 14350")
+    }
+    Set-NativeExpansion 'Log bookmarks' $false
     Click-Snapshot 'First log page'
     $first = Local-LogTimestamp '2026-01-01T00:05:00Z' '.123'
     $null = Wait-Until 'first page shows Windows local timestamps' {
@@ -169,6 +182,56 @@ try {
     if ($opened.kind -cne 'health-log' -or $opened.comparison) { throw 'The control surface misidentified the saved log' }
     if ($null -ne $opened.line) { throw 'An untargeted log open reported a line' }
     Check-LastPage
+    Set-NativeExpansion 'Log bookmarks' $true
+    $null = Wait-Until 'the bookmark is available after reopening the snapshot' {
+        Find-Element 'Open bookmark line 14350' $button
+    }
+    $sameSnapshot = Join-Path $State 'relocated journal.txt'
+    [IO.File]::Copy($saved, $sameSnapshot)
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$sameSnapshot)
+    Check-LastPage
+    Set-NativeExpansion 'Log bookmarks' $true
+    Click-Snapshot 'Open bookmark line 14350'
+    $null = Wait-Until 'an identical copy jumps to the bookmarked original line' {
+        (Find-Element 'Showing line 14350') -and
+            (Read-DisplayedHealthLog $window) -like '*14350  Startup diagnostic line marker.*' -and
+            (Find-Element 'Copy log entry' $button)
+    }
+    Set-NativeExpansion 'Log bookmarks' $true
+    Click-Snapshot 'Edit highlighted bookmark'
+    $name = Wait-Until 'a bookmark keeps its current label when edited' {
+        $field = Find-Element 'Bookmark name' $edit
+        if ($field -and $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'Startup milestone') { $field }
+    }
+    $name.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Reviewed startup')
+    Click-Snapshot 'Save bookmark'
+    $null = Wait-Until 'renaming from an identical copy updates the shared bookmark' {
+        Find-Element "Reviewed startup${dot}Line 14350"
+    }
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$saved)
+    Check-LastPage
+    [IO.File]::AppendAllText($sameSnapshot, "A new record in the replacement snapshot.`n")
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$sameSnapshot)
+    $null = Wait-Until 'the same path now shows the changed capture' {
+        (Find-Element "Lines 19971${dash}20002 of 20002") -and
+            (Read-DisplayedHealthLog $window) -like '*new record in the replacement snapshot*'
+    }
+    Set-NativeExpansion 'Log bookmarks' $true
+    $null = Wait-Until 'an altered snapshot does not inherit the old bookmarks' {
+        (Find-Element 'No saved bookmarks') -and !(Find-Element 'Open bookmark line 14350' $button)
+    }
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$saved,'--line','14350')
+    Set-NativeExpansion 'Log bookmarks' $true
+    Click-Snapshot 'Edit highlighted bookmark'
+    Click-Snapshot 'Remove bookmark'
+    $null = Wait-Until 'the bookmark is removed before reopening' {
+        Find-Element 'No saved bookmarks'
+    }
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$saved)
+    Set-NativeExpansion 'Log bookmarks' $true
+    $null = Wait-Until 'removing a bookmark persists across reopening' {
+        (Find-Element 'No saved bookmarks') -and !(Find-Element 'Open bookmark line 14350' $button)
+    }
 
     $retained = Join-Path $State 'retained-journal.txt'
     foreach ($invalidLine in '1000','1061') {

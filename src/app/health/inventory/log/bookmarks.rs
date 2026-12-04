@@ -1,0 +1,315 @@
+use super::*;
+use w11term::ssh::health::log_snapshot::bookmarks::{Change, Digest, Entries, LABEL_LIMIT, Store};
+
+const PAGE_SIZE: usize = 8;
+
+#[derive(Clone)]
+pub enum Action {
+    Expand(bool),
+    Page(bool),
+    Edit(usize),
+    Name(String),
+    Save,
+    Remove,
+    Back,
+    Open(usize),
+    Updated(Result<Entries, String>),
+}
+
+struct Edit {
+    line: usize,
+    label: String,
+}
+
+pub(super) struct State {
+    digest: Digest,
+    entries: Entries,
+    expanded: bool,
+    page: usize,
+    edit: Option<Edit>,
+    saving: bool,
+    error: Option<String>,
+}
+
+fn send(visit: Arc<()>, action: Action) -> Message {
+    message(super::super::Action::Document(
+        visit,
+        super::Action::Bookmark(action),
+    ))
+}
+
+fn current_line(document: &Document) -> Option<usize> {
+    document
+        .copyable_line()
+        .map(|line| document.snapshot.first + line + 1)
+}
+
+impl State {
+    pub(super) fn load(digest: Digest) -> Self {
+        let (entries, error) = match Store::user().and_then(|store| store.list(&digest)) {
+            Ok(entries) => (entries, None),
+            Err(error) => (Entries::new(), Some(format!("{error:#}"))),
+        };
+        Self {
+            digest,
+            entries,
+            expanded: false,
+            page: 0,
+            edit: None,
+            saving: false,
+            error,
+        }
+    }
+
+    fn page_count(&self) -> usize {
+        self.entries.len().div_ceil(PAGE_SIZE).max(1)
+    }
+
+    pub(super) fn update(
+        &mut self,
+        action: Action,
+        document: &mut Document,
+        ctx: &ComponentContext<TerminalApp>,
+    ) {
+        match action {
+            Action::Expand(expanded) => self.expanded = expanded,
+            Action::Page(next) if next && self.page + 1 < self.page_count() => self.page += 1,
+            Action::Page(false) => self.page = self.page.saturating_sub(1),
+            Action::Edit(line) if !self.saving && current_line(document) == Some(line) => {
+                let label = self.entries.get(&line).cloned().unwrap_or_default();
+                self.edit = Some(Edit { line, label });
+            }
+            Action::Name(label) if !self.saving => {
+                if let Some(edit) = &mut self.edit {
+                    edit.label = label;
+                }
+            }
+            Action::Save if !self.saving => {
+                if let Some(edit) = &self.edit {
+                    self.write(
+                        Change::Save {
+                            line: edit.line,
+                            label: edit.label.clone(),
+                        },
+                        document.visit.clone(),
+                        ctx,
+                    );
+                }
+            }
+            Action::Remove if !self.saving => {
+                if let Some(edit) = &self.edit {
+                    self.write(
+                        Change::Remove { line: edit.line },
+                        document.visit.clone(),
+                        ctx,
+                    );
+                }
+            }
+            Action::Back if !self.saving => self.edit = None,
+            Action::Open(number)
+                if self.entries.contains_key(&number)
+                    && document.search.is_none()
+                    && document.page_request.is_none() =>
+            {
+                match log_text::original_line_index(
+                    Some(number),
+                    document.snapshot.first,
+                    document.snapshot.len(),
+                ) {
+                    Ok(line) => {
+                        self.expanded = false;
+                        document.results.visible = false;
+                        document.show_line(line, ctx);
+                        document.page_view.take();
+                        document.copy_status = None;
+                    }
+                    Err(error) => self.error = Some(error),
+                }
+            }
+            Action::Updated(result) if self.saving => {
+                self.saving = false;
+                match result {
+                    Ok(entries) => {
+                        self.entries = entries;
+                        let saved = self.edit.as_ref().and_then(|edit| {
+                            self.entries.keys().position(|line| *line == edit.line)
+                        });
+                        self.page = saved.map_or_else(
+                            || self.page.min(self.page_count() - 1),
+                            |index| index / PAGE_SIZE,
+                        );
+                        self.edit = None;
+                    }
+                    Err(error) => self.error = Some(error),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn write(&mut self, change: Change, visit: Arc<()>, ctx: &ComponentContext<TerminalApp>) {
+        self.saving = true;
+        self.error = None;
+        let digest = self.digest;
+        let finished = move |result| send(visit.clone(), Action::Updated(result));
+        let rejected = finished(Err("The bookmark writer is unavailable".into()));
+        ctx.spawn_background_with_rejection(
+            move |_| {
+                finished(
+                    Store::user()
+                        .and_then(|store| store.update(&digest, change))
+                        .map_err(|error| format!("{error:#}")),
+                )
+            },
+            rejected,
+        );
+    }
+
+    pub(super) fn view(&self, document: &Document, ctx: &ViewContext<TerminalApp>) -> View {
+        let visit = document.visit.clone();
+        Expander::new()
+            .automation_name("Log bookmarks")
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .is_expanded(self.expanded)
+            .on_is_expanded_changed(
+                ctx.callback(move |expanded| send(visit.clone(), Action::Expand(expanded))),
+            )
+            .slots([
+                SlotView::new(ExpanderSlot::Header, caption("Log bookmarks")),
+                SlotView::new(
+                    ExpanderSlot::Content,
+                    StackPanel::new().spacing(4.0).children((
+                        self.edit.as_ref().map_or_else(
+                            || self.list(document, ctx),
+                            |edit| self.editor(edit, document, ctx),
+                        ),
+                        self.error.as_ref().map_or_else(View::empty, |error| {
+                            caption(&diagnostics::safe_text(error)).into()
+                        }),
+                    )),
+                ),
+            ])
+    }
+
+    fn editor(&self, edit: &Edit, document: &Document, ctx: &ViewContext<TerminalApp>) -> View {
+        let visit = document.visit.clone();
+        let label = edit.label.trim();
+        StackPanel::new().spacing(4.0).children((
+            caption(&format!("Bookmark line {}", edit.line)),
+            TextBox::new()
+                .automation_name("Bookmark name")
+                .placeholder_text("Bookmark name")
+                .is_enabled(!self.saving)
+                .text(&edit.label)
+                .on_text_changed(
+                    ctx.callback(move |label| send(visit.clone(), Action::Name(label))),
+                ),
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(4.0)
+                .children((
+                    button(
+                        "Save bookmark",
+                        !self.saving
+                            && !label.is_empty()
+                            && label.chars().nth(LABEL_LIMIT).is_none(),
+                        Action::Save,
+                        document,
+                        ctx,
+                    ),
+                    if self.entries.contains_key(&edit.line) {
+                        button(
+                            "Remove bookmark",
+                            !self.saving,
+                            Action::Remove,
+                            document,
+                            ctx,
+                        )
+                    } else {
+                        View::empty()
+                    },
+                    button("Cancel", !self.saving, Action::Back, document, ctx),
+                )),
+        ))
+    }
+
+    fn list(&self, document: &Document, ctx: &ViewContext<TerminalApp>) -> View {
+        let add = current_line(document).map_or_else(View::empty, |line| {
+            let label = if self.entries.contains_key(&line) {
+                "Edit highlighted bookmark"
+            } else {
+                "Bookmark highlighted line"
+            };
+            button(label, true, Action::Edit(line), document, ctx)
+        });
+        let enabled = document.search.is_none() && document.page_request.is_none();
+        let rows = self
+            .entries
+            .iter()
+            .skip(self.page * PAGE_SIZE)
+            .take(PAGE_SIZE)
+            .map(|(&line, label)| {
+                let visit = document.visit.clone();
+                KeyedView::new(
+                    format!("bookmark-{line}"),
+                    Button::new()
+                        .style(ButtonStyle::Subtle)
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .automation_name(format!("Open bookmark line {line}"))
+                        .is_enabled(enabled)
+                        .on_click(ctx.callback(move |_| send(visit.clone(), Action::Open(line))))
+                        .content(caption(&format!(
+                            "{} · Line {line}",
+                            diagnostics::safe_text(label)
+                        ))),
+                )
+            });
+        StackPanel::new().spacing(4.0).children((
+            add,
+            if self.entries.is_empty() {
+                caption("No saved bookmarks").into()
+            } else {
+                StackPanel::new().keyed_children(rows)
+            },
+            if self.page_count() > 1 {
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(4.0)
+                    .children((
+                        button(
+                            "Previous page",
+                            self.page > 0,
+                            Action::Page(false),
+                            document,
+                            ctx,
+                        ),
+                        button(
+                            "Next page",
+                            self.page + 1 < self.page_count(),
+                            Action::Page(true),
+                            document,
+                            ctx,
+                        ),
+                    ))
+            } else {
+                View::empty()
+            },
+        ))
+    }
+}
+
+fn button(
+    label: &str,
+    enabled: bool,
+    action: Action,
+    document: &Document,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let visit = document.visit.clone();
+    Button::new()
+        .style(ButtonStyle::Subtle)
+        .horizontal_alignment(HorizontalAlignment::Left)
+        .is_enabled(enabled)
+        .on_click(ctx.callback(move |_| send(visit.clone(), action.clone())))
+        .content(label)
+}

@@ -1340,6 +1340,8 @@ Use **Go to time** beside the log navigation controls in SSH Health and saved lo
 
 Choose **Copy log entry** when a line is highlighted to copy the SSH endpoint, source, original line number, and displayed entry as plain text. For saved snapshots, the copied reference also includes the local path.
 
+In a saved log, highlight a line with search, **Go to line**, or **Go to time**. Open **Log bookmarks** to name the line and return to it later. Jump to a bookmark to highlight it, then choose **Edit highlighted bookmark** to rename or remove it. Bookmarks are stored on this PC and follow byte-identical copies of the snapshot.
+
 Reopen the report from **Diagnostics overview → Open saved diagnostic…**, **Recent files**, or with `w11term --open-health-log PATH`. Add `--line N` to open a saved snapshot at an original line number from a report. The read-only viewer indexes the exported text and can search the full snapshot offline. By default it displays timestamps in the viewing machine’s Windows time zone. Clear **Windows local timestamps** to see the exact timestamps saved in the file.
 
 Use `w11term --open-health-log journal.txt --at-time '2026-11-01T01:30:00-07:00'` to open the earliest timestamped entry at or after an incident time. Include a UTC offset to distinguish repeated local times. With no offset, the command interprets the date and time in the Windows time zone. [Saved-log launch and receipt](CONTROL.md#open-ssh-diagnostics)

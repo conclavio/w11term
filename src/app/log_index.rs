@@ -1,5 +1,6 @@
 use crate::app::log_text::{Query, TimestampFormat};
 use anyhow::{Result, ensure};
+use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Take, Write},
@@ -88,7 +89,7 @@ fn check_cancel(cancel: &TransferCancel) -> Result<()> {
 
 impl Index {
     pub(super) fn build(source: Arc<File>, cancel: &TransferCancel) -> Result<Self> {
-        Self::build_checked(source, 0, true, || check_cancel(cancel))
+        Self::build_checked(source, 0, true, None, || check_cancel(cancel))
     }
 
     pub(super) fn build_log_range(
@@ -96,20 +97,33 @@ impl Index {
         start: u64,
         check: impl FnMut() -> Result<()>,
     ) -> Result<Self> {
-        Self::build_checked(source, start, false, check)
+        Self::build_checked(source, start, false, None, check)
+    }
+
+    pub(super) fn build_saved_log(
+        source: Arc<File>,
+        start: u64,
+        check: impl FnMut() -> Result<()>,
+    ) -> Result<(Self, [u8; 32])> {
+        let mut digest = Sha256::new();
+        let index = Self::build_checked(source, start, false, Some(&mut digest), check)?;
+        Ok((index, digest.finalize().into()))
     }
 
     fn build_checked(
         source: Arc<File>,
         start: u64,
         reject_nul: bool,
+        mut digest: Option<&mut Sha256>,
         mut check: impl FnMut() -> Result<()>,
     ) -> Result<Self> {
         let end = source.metadata()?.len();
         ensure!(start <= end, "The log header extends beyond the file");
         let mut reader = BufReader::with_capacity(64 * 1024, source.try_clone()?);
-        reader.seek(SeekFrom::Start(start))?;
-        let mut reader = reader.take(end - start);
+        let scan_start = if digest.is_some() { 0 } else { start };
+        reader.seek(SeekFrom::Start(scan_start))?;
+        let mut reader = reader.take(end - scan_start);
+        let mut header_left = start - scan_start;
         let mut offsets = vec![start];
         let mut scan = Scan {
             bytes: start,
@@ -122,11 +136,19 @@ impl Index {
             if bytes.is_empty() {
                 break;
             }
-            scan.consume(bytes, &mut offsets, reject_nul)?;
+            if let Some(digest) = digest.as_deref_mut() {
+                digest.update(bytes);
+            }
+            let header_bytes = header_left.min(bytes.len() as u64) as usize;
+            header_left -= header_bytes as u64;
+            scan.consume(&bytes[header_bytes..], &mut offsets, reject_nul)?;
             let consumed = bytes.len();
             reader.consume(consumed);
         }
-        ensure!(scan.bytes == end, "The log became shorter while indexing");
+        ensure!(
+            header_left == 0 && scan.bytes == end,
+            "The log became shorter while indexing"
+        );
         Ok(Self {
             source,
             offsets,
@@ -368,7 +390,11 @@ mod tests {
         let mut file = tempfile::tempfile()?;
         file.write_all(header)?;
         file.write_all(body)?;
-        let index = Index::build_log_range(Arc::new(file), header.len() as u64, || Ok(()))?;
+        let (index, digest) =
+            Index::build_saved_log(Arc::new(file), header.len() as u64, || Ok(()))?;
+        let expected: [u8; 32] =
+            Sha256::digest([header.as_slice(), body.as_slice()].concat()).into();
+        assert_eq!(digest, expected);
         let cancel = TransferCancel::default();
         assert_eq!(index.stats().lines, 2);
         assert_eq!(

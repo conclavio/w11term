@@ -16,6 +16,7 @@ use w11term::{
     options::LogLocation,
     sftp::TransferCancel,
     ssh::health::log_snapshot::{
+        bookmarks,
         context::MatchContext,
         text::{log_line, write_log},
         time_lookup,
@@ -58,8 +59,8 @@ impl Snapshot {
         dropped: usize,
         location: Option<LogLocation>,
         cancel: &TransferCancel,
-    ) -> Result<(Self, Option<ResolvedEntry>)> {
-        let index = Index::build_log_range(Arc::new(file), start, || {
+    ) -> Result<(Self, Option<ResolvedEntry>, bookmarks::Digest)> {
+        let (index, digest) = Index::build_saved_log(Arc::new(file), start, || {
             anyhow::ensure!(
                 !cancel.is_cancelled(),
                 "Opening the log snapshot was canceled"
@@ -93,6 +94,7 @@ impl Snapshot {
         Ok((
             Self::prepare(index, entry.as_ref().map(|entry| entry.index), cancel)?,
             entry,
+            digest,
         ))
     }
 

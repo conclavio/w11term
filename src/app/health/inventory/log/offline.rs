@@ -20,6 +20,7 @@ pub struct Loaded {
     header: Header,
     snapshot: Snapshot,
     entry: Option<disk::ResolvedEntry>,
+    bookmarks: bookmarks::State,
 }
 
 pub(in crate::app::health) struct Entry {
@@ -91,7 +92,7 @@ impl Loaded {
         location: Option<LogLocation>,
         cancel: &TransferCancel,
     ) -> anyhow::Result<Self> {
-        let (disk, entry) =
+        let (disk, entry, digest) =
             disk::Snapshot::reopen(file, header.body_offset, header.dropped, location, cancel)?;
         let snapshot = Snapshot {
             lines: Lines::Indexed(Arc::new(disk)),
@@ -104,6 +105,7 @@ impl Loaded {
             header,
             snapshot,
             entry,
+            bookmarks: bookmarks::State::load(digest),
         })
     }
 }
@@ -131,6 +133,7 @@ struct Ready {
     header: Header,
     document: Document,
     opened_timestamp: Option<DateTime<Utc>>,
+    bookmarks: bookmarks::State,
 }
 
 impl State {
@@ -170,7 +173,13 @@ impl State {
         ctx: &ComponentContext<TerminalApp>,
     ) {
         if let Phase::Ready(ready) = &mut self.phase {
-            ready.document.update(visit, action, ctx);
+            if let Action::Bookmark(action) = action {
+                if Arc::ptr_eq(visit, &ready.document.visit) {
+                    ready.bookmarks.update(action, &mut ready.document, ctx);
+                }
+            } else {
+                ready.document.update(visit, action, ctx);
+            }
         }
     }
 
@@ -281,6 +290,10 @@ impl Ready {
                 )),
             ));
         }
+        rows.push(KeyedView::new(
+            "log-bookmarks",
+            self.bookmarks.view(&self.document, ctx),
+        ));
         rows.extend(self.document.view(
             "SSH log snapshot",
             "No log entries in this snapshot",
@@ -486,6 +499,7 @@ impl TerminalApp {
                     header,
                     snapshot,
                     entry,
+                    bookmarks,
                 } = *loaded;
                 if state.origin.is_none() {
                     remember = Some(path.clone());
@@ -497,6 +511,7 @@ impl TerminalApp {
                     header,
                     document,
                     opened_timestamp: entry.and_then(|entry| entry.timestamp),
+                    bookmarks,
                 }))
             }
             Ok(None) => Phase::Failed("Opening the SSH log snapshot was canceled".into()),
