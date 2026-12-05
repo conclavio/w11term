@@ -7,9 +7,14 @@ pub enum Action {
     Loaded(Arc<()>, Result<Option<Arc<WatchComparison>>, String>),
 }
 
+enum Work {
+    Choose(usize),
+    UseRecordedPolicies,
+}
+
 #[derive(Default)]
 pub(super) struct State {
-    pub(super) checked: Option<Arc<WatchComparison>>,
+    pub(super) override_comparison: Option<Arc<WatchComparison>>,
     pub(super) waiting: Option<Arc<()>>,
     pub(super) revision: u64,
     error: Option<String>,
@@ -20,6 +25,7 @@ impl State {
         &self,
         visit: &Arc<()>,
         enabled: bool,
+        has_shared_policy: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let choose = visit.clone();
@@ -33,7 +39,7 @@ impl State {
                     enabled,
                     ctx.callback(move |_| message(&choose, Action::Choose)),
                 ),
-                if self.checked.is_some() {
+                if has_shared_policy {
                     super::super::super::saved::comparison_button(
                         "Use recorded policies",
                         "\u{e72c}",
@@ -48,7 +54,7 @@ impl State {
 
     pub(super) fn status(&self) -> View {
         if self.waiting.is_some() {
-            caption("Checking both watches with the selected policy…").into()
+            caption("Updating the watch comparison…").into()
         } else {
             self.error
                 .as_deref()
@@ -67,50 +73,17 @@ impl WatchPair {
         ctx: &ComponentContext<TerminalApp>,
     ) {
         let idle = export_idle && self.inspection.can_open() && self.policy.waiting.is_none();
-        let checked = match action {
+        let updated = match action {
             Action::Choose if idle => {
                 let Some(owner) = owner else { return };
-                let ticket = Arc::new(());
-                self.policy.waiting = Some(ticket.clone());
-                self.policy.error = None;
-                let source = Arc::clone(&self.comparison);
-                let visit = visit.clone();
-                let rejected = message(
-                    &visit,
-                    Action::Loaded(
-                        ticket.clone(),
-                        Err("The shared policy worker is unavailable".into()),
-                    ),
-                );
-                ctx.spawn_background_with_rejection(
-                    move |scope| {
-                        let load = || -> anyhow::Result<_> {
-                            let Some(selected) = file_picker::pick(
-                                owner,
-                                file_picker::Purpose::OpenSshGroupHealthPolicy,
-                            )?
-                            else {
-                                return Ok(None);
-                            };
-                            if scope.is_cancelled() {
-                                return Ok(None);
-                            }
-                            let policy = NamedPolicy::load(&selected.path)?;
-                            Ok(Some(Arc::new(source.recheck(policy)?)))
-                        };
-                        let result = if scope.is_cancelled() {
-                            Ok(None)
-                        } else {
-                            load()
-                                .map_err(|error| format!("Could not check both watches. {error:#}"))
-                        };
-                        message(&visit, Action::Loaded(ticket, result))
-                    },
-                    rejected,
-                );
+                self.begin_policy_change(Work::Choose(owner), visit, ctx);
                 return;
             }
-            Action::Clear if idle => {
+            Action::Clear if idle && self.active_comparison().shared_policy().is_some() => {
+                if self.comparison.shared_policy().is_some() {
+                    self.begin_policy_change(Work::UseRecordedPolicies, visit, ctx);
+                    return;
+                }
                 self.policy.error = None;
                 None
             }
@@ -123,7 +96,7 @@ impl WatchPair {
             {
                 self.policy.waiting = None;
                 match result {
-                    Ok(Some(checked)) => Some(checked),
+                    Ok(Some(updated)) => Some(updated),
                     Ok(None) => return,
                     Err(error) => {
                         self.policy.error = Some(error);
@@ -133,9 +106,59 @@ impl WatchPair {
             }
             _ => return,
         };
-        self.policy.checked = checked;
+        self.policy.override_comparison = updated;
         self.policy.revision = self.policy.revision.wrapping_add(1);
         self.refresh_rows();
+    }
+
+    fn begin_policy_change(
+        &mut self,
+        work: Work,
+        visit: &Arc<()>,
+        ctx: &ComponentContext<TerminalApp>,
+    ) {
+        let ticket = Arc::new(());
+        self.policy.waiting = Some(ticket.clone());
+        self.policy.error = None;
+        let source = Arc::clone(&self.comparison);
+        let visit = visit.clone();
+        let rejected = message(
+            &visit,
+            Action::Loaded(
+                ticket.clone(),
+                Err("The shared policy worker is unavailable".into()),
+            ),
+        );
+        ctx.spawn_background_with_rejection(
+            move |scope| {
+                let load = || -> anyhow::Result<_> {
+                    if scope.is_cancelled() {
+                        return Ok(None);
+                    }
+                    let comparison = match work {
+                        Work::Choose(owner) => {
+                            let Some(selected) = file_picker::pick(
+                                owner,
+                                file_picker::Purpose::OpenSshGroupHealthPolicy,
+                            )?
+                            else {
+                                return Ok(None);
+                            };
+                            if scope.is_cancelled() {
+                                return Ok(None);
+                            }
+                            source.recheck(NamedPolicy::load(&selected.path)?)?
+                        }
+                        Work::UseRecordedPolicies => source.use_recorded_policies()?,
+                    };
+                    Ok(Some(Arc::new(comparison)))
+                };
+                let result =
+                    load().map_err(|error| format!("Could not update the comparison. {error:#}"));
+                message(&visit, Action::Loaded(ticket, result))
+            },
+            rejected,
+        );
     }
 }
 

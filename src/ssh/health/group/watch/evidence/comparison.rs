@@ -198,7 +198,10 @@ impl Comparison {
     }
 
     pub fn can_save_archive(&self) -> bool {
-        !matches!(self.originals, Originals::Archive(_))
+        match &self.originals {
+            Originals::Archive { shared_policy, .. } => *shared_policy != self.shared_policy,
+            Originals::Pair(_) | Originals::Documents(_) => true,
+        }
     }
 
     pub fn hosts(&self) -> &[Host] {

@@ -1336,33 +1336,74 @@ fn compares_watches_under_shared_limits_without_replacing_the_recorded_evidence(
     ]);
     assert!(archive.status.success(), "{archive:?}");
     let source: Value = serde_json::from_slice(&fs::read(dir.join("after.json")).unwrap()).unwrap();
-    let saved: Value = serde_json::from_slice(&fs::read(dir.join("pair.json")).unwrap()).unwrap();
+    let saved_bytes = fs::read(dir.join("pair.json")).unwrap();
+    let saved: Value = serde_json::from_slice(&saved_bytes).unwrap();
+    assert_eq!(saved["schema_version"], 2);
+    assert_eq!(saved["shared_policy"], shared["shared_policy"]);
     assert_eq!(saved["after"], source);
     fs::remove_file(dir.join("before.json")).unwrap();
     fs::remove_file(dir.join("after.json")).unwrap();
     assert_eq!(
+        review(&["pair.json", "--require-passing-repeat"], 0),
+        shared
+    );
+    assert_eq!(
         review(
             &[
                 "pair.json",
-                "--policy",
-                "shared.json",
+                "--recorded-policies",
                 "--require-passing-repeat"
             ],
-            0
+            1,
         ),
-        shared
+        recorded
     );
-    let markdown = compare(&[
-        "pair.json",
-        "--policy",
-        "shared.json",
-        "--format",
-        "markdown",
-    ]);
+    let markdown = compare(&["pair.json", "--format", "markdown"]);
     assert!(markdown.status.success(), "{markdown:?}");
     let markdown = String::from_utf8(markdown.stdout).unwrap();
     assert!(markdown.contains("Shared policy · shared.json"));
     assert!(markdown.contains("After rechecked · Passed"));
+
+    for (options, file, version, code) in [
+        (&["--recorded-policies"][..], "recorded.json", 1, 1),
+        (&["--max-load-increase", "0.050"][..], "revised.json", 2, 2),
+    ] {
+        let mut args = vec!["pair.json"];
+        args.extend_from_slice(options);
+        let mut override_args = args.clone();
+        override_args.push("--require-passing-repeat");
+        let expected = review(&override_args, code);
+        args.extend(["--format", "archive", "--output-file", file]);
+        let output = compare(&args);
+        assert!(output.status.success(), "{output:?}");
+        let copy: Value = serde_json::from_slice(&fs::read(dir.join(file)).unwrap()).unwrap();
+        assert_eq!(copy["schema_version"], version);
+        assert_eq!(copy.get("shared_policy"), expected.get("shared_policy"));
+        assert_eq!(copy["before"], saved["before"]);
+        assert_eq!(copy["after"], saved["after"]);
+        assert_eq!(review(&[file, "--require-passing-repeat"], code), expected);
+    }
+    assert_eq!(fs::read(dir.join("pair.json")).unwrap(), saved_bytes);
+
+    let conflict = compare(&[
+        "pair.json",
+        "--recorded-policies",
+        "--policy",
+        "shared.json",
+    ]);
+    assert_eq!(conflict.status.code(), Some(1), "{conflict:?}");
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("--recorded-policies cannot"));
+
+    let mut bad_archive = saved;
+    bad_archive["shared_policy"]["limits"] = json!({});
+    fs::write(
+        dir.join("invalid.json"),
+        serde_json::to_vec(&bad_archive).unwrap(),
+    )
+    .unwrap();
+    let invalid = compare(&["invalid.json", "--policy", "shared.json"]);
+    assert_eq!(invalid.status.code(), Some(1), "{invalid:?}");
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("Invalid shared policy"));
 }
 
 #[test]

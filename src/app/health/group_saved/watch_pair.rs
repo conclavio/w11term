@@ -79,7 +79,10 @@ impl WatchPair {
     }
 
     fn active_comparison(&self) -> &Arc<WatchComparison> {
-        self.policy.checked.as_ref().unwrap_or(&self.comparison)
+        self.policy
+            .override_comparison
+            .as_ref()
+            .unwrap_or(&self.comparison)
     }
 
     pub(super) fn inspected_watch(&mut self, visit: &Arc<()>) -> Option<&mut Watch> {
@@ -120,7 +123,12 @@ impl WatchPair {
         StackPanel::new()
             .orientation(Orientation::Horizontal)
             .children((
-                self.policy.buttons(visit, export_idle, ctx),
+                self.policy.buttons(
+                    visit,
+                    export_idle,
+                    self.active_comparison().shared_policy().is_some(),
+                    ctx,
+                ),
                 super::super::saved::comparison_button(
                     "Export comparison as Markdown…",
                     "\u{e72d}",

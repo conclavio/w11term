@@ -363,6 +363,20 @@ try {
             ($labels -contains "Overall result $dot Passed")
     }
     Invoke-RolloutButton 'Back to watch comparison'
+    $comparisonArchive = Join-Path $State 'ssh-group-health-watch-comparison.json'
+    $sharedArchive = Join-Path $State 'shared-policy-comparison.json'
+    Invoke-RolloutButton "Save watch comparison$ellipsis"
+    $dialog = Wait-OwnedDialog 'Save SSH group Health watch comparison'
+    $null = Wait-Until 'save the comparison with a shared policy' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the shared policy comparison archive is written' { [IO.File]::Exists($comparisonArchive) }
+    [IO.File]::Move($comparisonArchive, $sharedArchive)
+    $sharedBundle = [IO.File]::ReadAllText($sharedArchive) | ConvertFrom-Json
+    if ($sharedBundle.schema_version -ne 2 -or $sharedBundle.shared_policy.name -cne 'comparison-policy.json' -or
+        $sharedBundle.shared_policy.limits.load_increase_thousandths -ne 10 -or
+        $sharedBundle.before.watch.policy -cne 'Fixture load policy' -or
+        $sharedBundle.after.watch.policy -cne 'Fixture load policy') {
+        throw 'Saving the shared policy comparison did not preserve the selected and recorded policies'
+    }
     Invoke-RolloutButton 'Use recorded policies'
     $null = Wait-Until 'restore both recorded policies and the current filter' {
         $labels = @(Get-NativeTextLabels)
@@ -448,7 +462,6 @@ try {
         }
     }
     Invoke-RolloutButton 'Back to watch comparison'
-    $comparisonArchive = Join-Path $State 'ssh-group-health-watch-comparison.json'
     Invoke-RolloutButton "Save watch comparison$ellipsis"
     $dialog = Wait-OwnedDialog 'Save SSH group Health watch comparison'
     $null = Wait-Until 'save the comparison archive' { [FixtureDialog]::ClickButton($dialog, 1) }
@@ -513,6 +526,19 @@ try {
         $common.after.policy_recheck.reason -cne 'missing_rounds' -or
         ($common.repeat_gate.issues -join ',') -cne 'after_incomplete') {
         throw 'The shared policy did not distinguish the recorded breach from the incomplete recheck'
+    }
+
+    $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch-comparison','--file',$sharedArchive)
+    $null = Wait-Until 'restore the shared policy from the comparison archive' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "Shared policy $dot comparison-policy.json $dot 1 min load 0.010") -and
+            ($labels -contains "Repeat gate $dot Exceeded")
+    }
+    Invoke-RolloutButton 'Use recorded policies'
+    $null = Wait-Until 'reconstruct the recorded verdicts from the same archive' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "Repeat gate $dot Passed") -and
+            ($labels -notcontains "Shared policy $dot comparison-policy.json $dot 1 min load 0.010")
     }
 
     $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch','--file',$nativeArchive)
