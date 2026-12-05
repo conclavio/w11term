@@ -638,6 +638,10 @@ fn group_health_watch_reserves_its_evidence_path_before_collecting() {
             "evidence destination already exists",
         ),
         (
+            &["--comparison-file", "comparison.json"][..],
+            "--comparison-file requires --repeat-watch",
+        ),
+        (
             &[
                 "--output-directory",
                 "report dir",
@@ -913,6 +917,55 @@ fn extracts_portable_setup_from_an_embedded_or_verified_legacy_watch_baseline() 
             "{collision:?}"
         );
     }
+    for (args, message) in [
+        (
+            &["--comparison-file", "watch.json"][..],
+            "watch comparison destination already exists",
+        ),
+        (
+            &["--comparison-file", "missing/comparison.json"][..],
+            "Choose an existing directory for the Health watch comparison",
+        ),
+        (
+            &[
+                "--output-directory",
+                "reports",
+                "--comparison-file",
+                "REPORTS/SAmple-02.json",
+            ][..],
+            "collide with a per-round report",
+        ),
+        (
+            &[
+                "--output-directory",
+                "reports",
+                "--comparison-file",
+                "REPORTS",
+            ][..],
+            "replace the per-round report directory",
+        ),
+        (
+            &[
+                "--output-directory",
+                "reports",
+                "--evidence-file",
+                "reports/repeat.json",
+                "--comparison-file",
+                "REPORTS/REPEAT.json",
+            ][..],
+            "evidence and comparison need separate destinations",
+        ),
+    ] {
+        let flags = [&["watch.json"][..], args].concat();
+        let collision = repeat(&flags);
+        assert_eq!(collision.status.code(), Some(1), "{collision:?}");
+        assert!(collision.stdout.is_empty(), "{collision:?}");
+        assert!(
+            String::from_utf8_lossy(&collision.stderr).contains(message),
+            "{collision:?}"
+        );
+    }
+    assert!(!dir.join("reports").exists());
     assert_eq!(fs::read(dir.join("watch.json")).unwrap(), archive);
 }
 

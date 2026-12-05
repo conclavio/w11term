@@ -2628,7 +2628,10 @@ To repeat after restarting w11term, choose **Open new watch group…** in that r
 
 ```powershell
 w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --repeat-watch .\watch.json --evidence-file .\repeat.json
+w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --repeat-watch .\watch.json --comparison-file .\comparison.json
 ```
+
+Use `--comparison-file` with either repeat mode to save Before and After in a single archive. To also save the repeat on its own, pass `--evidence-file` with a separate new destination. The archive keeps the original as read at startup and the completed rounds even if the repeat stops early, a snapshot fails, or you press Ctrl+C. The final JSON Lines record includes `comparison_path` after publication and the command retains its usual watch exit status. Open the archive in Diagnostics or use the CLI to compare or extract its watches offline.
 
 Use **`--open-group`** to repeat from the CLI when the original group is gone. Omit `--tab`. Use `--dry-run` to preview the matching local profiles and `--profile NAME` to resolve an ambiguous address. The actual run opens only the archived addresses in a background group, emits a `group_opened` JSON record with the new tab and panes, then waits for their SSH connections before the first sample. Set `--connect-timeout` to change the 120-second wait. The archived round timeout still applies to each sample. A connection timeout ends the watch with zero rounds and preserves the opened group so you can inspect its sessions.
 

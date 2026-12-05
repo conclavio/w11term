@@ -263,12 +263,14 @@ try {
             ($labels -contains "Rollout policy $dot Fixture load policy")
     }
     $repeatArchive = Join-Path $State 'repeated watch evidence.json'
+    $repeatComparison = Join-Path $State 'repeated watch comparison.json'
     $originalWatchBytes = [IO.File]::ReadAllText($movedWatch)
-    $repeated = @(& $Cli --pid $app.Id @retryArgs $movedWatch --evidence-file $repeatArchive |
+    $repeated = @(& $Cli --pid $app.Id @retryArgs $movedWatch --evidence-file $repeatArchive --comparison-file $repeatComparison |
         ForEach-Object { ConvertFrom-Json $_ })
     if ($LASTEXITCODE -ne 0 -or ($repeated.type -join ',') -cne 'sample,sample,finished' -or
         $repeated[-1].samples_requested -ne 2 -or $repeated[-1].samples_completed -ne 2 -or
         $repeated[-1].outcome -cne 'passed' -or
+        $repeated[-1].comparison_path -cne $repeatComparison -or
         ($repeated[0..1].report.baseline_sha256 -join ',') -cne "$($check.baseline_sha256),$($check.baseline_sha256)" -or
         [IO.File]::ReadAllText($movedWatch) -cne $originalWatchBytes) {
         throw "The repeated watch lost its baseline, used the completed count instead of the original schedule, or changed its archive: $($repeated | ConvertTo-Json -Depth 8 -Compress)"
@@ -279,6 +281,12 @@ try {
         $settings.interval_seconds -ne 12 -or $settings.timeout_seconds -ne 8 -or
         $settings.policy -cne 'Fixture load policy' -or $settings.limits.load_increase_thousandths -ne 125) {
         throw 'The repeated evidence did not retain the archived interval, timeout or policy'
+    }
+    $comparisonSide = Join-Path $State 'existing-group-comparison-after.json'
+    $null = & $Cli extract-ssh-group-health-watch $repeatComparison --side after --output-file $comparisonSide
+    if ($LASTEXITCODE -ne 0 -or
+        [IO.File]::ReadAllText($comparisonSide).Trim() -cne [IO.File]::ReadAllText($repeatArchive).Trim()) {
+        throw 'The existing-group comparison did not preserve the same repeated evidence it published'
     }
 
     $filter = Wait-Until 'the current roster filter after the setup review' {
@@ -455,8 +463,10 @@ try {
     $null = Control @('focus-pane','--pane',"$($demo.id)")
     $freshArgs = @('watch-live-ssh-group-health','--window',$owner,'--repeat-watch',$singleWatch,'--open-group')
     $groupsBeforeCli = ((Control @('list-ssh-groups')).windows | Where-Object window_id -eq $owner).groups.Count
-    $plan = & $Cli --pid $app.Id @freshArgs --dry-run | ConvertFrom-Json
+    $previewOutput = Join-Path $State 'dry-run-comparison.json'
+    $plan = & $Cli --pid $app.Id @freshArgs --dry-run --comparison-file $previewOutput | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or $plan.type -cne 'group_plan' -or !$plan.launchable -or
+        [IO.File]::Exists($previewOutput) -or
         $plan.hosts.Count -ne 1 -or $plan.hosts[0].endpoint -cne $eastAddress -or $plan.hosts[0].profile -cne 'East') {
         throw 'The CLI preview did not match the sampled East host to its local profile'
     }
@@ -473,26 +483,30 @@ try {
     [IO.File]::WriteAllBytes($gate, @())
     $beforeCli = [IO.File]::ReadAllText($eastTrace)
     $connectFailure = Join-Path $State 'cli-connection-timeout.json'
-    $timedOut = @(& $Cli --pid $app.Id @freshArgs --connect-timeout 1 --evidence-file $connectFailure |
+    $timedOut = @(& $Cli --pid $app.Id @freshArgs --connect-timeout 1 --comparison-file $connectFailure |
         ForEach-Object { ConvertFrom-Json $_ })
     if ($LASTEXITCODE -ne 1 -or ($timedOut.type -join ',') -cne 'group_opened,finished' -or
         $timedOut[-1].samples_completed -ne 0 -or $timedOut[-1].reason -cne 'snapshot_failed' -or
+        $timedOut[-1].comparison_path -cne $connectFailure -or $timedOut[-1].evidence_path -or
         $timedOut[-1].error -notlike '*Timed out waiting for all SSH Health connections*' -or
         [IO.File]::ReadAllText($eastTrace) -cne $beforeCli) {
         throw "The CLI connection timeout sent probes or lost its group details: $($timedOut | ConvertTo-Json -Depth 8 -Compress)"
     }
-    $timeoutArchive = [IO.File]::ReadAllText($connectFailure) | ConvertFrom-Json
-    if ($timeoutArchive.watch.status -cne 'failed' -or $timeoutArchive.rounds.Count -ne 0 -or
-        $timeoutArchive.watch.timeout_seconds -ne 8) {
-        throw 'The connection timeout did not save zero-round evidence with the archived sampling deadline'
+    $timeoutComparison = [IO.File]::ReadAllText($connectFailure) | ConvertFrom-Json
+    if ($timeoutComparison.before.watch.baseline_sha256 -cne $check.baseline_sha256 -or
+        $timeoutComparison.after.watch.status -cne 'failed' -or $timeoutComparison.after.rounds.Count -ne 0 -or
+        $timeoutComparison.after.watch.timeout_seconds -ne 8) {
+        throw 'The connection timeout comparison did not preserve the original and zero-round repeat'
     }
     [IO.File]::Delete($gate)
     $null = Control @('wait-ssh-connected','--pane',"$($timedOut[0].members[0].pane_id)",'--timeout','15')
 
     [IO.File]::WriteAllBytes($gate, @())
     $cliEvidence = Join-Path $State 'cli-fresh-watch.json'
+    $cliComparison = Join-Path $State 'cli-fresh-watch-comparison.json'
     $cliStart = [Diagnostics.ProcessStartInfo]::new($Cli)
-    $cliArgs = @('--pid',"$($app.Id)") + $freshArgs + @('--profile','East','--connect-timeout','8','--evidence-file',$cliEvidence)
+    $cliArgs = @('--pid',"$($app.Id)") + $freshArgs + @('--profile','East','--connect-timeout','8','--evidence-file',$cliEvidence,
+        '--comparison-file',$cliComparison)
     $cliStart.Arguments = ($cliArgs | ForEach-Object { '"' + $_ + '"' }) -join ' '
     $cliStart.UseShellExecute = $false
     $cliStart.CreateNoWindow = $true
@@ -510,16 +524,25 @@ try {
         throw 'The CLI opened unexpected SSH panes or probed before the connection was ready'
     }
     $remaining = $cliRepeat.StandardOutput.ReadToEndAsync()
+    $relocated = Join-Path $State 'relocated-fresh-watch-original.json'
+    [IO.File]::Move($singleWatch, $relocated)
     [IO.File]::Delete($gate)
     if (!$cliRepeat.WaitForExit(25000)) { throw 'The fresh CLI watch did not complete' }
     $results = @($remaining.Result -split '\r?\n' | Where-Object { $_ } | ForEach-Object { ConvertFrom-Json $_ })
     $freshArchive = [IO.File]::ReadAllText($cliEvidence) | ConvertFrom-Json
     if ($cliRepeat.ExitCode -ne 1 -or ($results.type -join ',') -cne 'sample,sample,finished' -or
         $results[-1].reason -cne 'all_samples' -or $results[-1].outcome -cne 'inconclusive' -or
+        $results[-1].comparison_path -cne $cliComparison -or
         $freshArchive.watch.baseline_sha256 -cne $check.baseline_sha256 -or
         $freshArchive.watch.timeout_seconds -ne 8 -or $freshArchive.watch.interval_seconds -ne 1 -or
         ((Control @('list')).sessions | Where-Object active).id -ne $demo.id) {
         throw "The fresh CLI repeat lost its archived inputs, completion, or focus: $($cliError.Result)"
+    }
+    $freshBefore = Join-Path $State 'fresh-group-comparison-before.json'
+    $null = & $Cli extract-ssh-group-health-watch $cliComparison --side before --output-file $freshBefore
+    if ($LASTEXITCODE -ne 0 -or
+        [IO.File]::ReadAllText($freshBefore).Trim() -cne [IO.File]::ReadAllText($relocated).Trim()) {
+        throw 'The fresh-group comparison did not preserve the original JSON when its file moved during the repeat'
     }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"

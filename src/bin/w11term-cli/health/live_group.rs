@@ -55,7 +55,6 @@ impl Mode {
     }
 }
 
-#[derive(Clone, Copy)]
 enum Output<'a> {
     Check(Option<&'a str>),
     Watch(watch::Options<'a>),
@@ -116,6 +115,7 @@ impl<'a> LiveCheck<'a> {
         let mut output_file = None;
         let mut output_directory = None;
         let mut evidence_file = None;
+        let mut comparison_file = None;
         let mut samples = None;
         let mut interval = None;
         let mut limits = GroupLimitInput::default();
@@ -202,11 +202,13 @@ impl<'a> LiveCheck<'a> {
                         "specify --output-file only once"
                     );
                 }
-                "--output-directory" | "--evidence-file" if mode == Mode::Watch => {
-                    let target = if flag == "--output-directory" {
-                        &mut output_directory
-                    } else {
-                        &mut evidence_file
+                "--output-directory" | "--evidence-file" | "--comparison-file"
+                    if mode == Mode::Watch =>
+                {
+                    let target = match flag.as_str() {
+                        "--output-directory" => &mut output_directory,
+                        "--evidence-file" => &mut evidence_file,
+                        _ => &mut comparison_file,
                     };
                     ensure!(
                         target.replace(Path::new(value)).is_none(),
@@ -237,6 +239,10 @@ impl<'a> LiveCheck<'a> {
             open_group || (profiles.is_empty() && connect_timeout.is_none() && !dry_run),
             "--profile, --connect-timeout, and --dry-run require --open-group"
         );
+        ensure!(
+            comparison_file.is_none() || repeat_watch.is_some(),
+            "--comparison-file requires --repeat-watch"
+        );
         let pid = pid.map(NonZeroU32::get);
         let window_id = window_id.context("--window is required (from list-ssh-groups)")?;
         let (source, output, timeout_seconds) = if let Some(archive) = repeat_watch {
@@ -249,7 +255,13 @@ impl<'a> LiveCheck<'a> {
                     && matches!(limits, GroupLimitInput::Inline(limits) if limits.is_empty()),
                 "--repeat-watch uses the archived policy and schedule. Choose an existing tab or --open-group and supply the original baseline if needed"
             );
-            let repeat = watch::Repeat::load(archive, baseline, output_directory, evidence_file)?;
+            let repeat = watch::Repeat::load(
+                archive,
+                baseline,
+                output_directory,
+                evidence_file,
+                comparison_file,
+            )?;
             if open_group {
                 return Ok(Self::NewGroup(watch::NewGroup {
                     pid,

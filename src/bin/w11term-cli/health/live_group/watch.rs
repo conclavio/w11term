@@ -3,12 +3,15 @@ use anyhow::{Context, Result, ensure};
 use chrono::Local;
 use serde::Serialize;
 use std::{
+    ffi::OsStr,
     fs,
     future::Future,
     io::{self, Write},
     num::NonZeroU64,
+    os::windows::ffi::OsStrExt,
     path::{self, Path, PathBuf},
     process::ExitCode,
+    sync::Arc,
 };
 use w11term::{
     control,
@@ -18,13 +21,16 @@ use w11term::{
             report::{Report, RolloutRoster},
             watch::{
                 DEFAULT_INTERVAL_SECONDS, Progress, Schedule,
-                evidence::{self, Evidence, RepeatPlan},
+                evidence::{
+                    self, RepeatPlan, WatchDocument, comparison::Comparison as WatchComparison,
+                },
             },
         },
         saved::Outcome,
     },
     transcript,
 };
+use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
 
 #[path = "watch/fresh.rs"]
 mod fresh;
@@ -34,29 +40,35 @@ pub(crate) const HELP: &str = concat!(
     "(--retained-setup | --setup FILE | --baseline FILE [--policy PATH | LIMITS]) --samples COUNT ",
     "[--interval SECONDS] [--timeout SECONDS] [--output-directory NEW_DIRECTORY] [--evidence-file PATH]\n",
     "w11term-cli [--pid PID] watch-live-ssh-group-health --window ID --tab ID ",
-    "--repeat-watch FILE [--baseline FILE] [--output-directory NEW_DIRECTORY] [--evidence-file PATH]\n",
+    "--repeat-watch FILE [--baseline FILE] [--output-directory NEW_DIRECTORY] [--evidence-file PATH] [--comparison-file PATH]\n",
     "w11term-cli [--pid PID] watch-live-ssh-group-health --window ID --repeat-watch FILE --open-group ",
     "[--baseline FILE] [--profile NAME ...] [--connect-timeout SECONDS] [--dry-run] ",
-    "[--output-directory NEW_DIRECTORY] [--evidence-file PATH]\n",
+    "[--output-directory NEW_DIRECTORY] [--evidence-file PATH] [--comparison-file PATH]\n",
     "Repeat a saved watch with its archived settings. For a version 1 archive, provide the original baseline report.\n",
     "Take 2 to 60 snapshots, waiting 5 seconds by default after each round. ",
     "Stop at the first breach.\n",
     "LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N.\n",
     "Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error. ",
-    "With --evidence-file, Ctrl+C saves completed rounds and exits 130."
+    "With --evidence-file or --comparison-file, Ctrl+C saves completed rounds and exits 130. ",
+    "--comparison-file saves the original and repeat in a portable comparison archive."
 );
-#[derive(Clone, Copy)]
 pub(super) struct Options<'a> {
     schedule: Schedule,
     directory: Option<&'a Path>,
     evidence_file: Option<&'a Path>,
+    comparison: Option<ComparisonOutput<&'a Path>>,
+}
+
+struct ComparisonOutput<P> {
+    path: P,
+    original: Arc<WatchDocument>,
 }
 
 pub(super) struct Repeat<'a> {
     pub(super) inputs: GroupCheckInputs,
     pub(super) options: Options<'a>,
     pub(super) timeout_seconds: u64,
-    roster: std::sync::Arc<RolloutRoster>,
+    roster: Arc<RolloutRoster>,
 }
 
 pub(super) struct NewGroup<'a> {
@@ -74,10 +86,12 @@ impl<'a> Repeat<'a> {
         original_baseline: Option<&Path>,
         directory: Option<&'a Path>,
         evidence_file: Option<&'a Path>,
+        comparison_file: Option<&'a Path>,
     ) -> Result<Self> {
-        let evidence =
-            Evidence::load(archive).context("Loading the archived SSH group Health watch")?;
-        let baseline = super::super::watch_evidence::load_baseline(&evidence, original_baseline)?;
+        let original =
+            WatchDocument::load(archive).context("Loading the archived SSH group Health watch")?;
+        let evidence = original.evidence();
+        let baseline = super::super::watch_evidence::load_baseline(evidence, original_baseline)?;
         let RepeatPlan {
             baseline,
             policy,
@@ -91,6 +105,10 @@ impl<'a> Repeat<'a> {
                 schedule,
                 directory,
                 evidence_file,
+                comparison: comparison_file.map(|path| ComparisonOutput {
+                    path,
+                    original: Arc::new(original),
+                }),
             },
             timeout_seconds,
             roster,
@@ -116,6 +134,8 @@ enum Event<'a> {
         error: Option<&'a str>,
         #[serde(skip_serializing_if = "Option::is_none")]
         evidence_path: Option<&'a Path>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        comparison_path: Option<&'a Path>,
     },
 }
 
@@ -137,12 +157,11 @@ enum Stop {
 
 struct Collection {
     progress: Progress,
-    directory: Option<PathBuf>,
-    evidence: Option<Capture>,
+    destinations: Destinations,
+    capture: Option<Capture>,
 }
 
 struct Capture {
-    path: PathBuf,
     group: String,
     rounds: Vec<(GroupComparison, Outcome)>,
 }
@@ -150,6 +169,7 @@ struct Capture {
 struct Destinations {
     directory: Option<PathBuf>,
     evidence: Option<PathBuf>,
+    comparison: Option<ComparisonOutput<PathBuf>>,
 }
 
 impl<'a> Options<'a> {
@@ -167,6 +187,7 @@ impl<'a> Options<'a> {
             schedule,
             directory,
             evidence_file,
+            comparison: None,
         })
     }
 
@@ -181,7 +202,7 @@ impl<'a> Options<'a> {
         self.run_prepared(target, inputs, pid, destinations).await
     }
 
-    fn prepare_destinations(self) -> Result<Destinations> {
+    fn prepare_destinations(&self) -> Result<Destinations> {
         let directory = self.directory.map(path::absolute).transpose()?;
         if let Some(directory) = &directory {
             ensure!(
@@ -193,13 +214,41 @@ impl<'a> Options<'a> {
                 "The Health watch report directory already exists"
             );
         }
+        let directory_key = directory.as_deref().map(destination_key).transpose()?;
         let evidence = self
             .evidence_file
-            .map(|path| prepare_evidence_path(path, directory.as_deref(), self.schedule))
+            .map(|path| {
+                prepare_watch_path(path, "evidence", directory_key.as_deref(), self.schedule)
+            })
             .transpose()?;
+        let comparison = self
+            .comparison
+            .as_ref()
+            .map(|output| -> Result<_> {
+                Ok(ComparisonOutput {
+                    path: prepare_watch_path(
+                        output.path,
+                        "comparison",
+                        directory_key.as_deref(),
+                        self.schedule,
+                    )?,
+                    original: Arc::clone(&output.original),
+                })
+            })
+            .transpose()?;
+        if let (Some(evidence), Some(comparison)) = (&evidence, &comparison) {
+            ensure!(
+                !same_windows_name(
+                    destination_key(evidence)?.as_os_str(),
+                    destination_key(&comparison.path)?.as_os_str()
+                ),
+                "The Health watch evidence and comparison need separate destinations"
+            );
+        }
         Ok(Destinations {
             directory,
             evidence,
+            comparison,
         })
     }
 
@@ -210,25 +259,23 @@ impl<'a> Options<'a> {
         pid: u32,
         destinations: Destinations,
     ) -> Result<ExitCode> {
-        let Destinations {
-            directory,
-            evidence,
-        } = destinations;
-        let evidence = evidence.map(|path| Capture {
-            path,
-            group: format!("SSH group tab {}", target.tab_id),
-            rounds: Vec::new(),
-        });
-        if let Some(directory) = &directory {
+        let capture =
+            (destinations.evidence.is_some() || destinations.comparison.is_some()).then(|| {
+                Capture {
+                    group: format!("SSH group tab {}", target.tab_id),
+                    rounds: Vec::new(),
+                }
+            });
+        if let Some(directory) = &destinations.directory {
             fs::create_dir(directory)
                 .with_context(|| format!("Creating {}", directory.display()))?;
         }
 
-        let observe_interrupt = evidence.is_some();
+        let observe_interrupt = capture.is_some();
         let mut collection = Collection {
             progress: Progress::new(self.schedule),
-            directory,
-            evidence,
+            destinations,
+            capture,
         };
         let collecting = self.collect(target, inputs, pid, &mut collection);
         let stop = if observe_interrupt {
@@ -240,7 +287,7 @@ impl<'a> Options<'a> {
     }
 
     async fn collect(
-        self,
+        &self,
         target: &GroupTarget,
         inputs: &GroupCheckInputs,
         pid: u32,
@@ -271,6 +318,7 @@ impl<'a> Options<'a> {
             let comparison = GroupComparison::new(&inputs.baseline, &current)?;
             let report = comparison.check(&inputs.limits)?;
             let path = collection
+                .destinations
                 .directory
                 .as_ref()
                 .map(|directory| directory.join(format!("sample-{index:02}.json")));
@@ -283,7 +331,7 @@ impl<'a> Options<'a> {
                 path: path.as_deref(),
             })?;
             let outcome = report.outcome;
-            if let Some(capture) = &mut collection.evidence {
+            if let Some(capture) = &mut collection.capture {
                 if capture.rounds.is_empty() {
                     current.group_name().clone_into(&mut capture.group);
                 }
@@ -298,7 +346,7 @@ impl<'a> Options<'a> {
     }
 
     fn finish(
-        self,
+        &self,
         target: &GroupTarget,
         inputs: &GroupCheckInputs,
         collection: Collection,
@@ -330,7 +378,12 @@ impl<'a> Options<'a> {
                 None,
             ),
         };
-        let evidence_path = if let Some(capture) = &collection.evidence {
+        let Destinations {
+            evidence,
+            comparison,
+            ..
+        } = &collection.destinations;
+        if let Some(capture) = &collection.capture {
             let plan = evidence::Plan {
                 group: &capture.group,
                 policy: &inputs.policy_name,
@@ -345,21 +398,39 @@ impl<'a> Options<'a> {
                 .iter()
                 .map(|(check, outcome)| (check, *outcome))
                 .collect();
-            transcript::save_with(&capture.path, false, |file| {
-                evidence::write(plan, status, error, &rounds, file)
-                    .map_err(|error| io::Error::other(format!("{error:#}")))
-            })?;
-            Some(capture.path.as_path())
-        } else {
-            None
-        };
+            if let Some(output) = comparison {
+                let label = evidence.as_deref().and_then(Path::file_name).map_or_else(
+                    || "Repeated watch".into(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                let repeat = Arc::new(WatchDocument::capture(label, plan, status, error, &rounds)?);
+                let archive = WatchComparison::from_documents([
+                    Arc::clone(&output.original),
+                    Arc::clone(&repeat),
+                ])?;
+                if let Some(evidence) = evidence {
+                    transcript::save_with(evidence, false, |file| repeat.write_json(file))?;
+                }
+                transcript::save_with(&output.path, false, |file| {
+                    archive
+                        .write_archive(file)
+                        .map_err(|error| io::Error::other(format!("{error:#}")))
+                })?;
+            } else if let Some(path) = evidence {
+                transcript::save_with(path, false, |file| {
+                    evidence::write(plan, status, error, &rounds, file)
+                        .map_err(|error| io::Error::other(format!("{error:#}")))
+                })?;
+            }
+        }
         emit(&Event::Finished {
             samples_completed: progress.completed,
             samples_requested: self.schedule.samples(),
             outcome,
             reason,
             error,
-            evidence_path,
+            evidence_path: evidence.as_deref(),
+            comparison_path: comparison.as_ref().map(|output| output.path.as_path()),
         })?;
         Ok(if canceled {
             ExitCode::from(130)
@@ -369,37 +440,83 @@ impl<'a> Options<'a> {
     }
 }
 
-fn prepare_evidence_path(
+fn prepare_watch_path(
     path: &Path,
-    directory: Option<&Path>,
+    kind: &str,
+    directory_key: Option<&Path>,
     schedule: Schedule,
 ) -> Result<PathBuf> {
     let path = path::absolute(path)?;
     let name = path
         .file_name()
-        .context("Choose a file name for the Health watch evidence")?;
+        .with_context(|| format!("Choose a file name for the Health watch {kind}"))?;
     let parent = path
         .parent()
-        .context("Choose a directory for the Health watch evidence")?;
-    if Some(parent) == directory {
-        let name = name.to_string_lossy();
-        let name = name.trim_end_matches([' ', '.']);
+        .with_context(|| format!("Choose a directory for the Health watch {kind}"))?;
+    let in_report_directory = directory_key.is_some_and(|directory| {
+        destination_key(parent)
+            .is_ok_and(|key| same_windows_name(key.as_os_str(), directory.as_os_str()))
+    });
+    if in_report_directory {
         ensure!(
-            !(1..=schedule.samples())
-                .any(|index| name.eq_ignore_ascii_case(&format!("sample-{index:02}.json"))),
-            "The evidence file would collide with a per-round report"
+            !(1..=schedule.samples()).any(|index| same_windows_name(
+                name,
+                OsStr::new(&format!("sample-{index:02}.json"))
+            )),
+            "The Health watch {kind} file would collide with a per-round report"
         );
     } else {
         ensure!(
             parent.is_dir(),
-            "Choose an existing directory for the Health watch evidence"
+            "Choose an existing directory for the Health watch {kind}"
+        );
+    }
+    if let Some(directory) = directory_key {
+        ensure!(
+            !same_windows_name(destination_key(&path)?.as_os_str(), directory.as_os_str()),
+            "The Health watch {kind} file would replace the per-round report directory"
         );
     }
     ensure!(
         !path.try_exists()?,
-        "The Health watch evidence destination already exists"
+        "The Health watch {kind} destination already exists"
     );
     Ok(path)
+}
+
+fn destination_key(path: &Path) -> io::Result<PathBuf> {
+    let an_output_path = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected an output file or directory name",
+        )
+    };
+    let parent = path.parent().ok_or_else(an_output_path)?;
+    let name = path.file_name().ok_or_else(an_output_path)?;
+    let resolved = match fs::canonicalize(parent) {
+        Ok(parent) => parent,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // The per-round report directory may be created after preflight.
+            let directory = parent.file_name().ok_or_else(an_output_path)?;
+            let existing = parent.parent().ok_or_else(an_output_path)?;
+            fs::canonicalize(existing)?.join(directory)
+        }
+        Err(error) => return Err(error),
+    };
+    Ok(resolved.join(name))
+}
+
+fn same_windows_name(left: &OsStr, right: &OsStr) -> bool {
+    let normalized = |name: &OsStr| {
+        let mut units: Vec<_> = name.encode_wide().collect();
+        while matches!(units.last(), Some(0x20 | 0x2e)) {
+            units.pop();
+        }
+        units
+    };
+    let left = normalized(left);
+    let right = normalized(right);
+    unsafe { CompareStringOrdinal(&left, &right, true) == CSTR_EQUAL }
 }
 
 async fn watch_until_interrupt(

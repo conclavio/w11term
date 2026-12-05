@@ -149,6 +149,10 @@ impl WatchDocument {
     pub fn evidence(&self) -> &Evidence {
         &self.evidence
     }
+
+    pub fn write_json(&self, mut output: impl Write) -> io::Result<()> {
+        output.write_all(&self.bytes)
+    }
 }
 
 #[derive(Clone)]
