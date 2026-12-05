@@ -119,6 +119,7 @@ pub(super) enum Purpose {
     SshHealthSnapshot,
     SshGroupHealth,
     SshGroupHealthCheck,
+    SshGroupHealthWatch,
     SaveSshGroupHealthPolicy,
     SshProcessHandles(String),
     SshProcessMemory(String),
@@ -598,6 +599,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             w!("Choose after SSH group Health check report"),
                             Some(COMDLG_FILTERSPEC {
                                 pszName: w!("SSH group Health check reports"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
+                        Kind::GroupHealthWatch => (
+                            w!("Choose SSH group Health watch evidence"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("SSH group Health watch evidence"),
                                 pszSpec: w!("*.json"),
                             }),
                         ),
@@ -1638,6 +1646,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshHealthSnapshot
             | Purpose::SshGroupHealth
             | Purpose::SshGroupHealthCheck
+            | Purpose::SshGroupHealthWatch
             | Purpose::SaveSshGroupHealthPolicy
             | Purpose::SshProcessHandles(_)
             | Purpose::SshProcessMemory(_)
@@ -1777,6 +1786,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::SshGroupHealthCheck => (
                         w!("Save SSH group Health check report"),
                         "ssh-group-health-check.json",
+                        w!("json"),
+                    ),
+                    Purpose::SshGroupHealthWatch => (
+                        w!("Save SSH group Health watch"),
+                        "ssh-group-health-watch.json",
                         w!("json"),
                     ),
                     Purpose::SaveSshGroupHealthPolicy => (

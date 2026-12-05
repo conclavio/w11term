@@ -44,6 +44,10 @@ pub enum NoticeTarget {
         tab: u64,
         sequence: u64,
     },
+    GroupHealthWatch {
+        tab: u64,
+        watch: u64,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -288,6 +292,22 @@ impl Inbox {
                 login_results: Some(results.into()),
                 ..NoticeDetails::default()
             },
+            (Effect::FlashTaskbar, None),
+        );
+    }
+
+    pub fn group_health_watch_needs_attention(
+        &self,
+        tab: u64,
+        watch: u64,
+        source: &str,
+        message: &str,
+    ) {
+        self.push(
+            NoticeTarget::GroupHealthWatch { tab, watch },
+            display_field(source).into(),
+            display_field(message),
+            NoticeDetails::default(),
             (Effect::FlashTaskbar, None),
         );
     }
@@ -657,6 +677,33 @@ mod tests {
         assert!(inbox.mark_target_read(run));
         assert_eq!(inbox.unread_count(), 0);
     }
+
+    #[test]
+    fn a_health_watch_wakes_the_inbox_and_has_its_own_read_state() {
+        let inbox = Inbox::new(|| {});
+        inbox.group_finished(4, 2, "Fleet", 2, 0, 0);
+        inbox.acknowledge_wake();
+        inbox.group_health_watch_needs_attention(
+            4,
+            2,
+            "Fleet",
+            "Health watch exceeded limits · Round 2\n· East",
+        );
+
+        let watch = NoticeTarget::GroupHealthWatch { tab: 4, watch: 2 };
+        assert!(inbox.acknowledge_wake().flash_taskbar);
+        assert!(!inbox.acknowledge_wake().flash_taskbar);
+        assert!(inbox.mark_target_read(watch));
+        let rows = inbox.rows();
+        assert_eq!(rows[0].target, watch);
+        assert_eq!(
+            rows[0].message,
+            "Health watch exceeded limits · Round 2 · East"
+        );
+        assert!(!rows[0].unread);
+        assert!(rows[1].unread);
+    }
+
     use crate::events::Events;
     use serde_json::{Value, json};
     use std::sync::atomic::{AtomicUsize, Ordering};

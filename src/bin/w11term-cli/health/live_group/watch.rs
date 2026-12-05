@@ -1,0 +1,358 @@
+use super::{GroupComparison, LiveCheck, Snapshot, check_exit_code};
+use anyhow::{Context, Result, ensure};
+use chrono::Local;
+use serde::Serialize;
+use std::{
+    fs,
+    future::Future,
+    io::{self, Write},
+    path::{self, Path, PathBuf},
+    process::ExitCode,
+};
+use w11term::{
+    control,
+    ssh::health::{
+        group::{
+            comparison::CheckReport,
+            report::Report,
+            watch::{DEFAULT_INTERVAL_SECONDS, Progress, Schedule, evidence},
+        },
+        saved::Outcome,
+    },
+    transcript,
+};
+
+pub(crate) const HELP: &str = concat!(
+    "w11term-cli [--pid PID] watch-live-ssh-group-health --window ID --tab ID --baseline FILE ",
+    "--samples COUNT [--interval SECONDS] [--timeout SECONDS] ",
+    "[--policy PATH | LIMITS] [--output-directory NEW_DIRECTORY] [--evidence-file PATH]\n",
+    "Take 2 to 60 snapshots, waiting 5 seconds by default after each round. ",
+    "Stop at the first breach.\n",
+    "LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N.\n",
+    "Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error. ",
+    "With --evidence-file, Ctrl+C saves completed rounds and exits 130."
+);
+#[derive(Clone, Copy)]
+pub(super) struct Options<'a> {
+    schedule: Schedule,
+    directory: Option<&'a Path>,
+    evidence_file: Option<&'a Path>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Event<'a> {
+    Sample {
+        index: u64,
+        report: &'a CheckReport<'a>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        path: Option<&'a Path>,
+    },
+    Finished {
+        samples_completed: u64,
+        samples_requested: u64,
+        outcome: Outcome,
+        reason: Reason,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        evidence_path: Option<&'a Path>,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Reason {
+    AllSamples,
+    LimitExceeded,
+    SnapshotFailed,
+    Canceled,
+}
+
+#[derive(Debug)]
+enum Stop {
+    Settled,
+    SnapshotFailed(String),
+    Canceled,
+}
+
+struct Collection {
+    progress: Progress,
+    directory: Option<PathBuf>,
+    evidence: Option<Capture>,
+}
+
+struct Capture {
+    path: PathBuf,
+    group: String,
+    rounds: Vec<(GroupComparison, Outcome)>,
+}
+
+impl<'a> Options<'a> {
+    pub(super) fn new(
+        samples: u64,
+        interval_seconds: Option<u64>,
+        directory: Option<&'a Path>,
+        evidence_file: Option<&'a Path>,
+    ) -> Result<Self> {
+        let schedule = Schedule::new(
+            samples,
+            interval_seconds.unwrap_or(DEFAULT_INTERVAL_SECONDS),
+        )?;
+        Ok(Self {
+            schedule,
+            directory,
+            evidence_file,
+        })
+    }
+
+    pub(super) async fn run(self, check: &LiveCheck<'_>, baseline: &Report) -> Result<ExitCode> {
+        let directory = self.directory.map(path::absolute).transpose()?;
+        if let Some(directory) = &directory {
+            ensure!(
+                directory.file_name().is_some() && directory.parent().is_some_and(Path::is_dir),
+                "Choose a new Health watch report directory inside an existing directory"
+            );
+            ensure!(
+                !directory.try_exists()?,
+                "The Health watch report directory already exists"
+            );
+        }
+        let evidence = self
+            .evidence_file
+            .map(|path| prepare_evidence_path(path, directory.as_deref(), self.schedule))
+            .transpose()?
+            .map(|path| Capture {
+                path,
+                group: format!("SSH group tab {}", check.tab_id),
+                rounds: Vec::new(),
+            });
+        let pid = control::resolve_pid(check.pid).await?;
+        if let Some(directory) = &directory {
+            fs::create_dir(directory)
+                .with_context(|| format!("Creating {}", directory.display()))?;
+        }
+
+        let observe_interrupt = evidence.is_some();
+        let mut collection = Collection {
+            progress: Progress::new(self.schedule),
+            directory,
+            evidence,
+        };
+        let collecting = self.collect(check, baseline, pid, &mut collection);
+        let stop = if observe_interrupt {
+            watch_until_interrupt(collecting, console_interrupt()).await?
+        } else {
+            collecting.await?
+        };
+        self.finish(check, baseline, collection, stop)
+    }
+
+    async fn collect(
+        self,
+        check: &LiveCheck<'_>,
+        baseline: &Report,
+        pid: u32,
+        collection: &mut Collection,
+    ) -> Result<Stop> {
+        let mut roster = None;
+        for index in 1..=self.schedule.samples() {
+            let snapshot = check
+                .snapshot(Some(pid), roster.clone())
+                .await
+                .and_then(|snapshot| pin_roster(snapshot, &mut roster));
+            let current = match snapshot {
+                Ok(current) => current,
+                Err(error) => {
+                    return Ok(Stop::SnapshotFailed(format!("{error:#}")));
+                }
+            };
+            let comparison = GroupComparison::new(baseline, &current)?;
+            let report = comparison.check(&check.limits)?;
+            let path = collection
+                .directory
+                .as_ref()
+                .map(|directory| directory.join(format!("sample-{index:02}.json")));
+            if let Some(path) = &path {
+                transcript::save_with(path, false, |file| report.write(file))?;
+            }
+            emit(&Event::Sample {
+                index,
+                report: &report,
+                path: path.as_deref(),
+            })?;
+            let outcome = report.outcome;
+            if let Some(capture) = &mut collection.evidence {
+                if capture.rounds.is_empty() {
+                    current.group_name().clone_into(&mut capture.group);
+                }
+                capture.rounds.push((comparison, outcome));
+            }
+            if collection.progress.record(outcome) {
+                break;
+            }
+            tokio::time::sleep(self.schedule.interval()).await;
+        }
+        Ok(Stop::Settled)
+    }
+
+    fn finish(
+        self,
+        check: &LiveCheck<'_>,
+        baseline: &Report,
+        collection: Collection,
+        stop: Stop,
+    ) -> Result<ExitCode> {
+        let canceled = matches!(stop, Stop::Canceled);
+        let progress = &collection.progress;
+        let (status, outcome, reason, error) = match &stop {
+            Stop::Settled => (
+                evidence::Status::Finished,
+                progress.outcome,
+                if progress.outcome == Outcome::Exceeded {
+                    Reason::LimitExceeded
+                } else {
+                    Reason::AllSamples
+                },
+                None,
+            ),
+            Stop::SnapshotFailed(error) => (
+                evidence::Status::Failed,
+                Outcome::Inconclusive,
+                Reason::SnapshotFailed,
+                Some(error.as_str()),
+            ),
+            Stop::Canceled => (
+                evidence::Status::Canceled,
+                Outcome::Inconclusive,
+                Reason::Canceled,
+                None,
+            ),
+        };
+        let evidence_path = if let Some(capture) = &collection.evidence {
+            let plan = evidence::Plan {
+                group: &capture.group,
+                policy: check.policy_name,
+                baseline,
+                limits: check.limits,
+                schedule: self.schedule,
+                timeout_seconds: check.timeout_seconds,
+                captured_at: Local::now().fixed_offset(),
+            };
+            let rounds: Vec<_> = capture
+                .rounds
+                .iter()
+                .map(|(check, outcome)| (check, *outcome))
+                .collect();
+            transcript::save_with(&capture.path, false, |file| {
+                evidence::write(plan, status, error, &rounds, file)
+                    .map_err(|error| io::Error::other(format!("{error:#}")))
+            })?;
+            Some(capture.path.as_path())
+        } else {
+            None
+        };
+        emit(&Event::Finished {
+            samples_completed: progress.completed,
+            samples_requested: self.schedule.samples(),
+            outcome,
+            reason,
+            error,
+            evidence_path,
+        })?;
+        Ok(if canceled {
+            ExitCode::from(130)
+        } else {
+            check_exit_code(outcome)
+        })
+    }
+}
+
+fn prepare_evidence_path(
+    path: &Path,
+    directory: Option<&Path>,
+    schedule: Schedule,
+) -> Result<PathBuf> {
+    let path = path::absolute(path)?;
+    let name = path
+        .file_name()
+        .context("Choose a file name for the Health watch evidence")?;
+    let parent = path
+        .parent()
+        .context("Choose a directory for the Health watch evidence")?;
+    if Some(parent) == directory {
+        let name = name.to_string_lossy();
+        let name = name.trim_end_matches([' ', '.']);
+        ensure!(
+            !(1..=schedule.samples())
+                .any(|index| name.eq_ignore_ascii_case(&format!("sample-{index:02}.json"))),
+            "The evidence file would collide with a per-round report"
+        );
+    } else {
+        ensure!(
+            parent.is_dir(),
+            "Choose an existing directory for the Health watch evidence"
+        );
+    }
+    ensure!(
+        !path.try_exists()?,
+        "The Health watch evidence destination already exists"
+    );
+    Ok(path)
+}
+
+async fn watch_until_interrupt(
+    collecting: impl Future<Output = Result<Stop>>,
+    canceled: impl Future<Output = io::Result<()>>,
+) -> Result<Stop> {
+    tokio::select! {
+        biased;
+        result = canceled => {
+            result.context("Waiting for a console interrupt")?;
+            Ok(Stop::Canceled)
+        }
+        result = collecting => result,
+    }
+}
+
+async fn console_interrupt() -> io::Result<()> {
+    let mut ctrl_c = tokio::signal::windows::ctrl_c()?;
+    let mut ctrl_break = tokio::signal::windows::ctrl_break()?;
+    let signal = tokio::select! {
+        event = ctrl_c.recv() => event,
+        event = ctrl_break.recv() => event,
+    };
+    signal.ok_or_else(|| io::Error::other("The console interrupt listener closed"))
+}
+
+fn pin_roster(snapshot: Snapshot, roster: &mut Option<String>) -> Result<Report> {
+    let token = snapshot
+        .roster_token
+        .context("This w11term instance must be updated to watch its SSH group Health roster")?;
+    ensure!(
+        *roster.get_or_insert_with(|| token.clone()) == token,
+        "The checked, shown SSH group roster changed"
+    );
+    Ok(snapshot.report)
+}
+
+fn emit(event: &Event<'_>) -> Result<()> {
+    let mut stdout = io::stdout().lock();
+    serde_json::to_writer(&mut stdout, event)?;
+    stdout.write_all(b"\n")?;
+    stdout.flush()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn console_interrupt_settles_a_pending_watch_as_canceled() {
+        let stop = watch_until_interrupt(std::future::pending(), async { Ok(()) })
+            .await
+            .unwrap();
+        assert!(matches!(stop, Stop::Canceled));
+    }
+}

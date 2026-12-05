@@ -101,7 +101,7 @@ impl SavedCheck {
         Self::parse(&data)
     }
 
-    fn parse(data: &[u8]) -> Result<Self> {
+    pub(in crate::ssh::health::group) fn parse(data: &[u8]) -> Result<Self> {
         let document: Document =
             serde_json::from_slice(data).context("Invalid SSH group Health check report")?;
         ensure!(
@@ -155,8 +155,23 @@ impl SavedCheck {
         self.current.caption("Current")
     }
 
+    pub fn current_completed_at(&self) -> &str {
+        &self.current.completed_at
+    }
+
     pub fn limits_caption(&self) -> String {
         self.limits.caption()
+    }
+
+    pub(in crate::ssh::health::group) fn matches_watch(
+        &self,
+        baseline: &Check,
+        digest: &str,
+        limits: Limits,
+    ) -> bool {
+        self.baseline.same_source(baseline)
+            && self.baseline_sha256.as_deref() == Some(digest)
+            && self.limits == limits
     }
 
     pub fn hosts(&self) -> &[SavedHostReview] {
@@ -165,7 +180,7 @@ impl SavedCheck {
 }
 
 impl Limits {
-    fn caption(self) -> String {
+    pub(in crate::ssh::health::group) fn caption(self) -> String {
         [
             self.cpu_increase_hundredths_pp
                 .map(|value| format!("CPU {:.2} pp", f64::from(value) / 100.0)),

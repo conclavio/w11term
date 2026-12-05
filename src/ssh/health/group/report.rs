@@ -89,6 +89,10 @@ impl Report {
         file.flush()
     }
 
+    pub fn group_name(&self) -> &str {
+        &self.group
+    }
+
     pub fn caption(&self) -> String {
         format!(
             "{} · {}",
@@ -218,11 +222,11 @@ impl Host {
     }
 }
 
-fn stamp(timestamp: DateTime<FixedOffset>) -> String {
+pub(super) fn stamp(timestamp: DateTime<FixedOffset>) -> String {
     timestamp.to_rfc3339_opts(SecondsFormat::Millis, false)
 }
 
-fn local_time(timestamp: &str) -> String {
+pub(super) fn local_time(timestamp: &str) -> String {
     DateTime::parse_from_rfc3339(timestamp).map_or_else(
         |_| safe_text(timestamp),
         |time| {

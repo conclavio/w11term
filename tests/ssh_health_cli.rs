@@ -5,7 +5,14 @@ use std::{
     path::Path,
     process::{Command, Output},
 };
-use w11term::ssh::health::saved::Document;
+use w11term::ssh::health::{
+    group::{
+        comparison::{Comparison as GroupComparison, Limits as GroupLimits},
+        report::Report as GroupReport,
+        watch::{Schedule, evidence},
+    },
+    saved::{Document, Outcome},
+};
 
 fn run(directory: &Path, verb: &str, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
@@ -355,6 +362,205 @@ fn live_group_health_preflights_baseline_and_destination_before_a_control_reques
         fs::read_to_string(dir.join("baseline.json")).unwrap(),
         baseline
     );
+}
+
+#[test]
+fn group_health_watch_rejects_bad_bounds_and_existing_report_directories() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let baseline = group_report(&[gate_host("ops@web:22", Some(20), 3, 0.1)]);
+    fs::write(dir.join("baseline.json"), baseline.to_string()).unwrap();
+    fs::create_dir(dir.join("reports")).unwrap();
+    fs::write(dir.join("reports/sample-01.json"), "keep this report").unwrap();
+    let base = [
+        "--pid",
+        "4294967295",
+        "--window",
+        "1",
+        "--tab",
+        "7",
+        "--baseline",
+        "baseline.json",
+        "--max-load-increase",
+        "0.100",
+    ];
+    for (flags, message) in [
+        (&[][..], "--samples is required"),
+        (&["--samples", "1"][..], "Sample count must be from 2 to 60"),
+        (
+            &["--samples", "61"][..],
+            "Sample count must be from 2 to 60",
+        ),
+        (
+            &["--samples", "2", "--interval", "0"][..],
+            "Interval must be from 1 to 60",
+        ),
+        (
+            &["--samples", "2", "--output-directory", "reports"][..],
+            "report directory already exists",
+        ),
+    ] {
+        let args = [base.as_slice(), flags].concat();
+        let rejected = run(dir, "watch-live-ssh-group-health", &args);
+        assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+        assert!(rejected.stdout.is_empty(), "{rejected:?}");
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains(message),
+            "{rejected:?}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(dir.join("reports/sample-01.json")).unwrap(),
+        "keep this report"
+    );
+}
+
+#[test]
+fn group_health_watch_reserves_its_evidence_path_before_collecting() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let baseline = group_report(&[gate_host("ops@web:22", Some(20), 3, 0.1)]);
+    fs::write(dir.join("baseline.json"), baseline.to_string()).unwrap();
+    fs::write(dir.join("existing.json"), "keep this archive").unwrap();
+    let base = [
+        "--pid",
+        "4294967295",
+        "--window",
+        "1",
+        "--tab",
+        "7",
+        "--baseline",
+        "baseline.json",
+        "--max-load-increase",
+        "0.100",
+        "--samples",
+        "2",
+    ];
+    for (flags, message) in [
+        (
+            &["--evidence-file", "existing.json"][..],
+            "evidence destination already exists",
+        ),
+        (
+            &[
+                "--output-directory",
+                "report dir",
+                "--evidence-file",
+                "report dir/SAMPLE-01.JSON",
+            ][..],
+            "collide with a per-round report",
+        ),
+    ] {
+        let args = [base.as_slice(), flags].concat();
+        let output = run(dir, "watch-live-ssh-group-health", &args);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(message),
+            "{output:?}"
+        );
+    }
+    assert!(!dir.join("report dir").exists());
+    assert_eq!(
+        fs::read_to_string(dir.join("existing.json")).unwrap(),
+        "keep this archive"
+    );
+}
+
+#[test]
+fn cli_summarizes_watch_evidence_and_extracts_exact_round_numbers() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let host = |endpoint: &str, used: u64| {
+        let mut host = group_host(endpoint, endpoint, used, 0.2);
+        host["reading"]["memory_total_bytes"] = json!(u64::MAX);
+        host
+    };
+    let before = GroupReport::from_document(group_report(&[
+        host("ops@rise:22", 0),
+        host("ops@fall:22", u64::MAX),
+    ]))
+    .unwrap();
+    let after = GroupReport::from_document(group_report(&[
+        host("ops@rise:22", u64::MAX),
+        host("ops@fall:22", 0),
+    ]))
+    .unwrap();
+    let passing = GroupComparison::new(&before, &before).unwrap();
+    let exceeding = GroupComparison::new(&before, &after).unwrap();
+    let file = fs::File::create(dir.join("watch evidence.json")).unwrap();
+    evidence::write(
+        evidence::Plan {
+            group: "Fleet",
+            policy: "Local policy",
+            baseline: &before,
+            limits: GroupLimits {
+                memory_used_increase_bytes: Some(1),
+                ..GroupLimits::default()
+            },
+            schedule: Schedule::new(4, 5).unwrap(),
+            timeout_seconds: 30,
+            captured_at: Local::now().fixed_offset(),
+        },
+        evidence::Status::Finished,
+        None,
+        &[(&passing, Outcome::Passed), (&exceeding, Outcome::Exceeded)],
+        file,
+    )
+    .unwrap();
+
+    let summary = run(
+        dir,
+        "summarize-ssh-group-health-watch",
+        &["watch evidence.json"],
+    );
+    assert!(summary.status.success(), "{summary:?}");
+    let summary: Value = serde_json::from_slice(&summary.stdout).unwrap();
+    let result = &summary["result"];
+    assert_eq!(result["watch"]["policy"], "Local policy");
+    assert_eq!(result["watch"]["status"], "finished");
+    assert_eq!(result["watch"]["outcome"], "exceeded");
+    assert_eq!(result["watch"]["samples_requested"], 4);
+    assert_eq!(result["samples_completed"], 2);
+    assert_eq!(result["rounds"][0]["passed_hosts"], 2);
+    assert_eq!(result["rounds"][1]["exceeded_hosts"], 1);
+    assert_eq!(
+        result["rounds"][1]["completed_at"],
+        "2026-11-01T01:00:12.000-08:00"
+    );
+
+    let extract = |flags: &[&str]| {
+        let mut args = vec!["watch evidence.json"];
+        args.extend_from_slice(flags);
+        run(dir, "extract-ssh-group-health-watch-round", &args)
+    };
+    let stdout = extract(&["--round", "2"]);
+    assert!(stdout.status.success(), "{stdout:?}");
+    assert!(String::from_utf8_lossy(&stdout.stdout).contains("-18446744073709551615"));
+    let saved = extract(&["--output-file", "round.json", "--round", "2"]);
+    assert!(saved.status.success(), "{saved:?}");
+    assert_eq!(fs::read(dir.join("round.json")).unwrap(), stdout.stdout);
+    let duplicate = extract(&["--round", "1", "--output-file", "round.json"]);
+    assert_eq!(duplicate.status.code(), Some(1), "{duplicate:?}");
+    assert_eq!(fs::read(dir.join("round.json")).unwrap(), stdout.stdout);
+    let missing = extract(&["--round", "3", "--output-file", "absent.json"]);
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("has 2 completed rounds"));
+    assert!(!dir.join("absent.json").exists());
+
+    let archived = fs::read_to_string(dir.join("watch evidence.json")).unwrap();
+    let changed = archived.replacen(
+        "\"memory_used_increase_bytes\": 1",
+        "\"memory_used_increase_bytes\": 2",
+        1,
+    );
+    fs::write(dir.join("watch evidence.json"), changed).unwrap();
+    let invalid = extract(&["--round", "1", "--output-file", "invalid.json"]);
+    assert_eq!(invalid.status.code(), Some(1), "{invalid:?}");
+    assert!(
+        String::from_utf8_lossy(&invalid.stderr).contains("different baseline evidence or limits")
+    );
+    assert!(!dir.join("invalid.json").exists());
 }
 
 #[test]

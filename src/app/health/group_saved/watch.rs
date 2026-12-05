@@ -1,0 +1,102 @@
+use super::{Action, Evidence, Verdict, *};
+use std::path::Path;
+use w11term::ssh::health::group::watch::evidence::Status;
+
+pub struct Watch {
+    evidence: Evidence,
+    selected: Option<(usize, Verdict)>,
+}
+
+impl Watch {
+    pub(super) fn new(evidence: Evidence) -> Self {
+        let selected = evidence.rounds.last().map(|report| {
+            (
+                evidence.rounds.len() - 1,
+                Verdict::from_shared(Arc::clone(report)),
+            )
+        });
+        Self { evidence, selected }
+    }
+
+    pub(super) fn select(&mut self, index: usize) {
+        if self
+            .selected
+            .as_ref()
+            .is_none_or(|(selected, _)| *selected != index)
+            && let Some(round) = self.evidence.rounds.get(index)
+        {
+            self.selected = Some((index, Verdict::from_shared(Arc::clone(round))));
+        }
+    }
+
+    pub(super) fn filter(&mut self, index: usize) {
+        if let Some((_, verdict)) = &mut self.selected {
+            verdict.filter(index);
+        }
+    }
+
+    pub(super) fn view(
+        &self,
+        path: &Path,
+        visit: &Arc<()>,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let summary = &self.evidence.summary;
+        let state = match summary.status {
+            Status::InProgress => "Captured while running",
+            Status::Finished => "Finished",
+            Status::Canceled => "Canceled",
+            Status::Failed => "Collection stopped",
+        };
+        let round = match &self.selected {
+            None => StackPanel::new().spacing(8.0).children((
+                caption(&summary.baseline_caption()),
+                caption(&format!("Limits · {}", summary.limits_caption())),
+                caption("No completed rounds"),
+            )),
+            Some((index, verdict)) => {
+                let expected = visit.clone();
+                StackPanel::new().spacing(8.0).children((
+                    ComboBox::new()
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .automation_name("Saved Health watch round")
+                        .items_source(self.evidence.rounds.iter().enumerate().map(
+                            |(index, round)| {
+                                format!("Round {} · {}", index + 1, round.outcome.label())
+                            },
+                        ))
+                        .selected_index(Some(*index))
+                        .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                            index.map_or(Message::ControlIdle, |index| {
+                                Message::Health(super::super::Action::GroupSaved(
+                                    Action::WatchRound(expected.clone(), index),
+                                ))
+                            })
+                        })),
+                    verdict.view(visit, ctx),
+                ))
+            }
+        };
+        StackPanel::new().spacing(8.0).children((
+            caption(&safe_text(&path.to_string_lossy())),
+            caption(&safe_text(&summary.group)),
+            caption(&format!("Policy · {}", safe_text(&summary.policy))),
+            caption(&format!(
+                "{state} · {} of {} rounds · {}",
+                self.evidence.rounds.len(),
+                summary.samples_requested,
+                summary.outcome.label()
+            )),
+            caption(&format!("Saved · {}", summary.captured_caption())),
+            caption(&format!(
+                "{} s between rounds · {} s round timeout",
+                summary.interval_seconds, summary.timeout_seconds
+            )),
+            summary
+                .error
+                .as_ref()
+                .map_or_else(View::empty, |error| caption(&safe_text(error)).into()),
+            round,
+        ))
+    }
+}

@@ -1,7 +1,8 @@
 use super::{ProcessScope, Target};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, FixedOffset, Local};
-use std::{collections::BTreeMap, time::Duration};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, sync::OnceLock, time::Duration};
 use tokio::{
     sync::oneshot,
     task::JoinSet,
@@ -10,6 +11,7 @@ use tokio::{
 
 pub mod comparison;
 pub mod report;
+pub mod watch;
 
 const MAX_CONCURRENT_HOSTS: usize = 4;
 const TIMEOUT_ERROR: &str =
@@ -55,6 +57,35 @@ pub struct SnapshotHost {
 }
 
 impl SnapshotPlan {
+    /// Bind later snapshots to the same process, panes and destinations, independent of display order.
+    pub fn roster_token(&self) -> Result<String> {
+        static INSTANCE: OnceLock<[u8; 16]> = OnceLock::new();
+        let mut hosts: Vec<_> = self
+            .hosts
+            .iter()
+            .map(|host| (host.pane_id, host.endpoint.as_str()))
+            .collect();
+        hosts.sort_unstable();
+        let mut digest = Sha256::new();
+        digest.update(INSTANCE.get_or_init(rand::random));
+        digest.update(serde_json::to_vec(&hosts)?);
+        Ok(crate::sftp::digest_hex(digest))
+    }
+
+    pub fn collect_blocking(
+        self,
+        timeout: Duration,
+        mut cancel: oneshot::Receiver<()>,
+    ) -> Result<report::Report> {
+        crate::ssh::NETWORK.block_on(async move {
+            tokio::select! {
+                biased;
+                _ = &mut cancel => bail!("SSH group Health collection canceled"),
+                result = self.collect(timeout) => result,
+            }
+        })
+    }
+
     pub async fn collect(self, timeout: Duration) -> Result<report::Report> {
         let started_at = Local::now().fixed_offset();
         let deadline = Instant::now() + timeout;
@@ -147,5 +178,36 @@ async fn collect(targets: Vec<(u64, Target)>, deadline: Option<Instant>) -> Resu
             return Ok(checked);
         };
         checked.push(result.context("SSH group health worker stopped")?);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_roster_token_tracks_panes_and_destinations_but_not_order_or_labels() {
+        let host = |pane_id: u64, endpoint: &str| SnapshotHost {
+            pane_id,
+            name: format!("Host {pane_id}"),
+            profile: None,
+            endpoint: endpoint.into(),
+            source: Err("disconnected".into()),
+        };
+        let mut plan = SnapshotPlan {
+            label: "Fleet".into(),
+            hosts: vec![host(1, "ops@east:22"), host(2, "ops@west:22")],
+        };
+        let token = plan.roster_token().unwrap();
+        plan.hosts.reverse();
+        plan.hosts[0].name = "Renamed".into();
+        assert_eq!(plan.roster_token().unwrap(), token);
+
+        plan.hosts[0].endpoint = "ops@south:22".into();
+        assert_ne!(plan.roster_token().unwrap(), token);
+        plan.hosts[0] = host(3, "ops@west:22");
+        assert_ne!(plan.roster_token().unwrap(), token);
+        plan.hosts.pop();
+        assert_ne!(plan.roster_token().unwrap(), token);
     }
 }

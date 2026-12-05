@@ -20,6 +20,8 @@ pub(super) mod oom_bundle;
 pub(super) mod process_memory;
 #[path = "health/process_storage_history.rs"]
 pub(super) mod process_storage_history;
+#[path = "health/watch_evidence.rs"]
+pub(super) mod watch_evidence;
 
 pub(super) const COMPARE_VERB: &str = "compare-ssh-health";
 pub(super) const COMPARE_HELP: &str = "w11term-cli compare-ssh-health (BEFORE AFTER | COMPARISON) [--format markdown|json] [--changes-only] [--output-file PATH]";

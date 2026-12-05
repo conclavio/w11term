@@ -32,7 +32,7 @@ pub struct Comparison {
 }
 
 #[derive(Deserialize, Serialize)]
-struct Check {
+pub(super) struct Check {
     group: String,
     completed_at: String,
     #[serde(skip)]
@@ -121,20 +121,22 @@ impl Comparison {
                 outcome,
             });
         }
-        let mut digest = Sha256::new();
-        digest.update(serde_json::to_vec(baseline)?);
         Ok(Self {
             kind: "w11term-ssh-group-health-comparison",
             schema_version: 1,
             baseline: Check::new(baseline)?,
             current: Check::new(current)?,
-            baseline_sha256: crate::sftp::digest_hex(digest),
+            baseline_sha256: baseline_digest(baseline)?,
             hosts,
         })
     }
 
     pub fn baseline_caption(&self) -> String {
         self.baseline.caption("Baseline")
+    }
+
+    pub(super) fn matches_baseline(&self, baseline: &Check, digest: &str) -> bool {
+        self.baseline.same_source(baseline) && self.baseline_sha256 == digest
     }
 
     pub fn current_caption(&self) -> String {
@@ -178,8 +180,14 @@ impl Comparison {
     }
 }
 
+pub(super) fn baseline_digest(baseline: &Report) -> Result<String> {
+    let mut digest = Sha256::new();
+    digest.update(serde_json::to_vec(baseline)?);
+    Ok(crate::sftp::digest_hex(digest))
+}
+
 impl Check {
-    fn new(report: &Report) -> Result<Self> {
+    pub(super) fn new(report: &Report) -> Result<Self> {
         Self {
             group: report.group.clone(),
             completed_at: report.completed_at.clone(),
@@ -188,7 +196,7 @@ impl Check {
         .localize()
     }
 
-    fn localize(mut self) -> Result<Self> {
+    pub(super) fn localize(mut self) -> Result<Self> {
         self.local_completed_at = DateTime::parse_from_rfc3339(&self.completed_at)
             .context("Invalid SSH group Health completion time")?
             .with_timezone(&Local)
@@ -197,7 +205,11 @@ impl Check {
         Ok(self)
     }
 
-    fn caption(&self, label: &str) -> String {
+    pub(super) fn same_source(&self, other: &Self) -> bool {
+        self.group == other.group && self.completed_at == other.completed_at
+    }
+
+    pub(super) fn caption(&self, label: &str) -> String {
         format!(
             "{label} · {} · {}",
             safe_text(&self.group),

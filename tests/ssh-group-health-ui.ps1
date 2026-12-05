@@ -47,7 +47,17 @@ function Write-Sample([bool]$Second) {
 }
 
 function Click([string]$Name) {
-    Invoke-Button (Wait-Until "'$Name' is available" { Find-Element $Name $button -Visible })
+    $null = Wait-Until "invoke '$Name'" {
+        try {
+            $control = Find-Element $Name $button -Visible
+            if ($control -and $control.Current.IsEnabled) {
+                Invoke-Button $control
+                return $true
+            }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
 }
 
 function Pick-HealthPolicy([string]$Action, [string]$File) {
@@ -91,6 +101,51 @@ function Wait-HealthSave([string]$Subject, [string]$File) {
         $name = $status.Current.Name
         $name.StartsWith($prefix, [StringComparison]::Ordinal) -and
             [FixtureDialog]::SameFile($File, $name.Substring($prefix.Length))
+    }
+}
+
+function Set-WatchRoster([string]$HostName) {
+    $field = Wait-Until 'host filter' { Find-Element 'Host filter' $edit -Visible }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($HostName)
+    $null = Wait-Until "$HostName is the only checked and shown host" {
+        $current = (Control (@('get-ssh-group-roster') + $scope)).roster
+        $checked = ($current.hosts | Where-Object { $_.shown -and $_.checked }).pane_id
+        ($checked -join ',') -eq ($sessions | Where-Object label -eq $HostName).id
+    }
+}
+
+function Invoke-HealthWatch([string]$Directory, [int]$Samples, [int]$Interval,
+                            [int]$ExpectedExit, [string[]]$Limits, [scriptblock]$OnFirst,
+                            [string]$EvidenceFile) {
+    $start = [Diagnostics.ProcessStartInfo]::new($Cli)
+    $arguments = @('--pid', $app.Id, 'watch-live-ssh-group-health') + $scope +
+        @('--baseline', ('"' + $watchBaseline + '"'), '--output-directory', ('"' + $Directory + '"'),
+          '--timeout', '8', '--samples', $Samples, '--interval', $Interval) + $Limits
+    if ($EvidenceFile) { $arguments += @('--evidence-file', ('"' + $EvidenceFile + '"')) }
+    $start.Arguments = $arguments -join ' '
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $output = $process.StandardOutput.ReadToEndAsync()
+        $errors = $process.StandardError.ReadToEndAsync()
+        if ($OnFirst) {
+            $first = Join-Path $Directory 'sample-01.json'
+            $null = Wait-Until 'the first watch verdict is saved or the watch exits' {
+                [IO.File]::Exists($first) -or $process.HasExited
+            }
+            if (![IO.File]::Exists($first)) { throw "The first verdict is missing. $($errors.Result)" }
+            & $OnFirst
+        }
+        if (!$process.WaitForExit(25000)) { throw 'The Health watch did not finish' }
+        if ($process.ExitCode -ne $ExpectedExit) {
+            throw "Watch exited $($process.ExitCode), expected $ExpectedExit. $($output.Result) $($errors.Result)"
+        }
+        $output.Result -split '\r?\n' | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json }
+    } finally {
+        Close-FixtureApp $process
     }
 }
 
@@ -482,8 +537,268 @@ try {
     }
     $activePane = (Control @('list')).sessions | Where-Object active
     if ($activePane.id -ne $witnessPane) { throw 'Collecting and checking group Health changed the active pane' }
+
+    Run-Palette 'SSH host group'
+    Set-WatchRoster 'Fleet South'
+    $southBaseline = $savedText | ConvertFrom-Json
+    $southBaseline.hosts = @($southBaseline.hosts | Where-Object name -eq 'Fleet South')
+    $watchBaseline = Join-Path $State 'watch-baseline.json'
+    [IO.File]::WriteAllText($watchBaseline, ($southBaseline | ConvertTo-Json -Depth 12))
+    $lowLoad = $higherLoad.Replace("load`t0.95", "load`t0.20")
+    [IO.File]::WriteAllText($southPath, $lowLoad)
+    $watchLimits = @('--policy', ('"' + $policyPath + '"'))
+    $null = Control @('focus-pane', '--pane', "$witnessPane")
+
+    $passing = Join-Path $State 'watch pass'
+    $passEvents = @(Invoke-HealthWatch $passing 2 1 0 $watchLimits)
+    if (($passEvents.type -join ',') -cne 'sample,sample,finished' -or
+        ($passEvents[0..1].index -join ',') -ne '1,2' -or
+        ($passEvents[0..1].report.outcome -join ',') -cne 'passed,passed' -or
+        $passEvents[-1].outcome -cne 'passed' -or $passEvents[-1].reason -cne 'all_samples' -or
+        $passEvents[-1].samples_completed -ne 2) {
+        throw 'The passing watch did not emit both verdicts and a passing summary'
+    }
+
+    $incomplete = Join-Path $State 'watch missing readings'
+    $gapEvents = @(Invoke-HealthWatch $incomplete 2 1 1 @('--max-cpu-increase-pp', '5'))
+    if (($gapEvents.type -join ',') -cne 'sample,sample,finished' -or
+        $gapEvents[-1].outcome -cne 'inconclusive' -or $gapEvents[-1].reason -cne 'all_samples') {
+        throw 'The watch lost or passed an incomplete sample'
+    }
+
+    $regressed = Join-Path $State 'watch regression'
+    $cliEvidence = Join-Path $regressed 'watch evidence.json'
+    $regressionEvents = @(Invoke-HealthWatch $regressed 4 4 2 $watchLimits {
+        [IO.File]::WriteAllText($southPath, $higherLoad)
+    } -EvidenceFile $cliEvidence)
+    $firstVerdict = Join-Path $regressed 'sample-01.json'
+    $secondVerdict = Join-Path $regressed 'sample-02.json'
+    if (($regressionEvents.type -join ',') -cne 'sample,sample,finished' -or
+        $regressionEvents[-1].samples_requested -ne 4 -or $regressionEvents[-1].samples_completed -ne 2 -or
+        $regressionEvents[-1].reason -cne 'limit_exceeded' -or $regressionEvents[-1].outcome -cne 'exceeded' -or
+        ![FixtureDialog]::SameFile($cliEvidence, $regressionEvents[-1].evidence_path) -or
+        ![FixtureDialog]::SameFile($secondVerdict, $regressionEvents[1].path) -or
+        [IO.File]::Exists((Join-Path $regressed 'sample-03.json'))) {
+        throw 'The watch kept collecting after a breach or lost the second verdict'
+    }
+    $regression = & $Cli compare-ssh-group-health-checks $firstVerdict $secondVerdict | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $regression.hosts[0].change -cne 'regressed') {
+        throw 'The watch reports could not be compared with the existing offline command'
+    }
+    $summary = & $Cli summarize-ssh-group-health-watch $cliEvidence | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$summary.ok -or $summary.result.watch.status -cne 'finished' -or
+        $summary.result.watch.policy -cne 'health-policy.json' -or $summary.result.watch.group -cne $roster.label -or
+        $summary.result.samples_completed -ne 2 -or ($summary.result.rounds.outcome -join ',') -cne 'passed,exceeded') {
+        throw 'The CLI evidence summary lost live watch results or their provenance'
+    }
+    $extracted = Join-Path $State 'extracted watch round.json'
+    $extractReply = & $Cli extract-ssh-group-health-watch-round $cliEvidence --round 2 --output-file $extracted | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$extractReply.ok -or ![FixtureDialog]::SameFile($extracted, $extractReply.result.path)) {
+        throw 'The CLI could not extract the second round from its evidence file'
+    }
+    $extractedRegression = & $Cli compare-ssh-group-health-checks $firstVerdict $extracted | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $extractedRegression.hosts[0].change -cne 'regressed') {
+        throw 'The extracted round is not equivalent to the live verdict'
+    }
+    $activePane = (Control @('list')).sessions | Where-Object active
+    if ($activePane.id -ne $witnessPane) { throw 'Watching SSH group Health changed the active pane' }
+
+    [IO.File]::WriteAllText($southPath, $lowLoad)
+    Run-Palette 'SSH host group'
+    $changed = Join-Path $State 'watch changed roster'
+    $changedEvidence = Join-Path $State 'partial failure evidence.json'
+    $changedEvents = @(Invoke-HealthWatch $changed 3 10 1 $watchLimits {
+        Set-WatchRoster 'Fleet West'
+    } -EvidenceFile $changedEvidence)
+    if (($changedEvents.type -join ',') -cne 'sample,finished' -or
+        $changedEvents[-1].samples_completed -ne 1 -or $changedEvents[-1].reason -cne 'snapshot_failed' -or
+        ![FixtureDialog]::SameFile($changedEvidence, $changedEvents[-1].evidence_path) -or
+        $changedEvents[-1].outcome -cne 'inconclusive' -or $changedEvents[-1].error -notlike '*roster changed*') {
+        throw 'The watch accepted a changed roster or lost its previously completed sample'
+    }
+    $partial = & $Cli summarize-ssh-group-health-watch $changedEvidence | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$partial.ok -or $partial.result.watch.status -cne 'failed' -or
+        $partial.result.watch.error -notlike '*roster changed*' -or $partial.result.samples_completed -ne 1 -or
+        $partial.result.rounds[0].outcome -cne 'passed') {
+        throw 'A failed CLI watch did not preserve the successful round and terminal error'
+    }
+
+    Set-WatchRoster 'Fleet South'
+    Invoke-NativeMenuAction 'Roster actions' "Check SSH Health$ellipsis"
+    $null = Wait-Until 'the South-only Health report has a sample' { Find-Element '1 of 1 hosts sampled' $text }
+    Click $compareReport
+    $dialog = Wait-OwnedDialog $baselineTitle
+    Enter-OpenDialogPath $dialog $watchBaseline
+    $null = Wait-Until 'open the watch baseline' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Pick-HealthPolicy "Open policy$ellipsis" $policyPath
+    Click "Watch Health$ellipsis"
+    (Get-PolicyField 'Watch samples').SetValue('1')
+    Click 'Start watch'
+    $null = Wait-Until 'the native watch validates sample count' {
+        Find-Element 'Sample count must be from 2 to 60' $text
+    }
+    (Get-PolicyField 'Watch samples').SetValue('4')
+    (Get-PolicyField 'Watch interval (seconds)').SetValue('6')
+    Click 'Start watch'
+    $null = Wait-Until 'the first native watch round passed' {
+        (Find-Element "Watch running $dot 1 of 4 rounds" $text) -and
+            (Find-Element "Policy result $dot Passed" $text) -and
+            (Find-Element 'Attention inbox, 0 unread' $button)
+    }
+    $southProbes = @(Get-Content -LiteralPath $southTrace | Where-Object { $_ -like 'probe *' }).Count
+    [IO.File]::WriteAllText($southPath, $higherLoad)
+    $null = Control @('focus-pane', '--pane', "$witnessPane")
+    $null = Wait-Until 'the native watch probes South while the Witness pane is active' {
+        @(Get-Content -LiteralPath $southTrace | Where-Object { $_ -like 'probe *' }).Count -ge ($southProbes + 2)
+    }
+    $null = Wait-Until 'the background breach creates one unread alert' {
+        Find-Element 'Attention inbox, 1 unread' $button
+    }
+    $activePane = (Control @('list')).sessions | Where-Object active
+    if ($activePane.id -ne $witnessPane) { throw 'The native watch stole focus from the Witness pane' }
+    $breachMessage = "Health watch exceeded limits $dot Round 2 $dot Fleet South $dot $southEndpoint"
+    Click 'Attention inbox, 1 unread'
+    Click "Unread $dot $($roster.label) $dot $breachMessage"
+    $null = Wait-Until 'the alert opens the breached round and marks itself read' {
+        (Find-Element "Watch finished $dot 2 of 4 rounds $dot Exceeded" $text) -and
+            (Find-Element "Policy result $dot Exceeded" $text) -and
+            (Find-Element 'Attention inbox, 0 unread' $button)
+    }
+    Select-NativeComboItem 'Health watch round' "Round 1 $dot Passed" -Close
+    $null = Wait-Until 'the earlier passing verdict is still inspectable' {
+        Find-Element "Policy result $dot Passed" $text
+    }
+    $nativeVerdict = Join-Path $State 'native-watch-round-1.json'
+    Click "Save round report$ellipsis"
+    $dialog = Wait-OwnedDialog $policyCheckTitle
+    $null = Wait-Until 'name the native watch verdict' {
+        [FixtureDialog]::SetFilename($dialog, $nativeVerdict, 'ssh-group-health-check.json')
+    }
+    $null = Wait-Until 'save the native watch verdict' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-HealthSave 'SSH group Health check report' $nativeVerdict
+    $nativeComparison = & $Cli compare-ssh-group-health-checks $nativeVerdict $secondVerdict | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $nativeComparison.hosts[0].change -cne 'regressed') {
+        throw 'The selected native watch verdict is not a compatible passing report'
+    }
+    $watchArchive = Join-Path $State 'ssh-group-health-watch.json'
+    Click "Save watch$ellipsis"
+    $dialog = Wait-OwnedDialog 'Save SSH group Health watch'
+    $null = Wait-Until 'save the complete watch evidence' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-HealthSave 'SSH group Health watch' $watchArchive
+    $archive = [IO.File]::ReadAllText($watchArchive) | ConvertFrom-Json
+    if ($archive.kind -cne 'w11term-ssh-group-health-watch' -or $archive.watch.status -cne 'finished' -or
+        $archive.watch.outcome -cne 'exceeded' -or $archive.watch.samples_requested -ne 4 -or
+        $archive.watch.policy -cne 'health-policy.json' -or
+        ($archive.rounds.outcome -join ',') -cne 'passed,exceeded') {
+        throw 'The watch export did not include both rounds and the early breach'
+    }
+
+    Click 'Back to Health comparison'
+    Click 'Clear policy'
+    Click 'Attention inbox, 0 unread'
+    Click "Read $dot $($roster.label) $dot $breachMessage"
+    $null = Wait-Until 'the acknowledged alert still opens round two under its original policy' {
+        (Find-Element "Policy result $dot Exceeded" $text) -and
+            (Find-Element "Policy $dot health-policy.json" $text)
+    }
+    Click 'Back to Health comparison'
+    Pick-HealthPolicy "Open policy$ellipsis" $policyPath
+    Click "Watch Health$ellipsis"
+    Click "New watch$ellipsis"
+    [IO.File]::WriteAllText((Join-Path $south 'health-mode'), 'hold')
+    Click 'Start watch'
+    $null = Wait-Until 'the native watch has a probe in flight' {
+        Test-Path -LiteralPath (Join-Path $south 'health-ready')
+    }
+    $held = Get-Content -LiteralPath $southTrace | Where-Object { $_ -like 'probe *' } | Select-Object -Last 1
+    Click 'Cancel watch'
+    $null = Wait-Until 'canceling the native watch closes its SSH probe' {
+        (Get-Content -LiteralPath $southTrace) -contains ($held -replace '^probe ', 'close ')
+    }
+    $null = Wait-Until 'the canceled watch shows no fabricated verdict' {
+        (Find-Element "Watch canceled $dot 0 of 4 rounds" $text) -and
+            (Find-Element 'Attention inbox, 0 unread' $button)
+    }
+    $canceledArchive = Join-Path $State 'canceled-watch.json'
+    Click "Save watch$ellipsis"
+    $dialog = Wait-OwnedDialog 'Save SSH group Health watch'
+    $null = Wait-Until 'name the canceled watch evidence' {
+        [FixtureDialog]::SetFilename($dialog, $canceledArchive, 'ssh-group-health-watch.json')
+    }
+    $null = Wait-Until 'save the canceled watch evidence' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-HealthSave 'SSH group Health watch' $canceledArchive
+    $canceled = [IO.File]::ReadAllText($canceledArchive) | ConvertFrom-Json
+    if ($canceled.watch.status -cne 'canceled' -or $canceled.watch.outcome -cne 'inconclusive' -or
+        @($canceled.rounds).Count -ne 0) {
+        throw 'The canceled watch evidence did not preserve its state and empty rounds'
+    }
+    Click 'Attention inbox, 0 unread'
+    $null = Wait-Until 'an older watch alert cannot open its replacement' {
+        $old = Find-Element "Read $dot $($roster.label) (watch results unavailable) $dot $breachMessage" $button -Visible
+        $old -and !$old.Current.IsEnabled
+    }
+
+    [IO.File]::WriteAllText((Join-Path $south 'health-mode'), 'sample')
+    Run-Palette 'SSH host group'
+    Click 'Back to Health comparison'
+    Pick-HealthPolicy "Change policy$ellipsis" $inclusivePolicy
+    $null = Wait-Until 'the CPU policy has been applied before starting another watch' {
+        Find-Element "inclusive-policy.json $dot Inconclusive" $text
+    }
+    Click "Watch Health$ellipsis"
+    Click "New watch$ellipsis"
+    (Get-PolicyField 'Watch samples').SetValue('2')
+    (Get-PolicyField 'Watch interval (seconds)').SetValue('1')
+    Click 'Start watch'
+    $null = Wait-Until 'an inconclusive watch creates one alert when it finishes' {
+        (Find-Element "Watch finished $dot 2 of 2 rounds $dot Inconclusive" $text) -and
+            (Find-Element 'Attention inbox, 1 unread' $button)
+    }
+    Click 'Attention inbox, 1 unread'
+    Click "Unread $dot $($roster.label) $dot Health watch inconclusive $dot Round 1 $dot Fleet South $dot $southEndpoint"
+    $null = Wait-Until 'the inconclusive alert opens its first incomplete round' {
+        try {
+            $roundPicker = Find-Element 'Health watch round' ([System.Windows.Automation.ControlType]::ComboBox) -Visible
+            if (!$roundPicker) { return }
+            $selected = @($roundPicker.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection())
+            ($selected.Count -eq 1) -and ($selected[0].Current.Name -ceq "Round 1 $dot Inconclusive") -and
+                (Find-Element "Policy result $dot Inconclusive" $text) -and
+                (Find-Element 'Attention inbox, 0 unread' $button)
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+
+    [IO.File]::Move($watchBaseline, (Join-Path $State 'moved-watch-baseline.json'))
+    [IO.File]::Move($policyPath, (Join-Path $State 'moved-watch-policy.json'))
+    Run-Palette 'Diagnostics overview'
+    Click "Open saved diagnostic$ellipsis"
+    $dialog = Wait-OwnedDialog 'Open saved diagnostic'
+    Enter-OpenDialogPath $dialog $watchArchive
+    $null = Wait-Until 'open the watch through the generic Diagnostics picker' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the archived watch opens its final round without the original inputs' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'Saved SSH group Health watch') -and
+            ($labels -contains "Finished $dot 2 of 4 rounds $dot Exceeded") -and
+            ($labels -contains "Policy $dot health-policy.json") -and
+            ($labels -contains "Policy result $dot Exceeded")
+    }
+    Select-NativeComboItem 'Saved Health watch round' "Round 1 $dot Passed" -Close
+    $null = Wait-Until 'the saved watch can inspect an earlier passing round' {
+        Find-Element "Policy result $dot Passed" $text
+    }
+    $openCanceled = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)",
+        '--kind', 'group-health-watch', '--file', $canceledArchive)
+    if ($openCanceled.kind -cne 'group-health-watch' -or $openCanceled.comparison) {
+        throw 'The control pipe failed to open a single watch evidence file'
+    }
+    $null = Wait-Until 'the archived canceled watch retains its stop state' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "Canceled $dot 0 of 4 rounds $dot Inconclusive") -and
+            ($labels -contains 'No completed rounds')
+    }
 } catch {
-    throw "$_ at $($_.ScriptStackTrace)`nHealth trace: $((Get-Content -LiteralPath $trace) -join ' | ')`nUI: $((Get-NativeTextLabels) -join ' | ')"
+    throw "$_ at $($_.ScriptStackTrace)`nWest Health trace: $((Get-Content -LiteralPath $trace) -join ' | ')`nSouth Health trace: $((Get-Content -LiteralPath $southTrace) -join ' | ')`nUI: $((Get-NativeTextLabels) -join ' | ')"
 } finally {
     [IO.File]::WriteAllText($release, '')
     Close-FixtureApp $app

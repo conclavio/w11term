@@ -1,13 +1,17 @@
 use crate::app::{Message, TabId, TerminalApp, diagnostics, file_picker, text_export};
 use anyhow::{Context, Result};
-use std::{io, path::PathBuf, sync::Arc};
+use std::{io, path::PathBuf, sync::Arc, time::Instant};
 use w11term::ssh::health::{
-    group::comparison::{Comparison, Limits},
+    group::{
+        comparison::{Comparison, Limits},
+        report::Report,
+    },
     saved::Outcome,
 };
 use windows_reactor::*;
 
 mod editor;
+mod watch;
 use editor::Draft;
 use editor::Edit;
 
@@ -32,6 +36,7 @@ pub enum Action {
     SavePolicyDraft,
     SavePolicyCheck,
     PolicyLoaded(Result<Option<(String, Limits)>, String>),
+    Watch(watch::Action),
 }
 
 impl Target {
@@ -52,6 +57,7 @@ pub struct Page {
     draft: Option<Draft>,
     policy_file: Option<PolicyFile>,
     policy_error: Option<String>,
+    watch: Option<watch::ViewState>,
 }
 
 struct AppliedPolicy {
@@ -70,7 +76,23 @@ impl Page {
             draft: None,
             policy_file: None,
             policy_error: None,
+            watch: None,
         }
+    }
+
+    pub(in crate::app) fn live(baseline: Report, current: &Report) -> Result<Self> {
+        let comparison = Arc::new(Comparison::new(&baseline, current)?);
+        let mut page = Self::new(comparison, None);
+        page.watch = Some(watch::ViewState::new(baseline));
+        Ok(page)
+    }
+
+    pub(in crate::app) fn watch_active(&self) -> bool {
+        self.watch.as_ref().is_some_and(watch::ViewState::active)
+    }
+
+    pub(in crate::app) fn watch_due(&self, now: Instant) -> bool {
+        self.watch.as_ref().is_some_and(|watch| watch.due(now))
     }
 
     fn edit_policy(&mut self, edit: Edit) {
@@ -178,6 +200,17 @@ impl Page {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let policy = self.policy.as_ref();
+        if let Some(watch) = &self.watch
+            && watch.open
+            && let Some(view) = watch.view(
+                target,
+                policy.map(|policy| policy.name.as_str()),
+                export_busy,
+                ctx,
+            )
+        {
+            return view;
+        }
         let can_open_picker = !self.policy_loading() && !export_busy;
         if let Some(draft) = &self.draft {
             return draft.view(
@@ -249,31 +282,11 @@ impl Page {
                         .content("Clear policy")
                 }),
             ));
-        let comparison = Arc::clone(&self.comparison);
-        let verdicts = policy.map(|policy| Arc::clone(&policy.hosts));
-        let row_count = comparison.hosts().len();
-        let rows = ItemsRepeater::new().virtual_source(VirtualSource::new(
-            row_count as u64,
-            row_count,
-            |i| i,
-            move |i| {
-                let host = &comparison.hosts()[i];
-                let verdict = verdicts.as_ref().and_then(|hosts| hosts.get(i));
-                StackPanel::new()
-                    .margin(Thickness::new(0.0, 0.0, 0.0, 12.0))
-                    .spacing(4.0)
-                    .children((
-                        caption(host.title()),
-                        caption(host.detail()),
-                        verdict.map_or_else(View::empty, |(outcome, checks)| {
-                            View::fragment((
-                                caption(format!("Policy result · {}", outcome.label())),
-                                caption(checks.clone()),
-                            ))
-                        }),
-                    ))
-            },
-        ));
+        let rows = comparison_rows(
+            Arc::clone(&self.comparison),
+            policy.map(|policy| Arc::clone(&policy.hosts)),
+            self.comparison.hosts().len() as u64,
+        );
         Grid::new()
             .margin(16.0)
             .row_spacing(12.0)
@@ -300,11 +313,27 @@ impl Page {
                             .children((
                                 caption(format!("{} · {}", policy.name, policy.outcome.label()))
                                     .vertical_alignment(VerticalAlignment::Center),
-                                Button::new()
+                                StackPanel::new()
                                     .grid_column(1)
-                                    .is_enabled(can_open_picker)
-                                    .on_click(target.click(Action::SavePolicyCheck, ctx))
-                                    .content("Save check report…"),
+                                    .orientation(Orientation::Horizontal)
+                                    .spacing(8.0)
+                                    .children((
+                                        self.watch.as_ref().map_or_else(View::empty, |_| {
+                                            Button::new()
+                                                .is_enabled(can_open_picker)
+                                                .on_click(
+                                                    target.click(
+                                                        Action::Watch(watch::Action::Open),
+                                                        ctx,
+                                                    ),
+                                                )
+                                                .content("Watch Health…")
+                                        }),
+                                        Button::new()
+                                            .is_enabled(can_open_picker)
+                                            .on_click(target.click(Action::SavePolicyCheck, ctx))
+                                            .content("Save check report…"),
+                                    )),
                             ))
                     }),
                     if self.policy_loading() {
@@ -397,6 +426,7 @@ impl TerminalApp {
                     );
                 }
             }
+            Action::Watch(action) => self.group_health_watch_action(target, action, ctx),
         }
     }
 
@@ -463,6 +493,36 @@ impl TerminalApp {
             rejected,
         );
     }
+}
+
+fn comparison_rows(
+    comparison: Arc<Comparison>,
+    verdicts: Option<Arc<[(Outcome, String)]>>,
+    version: u64,
+) -> ItemsRepeater {
+    let row_count = comparison.hosts().len();
+    ItemsRepeater::new().virtual_source(VirtualSource::new(
+        version,
+        row_count,
+        |i| i,
+        move |i| {
+            let host = &comparison.hosts()[i];
+            let verdict = verdicts.as_ref().and_then(|hosts| hosts.get(i));
+            StackPanel::new()
+                .margin(Thickness::new(0.0, 0.0, 0.0, 12.0))
+                .spacing(4.0)
+                .children((
+                    caption(host.title()),
+                    caption(host.detail()),
+                    verdict.map_or_else(View::empty, |(outcome, checks)| {
+                        View::fragment((
+                            caption(format!("Policy result · {}", outcome.label())),
+                            caption(checks.clone()),
+                        ))
+                    }),
+                ))
+        },
+    ))
 }
 
 fn caption(text: String) -> TextBlock {

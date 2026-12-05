@@ -537,6 +537,7 @@ impl Registry {
         tab_id: u64,
         timeout_seconds: u64,
         output_file: Option<PathBuf>,
+        expected_roster: Option<&str>,
     ) -> Result<Value> {
         let timeout = crate::ssh::health::group::validate_snapshot_timeout(timeout_seconds)?;
         if let Some(path) = &output_file {
@@ -549,6 +550,11 @@ impl Registry {
             .context("Timed out reading the SSH group Health roster")?
             .context("The SSH group window closed during roster selection")?
             .map_err(anyhow::Error::msg)?;
+        let roster_token = plan.roster_token()?;
+        ensure!(
+            expected_roster.is_none_or(|expected| expected == roster_token),
+            "The checked, shown SSH group roster changed"
+        );
         let report = plan.collect(timeout).await?;
         if let Some(path) = output_file {
             let path = tokio::task::spawn_blocking(move || -> Result<_> {
@@ -558,7 +564,12 @@ impl Registry {
             .await??;
             Ok(json!({ "window_id": window_id, "tab_id": tab_id, "snapshot_path": path }))
         } else {
-            Ok(json!({ "window_id": window_id, "tab_id": tab_id, "snapshot": report }))
+            Ok(json!({
+                "window_id": window_id,
+                "tab_id": tab_id,
+                "snapshot": report,
+                "roster_token": roster_token,
+            }))
         }
     }
 

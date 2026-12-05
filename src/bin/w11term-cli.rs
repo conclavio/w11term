@@ -526,6 +526,9 @@ async fn main() -> ExitCode {
         println!("{}", health::CHECK_GROUP_HELP);
         println!("{}", health::SAVE_GROUP_POLICY_HELP);
         println!("{}", health::live_group::HELP);
+        println!("{}", health::live_group::WATCH_HELP);
+        println!("{}", health::watch_evidence::SUMMARY_HELP);
+        println!("{}", health::watch_evidence::EXTRACT_HELP);
         println!("{}", health::CHECK_HISTORY_HELP);
         println!("{}", health::process_memory::CHECK_HELP);
         println!("{}", health::process_memory::HISTORY_CHECK_HELP);
@@ -641,14 +644,16 @@ async fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let live_group = match args.as_slice() {
-        [verb, flags @ ..] if verb == health::live_group::VERB => Some((None, flags)),
-        [flag, pid, verb, flags @ ..] if flag == "--pid" && verb == health::live_group::VERB => {
-            Some((Some(pid.as_str()), flags))
+        [flag, pid, verb, flags @ ..] if flag == "--pid" => {
+            health::live_group::Mode::from_verb(verb).map(|mode| (mode, Some(pid.as_str()), flags))
+        }
+        [verb, flags @ ..] => {
+            health::live_group::Mode::from_verb(verb).map(|mode| (mode, None, flags))
         }
         _ => None,
     };
-    if let Some((pid, flags)) = live_group {
-        return health::live_group::run(pid, flags).await;
+    if let Some((mode, pid, flags)) = live_group {
+        return health::live_group::run(mode, pid, flags).await;
     }
     if let Some(exit) = offline::run(&args) {
         return exit;

@@ -18,7 +18,8 @@ fn notice_tab(
         | NoticeTarget::GroupCanary { tab, .. }
         | NoticeTarget::GroupOutput { tab, .. }
         | NoticeTarget::GroupOutputMissing { tab, .. }
-        | NoticeTarget::GroupLogins { tab, .. } => Some(tab),
+        | NoticeTarget::GroupLogins { tab, .. }
+        | NoticeTarget::GroupHealthWatch { tab, .. } => Some(tab),
     }
 }
 
@@ -280,6 +281,13 @@ impl TerminalApp {
                 {
                     self.tabs.select(tab);
                 }
+                NoticeTarget::GroupHealthWatch { tab, watch }
+                    if self.group_health_watch_retained(tab, watch)
+                        && self.inbox.mark_target_read(target) =>
+                {
+                    self.show_group_health_watch_alert(tab, watch);
+                    self.tabs.select(tab);
+                }
                 _ => return,
             },
             Action::ViewGroupOutput(target) => self.open_group_output_match(target),
@@ -439,7 +447,8 @@ impl TerminalApp {
                         | NoticeTarget::GroupCanary { tab, .. }
                         | NoticeTarget::GroupOutput { tab, .. }
                         | NoticeTarget::GroupOutputMissing { tab, .. }
-                        | NoticeTarget::GroupLogins { tab, .. }) => {
+                        | NoticeTarget::GroupLogins { tab, .. }
+                        | NoticeTarget::GroupHealthWatch { tab, .. }) => {
                             let (enabled, detail, key) = match target {
                                 NoticeTarget::GroupRun { submission, .. }
                                 | NoticeTarget::GroupCanary { submission, .. }
@@ -476,6 +485,11 @@ impl TerminalApp {
                                         detail.into(),
                                         format!("group-logins-{tab}/{sequence}"),
                                     )
+                                }
+                                NoticeTarget::GroupHealthWatch { watch, .. } => {
+                                    let enabled = self.group_health_watch_retained(tab, watch);
+                                    let detail = if enabled { "" } else { " (watch results unavailable)" };
+                                    (enabled, detail.into(), format!("group-health-watch-{tab}/{watch}"))
                                 }
                                 NoticeTarget::Pane { .. } | NoticeTarget::SftpTransfer { .. } => unreachable!(),
                             };
