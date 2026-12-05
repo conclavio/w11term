@@ -4,6 +4,7 @@ use crate::ssh::{
     health::{
         InvocationId, JournalBootId, JournalSeverity, LogRange, OomIncrease, ProcessScope,
         ServiceRunList, ServiceUnit, Target as HealthTarget,
+        group::{report::Report as GroupHealthReport, rollout_setup::NamedPolicy},
         log_snapshot::{
             capture as health_log,
             comparison::{CaptureRequest, CaptureSource, save_journal_archive},
@@ -26,6 +27,19 @@ use std::{
 pub(super) struct CapturePaths {
     pub capture: PathBuf,
     pub report: Option<PathBuf>,
+}
+
+pub struct RetainedGroupRollout {
+    pub baseline: Arc<GroupHealthReport>,
+    pub policy: NamedPolicy,
+    pub roster_token: String,
+}
+
+impl std::fmt::Debug for RetainedGroupRollout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RetainedGroupRollout")
+            .finish_non_exhaustive()
+    }
 }
 
 pub(super) struct ServiceRunSelection<'a> {
@@ -529,6 +543,30 @@ impl Registry {
                 json!({ "pane": pane, "connection_generation": connection_generation, "snapshot": report.document() }),
             )
         }
+    }
+
+    pub(super) async fn get_retained_group_rollout(
+        &self,
+        window_id: WindowId,
+        tab_id: u64,
+    ) -> Result<Value> {
+        let (reply, response) = oneshot::channel();
+        self.window_ui(window_id)?(UiRequest::GetRetainedSshGroupHealthRolloutSetup {
+            tab_id,
+            reply,
+        });
+        let retained = tokio::time::timeout(TIMEOUT, response)
+            .await
+            .context("Timed out reading the retained SSH group Health rollout setup")?
+            .context("The SSH group window closed while reading its rollout setup")?
+            .map_err(anyhow::Error::msg)?;
+        Ok(json!({
+            "window_id": window_id,
+            "tab_id": tab_id,
+            "baseline": retained.baseline.as_ref(),
+            "policy": retained.policy,
+            "roster_token": retained.roster_token,
+        }))
     }
 
     pub(super) async fn ssh_group_health_snapshot(

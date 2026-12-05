@@ -10,6 +10,7 @@ $setup = Join-Path $State 'staging rollout.json'
 $launch = @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '95','--rows','32')
 $app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -PassThru `
     -RedirectStandardError (Join-Path $State 'gui.log')
+$watch = $null
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
@@ -58,13 +59,36 @@ try {
     foreach ($entry in $opened.members) {
         $null = Control @('wait-ssh-connected','--pane',"$($entry.pane_id)",'--timeout','15')
     }
-    $roster = (Control @('get-ssh-group-roster','--window',$owner,'--tab',"$($opened.tab_id)")).roster
+    $scope = @('--window',$owner,'--tab',"$($opened.tab_id)")
+    $roster = (Control (@('get-ssh-group-roster') + $scope)).roster
     if ($roster.scope -cne 'group' -or $roster.counts.checked_shown -ne 2 -or
         ($roster.hosts.pane_id -join ',') -cne ($opened.members.pane_id -join ',') -or
         ((Control @('list')).sessions | Where-Object active).id -ne $initial.id -or
         [FixtureMessages]::GetForegroundWindow() -ne $foreground) {
         throw 'The CLI changed focus or returned a different roster from the group it opened'
     }
+    foreach ($name in 'West','East') {
+        $trace = [IO.File]::ReadAllText((Join-Path $State "$name-trace"))
+        if ([IO.File]::ReadAllText($trace) -match '(?m)^probe ') {
+            throw 'Opening or previewing the rollout sent a Health probe'
+        }
+    }
+    [IO.File]::Move($setup, (Join-Path $State 'moved-staging-rollout.json'))
+    $checkFile = Join-Path $State 'retained-check.json'
+    $checkArgs = @('check-live-ssh-group-health') + $scope + @('--retained-setup','--timeout','8')
+    $reply = & $Cli --pid $app.Id @checkArgs --output-file $checkFile | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$reply.ok) {
+        throw 'The check did not use the retained setup after the original file moved'
+    }
+    $check = [IO.File]::ReadAllText($checkFile) | ConvertFrom-Json
+    if ($check.outcome -cne 'passed' -or $check.baseline.group -cne 'CLI rollout fixture' -or
+        $check.limits.load_increase_thousandths -ne 125 -or
+        ($check.hosts.outcome -join ',') -cne 'passed,passed' -or
+        ((Control @('list')).sessions | Where-Object active).id -ne $initial.id -or
+        [FixtureMessages]::GetForegroundWindow() -ne $foreground) {
+        throw 'The retained check used different inputs, measured different hosts, or changed focus'
+    }
+
     $tab = Wait-Until 'the open rollout group tab' {
         Find-Element $roster.label ([System.Windows.Automation.ControlType]::TabItem)
     }
@@ -75,8 +99,63 @@ try {
         ($labels -like "Rollout baseline $dot CLI rollout fixture*2 of 2 hosts sampled") -and
             ($labels -contains "Rollout policy $dot Fixture load policy")
     }
+    $output = Join-Path $State 'retained watch rounds'
+    $evidence = Join-Path $State 'retained watch.json'
+    $watchArgs = @('--pid',"$($app.Id)",'watch-live-ssh-group-health') + $scope +
+        @('--retained-setup','--samples','2','--interval','12','--timeout','8',
+          '--output-directory', ('"' + $output + '"'), '--evidence-file', ('"' + $evidence + '"'))
+    $watchStart = [Diagnostics.ProcessStartInfo]::new($Cli)
+    $watchStart.Arguments = $watchArgs -join ' '
+    $watchStart.UseShellExecute = $false
+    $watchStart.CreateNoWindow = $true
+    $watchStart.RedirectStandardOutput = $true
+    $watchStart.RedirectStandardError = $true
+    $watch = [Diagnostics.Process]::Start($watchStart)
+    $watchOutput = $watch.StandardOutput.ReadToEndAsync()
+    $watchError = $watch.StandardError.ReadToEndAsync()
+    $null = Wait-Until 'the retained watch saves its first round' {
+        [IO.File]::Exists((Join-Path $output 'sample-01.json'))
+    }
+    $filter = Wait-Until 'the group roster filter' {
+        Find-Element 'Host filter' ([System.Windows.Automation.ControlType]::Edit) -Visible
+    }
+    $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('East')
+    $null = Wait-Until 'exactly one checked host remains visible' {
+        (Control (@('get-ssh-group-roster') + $scope)).roster.counts.checked_shown -eq 1
+    }
+    if (!$watch.WaitForExit(25000)) {
+        throw 'The retained watch did not exit after the checked, shown roster changed'
+    }
+    if ($watch.ExitCode -ne 1) {
+        throw "The retained watch exited $($watch.ExitCode) instead of 1. Output $($watchOutput.Result) Error $($watchError.Result)"
+    }
+    $events = @($watchOutput.Result -split '\r?\n' | Where-Object { $_ } | ForEach-Object { ConvertFrom-Json $_ })
+    if (($events.type -join ',') -cne 'sample,finished' -or
+        $events[0].report.outcome -cne 'passed' -or $events[0].report.limits.load_increase_thousandths -ne 125 -or
+        $events[-1].samples_completed -ne 1 -or $events[-1].reason -cne 'snapshot_failed' -or
+        $events[-1].error -notlike '*checked, shown SSH group roster changed*') {
+        throw "The retained watch did not preserve the completed round and roster failure: $($events | ConvertTo-Json -Depth 8 -Compress)"
+    }
+    $archive = & $Cli summarize-ssh-group-health-watch $evidence | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$archive.ok -or
+        $archive.result.watch.policy -cne 'Fixture load policy') {
+        throw 'The retained policy is missing from saved watch evidence'
+    }
+
+    $blocked = Join-Path $State 'blocked-check.json'
+    $blockedError = Join-Path $State 'blocked-check.stderr'
+    $blockedArgs = @('--pid',"$($app.Id)") + $checkArgs + @('--output-file', ('"' + $blocked + '"'))
+    $rejected = Start-Process -FilePath $Cli -ArgumentList $blockedArgs -WindowStyle Hidden -PassThru -Wait `
+        -RedirectStandardError $blockedError
+    $failure = [IO.File]::ReadAllText($blockedError) | ConvertFrom-Json
+    if ($rejected.ExitCode -ne 1 -or $failure.ok -or
+        $failure.error -notlike '*checked, shown SSH hosts differ from the retained rollout baseline*' -or
+        [IO.File]::Exists($blocked)) {
+        throw 'A fresh retained check accepted a roster that differs from its loaded baseline'
+    }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally {
+    if ($watch) { Close-FixtureApp $watch }
     Close-FixtureApp $app
 }

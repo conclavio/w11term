@@ -24,7 +24,7 @@ use w11term::{
 
 pub(crate) const HELP: &str = concat!(
     "w11term-cli [--pid PID] watch-live-ssh-group-health --window ID --tab ID ",
-    "(--setup FILE | --baseline FILE [--policy PATH | LIMITS]) --samples COUNT ",
+    "(--retained-setup | --setup FILE | --baseline FILE [--policy PATH | LIMITS]) --samples COUNT ",
     "[--interval SECONDS] [--timeout SECONDS] [--output-directory NEW_DIRECTORY] [--evidence-file PATH]\n",
     "Take 2 to 60 snapshots, waiting 5 seconds by default after each round. ",
     "Stop at the first breach.\n",
@@ -110,6 +110,7 @@ impl<'a> Options<'a> {
         self,
         check: &LiveCheck<'_>,
         inputs: &GroupCheckInputs,
+        pid: Option<u32>,
     ) -> Result<ExitCode> {
         let directory = self.directory.map(path::absolute).transpose()?;
         if let Some(directory) = &directory {
@@ -131,7 +132,7 @@ impl<'a> Options<'a> {
                 group: format!("SSH group tab {}", check.tab_id),
                 rounds: Vec::new(),
             });
-        let pid = control::resolve_pid(check.pid).await?;
+        let pid = control::resolve_pid(pid).await?;
         if let Some(directory) = &directory {
             fs::create_dir(directory)
                 .with_context(|| format!("Creating {}", directory.display()))?;
@@ -159,7 +160,7 @@ impl<'a> Options<'a> {
         pid: u32,
         collection: &mut Collection,
     ) -> Result<Stop> {
-        let mut roster = None;
+        let mut roster = inputs.pinned_roster.clone();
         for index in 1..=self.schedule.samples() {
             let snapshot = check
                 .snapshot(Some(pid), roster.clone(), inputs.rollout_roster.as_deref())

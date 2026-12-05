@@ -58,6 +58,7 @@ pub use sftp_folder_comparison::{
 };
 pub use sftp_transfers::{SftpCancelState, SftpTransferStatus};
 pub use ssh_groups::SshGroupRolloutLaunch;
+pub use triage::RetainedGroupRollout;
 
 pub const VERSION: u32 = 1;
 pub const MAX_BYTES: usize = 1024 * 1024;
@@ -93,6 +94,10 @@ pub enum Request {
         expected_roster: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_rollout_roster: Option<String>,
+    },
+    GetRetainedSshGroupHealthRolloutSetup {
+        window_id: NonZeroU64,
+        tab_id: NonZeroU64,
     },
     SshHealthHistory {
         pane: u64,
@@ -932,6 +937,10 @@ pub enum UiRequest {
         tab_id: u64,
         reply: oneshot::Sender<Result<crate::ssh::health::group::SnapshotPlan, String>>,
     },
+    GetRetainedSshGroupHealthRolloutSetup {
+        tab_id: u64,
+        reply: oneshot::Sender<Result<RetainedGroupRollout, String>>,
+    },
     SubmitSshGroupCommand {
         tab_id: u64,
         pane_ids: Vec<u64>,
@@ -1101,6 +1110,10 @@ impl UiRequest {
                 return;
             }
             Self::GetSshGroupHealthPlan { reply, .. } => {
+                let _ = reply.send(Err(message.into()));
+                return;
+            }
+            Self::GetRetainedSshGroupHealthRolloutSetup { reply, .. } => {
                 let _ = reply.send(Err(message.into()));
                 return;
             }
@@ -1856,6 +1869,10 @@ impl Registry {
                     expected_rollout_roster.as_deref(),
                 )
                 .await
+            }
+            Request::GetRetainedSshGroupHealthRolloutSetup { window_id, tab_id } => {
+                self.get_retained_group_rollout(window_id.get(), tab_id.get())
+                    .await
             }
             Request::SshHealthHistory {
                 pane,

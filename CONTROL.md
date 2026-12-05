@@ -2568,6 +2568,15 @@ w11term-cli --pid 12345 check-live-ssh-group-health --window 1 --tab 9 --setup .
 w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --setup .\rollout.json --samples 12 --evidence-file .\watch.json
 ```
 
+Use `--retained-setup` when the group already has a baseline and policy. Each command copies the baseline and policy attached to the group when the command starts, so you can move the original files. The first sample and each watch round verify that the same retained panes are checked and shown. If the selection changes during a watch, it stops and keeps the completed rounds in the requested evidence file.
+
+```powershell
+w11term-cli --pid 12345 check-live-ssh-group-health --window 1 --tab 9 --retained-setup
+w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --retained-setup --samples 12 --evidence-file .\watch.json
+```
+
+Direct clients can send `"verb":"get-retained-ssh-group-health-rollout-setup"` with `window_id` and `tab_id`. The reply returns the `baseline`, `policy` and `roster_token` without taking a reading. Pass that token as `expected_roster` on each `ssh-group-health-snapshot` request to check the same pane selection.
+
 In a live group's Health comparison, apply a policy and choose **Watch Health…**. Set the sample count and interval and choose **Start watch**. The watch uses the loaded baseline and policy, and each round has a 30-second deadline. Switching tabs leaves it running. Choose a completed round to inspect and save its report. **Cancel watch** or **Back to Health comparison** stops collection. Completed rounds remain available when you reopen the watch from the same comparison.
 
 A native watch posts one **Attention inbox** entry if it exceeds a limit or ends inconclusively. Open it to review the breached round, the first incomplete round, or the error that stopped collection. The inbox keeps the alert summary when its watch is replaced or closed.

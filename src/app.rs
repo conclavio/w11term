@@ -6980,6 +6980,17 @@ impl Component for TerminalApp {
                     let _ = reply.send(self.control_group_health_plan(tab_id));
                 }
             }
+            Message::Control(
+                w11term::control::UiRequest::GetRetainedSshGroupHealthRolloutSetup {
+                    tab_id,
+                    reply,
+                },
+            ) => {
+                if !reply.is_closed() {
+                    let result = self.control_retained_group_rollout(tab_id);
+                    let _ = reply.send(result.map_err(|error| format!("{error:#}")));
+                }
+            }
             Message::Control(w11term::control::UiRequest::GetSshGroupRun {
                 tab_id,
                 run_id,

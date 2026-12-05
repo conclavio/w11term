@@ -3577,8 +3577,8 @@ async fn native_ssh_group_health_reports_mixed_results_and_cancels_pending_reads
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "previews and opens a saved Health rollout in the background through the control pipe"]
-async fn native_control_opens_ssh_rollout_setup_without_focus() {
+#[ignore = "opens a background rollout, checks its retained setup, and stops watching a changed roster"]
+async fn native_control_opens_and_checks_retained_ssh_rollout_setup() {
     use w11term::ssh::health::group::{
         Reading,
         comparison::Limits,
@@ -3605,7 +3605,21 @@ async fn native_control_opens_ssh_rollout_setup_without_focus() {
             unreachable!()
         };
         fs::write(root.path().join("health-mode"), b"sample").unwrap();
-        fs::write(root.path().join("health-trace"), b"").unwrap();
+        let trace = root.path().join("health-trace");
+        fs::write(&trace, b"").unwrap();
+        fs::write(
+            state.path().join(format!("{name}-trace")),
+            trace.to_str().unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("health-sample"),
+            concat!(
+                "w11term-health-v1\nuptime\t100.5\nload\t0.30\t0.30\t0.10\n",
+                "cpu\tcpu\t100\t0\t0\t400\nmemory\tMemTotal\t8192\nmemory\tMemFree\t4096\nend\n"
+            ),
+        )
+        .unwrap();
         let endpoint = w11term::diagnostic_text::ssh_endpoint(&ssh.user, &ssh.host, ssh.port);
         hosts.push(Host::new(pane, name, Some(name), &endpoint, Ok(&reading)));
         profiles.insert(name.into(), serde_json::to_value(ssh).unwrap());
@@ -3634,11 +3648,14 @@ async fn native_control_opens_ssh_rollout_setup_without_focus() {
     drive_gui("ssh-group-rollout-cli-open-ui.ps1", state.path());
     for (root, accepted, server) in peers {
         assert_eq!(accepted.load(Ordering::Relaxed), 1);
-        assert!(
-            !fs::read_to_string(root.path().join("health-trace"))
+        assert_eq!(
+            fs::read_to_string(root.path().join("health-trace"))
                 .unwrap()
                 .lines()
-                .any(|line| line.starts_with("probe "))
+                .filter(|line| line.starts_with("probe "))
+                .count(),
+            4,
+            "the check and first watch round each take two readings; rejected samples take none"
         );
         server.abort();
     }

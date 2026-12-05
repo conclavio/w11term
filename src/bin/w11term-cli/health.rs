@@ -326,6 +326,20 @@ struct GroupCheckInputs {
     limits: GroupLimits,
     policy_name: String,
     rollout_roster: Option<String>,
+    pinned_roster: Option<String>,
+}
+
+impl GroupCheckInputs {
+    fn for_setup(baseline: GroupReport, policy: NamedPolicy) -> Result<Self> {
+        let rollout_roster = Some(baseline.rollout_roster_digest()?);
+        Ok(Self {
+            baseline,
+            limits: policy.limits,
+            policy_name: policy.name,
+            rollout_roster,
+            pinned_roster: None,
+        })
+    }
 }
 
 impl<'a> GroupCheckSource<'a> {
@@ -363,17 +377,12 @@ impl<'a> GroupCheckSource<'a> {
                     limits,
                     policy_name: name,
                     rollout_roster: None,
+                    pinned_roster: None,
                 })
             }
             Self::Setup(path) => {
                 let (baseline, policy) = rollout::load(path)?;
-                let rollout_roster = Some(baseline.rollout_roster_digest()?);
-                Ok(GroupCheckInputs {
-                    baseline,
-                    limits: policy.limits,
-                    policy_name: policy.name,
-                    rollout_roster,
-                })
+                GroupCheckInputs::for_setup(baseline, policy)
             }
         }
     }

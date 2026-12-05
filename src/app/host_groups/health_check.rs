@@ -1426,6 +1426,48 @@ impl TerminalApp {
         }
     }
 
+    pub(in crate::app) fn control_retained_group_rollout(
+        &self,
+        id: TabId,
+    ) -> Result<w11term::control::RetainedGroupRollout> {
+        let Some(Page::HostGroup(page)) = self.tabs.get(id).map(|tab| &tab.page) else {
+            anyhow::bail!("unknown SSH group tab {id} in this window");
+        };
+        let state = &page.health_check;
+        anyhow::ensure!(
+            !state.rollout_restore_pending(),
+            "Wait for the retained rollout baseline to finish opening"
+        );
+        let baseline = state
+            .rollout_baseline
+            .as_ref()
+            .context("This SSH group has no retained rollout baseline")?;
+        let input = baseline
+            .comparison_input()
+            .context("Wait for the retained rollout policy to finish opening")?;
+        let policy = input
+            .policy
+            .context("This rollout baseline has no retained policy")?;
+        let targets = self.host_group_targets();
+        let shown = selected_hosts(page, &targets, None).map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(
+            baseline.matches(&shown),
+            "The checked, shown SSH hosts differ from the retained rollout baseline"
+        );
+        input
+            .report
+            .match_rollout_roster(shown.iter().map(|target| target.names.address()))?;
+        Ok(w11term::control::RetainedGroupRollout {
+            baseline: input.report,
+            policy,
+            roster_token: group::snapshot_roster_token(
+                shown
+                    .iter()
+                    .map(|target| (target.pane, target.names.address())),
+            )?,
+        })
+    }
+
     pub(in crate::app) fn control_group_health_plan(
         &self,
         id: TabId,

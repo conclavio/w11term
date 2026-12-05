@@ -57,6 +57,19 @@ pub struct SnapshotHost {
     pub source: Result<Target, String>,
 }
 
+/// Bind a checked roster to this process, its panes and destinations, independent of display order.
+pub fn snapshot_roster_token<'a>(
+    hosts: impl IntoIterator<Item = (u64, &'a str)>,
+) -> Result<String> {
+    static INSTANCE: OnceLock<[u8; 16]> = OnceLock::new();
+    let mut hosts: Vec<_> = hosts.into_iter().collect();
+    hosts.sort_unstable();
+    let mut digest = Sha256::new();
+    digest.update(INSTANCE.get_or_init(rand::random));
+    digest.update(serde_json::to_vec(&hosts)?);
+    Ok(crate::sftp::digest_hex(digest))
+}
+
 impl SnapshotPlan {
     pub(crate) fn rollout_roster_digest(&self) -> Result<String> {
         report::rollout_roster_digest(&report::selected_rollout_endpoints(
@@ -66,17 +79,11 @@ impl SnapshotPlan {
 
     /// Bind later snapshots to the same process, panes and destinations, independent of display order.
     pub fn roster_token(&self) -> Result<String> {
-        static INSTANCE: OnceLock<[u8; 16]> = OnceLock::new();
-        let mut hosts: Vec<_> = self
-            .hosts
-            .iter()
-            .map(|host| (host.pane_id, host.endpoint.as_str()))
-            .collect();
-        hosts.sort_unstable();
-        let mut digest = Sha256::new();
-        digest.update(INSTANCE.get_or_init(rand::random));
-        digest.update(serde_json::to_vec(&hosts)?);
-        Ok(crate::sftp::digest_hex(digest))
+        snapshot_roster_token(
+            self.hosts
+                .iter()
+                .map(|host| (host.pane_id, host.endpoint.as_str())),
+        )
     }
 
     pub fn collect_blocking(
