@@ -2698,6 +2698,8 @@ w11term-cli compare-ssh-group-health-watches .\comparison.json --policy .\revise
 
 **Show peak increases** in Diagnostics displays each host's highest observed increase for every metric covered by the watch's policy. The JSON `peaks` object and Markdown report include the same data. A zero is a measured result. An unmeasured metric shows a null peak and its zero coverage. Each peak records how many of the completed rounds measured that metric, the earliest round that reached the peak, and that round's completion time. Select a peak in Diagnostics to inspect its original round, even if the host passed that round.
 
+Choose **Compare host history…** on a host in the comparison to view its Before and After readings on the same scale. Select CPU, RAM used, or one-minute load, then choose a round to read both local timestamps and verdicts. Columns align by recorded round number. Each watch keeps its own baseline and schedule, and a missing round or reading leaves a gap. An active shared policy applies to both charts. With recorded policies selected, each chart marks its own limit.
+
 Choose **Save watch comparison…** to keep both original watches and any active shared policy in one archive. Saving checks that the source still matches the comparison you opened. After saving, **Open saved diagnostic…** reopens the archive independently of the original files. Choose another shared policy or **Use recorded policies** to save a new copy with that choice. **Export comparison as Markdown…** is available for both the original pair and the reopened archive. Archives with a shared policy use format version 2 and require a build that supports it.
 
 ```powershell

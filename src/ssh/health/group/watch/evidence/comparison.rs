@@ -210,6 +210,10 @@ impl Comparison {
         side.pick([&self.before, &self.after]).has_baseline
     }
 
+    pub fn baselines_match(&self) -> bool {
+        self.baseline_match
+    }
+
     pub fn can_save_archive(&self) -> bool {
         match &self.originals {
             Originals::Archive { shared_policy, .. } => *shared_policy != self.shared_policy,
@@ -403,6 +407,10 @@ fn collect(
 impl Host {
     pub fn title(&self) -> String {
         format!("{} · {}", safe_text(&self.name), safe_text(&self.endpoint))
+    }
+
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
     }
 
     pub fn breached(&self) -> bool {

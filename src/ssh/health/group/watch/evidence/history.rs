@@ -1,4 +1,4 @@
-use super::{Evidence, Limits, SavedCheck, Status, Summary, local_time};
+use super::{Evidence, Limits, Outcome, SavedCheck, Status, Summary, local_time};
 use crate::{
     diagnostic_text::safe_text,
     ssh::{Endpoint, health::group::comparison::SavedHostReview},
@@ -37,6 +37,10 @@ impl Evidence {
     pub fn host_history(&self, endpoint: &str) -> Result<HostHistory<'_>> {
         HostHistory::from_rounds(&self.summary, &self.summary.policy, &self.rounds, endpoint)
     }
+
+    pub fn host_rounds(&self, endpoint: &str) -> Result<Vec<HostHistoryRound<'_>>> {
+        host_rounds(&self.rounds, endpoint)
+    }
 }
 
 impl<'a> HostHistory<'a> {
@@ -46,27 +50,10 @@ impl<'a> HostHistory<'a> {
         rounds: &'a [Arc<SavedCheck>],
         endpoint: &str,
     ) -> Result<Self> {
-        let key = Endpoint::from_display(endpoint)
-            .context("Specify an SSH endpoint as user@host:port or user@[IPv6]:port")?;
         let limits = rounds
             .first()
             .map_or(summary.limits, |report| report.limits());
-        let rounds: Vec<_> = rounds
-            .iter()
-            .enumerate()
-            .map(|(index, report)| {
-                let entry = report.hosts().iter().enumerate().find(|(_, host)| {
-                    host.endpoint() == endpoint
-                        || Endpoint::from_display(host.endpoint()).as_ref() == Some(&key)
-                });
-                HostHistoryRound {
-                    round: index + 1,
-                    completed_at: report.current_completed_at(),
-                    host: entry.map(|(_, host)| host),
-                    host_index: entry.map(|(index, _)| index),
-                }
-            })
-            .collect();
+        let rounds = host_rounds(rounds, endpoint)?;
         let (name, endpoint) = rounds
             .iter()
             .find_map(|round| round.host.map(SavedHostReview::identity))
@@ -94,13 +81,39 @@ impl<'a> HostHistory<'a> {
 
 impl HostHistoryRound<'_> {
     pub fn caption(&self) -> String {
-        let status = self
-            .host
-            .map_or("No host entry", |host| host.outcome.label());
+        self.caption_with_outcome(self.host.map(|host| host.outcome))
+    }
+
+    pub fn caption_with_outcome(&self, outcome: Option<Outcome>) -> String {
+        let status = outcome.map_or("No host entry", |value| value.label());
         format!(
             "Round {} · {} · {status}",
             self.round,
             local_time(self.completed_at)
         )
     }
+}
+
+fn host_rounds<'a>(
+    rounds: &'a [Arc<SavedCheck>],
+    endpoint: &str,
+) -> Result<Vec<HostHistoryRound<'a>>> {
+    let key = Endpoint::from_display(endpoint)
+        .context("Specify an SSH endpoint as user@host:port or user@[IPv6]:port")?;
+    Ok(rounds
+        .iter()
+        .enumerate()
+        .map(|(index, report)| {
+            let entry = report.hosts().iter().enumerate().find(|(_, host)| {
+                host.endpoint() == endpoint
+                    || Endpoint::from_display(host.endpoint()).as_ref() == Some(&key)
+            });
+            HostHistoryRound {
+                round: index + 1,
+                completed_at: report.current_completed_at(),
+                host: entry.map(|(_, host)| host),
+                host_index: entry.map(|(index, _)| index),
+            }
+        })
+        .collect())
 }

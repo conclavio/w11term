@@ -2,6 +2,7 @@ use super::{Action as GroupAction, WatchComparison, *};
 use std::io;
 use w11term::ssh::health::group::watch::evidence::comparison::ArchiveSide;
 
+mod history;
 mod inspect;
 mod policy;
 pub use inspect::Action as InspectAction;
@@ -98,10 +99,15 @@ impl WatchPair {
         export_idle: bool,
         ctx: &ComponentContext<TerminalApp>,
     ) -> Option<Arc<()>> {
-        if let InspectAction::Open(_, side, target) = &action
+        if let InspectAction::Open(_, request) = &action
             && (self.policy.waiting.is_some()
-                || (matches!(target, inspect::Target::Repeat)
-                    && (!export_idle || !self.active_comparison().has_embedded_baseline(*side))))
+                || match request {
+                    inspect::Request::Watch(side, inspect::Target::Repeat) => {
+                        !export_idle || !self.active_comparison().has_embedded_baseline(*side)
+                    }
+                    inspect::Request::HostHistory(_) => !export_idle,
+                    _ => false,
+                })
         {
             return None;
         }
@@ -247,9 +253,11 @@ impl WatchPair {
                 rows.len(),
                 move |index| keys[index],
                 move |index| {
-                    let host = &comparison.hosts()[rows[index]];
+                    let host_index = rows[index];
+                    let host = &comparison.hosts()[host_index];
                     let [before, after] = host.captions();
                     let title = host.title();
+                    let history_visit = inspect_visit.clone();
                     let buttons = host.breached().then(|| {
                         StackPanel::new()
                             .orientation(Orientation::Horizontal)
@@ -299,6 +307,18 @@ impl WatchPair {
                             caption(&title),
                             caption(&before),
                             caption(&after),
+                            Button::new()
+                                .style(ButtonStyle::Subtle)
+                                .horizontal_alignment(HorizontalAlignment::Left)
+                                .automation_name(format!("Compare watch history for {title}"))
+                                .is_enabled(enabled && export_idle)
+                                .on_click(sender.callback(move |_| {
+                                    inspect::message(InspectAction::Open(
+                                        history_visit.clone(),
+                                        inspect::Request::HostHistory(host_index),
+                                    ))
+                                }))
+                                .content("Compare host history…"),
                             buttons.unwrap_or_else(View::empty),
                             peaks,
                         ))

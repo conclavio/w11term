@@ -1,7 +1,7 @@
 use super::{Action as SavedAction, Watch, *};
 use w11term::ssh::health::group::watch::evidence::HostHistory;
 
-mod plot;
+pub(in crate::app::health::group_saved) mod plot;
 use plot::Metric;
 
 pub enum Action {

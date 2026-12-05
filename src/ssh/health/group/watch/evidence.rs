@@ -25,7 +25,7 @@ use std::{
 pub mod comparison;
 mod history;
 mod review;
-pub use history::HostHistory;
+pub use history::{HostHistory, HostHistoryRound};
 pub use review::PolicyReview;
 
 pub(in crate::ssh::health) const KIND: &str = "w11term-ssh-group-health-watch";

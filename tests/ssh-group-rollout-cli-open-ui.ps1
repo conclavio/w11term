@@ -345,6 +345,38 @@ try {
     $originalArchive = $originalWatchBytes | ConvertFrom-Json
     $originalHost = $originalArchive.rounds[0].hosts | Where-Object endpoint -eq $eastAddress
     $targetTitle = "$($originalHost.name) $dot $eastAddress"
+    Invoke-RolloutButton "Compare watch history for $targetTitle" -Scroll
+    $null = Wait-Until 'both host histories are plotted against the active shared limits' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'Watch host history comparison') -and
+            ($labels -contains $targetTitle) -and
+            ($labels -contains "Before policy $dot comparison-policy.json") -and
+            ($labels -contains "After policy $dot comparison-policy.json") -and
+            (@($labels -eq "Policy limit $dot +0.010").Count -eq 2) -and
+            (Find-Element 'Before 1 min load change by watch round') -and
+            (Find-Element 'After 1 min load change by watch round')
+    }
+    Select-NativeComboItem 'Compared watch history round' 'Round 2' -Close
+    $null = Wait-Until 'selecting a round distinguishes a missing Before round from a measured After breach' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "Before $dot Round 2 was not recorded") -and
+            (@($labels -like "After $dot Round 2 $dot * $dot Exceeded").Count -eq 1)
+    }
+    Select-NativeComboItem 'Compared watch history metric' 'RAM used' -Close
+    $null = Wait-Until 'the same metric selector updates both plots' {
+        (Find-Element 'Before RAM used change by watch round') -and
+            (Find-Element 'After RAM used change by watch round') -and
+            (@(@(Get-NativeTextLabels) -eq 'No policy limit for this metric').Count -eq 2)
+    }
+    Invoke-RolloutButton 'Back to watch comparison'
+    $null = Wait-Until 'the host filter and shared verdicts survive the history review' {
+        $labels = @(Get-NativeTextLabels)
+        $filter = Find-Element 'Hosts with breaches only' $filterType
+        ($labels -contains "Shared policy $dot comparison-policy.json $dot 1 min load 0.010") -and
+            ($labels -contains 'Showing 2 of 2 hosts') -and
+            $filter -and ($filter.GetCurrentPattern($filterPattern).Current.ToggleState -eq
+                [System.Windows.Automation.ToggleState]::On)
+    }
     Invoke-RolloutButton "Inspect After breach in round 1 for $targetTitle" -Scroll
     $null = Wait-Until 'the breach selects its rechecked round and host' {
         $labels = @(Get-NativeTextLabels)
@@ -597,6 +629,22 @@ try {
         ($common.repeat_gate.issues -join ',') -cne 'after_incomplete') {
         throw 'The shared policy did not distinguish the recorded breach from the incomplete recheck'
     }
+
+    $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch-comparison','--file',$revisedArchive)
+    Invoke-RolloutButton 'Use recorded policies'
+    $null = Wait-Until 'the reopened archive switches to both recorded policies' {
+        (Find-Element "Compare watch history for $targetTitle" ([System.Windows.Automation.ControlType]::Button)).Current.IsEnabled -and
+            !(Find-Element 'Use recorded policies' ([System.Windows.Automation.ControlType]::Button))
+    }
+    Invoke-RolloutButton "Compare watch history for $targetTitle" -Scroll
+    $null = Wait-Until 'history from the archive preserves a different recorded limit for each side' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "Before policy $dot Fixture load policy") -and
+            ($labels -contains "After policy $dot comparison-policy.json") -and
+            ($labels -contains "Policy limit $dot +0.125") -and
+            ($labels -contains "Policy limit $dot +0.010")
+    }
+    Invoke-RolloutButton 'Back to watch comparison'
 
     $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch-comparison','--file',$sharedArchive)
     $null = Wait-Until 'restore the shared policy from the comparison archive' {

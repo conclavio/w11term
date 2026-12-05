@@ -299,6 +299,25 @@ impl Comparison {
         }
     }
 
+    pub fn inspect_watches<T>(
+        &self,
+        mut inspect: impl FnMut(ArchiveSide, Evidence) -> Result<T>,
+    ) -> Result<[T; 2]> {
+        let [before, after] = [ArchiveSide::Before, ArchiveSide::After];
+        if let Originals::Archive { file, .. } = &self.originals {
+            let data = file.archive_bytes()?;
+            let archive = Archive::read(&data)?;
+            return Ok([
+                inspect(before, archive.load_watch(before)?)?,
+                inspect(after, archive.load_watch(after)?)?,
+            ]);
+        }
+        Ok([
+            inspect(before, self.inspect_watch(before)?)?,
+            inspect(after, self.inspect_watch(after)?)?,
+        ])
+    }
+
     pub fn inspect_document(&self, side: ArchiveSide) -> Result<Arc<WatchDocument>> {
         let bytes = match &self.originals {
             Originals::Pair(files) => side.pick(files.each_ref()).watch_bytes(side)?,

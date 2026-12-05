@@ -2,7 +2,7 @@ use super::{Action, Verdict, WatchDocument, *};
 use anyhow::{Context, ensure};
 use w11term::ssh::health::group::watch::evidence::comparison::HostRound;
 
-mod history;
+pub(super) mod history;
 mod policy;
 mod repeat;
 pub use history::Action as HistoryAction;

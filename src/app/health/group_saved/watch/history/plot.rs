@@ -16,9 +16,10 @@ pub enum Metric {
 }
 
 impl Metric {
-    pub(super) const ALL: [Self; 3] = [Self::Cpu, Self::Ram, Self::Load];
+    pub(in crate::app::health::group_saved) const ALL: [Self; 3] =
+        [Self::Cpu, Self::Ram, Self::Load];
 
-    pub(super) fn label(self) -> &'static str {
+    pub(in crate::app::health::group_saved) fn label(self) -> &'static str {
         match self {
             Self::Cpu => "CPU",
             Self::Ram => "RAM used",
@@ -26,7 +27,7 @@ impl Metric {
         }
     }
 
-    pub(super) fn index(self) -> usize {
+    pub(in crate::app::health::group_saved) fn index(self) -> usize {
         match self {
             Self::Cpu => 0,
             Self::Ram => 1,
@@ -75,19 +76,41 @@ impl Metric {
 
     pub(super) fn initial(history: &HostHistory<'_>) -> Self {
         let available = Self::ALL.map(|metric| metric.values(history).any(|value| value.is_some()));
+        Self::preferred(
+            available,
+            Self::ALL.map(|metric| metric.limit(history.limits).is_some()),
+        )
+    }
+
+    pub(in crate::app::health::group_saved) fn initial_pair(
+        inputs: [(&[Option<HostDeltas>], Limits); 2],
+    ) -> Self {
+        let available = Self::ALL.map(|metric| {
+            inputs.iter().any(|(points, _)| {
+                points
+                    .iter()
+                    .flatten()
+                    .any(|&sample| metric.value(sample).is_some())
+            })
+        });
+        let limited = Self::ALL.map(|metric| {
+            inputs
+                .iter()
+                .any(|(_, limits)| metric.limit(*limits).is_some())
+        });
+        Self::preferred(available, limited)
+    }
+
+    fn preferred(available: [bool; 3], limited: [bool; 3]) -> Self {
         Self::ALL
             .into_iter()
-            .find(|metric| available[metric.index()] && metric.limit(history.limits).is_some())
+            .find(|metric| available[metric.index()] && limited[metric.index()])
             .or_else(|| {
                 Self::ALL
                     .into_iter()
                     .find(|metric| available[metric.index()])
             })
-            .or_else(|| {
-                Self::ALL
-                    .into_iter()
-                    .find(|metric| metric.limit(history.limits).is_some())
-            })
+            .or_else(|| Self::ALL.into_iter().find(|metric| limited[metric.index()]))
             .unwrap_or(Self::Cpu)
     }
 }
@@ -142,70 +165,18 @@ impl Scale {
 
 pub(super) fn view(history: &HostHistory<'_>, metric: Metric) -> View {
     let points: Vec<_> = metric.values(history).collect();
-    let observed = points.iter().flatten().count();
     let limit = metric.limit(history.limits);
-    let limit_caption = limit.map_or_else(
-        || "No policy limit for this metric".into(),
-        |value| format!("Policy limit · {}", metric.format(value)),
-    );
-    let Some((min, max)) = points.iter().copied().flatten().fold(None, |range, value| {
-        Some(range.map_or((value, value), |(min, max): (f64, f64)| {
-            (min.min(value), max.max(value))
-        }))
-    }) else {
+    let Some((min, max)) = range(points.iter().copied().flatten()) else {
         return StackPanel::new().spacing(4.0).children((
             caption("No readings in the recorded rounds"),
-            caption(&limit_caption),
+            caption(&limit_caption(limit, metric)),
         ));
-    };
-
-    let scale = Scale::new(min, max, limit);
-    let baseline = scale.y(0.0);
-    let limit_line = limit.map_or_else(View::empty, |value| {
-        mark(scale.y(value) - 0.5, 1.0, Color::rgb(254, 192, 106)).into()
-    });
-    let bars = points.iter().enumerate().map(|(column, point)| {
-        let cell = Border::new().grid_column(column as i32);
-        let cell = if let Some(value) = point {
-            let value = *value;
-            let (top, height) = scale.bar(value);
-            let color = if value < 0.0 {
-                Color::rgb(172, 167, 243)
-            } else {
-                Color::rgb(91, 207, 215)
-            };
-            cell.background(Color::rgb(39, 43, 50))
-                .content(mark(top, height, color))
-        } else {
-            cell.into()
-        };
-        KeyedView::new(column, cell)
-    });
-    let plot = Border::new()
-        .height(HEIGHT)
-        .background(Color::rgb(30, 33, 41))
-        .automation_name(format!("{} change by watch round", metric.label()))
-        .content(
-            Grid::new().children((
-                Grid::new()
-                    .columns(points.iter().map(|_| GridLength::Star(1.0)))
-                    .column_spacing(1.0)
-                    .keyed_children(bars),
-                mark(baseline - 0.5, 1.0, Color::rgb(160, 167, 181)),
-                limit_line,
-            )),
-        );
-    let range = if min == max {
-        metric.format(min)
-    } else {
-        format!("{} to {}", metric.format(min), metric.format(max))
     };
     StackPanel::new().spacing(4.0).max_width(560.0)
         .horizontal_alignment(HorizontalAlignment::Left)
         .children((
-            caption(&format!("{observed} of {} readings · {range}", points.len())),
-            plot,
-            caption(&limit_caption),
+            draw(metric, &points, limit, &Scale::new(min, max, limit), points.len(),
+                None, ""),
             caption(if limit == Some(0.0) {
                 "Rounds run left to right. The amber line is both the baseline and the limit. Blank columns have no reading."
             } else if limit.is_some() {
@@ -214,6 +185,114 @@ pub(super) fn view(history: &HostHistory<'_>, metric: Metric) -> View {
                 "Rounds run left to right. Gray marks the baseline. Blank columns have no reading."
             }),
         ))
+}
+
+pub(in crate::app::health::group_saved) fn compare(
+    metric: Metric,
+    inputs: [(&[Option<HostDeltas>], Limits); 2],
+    round: usize,
+) -> [View; 2] {
+    let [before, after] = inputs.map(|(samples, limits)| {
+        let points: Vec<_> = samples
+            .iter()
+            .map(|sample| metric.value((*sample)?))
+            .collect();
+        (points, metric.limit(limits))
+    });
+    let columns = before.0.len().max(after.0.len());
+    let (min, max) = range(before.0.iter().chain(&after.0).copied().flatten()).unwrap_or_default();
+    let upper_limit = before.1.into_iter().chain(after.1).reduce(f64::max);
+    let scale = Scale::new(min, max, upper_limit);
+    [("Before ", before), ("After ", after)].map(|(label, (points, limit))| {
+        draw(metric, &points, limit, &scale, columns, Some(round), label)
+    })
+}
+
+fn range(values: impl Iterator<Item = f64>) -> Option<(f64, f64)> {
+    values.fold(None, |range, value| {
+        Some(range.map_or((value, value), |(min, max): (f64, f64)| {
+            (min.min(value), max.max(value))
+        }))
+    })
+}
+
+fn limit_caption(limit: Option<f64>, metric: Metric) -> String {
+    limit.map_or_else(
+        || "No policy limit for this metric".into(),
+        |value| format!("Policy limit · {}", metric.format(value)),
+    )
+}
+
+fn draw(
+    metric: Metric,
+    points: &[Option<f64>],
+    limit: Option<f64>,
+    scale: &Scale,
+    columns: usize,
+    selected: Option<usize>,
+    prefix: &str,
+) -> View {
+    let baseline = scale.y(0.0);
+    let limit_line = limit.map_or_else(View::empty, |value| {
+        mark(scale.y(value) - 0.5, 1.0, Color::rgb(254, 192, 106)).into()
+    });
+    let bars = (0..columns).map(|column| {
+        let point = points.get(column).copied().flatten();
+        let background = match (selected == Some(column), point.is_some()) {
+            (true, _) => Color::rgb(67, 72, 86),
+            (false, true) => Color::rgb(39, 43, 50),
+            (false, false) => Color::rgb(30, 33, 41),
+        };
+        let cell = Border::new()
+            .grid_column(column as i32)
+            .background(background);
+        let cell = if let Some(value) = point {
+            let (top, height) = scale.bar(value);
+            let color = if value < 0.0 {
+                Color::rgb(172, 167, 243)
+            } else {
+                Color::rgb(91, 207, 215)
+            };
+            cell.content(mark(top, height, color))
+        } else {
+            cell.into()
+        };
+        KeyedView::new(column, cell)
+    });
+    let plot = Border::new()
+        .height(HEIGHT)
+        .background(Color::rgb(30, 33, 41))
+        .automation_name(format!("{prefix}{} change by watch round", metric.label()))
+        .content(
+            Grid::new().children((
+                Grid::new()
+                    .columns((0..columns).map(|_| GridLength::Star(1.0)))
+                    .column_spacing(1.0)
+                    .keyed_children(bars),
+                mark(baseline - 0.5, 1.0, Color::rgb(160, 167, 181)),
+                limit_line,
+            )),
+        );
+    let coverage = range(points.iter().copied().flatten()).map_or_else(
+        || "No readings in the recorded rounds".into(),
+        |(min, max)| {
+            let range = if min == max {
+                metric.format(min)
+            } else {
+                format!("{} to {}", metric.format(min), metric.format(max))
+            };
+            format!(
+                "{} of {} readings · {range}",
+                points.iter().flatten().count(),
+                points.len()
+            )
+        },
+    );
+    StackPanel::new().spacing(4.0).children((
+        caption(&coverage),
+        plot,
+        caption(&limit_caption(limit, metric)),
+    ))
 }
 
 fn mark(top: f64, height: f64, color: Color) -> Border {
