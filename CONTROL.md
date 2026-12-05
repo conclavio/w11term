@@ -2522,6 +2522,15 @@ In a live group's Health comparison, apply a policy and choose **Watch Health…
 
 A native watch posts one **Attention inbox** entry if it exceeds a limit or ends inconclusively. Open it to review the breached round, the first incomplete round, or the error that stopped collection. The inbox keeps the alert summary when its watch is replaced or closed.
 
+Choose **Save watch…** from the native watch to keep its schedule, policy limits, baseline digest, and completed verdicts as one JSON evidence file. An export taken while collection is running freezes the completed rounds and records its in-progress state. Canceled or failed watches carry the same round evidence and their stop state. Open the evidence with **Open saved diagnostic…** or one of these commands.
+
+```powershell
+w11term --open-group-health-watch .\ssh-group-health-watch.json
+w11term-cli --pid 12345 open-diagnostic --window 1 --kind group-health-watch --file .\ssh-group-health-watch.json
+```
+
+Version 1 evidence uses kind `w11term-ssh-group-health-watch`. The `watch` object records the captured state, and `rounds` contains the individual check reports in sampling order. Diagnostics checks that the rounds agree with the archived baseline digest, limits, and aggregate verdict. The evidence file is limited to 128 MiB.
+
 ```powershell
 w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --baseline .\before.json --policy .\rollout-policy.json --samples 12 --interval 5 --output-directory .\rollout-health
 ```

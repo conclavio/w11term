@@ -2,6 +2,8 @@ use crate::ssh::health::saved::Outcome;
 use anyhow::{Result, ensure};
 use std::time::Duration;
 
+pub mod evidence;
+
 pub const DEFAULT_SAMPLES: u64 = 12;
 pub const DEFAULT_INTERVAL_SECONDS: u64 = 5;
 const MAX_SAMPLES: u64 = 60;

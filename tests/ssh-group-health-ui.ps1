@@ -652,6 +652,18 @@ try {
     if ($LASTEXITCODE -ne 0 -or $nativeComparison.hosts[0].change -cne 'regressed') {
         throw 'The selected native watch verdict is not a compatible passing report'
     }
+    $watchArchive = Join-Path $State 'ssh-group-health-watch.json'
+    Click "Save watch$ellipsis"
+    $dialog = Wait-OwnedDialog 'Save SSH group Health watch'
+    $null = Wait-Until 'save the complete watch evidence' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-HealthSave 'SSH group Health watch' $watchArchive
+    $archive = [IO.File]::ReadAllText($watchArchive) | ConvertFrom-Json
+    if ($archive.kind -cne 'w11term-ssh-group-health-watch' -or $archive.watch.status -cne 'finished' -or
+        $archive.watch.outcome -cne 'exceeded' -or $archive.watch.samples_requested -ne 4 -or
+        $archive.watch.policy -cne 'health-policy.json' -or
+        ($archive.rounds.outcome -join ',') -cne 'passed,exceeded') {
+        throw 'The watch export did not include both rounds and the early breach'
+    }
 
     Click 'Back to Health comparison'
     Click 'Clear policy'
@@ -678,6 +690,19 @@ try {
     $null = Wait-Until 'the canceled watch shows no fabricated verdict' {
         (Find-Element "Watch canceled $dot 0 of 4 rounds" $text) -and
             (Find-Element 'Attention inbox, 0 unread' $button)
+    }
+    $canceledArchive = Join-Path $State 'canceled-watch.json'
+    Click "Save watch$ellipsis"
+    $dialog = Wait-OwnedDialog 'Save SSH group Health watch'
+    $null = Wait-Until 'name the canceled watch evidence' {
+        [FixtureDialog]::SetFilename($dialog, $canceledArchive, 'ssh-group-health-watch.json')
+    }
+    $null = Wait-Until 'save the canceled watch evidence' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-HealthSave 'SSH group Health watch' $canceledArchive
+    $canceled = [IO.File]::ReadAllText($canceledArchive) | ConvertFrom-Json
+    if ($canceled.watch.status -cne 'canceled' -or $canceled.watch.outcome -cne 'inconclusive' -or
+        @($canceled.rounds).Count -ne 0) {
+        throw 'The canceled watch evidence did not preserve its state and empty rounds'
     }
     Click 'Attention inbox, 0 unread'
     $null = Wait-Until 'an older watch alert cannot open its replacement' {
@@ -714,6 +739,35 @@ try {
         } catch {
             if (!(Test-RetiredNativeProvider $_)) { throw }
         }
+    }
+
+    [IO.File]::Move($watchBaseline, (Join-Path $State 'moved-watch-baseline.json'))
+    [IO.File]::Move($policyPath, (Join-Path $State 'moved-watch-policy.json'))
+    Run-Palette 'Diagnostics overview'
+    Click "Open saved diagnostic$ellipsis"
+    $dialog = Wait-OwnedDialog 'Open saved diagnostic'
+    Enter-OpenDialogPath $dialog $watchArchive
+    $null = Wait-Until 'open the watch through the generic Diagnostics picker' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the archived watch opens its final round without the original inputs' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'Saved SSH group Health watch') -and
+            ($labels -contains "Finished $dot 2 of 4 rounds $dot Exceeded") -and
+            ($labels -contains "Policy $dot health-policy.json") -and
+            ($labels -contains "Policy result $dot Exceeded")
+    }
+    Select-NativeComboItem 'Saved Health watch round' "Round 1 $dot Passed" -Close
+    $null = Wait-Until 'the saved watch can inspect an earlier passing round' {
+        Find-Element "Policy result $dot Passed" $text
+    }
+    $openCanceled = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)",
+        '--kind', 'group-health-watch', '--file', $canceledArchive)
+    if ($openCanceled.kind -cne 'group-health-watch' -or $openCanceled.comparison) {
+        throw 'The control pipe failed to open a single watch evidence file'
+    }
+    $null = Wait-Until 'the archived canceled watch retains its stop state' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "Canceled $dot 0 of 4 rounds $dot Inconclusive") -and
+            ($labels -contains 'No completed rounds')
     }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)`nWest Health trace: $((Get-Content -LiteralPath $trace) -join ' | ')`nSouth Health trace: $((Get-Content -LiteralPath $southTrace) -join ' | ')`nUI: $((Get-NativeTextLabels) -join ' | ')"

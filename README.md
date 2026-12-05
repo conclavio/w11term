@@ -1064,6 +1064,8 @@ In a live group's comparison, apply a policy and choose **Watch Health…** to r
 
 When a Windows watch exceeds a limit or ends inconclusively, it adds one entry to the **Attention inbox** and leaves your active tab in place. Open the entry to inspect the affected round while it is still retained by the watch.
 
+Choose **Save watch…** to keep the policy, watch state, and every completed round in one JSON file. Open it in Diagnostics to review the rounds after the live watch closes. A file saved during collection shows the rounds completed when you chose Save.
+
 Use `w11term-cli save-ssh-group-health-policy` to reuse the same limits across live and offline group checks. [Group Health policies](CONTROL.md#save-and-reuse-group-health-policies)
 
 Expand **Memory** to see RAM used and swap used over the same window. RAM used is total RAM minus Linux's estimate of available memory. Each chart uses the capacity reported with that sample. Swap history appears when the host reports configured swap during the window.

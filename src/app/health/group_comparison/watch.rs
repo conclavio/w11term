@@ -1,6 +1,7 @@
 use super::{Action as PageAction, Page, Target, caption, comparison_rows};
 use crate::app::{Message, TabId, TerminalApp, text_export};
 use anyhow::{Context, Result, ensure};
+use chrono::Local;
 use std::{
     io,
     sync::{
@@ -16,7 +17,7 @@ use w11term::ssh::health::{
         comparison::{Comparison, Limits},
         default_snapshot_timeout,
         report::Report,
-        watch::{DEFAULT_INTERVAL_SECONDS, DEFAULT_SAMPLES, Progress, Schedule},
+        watch::{DEFAULT_INTERVAL_SECONDS, DEFAULT_SAMPLES, Progress, Schedule, evidence},
     },
     saved::Outcome,
 };
@@ -38,6 +39,7 @@ pub enum Action {
     Reset,
     Select(usize),
     SaveRound,
+    SaveWatch,
     Finished(Arc<()>, Result<Arc<Round>, String>),
 }
 
@@ -52,6 +54,7 @@ pub(super) struct ViewState {
 
 struct Run {
     id: u64,
+    group: String,
     roster: String,
     policy_name: String,
     limits: Limits,
@@ -376,6 +379,10 @@ impl ViewState {
                                 .is_enabled(selection.is_some() && !export_busy)
                                 .on_click(action(Action::SaveRound))
                                 .content("Save round report…"),
+                            Button::new()
+                                .is_enabled(!export_busy)
+                                .on_click(action(Action::SaveWatch))
+                                .content("Save watch…"),
                         )),
                     round_selection,
                     selection.map_or_else(View::empty, |(_, round)| {
@@ -524,6 +531,46 @@ impl TerminalApp {
                     );
                 }
             }
+            Action::SaveWatch => {
+                if let Some(run) = &watch.run {
+                    let baseline = Arc::clone(&watch.baseline);
+                    let group = run.group.clone();
+                    let policy = run.policy_name.clone();
+                    let limits = run.limits;
+                    let schedule = run.progress.schedule;
+                    let captured_at = Local::now().fixed_offset();
+                    let rounds = run.rounds.clone();
+                    let (status, error) = match &run.phase {
+                        Phase::Waiting(_) | Phase::Sampling { .. } => {
+                            (evidence::Status::InProgress, None)
+                        }
+                        Phase::Finished => (evidence::Status::Finished, None),
+                        Phase::Canceled => (evidence::Status::Canceled, None),
+                        Phase::Failed(error) => (evidence::Status::Failed, Some(error.clone())),
+                    };
+                    self.begin_text_export(
+                        text_export::Subject::SshGroupHealthWatch,
+                        move |file| {
+                            let plan = evidence::Plan {
+                                group: &group,
+                                policy: &policy,
+                                baseline: &baseline,
+                                limits,
+                                schedule,
+                                timeout_seconds: default_snapshot_timeout(),
+                                captured_at,
+                            };
+                            let checks: Vec<_> = rounds
+                                .iter()
+                                .map(|round| (round.comparison.as_ref(), round.outcome))
+                                .collect();
+                            evidence::write(plan, status, error.as_deref(), &checks, file)
+                                .map_err(|error| io::Error::other(format!("{error:#}")))
+                        },
+                        ctx,
+                    );
+                }
+            }
             Action::Finished(ticket, result) => {
                 if let Some(notice) = watch
                     .run
@@ -593,6 +640,7 @@ impl TerminalApp {
         static NEXT_WATCH: AtomicU64 = AtomicU64::new(1);
         watch.run = Some(Run {
             id: NEXT_WATCH.fetch_add(1, Ordering::Relaxed),
+            group: plan.label.clone(),
             roster,
             policy_name,
             limits,

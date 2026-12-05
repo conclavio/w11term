@@ -16,10 +16,14 @@ pub struct Verdict {
 
 impl Verdict {
     pub(super) fn new(report: SavedCheck) -> Self {
+        Self::from_shared(Arc::new(report))
+    }
+
+    pub(super) fn from_shared(report: Arc<SavedCheck>) -> Self {
         Self {
             rows: (0..report.hosts().len()).collect(),
             filter: 0,
-            report: Arc::new(report),
+            report,
         }
     }
 

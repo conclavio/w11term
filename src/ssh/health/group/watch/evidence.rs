@@ -1,0 +1,450 @@
+use super::{Progress, Schedule};
+use crate::ssh::health::{
+    group::{
+        comparison::{Check, Comparison, Limits, SavedCheck, baseline_digest},
+        report::{Report, local_time, stamp},
+        validate_snapshot_timeout,
+    },
+    saved::{Outcome, read_bounded},
+};
+use anyhow::{Context, Result, ensure};
+use chrono::{DateTime, FixedOffset};
+use serde::{
+    Deserialize, Serialize,
+    ser::{Error as _, SerializeSeq},
+};
+use serde_json::value::RawValue;
+use std::{
+    io::{self, BufWriter, Write},
+    path::Path,
+    sync::Arc,
+};
+
+pub(in crate::ssh::health) const KIND: &str = "w11term-ssh-group-health-watch";
+pub(in crate::ssh::health) const MAX_BYTES: u64 = 128 * 1024 * 1024;
+const VERSION: u32 = 1;
+const TOO_LARGE: &str = "SSH group Health watch evidence exceeds 128 MiB";
+
+pub struct Plan<'a> {
+    pub group: &'a str,
+    pub policy: &'a str,
+    pub baseline: &'a Report,
+    pub limits: Limits,
+    pub schedule: Schedule,
+    pub timeout_seconds: u64,
+    pub captured_at: DateTime<FixedOffset>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    InProgress,
+    Finished,
+    Canceled,
+    Failed,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Summary {
+    pub group: String,
+    pub policy: String,
+    pub samples_requested: u64,
+    pub interval_seconds: u64,
+    pub timeout_seconds: u64,
+    pub status: Status,
+    pub outcome: Outcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    captured_at: String,
+    baseline: Check,
+    baseline_sha256: String,
+    limits: Limits,
+}
+
+impl Summary {
+    pub fn baseline_caption(&self) -> String {
+        self.baseline.caption("Baseline")
+    }
+
+    pub fn limits_caption(&self) -> String {
+        self.limits.caption()
+    }
+
+    pub fn captured_caption(&self) -> String {
+        local_time(&self.captured_at)
+    }
+}
+
+pub struct Evidence {
+    pub summary: Summary,
+    pub rounds: Vec<Arc<SavedCheck>>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Document<R> {
+    kind: String,
+    schema_version: u32,
+    watch: Summary,
+    rounds: R,
+}
+
+impl Evidence {
+    pub fn load(path: &Path) -> Result<Self> {
+        Self::parse(&read_bounded(path, MAX_BYTES, TOO_LARGE)?)
+    }
+
+    fn parse(data: &[u8]) -> Result<Self> {
+        let Document {
+            kind,
+            schema_version,
+            mut watch,
+            rounds,
+        } = serde_json::from_slice::<Document<Vec<&RawValue>>>(data)
+            .context("Invalid SSH group Health watch evidence")?;
+        ensure!(
+            kind == KIND && schema_version == VERSION,
+            "Expected version 1 SSH group Health watch evidence"
+        );
+        let schedule = Schedule::new(watch.samples_requested, watch.interval_seconds)?;
+        validate_snapshot_timeout(watch.timeout_seconds)?;
+        watch.limits.validate()?;
+        validate_status(watch.status, watch.error.as_deref())?;
+        DateTime::parse_from_rfc3339(&watch.captured_at)
+            .context("Invalid SSH group Health watch capture time")?;
+        ensure!(
+            watch.baseline_sha256.len() == 64
+                && watch
+                    .baseline_sha256
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit()),
+            "Invalid baseline SHA-256 in SSH group Health watch evidence"
+        );
+        watch.baseline_sha256.make_ascii_lowercase();
+        watch.baseline = watch.baseline.localize()?;
+        ensure!(
+            rounds.len() as u64 <= schedule.samples(),
+            "The archive contains more rounds than the watch requested"
+        );
+        let rounds = rounds
+            .into_iter()
+            .enumerate()
+            .map(|(index, round)| {
+                let report = SavedCheck::parse(round.get().as_bytes())
+                    .with_context(|| format!("Invalid Health watch round {}", index + 1))?;
+                ensure!(
+                    report.matches_watch(&watch.baseline, &watch.baseline_sha256, watch.limits),
+                    "Health watch round {} uses different baseline evidence or limits",
+                    index + 1
+                );
+                Ok(Arc::new(report))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let outcome = watch_outcome(
+            schedule,
+            watch.status,
+            rounds.iter().map(|round| round.outcome),
+        )?;
+        ensure!(
+            outcome == watch.outcome,
+            "The watch outcome does not agree with its rounds"
+        );
+        Ok(Self {
+            summary: watch,
+            rounds,
+        })
+    }
+}
+
+pub fn write(
+    plan: Plan<'_>,
+    status: Status,
+    error: Option<&str>,
+    rounds: &[(&Comparison, Outcome)],
+    output: impl Write,
+) -> Result<()> {
+    plan.limits.validate()?;
+    validate_snapshot_timeout(plan.timeout_seconds)?;
+    validate_status(status, error)?;
+    let outcome = watch_outcome(
+        plan.schedule,
+        status,
+        rounds.iter().map(|(_, outcome)| *outcome),
+    )?;
+    let baseline = Check::new(plan.baseline)?;
+    let baseline_sha256 = baseline_digest(plan.baseline)?;
+    ensure!(
+        rounds
+            .iter()
+            .all(|(comparison, _)| comparison.matches_baseline(&baseline, &baseline_sha256)),
+        "The watch rounds use different baseline evidence"
+    );
+    let document = Document {
+        kind: KIND.into(),
+        schema_version: VERSION,
+        watch: Summary {
+            group: plan.group.into(),
+            policy: plan.policy.into(),
+            samples_requested: plan.schedule.samples(),
+            interval_seconds: plan.schedule.interval().as_secs(),
+            timeout_seconds: plan.timeout_seconds,
+            status,
+            outcome,
+            error: error.map(str::to_owned),
+            captured_at: stamp(plan.captured_at),
+            baseline,
+            baseline_sha256,
+            limits: plan.limits,
+        },
+        rounds: Rounds {
+            checks: rounds,
+            limits: plan.limits,
+        },
+    };
+    let mut output = BufferedLimit {
+        file: BufWriter::new(output),
+        remaining: MAX_BYTES,
+    };
+    serde_json::to_writer_pretty(&mut output, &document)?;
+    writeln!(output)?;
+    output.flush()?;
+    Ok(())
+}
+
+fn validate_status(status: Status, error: Option<&str>) -> Result<()> {
+    ensure!(
+        if status == Status::Failed {
+            error.is_some_and(|message| !message.trim().is_empty())
+        } else {
+            error.is_none()
+        },
+        "Only a failed watch includes a collection error"
+    );
+    Ok(())
+}
+
+fn watch_outcome(
+    schedule: Schedule,
+    status: Status,
+    outcomes: impl IntoIterator<Item = Outcome>,
+) -> Result<Outcome> {
+    let mut progress = Progress::new(schedule);
+    let mut settled = false;
+    for outcome in outcomes {
+        ensure!(
+            !settled,
+            "The archive contains rounds after the watch settled"
+        );
+        settled = progress.record(outcome);
+    }
+    ensure!(
+        settled == (status == Status::Finished),
+        "The watch state does not agree with its completed rounds"
+    );
+    Ok(if settled {
+        progress.outcome
+    } else {
+        Outcome::Inconclusive
+    })
+}
+
+struct Rounds<'a> {
+    checks: &'a [(&'a Comparison, Outcome)],
+    limits: Limits,
+}
+
+impl Serialize for Rounds<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut sequence = serializer.serialize_seq(Some(self.checks.len()))?;
+        for (comparison, outcome) in self.checks {
+            let round = comparison.check(&self.limits).map_err(S::Error::custom)?;
+            if round.outcome != *outcome {
+                return Err(S::Error::custom(
+                    "A watch round does not agree with its limits",
+                ));
+            }
+            sequence.serialize_element(&round)?;
+        }
+        sequence.end()
+    }
+}
+
+struct BufferedLimit<W: Write> {
+    file: BufWriter<W>,
+    remaining: u64,
+}
+
+impl<W: Write> Write for BufferedLimit<W> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        if buffer.len() as u64 > self.remaining {
+            return Err(io::Error::other(TOO_LARGE));
+        }
+        let written = self.file.write(buffer)?;
+        self.remaining -= written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ssh::health::group::{
+        Reading,
+        report::{Host, Sort},
+    };
+    use serde_json::json;
+
+    fn timestamp() -> DateTime<FixedOffset> {
+        DateTime::parse_from_rfc3339("2026-11-01T01:30:00-07:00").unwrap()
+    }
+
+    fn report(group: &str, memory_used: u64) -> Report {
+        let reading = Reading {
+            cpu_percent: Some(20),
+            memory_used,
+            memory_total: u64::MAX,
+            load_one_minute: 0.17000000000000004,
+            sampled_at: timestamp(),
+        };
+        let host = Host::new(1, "East", None, "ops@east:22", Ok(&reading));
+        Report::new(group, timestamp(), timestamp(), Sort::Roster, vec![host])
+    }
+
+    fn plan(baseline: &Report) -> Plan<'_> {
+        Plan {
+            group: "Rollout",
+            policy: "Memory limit",
+            baseline,
+            limits: Limits {
+                memory_used_increase_bytes: Some(1),
+                load_increase_thousandths: Some(3),
+                ..Default::default()
+            },
+            schedule: Schedule::new(4, 5).unwrap(),
+            timeout_seconds: 30,
+            captured_at: timestamp(),
+        }
+    }
+
+    #[test]
+    fn watch_evidence_round_trips_a_late_breach_and_the_original_exact_verdicts() {
+        let baseline = report("Baseline fleet", 0);
+        let pass = Comparison::new(&baseline, &report("First round", 1)).unwrap();
+        let breach = Comparison::new(&baseline, &report("Second round", u64::MAX)).unwrap();
+        let rounds = [(&pass, Outcome::Passed), (&breach, Outcome::Exceeded)];
+        let mut bytes = Vec::new();
+        write(plan(&baseline), Status::Finished, None, &rounds, &mut bytes).unwrap();
+
+        let evidence = Evidence::parse(&bytes).unwrap();
+        assert_eq!(evidence.summary.policy, "Memory limit");
+        assert_eq!(evidence.summary.samples_requested, 4);
+        assert_eq!(evidence.summary.status, Status::Finished);
+        assert!(evidence.summary.outcome == Outcome::Exceeded);
+        assert!(evidence.rounds[0].outcome == Outcome::Passed);
+        assert!(evidence.rounds[1].outcome == Outcome::Exceeded);
+        assert!(
+            evidence.rounds[1]
+                .current_caption()
+                .contains("Second round")
+        );
+        assert_eq!(evidence.rounds.len(), 2);
+    }
+
+    #[test]
+    fn partial_evidence_keeps_completed_rounds_and_failed_evidence_keeps_the_error() {
+        let baseline = report("Baseline fleet", 0);
+        let pass = Comparison::new(&baseline, &report("First round", 1)).unwrap();
+        for status in [Status::InProgress, Status::Canceled, Status::Failed] {
+            let rounds = [(&pass, Outcome::Passed)];
+            let error = (status == Status::Failed).then_some("SSH roster changed");
+            let mut bytes = Vec::new();
+            write(plan(&baseline), status, error, &rounds, &mut bytes).unwrap();
+            let evidence = Evidence::parse(&bytes).unwrap();
+            assert_eq!(evidence.summary.status, status);
+            assert!(evidence.summary.outcome == Outcome::Inconclusive);
+            assert!(evidence.rounds[0].outcome == Outcome::Passed);
+            assert_eq!(evidence.summary.error.as_deref(), error);
+        }
+        let mut bytes = Vec::new();
+        write(
+            plan(&baseline),
+            Status::Failed,
+            Some("No connection"),
+            &[],
+            &mut bytes,
+        )
+        .unwrap();
+        assert!(Evidence::parse(&bytes).unwrap().rounds.is_empty());
+    }
+
+    #[test]
+    fn rejects_mixed_evidence_and_samples_recorded_after_a_breach() {
+        let baseline = report("Baseline fleet", 0);
+        let different = report("Baseline fleet", 15);
+        let breach = Comparison::new(&baseline, &report("Round", 10)).unwrap();
+        let pass = Comparison::new(&baseline, &report("Round", 1)).unwrap();
+        let mut document = Vec::new();
+        assert!(
+            write(
+                plan(&different),
+                Status::Finished,
+                None,
+                &[(&breach, Outcome::Exceeded)],
+                &mut document
+            )
+            .is_err()
+        );
+        assert!(
+            write(
+                plan(&baseline),
+                Status::Finished,
+                None,
+                &[(&breach, Outcome::Exceeded), (&pass, Outcome::Passed)],
+                &mut document
+            )
+            .is_err()
+        );
+        assert!(
+            write(
+                plan(&baseline),
+                Status::Finished,
+                None,
+                &[(&pass, Outcome::Passed)],
+                &mut document
+            )
+            .is_err()
+        );
+        write(
+            plan(&baseline),
+            Status::Finished,
+            None,
+            &[(&breach, Outcome::Exceeded)],
+            &mut document,
+        )
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&document).unwrap();
+        for (key, invalid, expected) in [
+            (
+                "limits",
+                json!({"memory_used_increase_bytes": 15}),
+                "different baseline evidence or limits",
+            ),
+            (
+                "baseline_sha256",
+                json!("0".repeat(64)),
+                "different baseline evidence or limits",
+            ),
+            ("outcome", json!("passed"), "outcome does not agree"),
+        ] {
+            let mut tampered = value.clone();
+            tampered["watch"][key] = invalid;
+            let error = Evidence::parse(&serde_json::to_vec(&tampered).unwrap())
+                .err()
+                .unwrap();
+            assert!(format!("{error:#}").contains(expected), "{error:#}");
+        }
+    }
+}

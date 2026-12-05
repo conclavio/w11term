@@ -131,6 +131,7 @@ pub enum Subject {
     SshHealthSnapshot,
     SshGroupHealth,
     SshGroupHealthCheck,
+    SshGroupHealthWatch,
     SshProcessMemory(u32),
     SshProcessMemoryHistory(u32),
     SshProcessMemoryHistoryComparison,
@@ -220,6 +221,7 @@ impl Subject {
             Self::SshHealthSnapshot => "SSH Health snapshot".into(),
             Self::SshGroupHealth => "SSH group Health report".into(),
             Self::SshGroupHealthCheck => "SSH group Health check report".into(),
+            Self::SshGroupHealthWatch => "SSH group Health watch".into(),
             Self::SshProcessMemory(_) => "SSH process memory report".into(),
             Self::SshProcessMemoryHistory(_) => "SSH process memory history".into(),
             Self::SshProcessMemoryHistoryComparison => {
@@ -355,6 +357,7 @@ impl Subject {
             Self::SshHealthSnapshot => file_picker::Purpose::SshHealthSnapshot,
             Self::SshGroupHealth => file_picker::Purpose::SshGroupHealth,
             Self::SshGroupHealthCheck => file_picker::Purpose::SshGroupHealthCheck,
+            Self::SshGroupHealthWatch => file_picker::Purpose::SshGroupHealthWatch,
             Self::SshProcessMemory(pid) => {
                 file_picker::Purpose::SshProcessMemory(format!("ssh-process-memory-{pid}.json"))
             }
@@ -571,6 +574,7 @@ impl TerminalApp {
                     Subject::SshHealthSnapshot => Some(Kind::HealthSnapshot),
                     Subject::SshGroupHealth => Some(Kind::GroupHealthReport),
                     Subject::SshGroupHealthCheck => Some(Kind::GroupHealthCheck),
+                    Subject::SshGroupHealthWatch => Some(Kind::GroupHealthWatch),
                     Subject::SshProcessMemory(_) => Some(Kind::HealthProcessMemory),
                     Subject::SshProcessMemoryHistory(_) => Some(Kind::HealthProcessMemoryHistory),
                     Subject::SshProcessMemoryHistoryComparison => {
