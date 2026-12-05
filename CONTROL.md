@@ -2611,6 +2611,8 @@ Both commands validate the complete evidence file offline. The summary lists the
 
 Choose **Host history…** on a host in a saved or rechecked watch round to follow that SSH endpoint across all recorded rounds. The view shows the current review policy, completion times in your Windows time zone, and measured changes from the baseline. Select a round to open it with the host first. **Back to watch round** restores the round you were already viewing.
 
+Choose CPU, RAM used, or one-minute load in the history chart. Each column represents a recorded round in order. Bars show the change from the zero baseline, blank columns indicate missing measurements, and a separate line marks the selected metric's limit when the active policy sets one.
+
 ```powershell
 w11term-cli ssh-group-health-watch-host-history .\watch.json --host ops@web:22
 w11term-cli ssh-group-health-watch-host-history .\comparison.json --side after --host 'ops@[::1]:2200' --output-file .\host-history.json

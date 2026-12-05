@@ -363,9 +363,16 @@ try {
             ($labels -contains $targetTitle) -and
             ($labels -contains "Policy $dot comparison-policy.json") -and
             ($labels -contains '2 of 2 rounds recorded') -and
+            ($labels -contains "Policy limit $dot +0.010") -and
+            (Find-Element '1 min load change by watch round') -and
             (@($labels -like "Round 1 $dot * $dot Exceeded").Count -eq 1) -and
             (@($labels -like "Round 2 $dot * $dot Exceeded").Count -eq 1) -and
             (@($labels -like "CPU * $dot RAM * used $dot 1 min load *").Count -ge 2)
+    }
+    Select-NativeComboItem 'SSH Health history metric' 'RAM used' -Close
+    $null = Wait-Until 'the chart switches to RAM and drops the load policy limit' {
+        (Find-Element 'RAM used change by watch round') -and
+            (@(Get-NativeTextLabels) -contains 'No policy limit for this metric')
     }
     Invoke-RolloutButton 'Back to watch round'
     $null = Wait-Until 'leaving the host history keeps the current rechecked round' {
@@ -376,7 +383,7 @@ try {
         }
     }
     Invoke-RolloutButton "Show watch history for $targetTitle" -Scroll
-    Invoke-RolloutButton 'Inspect watch round 2'
+    Invoke-RolloutButton 'Inspect watch round 2' -Scroll
     $null = Wait-Until 'selecting a history row opens its host in the matching rechecked round' {
         $combo = Find-Element 'Rechecked Health watch round' ([System.Windows.Automation.ControlType]::ComboBox)
         if ($combo) {
@@ -395,6 +402,8 @@ try {
     $null = Wait-Until 'the same history shows the recorded verdicts after leaving the recheck' {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains "Policy $dot Fixture load policy") -and
+            ($labels -contains "Policy limit $dot +0.125") -and
+            (Find-Element '1 min load change by watch round') -and
             (@($labels -like "Round 1 $dot * $dot Passed").Count -eq 1) -and
             (@($labels -like "Round 2 $dot * $dot Passed").Count -eq 1)
     }

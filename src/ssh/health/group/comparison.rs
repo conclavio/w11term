@@ -48,6 +48,13 @@ pub struct HostChange {
     outcome: Outcome,
 }
 
+#[derive(Clone, Copy)]
+pub struct HostDeltas {
+    pub cpu_percent_points: Option<i16>,
+    pub memory_used_bytes: i128,
+    pub load_one_minute: f64,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum Outcome {

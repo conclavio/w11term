@@ -1,3 +1,4 @@
+use super::super::HostDeltas;
 use super::{
     CHECK_KIND, CHECK_VERSION, Check, CheckReport, Checks, Evaluation, HostChange, HostReview,
     Limits,
@@ -174,6 +175,10 @@ impl SavedCheck {
         self.limits.caption()
     }
 
+    pub(in crate::ssh::health::group) fn limits(&self) -> Limits {
+        self.limits
+    }
+
     pub(in crate::ssh::health::group) fn matches_watch(
         &self,
         baseline: &Check,
@@ -267,6 +272,22 @@ impl Limits {
 impl SavedHostReview {
     pub fn endpoint(&self) -> &str {
         &self.host.endpoint
+    }
+
+    pub fn deltas(&self) -> Option<HostDeltas> {
+        let Change::Compared {
+            cpu_delta_percent_points,
+            memory_used_delta_bytes,
+            load_one_minute_delta,
+        } = self.host.outcome
+        else {
+            return None;
+        };
+        Some(HostDeltas {
+            cpu_percent_points: cpu_delta_percent_points,
+            memory_used_bytes: memory_used_delta_bytes,
+            load_one_minute: load_one_minute_delta,
+        })
     }
 
     pub(in crate::ssh::health::group) fn identity(&self) -> (&str, &str) {

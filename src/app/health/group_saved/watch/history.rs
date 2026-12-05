@@ -1,10 +1,19 @@
 use super::{Action as SavedAction, Watch, *};
 use w11term::ssh::health::group::watch::evidence::HostHistory;
 
+mod plot;
+use plot::Metric;
+
 pub enum Action {
     Open(String),
+    Metric(Metric),
     Round(usize),
     Back,
+}
+
+pub(super) struct Selection {
+    endpoint: String,
+    metric: Metric,
 }
 
 impl Watch {
@@ -21,19 +30,27 @@ impl Watch {
 
     pub(in crate::app::health::group_saved) fn update_history(&mut self, action: Action) {
         match action {
-            Action::Open(endpoint) if self.host_history(&endpoint).is_some() => {
-                self.history_endpoint = Some(endpoint);
+            Action::Open(endpoint) => {
+                if let Some(history) = self.host_history(&endpoint) {
+                    let metric = Metric::initial(&history);
+                    self.history = Some(Selection { endpoint, metric });
+                }
+            }
+            Action::Metric(metric) => {
+                if let Some(history) = &mut self.history {
+                    history.metric = metric;
+                }
             }
             Action::Round(index) => {
                 let Some(host) = self
-                    .history_endpoint
-                    .as_deref()
-                    .and_then(|endpoint| self.host_history(endpoint))
+                    .history
+                    .as_ref()
+                    .and_then(|selection| self.host_history(&selection.endpoint))
                     .and_then(|history| history.rounds.get(index)?.host_index)
                 else {
                     return;
                 };
-                self.history_endpoint = None;
+                self.history = None;
                 if let Some(review) = &mut self.policy_review {
                     review.inspect_history_round(index, host);
                 } else {
@@ -44,8 +61,7 @@ impl Watch {
                     }
                 }
             }
-            Action::Back => self.history_endpoint = None,
-            _ => {}
+            Action::Back => self.history = None,
         }
     }
 
@@ -54,8 +70,22 @@ impl Watch {
         visit: &Arc<()>,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<View> {
-        let history = self.host_history(self.history_endpoint.as_deref()?)?;
+        let selection = self.history.as_ref()?;
+        let history = self.host_history(&selection.endpoint)?;
         let back = visit.clone();
+        let metric_visit = visit.clone();
+        let metric = ComboBox::new()
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .automation_name("SSH Health history metric")
+            .items_source(Metric::ALL.map(Metric::label))
+            .selected_index(Some(selection.metric.index()))
+            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                index
+                    .and_then(|index| Metric::ALL.get(index))
+                    .map_or(Message::ControlIdle, |metric| {
+                        message(&metric_visit, Action::Metric(*metric))
+                    })
+            }));
         let rows = history.rounds.iter().enumerate().map(|(index, round)| {
             let status = round.caption();
             let row = if let Some(host) = round.host {
@@ -90,6 +120,8 @@ impl Watch {
                     .horizontal_alignment(HorizontalAlignment::Left)
                     .on_click(ctx.callback(move |_| message(&back, Action::Back)))
                     .content("Back to watch round"),
+                metric,
+                plot::view(&history, selection.metric),
                 StackPanel::new().spacing(10.0).keyed_children(rows),
             )),
         )

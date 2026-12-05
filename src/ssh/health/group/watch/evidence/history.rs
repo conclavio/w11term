@@ -1,4 +1,4 @@
-use super::{Evidence, SavedCheck, Status, Summary, local_time};
+use super::{Evidence, Limits, SavedCheck, Status, Summary, local_time};
 use crate::{
     diagnostic_text::safe_text,
     ssh::{Endpoint, health::group::comparison::SavedHostReview},
@@ -15,6 +15,8 @@ pub struct HostHistory<'a> {
     endpoint: &'a str,
     group: &'a str,
     pub policy: &'a str,
+    #[serde(skip)]
+    pub limits: Limits,
     baseline_sha256: &'a str,
     status: Status,
     pub samples_requested: u64,
@@ -46,6 +48,9 @@ impl<'a> HostHistory<'a> {
     ) -> Result<Self> {
         let key = Endpoint::from_display(endpoint)
             .context("Specify an SSH endpoint as user@host:port or user@[IPv6]:port")?;
+        let limits = rounds
+            .first()
+            .map_or(summary.limits, |report| report.limits());
         let rounds: Vec<_> = rounds
             .iter()
             .enumerate()
@@ -73,6 +78,7 @@ impl<'a> HostHistory<'a> {
             endpoint,
             group: &summary.group,
             policy,
+            limits,
             baseline_sha256: &summary.baseline_sha256,
             status: summary.status,
             samples_requested: summary.samples_requested,
