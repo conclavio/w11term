@@ -1,10 +1,13 @@
-use super::{Outcome, offline};
+use super::{GroupReport, Outcome, offline};
 use crate::diagnostics::read_capture_flags;
 use anyhow::{Context, Result, bail, ensure};
-use std::{io::Write, num::NonZeroUsize, path::Path};
-use w11term::ssh::health::group::watch::evidence::{
-    Evidence,
-    comparison::{ArchiveSide, Comparison},
+use std::{io::Write, num::NonZeroUsize, path::Path, sync::Arc};
+use w11term::ssh::health::group::{
+    rollout_setup,
+    watch::evidence::{
+        Evidence,
+        comparison::{ArchiveSide, Comparison},
+    },
 };
 
 pub(crate) const SUMMARY_VERB: &str = "summarize-ssh-group-health-watch";
@@ -12,6 +15,8 @@ pub(crate) const SUMMARY_HELP: &str = "w11term-cli summarize-ssh-group-health-wa
 pub(crate) const EXTRACT_VERB: &str = "extract-ssh-group-health-watch-round";
 pub(crate) const EXTRACT_HELP: &str =
     "w11term-cli extract-ssh-group-health-watch-round EVIDENCE --round N [--output-file PATH]";
+pub(crate) const EXTRACT_SETUP_VERB: &str = "extract-ssh-group-health-watch-setup";
+pub(crate) const EXTRACT_SETUP_HELP: &str = "w11term-cli extract-ssh-group-health-watch-setup EVIDENCE [--baseline FILE] [--output-file PATH]";
 pub(crate) const EXTRACT_ARCHIVE_VERB: &str = "extract-ssh-group-health-watch";
 pub(crate) const EXTRACT_ARCHIVE_HELP: &str = "w11term-cli extract-ssh-group-health-watch COMPARISON_ARCHIVE --side before|after [--output-file PATH]";
 
@@ -46,10 +51,52 @@ pub(crate) fn summarize(args: &[String], output: &mut dyn Write) -> Result<()> {
         output,
         serde_json::json!({
             "watch": evidence.summary,
+            "baseline_embedded": evidence.baseline_report().is_some(),
             "samples_completed": rounds.len(),
             "rounds": rounds,
         }),
     )
+}
+
+pub(crate) fn extract_setup(args: &[String], output: &mut dyn Write) -> Result<()> {
+    let [file, flags @ ..] = args else {
+        bail!("{EXTRACT_SETUP_HELP}");
+    };
+    ensure!(path_argument(file), "{EXTRACT_SETUP_HELP}");
+    let mut options = read_capture_flags(EXTRACT_SETUP_VERB, flags.iter().cloned(), |flag| {
+        matches!(flag, "--baseline" | "--output-file")
+    })?
+    .flags;
+    let destination = options.remove("--output-file");
+    ensure!(
+        destination.as_deref().is_none_or(path_argument),
+        "--output-file requires a path"
+    );
+    let evidence = Evidence::load(Path::new(file))?;
+    let original = options.remove("--baseline");
+    ensure!(
+        original.as_deref().is_none_or(path_argument),
+        "--baseline requires a path"
+    );
+    let baseline = load_baseline(&evidence, original.as_deref().map(Path::new))?;
+    offline::write_report(output, destination.as_deref(), |output| {
+        rollout_setup::write(&baseline, evidence.rollout_policy(), output)
+    })
+}
+
+pub(super) fn load_baseline(
+    evidence: &Evidence,
+    original: Option<&Path>,
+) -> Result<Arc<GroupReport>> {
+    if let Some(original) = original {
+        let report = GroupReport::load(original)?;
+        evidence.verify_baseline_report(&report)?;
+        return Ok(Arc::new(report));
+    }
+    evidence
+        .baseline_report()
+        .cloned()
+        .context("This watch stores a baseline digest. Supply its original report with --baseline")
 }
 
 pub(crate) fn extract(args: &[String], output: &mut dyn Write) -> Result<()> {

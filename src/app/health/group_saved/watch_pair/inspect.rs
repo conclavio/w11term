@@ -43,6 +43,7 @@ impl Inspection {
     pub(super) fn view(
         &self,
         comparison: &WatchComparison,
+        export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<(View, Callback<()>)> {
         let (ticket, content) = match self {
@@ -78,6 +79,7 @@ impl Inspection {
                         side.pick(comparison.source_labels())
                     ),
                     ticket,
+                    export_idle,
                     ctx,
                 ),
             ),

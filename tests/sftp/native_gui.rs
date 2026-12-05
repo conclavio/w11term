@@ -3527,8 +3527,9 @@ async fn native_ssh_group_health_reports_mixed_results_and_cancels_pending_reads
         ("Witness", "reject"),
     ] {
         let accepted = Arc::new(AtomicUsize::new(0));
+        let connections = if name == "Witness" { 1 } else { 2 };
         let (Source::Ssh(ssh), root, _, server) =
-            fixture_counting_accepts(false, 1, accepted.clone()).await
+            fixture_counting_accepts(false, connections, accepted.clone()).await
         else {
             unreachable!()
         };
@@ -3568,8 +3569,93 @@ async fn native_ssh_group_health_reports_mixed_results_and_cancels_pending_reads
         }
         assert_eq!(
             accepted.load(Ordering::Relaxed),
-            1,
-            "the tool channels reuse the existing SSH transport"
+            if name == "Witness" { 1 } else { 2 },
+            "the extra connection opens only for a setup host after the launch is approved"
+        );
+        server.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens a background rollout, checks its retained setup, and stops watching a changed roster"]
+async fn native_control_opens_and_checks_retained_ssh_rollout_setup() {
+    use w11term::ssh::health::group::{
+        Reading,
+        comparison::Limits,
+        report::{Host, Report, Sort},
+        rollout_setup::{self, NamedPolicy},
+    };
+    let state = tempfile::tempdir().unwrap();
+    let mut profiles = serde_json::Map::new();
+    let mut peers = Vec::new();
+    let mut hosts = Vec::new();
+    let now = chrono::Local::now().fixed_offset();
+    let reading = Reading {
+        cpu_percent: Some(10),
+        memory_used: 1024,
+        memory_total: 4096,
+        load_one_minute: 0.25,
+        sampled_at: now,
+    };
+    for (pane, name) in [(1, "West"), (2, "East")] {
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let (Source::Ssh(ssh), root, _, server) =
+            fixture_counting_accepts(false, 1, accepted.clone()).await
+        else {
+            unreachable!()
+        };
+        fs::write(root.path().join("health-mode"), b"sample").unwrap();
+        let trace = root.path().join("health-trace");
+        fs::write(&trace, b"").unwrap();
+        fs::write(
+            state.path().join(format!("{name}-trace")),
+            trace.to_str().unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("health-sample"),
+            concat!(
+                "w11term-health-v1\nuptime\t100.5\nload\t0.30\t0.30\t0.10\n",
+                "cpu\tcpu\t100\t0\t0\t400\nmemory\tMemTotal\t8192\nmemory\tMemFree\t4096\nend\n"
+            ),
+        )
+        .unwrap();
+        let endpoint = w11term::diagnostic_text::ssh_endpoint(&ssh.user, &ssh.host, ssh.port);
+        hosts.push(Host::new(pane, name, Some(name), &endpoint, Ok(&reading)));
+        profiles.insert(name.into(), serde_json::to_value(ssh).unwrap());
+        peers.push((root, accepted, server));
+    }
+    profiles.insert("West backup".into(), profiles["West"].clone());
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({ "profiles": profiles })).unwrap(),
+    )
+    .unwrap();
+    let report = Report::new("CLI rollout fixture", now, now, Sort::Roster, hosts);
+    let policy = NamedPolicy {
+        name: "Fixture load policy".into(),
+        limits: Limits {
+            load_increase_thousandths: Some(125),
+            ..Limits::default()
+        },
+    };
+    rollout_setup::write(
+        &report,
+        policy,
+        fs::File::create(state.path().join("staging rollout.json")).unwrap(),
+    )
+    .unwrap();
+    drive_gui("ssh-group-rollout-cli-open-ui.ps1", state.path());
+    for (root, accepted, server) in peers {
+        assert_eq!(accepted.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            fs::read_to_string(root.path().join("health-trace"))
+                .unwrap()
+                .lines()
+                .filter(|line| line.starts_with("probe "))
+                .count(),
+            8,
+            "the check and three completed watch rounds take two readings each. Rejected samples take none."
         );
         server.abort();
     }

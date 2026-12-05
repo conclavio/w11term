@@ -46,7 +46,7 @@ impl Baseline {
         Ok(Self::new(revision, report, roster, sampled, policy))
     }
 
-    fn new(
+    pub(super) fn new(
         revision: u64,
         report: Arc<report::Report>,
         roster: BTreeMap<u64, String>,

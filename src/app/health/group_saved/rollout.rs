@@ -1,21 +1,45 @@
 use super::*;
 use crate::app::host_groups::ReviewedRolloutGroup;
 
-#[derive(Clone, Copy)]
+mod launch;
+
+#[derive(Clone)]
 pub(crate) enum ReviewAction {
     Open,
     Select(Option<TabId>),
     Refresh,
     Apply,
+    ReviewProfiles,
+    Profiles(launch::Action),
     Back,
 }
 
-pub(crate) struct Review {
+pub(crate) enum Review {
+    Existing(Box<GroupReview>),
+    NewGroup(Box<launch::Review>),
+}
+
+impl Review {
+    pub(super) fn view(
+        &self,
+        app: &TerminalApp,
+        visit: &Arc<()>,
+        policy: &NamedPolicy,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        match self {
+            Self::Existing(review) => review.view(app, visit, policy, ctx),
+            Self::NewGroup(review) => review.view(visit, policy, ctx),
+        }
+    }
+}
+
+pub(crate) struct GroupReview {
     group: Option<TabId>,
     scope: Option<Result<ReviewedRolloutGroup, String>>,
 }
 
-impl Review {
+impl GroupReview {
     fn new(app: &TerminalApp, group: Option<TabId>, baseline: &Report) -> Self {
         let scope = group.map(|id| {
             app.review_rollout_group(id, baseline)
@@ -24,7 +48,7 @@ impl Review {
         Self { group, scope }
     }
 
-    pub(super) fn view(
+    fn view(
         &self,
         app: &TerminalApp,
         visit: &Arc<()>,
@@ -126,7 +150,7 @@ pub(super) fn callback(
     ctx: &ViewContext<TerminalApp>,
 ) -> Callback<()> {
     let visit = visit.clone();
-    ctx.callback(move |_| message(&visit, action))
+    ctx.callback(move |_| message(&visit, action.clone()))
 }
 
 impl TerminalApp {
@@ -160,21 +184,24 @@ impl TerminalApp {
                     .active_id()
                     .filter(|active| groups.iter().any(|(id, _)| id == active))
                     .or_else(|| groups.first().map(|(id, _)| *id));
-                Some(Review::new(self, selected, baseline))
+                Some(Review::Existing(Box::new(GroupReview::new(
+                    self, selected, baseline,
+                ))))
             }
-            ReviewAction::Select(group)
-                if review.as_ref().is_some_and(|review| review.group != group) =>
-            {
-                Some(Review::new(self, group, baseline))
+            ReviewAction::Select(group) if matches!(review, Some(Review::Existing(current)) if current.group != group) => {
+                Some(Review::Existing(Box::new(GroupReview::new(
+                    self, group, baseline,
+                ))))
             }
-            ReviewAction::Refresh if let Some(review) = review => {
-                Some(Review::new(self, review.group, baseline))
-            }
+            ReviewAction::Refresh if let Some(Review::Existing(review)) = review => Some(
+                Review::Existing(Box::new(GroupReview::new(self, review.group, baseline))),
+            ),
             ReviewAction::Apply
-                if let Some(Review {
-                    group,
-                    scope: Some(Ok(scope)),
-                }) = review =>
+                if let Some(Review::Existing(review)) = review
+                    && let GroupReview {
+                        group,
+                        scope: Some(Ok(scope)),
+                    } = review.as_ref() =>
             {
                 let group = *group;
                 let scope = scope.clone();
@@ -182,11 +209,41 @@ impl TerminalApp {
                 let policy = policy.clone();
                 match self.apply_reviewed_rollout(&scope, baseline, policy, ctx) {
                     Ok(()) => return,
-                    Err(error) => Some(Review {
+                    Err(error) => Some(Review::Existing(Box::new(GroupReview {
                         group,
                         scope: Some(Err(format!("{error:#}"))),
-                    }),
+                    }))),
                 }
+            }
+            ReviewAction::ReviewProfiles if review.is_none() => Some(Review::NewGroup(Box::new(
+                launch::Review::new(self, baseline),
+            ))),
+            ReviewAction::Profiles(launch::Action::Refresh)
+                if matches!(review, Some(Review::NewGroup(_))) =>
+            {
+                Some(Review::NewGroup(Box::new(launch::Review::new(
+                    self, baseline,
+                ))))
+            }
+            ReviewAction::Profiles(launch::Action::Select(revision, row, choice)) => {
+                if let Some(review) = self.rollout_profile_review(expected) {
+                    review.select(&revision, row, choice);
+                }
+                return;
+            }
+            ReviewAction::Profiles(launch::Action::Open(revision))
+                if let Some(Review::NewGroup(review)) = review
+                    && let Some(members) = review.members(&revision, self, baseline) =>
+            {
+                let baseline = baseline.clone();
+                let policy = policy.clone();
+                if let Err(error) = members.and_then(|members| {
+                    self.open_rollout_profile_group(baseline, policy, members, ctx)
+                }) && let Some(review) = self.rollout_profile_review(expected)
+                {
+                    review.fail(error);
+                }
+                return;
             }
             ReviewAction::Back => None,
             _ => return,
@@ -199,5 +256,20 @@ impl TerminalApp {
         {
             *review = next;
         }
+    }
+
+    fn rollout_profile_review(&mut self, expected: &Arc<()>) -> Option<&mut launch::Review> {
+        let Some(ViewState::GroupHealth(State::Ready {
+            visit,
+            loaded:
+                Loaded::RolloutSetup {
+                    review: Some(Review::NewGroup(review)),
+                    ..
+                },
+        })) = &mut self.health.saved
+        else {
+            return None;
+        };
+        Arc::ptr_eq(visit, expected).then_some(review)
     }
 }

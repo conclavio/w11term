@@ -6936,6 +6936,15 @@ impl Component for TerminalApp {
                     let _ = reply.send(result.map_err(|error| format!("{error:#}")));
                 }
             }
+            Message::Control(w11term::control::UiRequest::OpenSshGroupHealthRolloutSetup {
+                launch,
+                reply,
+            }) => {
+                if !reply.is_closed() {
+                    let result = self.control_open_rollout_group(*launch, context);
+                    let _ = reply.send(result.map_err(|error| format!("{error:#}")));
+                }
+            }
             Message::Control(w11term::control::UiRequest::ListSavedSshGroups { reply }) => {
                 if !reply.is_closed() {
                     let result = self.control_list_saved_host_groups();
@@ -6969,6 +6978,17 @@ impl Component for TerminalApp {
             }) => {
                 if !reply.is_closed() {
                     let _ = reply.send(self.control_group_health_plan(tab_id));
+                }
+            }
+            Message::Control(
+                w11term::control::UiRequest::GetRetainedSshGroupHealthRolloutSetup {
+                    tab_id,
+                    reply,
+                },
+            ) => {
+                if !reply.is_closed() {
+                    let result = self.control_retained_group_rollout(tab_id);
+                    let _ = reply.send(result.map_err(|error| format!("{error:#}")));
                 }
             }
             Message::Control(w11term::control::UiRequest::GetSshGroupRun {

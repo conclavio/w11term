@@ -267,6 +267,10 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             health::watch_evidence::EXTRACT_HELP,
             health::watch_evidence::extract,
         ),
+        health::watch_evidence::EXTRACT_SETUP_VERB => (
+            health::watch_evidence::EXTRACT_SETUP_HELP,
+            health::watch_evidence::extract_setup,
+        ),
         health::watch_evidence::EXTRACT_ARCHIVE_VERB => (
             health::watch_evidence::EXTRACT_ARCHIVE_HELP,
             health::watch_evidence::extract_archive,

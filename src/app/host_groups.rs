@@ -29,7 +29,7 @@ mod dispatch_settings;
 mod environment;
 mod filter;
 mod health_check;
-pub(super) use health_check::ReviewedRolloutGroup;
+pub(super) use health_check::{ReviewedRolloutGroup, RolloutProfilePlan, RolloutProfileRow};
 mod host_list_export;
 mod import;
 mod live_output;

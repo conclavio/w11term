@@ -5,6 +5,7 @@ use w11term::ssh::health::group::watch::evidence::comparison::HostRound;
 pub struct Watch {
     evidence: Evidence,
     selected: Option<(usize, Verdict)>,
+    setup_issue: Option<String>,
 }
 
 impl Watch {
@@ -15,7 +16,11 @@ impl Watch {
                 Verdict::from_shared(Arc::clone(report)),
             )
         });
-        Self { evidence, selected }
+        Self {
+            evidence,
+            selected,
+            setup_issue: None,
+        }
     }
 
     pub(super) fn at_host_round(evidence: Evidence, target: HostRound) -> anyhow::Result<Self> {
@@ -32,6 +37,7 @@ impl Watch {
         Ok(Self {
             evidence,
             selected: Some((target.round_index, verdict)),
+            setup_issue: None,
         })
     }
 
@@ -52,10 +58,69 @@ impl Watch {
         }
     }
 
+    pub(super) fn setup_export(&self) -> Option<(Arc<Report>, NamedPolicy)> {
+        Some((
+            Arc::clone(self.evidence.baseline_report()?),
+            self.evidence.rollout_policy(),
+        ))
+    }
+
+    pub(super) fn prepare_setup_review(&mut self) -> Option<(Arc<Report>, NamedPolicy)> {
+        let (baseline, policy) = self.setup_export()?;
+        match baseline.rollout_addresses().and_then(|_| policy.validate()) {
+            Ok(policy) => {
+                self.setup_issue = None;
+                Some((baseline, policy))
+            }
+            Err(error) => {
+                self.setup_issue = Some(format!("Could not review rollout setup. {error:#}"));
+                None
+            }
+        }
+    }
+
+    fn setup_actions(
+        &self,
+        source: &str,
+        visit: &Arc<()>,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        if self.evidence.baseline_report().is_none() {
+            return View::empty();
+        }
+        let review = visit.clone();
+        let export = visit.clone();
+        let label = source.to_owned();
+        StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(6.0)
+            .children((
+                Button::new()
+                    .is_enabled(export_idle)
+                    .on_click(ctx.callback(move |_| {
+                        Message::Health(super::super::Action::GroupSaved(Action::WatchSetupReview(
+                            review.clone(),
+                            label.clone(),
+                        )))
+                    }))
+                    .content("Review rollout setup…"),
+                Button::new()
+                    .is_enabled(export_idle)
+                    .on_click(ctx.callback(move |_| {
+                        Message::Health(super::super::Action::GroupSaved(Action::WatchSetupExport(
+                            export.clone(),
+                        )))
+                    }))
+                    .content("Save rollout setup…"),
+            ))
+    }
+
     pub(super) fn view(
         &self,
         source: &str,
         visit: &Arc<()>,
+        export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let summary = &self.evidence.summary;
@@ -106,6 +171,10 @@ impl Watch {
             )),
             summary
                 .error
+                .as_ref()
+                .map_or_else(View::empty, |error| caption(&safe_text(error)).into()),
+            self.setup_actions(source, visit, export_idle, ctx),
+            self.setup_issue
                 .as_ref()
                 .map_or_else(View::empty, |error| caption(&safe_text(error)).into()),
             round,

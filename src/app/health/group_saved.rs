@@ -51,13 +51,23 @@ pub(super) enum Screen {
     WatchPair,
 }
 
+pub enum RolloutSource {
+    File(PathBuf),
+    Watch(Box<WatchSetupOrigin>),
+}
+
+pub struct WatchSetupOrigin {
+    label: String,
+    previous: State,
+}
+
 pub enum Loaded {
     Report {
         path: PathBuf,
         report: Arc<Report>,
     },
     RolloutSetup {
-        path: PathBuf,
+        source: RolloutSource,
         baseline: Arc<Report>,
         policy: NamedPolicy,
         review: Option<rollout::Review>,
@@ -92,6 +102,9 @@ pub enum Action {
     WatchRound(Arc<()>, usize),
     WatchBreachesOnly(Arc<()>, bool),
     WatchShowPeaks(Arc<()>, bool),
+    WatchSetupReview(Arc<()>, String),
+    WatchSetupBack(Arc<()>),
+    WatchSetupExport(Arc<()>),
     WatchExport(Arc<()>, WatchExport),
     WatchInspect(WatchInspect),
 }
@@ -124,7 +137,7 @@ impl Input {
             Self::RolloutSetup(path) => {
                 let (baseline, policy) = rollout_setup::load_setup(&path)?;
                 Ok(Loaded::RolloutSetup {
-                    path,
+                    source: RolloutSource::File(path),
                     baseline: Arc::new(baseline),
                     policy,
                     review: None,
@@ -209,7 +222,7 @@ impl State {
                     report_rows(report),
                 )),
                 Loaded::RolloutSetup {
-                    path,
+                    source,
                     baseline,
                     policy,
                     review,
@@ -222,19 +235,23 @@ impl State {
                         ));
                         review.view(app, visit, policy, ctx)
                     } else {
-                        if !app.saved_rollout_groups().is_empty() {
-                            actions = Some(
-                                Button::new()
-                                    .on_click(rollout::callback(
-                                        visit,
-                                        rollout::ReviewAction::Open,
-                                        ctx,
-                                    ))
-                                    .content("Use in SSH group…"),
-                            );
-                        }
+                        let source_text = match source {
+                            RolloutSource::File(path) => path.to_string_lossy(),
+                            RolloutSource::Watch(origin) => {
+                                let visit = visit.clone();
+                                back = Some((
+                                    "Back to saved watch",
+                                    ctx.callback(move |_| {
+                                        Message::Health(super::Action::GroupSaved(
+                                            Action::WatchSetupBack(visit.clone()),
+                                        ))
+                                    }),
+                                ));
+                                std::borrow::Cow::Borrowed(origin.label.as_str())
+                            }
+                        };
                         StackPanel::new().spacing(12.0).children((
-                            caption(&safe_text(&path.to_string_lossy())),
+                            caption(&safe_text(&source_text)),
                             caption(&format!(
                                 "Baseline · {} · {} of {} hosts sampled",
                                 baseline.caption(),
@@ -243,6 +260,29 @@ impl State {
                             )),
                             caption(&format!("Policy · {}", policy.name)),
                             caption(&format!("Limits · {}", policy.limits_caption())),
+                            StackPanel::new()
+                                .orientation(Orientation::Horizontal)
+                                .spacing(6.0)
+                                .children((
+                                    Button::new()
+                                        .on_click(rollout::callback(
+                                            visit,
+                                            rollout::ReviewAction::ReviewProfiles,
+                                            ctx,
+                                        ))
+                                        .content("Open new SSH group…"),
+                                    if app.saved_rollout_groups().is_empty() {
+                                        View::empty()
+                                    } else {
+                                        Button::new()
+                                            .on_click(rollout::callback(
+                                                visit,
+                                                rollout::ReviewAction::Open,
+                                                ctx,
+                                            ))
+                                            .content("Use in SSH group…")
+                                    },
+                                )),
                             report_rows(baseline),
                         ))
                     }
@@ -252,9 +292,11 @@ impl State {
                     verdict.view(visit, ctx),
                 )),
                 Loaded::CheckPair { paths, pair } => pair.view(paths, visit, ctx),
-                Loaded::Watch { path, watch } => watch.view(&path.to_string_lossy(), visit, ctx),
+                Loaded::Watch { path, watch } => {
+                    watch.view(&path.to_string_lossy(), visit, !export_busy, ctx)
+                }
                 Loaded::WatchPair { source, pair } => {
-                    if let Some((inspection, go_back)) = pair.inspection_view(ctx) {
+                    if let Some((inspection, go_back)) = pair.inspection_view(!export_busy, ctx) {
                         body_key = "watch-inspection";
                         back = Some(("Back to watch comparison", go_back));
                         inspection
@@ -469,6 +511,27 @@ impl TerminalApp {
                 }
                 return;
             }
+            Action::WatchSetupExport(expected) => {
+                if let Some((report, policy)) = self
+                    .saved_watch_mut(&expected)
+                    .and_then(|watch| watch.setup_export())
+                {
+                    self.begin_text_export(
+                        text_export::Subject::SshGroupHealthRolloutSetup,
+                        move |file| rollout_setup::write(&report, policy, file),
+                        ctx,
+                    );
+                }
+                return;
+            }
+            Action::WatchSetupReview(expected, label) => {
+                self.review_watch_setup(&expected, label);
+                return;
+            }
+            Action::WatchSetupBack(expected) => {
+                self.back_to_setup_watch(&expected);
+                return;
+            }
             Action::WatchExport(expected, format) => {
                 if let Some(ViewState::GroupHealth(State::Ready {
                     visit,
@@ -511,13 +574,20 @@ impl TerminalApp {
                     Loaded::Report { path, .. } => {
                         self.remember_diagnostic(kind, [path.clone()], ctx)
                     }
-                    Loaded::RolloutSetup { path, .. } => {
+                    Loaded::RolloutSetup {
+                        source: RolloutSource::File(path),
+                        ..
+                    } => {
                         self.remember_diagnostic(
                             Kind::GroupHealthRolloutSetup,
                             [path.clone()],
                             ctx,
                         );
                     }
+                    Loaded::RolloutSetup {
+                        source: RolloutSource::Watch(_),
+                        ..
+                    } => {}
                     Loaded::Comparison { paths, .. } => {
                         self.remember_group_health_pair(kind, paths, ctx)
                     }
@@ -566,6 +636,53 @@ impl TerminalApp {
             Loaded::Watch { watch, .. } if Arc::ptr_eq(visit, expected) => Some(watch),
             Loaded::WatchPair { pair, .. } => pair.inspected_watch(expected),
             _ => None,
+        }
+    }
+
+    fn review_watch_setup(&mut self, expected: &Arc<()>, label: String) {
+        let Some((baseline, policy)) = self
+            .saved_watch_mut(expected)
+            .and_then(Watch::prepare_setup_review)
+        else {
+            return;
+        };
+        let Some(ViewState::GroupHealth(previous)) = self.health.saved.take() else {
+            return;
+        };
+        self.health.saved = Some(ViewState::GroupHealth(State::Ready {
+            visit: Arc::new(()),
+            loaded: Loaded::RolloutSetup {
+                source: RolloutSource::Watch(Box::new(WatchSetupOrigin { label, previous })),
+                baseline,
+                policy,
+                review: None,
+            },
+        }));
+    }
+
+    fn back_to_setup_watch(&mut self, expected: &Arc<()>) {
+        let returning = matches!(
+            &self.health.saved,
+            Some(ViewState::GroupHealth(State::Ready {
+                visit,
+                loaded: Loaded::RolloutSetup {
+                    source: RolloutSource::Watch(_),
+                    review: None,
+                    ..
+                },
+            })) if Arc::ptr_eq(visit, expected)
+        );
+        if returning
+            && let Some(ViewState::GroupHealth(State::Ready {
+                loaded:
+                    Loaded::RolloutSetup {
+                        source: RolloutSource::Watch(origin),
+                        ..
+                    },
+                ..
+            })) = self.health.saved.take()
+        {
+            self.health.saved = Some(ViewState::GroupHealth(origin.previous));
         }
     }
 

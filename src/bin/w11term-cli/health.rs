@@ -1,6 +1,6 @@
 use super::offline;
 use anyhow::{Context, Result, bail, ensure};
-use std::{io::Write, path::Path, process::ExitCode};
+use std::{io::Write, path::Path, process::ExitCode, sync::Arc};
 use w11term::ssh::health::{
     HISTORY_SLOTS,
     group::{
@@ -322,10 +322,32 @@ enum GroupCheckSource<'a> {
 }
 
 struct GroupCheckInputs {
-    baseline: GroupReport,
+    baseline: Arc<GroupReport>,
     limits: GroupLimits,
     policy_name: String,
     rollout_roster: Option<String>,
+    pinned_roster: Option<String>,
+}
+
+impl GroupCheckInputs {
+    fn for_setup(baseline: GroupReport, policy: NamedPolicy) -> Result<Self> {
+        let roster = baseline.rollout_roster_digest()?;
+        Ok(Self::with_policy(Arc::new(baseline), policy, Some(roster)))
+    }
+
+    fn with_policy(
+        baseline: Arc<GroupReport>,
+        policy: NamedPolicy,
+        rollout_roster: Option<String>,
+    ) -> Self {
+        Self {
+            baseline,
+            limits: policy.limits,
+            policy_name: policy.name,
+            rollout_roster,
+            pinned_roster: None,
+        }
+    }
 }
 
 impl<'a> GroupCheckSource<'a> {
@@ -355,25 +377,18 @@ impl<'a> GroupCheckSource<'a> {
     fn resolve(self) -> Result<GroupCheckInputs> {
         match self {
             Self::Report(path, source) => {
-                let NamedPolicy { name, limits } = source.resolve_policy()?;
+                let policy = source.resolve_policy()?;
                 let baseline =
                     GroupReport::load(path).context("Loading the baseline group Health report")?;
-                Ok(GroupCheckInputs {
-                    baseline,
-                    limits,
-                    policy_name: name,
-                    rollout_roster: None,
-                })
+                Ok(GroupCheckInputs::with_policy(
+                    Arc::new(baseline),
+                    policy,
+                    None,
+                ))
             }
             Self::Setup(path) => {
                 let (baseline, policy) = rollout::load(path)?;
-                let rollout_roster = Some(baseline.rollout_roster_digest()?);
-                Ok(GroupCheckInputs {
-                    baseline,
-                    limits: policy.limits,
-                    policy_name: policy.name,
-                    rollout_roster,
-                })
+                GroupCheckInputs::for_setup(baseline, policy)
             }
         }
     }

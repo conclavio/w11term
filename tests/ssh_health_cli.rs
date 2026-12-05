@@ -713,6 +713,7 @@ fn cli_summarizes_watch_evidence_and_extracts_exact_round_numbers() {
     assert!(summary.status.success(), "{summary:?}");
     let summary: Value = serde_json::from_slice(&summary.stdout).unwrap();
     let result = &summary["result"];
+    assert_eq!(result["baseline_embedded"], true);
     assert_eq!(result["watch"]["policy"], "Local policy");
     assert_eq!(result["watch"]["status"], "finished");
     assert_eq!(result["watch"]["outcome"], "exceeded");
@@ -757,6 +758,162 @@ fn cli_summarizes_watch_evidence_and_extracts_exact_round_numbers() {
         String::from_utf8_lossy(&invalid.stderr).contains("different baseline evidence or limits")
     );
     assert!(!dir.join("invalid.json").exists());
+}
+
+#[test]
+fn extracts_portable_setup_from_an_embedded_or_verified_legacy_watch_baseline() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let baseline = GroupReport::from_document(group_report(&[group_host(
+        "ops@east:22",
+        "East",
+        1234,
+        0.17000000000000004,
+    )]))
+    .unwrap();
+    let policy = GroupLimits {
+        load_increase_thousandths: Some(125),
+        ..GroupLimits::default()
+    };
+    let mut archive = Vec::new();
+    evidence::write(
+        evidence::Plan {
+            group: "Fleet",
+            policy: "Night rollout",
+            baseline: &baseline,
+            limits: policy,
+            schedule: Schedule::new(2, 5).unwrap(),
+            timeout_seconds: 30,
+            captured_at: Local::now().fixed_offset(),
+        },
+        evidence::Status::Canceled,
+        None,
+        &[],
+        &mut archive,
+    )
+    .unwrap();
+    fs::write(dir.join("watch.json"), &archive).unwrap();
+    let verb = "extract-ssh-group-health-watch-setup";
+    let extracted = run(dir, verb, &["watch.json", "--output-file", "restored.json"]);
+    assert!(extracted.status.success(), "{extracted:?}");
+    let setup = fs::read(dir.join("restored.json")).unwrap();
+    let setup_doc: Value = serde_json::from_slice(&setup).unwrap();
+    assert_eq!(setup_doc["kind"], "w11term-ssh-group-health-rollout-setup");
+    assert_eq!(
+        setup_doc["baseline"],
+        serde_json::to_value(&baseline).unwrap()
+    );
+    assert_eq!(setup_doc["policy"]["name"], "Night rollout");
+    assert_eq!(
+        setup_doc["policy"]["limits"],
+        serde_json::to_value(policy).unwrap()
+    );
+    assert!(
+        run(
+            dir,
+            "inspect-ssh-group-health-rollout-setup",
+            &["restored.json"]
+        )
+        .status
+        .success()
+    );
+    assert_eq!(
+        run(dir, verb, &["watch.json", "--output-file", "restored.json"])
+            .status
+            .code(),
+        Some(1)
+    );
+    assert_eq!(fs::read(dir.join("restored.json")).unwrap(), setup);
+
+    let mut legacy: Value = serde_json::from_slice(&archive).unwrap();
+    legacy["schema_version"] = json!(1);
+    legacy.as_object_mut().unwrap().remove("baseline_report");
+    fs::write(
+        dir.join("legacy.json"),
+        serde_json::to_vec(&legacy).unwrap(),
+    )
+    .unwrap();
+    let summary = run(dir, "summarize-ssh-group-health-watch", &["legacy.json"]);
+    let result: Value = serde_json::from_slice(&summary.stdout).unwrap();
+    assert_eq!(result["result"]["baseline_embedded"], false);
+    let missing = run(dir, verb, &["legacy.json"]);
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("original report with --baseline"));
+
+    let mut altered = serde_json::to_value(&baseline).unwrap();
+    altered["hosts"][0]["reading"]["memory_used_bytes"] = json!(1235);
+    fs::write(
+        dir.join("wrong.json"),
+        serde_json::to_vec(&altered).unwrap(),
+    )
+    .unwrap();
+    let wrong = run(dir, verb, &["legacy.json", "--baseline", "wrong.json"]);
+    assert_eq!(wrong.status.code(), Some(1), "{wrong:?}");
+    assert!(
+        String::from_utf8_lossy(&wrong.stderr)
+            .contains("does not match the watch baseline SHA-256")
+    );
+    baseline
+        .write(fs::File::create(dir.join("original.json")).unwrap())
+        .unwrap();
+    let recovered = run(dir, verb, &["legacy.json", "--baseline", "original.json"]);
+    assert!(recovered.status.success(), "{recovered:?}");
+    assert_eq!(recovered.stdout, setup);
+
+    let repeat = |flags: &[&str]| {
+        let mut args = vec!["--window", "1", "--tab", "2", "--repeat-watch"];
+        args.extend_from_slice(flags);
+        run(dir, "watch-live-ssh-group-health", &args)
+    };
+    let foreign_file = repeat(&["legacy.json", "--baseline", "wrong.json"]);
+    assert_eq!(foreign_file.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&foreign_file.stderr)
+            .contains("does not match the watch baseline SHA-256")
+    );
+    let legacy_missing = repeat(&["legacy.json"]);
+    assert_eq!(legacy_missing.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&legacy_missing.stderr).contains("original report with --baseline")
+    );
+
+    for flags in [
+        &["--samples", "3"][..],
+        &["--interval", "2"][..],
+        &["--timeout", "1"][..],
+        &["--setup", "restored.json"][..],
+        &["--retained-setup"][..],
+        &["--max-load-increase", "2.0"][..],
+    ] {
+        let mut args = vec!["watch.json"];
+        args.extend_from_slice(flags);
+        let conflict = repeat(&args);
+        assert_eq!(conflict.status.code(), Some(1));
+        assert!(
+            String::from_utf8_lossy(&conflict.stderr)
+                .contains("--repeat-watch uses the archived policy and schedule")
+        );
+    }
+
+    for args in [
+        &["watch.json", "--evidence-file", "watch.json"][..],
+        &[
+            "legacy.json",
+            "--baseline",
+            "original.json",
+            "--evidence-file",
+            "watch.json",
+        ][..],
+    ] {
+        let collision = repeat(args);
+        assert_eq!(collision.status.code(), Some(1));
+        assert!(
+            String::from_utf8_lossy(&collision.stderr)
+                .contains("watch evidence destination already exists"),
+            "{collision:?}"
+        );
+    }
+    assert_eq!(fs::read(dir.join("watch.json")).unwrap(), archive);
 }
 
 #[test]

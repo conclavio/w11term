@@ -18,7 +18,8 @@ anyhow = "1"
 log = "0.4"
 env_logger = "0.11"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
+# Archived rollout baselines retain their digest across JSON loads, including control replies.
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 semver = { version = "1", default-features = false }
 tempfile = "3"
 base64 = "0.22"

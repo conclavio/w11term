@@ -1,4 +1,4 @@
-use super::{GroupCheckInputs, GroupComparison, LiveCheck, Snapshot, check_exit_code};
+use super::{GroupCheckInputs, GroupComparison, GroupTarget, Snapshot, check_exit_code};
 use anyhow::{Context, Result, ensure};
 use chrono::Local;
 use serde::Serialize;
@@ -15,7 +15,11 @@ use w11term::{
         group::{
             comparison::CheckReport,
             report::Report,
-            watch::{DEFAULT_INTERVAL_SECONDS, Progress, Schedule, evidence},
+            validate_snapshot_timeout,
+            watch::{
+                DEFAULT_INTERVAL_SECONDS, Progress, Schedule,
+                evidence::{self, Evidence},
+            },
         },
         saved::Outcome,
     },
@@ -24,8 +28,11 @@ use w11term::{
 
 pub(crate) const HELP: &str = concat!(
     "w11term-cli [--pid PID] watch-live-ssh-group-health --window ID --tab ID ",
-    "(--setup FILE | --baseline FILE [--policy PATH | LIMITS]) --samples COUNT ",
+    "(--retained-setup | --setup FILE | --baseline FILE [--policy PATH | LIMITS]) --samples COUNT ",
     "[--interval SECONDS] [--timeout SECONDS] [--output-directory NEW_DIRECTORY] [--evidence-file PATH]\n",
+    "w11term-cli [--pid PID] watch-live-ssh-group-health --window ID --tab ID ",
+    "--repeat-watch FILE [--baseline FILE] [--output-directory NEW_DIRECTORY] [--evidence-file PATH]\n",
+    "Repeat a saved watch with its archived settings. For a version 1 archive, provide the original baseline report.\n",
     "Take 2 to 60 snapshots, waiting 5 seconds by default after each round. ",
     "Stop at the first breach.\n",
     "LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N.\n",
@@ -37,6 +44,40 @@ pub(super) struct Options<'a> {
     schedule: Schedule,
     directory: Option<&'a Path>,
     evidence_file: Option<&'a Path>,
+}
+
+pub(super) struct Repeat<'a> {
+    pub(super) inputs: GroupCheckInputs,
+    pub(super) options: Options<'a>,
+    pub(super) timeout_seconds: u64,
+}
+
+impl<'a> Repeat<'a> {
+    pub(super) fn load(
+        archive: &Path,
+        original_baseline: Option<&Path>,
+        directory: Option<&'a Path>,
+        evidence_file: Option<&'a Path>,
+    ) -> Result<Self> {
+        let evidence =
+            Evidence::load(archive).context("Loading the archived SSH group Health watch")?;
+        let baseline = super::super::watch_evidence::load_baseline(&evidence, original_baseline)?;
+        let roster = evidence.repeat_roster_digest(&baseline)?;
+        let policy = evidence.rollout_policy().validate()?;
+        let options = Options::new(
+            evidence.summary.samples_requested,
+            Some(evidence.summary.interval_seconds),
+            directory,
+            evidence_file,
+        )?;
+        let timeout_seconds = evidence.summary.timeout_seconds;
+        validate_snapshot_timeout(timeout_seconds)?;
+        Ok(Self {
+            inputs: GroupCheckInputs::with_policy(baseline, policy, Some(roster)),
+            options,
+            timeout_seconds,
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -108,8 +149,9 @@ impl<'a> Options<'a> {
 
     pub(super) async fn run(
         self,
-        check: &LiveCheck<'_>,
+        target: &GroupTarget,
         inputs: &GroupCheckInputs,
+        pid: Option<u32>,
     ) -> Result<ExitCode> {
         let directory = self.directory.map(path::absolute).transpose()?;
         if let Some(directory) = &directory {
@@ -128,10 +170,10 @@ impl<'a> Options<'a> {
             .transpose()?
             .map(|path| Capture {
                 path,
-                group: format!("SSH group tab {}", check.tab_id),
+                group: format!("SSH group tab {}", target.tab_id),
                 rounds: Vec::new(),
             });
-        let pid = control::resolve_pid(check.pid).await?;
+        let pid = control::resolve_pid(pid).await?;
         if let Some(directory) = &directory {
             fs::create_dir(directory)
                 .with_context(|| format!("Creating {}", directory.display()))?;
@@ -143,25 +185,25 @@ impl<'a> Options<'a> {
             directory,
             evidence,
         };
-        let collecting = self.collect(check, inputs, pid, &mut collection);
+        let collecting = self.collect(target, inputs, pid, &mut collection);
         let stop = if observe_interrupt {
             watch_until_interrupt(collecting, console_interrupt()).await?
         } else {
             collecting.await?
         };
-        self.finish(check, inputs, collection, stop)
+        self.finish(target, inputs, collection, stop)
     }
 
     async fn collect(
         self,
-        check: &LiveCheck<'_>,
+        target: &GroupTarget,
         inputs: &GroupCheckInputs,
         pid: u32,
         collection: &mut Collection,
     ) -> Result<Stop> {
-        let mut roster = None;
+        let mut roster = inputs.pinned_roster.clone();
         for index in 1..=self.schedule.samples() {
-            let snapshot = check
+            let snapshot = target
                 .snapshot(Some(pid), roster.clone(), inputs.rollout_roster.as_deref())
                 .await
                 .and_then(|snapshot| pin_roster(snapshot, &mut roster));
@@ -202,7 +244,7 @@ impl<'a> Options<'a> {
 
     fn finish(
         self,
-        check: &LiveCheck<'_>,
+        target: &GroupTarget,
         inputs: &GroupCheckInputs,
         collection: Collection,
         stop: Stop,
@@ -240,7 +282,7 @@ impl<'a> Options<'a> {
                 baseline: &inputs.baseline,
                 limits: inputs.limits,
                 schedule: self.schedule,
-                timeout_seconds: check.timeout_seconds,
+                timeout_seconds: target.timeout_seconds,
                 captured_at: Local::now().fixed_offset(),
             };
             let rounds: Vec<_> = capture

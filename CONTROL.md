@@ -2534,6 +2534,8 @@ When an SSH group tab is open in the same window, choose **Use in SSH group…**
 
 If every saved address has one matching pane in the group's roster, **Match roster and apply setup** can check the setup's hosts and uncheck the others. The review shows the changes and tells you if roster filters need clearing to reveal all matching panes. If several panes share a required address, choose one in the roster before applying the setup.
 
+Choose **Open new SSH group…** to resume a saved rollout after restarting w11term. Review each address, choose a profile where several match, and use **Refresh local profiles** after adding or changing a profile. **Open group with setup** starts the reviewed SSH sessions in a new group tab and loads the saved baseline and policy. Choose **Check against rollout baseline…** when you want fresh readings.
+
 ```powershell
 w11term --open-group-health-rollout-setup .\rollout.json
 w11term-cli --pid 12345 open-diagnostic --window 1 --kind group-health-rollout-setup --file .\rollout.json
@@ -2547,6 +2549,17 @@ w11term-cli save-ssh-group-health-rollout-setup --baseline .\before.json --max-l
 w11term-cli inspect-ssh-group-health-rollout-setup .\rollout.json
 ```
 
+To reopen a setup from a script, get the target window ID with `list-ssh-groups`. A `--dry-run` reply includes `launchable` and a `hosts` list with each `endpoint`, its eligible `candidates` and its selected `profile`. A unique profile is selected automatically. A null `profile` means the address needs a match or a choice. Repeat `--profile NAME` to choose one profile for each ambiguous address.
+
+```powershell
+w11term-cli --pid 12345 open-ssh-group-health-rollout-setup --window 1 --setup .\rollout.json --dry-run
+w11term-cli --pid 12345 open-ssh-group-health-rollout-setup --window 1 --setup .\rollout.json --profile 'West backup'
+```
+
+The launch validates the file and current profiles before opening a new background group. It returns the group tab ID and ordered members with their profile, endpoint, tab and pane IDs. The group starts with the saved baseline and policy. Use the returned group tab ID with `check-live-ssh-group-health` or `watch-live-ssh-group-health` when you want fresh readings.
+
+Direct clients send `"verb":"open-ssh-group-health-rollout-setup"` with `window_id`, an absolute `setup` path, an optional array of `profiles` and optional `dry_run`.
+
 Use `--setup` to reuse the same file in scripts. The setup supplies both the baseline and the limits. For a live check or watch, use the GUI and CLI from the same build. The checked, shown roster must match the setup's SSH usernames, hosts, and ports before any probes run. For an offline check the current report must contain the same addresses. Each address must occur once. A setup cannot be combined with a separate baseline, a policy file, or inline limits. The watch records the setup's policy name in its evidence.
 
 ```powershell
@@ -2554,6 +2567,15 @@ w11term-cli check-ssh-group-health --setup .\rollout.json .\after.json
 w11term-cli --pid 12345 check-live-ssh-group-health --window 1 --tab 9 --setup .\rollout.json
 w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --setup .\rollout.json --samples 12 --evidence-file .\watch.json
 ```
+
+Use `--retained-setup` when the group already has a baseline and policy. Each command copies the baseline and policy attached to the group when the command starts, so you can move the original files. The first sample and each watch round verify that the same retained panes are checked and shown. If the selection changes during a watch, it stops and keeps the completed rounds in the requested evidence file.
+
+```powershell
+w11term-cli --pid 12345 check-live-ssh-group-health --window 1 --tab 9 --retained-setup
+w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --retained-setup --samples 12 --evidence-file .\watch.json
+```
+
+Direct clients can send `"verb":"get-retained-ssh-group-health-rollout-setup"` with `window_id` and `tab_id`. The reply returns the `baseline`, `policy` and `roster_token` without taking a reading. Pass that token as `expected_roster` on each `ssh-group-health-snapshot` request to check the same pane selection.
 
 In a live group's Health comparison, apply a policy and choose **Watch Health…**. Set the sample count and interval and choose **Start watch**. The watch uses the loaded baseline and policy, and each round has a 30-second deadline. Switching tabs leaves it running. Choose a completed round to inspect and save its report. **Cancel watch** or **Back to Health comparison** stops collection. Completed rounds remain available when you reopen the watch from the same comparison.
 
@@ -2566,7 +2588,7 @@ w11term --open-group-health-watch .\ssh-group-health-watch.json
 w11term-cli --pid 12345 open-diagnostic --window 1 --kind group-health-watch --file .\ssh-group-health-watch.json
 ```
 
-Version 1 evidence uses kind `w11term-ssh-group-health-watch`. The `watch` object records the captured state, and `rounds` contains the individual check reports in sampling order. Diagnostics checks that the rounds agree with the archived baseline digest, limits, and aggregate verdict. The evidence file is limited to 128 MiB.
+Watch evidence uses kind `w11term-ssh-group-health-watch`. The `watch` object records the captured state, and `rounds` contains the individual check reports in sampling order. New version 2 archives also include the original `baseline_report`. Diagnostics checks that the embedded report matches the baseline digest and that the rounds agree with the archived baseline, limits, and aggregate verdict. Existing version 1 evidence remains readable. The evidence file is limited to 128 MiB.
 
 ```powershell
 w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --baseline .\before.json --policy .\rollout-policy.json --samples 12 --interval 5 --output-directory .\rollout-health --evidence-file .\rollout-health\watch.json
@@ -2586,6 +2608,21 @@ w11term-cli extract-ssh-group-health-watch-round .\rollout-health\watch.json --r
 ```
 
 Both commands validate the complete evidence file offline. The summary lists the saved state, schedule, limits, and each round's completion time and host verdict counts. Extraction uses one-based round numbers and emits a standalone Health check report on standard output or writes it to a new file.
+
+Choose **Review rollout setup…** in a saved watch with an embedded baseline to reuse its baseline and policy directly. The review can apply the setup to an open SSH group or start a new group from local SSH profiles. Connections and roster changes require approval. **Back to saved watch** restores the selected round, including when you opened the watch from a comparison archive.
+
+Choose **Save rollout setup…** to keep a separate file, even when collection stopped before the first round. The CLI can also recover a setup from version 1 evidence when you supply the original baseline report. The report must match the archived digest.
+
+```powershell
+w11term-cli extract-ssh-group-health-watch-setup .\watch.json --output-file .\rollout.json
+w11term-cli extract-ssh-group-health-watch-setup .\older-watch.json --baseline .\before.json --output-file .\rollout.json
+```
+
+Use `--repeat-watch` to run the archived baseline, limits, sample count, interval, and timeout again. The checked, shown hosts must match the addresses sampled in the saved watch. For evidence without completed rounds, use the baseline's addresses. A repeat needs one pane per address and a consistent archived roster across completed rounds. Use `--baseline` with the digest-matching original report for version 1 evidence.
+
+```powershell
+w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --repeat-watch .\watch.json --evidence-file .\repeat.json
+```
 
 The CLI compares two completed or partial watch archives offline and writes JSON or Markdown.
 

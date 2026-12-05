@@ -1,5 +1,6 @@
 use super::{
-    GroupCheckInputs, GroupCheckSource, GroupComparison, GroupLimitInput, check_exit_code, offline,
+    GroupCheckInputs, GroupCheckSource, GroupComparison, GroupLimitInput, NamedPolicy,
+    check_exit_code, offline,
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -20,7 +21,7 @@ const CHECK_VERB: &str = "check-live-ssh-group-health";
 const WATCH_VERB: &str = "watch-live-ssh-group-health";
 pub(crate) const HELP: &str = concat!(
     "w11term-cli [--pid PID] check-live-ssh-group-health --window ID --tab ID ",
-    "(--setup FILE | --baseline FILE [--policy PATH | LIMITS]) [--timeout SECONDS] [--output-file PATH]\n",
+    "(--retained-setup | --setup FILE | --baseline FILE [--policy PATH | LIMITS]) [--timeout SECONDS] [--output-file PATH]\n",
     "LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N.\n",
     "A rollout setup requires matching checked, shown SSH addresses. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
 );
@@ -55,18 +56,35 @@ enum Output<'a> {
     Watch(watch::Options<'a>),
 }
 
+enum Source<'a> {
+    File(GroupCheckSource<'a>),
+    Retained,
+    Archived(GroupCheckInputs),
+}
+
 struct LiveCheck<'a> {
+    source: Source<'a>,
+    target: GroupTarget,
+    output: Output<'a>,
+}
+
+struct GroupTarget {
     pid: Option<u32>,
-    source: GroupCheckSource<'a>,
     window_id: NonZeroU64,
     tab_id: NonZeroU64,
     timeout_seconds: u64,
-    output: Output<'a>,
 }
 
 struct Snapshot {
     report: Report,
     roster_token: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct RetainedSetup {
+    baseline: serde_json::Value,
+    policy: NamedPolicy,
+    roster_token: String,
 }
 
 impl<'a> LiveCheck<'a> {
@@ -77,6 +95,8 @@ impl<'a> LiveCheck<'a> {
             .context("--pid requires a positive PID")?;
         let mut baseline = None;
         let mut setup = None;
+        let mut retained = false;
+        let mut repeat_watch = None;
         let mut window_id = None;
         let mut tab_id = None;
         let mut timeout = None;
@@ -88,6 +108,11 @@ impl<'a> LiveCheck<'a> {
         let mut limits = GroupLimitInput::default();
         let mut flags = args.iter().peekable();
         while let Some(flag) = flags.next() {
+            if flag == "--retained-setup" {
+                ensure!(!retained, "specify --retained-setup only once");
+                retained = true;
+                continue;
+            }
             let value = flags
                 .next_if(|arg| !arg.is_empty() && !arg.starts_with("--"))
                 .with_context(|| format!("{flag} requires a value"))?;
@@ -118,6 +143,12 @@ impl<'a> LiveCheck<'a> {
                     ensure!(
                         destination.replace(Path::new(value)).is_none(),
                         "specify {flag} only once"
+                    );
+                }
+                "--repeat-watch" if mode == Mode::Watch => {
+                    ensure!(
+                        repeat_watch.replace(Path::new(value)).is_none(),
+                        "specify --repeat-watch only once"
                     );
                 }
                 "--timeout" => {
@@ -161,33 +192,83 @@ impl<'a> LiveCheck<'a> {
                 _ => limits.apply(flag, value, mode.verb())?,
             }
         }
-        let source = GroupCheckSource::new(baseline, setup, limits)?;
-        let timeout_seconds = timeout.unwrap_or_else(default_snapshot_timeout);
-        validate_snapshot_timeout(timeout_seconds)?;
-        let output = match mode {
-            Mode::Check => Output::Check(output_file),
-            Mode::Watch => Output::Watch(watch::Options::new(
-                samples.context("--samples is required")?,
-                interval,
-                output_directory,
-                evidence_file,
-            )?),
+        let (source, output, timeout_seconds) = if let Some(archive) = repeat_watch {
+            ensure!(
+                !retained
+                    && setup.is_none()
+                    && timeout.is_none()
+                    && samples.is_none()
+                    && interval.is_none()
+                    && matches!(limits, GroupLimitInput::Inline(limits) if limits.is_empty()),
+                "--repeat-watch uses the archived policy and schedule. Specify only an optional original baseline and new output destinations"
+            );
+            let repeat = watch::Repeat::load(archive, baseline, output_directory, evidence_file)?;
+            (
+                Source::Archived(repeat.inputs),
+                Output::Watch(repeat.options),
+                repeat.timeout_seconds,
+            )
+        } else {
+            let source = if retained {
+                ensure!(
+                    baseline.is_none()
+                        && setup.is_none()
+                        && matches!(limits, GroupLimitInput::Inline(limits) if limits.is_empty()),
+                    "--retained-setup cannot be combined with --setup, --baseline, --policy, or inline Health limits"
+                );
+                Source::Retained
+            } else {
+                let missing = match mode {
+                    Mode::Check => "--retained-setup, --setup, or --baseline is required",
+                    Mode::Watch => {
+                        "--repeat-watch, --retained-setup, --setup, or --baseline is required"
+                    }
+                };
+                ensure!(setup.is_some() || baseline.is_some(), "{missing}");
+                Source::File(GroupCheckSource::new(baseline, setup, limits)?)
+            };
+            let timeout_seconds = timeout.unwrap_or_else(default_snapshot_timeout);
+            validate_snapshot_timeout(timeout_seconds)?;
+            let output = match mode {
+                Mode::Check => Output::Check(output_file),
+                Mode::Watch => Output::Watch(watch::Options::new(
+                    samples.context("--samples is required")?,
+                    interval,
+                    output_directory,
+                    evidence_file,
+                )?),
+            };
+            (source, output, timeout_seconds)
         };
         Ok(Self {
-            pid: pid.map(NonZeroU32::get),
             source,
-            window_id: window_id.context("--window is required (from list-ssh-groups)")?,
-            tab_id: tab_id.context("--tab is required (from list-ssh-groups)")?,
-            timeout_seconds,
+            target: GroupTarget {
+                pid: pid.map(NonZeroU32::get),
+                window_id: window_id.context("--window is required (from list-ssh-groups)")?,
+                tab_id: tab_id.context("--tab is required (from list-ssh-groups)")?,
+                timeout_seconds,
+            },
             output,
         })
     }
 
     async fn run(self) -> Result<ExitCode> {
-        let inputs = self.source.resolve()?;
-        let output_file = match self.output {
+        let Self {
+            source,
+            target,
+            output,
+        } = self;
+        let (inputs, pid) = match source {
+            Source::File(source) => (source.resolve()?, target.pid),
+            Source::Retained => {
+                let pid = control::resolve_pid(target.pid).await?;
+                (target.retained_setup(pid).await?, Some(pid))
+            }
+            Source::Archived(inputs) => (inputs, target.pid),
+        };
+        let output_file = match output {
             Output::Check(output_file) => output_file,
-            Output::Watch(options) => return options.run(&self, &inputs).await,
+            Output::Watch(options) => return options.run(&target, &inputs, pid).await,
         };
         if let Some(path) = output_file {
             let path = std::path::absolute(path)?;
@@ -200,8 +281,8 @@ impl<'a> LiveCheck<'a> {
                 "The group Health check destination already exists"
             );
         }
-        let current = self
-            .snapshot(self.pid, None, inputs.rollout_roster.as_deref())
+        let current = target
+            .snapshot(pid, inputs.pinned_roster, inputs.rollout_roster.as_deref())
             .await?
             .report;
         let comparison = GroupComparison::new(&inputs.baseline, &current)?;
@@ -210,6 +291,43 @@ impl<'a> LiveCheck<'a> {
             report.write(dest)
         })?;
         Ok(check_exit_code(report.outcome))
+    }
+}
+
+impl GroupTarget {
+    async fn retained_setup(&self, pid: u32) -> Result<GroupCheckInputs> {
+        let request = Request::GetRetainedSshGroupHealthRolloutSetup {
+            window_id: self.window_id,
+            tab_id: self.tab_id,
+        };
+        let reply = control::call(Some(pid), &request).await?;
+        ensure!(
+            reply.ok,
+            "{}",
+            reply
+                .error
+                .as_deref()
+                .unwrap_or("Could not read the retained rollout setup")
+        );
+        let setup: RetainedSetup = serde_json::from_value(
+            reply
+                .result
+                .context("The retained rollout reply is missing its result")?,
+        )
+        .context("Reading the retained SSH group Health rollout setup")?;
+        ensure!(
+            setup.roster_token.len() == 64
+                && setup
+                    .roster_token
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit()),
+            "The retained rollout reply has an invalid roster token"
+        );
+        setup.policy.limits.validate()?;
+        let baseline = Report::from_document(setup.baseline)?;
+        let mut inputs = GroupCheckInputs::for_setup(baseline, setup.policy)?;
+        inputs.pinned_roster = Some(setup.roster_token);
+        Ok(inputs)
     }
 
     async fn snapshot(
@@ -274,6 +392,48 @@ pub(crate) async fn run(mode: Mode, prefix_pid: Option<&str>, args: &[String]) -
             let reply = Reply::from_result(Err(error));
             eprintln!("{}", serde_json::to_string(&reply).unwrap());
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_retained_setup_for_live_check_and_watch() {
+        for (mode, suffix) in [
+            (Mode::Check, &[][..]),
+            (Mode::Watch, &["--samples", "2"][..]),
+        ] {
+            let parse = |extra: &[&str]| {
+                ["--window", "2", "--tab", "9", "--retained-setup"]
+                    .into_iter()
+                    .chain(suffix.iter().copied())
+                    .chain(extra.iter().copied())
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            };
+            let args = parse(&[]);
+            let check = LiveCheck::parse(mode, Some("12"), &args).unwrap();
+            assert!(matches!(check.source, Source::Retained));
+            assert_eq!(check.target.pid, Some(12));
+            assert_eq!(
+                (check.target.window_id.get(), check.target.tab_id.get()),
+                (2, 9)
+            );
+            for extra in [
+                &["--retained-setup"][..],
+                &["--setup", "setup.json"][..],
+                &["--baseline", "before.json"][..],
+                &["--policy", "policy.json"][..],
+                &["--max-load-increase", "0.125"][..],
+            ] {
+                assert!(
+                    LiveCheck::parse(mode, None, &parse(extra)).is_err(),
+                    "{extra:?}"
+                );
+            }
         }
     }
 }
