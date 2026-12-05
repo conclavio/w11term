@@ -373,6 +373,21 @@ try {
         ($recheck.rounds.report.outcome -join ',') -cne 'exceeded,exceeded') {
         throw 'The native recheck did not preserve the recorded policy and both recalculated verdicts'
     }
+    Invoke-RolloutButton "Repeat with this policy$ellipsis" -Scroll
+    $null = Wait-Until 'the roster review shows the edited policy before starting' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'Repeat with revised policy') -and
+            ($labels -contains "Policy $dot Edited limits") -and
+            ($labels -contains "Limits $dot 1 min load 0.010")
+    }
+    Invoke-RolloutButton 'Close watch review'
+    $null = Wait-Until 'canceling the repeat restores the checked round' {
+        $combo = Find-Element 'Rechecked Health watch round' ([System.Windows.Automation.ControlType]::ComboBox)
+        if ($combo) {
+            $selection = $combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+            $selection.Count -eq 1 -and $selection[0].Current.Name -ceq "Round 2 $dot Exceeded"
+        }
+    }
     Invoke-RolloutButton 'Back to saved watch' -Scroll
     $null = Wait-Until 'the recorded After round remains selected' {
         $combo = Find-Element 'Saved Health watch round' ([System.Windows.Automation.ControlType]::ComboBox)
@@ -419,6 +434,47 @@ try {
         $after.counts.checked_shown -eq 2 -and !$after.filter.query -and
             ($after.hosts.pane_id -join ',') -ceq ($opened.members.pane_id -join ',') -and
             (@(Get-NativeTextLabels) -contains "Rollout policy $dot Fixture load policy")
+    }
+
+    $strictPolicyPath = Join-Path $State 'revised-watch-policy.json'
+    $null = & $Cli save-ssh-group-health-policy --max-load-increase 0.010 --output-file $strictPolicyPath
+    if ($LASTEXITCODE -ne 0) { throw 'Could not save a revised Health watch policy' }
+    $revisedArchive = Join-Path $State 'revised-watch-comparison.json'
+    $revised = @(& $Cli --pid $app.Id @retryArgs $nativeArchive --repeat-policy $strictPolicyPath --comparison-file $revisedArchive |
+        ForEach-Object { ConvertFrom-Json $_ })
+    if ($LASTEXITCODE -ne 2 -or ($revised.type -join ',') -cne 'sample,finished' -or
+        $revised[-1].samples_completed -ne 1 -or $revised[-1].samples_requested -ne 2) {
+        throw 'The revised CLI repeat did not breach on its first round or keep the archived schedule'
+    }
+    $revisedEvidence = [IO.File]::ReadAllText($revisedArchive) | ConvertFrom-Json
+    if ($revisedEvidence.before.watch.limits.load_increase_thousandths -ne 125 -or
+        $revisedEvidence.after.watch.policy -cne 'revised-watch-policy.json' -or
+        $revisedEvidence.after.watch.limits.load_increase_thousandths -ne 10 -or
+        $revisedEvidence.after.watch.baseline_sha256 -cne $check.baseline_sha256 -or
+        $revisedEvidence.after.watch.interval_seconds -ne 12 -or $revisedEvidence.after.watch.timeout_seconds -ne 8) {
+        throw 'The revised CLI repeat changed inputs other than its policy'
+    }
+
+    $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch','--file',$nativeArchive)
+    Invoke-RolloutButton "Check with another policy$ellipsis"
+    Invoke-RolloutButton "Open policy$ellipsis" -Scroll
+    $dialog = Wait-OwnedDialog 'Open SSH group Health policy'
+    Enter-OpenDialogPath $dialog $strictPolicyPath
+    $null = Wait-Until 'open the revised repeat policy' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'show the revised repeat policy' {
+        @(Get-NativeTextLabels) -contains "Limits from $dot revised-watch-policy.json"
+    }
+    Invoke-RolloutButton 'Check recorded rounds' -Scroll
+    Invoke-RolloutButton "Repeat with this policy$ellipsis" -Scroll
+    Invoke-RolloutButton 'Start repeated watch' -Scroll
+    $null = Wait-Until 'the Windows repeat uses the checked policy' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "Watch finished $dot 1 of 2 rounds $dot Exceeded") -and
+            ($labels -contains "Policy $dot revised-watch-policy.json")
+    }
+    Invoke-RolloutButton 'Back to host group'
+    $null = Wait-Until 'the revised repeat leaves the retained rollout policy intact' {
+        @(Get-NativeTextLabels) -contains "Rollout policy $dot Fixture load policy"
     }
 
     $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch','--file',$singleWatch)
@@ -522,9 +578,10 @@ try {
     $freshArgs = @('watch-live-ssh-group-health','--window',$owner,'--repeat-watch',$singleWatch,'--open-group')
     $groupsBeforeCli = ((Control @('list-ssh-groups')).windows | Where-Object window_id -eq $owner).groups.Count
     $previewOutput = Join-Path $State 'dry-run-comparison.json'
-    $plan = & $Cli --pid $app.Id @freshArgs --dry-run --comparison-file $previewOutput | ConvertFrom-Json
+    $plan = & $Cli --pid $app.Id @freshArgs --dry-run --repeat-policy $strictPolicyPath --comparison-file $previewOutput | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or $plan.type -cne 'group_plan' -or !$plan.launchable -or
         [IO.File]::Exists($previewOutput) -or
+        $plan.policy.name -cne 'revised-watch-policy.json' -or $plan.policy.limits.load_increase_thousandths -ne 10 -or
         $plan.hosts.Count -ne 1 -or $plan.hosts[0].endpoint -cne $eastAddress -or $plan.hosts[0].profile -cne 'East') {
         throw 'The CLI preview did not match the sampled East host to its local profile'
     }

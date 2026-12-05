@@ -2618,6 +2618,8 @@ w11term-cli check-ssh-group-health-watch .\comparison.json --side after --max-lo
 
 In Windows Diagnostics, open a saved watch or inspect either watch in a comparison. Choose **Check with another policy…**, then edit the limits or use **Open policy…** to load a policy file. **Check recorded rounds** shows the verdict, opens the first breach when one exists, and lets you inspect the other rounds. **Save recheck report…** exports the same JSON as the CLI. **Back to saved watch** restores the recorded policy and the round you were viewing.
 
+With an embedded baseline, choose **Repeat with this policy…** from the recheck result to preview a fresh watch under the checked limits. Review the archived roster in an existing group or choose profiles for a new group. The repeat keeps the original baseline, sample count, interval, and round timeout. Closing the roster review returns to the recheck result.
+
 Choose **Review rollout setup…** in a saved watch with an embedded baseline to reuse its baseline and policy directly. The review can apply the setup to an open SSH group or start a new group from local SSH profiles. Connections and roster changes require approval. **Back to saved watch** restores the selected round, including when you opened the watch from a comparison archive.
 
 Choose **Save rollout setup…** to keep a separate file, even when collection stopped before the first round. The CLI can also recover a setup from version 1 evidence when you supply the original baseline report. The report must match the archived digest.
@@ -2628,6 +2630,8 @@ w11term-cli extract-ssh-group-health-watch-setup .\older-watch.json --baseline .
 ```
 
 Use `--repeat-watch` to run the archived baseline, limits, sample count, interval, and timeout again. The checked, shown hosts must match the addresses sampled in the saved watch. For evidence without completed rounds, use the baseline's addresses. A repeat needs one pane per address and a consistent archived roster across completed rounds. Use `--baseline` with the digest-matching original report for version 1 evidence.
+
+Add `--repeat-policy PATH` to apply a saved Health policy while keeping the archived baseline, SSH roster, and timing. It works in an existing tab or with `--open-group`. A fresh-group `--dry-run` includes the policy it would use. A saved comparison shows any changed limits so the original and revised repeat can be reviewed together.
 
 In Windows, open a saved watch with an embedded baseline and choose **Repeat watch…**. Select an open SSH group. When its checked, shown addresses match the archive, choose **Start repeated watch**. If the group contains the archived hosts and the selection differs, the review previews the checkbox and filter changes. Choose **Match roster and repeat** to apply those changes and start the watch. Missing addresses and addresses with multiple candidate panes need manual review. Refresh the review if the group changes. The watch uses the archived settings while keeping the group's retained rollout baseline, and can be saved as separate evidence.
 

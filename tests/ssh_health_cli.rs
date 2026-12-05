@@ -642,6 +642,10 @@ fn group_health_watch_reserves_its_evidence_path_before_collecting() {
             "--comparison-file requires --repeat-watch",
         ),
         (
+            &["--repeat-policy", "policy.json"][..],
+            "--repeat-policy requires --repeat-watch",
+        ),
+        (
             &[
                 "--output-directory",
                 "report dir",
@@ -879,6 +883,13 @@ fn extracts_portable_setup_from_an_embedded_or_verified_legacy_watch_baseline() 
     assert_eq!(legacy_missing.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&legacy_missing.stderr).contains("original report with --baseline")
+    );
+    let missing_policy = repeat(&["watch.json", "--repeat-policy", "missing-policy.json"]);
+    assert_eq!(missing_policy.status.code(), Some(1), "{missing_policy:?}");
+    assert!(missing_policy.stdout.is_empty(), "{missing_policy:?}");
+    assert!(
+        String::from_utf8_lossy(&missing_policy.stderr)
+            .contains("Loading the revised Health watch policy")
     );
 
     for flags in [

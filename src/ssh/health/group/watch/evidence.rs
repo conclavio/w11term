@@ -198,6 +198,15 @@ impl Evidence {
 
     /// Recover the original policy and schedule for the addresses measured by this watch.
     pub fn repeat_plan(&self, baseline: Arc<Report>) -> Result<RepeatPlan> {
+        self.repeat_plan_with_policy(baseline, self.rollout_policy())
+    }
+
+    /// Use revised limits with the archived baseline, schedule, timeout and measured roster.
+    pub fn repeat_plan_with_policy(
+        &self,
+        baseline: Arc<Report>,
+        policy: NamedPolicy,
+    ) -> Result<RepeatPlan> {
         if !self
             .baseline_report
             .as_ref()
@@ -207,7 +216,7 @@ impl Evidence {
         }
         validate_snapshot_timeout(self.summary.timeout_seconds)?;
         Ok(RepeatPlan {
-            policy: self.rollout_policy().validate()?,
+            policy: policy.validate()?,
             schedule: Schedule::new(
                 self.summary.samples_requested,
                 self.summary.interval_seconds,

@@ -105,6 +105,7 @@ impl<'a> LiveCheck<'a> {
         let mut setup = None;
         let mut retained = false;
         let mut repeat_watch = None;
+        let mut repeat_policy = None;
         let mut open_group = false;
         let mut dry_run = false;
         let mut profiles = Vec::new();
@@ -176,6 +177,12 @@ impl<'a> LiveCheck<'a> {
                         "specify --repeat-watch only once"
                     );
                 }
+                "--repeat-policy" if mode == Mode::Watch => {
+                    ensure!(
+                        repeat_policy.replace(Path::new(value)).is_none(),
+                        "specify --repeat-policy only once"
+                    );
+                }
                 "--profile" if mode == Mode::Watch => profiles.push(value.clone()),
                 "--connect-timeout" if mode == Mode::Watch => {
                     ensure!(
@@ -243,6 +250,10 @@ impl<'a> LiveCheck<'a> {
             comparison_file.is_none() || repeat_watch.is_some(),
             "--comparison-file requires --repeat-watch"
         );
+        ensure!(
+            repeat_policy.is_none() || repeat_watch.is_some(),
+            "--repeat-policy requires --repeat-watch"
+        );
         let pid = pid.map(NonZeroU32::get);
         let window_id = window_id.context("--window is required (from list-ssh-groups)")?;
         let (source, output, timeout_seconds) = if let Some(archive) = repeat_watch {
@@ -253,11 +264,12 @@ impl<'a> LiveCheck<'a> {
                     && samples.is_none()
                     && interval.is_none()
                     && matches!(limits, GroupLimitInput::Inline(limits) if limits.is_empty()),
-                "--repeat-watch uses the archived policy and schedule. Choose an existing tab or --open-group and supply the original baseline if needed"
+                "--repeat-watch uses the archived policy and schedule by default. Use --repeat-policy to replace the policy. Choose an existing tab or --open-group and supply the original baseline if needed"
             );
             let repeat = watch::Repeat::load(
                 archive,
                 baseline,
+                repeat_policy,
                 output_directory,
                 evidence_file,
                 comparison_file,

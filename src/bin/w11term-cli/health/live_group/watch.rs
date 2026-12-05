@@ -19,6 +19,7 @@ use w11term::{
         group::{
             comparison::CheckReport,
             report::{Report, RolloutRoster},
+            rollout_setup::NamedPolicy,
             watch::{
                 DEFAULT_INTERVAL_SECONDS, Progress, Schedule,
                 evidence::{
@@ -40,11 +41,12 @@ pub(crate) const HELP: &str = concat!(
     "(--retained-setup | --setup FILE | --baseline FILE [--policy PATH | LIMITS]) --samples COUNT ",
     "[--interval SECONDS] [--timeout SECONDS] [--output-directory NEW_DIRECTORY] [--evidence-file PATH]\n",
     "w11term-cli [--pid PID] watch-live-ssh-group-health --window ID --tab ID ",
-    "--repeat-watch FILE [--baseline FILE] [--output-directory NEW_DIRECTORY] [--evidence-file PATH] [--comparison-file PATH]\n",
+    "--repeat-watch FILE [--baseline FILE] [--repeat-policy PATH] [--output-directory NEW_DIRECTORY] [--evidence-file PATH] [--comparison-file PATH]\n",
     "w11term-cli [--pid PID] watch-live-ssh-group-health --window ID --repeat-watch FILE --open-group ",
-    "[--baseline FILE] [--profile NAME ...] [--connect-timeout SECONDS] [--dry-run] ",
+    "[--baseline FILE] [--repeat-policy PATH] [--profile NAME ...] [--connect-timeout SECONDS] [--dry-run] ",
     "[--output-directory NEW_DIRECTORY] [--evidence-file PATH] [--comparison-file PATH]\n",
-    "Repeat a saved watch with its archived settings. For a version 1 archive, provide the original baseline report.\n",
+    "Repeat a saved watch with its archived settings. --repeat-policy replaces the policy. ",
+    "For a version 1 archive, provide the original baseline report.\n",
     "Take 2 to 60 snapshots, waiting 5 seconds by default after each round. ",
     "Stop at the first breach.\n",
     "LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N.\n",
@@ -84,6 +86,7 @@ impl<'a> Repeat<'a> {
     pub(super) fn load(
         archive: &Path,
         original_baseline: Option<&Path>,
+        repeat_policy: Option<&Path>,
         directory: Option<&'a Path>,
         evidence_file: Option<&'a Path>,
         comparison_file: Option<&'a Path>,
@@ -92,13 +95,20 @@ impl<'a> Repeat<'a> {
             WatchDocument::load(archive).context("Loading the archived SSH group Health watch")?;
         let evidence = original.evidence();
         let baseline = super::super::watch_evidence::load_baseline(evidence, original_baseline)?;
+        let plan = match repeat_policy {
+            Some(path) => evidence.repeat_plan_with_policy(
+                baseline,
+                NamedPolicy::load(path).context("Loading the revised Health watch policy")?,
+            )?,
+            None => evidence.repeat_plan(baseline)?,
+        };
         let RepeatPlan {
             baseline,
             policy,
             schedule,
             timeout_seconds,
             roster,
-        } = evidence.repeat_plan(baseline)?;
+        } = plan;
         Ok(Self {
             inputs: GroupCheckInputs::with_policy(baseline, policy, Some(roster.digest()?)),
             options: Options {

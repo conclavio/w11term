@@ -112,6 +112,14 @@ impl Review {
         }
     }
 
+    pub(super) fn checked_policy(&self) -> Option<&NamedPolicy> {
+        self.result.as_ref().map(|result| &result.policy)
+    }
+
+    pub(super) fn set_repeat_error(&mut self, error: String) {
+        self.error = Some(error);
+    }
+
     fn candidate(&self) -> anyhow::Result<NamedPolicy> {
         let limits = self.draft.limits()?;
         let name = if self.loaded_policy.limits == limits {
@@ -147,6 +155,7 @@ impl Review {
         source: &str,
         visit: &Arc<()>,
         export_idle: bool,
+        can_repeat: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let click = |action: fn() -> Action| {
@@ -159,6 +168,7 @@ impl Review {
             .content("Back to saved watch");
         let body = if let Some(result) = &self.result {
             let expected = visit.clone();
+            let repeat_visit = visit.clone();
             let rounds = result
                 .selected
                 .as_ref()
@@ -201,6 +211,20 @@ impl Review {
                             .on_click(click(|| Action::Export))
                             .content("Save recheck report…"),
                     )),
+                if can_repeat {
+                    Button::new()
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .is_enabled(export_idle)
+                        .on_click(ctx.callback(move |_| {
+                            repeat::message(&repeat_visit, repeat::Action::OpenWithCheckedPolicy)
+                        }))
+                        .content("Repeat with this policy…")
+                } else {
+                    View::empty()
+                },
+                self.error
+                    .as_ref()
+                    .map_or_else(View::empty, |error| caption(&safe_text(error)).into()),
                 rounds,
             ))
         } else {
@@ -275,6 +299,9 @@ impl TerminalApp {
         let Some(watch) = self.saved_watch_mut(visit) else {
             return;
         };
+        if matches!(watch.repeat_review, Some(Ok(_))) {
+            return;
+        }
         match action {
             Action::Open if export_idle && watch.policy_review.is_none() => {
                 watch.policy_review = Some(Review::new(watch.document.evidence().rollout_policy()));
@@ -302,6 +329,7 @@ impl TerminalApp {
             }
             Action::ChangeLimits if idle => {
                 review.result = None;
+                review.error = None;
                 return;
             }
             Action::Round(index) => {

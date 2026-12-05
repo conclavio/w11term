@@ -173,10 +173,27 @@ impl Watch {
         export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        if let Some(review) = &self.policy_review {
-            return review.view(source, visit, export_idle, ctx);
-        }
         let evidence = self.document.evidence();
+        if let Some(recheck) = &self.policy_review {
+            if let Some(Ok(repeat)) = &self.repeat_review {
+                return StackPanel::new().spacing(8.0).children((
+                    TextBlock::new()
+                        .text("Repeat with revised policy")
+                        .font_size(24.0),
+                    caption(&safe_text(source)),
+                    caption(&format!("Policy · {}", safe_text(&repeat.policy().name))),
+                    caption(&format!("Limits · {}", repeat.policy().limits_caption())),
+                    repeat.view(visit, export_idle, ctx),
+                ));
+            }
+            return recheck.view(
+                source,
+                visit,
+                export_idle,
+                evidence.baseline_report().is_some(),
+                ctx,
+            );
+        }
         let summary = &evidence.summary;
         let state = summary.status.label();
         let round = match &self.selected {
