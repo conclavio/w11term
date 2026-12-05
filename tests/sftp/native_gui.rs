@@ -3599,12 +3599,20 @@ async fn native_control_opens_and_checks_retained_ssh_rollout_setup() {
     };
     for (pane, name) in [(1, "West"), (2, "East")] {
         let accepted = Arc::new(AtomicUsize::new(0));
+        let connections = if name == "East" { 3 } else { 1 };
         let (Source::Ssh(ssh), root, _, server) =
-            fixture_counting_accepts(false, 1, accepted.clone()).await
+            fixture_counting_accepts(false, connections, accepted.clone()).await
         else {
             unreachable!()
         };
         fs::write(root.path().join("health-mode"), b"sample").unwrap();
+        if name == "East" {
+            fs::write(
+                state.path().join("East-gate"),
+                root.path().join("hold-shell-request").to_str().unwrap(),
+            )
+            .unwrap();
+        }
         let trace = root.path().join("health-trace");
         fs::write(&trace, b"").unwrap();
         fs::write(
@@ -3623,7 +3631,7 @@ async fn native_control_opens_and_checks_retained_ssh_rollout_setup() {
         let endpoint = w11term::diagnostic_text::ssh_endpoint(&ssh.user, &ssh.host, ssh.port);
         hosts.push(Host::new(pane, name, Some(name), &endpoint, Ok(&reading)));
         profiles.insert(name.into(), serde_json::to_value(ssh).unwrap());
-        peers.push((root, accepted, server));
+        peers.push((root, accepted, server, connections));
     }
     profiles.insert("West backup".into(), profiles["West"].clone());
     fs::write(
@@ -3649,8 +3657,9 @@ async fn native_control_opens_and_checks_retained_ssh_rollout_setup() {
     )
     .unwrap();
     drive_gui("ssh-group-rollout-cli-open-ui.ps1", state.path());
-    for ((root, accepted, server), expected_probes) in peers.into_iter().zip([12, 20]) {
-        assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    for ((root, accepted, server, connections), expected_probes) in peers.into_iter().zip([12, 24])
+    {
+        assert_eq!(accepted.load(Ordering::Relaxed), connections);
         assert_eq!(
             fs::read_to_string(root.path().join("health-trace"))
                 .unwrap()
@@ -3658,7 +3667,7 @@ async fn native_control_opens_and_checks_retained_ssh_rollout_setup() {
                 .filter(|line| line.starts_with("probe "))
                 .count(),
             expected_probes,
-            "the check and each completed round take two readings per included host. The scoped watch and its repeat only read East."
+            "only completed rounds send two readings per included host. The scoped repeats only read East, and the canceled queued watch sends no probes."
         );
         server.abort();
     }

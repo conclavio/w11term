@@ -22,6 +22,13 @@ function Invoke-RolloutButton([string]$Name) {
     Invoke-Button $target
 }
 
+function Open-WatchProfileReview([string]$WindowId, [string]$Archive) {
+    $null = Control @('open-diagnostic','--window',$WindowId,'--kind','group-health-watch','--file',$Archive)
+    $ellipsis = [char]0x2026
+    Invoke-RolloutButton "Repeat watch$ellipsis"
+    Invoke-RolloutButton "Open new watch group$ellipsis"
+}
+
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
@@ -333,9 +340,87 @@ try {
         $after.hosts.Count -eq 2 -and $checked.Count -eq 1 -and $checked[0].address -ceq $eastAddress -and
             !$after.filter.query -and (@(Get-NativeTextLabels) -contains "Rollout policy $dot Fixture load policy")
     }
+
+    Close-FixtureApp $app
+    $app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -PassThru `
+        -RedirectStandardError (Join-Path $State 'reopened-gui.log')
+    $window = Wait-InputWindow
+    $null = Wait-Until 'the restarted control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $demo = (Control @('list')).sessions | Where-Object active
+    $owner = "$($demo.window_id)"
+    $gate = [IO.File]::ReadAllText((Join-Path $State 'East-gate'))
+    $eastTrace = [IO.File]::ReadAllText((Join-Path $State 'East-trace'))
+    $beforeLaunch = [IO.File]::ReadAllText($eastTrace)
+    Open-WatchProfileReview $owner $singleWatch
+    $null = Wait-Until 'only the East profile is offered for the archived roster' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'Review local SSH profiles for 1 watch host.') -and
+            ($labels -contains "$eastAddress $dot East")
+    }
+
+    $changed = $originalCatalog | ConvertFrom-Json
+    $changed.profiles.East | Add-Member -NotePropertyName host_key_alias -NotePropertyValue 'changed-after-review' -Force
+    [IO.File]::WriteAllText($profiles, ($changed | ConvertTo-Json -Depth 20))
+    Invoke-RolloutButton 'Open group and repeat'
+    $null = Wait-Until 'the changed profile invalidates the watch launch' {
+        @(Get-NativeTextLabels) -like '*Matching SSH profiles changed*'
+    }
+    if (((Control @('list-ssh-groups')).windows | Where-Object window_id -eq $owner).groups.Count -ne 0 -or
+        @((Control @('list')).sessions).Count -ne 1) {
+        throw 'A stale profile review opened a group or an SSH session'
+    }
+    [IO.File]::WriteAllText($profiles, $originalCatalog)
+    Invoke-RolloutButton 'Refresh local profiles'
+
+    [IO.File]::WriteAllBytes($gate, @())
+    Invoke-RolloutButton 'Open group and repeat'
+    $null = Wait-Until 'the queued watch waits on the SSH shell' {
+        @(Get-NativeTextLabels) -contains 'Waiting for SSH connections before starting the archived Health watch.'
+    }
+    $canceled = ((Control @('list-ssh-groups')).windows | Where-Object window_id -eq $owner).groups
+    $cancelScope = @('--window',$owner,'--tab',"$($canceled.tab_id)")
+    $canceledRoster = (Control (@('get-ssh-group-roster') + $cancelScope)).roster
+    if ($canceledRoster.hosts.Count -ne 1 -or $canceledRoster.hosts[0].address -cne $eastAddress) {
+        throw 'Opening the archived watch group included a host that the watch did not sample'
+    }
+    Invoke-RolloutButton 'Cancel queued watch'
+    [IO.File]::Delete($gate)
+    $null = Control @('wait-ssh-connected','--pane',"$($canceledRoster.hosts[0].pane_id)",'--timeout','15')
+    if ([IO.File]::ReadAllText($eastTrace) -cne $beforeLaunch) {
+        throw 'The canceled queued watch sent probes'
+    }
+
+    [IO.File]::WriteAllBytes($gate, @())
+    Open-WatchProfileReview $owner $singleWatch
+    Invoke-RolloutButton 'Open group and repeat'
+    $null = Wait-Until 'the fresh group waits before opening Health channels' {
+        @(Get-NativeTextLabels) -contains 'Waiting for SSH connections before starting the archived Health watch.'
+    }
+    $running = ((Control @('list-ssh-groups')).windows | Where-Object window_id -eq $owner).groups |
+        Where-Object tab_id -ne $canceled.tab_id
+    if (!$running -or [IO.File]::ReadAllText($eastTrace) -cne $beforeLaunch) {
+        throw 'The archived watch sampled before its SSH connection was ready'
+    }
+    $null = Control @('focus-pane','--pane',"$($demo.id)")
+    [IO.File]::Delete($gate)
+    $initialProbes = [regex]::Matches($beforeLaunch, '(?m)^probe ').Count
+    $null = Wait-Until 'both rounds run while the demo pane remains active' {
+        [regex]::Matches([IO.File]::ReadAllText($eastTrace), '(?m)^probe ').Count -eq ($initialProbes + 4)
+    }
+    if (((Control @('list')).sessions | Where-Object active).id -ne $demo.id) {
+        throw 'The queued watch stole the active tab when the SSH connection became ready'
+    }
+    $groupTab = Wait-Until 'the restarted watch group tab' {
+        Find-Element $running.label ([System.Windows.Automation.ControlType]::TabItem)
+    }
+    $groupTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $null = Wait-Until 'the restarted watch finishes against the archived baseline' {
+        @(Get-NativeTextLabels) -contains "Watch finished $dot 2 of 2 rounds $dot Inconclusive"
+    }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally {
+    if ($gate -and [IO.File]::Exists($gate)) { [IO.File]::Delete($gate) }
     if ($watch) { Close-FixtureApp $watch }
     Close-FixtureApp $app
 }
