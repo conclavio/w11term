@@ -38,10 +38,29 @@ impl Review {
             .map(|(_, name)| safe_text(name))
             .collect::<Vec<_>>();
         let picking = visit.clone();
+        let selection_changes = self
+            .scope
+            .as_ref()
+            .and_then(|scope| scope.as_ref().ok())
+            .and_then(ReviewedRolloutGroup::selection_changes);
         let status = match &self.scope {
             Some(Ok(scope)) if selected.is_some() => {
                 let count = scope.host_count();
-                let confirmed = if count == 1 {
+                let confirmed = if let Some((checked, unchecked, clears_filter)) = selection_changes
+                {
+                    let noun = if count == 1 { "host" } else { "hosts" };
+                    let mut changes = vec![format!("Select {count} setup {noun}")];
+                    if checked > 0 {
+                        changes.push(format!("Check {checked}"));
+                    }
+                    if unchecked > 0 {
+                        changes.push(format!("Uncheck {unchecked}"));
+                    }
+                    if clears_filter {
+                        changes.push("Clear roster filters".into());
+                    }
+                    format!("{}.", changes.join(" · "))
+                } else if count == 1 {
                     "1 checked SSH address matches the setup.".into()
                 } else {
                     format!("{count} checked SSH addresses match the setup.")
@@ -84,7 +103,11 @@ impl Review {
                             selected.is_some() && self.scope.as_ref().is_some_and(Result::is_ok),
                         )
                         .on_click(callback(visit, ReviewAction::Apply, ctx))
-                        .content("Apply rollout setup"),
+                        .content(if selection_changes.is_some() {
+                            "Match roster and apply setup"
+                        } else {
+                            "Apply rollout setup"
+                        }),
                 )),
         ))
     }

@@ -762,6 +762,47 @@ try {
             (Find-Element $restoredLabel $text) -and (Find-Element $rolloutPolicyLabel $text)
     }
     [IO.File]::Move($movedCliSetup, $cliSetupPath)
+
+    Click 'Deselect shown'
+    $null = Wait-Until 'the previously shown rollout hosts are unchecked' {
+        $hosts = (Control (@('get-ssh-group-roster') + $scope)).roster.hosts
+        @($hosts | Where-Object { $_.shown -and $_.checked }).Count -eq 0
+    }
+    $hostFilter = Wait-Until 'the group roster filter is editable' { Find-Element 'Host filter' $edit -Visible }
+    $hostFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Witness')
+    $null = Wait-Until 'the roster filter shows only Witness' {
+        $shown = (Control (@('get-ssh-group-roster') + $scope)).roster.hosts | Where-Object shown
+        ($shown.pane_id -join ',') -eq "$witnessPane"
+    }
+    $witnessRow = (Control (@('get-ssh-group-roster') + $scope)).roster.hosts |
+        Where-Object pane_id -eq $witnessPane
+    if (!$witnessRow.checked) { Click 'Select shown' }
+    $null = Wait-Until 'the unrelated Witness is the only checked host before matching the setup' {
+        $checked = (Control (@('get-ssh-group-roster') + $scope)).roster.hosts | Where-Object checked
+        ($checked.pane_id -join ',') -eq "$witnessPane"
+    }
+    $null = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)",
+        '--kind', 'group-health-rollout-setup', '--file', $cliSetupPath)
+    Click $reviewRollout
+    $null = Wait-Until 'the setup review previews checking, unchecking, and revealing matching panes' {
+        $labels = @(Get-NativeTextLabels)
+        (Find-Element 'Match roster and apply setup' $button).Current.IsEnabled -and
+            (@($labels -like "Select 3 setup hosts $dot Check 3 $dot Uncheck 1 $dot Clear roster filters*").Count -eq 1)
+    }
+    $stillChecked = (Control (@('get-ssh-group-roster') + $scope)).roster.hosts | Where-Object checked
+    if (($stillChecked.pane_id -join ',') -ne "$witnessPane") {
+        throw 'Previewing the setup changed the checked roster before approval'
+    }
+    Click 'Match roster and apply setup'
+    $null = Wait-Until 'applying checks exactly the setup hosts and reveals them in the roster' {
+        $afterMatch = (Control (@('get-ssh-group-roster') + $scope)).roster.hosts
+        $checked = @($afterMatch | Where-Object checked)
+        $filterAfter = Find-Element 'Host filter' $edit -Visible
+        ($checked.Count -eq 3) -and (@($checked | Where-Object shown).Count -eq 3) -and
+            @($checked | Where-Object pane_id -eq $witnessPane).Count -eq 0 -and
+            $filterAfter -and !$filterAfter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -and
+            (Find-Element $restoredLabel $text) -and (Find-Element $rolloutPolicyLabel $text)
+    }
     $null = Control @('focus-pane', '--pane', "$witnessPane")
     if ([IO.File]::ReadAllText($trace) -cne $westBeforeReject -or
         [IO.File]::ReadAllText($eastTrace) -cne $eastBeforeReject -or

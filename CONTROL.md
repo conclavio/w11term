@@ -2532,6 +2532,8 @@ Use **Diagnostics → Open saved diagnostic…** to review the setup's baseline 
 
 When an SSH group tab is open in the same window, choose **Use in SSH group…** in the setup viewer. The roster review identifies addresses missing from the checked, shown roster and any extra checked addresses. With an exact match, **Apply rollout setup** opens the selected group and retains the reviewed baseline and policy. **Refresh roster review** checks the current selection again if the group changes. Fresh probes start when you choose **Check against rollout baseline…**.
 
+If every saved address has one matching pane in the group's roster, **Match roster and apply setup** can check the setup's hosts and uncheck the others. The review shows the changes and tells you if roster filters need clearing to reveal all matching panes. If several panes share a required address, choose one in the roster before applying the setup.
+
 ```powershell
 w11term --open-group-health-rollout-setup .\rollout.json
 w11term-cli --pid 12345 open-diagnostic --window 1 --kind group-health-rollout-setup --file .\rollout.json

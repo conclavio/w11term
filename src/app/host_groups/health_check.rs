@@ -40,11 +40,32 @@ pub(in crate::app) struct ReviewedRolloutGroup {
     revision: u64,
     roster: BTreeMap<u64, String>,
     pub(in crate::app) replacing: bool,
+    selection: Option<Box<RolloutSelection>>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct RolloutSelection {
+    before: BTreeSet<u64>,
+    cleared_filter: Option<(String, RosterStatus)>,
 }
 
 impl ReviewedRolloutGroup {
     pub(in crate::app) fn host_count(&self) -> usize {
         self.roster.len()
+    }
+
+    pub(in crate::app) fn selection_changes(&self) -> Option<(usize, usize, bool)> {
+        let change = self.selection.as_ref()?;
+        let kept = self
+            .roster
+            .keys()
+            .filter(|pane| change.before.contains(pane))
+            .count();
+        Some((
+            self.roster.len() - kept,
+            change.before.len() - kept,
+            change.cleared_filter.is_some(),
+        ))
     }
 }
 
@@ -131,6 +152,35 @@ fn selected_hosts<'a>(
         .collect();
     page.sort_shown(&mut shown);
     Ok(shown)
+}
+
+fn rollout_match_error(
+    differences: Result<report::RolloutAddressDifferences>,
+    matches: &report::RolloutPaneMatches,
+) -> anyhow::Error {
+    let mut issues = Vec::new();
+    let mut describe = |label: &str, addresses: &[String]| {
+        if addresses.is_empty() {
+            return;
+        }
+        let shown = addresses
+            .iter()
+            .take(4)
+            .map(|address| w11term::diagnostic_text::safe_text(address))
+            .collect::<Vec<_>>()
+            .join(", ");
+        issues.push(match addresses.len().saturating_sub(4) {
+            0 => format!("{label} · {shown}"),
+            remaining => format!("{label} · {shown} · {remaining} more"),
+        });
+    };
+    if let Ok(difference) = &differences {
+        describe("Missing from checked roster", &difference.missing);
+        describe("Extra checked addresses", &difference.extra);
+    }
+    describe("Unavailable in this SSH group", &matches.unavailable);
+    describe("Choose one pane for these addresses", &matches.ambiguous);
+    anyhow::anyhow!("{}", issues.join("\n"))
 }
 
 impl Check {
@@ -872,7 +922,11 @@ impl TerminalApp {
             .collect()
     }
 
-    fn rollout_group_scope(&self, id: TabId) -> Result<ReviewedRolloutGroup> {
+    pub(in crate::app) fn review_rollout_group(
+        &self,
+        id: TabId,
+        report: &report::Report,
+    ) -> Result<ReviewedRolloutGroup> {
         let Some(Page::HostGroup(page)) = self.tabs.get(id).map(|tab| &tab.page) else {
             anyhow::bail!("This SSH group is no longer open.");
         };
@@ -882,52 +936,49 @@ impl TerminalApp {
             "Return to this group's roster and let any pending restore finish before using the setup."
         );
         let targets = self.host_group_targets();
-        let roster = selected_hosts(page, &targets, None)
-            .map_err(|_| {
-                anyhow::anyhow!("Check and show the setup's SSH hosts in the group roster.")
-            })?
-            .into_iter()
+        let shown = page
+            .shown(&targets)
+            .map(|target| target.pane)
+            .collect::<BTreeSet<_>>();
+        let roster: BTreeMap<_, _> = page
+            .scoped_targets(&targets)
+            .filter(|target| shown.contains(&target.pane) && page.selected.contains(&target.pane))
             .map(|target| (target.pane, target.names.address().to_owned()))
             .collect();
-        Ok(ReviewedRolloutGroup {
+        let mut scope = ReviewedRolloutGroup {
             id,
             revision: state.revision,
             roster,
             replacing: state.rollout_baseline.is_some(),
-        })
-    }
-
-    pub(in crate::app) fn review_rollout_group(
-        &self,
-        id: TabId,
-        report: &report::Report,
-    ) -> Result<ReviewedRolloutGroup> {
-        let scope = self.rollout_group_scope(id)?;
-        let differences =
-            report.rollout_address_differences(scope.roster.values().map(String::as_str))?;
-        let describe = |label: &str, addresses: &[String]| {
-            let shown = addresses
-                .iter()
-                .take(4)
-                .map(|address| w11term::diagnostic_text::safe_text(address))
-                .collect::<Vec<_>>()
-                .join(", ");
-            match addresses.len().saturating_sub(4) {
-                0 => format!("{label} · {shown}"),
-                remaining => format!("{label} · {shown} · {remaining} more"),
-            }
+            selection: None,
         };
-        let mut issues = Vec::new();
-        if !differences.missing.is_empty() {
-            issues.push(describe(
-                "Missing from checked roster",
-                &differences.missing,
-            ));
+
+        let differences =
+            report.rollout_address_differences(scope.roster.values().map(String::as_str));
+        if differences
+            .as_ref()
+            .is_ok_and(|difference| difference.missing.is_empty() && difference.extra.is_empty())
+        {
+            return Ok(scope);
         }
-        if !differences.extra.is_empty() {
-            issues.push(describe("Extra checked addresses", &differences.extra));
+
+        let matched = report.rollout_pane_matches(
+            page.scoped_targets(&targets)
+                .map(|target| (target.pane, target.names.address())),
+        )?;
+        if !matched.unavailable.is_empty() || !matched.ambiguous.is_empty() {
+            return Err(rollout_match_error(differences, &matched));
         }
-        anyhow::ensure!(issues.is_empty(), "{}", issues.join("\n"));
+        let cleared_filter = matched
+            .panes
+            .keys()
+            .any(|pane| !shown.contains(pane))
+            .then(|| (page.filter.query().to_owned(), page.filter.status()));
+        scope.roster = matched.panes;
+        scope.selection = Some(Box::new(RolloutSelection {
+            before: page.selected.clone(),
+            cleared_filter,
+        }));
         Ok(scope)
     }
 
@@ -938,16 +989,28 @@ impl TerminalApp {
         policy: NamedPolicy,
         ctx: &ComponentContext<Self>,
     ) -> Result<()> {
-        let current = self.rollout_group_scope(reviewed.id)?;
-        anyhow::ensure!(
-            current == *reviewed,
-            "The checked roster or retained baseline changed. Review the group again."
-        );
+        let changed = "The checked roster or retained baseline changed. Review the group again.";
+        let current = self
+            .review_rollout_group(reviewed.id, &report)
+            .context(changed)?;
+        anyhow::ensure!(current == *reviewed, "{changed}");
+        let selection = current.selection.as_ref().map(|selection| {
+            (
+                current.roster.keys().copied().collect(),
+                selection.cleared_filter.is_some(),
+            )
+        });
         let baseline =
             RolloutBaseline::restore(current.revision + 1, report, current.roster, Some(policy))?;
         let group = self
             .host_group_by_id_mut(reviewed.id)
             .context("This SSH group is no longer open.")?;
+        if let Some((checked, clear_filter)) = selection {
+            group.selected = checked;
+            if clear_filter {
+                group.filter.clear();
+            }
+        }
         group.health_check.install_rollout(baseline);
         self.tabs.select(reviewed.id);
         self.close_health();
