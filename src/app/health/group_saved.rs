@@ -14,6 +14,7 @@ mod verdict;
 use verdict::Verdict;
 mod verdict_pair;
 use verdict_pair::VerdictPair;
+mod rollout;
 mod watch;
 use watch::Watch;
 mod watch_pair;
@@ -59,6 +60,7 @@ pub enum Loaded {
         path: PathBuf,
         baseline: Arc<Report>,
         policy: NamedPolicy,
+        review: Option<rollout::Review>,
     },
     Comparison {
         paths: [PathBuf; 2],
@@ -84,6 +86,7 @@ pub enum Loaded {
 
 pub enum Action {
     Loaded(Arc<()>, Result<Option<Loaded>, String>),
+    RolloutReview(Arc<()>, rollout::ReviewAction),
     Filter(Arc<()>, usize),
     ChangesOnly(Arc<()>, bool),
     WatchRound(Arc<()>, usize),
@@ -124,6 +127,7 @@ impl Input {
                     path,
                     baseline: Arc::new(baseline),
                     policy,
+                    review: None,
                 })
             }
             Self::Pair(paths) => {
@@ -183,7 +187,8 @@ impl State {
         }
     }
 
-    pub(super) fn view(&self, export_busy: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
+        let export_busy = app.export.pending.is_some();
         let mut actions = None;
         let mut back = None;
         let mut body_key = "body";
@@ -207,18 +212,41 @@ impl State {
                     path,
                     baseline,
                     policy,
-                } => StackPanel::new().spacing(12.0).children((
-                    caption(&safe_text(&path.to_string_lossy())),
-                    caption(&format!(
-                        "Baseline · {} · {} of {} hosts sampled",
-                        baseline.caption(),
-                        baseline.sampled_hosts(),
-                        baseline.hosts().len()
-                    )),
-                    caption(&format!("Policy · {}", policy.name)),
-                    caption(&format!("Limits · {}", policy.limits_caption())),
-                    report_rows(baseline),
-                )),
+                    review,
+                } => {
+                    if let Some(review) = review {
+                        body_key = "rollout-review";
+                        back = Some((
+                            "Back to saved rollout setup",
+                            rollout::callback(visit, rollout::ReviewAction::Back, ctx),
+                        ));
+                        review.view(app, visit, policy, ctx)
+                    } else {
+                        if !app.saved_rollout_groups().is_empty() {
+                            actions = Some(
+                                Button::new()
+                                    .on_click(rollout::callback(
+                                        visit,
+                                        rollout::ReviewAction::Open,
+                                        ctx,
+                                    ))
+                                    .content("Use in SSH group…"),
+                            );
+                        }
+                        StackPanel::new().spacing(12.0).children((
+                            caption(&safe_text(&path.to_string_lossy())),
+                            caption(&format!(
+                                "Baseline · {} · {} of {} hosts sampled",
+                                baseline.caption(),
+                                baseline.sampled_hosts(),
+                                baseline.hosts().len()
+                            )),
+                            caption(&format!("Policy · {}", policy.name)),
+                            caption(&format!("Limits · {}", policy.limits_caption())),
+                            report_rows(baseline),
+                        ))
+                    }
+                }
                 Loaded::Check { path, verdict } => StackPanel::new().spacing(12.0).children((
                     caption(&safe_text(&path.to_string_lossy())),
                     verdict.view(visit, ctx),
@@ -385,6 +413,10 @@ impl TerminalApp {
     pub(super) fn group_saved_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         let (ticket, result) = match action {
             Action::Loaded(ticket, result) => (ticket, result),
+            Action::RolloutReview(visit, action) => {
+                self.review_saved_rollout(&visit, action, ctx);
+                return;
+            }
             Action::Filter(expected, index) => {
                 if let Some(watch) = self.saved_watch_mut(&expected) {
                     watch.filter(index);

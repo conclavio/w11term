@@ -116,7 +116,7 @@ impl ViewState {
         let export_idle = app.export.pending.is_none();
         let session = app.triage_session();
         if let Self::GroupHealth(state) = self {
-            return state.view(!export_idle, ctx);
+            return state.view(app, ctx);
         }
         if let Self::Handles(state) = self {
             return state.view(export_idle, ctx);

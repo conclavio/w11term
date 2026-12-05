@@ -1,6 +1,6 @@
 use super::{super::saved::read_bounded, Reading};
 use crate::{
-    diagnostic_text::{bytes, safe_text},
+    diagnostic_text::{bytes, safe_text, ssh_endpoint},
     ssh::Endpoint,
 };
 use anyhow::{Context, Result, ensure};
@@ -36,6 +36,11 @@ pub struct Report {
     pub(super) completed_at: String,
     sort: Sort,
     pub(super) hosts: Vec<Host>,
+}
+
+pub struct RolloutAddressDifferences {
+    pub missing: Vec<String>,
+    pub extra: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -129,6 +134,20 @@ impl Report {
 
     pub fn rollout_roster_digest(&self) -> Result<String> {
         rollout_roster_digest(&self.rollout_endpoints()?)
+    }
+
+    pub fn rollout_address_differences<'a>(
+        &self,
+        addresses: impl IntoIterator<Item = &'a str>,
+    ) -> Result<RolloutAddressDifferences> {
+        let saved = self.rollout_endpoints()?;
+        let selected = selected_rollout_endpoints(addresses)?;
+        let display =
+            |endpoint: &Endpoint| ssh_endpoint(&endpoint.user, &endpoint.host, endpoint.port);
+        Ok(RolloutAddressDifferences {
+            missing: saved.difference(&selected).map(display).collect(),
+            extra: selected.difference(&saved).map(display).collect(),
+        })
     }
 
     pub(super) fn rollout_endpoints(&self) -> Result<BTreeSet<Endpoint>> {
@@ -336,6 +355,11 @@ mod tests {
         );
         let roster = ["root@[2001:0db8:0::1]:2222", "dev@web.example:22"];
         assert_eq!(report.match_rollout_roster(roster).unwrap(), 1);
+        let difference = report
+            .rollout_address_differences([roster[0], "ops@New.Example:2222"])
+            .unwrap();
+        assert_eq!(difference.missing, ["dev@web.example:22"]);
+        assert_eq!(difference.extra, ["ops@new.example:2222"]);
         assert!(
             report
                 .match_rollout_roster([roster[0], "Dev@web.example:22"])

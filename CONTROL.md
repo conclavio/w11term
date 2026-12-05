@@ -2530,6 +2530,8 @@ With a policy selected, choose **Rollout baseline → Save rollout setup…** to
 
 Use **Diagnostics → Open saved diagnostic…** to review the setup's baseline readings, sampled host count, and policy limits before connecting. Setups opened or saved in Windows appear in Recent Diagnostics and can be pinned there.
 
+When an SSH group tab is open in the same window, choose **Use in SSH group…** in the setup viewer. The roster review identifies addresses missing from the checked, shown roster and any extra checked addresses. With an exact match, **Apply rollout setup** opens the selected group and retains the reviewed baseline and policy. **Refresh roster review** checks the current selection again if the group changes. Fresh probes start when you choose **Check against rollout baseline…**.
+
 ```powershell
 w11term --open-group-health-rollout-setup .\rollout.json
 w11term-cli --pid 12345 open-diagnostic --window 1 --kind group-health-rollout-setup --file .\rollout.json

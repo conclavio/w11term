@@ -734,6 +734,40 @@ try {
     $eastBeforeReject = [IO.File]::ReadAllText($eastTrace)
     $westBeforeReject = [IO.File]::ReadAllText($trace)
     $southBeforeReject = [IO.File]::ReadAllText($southTrace)
+    $reviewRollout = "Use in SSH group$ellipsis"
+    $null = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)",
+        '--kind', 'group-health-rollout-setup', '--file', $wrongSetupPath)
+    Click $reviewRollout
+    $null = Wait-Until 'review explains the missing and extra addresses before installing the setup' {
+        $labels = @(Get-NativeTextLabels)
+        $apply = Find-Element 'Apply rollout setup' $button
+        $apply -and !$apply.Current.IsEnabled -and
+            (@($labels -like '*Missing from checked roster*test@retired.invalid:22*').Count -eq 1) -and
+            (@($labels -like "*Extra checked addresses*$southEndpoint*").Count -eq 1)
+    }
+    Click 'Back to saved rollout setup'
+    $null = Wait-Until 'Back leaves the saved setup available for review' { Find-Element $reviewRollout $button }
+    $null = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)",
+        '--kind', 'group-health-rollout-setup', '--file', $cliSetupPath)
+    Click $reviewRollout
+    $null = Wait-Until 'the live group has the exact setup addresses and can apply it' {
+        (Find-Element '3 checked SSH addresses match the setup.' $text) -and
+            (Find-Element 'Apply rollout setup' $button).Current.IsEnabled
+    }
+    $movedCliSetup = Join-Path $State 'moved CLI rollout setup.json'
+    [IO.File]::Move($cliSetupPath, $movedCliSetup)
+    Click 'Apply rollout setup'
+    $null = Wait-Until 'applying the reviewed setup returns to the group with the baseline and policy' {
+        (Find-Element 'Host filter' $edit -Visible) -and
+            (Find-Element $restoredLabel $text) -and (Find-Element $rolloutPolicyLabel $text)
+    }
+    [IO.File]::Move($movedCliSetup, $cliSetupPath)
+    $null = Control @('focus-pane', '--pane', "$witnessPane")
+    if ([IO.File]::ReadAllText($trace) -cne $westBeforeReject -or
+        [IO.File]::ReadAllText($eastTrace) -cne $eastBeforeReject -or
+        [IO.File]::ReadAllText($southTrace) -cne $southBeforeReject) {
+        throw 'Reviewing and applying the setup started SSH Health probes'
+    }
     $guardOutput = Join-Path $State 'rejected-rollout-check.json'
     $guardError = Join-Path $State 'rejected-rollout-check.err'
     $guardArgs = @('--pid', "$($app.Id)", 'check-live-ssh-group-health') + $scope +

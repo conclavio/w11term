@@ -33,12 +33,12 @@ impl Baseline {
             .iter()
             .filter(|row| row.reading.as_ref().is_some_and(Result::is_ok))
             .count();
-        Self::new(revision, report, roster, sampled, None)
+        Self::new(revision, Arc::new(report), roster, sampled, None)
     }
 
     pub(super) fn restore(
         revision: u64,
-        report: report::Report,
+        report: Arc<report::Report>,
         roster: BTreeMap<u64, String>,
         policy: Option<NamedPolicy>,
     ) -> anyhow::Result<Self> {
@@ -48,14 +48,14 @@ impl Baseline {
 
     fn new(
         revision: u64,
-        report: report::Report,
+        report: Arc<report::Report>,
         roster: BTreeMap<u64, String>,
         sampled: usize,
         policy: Option<NamedPolicy>,
     ) -> Self {
         Self {
             revision,
-            report: Arc::new(report),
+            report,
             roster,
             sampled,
             policy,

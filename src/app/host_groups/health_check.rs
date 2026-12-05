@@ -34,6 +34,20 @@ pub(super) struct State {
     rollout_restore_error: Option<String>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(in crate::app) struct ReviewedRolloutGroup {
+    id: TabId,
+    revision: u64,
+    roster: BTreeMap<u64, String>,
+    pub(in crate::app) replacing: bool,
+}
+
+impl ReviewedRolloutGroup {
+    pub(in crate::app) fn host_count(&self) -> usize {
+        self.roster.len()
+    }
+}
+
 const ORDERS: [Order; 4] = [Order::Roster, Order::Cpu, Order::Memory, Order::Load];
 
 fn order_label(order: Order) -> &'static str {
@@ -262,6 +276,12 @@ impl Row {
 }
 
 impl State {
+    fn install_rollout(&mut self, baseline: RolloutBaseline) {
+        self.revision = baseline.revision;
+        self.rollout_baseline = Some(baseline);
+        self.rollout_restore_error = None;
+    }
+
     pub(super) fn rollout_restore_pending(&self) -> bool {
         self.rollout_restore.is_some()
     }
@@ -783,7 +803,8 @@ impl TerminalApp {
                         return Ok(None);
                     }
                     let (report, policy) = rollout_setup::load(&selected.path)?;
-                    let baseline = RolloutBaseline::restore(revision, report, roster, policy)?;
+                    let baseline =
+                        RolloutBaseline::restore(revision, Arc::new(report), roster, policy)?;
                     Ok(Some(Box::new(baseline)))
                 };
                 message(
@@ -832,8 +853,7 @@ impl TerminalApp {
         state.rollout_restore = None;
         match result {
             Ok(Some(baseline)) => {
-                state.revision = baseline.revision;
-                state.rollout_baseline = Some(*baseline);
+                state.install_rollout(*baseline);
             }
             Ok(None) => {}
             Err(error) => {
@@ -841,6 +861,99 @@ impl TerminalApp {
                     Some(format!("Could not restore rollout baseline. {error}"));
             }
         }
+    }
+
+    pub(in crate::app) fn saved_rollout_groups(&self) -> Vec<(TabId, String)> {
+        self.tabs
+            .entries()
+            .iter()
+            .filter(|entry| matches!(entry.value.page, Page::HostGroup(_)))
+            .map(|entry| (entry.id, entry.value.label.clone()))
+            .collect()
+    }
+
+    fn rollout_group_scope(&self, id: TabId) -> Result<ReviewedRolloutGroup> {
+        let Some(Page::HostGroup(page)) = self.tabs.get(id).map(|tab| &tab.page) else {
+            anyhow::bail!("This SSH group is no longer open.");
+        };
+        let state = &page.health_check;
+        anyhow::ensure!(
+            state.check.is_none() && !state.rollout_restore_pending(),
+            "Return to this group's roster and let any pending restore finish before using the setup."
+        );
+        let targets = self.host_group_targets();
+        let roster = selected_hosts(page, &targets, None)
+            .map_err(|_| {
+                anyhow::anyhow!("Check and show the setup's SSH hosts in the group roster.")
+            })?
+            .into_iter()
+            .map(|target| (target.pane, target.names.address().to_owned()))
+            .collect();
+        Ok(ReviewedRolloutGroup {
+            id,
+            revision: state.revision,
+            roster,
+            replacing: state.rollout_baseline.is_some(),
+        })
+    }
+
+    pub(in crate::app) fn review_rollout_group(
+        &self,
+        id: TabId,
+        report: &report::Report,
+    ) -> Result<ReviewedRolloutGroup> {
+        let scope = self.rollout_group_scope(id)?;
+        let differences =
+            report.rollout_address_differences(scope.roster.values().map(String::as_str))?;
+        let describe = |label: &str, addresses: &[String]| {
+            let shown = addresses
+                .iter()
+                .take(4)
+                .map(|address| w11term::diagnostic_text::safe_text(address))
+                .collect::<Vec<_>>()
+                .join(", ");
+            match addresses.len().saturating_sub(4) {
+                0 => format!("{label} · {shown}"),
+                remaining => format!("{label} · {shown} · {remaining} more"),
+            }
+        };
+        let mut issues = Vec::new();
+        if !differences.missing.is_empty() {
+            issues.push(describe(
+                "Missing from checked roster",
+                &differences.missing,
+            ));
+        }
+        if !differences.extra.is_empty() {
+            issues.push(describe("Extra checked addresses", &differences.extra));
+        }
+        anyhow::ensure!(issues.is_empty(), "{}", issues.join("\n"));
+        Ok(scope)
+    }
+
+    pub(in crate::app) fn apply_reviewed_rollout(
+        &mut self,
+        reviewed: &ReviewedRolloutGroup,
+        report: Arc<report::Report>,
+        policy: NamedPolicy,
+        ctx: &ComponentContext<Self>,
+    ) -> Result<()> {
+        let current = self.rollout_group_scope(reviewed.id)?;
+        anyhow::ensure!(
+            current == *reviewed,
+            "The checked roster or retained baseline changed. Review the group again."
+        );
+        let baseline =
+            RolloutBaseline::restore(current.revision + 1, report, current.roster, Some(policy))?;
+        let group = self
+            .host_group_by_id_mut(reviewed.id)
+            .context("This SSH group is no longer open.")?;
+        group.health_check.install_rollout(baseline);
+        self.tabs.select(reviewed.id);
+        self.close_health();
+        self.sync_selection(ctx);
+        self.activate(ctx);
+        Ok(())
     }
 
     fn rollout_baseline_from_report(
