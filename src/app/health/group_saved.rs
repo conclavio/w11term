@@ -92,6 +92,7 @@ pub enum Action {
     WatchRound(Arc<()>, usize),
     WatchBreachesOnly(Arc<()>, bool),
     WatchShowPeaks(Arc<()>, bool),
+    WatchSetupExport(Arc<()>),
     WatchExport(Arc<()>, WatchExport),
     WatchInspect(WatchInspect),
 }
@@ -264,9 +265,11 @@ impl State {
                     verdict.view(visit, ctx),
                 )),
                 Loaded::CheckPair { paths, pair } => pair.view(paths, visit, ctx),
-                Loaded::Watch { path, watch } => watch.view(&path.to_string_lossy(), visit, ctx),
+                Loaded::Watch { path, watch } => {
+                    watch.view(&path.to_string_lossy(), visit, !export_busy, ctx)
+                }
                 Loaded::WatchPair { source, pair } => {
-                    if let Some((inspection, go_back)) = pair.inspection_view(ctx) {
+                    if let Some((inspection, go_back)) = pair.inspection_view(!export_busy, ctx) {
                         body_key = "watch-inspection";
                         back = Some(("Back to watch comparison", go_back));
                         inspection
@@ -478,6 +481,19 @@ impl TerminalApp {
                     && Arc::ptr_eq(visit, &expected)
                 {
                     pair.show_peaks(enabled);
+                }
+                return;
+            }
+            Action::WatchSetupExport(expected) => {
+                if let Some((report, policy)) = self
+                    .saved_watch_mut(&expected)
+                    .and_then(|watch| watch.setup_export())
+                {
+                    self.begin_text_export(
+                        text_export::Subject::SshGroupHealthRolloutSetup,
+                        move |file| rollout_setup::write(&report, policy, file),
+                        ctx,
+                    );
                 }
                 return;
             }

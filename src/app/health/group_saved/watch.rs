@@ -52,10 +52,18 @@ impl Watch {
         }
     }
 
+    pub(super) fn setup_export(&self) -> Option<(Arc<Report>, NamedPolicy)> {
+        Some((
+            Arc::clone(self.evidence.baseline_report()?),
+            self.evidence.rollout_policy(),
+        ))
+    }
+
     pub(super) fn view(
         &self,
         source: &str,
         visit: &Arc<()>,
+        export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let summary = &self.evidence.summary;
@@ -108,6 +116,20 @@ impl Watch {
                 .error
                 .as_ref()
                 .map_or_else(View::empty, |error| caption(&safe_text(error)).into()),
+            if self.evidence.baseline_report().is_some() {
+                let visit = visit.clone();
+                Button::new()
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .is_enabled(export_idle)
+                    .on_click(ctx.callback(move |_| {
+                        Message::Health(super::super::Action::GroupSaved(Action::WatchSetupExport(
+                            visit.clone(),
+                        )))
+                    }))
+                    .content("Save rollout setup…")
+            } else {
+                View::empty()
+            },
             round,
         ))
     }

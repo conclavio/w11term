@@ -3,6 +3,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
@@ -138,8 +140,8 @@ try {
     }
     $archive = & $Cli summarize-ssh-group-health-watch $evidence | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or !$archive.ok -or
-        $archive.result.watch.policy -cne 'Fixture load policy') {
-        throw 'The retained policy is missing from saved watch evidence'
+        $archive.result.watch.policy -cne 'Fixture load policy' -or !$archive.result.baseline_embedded) {
+        throw 'The retained baseline or policy is missing from saved watch evidence'
     }
 
     $blocked = Join-Path $State 'blocked-check.json'
@@ -152,6 +154,25 @@ try {
         $failure.error -notlike '*checked, shown SSH hosts differ from the retained rollout baseline*' -or
         [IO.File]::Exists($blocked)) {
         throw 'A fresh retained check accepted a roster that differs from its loaded baseline'
+    }
+
+    $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch','--file',$evidence)
+    $save = Wait-Until 'the saved watch offers rollout setup export' {
+        Find-Element ("Save rollout setup" + [char]0x2026) ([System.Windows.Automation.ControlType]::Button) -Visible
+    }
+    Invoke-Button $save
+    $dialog = Wait-OwnedDialog 'Save SSH group Health rollout setup'
+    $restored = Join-Path $State 'ssh-group-health-rollout-setup.json'
+    $null = Wait-Until 'save the watch baseline and policy as a rollout setup' {
+        [FixtureDialog]::ClickButton($dialog, 1)
+    }
+    $null = Wait-Until 'the exported rollout setup exists' { [IO.File]::Exists($restored) }
+    $restoredSetup = & $Cli inspect-ssh-group-health-rollout-setup $restored | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$restoredSetup.ok -or
+        $restoredSetup.result.baseline_sha256 -cne $check.baseline_sha256 -or
+        $restoredSetup.result.policy.name -cne 'Fixture load policy' -or
+        $restoredSetup.result.policy.limits.load_increase_thousandths -ne 125) {
+        throw 'The saved watch exported different baseline readings or policy inputs'
     }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"

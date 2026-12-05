@@ -3,6 +3,7 @@ use crate::ssh::health::{
     group::{
         comparison::{Check, Comparison, Limits, SavedCheck, baseline_digest},
         report::{Report, local_time, stamp},
+        rollout_setup::NamedPolicy,
         validate_snapshot_timeout,
     },
     saved::{Outcome, read_bounded},
@@ -25,7 +26,8 @@ pub mod comparison;
 
 pub(in crate::ssh::health) const KIND: &str = "w11term-ssh-group-health-watch";
 pub(in crate::ssh::health) const MAX_BYTES: u64 = 128 * 1024 * 1024;
-const VERSION: u32 = 1;
+const LEGACY_VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const TOO_LARGE: &str = "SSH group Health watch evidence exceeds 128 MiB";
 
 pub struct Plan<'a> {
@@ -87,24 +89,52 @@ impl Summary {
     pub fn captured_caption(&self) -> String {
         local_time(&self.captured_at)
     }
+
+    fn verify_baseline(&self, report: &Report) -> Result<()> {
+        report.validate()?;
+        ensure!(
+            self.baseline.same_source(&Check::new(report)?)
+                && self.baseline_sha256 == baseline_digest(report)?,
+            "The baseline report does not match the watch baseline SHA-256 and metadata"
+        );
+        Ok(())
+    }
 }
 
 pub struct Evidence {
     pub summary: Summary,
     pub rounds: Vec<Arc<SavedCheck>>,
+    baseline_report: Option<Arc<Report>>,
 }
 
 #[derive(Deserialize, Serialize)]
-struct Document<R> {
+struct Document<B, R> {
     kind: String,
     schema_version: u32,
     watch: Summary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    baseline_report: Option<B>,
     rounds: R,
 }
 
 impl Evidence {
     pub fn load(path: &Path) -> Result<Self> {
         Self::parse(&read_bounded(path, MAX_BYTES, TOO_LARGE)?)
+    }
+
+    pub fn baseline_report(&self) -> Option<&Arc<Report>> {
+        self.baseline_report.as_ref()
+    }
+
+    pub fn verify_baseline_report(&self, report: &Report) -> Result<()> {
+        self.summary.verify_baseline(report)
+    }
+
+    pub fn rollout_policy(&self) -> NamedPolicy {
+        NamedPolicy {
+            name: self.summary.policy.clone(),
+            limits: self.summary.limits,
+        }
     }
 
     fn parse(data: &[u8]) -> Result<Self> {
@@ -128,12 +158,17 @@ impl Evidence {
             kind,
             schema_version,
             mut watch,
+            baseline_report,
             rounds: raw_rounds,
-        } = serde_json::from_slice::<Document<Vec<&RawValue>>>(data)
+        } = serde_json::from_slice::<Document<Report, Vec<&RawValue>>>(data)
             .context("Invalid SSH group Health watch evidence")?;
         ensure!(
-            kind == KIND && schema_version == VERSION,
-            "Expected version 1 SSH group Health watch evidence"
+            kind == KIND && matches!(schema_version, LEGACY_VERSION | VERSION),
+            "Expected version 1 or 2 SSH group Health watch evidence"
+        );
+        ensure!(
+            baseline_report.is_some() == (schema_version == VERSION),
+            "The archive's baseline report does not agree with its schema version"
         );
         let schedule = Schedule::new(watch.samples_requested, watch.interval_seconds)?;
         validate_snapshot_timeout(watch.timeout_seconds)?;
@@ -151,6 +186,9 @@ impl Evidence {
         );
         watch.baseline_sha256.make_ascii_lowercase();
         watch.baseline = watch.baseline.localize()?;
+        if let Some(baseline_report) = &baseline_report {
+            watch.verify_baseline(baseline_report)?;
+        }
         ensure!(
             raw_rounds.len() as u64 <= schedule.samples(),
             "The archive contains more rounds than the watch requested"
@@ -182,6 +220,7 @@ impl Evidence {
             Self {
                 summary: watch,
                 rounds,
+                baseline_report: baseline_report.map(Arc::new),
             },
             raw_rounds,
         ))
@@ -203,6 +242,7 @@ pub fn write(
         status,
         rounds.iter().map(|(_, outcome)| *outcome),
     )?;
+    plan.baseline.validate()?;
     let baseline = Check::new(plan.baseline)?;
     let baseline_sha256 = baseline_digest(plan.baseline)?;
     ensure!(
@@ -228,6 +268,7 @@ pub fn write(
             baseline_sha256,
             limits: plan.limits,
         },
+        baseline_report: Some(plan.baseline),
         rounds: Rounds {
             checks: rounds,
             limits: plan.limits,
@@ -372,6 +413,18 @@ mod tests {
         write(plan(&baseline), Status::Finished, None, &rounds, &mut bytes).unwrap();
 
         let evidence = Evidence::parse(&bytes).unwrap();
+        let restored = evidence.baseline_report().unwrap();
+        assert_eq!(
+            baseline_digest(restored).unwrap(),
+            baseline_digest(&baseline).unwrap()
+        );
+        let wire: serde_json::Value =
+            serde_json::from_slice(&serde_json::to_vec(restored.as_ref()).unwrap()).unwrap();
+        let from_control = Report::from_document(wire).unwrap();
+        assert_eq!(
+            baseline_digest(&from_control).unwrap(),
+            baseline_digest(&baseline).unwrap()
+        );
         assert_eq!(evidence.summary.policy, "Memory limit");
         assert_eq!(evidence.summary.samples_requested, 4);
         assert_eq!(evidence.summary.status, Status::Finished);
@@ -410,7 +463,45 @@ mod tests {
             &mut bytes,
         )
         .unwrap();
-        assert!(Evidence::parse(&bytes).unwrap().rounds.is_empty());
+        let evidence = Evidence::parse(&bytes).unwrap();
+        assert!(evidence.rounds.is_empty());
+        assert!(evidence.baseline_report().is_some());
+    }
+
+    #[test]
+    fn validates_embedded_baseline_and_reads_legacy_watch_metadata() {
+        let baseline = report("Baseline fleet", 0);
+        let pass = Comparison::new(&baseline, &report("First round", 1)).unwrap();
+        let mut bytes = Vec::new();
+        write(
+            plan(&baseline),
+            Status::Canceled,
+            None,
+            &[(&pass, Outcome::Passed)],
+            &mut bytes,
+        )
+        .unwrap();
+        let mut document: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(document["schema_version"], VERSION);
+        document["baseline_report"]["hosts"][0]["reading"]["memory_used_bytes"] = json!(1);
+        let altered = serde_json::to_vec(&document).unwrap();
+        let error = Evidence::parse(&altered).err().unwrap().to_string();
+        assert!(error.contains("does not match the watch baseline SHA-256"));
+
+        document.as_object_mut().unwrap().remove("baseline_report");
+        let missing = serde_json::to_vec(&document).unwrap();
+        assert!(Evidence::parse(&missing).is_err());
+        document["schema_version"] = json!(LEGACY_VERSION);
+        let legacy = Evidence::parse(&serde_json::to_vec(&document).unwrap()).unwrap();
+        assert!(legacy.baseline_report().is_none());
+        assert_eq!(legacy.rounds.len(), 1);
+        assert!(legacy.rounds[0].outcome == Outcome::Passed);
+        legacy.verify_baseline_report(&baseline).unwrap();
+        assert!(
+            legacy
+                .verify_baseline_report(&report("Baseline fleet", 5))
+                .is_err()
+        );
     }
 
     #[test]
@@ -468,7 +559,7 @@ mod tests {
             (
                 "baseline_sha256",
                 json!("0".repeat(64)),
-                "different baseline evidence or limits",
+                "does not match the watch baseline SHA-256",
             ),
             ("outcome", json!("passed"), "outcome does not agree"),
         ] {

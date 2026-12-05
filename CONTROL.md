@@ -2588,7 +2588,7 @@ w11term --open-group-health-watch .\ssh-group-health-watch.json
 w11term-cli --pid 12345 open-diagnostic --window 1 --kind group-health-watch --file .\ssh-group-health-watch.json
 ```
 
-Version 1 evidence uses kind `w11term-ssh-group-health-watch`. The `watch` object records the captured state, and `rounds` contains the individual check reports in sampling order. Diagnostics checks that the rounds agree with the archived baseline digest, limits, and aggregate verdict. The evidence file is limited to 128 MiB.
+Watch evidence uses kind `w11term-ssh-group-health-watch`. The `watch` object records the captured state, and `rounds` contains the individual check reports in sampling order. New version 2 archives also include the original `baseline_report`. Diagnostics checks that the embedded report matches the baseline digest and that the rounds agree with the archived baseline, limits, and aggregate verdict. Existing version 1 evidence remains readable. The evidence file is limited to 128 MiB.
 
 ```powershell
 w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --baseline .\before.json --policy .\rollout-policy.json --samples 12 --interval 5 --output-directory .\rollout-health --evidence-file .\rollout-health\watch.json
@@ -2608,6 +2608,13 @@ w11term-cli extract-ssh-group-health-watch-round .\rollout-health\watch.json --r
 ```
 
 Both commands validate the complete evidence file offline. The summary lists the saved state, schedule, limits, and each round's completion time and host verdict counts. Extraction uses one-based round numbers and emits a standalone Health check report on standard output or writes it to a new file.
+
+Choose **Save rollout setup…** in a saved watch with an embedded baseline to reuse its baseline and policy, even when collection stopped before the first round. Open the exported setup in Diagnostics to use it with a live SSH group. The CLI can also recover a setup from version 1 evidence when you supply the original baseline report. The report must match the archived digest.
+
+```powershell
+w11term-cli extract-ssh-group-health-watch-setup .\watch.json --output-file .\rollout.json
+w11term-cli extract-ssh-group-health-watch-setup .\older-watch.json --baseline .\before.json --output-file .\rollout.json
+```
 
 The CLI compares two completed or partial watch archives offline and writes JSON or Markdown.
 
