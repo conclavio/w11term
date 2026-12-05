@@ -2474,6 +2474,8 @@ Without `--output-file`, the control reply includes the report in `result.snapsh
 
 Direct clients can send `"verb":"ssh-group-health-snapshot"` with `window_id`, `tab_id`, optional `timeout_seconds`, and an optional absolute Windows `output_file`.
 
+An inline reply also includes `result.roster_token`. Send that value as `expected_roster` on a later request to require the same selected panes and SSH endpoints before probes begin. A token is scoped to the running process and survives a change in display order or host labels.
+
 ### Compare saved SSH group Health reports
 
 Use saved reports from **Save Health report…** or `ssh-group-health-snapshot`. Run the command with the baseline file first.
@@ -2513,6 +2515,18 @@ w11term-cli --pid 12345 check-live-ssh-group-health --window 1 --tab 9 --baselin
 ```
 
 The command validates the baseline, limits, and any output path before asking w11term to sample the checked, shown hosts. Use `--timeout SECONDS` to change the shared sampling deadline from its default of 30 seconds. The check uses the same report and exit codes as the offline command. It writes JSON to standard output by default or saves it to a new file with `--output-file`.
+
+### Watch a live SSH group after a rollout
+
+```powershell
+w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --baseline .\before.json --policy .\rollout-policy.json --samples 12 --interval 5 --output-directory .\rollout-health
+```
+
+The watch starts immediately and takes 2 to 60 snapshots against the same baseline and limits. `--interval` waits 1 to 60 seconds after each completed round and defaults to 5. `--timeout` sets the deadline for each round. The watch ends if the next snapshot would target different checked, shown panes or SSH endpoints. It leaves terminal focus where it is.
+
+Standard output is JSON Lines. Each `sample` record includes its one-based `index` and the complete check `report`. The final `finished` record includes `samples_completed`, `samples_requested`, `outcome`, and `reason` (`all_samples`, `limit_exceeded`, or `snapshot_failed`). A snapshot failure also includes an `error`. Use Ctrl+C to stop collecting.
+
+Exit 0 requires every requested round to pass. A breach stops collection with exit 2. A missing reading is retained as inconclusive and subsequent rounds still run. A watch with an inconclusive round or a snapshot failure exits 1 unless a breach has already settled the result. With `--output-directory`, the command creates a new directory and writes each completed verdict as `sample-01.json`, `sample-02.json`, and so on. These files remain available for Diagnostics or `compare-ssh-group-health-checks` after the watch stops.
 
 ### Save and reuse group Health policies
 

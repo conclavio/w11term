@@ -958,6 +958,7 @@ pub(super) fn parse(
                     .context("--tab is required (from list-ssh-groups)")?,
                 timeout_seconds,
                 output_file: output_file.map(|file| file.path),
+                expected_roster: None,
             }
         }
         "ssh-health-history" => Request::SshHealthHistory {

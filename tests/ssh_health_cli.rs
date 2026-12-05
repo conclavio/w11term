@@ -358,6 +358,54 @@ fn live_group_health_preflights_baseline_and_destination_before_a_control_reques
 }
 
 #[test]
+fn group_health_watch_rejects_bad_bounds_and_existing_report_directories() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let baseline = group_report(&[gate_host("ops@web:22", Some(20), 3, 0.1)]);
+    fs::write(dir.join("baseline.json"), baseline.to_string()).unwrap();
+    fs::create_dir(dir.join("reports")).unwrap();
+    fs::write(dir.join("reports/sample-01.json"), "keep this report").unwrap();
+    let base = [
+        "--pid",
+        "4294967295",
+        "--window",
+        "1",
+        "--tab",
+        "7",
+        "--baseline",
+        "baseline.json",
+        "--max-load-increase",
+        "0.100",
+    ];
+    for (flags, message) in [
+        (&[][..], "--samples is required"),
+        (&["--samples", "1"][..], "--samples must be from 2 to 60"),
+        (&["--samples", "61"][..], "--samples must be from 2 to 60"),
+        (
+            &["--samples", "2", "--interval", "0"][..],
+            "--interval must be from 1 to 60",
+        ),
+        (
+            &["--samples", "2", "--output-directory", "reports"][..],
+            "report directory already exists",
+        ),
+    ] {
+        let args = [base.as_slice(), flags].concat();
+        let rejected = run(dir, "watch-live-ssh-group-health", &args);
+        assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+        assert!(rejected.stdout.is_empty(), "{rejected:?}");
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains(message),
+            "{rejected:?}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(dir.join("reports/sample-01.json")).unwrap(),
+        "keep this report"
+    );
+}
+
+#[test]
 fn offline_group_health_check_uses_inclusive_limits_and_ignores_decreases() {
     let directory = tempfile::tempdir().unwrap();
     let dir = directory.path();

@@ -88,6 +88,8 @@ pub enum Request {
         timeout_seconds: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_file: Option<PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_roster: Option<String>,
     },
     SshHealthHistory {
         pane: u64,
@@ -1826,12 +1828,14 @@ impl Registry {
                 tab_id,
                 timeout_seconds,
                 output_file,
+                expected_roster,
             } => {
                 self.ssh_group_health_snapshot(
                     window_id.get(),
                     tab_id.get(),
                     timeout_seconds,
                     output_file,
+                    expected_roster.as_deref(),
                 )
                 .await
             }
@@ -3531,7 +3535,7 @@ fn discovery_records(directory: &Path) -> Result<Vec<Instance>> {
     instances.sort_by_key(|i| i.pid);
     Ok(instances)
 }
-async fn resolve_pid(pid: Option<u32>) -> Result<u32> {
+pub async fn resolve_pid(pid: Option<u32>) -> Result<u32> {
     Ok(match pid {
         Some(p) => p,
         None => {

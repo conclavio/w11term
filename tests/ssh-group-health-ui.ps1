@@ -94,6 +94,48 @@ function Wait-HealthSave([string]$Subject, [string]$File) {
     }
 }
 
+function Set-WatchRoster([string]$HostName) {
+    $field = Wait-Until 'host filter' { Find-Element 'Host filter' $edit -Visible }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($HostName)
+    $null = Wait-Until "$HostName is the only checked and shown host" {
+        $current = (Control (@('get-ssh-group-roster') + $scope)).roster
+        $checked = ($current.hosts | Where-Object { $_.shown -and $_.checked }).pane_id
+        ($checked -join ',') -eq ($sessions | Where-Object label -eq $HostName).id
+    }
+}
+
+function Invoke-HealthWatch([string]$Directory, [int]$Samples, [int]$Interval,
+                            [int]$ExpectedExit, [string[]]$Limits, [scriptblock]$OnFirst) {
+    $start = [Diagnostics.ProcessStartInfo]::new($Cli)
+    $start.Arguments = (@('--pid', $app.Id, 'watch-live-ssh-group-health') + $scope +
+        @('--baseline', ('"' + $watchBaseline + '"'), '--output-directory', ('"' + $Directory + '"'),
+          '--timeout', '8', '--samples', $Samples, '--interval', $Interval) + $Limits) -join ' '
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $output = $process.StandardOutput.ReadToEndAsync()
+        $errors = $process.StandardError.ReadToEndAsync()
+        if ($OnFirst) {
+            $first = Join-Path $Directory 'sample-01.json'
+            $null = Wait-Until 'the first watch verdict is saved or the watch exits' {
+                [IO.File]::Exists($first) -or $process.HasExited
+            }
+            if (![IO.File]::Exists($first)) { throw "The first verdict is missing. $($errors.Result)" }
+            & $OnFirst
+        }
+        if (!$process.WaitForExit(25000)) { throw 'The Health watch did not finish' }
+        if ($process.ExitCode -ne $ExpectedExit) {
+            throw "Watch exited $($process.ExitCode), expected $ExpectedExit. $($output.Result) $($errors.Result)"
+        }
+        $output.Result -split '\r?\n' | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json }
+    } finally {
+        Close-FixtureApp $process
+    }
+}
+
 $launch = @('--profiles', ('"' + $profiles + '"'), '--profile','"Fleet West"',
     '--tab','"Fleet East"','--tab','"Fleet South"','--tab','Witness','--cols','110','--rows','32')
 Write-Sample $false
@@ -482,6 +524,66 @@ try {
     }
     $activePane = (Control @('list')).sessions | Where-Object active
     if ($activePane.id -ne $witnessPane) { throw 'Collecting and checking group Health changed the active pane' }
+
+    Run-Palette 'SSH host group'
+    Set-WatchRoster 'Fleet South'
+    $southBaseline = $savedText | ConvertFrom-Json
+    $southBaseline.hosts = @($southBaseline.hosts | Where-Object name -eq 'Fleet South')
+    $watchBaseline = Join-Path $State 'watch-baseline.json'
+    [IO.File]::WriteAllText($watchBaseline, ($southBaseline | ConvertTo-Json -Depth 12))
+    $lowLoad = $higherLoad.Replace("load`t0.95", "load`t0.20")
+    [IO.File]::WriteAllText($southPath, $lowLoad)
+    $watchLimits = @('--policy', ('"' + $policyPath + '"'))
+    $null = Control @('focus-pane', '--pane', "$witnessPane")
+
+    $passing = Join-Path $State 'watch pass'
+    $passEvents = @(Invoke-HealthWatch $passing 2 1 0 $watchLimits)
+    if (($passEvents.type -join ',') -cne 'sample,sample,finished' -or
+        ($passEvents[0..1].index -join ',') -ne '1,2' -or
+        ($passEvents[0..1].report.outcome -join ',') -cne 'passed,passed' -or
+        $passEvents[-1].outcome -cne 'passed' -or $passEvents[-1].reason -cne 'all_samples' -or
+        $passEvents[-1].samples_completed -ne 2) {
+        throw 'The passing watch did not emit both verdicts and a passing summary'
+    }
+
+    $incomplete = Join-Path $State 'watch missing readings'
+    $gapEvents = @(Invoke-HealthWatch $incomplete 2 1 1 @('--max-cpu-increase-pp', '5'))
+    if (($gapEvents.type -join ',') -cne 'sample,sample,finished' -or
+        $gapEvents[-1].outcome -cne 'inconclusive' -or $gapEvents[-1].reason -cne 'all_samples') {
+        throw 'The watch lost or passed an incomplete sample'
+    }
+
+    $regressed = Join-Path $State 'watch regression'
+    $regressionEvents = @(Invoke-HealthWatch $regressed 4 4 2 $watchLimits {
+        [IO.File]::WriteAllText($southPath, $higherLoad)
+    })
+    $firstVerdict = Join-Path $regressed 'sample-01.json'
+    $secondVerdict = Join-Path $regressed 'sample-02.json'
+    if (($regressionEvents.type -join ',') -cne 'sample,sample,finished' -or
+        $regressionEvents[-1].samples_requested -ne 4 -or $regressionEvents[-1].samples_completed -ne 2 -or
+        $regressionEvents[-1].reason -cne 'limit_exceeded' -or $regressionEvents[-1].outcome -cne 'exceeded' -or
+        ![FixtureDialog]::SameFile($secondVerdict, $regressionEvents[1].path) -or
+        [IO.File]::Exists((Join-Path $regressed 'sample-03.json'))) {
+        throw 'The watch kept collecting after a breach or lost the second verdict'
+    }
+    $regression = & $Cli compare-ssh-group-health-checks $firstVerdict $secondVerdict | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $regression.hosts[0].change -cne 'regressed') {
+        throw 'The watch reports could not be compared with the existing offline command'
+    }
+    $activePane = (Control @('list')).sessions | Where-Object active
+    if ($activePane.id -ne $witnessPane) { throw 'Watching SSH group Health changed the active pane' }
+
+    [IO.File]::WriteAllText($southPath, $lowLoad)
+    Run-Palette 'SSH host group'
+    $changed = Join-Path $State 'watch changed roster'
+    $changedEvents = @(Invoke-HealthWatch $changed 3 10 1 $watchLimits {
+        Set-WatchRoster 'Fleet West'
+    })
+    if (($changedEvents.type -join ',') -cne 'sample,finished' -or
+        $changedEvents[-1].samples_completed -ne 1 -or $changedEvents[-1].reason -cne 'snapshot_failed' -or
+        $changedEvents[-1].outcome -cne 'inconclusive' -or $changedEvents[-1].error -notlike '*roster changed*') {
+        throw 'The watch accepted a changed roster or lost its previously completed sample'
+    }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)`nHealth trace: $((Get-Content -LiteralPath $trace) -join ' | ')`nUI: $((Get-NativeTextLabels) -join ' | ')"
 } finally {
