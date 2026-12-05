@@ -27,6 +27,14 @@ $reportTitle = 'Save SSH group Health report'
 $reportPath = Join-Path $State 'ssh-group-health.json'
 $compareReport = "Compare with baseline$ellipsis"
 $baselineTitle = 'Choose baseline SSH group Health report'
+$policyTitle = 'Open SSH group Health policy'
+$savePolicyCheck = "Save check report$ellipsis"
+$policyCheckTitle = 'Save SSH group Health check report'
+$savePolicyTitle = 'Save SSH group Health policy'
+$savePolicy = "Save and apply$ellipsis"
+$cpuLimit = 'CPU increase limit (percentage points)'
+$ramLimit = 'RAM increase limit (MiB or B)'
+$loadLimit = 'One-minute load increase limit'
 
 function Write-Sample([bool]$Second) {
     $uptime = if ($Second) { 12 } else { 10 }
@@ -42,6 +50,21 @@ function Click([string]$Name) {
     Invoke-Button (Wait-Until "'$Name' is available" { Find-Element $Name $button -Visible })
 }
 
+function Pick-HealthPolicy([string]$Action, [string]$File) {
+    Click $Action
+    $dialog = Wait-OwnedDialog $policyTitle
+    Enter-OpenDialogPath $dialog $File
+    $null = Wait-Until 'open the selected Health policy' { [FixtureDialog]::ClickButton($dialog, 1) }
+}
+
+function Get-PolicyField([string]$Name) {
+    $field = Wait-Until "the policy field '$Name' is enabled" {
+        $item = Find-Element $Name $edit -Visible
+        if ($item -and $item.Current.IsEnabled) { $item }
+    }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+}
+
 function Wait-HealthOrder([string]$First, [string]$Second) {
     $null = Wait-Until "SSH Health for '$First' sorts above '$Second'" {
         $top = Find-Element $healthLinks[$First] $link -Visible
@@ -54,6 +77,20 @@ function Wait-SaveReportEnabled([bool]$Expected) {
     $null = Wait-Until "save Health report enabled = $Expected" {
         $control = Find-Element $saveReport $button -Visible
         $control -and ($control.Current.IsEnabled -eq $Expected)
+    }
+}
+
+function Wait-HealthSave([string]$Subject, [string]$File) {
+    $notice = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'text-export-status')
+    $prefix = "Saved $Subject to "
+    $null = Wait-Until "saving $Subject is reported" {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $status = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $notice)
+        if (!$status) { return }
+        $name = $status.Current.Name
+        $name.StartsWith($prefix, [StringComparison]::Ordinal) -and
+            [FixtureDialog]::SameFile($File, $name.Substring($prefix.Length))
     }
 }
 
@@ -153,17 +190,7 @@ try {
             [Globalization.CultureInfo]::InvariantCulture)
         if ($time.Offset -ne $time.ToLocalTime().Offset) { throw 'The Health report did not use Windows local time' }
     }
-    $notice = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'text-export-status')
-    $prefix = 'Saved SSH group Health report to '
-    $null = Wait-Until 'the app reports the completed save' {
-        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
-        $status = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $notice)
-        if (!$status) { return }
-        $name = $status.Current.Name
-        $name.StartsWith($prefix, [StringComparison]::Ordinal) -and
-            [FixtureDialog]::SameFile($reportPath, $name.Substring($prefix.Length))
-    }
+    Wait-HealthSave 'SSH group Health report' $reportPath
 
     $baseline = $reportText | ConvertFrom-Json
     $baseline.group = 'Earlier check'
@@ -207,6 +234,143 @@ try {
             ($labels -contains 'Only in current check') -and
             ($labels | Where-Object { $_ -like 'Only in baseline report*Offline in baseline' }) -and
             ($labels | Where-Object { $_ -like '*Earlier probe refused*' -and $_ -like '*server rejected the SSH exec request for SSH Health*' })
+    }
+    $comparisonPolicy = Join-Path $State 'comparison-policy.json'
+    $limits = @('--max-cpu-increase-pp', '8.5', '--max-ram-increase-mib', '1024', '--max-load-increase', '0.300')
+    $policyReceipt = & $Cli save-ssh-group-health-policy @limits --output-file $comparisonPolicy | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$policyReceipt.ok) { throw 'Could not save the comparison policy' }
+    Pick-HealthPolicy "Open policy$ellipsis" $comparisonPolicy
+    $metricResults = "CPU 10.00 pp, limit 8.50 pp (Exceeded) $dot RAM used 1.0 GiB, limit 1.0 GiB (Passed) $dot 1 min load 0.250, limit 0.300 (Passed)"
+    $policyResult = "comparison-policy.json $dot Exceeded"
+    $null = Wait-Until 'the saved policy shows the breach, passing metrics, and inconclusive hosts' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains $policyResult) -and ($labels -contains $metricResults) -and
+            ($labels -contains "Policy result $dot Inconclusive")
+    }
+
+    $expectedCheck = & $Cli check-ssh-group-health $baselinePath $reportPath --policy $comparisonPolicy
+    if ($LASTEXITCODE -ne 2) { throw 'The CLI policy check did not report the expected breach' }
+    $checkPath = Join-Path $State 'ssh-group-health-check.json'
+    Click $savePolicyCheck
+    $dialog = Wait-OwnedDialog $policyCheckTitle
+    $null = Wait-Until 'cancel saving the policy check' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'the policy check can be saved again after cancel' {
+        $save = Find-Element $savePolicyCheck $button -Visible
+        $save -and $save.Current.IsEnabled
+    }
+    if ([IO.File]::Exists($checkPath)) { throw 'Canceling the policy check save published a file' }
+
+    # The export uses the policy and baseline already loaded in the comparison.
+    $originalBaseline = [IO.File]::ReadAllText($baselinePath)
+    [IO.File]::WriteAllText($baselinePath, '{}')
+    [IO.File]::WriteAllText($comparisonPolicy, '{}')
+    Click $savePolicyCheck
+    $dialog = Wait-OwnedDialog $policyCheckTitle
+    $null = Wait-Until 'accept the policy check destination' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-HealthSave 'SSH group Health check report' $checkPath
+    $savedCheck = [IO.File]::ReadAllText($checkPath, [Text.UTF8Encoding]::new($false, $true))
+    if ($savedCheck.TrimEnd() -cne ($expectedCheck -join [char]10)) {
+        throw "The GUI export differs from the CLI check against the same reports. $savedCheck"
+    }
+    [IO.File]::WriteAllText($baselinePath, $originalBaseline)
+
+    Click "Change policy$ellipsis"
+    $dialog = Wait-OwnedDialog $policyTitle
+    $null = Wait-Until 'cancel replacing the Health policy' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'cancel keeps the applied Health policy' {
+        $change = Find-Element "Change policy$ellipsis" $button -Visible
+        $change -and $change.Current.IsEnabled -and (Find-Element $policyResult $text)
+    }
+    Pick-HealthPolicy "Change policy$ellipsis" $baselinePath
+    $null = Wait-Until 'an invalid policy leaves the prior policy and comparison visible' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains $policyResult) -and ($labels -contains $metricResults) -and
+            ($labels -like 'Could not open Health policy.*Invalid SSH group Health policy*')
+    }
+
+    $inclusivePolicy = Join-Path $State 'inclusive-policy.json'
+    $policyReceipt = & $Cli save-ssh-group-health-policy --max-cpu-increase-pp 10 --output-file $inclusivePolicy | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$policyReceipt.ok) { throw 'Could not save the replacement policy' }
+    Pick-HealthPolicy "Change policy$ellipsis" $inclusivePolicy
+    $null = Wait-Until 'the replacement policy passes the exact limit and clears the previous error' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "inclusive-policy.json $dot Inconclusive") -and
+            ($labels -contains 'CPU 10.00 pp, limit 10.00 pp (Passed)') -and
+            ($labels -notcontains $policyResult) -and -not ($labels -like 'Could not open Health policy.*')
+    }
+    Click 'Clear policy'
+    $null = Wait-Until 'clearing the policy leaves the original comparison' {
+        $labels = @(Get-NativeTextLabels)
+        (Find-Element "Open policy$ellipsis" $button -Visible) -and
+            !(Find-Element $savePolicyCheck $button) -and
+            ($labels -contains "CPU +10 pp $dot RAM +1.0 GiB used $dot 1 min load +0.25") -and
+            -not ($labels -like "Policy result $dot *")
+    }
+    Click "New policy$ellipsis"
+    $null = Wait-Until 'the new policy editor opens' { Find-Element 'New Health policy' $text }
+    (Get-PolicyField $cpuLimit).SetValue('101')
+    Click $savePolicy
+    $null = Wait-Until 'an invalid CPU threshold is rejected before Save' {
+        Find-Element 'CPU increase must be from 0 to 100 with up to two decimal places' $text
+    }
+    (Get-PolicyField $cpuLimit).SetValue('10.00')
+    (Get-PolicyField $ramLimit).SetValue('1073741825 B')
+    (Get-PolicyField $loadLimit).SetValue('0.275')
+    $createdPolicy = Join-Path $State 'ssh-group-health-policy.json'
+    Click $savePolicy
+    $dialog = Wait-OwnedDialog $savePolicyTitle
+    $null = Wait-Until 'cancel the policy file dialog' { [FixtureDialog]::ClickButton($dialog, 2) }
+    if ((Get-PolicyField $loadLimit).Current.Value -cne '0.275' -or [IO.File]::Exists($createdPolicy)) {
+        throw 'Canceling the Save dialog lost the policy draft or saved it'
+    }
+    Click $savePolicy
+    $dialog = Wait-OwnedDialog $savePolicyTitle
+    $null = Wait-Until 'save and apply the new policy' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $createdLabel = "ssh-group-health-policy.json $dot Inconclusive"
+    $null = Wait-Until 'the created policy is applied' { Find-Element $createdLabel $text }
+    $createdText = [IO.File]::ReadAllText($createdPolicy)
+    $created = $createdText | ConvertFrom-Json
+    if ($created.kind -cne 'w11term-ssh-group-health-policy' -or $created.schema_version -ne 1 -or
+        $created.limits.cpu_increase_hundredths_pp -ne 1000 -or
+        $created.limits.memory_used_increase_bytes -ne 1073741825 -or
+        $created.limits.load_increase_thousandths -ne 275) {
+        throw "The Windows-created policy lost its exact thresholds. $createdText"
+    }
+    $createdCheck = & $Cli check-ssh-group-health $baselinePath $reportPath --policy $createdPolicy | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $createdCheck.outcome -cne 'inconclusive') {
+        throw 'The CLI could not reuse the Windows-created policy'
+    }
+
+    Click "Edit policy$ellipsis"
+    if ((Get-PolicyField $ramLimit).Current.Value -cne '1073741825 B') {
+        throw 'The editor rounded the RAM limit from an existing policy'
+    }
+    (Get-PolicyField $loadLimit).SetValue('0.200')
+    Click 'Cancel policy edit'
+    $null = Wait-Until 'canceling the edit keeps the prior policy' { Find-Element $createdLabel $text }
+
+    Click "Edit policy$ellipsis"
+    if ((Get-PolicyField $loadLimit).Current.Value -cne '0.275') {
+        throw 'Canceling the edit changed the applied load limit'
+    }
+    (Get-PolicyField $loadLimit).SetValue('0.200')
+    Click $savePolicy
+    $dialog = Wait-OwnedDialog $savePolicyTitle
+    $revisedPolicy = Join-Path $State 'tightened-health-policy.json'
+    $null = Wait-Until 'enter a new path for the revised policy' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $revisedPolicy) -or
+            [FixtureDialog]::SetFilename($dialog, $revisedPolicy, 'ssh-group-health-policy.json')
+    }
+    $null = Wait-Until 'save and apply the revised policy' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the revised load threshold reports a breach' {
+        (Find-Element "tightened-health-policy.json $dot Exceeded" $text) -and
+            (@(Get-NativeTextLabels) -like '*1 min load 0.250, limit 0.200 (Exceeded)*')
+    }
+    $revised = [IO.File]::ReadAllText($revisedPolicy) | ConvertFrom-Json
+    if ($revised.limits.memory_used_increase_bytes -ne 1073741825 -or
+        $revised.limits.load_increase_thousandths -ne 200 -or
+        [IO.File]::ReadAllText($createdPolicy) -cne $createdText) {
+        throw 'Saving the revision changed the original policy or lost one of its limits'
     }
     Click 'Back to Health report'
     $null = Wait-Until 'comparison returns to the same completed report' { Find-Element '2 of 3 hosts sampled' $text }

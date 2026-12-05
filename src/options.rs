@@ -1428,6 +1428,7 @@ impl DiagnosticLaunch {
                 | Self::Open(Artifact {
                     kind: DiagnosticKind::TriageComparisonBundle
                         | DiagnosticKind::DeploymentComparisonBundle
+                        | DiagnosticKind::GroupHealthCheck
                         | DiagnosticKind::HealthComparison
                         | DiagnosticKind::HealthHistoryComparison
                         | DiagnosticKind::HealthProcessMemoryComparison
@@ -1506,6 +1507,8 @@ impl Options {
                 "--open-deployment-evidence" => Some(DiagnosticKind::DeploymentEvidence),
                 "--open-deployment-comparison" => Some(DiagnosticKind::DeploymentComparisonBundle),
                 "--open-health-snapshot" => Some(DiagnosticKind::HealthSnapshot),
+                "--open-group-health-report" => Some(DiagnosticKind::GroupHealthReport),
+                "--open-group-health-check" => Some(DiagnosticKind::GroupHealthCheck),
                 "--open-health-comparison" => Some(DiagnosticKind::HealthComparison),
                 "--open-health-history" => Some(DiagnosticKind::HealthHistory),
                 "--open-health-oom-evidence" => Some(DiagnosticKind::HealthOomEvidence),
@@ -1558,7 +1561,7 @@ impl Options {
             match arg.as_str() {
                 "--help" | "-h" => {
                     println!(
-                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --import-workspace PATH [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-triage-comparison PATH\n  w11term --open-health-snapshot PATH [--compare-with PATH]\n  w11term --open-health-comparison PATH\n  w11term --open-health-history PATH [--compare-with PATH]\n  w11term --open-health-history-comparison PATH\n  w11term --open-health-oom-evidence PATH [--compare-with PATH]\n  w11term --open-health-handles PATH [--compare-with PATH]\n  w11term --open-health-process-memory PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history-comparison PATH\n  w11term --open-health-process-memory-comparison PATH\n  w11term --open-health-process-storage-history PATH [--compare-with PATH]\n  w11term --open-health-process-storage-comparison PATH\n  w11term --open-health-log PATH [--compare-with PATH | --line N | --at-time TIME]\n  w11term --open-health-log-comparison PATH\n  w11term --open-health-log-timeline PATH\n  w11term --open-packet-capture PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-packet-excerpts FOLDER\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
+                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --import-workspace PATH [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-triage-comparison PATH\n  w11term --open-health-snapshot PATH [--compare-with PATH]\n  w11term --open-group-health-report PATH [--compare-with PATH]\n  w11term --open-group-health-check PATH [--compare-with PATH]\n  w11term --open-health-comparison PATH\n  w11term --open-health-history PATH [--compare-with PATH]\n  w11term --open-health-history-comparison PATH\n  w11term --open-health-oom-evidence PATH [--compare-with PATH]\n  w11term --open-health-handles PATH [--compare-with PATH]\n  w11term --open-health-process-memory PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history-comparison PATH\n  w11term --open-health-process-memory-comparison PATH\n  w11term --open-health-process-storage-history PATH [--compare-with PATH]\n  w11term --open-health-process-storage-comparison PATH\n  w11term --open-health-log PATH [--compare-with PATH | --line N | --at-time TIME]\n  w11term --open-health-log-comparison PATH\n  w11term --open-health-log-timeline PATH\n  w11term --open-packet-capture PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-packet-excerpts FOLDER\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
                     );
                     return Ok(None);
                 }
@@ -2425,6 +2428,14 @@ mod tests {
             ),
             ("--open-health-snapshot", DiagnosticKind::HealthSnapshot),
             (
+                "--open-group-health-report",
+                DiagnosticKind::GroupHealthReport,
+            ),
+            (
+                "--open-group-health-check",
+                DiagnosticKind::GroupHealthCheck,
+            ),
+            (
                 "--open-health-handles",
                 DiagnosticKind::HealthProcessHandles,
             ),
@@ -2467,7 +2478,11 @@ mod tests {
             assert_eq!(launch.source, Source::Demo);
             assert!(launch.startup_workspace.is_none());
             let diagnostic = launch.diagnostic.expect("saved diagnostic launch");
-            assert_eq!(diagnostic.is_comparison(), !kind.supports_comparison());
+            assert_eq!(
+                diagnostic.is_comparison(),
+                kind == DiagnosticKind::GroupHealthCheck || !kind.supports_comparison(),
+                "{option}",
+            );
             let DiagnosticLaunch::Open(artifact) = diagnostic else {
                 panic!("Expected to open {kind:?}");
             };
@@ -3018,6 +3033,11 @@ mod tests {
         assert_eq!(before.paths, [std::path::absolute("before.pcap").unwrap()]);
         assert_eq!(after.paths, [std::path::absolute("after.pcapng").unwrap()]);
         for (flag, kind, extension) in [
+            (
+                "--open-group-health-check",
+                DiagnosticKind::GroupHealthCheck,
+                "json",
+            ),
             (
                 "--open-health-snapshot",
                 DiagnosticKind::HealthSnapshot,

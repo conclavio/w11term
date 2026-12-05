@@ -118,6 +118,8 @@ pub(super) enum Purpose {
     SshOomEvidence,
     SshHealthSnapshot,
     SshGroupHealth,
+    SshGroupHealthCheck,
+    SaveSshGroupHealthPolicy,
     SshProcessHandles(String),
     SshProcessMemory(String),
     SshProcessMemoryHistory(String),
@@ -139,6 +141,7 @@ pub(super) enum Purpose {
     SshHealthHistoryComparisonMarkdown,
     OpenHealthBaseline,
     OpenSshGroupHealth,
+    OpenSshGroupHealthPolicy,
     OpenHealthHistoryBaseline,
     OpenProcessMemoryBaseline,
     OpenProcessStorageBaseline,
@@ -420,6 +423,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::RestoreLogTimelineBundle(_)
                 | Purpose::OpenHealthBaseline
                 | Purpose::OpenSshGroupHealth
+                | Purpose::OpenSshGroupHealthPolicy
                 | Purpose::OpenHealthHistoryBaseline
                 | Purpose::OpenProcessMemoryBaseline
                 | Purpose::OpenProcessStorageBaseline
@@ -583,6 +587,20 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                                 pszSpec: w!("*.json"),
                             }),
                         ),
+                        Kind::GroupHealthReport => (
+                            w!("Choose after SSH group Health report"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("SSH group Health reports"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
+                        Kind::GroupHealthCheck => (
+                            w!("Choose after SSH group Health check report"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("SSH group Health check reports"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
                         Kind::HealthHistory | Kind::HealthHistoryComparison => (
                             w!("Choose after SSH Health history"),
                             Some(COMDLG_FILTERSPEC {
@@ -708,6 +726,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             }
             Purpose::OpenHealthBaseline
             | Purpose::OpenSshGroupHealth
+            | Purpose::OpenSshGroupHealthPolicy
             | Purpose::OpenHealthHistoryBaseline
             | Purpose::OpenProcessMemoryBaseline
             | Purpose::OpenProcessStorageBaseline => {
@@ -716,6 +735,10 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::OpenSshGroupHealth => (
                         w!("Choose baseline SSH group Health report"),
                         w!("SSH group Health reports"),
+                    ),
+                    Purpose::OpenSshGroupHealthPolicy => (
+                        w!("Open SSH group Health policy"),
+                        w!("SSH group Health policies"),
                     ),
                     Purpose::OpenHealthHistoryBaseline => (
                         w!("Choose baseline SSH Health history"),
@@ -1614,6 +1637,8 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshOomEvidence
             | Purpose::SshHealthSnapshot
             | Purpose::SshGroupHealth
+            | Purpose::SshGroupHealthCheck
+            | Purpose::SaveSshGroupHealthPolicy
             | Purpose::SshProcessHandles(_)
             | Purpose::SshProcessMemory(_)
             | Purpose::SshProcessMemoryHistory(_)
@@ -1747,6 +1772,16 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::SshGroupHealth => (
                         w!("Save SSH group Health report"),
                         "ssh-group-health.json",
+                        w!("json"),
+                    ),
+                    Purpose::SshGroupHealthCheck => (
+                        w!("Save SSH group Health check report"),
+                        "ssh-group-health-check.json",
+                        w!("json"),
+                    ),
+                    Purpose::SaveSshGroupHealthPolicy => (
+                        w!("Save SSH group Health policy"),
+                        "ssh-group-health-policy.json",
                         w!("json"),
                     ),
                     Purpose::SshProcessHandles(suggestion) => (

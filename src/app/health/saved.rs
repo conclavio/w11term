@@ -40,6 +40,7 @@ impl Loaded {
 }
 
 pub(super) enum ViewState {
+    GroupHealth(group_saved::State),
     Handles(process_handles::review::State),
     History(saved_view::State),
     HistoryComparison(history_comparison::State),
@@ -78,6 +79,7 @@ impl ViewState {
 
     pub(super) fn pending(&self) -> Option<Arc<()>> {
         match self {
+            Self::GroupHealth(state) => state.pending(),
             Self::Handles(state) => state.pending(),
             Self::History(state) => state.pending(),
             Self::HistoryComparison(state) => state.pending(),
@@ -94,6 +96,7 @@ impl ViewState {
 
     pub(super) fn title(&self) -> &'static str {
         let comparison = match self {
+            Self::GroupHealth(state) => return state.title(),
             Self::Handles(state) => return state.title(),
             Self::History(state) => return state.title(),
             Self::HistoryComparison(_) => return history_comparison::TITLE,
@@ -112,6 +115,9 @@ impl ViewState {
     pub(super) fn view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
         let export_idle = app.export.pending.is_none();
         let session = app.triage_session();
+        if let Self::GroupHealth(state) = self {
+            return state.view(!export_idle, ctx);
+        }
         if let Self::Handles(state) = self {
             return state.view(export_idle, ctx);
         }
@@ -142,7 +148,8 @@ impl ViewState {
         let mut action = None;
         let mut back = None;
         let body = match self {
-            Self::Handles(_)
+            Self::GroupHealth(_)
+            | Self::Handles(_)
             | Self::History(_)
             | Self::HistoryComparison(_)
             | Self::Log(_)

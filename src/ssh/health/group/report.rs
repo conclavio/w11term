@@ -1,16 +1,19 @@
 use super::{super::saved::read_bounded, Reading};
-use crate::ssh::Endpoint;
+use crate::{
+    diagnostic_text::{bytes, safe_text},
+    ssh::Endpoint,
+};
 use anyhow::{Context, Result, ensure};
-use chrono::{DateTime, FixedOffset, SecondsFormat};
+use chrono::{DateTime, FixedOffset, Local, SecondsFormat};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, BufWriter, Write},
     path::Path,
 };
 
-const KIND: &str = "w11term-ssh-group-health";
+pub(in crate::ssh::health) const KIND: &str = "w11term-ssh-group-health";
 const VERSION: u32 = 1;
-const MAX_BYTES: u64 = 8 * 1024 * 1024;
+pub(in crate::ssh::health) const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -86,6 +89,18 @@ impl Report {
         file.flush()
     }
 
+    pub fn caption(&self) -> String {
+        format!(
+            "{} · {}",
+            safe_text(&self.group),
+            local_time(&self.completed_at)
+        )
+    }
+
+    pub fn hosts(&self) -> &[Host] {
+        &self.hosts
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         Self::parse(&read_bounded(
             path,
@@ -159,6 +174,27 @@ impl Host {
         Endpoint::from_display(&self.endpoint)
     }
 
+    pub fn title(&self) -> String {
+        format!("{} · {}", safe_text(&self.name), safe_text(&self.endpoint))
+    }
+
+    pub fn detail(&self) -> String {
+        if let Some(sample) = &self.reading {
+            let cpu = sample
+                .cpu_percent
+                .map_or_else(|| "Unavailable".into(), |n| format!("{n}%"));
+            format!(
+                "CPU {cpu} · RAM {} / {} · 1 min load {:.2} · {}",
+                bytes(sample.memory_used_bytes),
+                bytes(sample.memory_total_bytes),
+                sample.load_one_minute,
+                local_time(&sample.sampled_at)
+            )
+        } else {
+            safe_text(self.error.as_deref().unwrap_or("Reading unavailable"))
+        }
+    }
+
     fn validate(&self) -> Result<()> {
         ensure!(
             self.key().is_some(),
@@ -184,4 +220,15 @@ impl Host {
 
 fn stamp(timestamp: DateTime<FixedOffset>) -> String {
     timestamp.to_rfc3339_opts(SecondsFormat::Millis, false)
+}
+
+fn local_time(timestamp: &str) -> String {
+    DateTime::parse_from_rfc3339(timestamp).map_or_else(
+        |_| safe_text(timestamp),
+        |time| {
+            time.with_timezone(&Local)
+                .format("%Y-%m-%d %H:%M:%S %:z")
+                .to_string()
+        },
+    )
 }

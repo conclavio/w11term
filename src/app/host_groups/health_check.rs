@@ -1,6 +1,8 @@
 use super::*;
+use crate::app::health::group_comparison as comparison;
 use anyhow::{Context, Result};
 use chrono::{DateTime, FixedOffset, Local};
+use std::sync::Arc;
 use w11term::{
     diagnostic_text::bytes,
     ssh::health::{
@@ -12,8 +14,6 @@ use w11term::{
         },
     },
 };
-
-mod comparison;
 
 pub(super) const MENU_LABEL: &str = "Check SSH Health…";
 const SAVE_LABEL: &str = "Save Health report…";
@@ -49,7 +49,7 @@ struct Check {
     running: Option<oneshot::Sender<()>>,
     status: Option<String>,
     baseline_loading: bool,
-    comparison: Option<Box<Comparison>>,
+    comparison: Option<comparison::Page>,
 }
 
 struct Row {
@@ -68,8 +68,7 @@ pub enum Action {
     Inspect(u64, u64),
     Save(u64),
     Compare(u64),
-    BaselineLoaded(u64, Result<Option<Box<Comparison>>, String>),
-    CloseComparison(u64),
+    BaselineLoaded(u64, Result<Option<Arc<Comparison>>, String>),
     Finished(u64, Result<group::Results, String>),
 }
 
@@ -202,6 +201,13 @@ impl Row {
 }
 
 impl State {
+    fn comparison_mut(&mut self, revision: u64) -> Option<&mut comparison::Page> {
+        if self.revision != revision {
+            return None;
+        }
+        self.check.as_mut()?.comparison.as_mut()
+    }
+
     pub(super) fn view(
         &self,
         id: TabId,
@@ -211,7 +217,11 @@ impl State {
         let check = self.check.as_ref()?;
         let revision = self.revision;
         if let Some(comparison) = &check.comparison {
-            return Some(comparison::view(comparison, id, revision, ctx));
+            return Some(comparison.view(
+                &comparison::Target::Live(id, revision),
+                export_busy,
+                ctx,
+            ));
         }
         let running = check.running.is_some();
         let summary = check.status.clone().unwrap_or_else(|| {
@@ -355,7 +365,10 @@ impl TerminalApp {
                     && std::mem::take(&mut check.baseline_loading)
                 {
                     match result {
-                        Ok(comparison) => check.comparison = comparison,
+                        Ok(comparison) => {
+                            check.comparison =
+                                comparison.map(|value| comparison::Page::new(value, None));
+                        }
                         Err(error) => {
                             check.status =
                                 Some(format!("Could not compare Health reports. {error}"));
@@ -371,10 +384,7 @@ impl TerminalApp {
                     check.finish(result);
                 }
             }
-            Action::Refresh(revision)
-            | Action::Cancel(revision)
-            | Action::Back(revision)
-            | Action::CloseComparison(revision) => {
+            Action::Refresh(revision) | Action::Cancel(revision) | Action::Back(revision) => {
                 let Some(page) = self
                     .host_group_mut(id)
                     .filter(|page| page.health_check.revision == revision)
@@ -390,10 +400,32 @@ impl TerminalApp {
                     }
                     Action::Cancel(_) => check.finish(Err("Health check canceled".into())),
                     Action::Back(_) => page.health_check.check = None,
-                    Action::CloseComparison(_) => check.comparison = None,
                     _ => {}
                 }
             }
+        }
+    }
+
+    pub(in crate::app) fn live_group_health_comparison_mut(
+        &mut self,
+        id: TabId,
+        revision: u64,
+        active: bool,
+    ) -> Option<&mut comparison::Page> {
+        let page = if active {
+            self.host_group_mut(id)
+        } else {
+            self.host_group_by_id_mut(id)
+        }?;
+        page.health_check.comparison_mut(revision)
+    }
+
+    pub(in crate::app) fn close_live_group_health_comparison(&mut self, id: TabId, revision: u64) {
+        if let Some(group) = self.host_group_mut(id)
+            && group.health_check.revision == revision
+            && let Some(check) = &mut group.health_check.check
+        {
+            check.comparison = None;
         }
     }
 
@@ -457,7 +489,7 @@ impl TerminalApp {
                         return Ok(None);
                     }
                     let baseline = report::Report::load(&selected.path)?;
-                    Ok(Some(Box::new(Comparison::new(&baseline, &current)?)))
+                    Ok(Some(Arc::new(Comparison::new(&baseline, &current)?)))
                 };
                 message(
                     id,

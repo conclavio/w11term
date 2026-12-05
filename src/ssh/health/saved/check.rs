@@ -1,6 +1,6 @@
 use super::{Archive, MeasuredValue, Snapshot, StorageDirection, process_faults, process_storage};
 use anyhow::{Result, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -86,12 +86,22 @@ pub struct Budget {
     pub maximum: u64,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Outcome {
     Passed,
     Exceeded,
     Inconclusive,
+}
+
+impl Outcome {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Passed => "Passed",
+            Self::Exceeded => "Exceeded",
+            Self::Inconclusive => "Inconclusive",
+        }
+    }
 }
 
 #[derive(Serialize)]

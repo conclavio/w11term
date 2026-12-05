@@ -11,7 +11,7 @@ use w11term::{
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] open-diagnostic --window ID ",
     "--kind cpu-profile|triage-report|triage-comparison-bundle|health-snapshot|health-comparison|health-history|health-oom-evidence|health-history-comparison|health-process-handles|health-process-memory|health-process-memory-history|health-process-memory-history-comparison|health-process-memory-comparison|health-process-storage-history|health-process-storage-comparison|health-log|health-log-comparison|health-log-timeline|syscall-trace|packet-capture",
-    "|deployment-evidence|deployment-comparison-bundle|deployment-settings-package ",
+    "|group-health-report|group-health-check|deployment-evidence|deployment-comparison-bundle|deployment-settings-package ",
     "--file PATH [--file PATH ...] [--compare-with PATH ...]\n",
     "Syscall capture reports: [--working-report PATH] [--failing-report PATH]\n",
     "CPU or packet capture reports: [--before-report PATH] [--after-report PATH]\n",

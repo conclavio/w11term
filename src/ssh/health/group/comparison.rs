@@ -5,7 +5,8 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, BufWriter, Write},
@@ -13,7 +14,11 @@ use std::{
 };
 
 mod gate;
-pub use gate::{CheckReport, Limits};
+pub use gate::{
+    BaselineMatch, CheckReport, Limits, SavedCheck, SavedHostReview, VerdictChange,
+    VerdictComparison,
+};
+pub(in crate::ssh::health) use gate::{CHECK_KIND, CHECK_MAX_BYTES};
 
 #[derive(Serialize)]
 pub struct Comparison {
@@ -21,10 +26,12 @@ pub struct Comparison {
     schema_version: u32,
     baseline: Check,
     current: Check,
+    #[serde(skip)]
+    baseline_sha256: String,
     hosts: Vec<HostChange>,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 struct Check {
     group: String,
     completed_at: String,
@@ -114,11 +121,14 @@ impl Comparison {
                 outcome,
             });
         }
+        let mut digest = Sha256::new();
+        digest.update(serde_json::to_vec(baseline)?);
         Ok(Self {
             kind: "w11term-ssh-group-health-comparison",
             schema_version: 1,
             baseline: Check::new(baseline)?,
             current: Check::new(current)?,
+            baseline_sha256: crate::sftp::digest_hex(digest),
             hosts,
         })
     }
@@ -170,24 +180,35 @@ impl Comparison {
 
 impl Check {
     fn new(report: &Report) -> Result<Self> {
-        let completed = DateTime::parse_from_rfc3339(&report.completed_at)
-            .context("Invalid SSH group Health completion time")?
-            .with_timezone(&Local);
-        Ok(Self {
+        Self {
             group: report.group.clone(),
             completed_at: report.completed_at.clone(),
-            local_completed_at: completed.format("%Y-%m-%d %H:%M:%S %:z").to_string(),
-        })
+            local_completed_at: String::new(),
+        }
+        .localize()
+    }
+
+    fn localize(mut self) -> Result<Self> {
+        self.local_completed_at = DateTime::parse_from_rfc3339(&self.completed_at)
+            .context("Invalid SSH group Health completion time")?
+            .with_timezone(&Local)
+            .format("%Y-%m-%d %H:%M:%S %:z")
+            .to_string();
+        Ok(self)
     }
 
     fn caption(&self, label: &str) -> String {
-        format!("{label} · {} · {}", self.group, self.local_completed_at)
+        format!(
+            "{label} · {} · {}",
+            safe_text(&self.group),
+            self.local_completed_at
+        )
     }
 }
 
 impl HostChange {
     pub fn title(&self) -> String {
-        format!("{} · {}", self.name, self.endpoint)
+        format!("{} · {}", safe_text(&self.name), safe_text(&self.endpoint))
     }
 
     pub fn detail(&self) -> String {
@@ -213,7 +234,11 @@ impl HostChange {
             } => {
                 let baseline = baseline_error.as_deref().unwrap_or("Reading available");
                 let current = current_error.as_deref().unwrap_or("Reading available");
-                format!("Baseline · {baseline}\nCurrent · {current}")
+                format!(
+                    "Baseline · {}\nCurrent · {}",
+                    safe_text(baseline),
+                    safe_text(current)
+                )
             }
             Outcome::OnlyInCurrent { current_error } => {
                 unmatched("Only in current check", current_error.as_deref())
@@ -233,7 +258,7 @@ impl HostChange {
 
 fn unmatched(label: &str, error: Option<&str>) -> String {
     match error {
-        Some(error) => format!("{label}\n{error}"),
+        Some(error) => format!("{label}\n{}", safe_text(error)),
         None => label.into(),
     }
 }

@@ -7,6 +7,8 @@ use w11term::ssh::health::{JournalSeverity, Process, ProcessScope, Processes, Sn
 mod block_io;
 mod command_logs;
 mod disk;
+pub(in crate::app) mod group_comparison;
+mod group_saved;
 mod history_comparison;
 mod inventory;
 mod inventory_control;
@@ -60,6 +62,8 @@ pub enum Action {
     Disk(disk::Action),
     Inventory(inventory::Action),
     Control(inventory_control::Action),
+    GroupComparison(group_comparison::Target, group_comparison::Action),
+    GroupSaved(group_saved::Action),
     Processes(process_list::Action),
     ProcessHandles(process_handles::Action),
     ProcessInspection(process_inspection::Action),
@@ -757,6 +761,10 @@ impl TerminalApp {
                 self.health_inventory_action(action, ctx)
             }
             Action::Control(action) => self.health_control_action(action, ctx),
+            Action::GroupComparison(target, action) => {
+                self.group_comparison_action(target, action, ctx);
+            }
+            Action::GroupSaved(action) => self.group_saved_action(action, ctx),
             Action::Processes(process_list::Action::Profile(visit, pid, started))
                 if self.health.open && self.health.inventory.is_none() =>
             {

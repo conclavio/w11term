@@ -1,12 +1,19 @@
 use super::{Check, Comparison, HostChange, Outcome as Change};
+use crate::diagnostic_text::bytes;
 use crate::ssh::health::saved::Outcome;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufWriter, Write};
 
 mod policy;
+mod saved;
+pub(in crate::ssh::health) use saved::CHECK_MAX_BYTES;
+pub use saved::{BaselineMatch, SavedCheck, SavedHostReview, VerdictChange, VerdictComparison};
 
-#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+pub(in crate::ssh::health) const CHECK_KIND: &str = "w11term-ssh-group-health-check";
+const CHECK_VERSION: u32 = 1;
+
+#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -24,6 +31,7 @@ pub struct CheckReport<'a> {
     pub outcome: Outcome,
     baseline: &'a Check,
     current: &'a Check,
+    baseline_sha256: &'a str,
     limits: Limits,
     hosts: Vec<HostReview<'a>>,
 }
@@ -36,7 +44,7 @@ struct HostReview<'a> {
     checks: Checks,
 }
 
-#[derive(Serialize)]
+#[derive(PartialEq, Serialize)]
 struct Checks {
     #[serde(skip_serializing_if = "Option::is_none")]
     cpu_increase_percentage_points: Option<Evaluation<f64>>,
@@ -46,7 +54,7 @@ struct Checks {
     load_one_minute_increase: Option<Evaluation<f64>>,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, PartialEq, Serialize)]
 struct Evaluation<T> {
     maximum: T,
     observed: Option<T>,
@@ -87,11 +95,12 @@ impl Comparison {
             .map(|host| host.outcome)
             .fold(Outcome::Passed, combine);
         Ok(CheckReport {
-            kind: "w11term-ssh-group-health-check",
-            schema_version: 1,
+            kind: CHECK_KIND,
+            schema_version: CHECK_VERSION,
             outcome,
             baseline: &self.baseline,
             current: &self.current,
+            baseline_sha256: &self.baseline_sha256,
             limits: *limits,
             hosts,
         })
@@ -99,11 +108,38 @@ impl Comparison {
 }
 
 impl CheckReport<'_> {
+    /// Policy results in comparison row order.
+    pub fn host_results(&self) -> impl Iterator<Item = (Outcome, String)> + '_ {
+        self.hosts
+            .iter()
+            .map(|host| (host.outcome, host.checks.caption()))
+    }
+
     pub fn write(&self, output: impl Write) -> io::Result<()> {
         let mut output = BufWriter::new(output);
         serde_json::to_writer_pretty(&mut output, self)?;
         writeln!(output)?;
         output.flush()
+    }
+}
+
+impl Checks {
+    fn caption(&self) -> String {
+        [
+            self.cpu_increase_percentage_points
+                .as_ref()
+                .map(|check| check.caption("CPU", |value| format!("{value:.2} pp"))),
+            self.memory_used_increase_bytes
+                .as_ref()
+                .map(|check| check.caption("RAM used", bytes)),
+            self.load_one_minute_increase
+                .as_ref()
+                .map(|check| check.caption("1 min load", |value| format!("{value:.3}"))),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
     }
 }
 
@@ -170,6 +206,25 @@ impl<T: Copy + PartialOrd> Evaluation<T> {
             observed,
             outcome,
         }
+    }
+
+    fn map<U>(self, convert: impl Fn(T) -> U) -> Evaluation<U> {
+        Evaluation {
+            maximum: convert(self.maximum),
+            observed: self.observed.map(convert),
+            outcome: self.outcome,
+        }
+    }
+
+    fn caption(&self, metric: &str, format_value: impl Fn(T) -> String) -> String {
+        let observed = self
+            .observed
+            .map_or_else(|| "unavailable".into(), &format_value);
+        format!(
+            "{metric} {observed}, limit {} ({})",
+            format_value(self.maximum),
+            self.outcome.label()
+        )
     }
 }
 

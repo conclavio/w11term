@@ -1,0 +1,371 @@
+use super::{CHECK_KIND, CHECK_VERSION, Check, Checks, Evaluation, HostChange, HostReview, Limits};
+use super::{Change, Outcome, combine};
+use crate::{diagnostic_text::bytes, ssh::Endpoint, ssh::health::saved::read_bounded};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Deserializer, de};
+use serde_json::value::RawValue;
+use std::{collections::BTreeSet, path::Path};
+
+mod comparison;
+pub use comparison::{BaselineMatch, VerdictChange, VerdictComparison};
+
+// Pretty-printed checks include two reports' distinct endpoints and up to three
+// evaluations per endpoint. Their JSON can be much larger than either source.
+pub(in crate::ssh::health) const CHECK_MAX_BYTES: u64 = 128 * 1024 * 1024;
+
+pub struct SavedCheck {
+    baseline: Check,
+    current: Check,
+    baseline_sha256: Option<String>,
+    limits: Limits,
+    pub outcome: Outcome,
+    hosts: Vec<SavedHostReview>,
+}
+
+pub struct SavedHostReview {
+    host: HostChange,
+    pub outcome: Outcome,
+    checks: Checks,
+}
+
+#[derive(Deserialize)]
+struct Document {
+    kind: String,
+    schema_version: u32,
+    baseline: Check,
+    current: Check,
+    baseline_sha256: Option<String>,
+    limits: Limits,
+    outcome: Outcome,
+    hosts: Vec<StoredHost>,
+}
+
+// Read the flattened wire fields directly so signed RAM deltas outside the i64
+// range stay integers through deserialization.
+#[derive(Deserialize)]
+struct StoredHost {
+    name: String,
+    endpoint: String,
+    status: Status,
+    cpu_delta_percent_points: Option<i16>,
+    memory_used_delta_bytes: Option<i128>,
+    load_one_minute_delta: Option<ExactFloat>,
+    baseline_error: Option<String>,
+    current_error: Option<String>,
+    baseline_entries: Option<usize>,
+    current_entries: Option<usize>,
+    outcome: Outcome,
+    checks: StoredChecks,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Status {
+    Compared,
+    ReadingUnavailable,
+    OnlyInCurrent,
+    OnlyInBaseline,
+    AmbiguousEndpoint,
+}
+
+#[derive(Deserialize)]
+struct StoredChecks {
+    cpu_increase_percentage_points: Option<Evaluation<ExactFloat>>,
+    memory_used_increase_bytes: Option<Evaluation<u64>>,
+    load_one_minute_increase: Option<Evaluation<ExactFloat>>,
+}
+
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+struct ExactFloat(f64);
+
+impl<'de> Deserialize<'de> for ExactFloat {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Policy checks round load changes at thousandth boundaries. Recover
+        // the exact float the report writer serialized before checking it.
+        let token = <&RawValue>::deserialize(deserializer)?;
+        let value = token.get().parse::<f64>().map_err(de::Error::custom)?;
+        if !value.is_finite() {
+            return Err(de::Error::custom("Expected a finite Health measurement"));
+        }
+        Ok(Self(value))
+    }
+}
+
+impl SavedCheck {
+    pub fn load(path: &Path) -> Result<Self> {
+        let data = read_bounded(
+            path,
+            CHECK_MAX_BYTES,
+            "SSH group Health check report exceeds 128 MiB",
+        )?;
+        Self::parse(&data)
+    }
+
+    fn parse(data: &[u8]) -> Result<Self> {
+        let document: Document =
+            serde_json::from_slice(data).context("Invalid SSH group Health check report")?;
+        ensure!(
+            document.kind == CHECK_KIND
+                && document.schema_version == CHECK_VERSION
+                && !document.hosts.is_empty(),
+            "Expected a version 1 SSH group Health check report with at least one host"
+        );
+        let limits = document.limits;
+        limits.validate()?;
+        let baseline_sha256 = document
+            .baseline_sha256
+            .map(|digest| {
+                ensure!(
+                    digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                    "Invalid baseline SHA-256 in group Health check"
+                );
+                Ok(digest.to_ascii_lowercase())
+            })
+            .transpose()?;
+        let mut endpoints = BTreeSet::new();
+        let mut outcome = Outcome::Passed;
+        let mut hosts = Vec::with_capacity(document.hosts.len());
+        for stored in document.hosts {
+            let endpoint = Endpoint::from_display(&stored.endpoint)
+                .context("Invalid SSH endpoint in check")?;
+            ensure!(endpoints.insert(endpoint), "Repeated SSH endpoint in check");
+            let host = stored.validate(&limits)?;
+            outcome = combine(outcome, host.outcome);
+            hosts.push(host);
+        }
+        ensure!(
+            outcome == document.outcome,
+            "The overall outcome does not agree with the host results"
+        );
+        Ok(Self {
+            baseline: document.baseline.localize()?,
+            current: document.current.localize()?,
+            baseline_sha256,
+            limits,
+            outcome,
+            hosts,
+        })
+    }
+
+    pub fn baseline_caption(&self) -> String {
+        self.baseline.caption("Baseline")
+    }
+
+    pub fn current_caption(&self) -> String {
+        self.current.caption("Current")
+    }
+
+    pub fn limits_caption(&self) -> String {
+        self.limits.caption()
+    }
+
+    pub fn hosts(&self) -> &[SavedHostReview] {
+        &self.hosts
+    }
+}
+
+impl Limits {
+    fn caption(self) -> String {
+        [
+            self.cpu_increase_hundredths_pp
+                .map(|value| format!("CPU {:.2} pp", f64::from(value) / 100.0)),
+            self.memory_used_increase_bytes
+                .map(|value| format!("RAM used {}", bytes(value))),
+            self.load_increase_thousandths
+                .map(|value| format!("1 min load {:.3}", value as f64 / 1000.0)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
+    }
+}
+
+impl SavedHostReview {
+    pub fn title(&self) -> String {
+        self.host.title()
+    }
+
+    pub fn detail(&self) -> String {
+        self.host.detail()
+    }
+
+    pub fn checks_caption(&self) -> String {
+        self.checks.caption()
+    }
+}
+
+impl StoredHost {
+    fn validate(self, limits: &Limits) -> Result<SavedHostReview> {
+        let StoredHost {
+            name,
+            endpoint,
+            status,
+            cpu_delta_percent_points,
+            memory_used_delta_bytes,
+            load_one_minute_delta,
+            baseline_error,
+            current_error,
+            baseline_entries,
+            current_entries,
+            outcome,
+            checks,
+        } = self;
+        let change = match status {
+            Status::Compared => {
+                let memory_used_delta_bytes =
+                    memory_used_delta_bytes.context("A matched host is missing its RAM change")?;
+                let load_one_minute_delta = load_one_minute_delta
+                    .context("A matched host is missing its load change")?
+                    .0;
+                ensure!(
+                    cpu_delta_percent_points.is_none_or(|n| (-100..=100).contains(&n))
+                        && memory_used_delta_bytes.unsigned_abs() <= u128::from(u64::MAX),
+                    "Invalid metric change for a matched host"
+                );
+                Change::Compared {
+                    cpu_delta_percent_points,
+                    memory_used_delta_bytes,
+                    load_one_minute_delta,
+                }
+            }
+            Status::ReadingUnavailable => {
+                ensure!(
+                    baseline_error.is_some() || current_error.is_some(),
+                    "A host with an unavailable reading is missing its error"
+                );
+                Change::ReadingUnavailable {
+                    baseline_error,
+                    current_error,
+                }
+            }
+            Status::OnlyInCurrent => Change::OnlyInCurrent { current_error },
+            Status::OnlyInBaseline => Change::OnlyInBaseline { baseline_error },
+            Status::AmbiguousEndpoint => {
+                let (Some(baseline_entries), Some(current_entries)) =
+                    (baseline_entries, current_entries)
+                else {
+                    anyhow::bail!("An ambiguous endpoint is missing its entry counts");
+                };
+                ensure!(
+                    baseline_entries > 1 || current_entries > 1,
+                    "Invalid ambiguous endpoint counts"
+                );
+                Change::AmbiguousEndpoint {
+                    baseline_entries,
+                    current_entries,
+                }
+            }
+        };
+        let host = HostChange {
+            name,
+            endpoint,
+            outcome: change,
+        };
+        let expected = HostReview::new(&host, limits);
+        let stored = Checks {
+            cpu_increase_percentage_points: checks
+                .cpu_increase_percentage_points
+                .map(|value| value.map(|n| n.0)),
+            memory_used_increase_bytes: checks.memory_used_increase_bytes,
+            load_one_minute_increase: checks
+                .load_one_minute_increase
+                .map(|value| value.map(|n| n.0)),
+        };
+        ensure!(
+            expected.outcome == outcome && expected.checks == stored,
+            "The policy result does not agree with the measurements and limits"
+        );
+        Ok(SavedHostReview {
+            host,
+            outcome,
+            checks: stored,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ssh::health::group::{
+        Reading,
+        comparison::Comparison,
+        report::{Host, Report, Sort},
+    };
+    use chrono::DateTime;
+
+    fn report(name: &str, samples: [(u64, f64); 2]) -> Report {
+        let sampled_at = DateTime::parse_from_rfc3339("2026-04-15T19:00:00.000+00:00").unwrap();
+        let hosts = ["ops@rise:22", "ops@fall:22"]
+            .into_iter()
+            .zip(samples)
+            .enumerate()
+            .map(|(i, (endpoint, (memory_used, load_one_minute)))| {
+                Host::new(
+                    i as u64,
+                    endpoint,
+                    None,
+                    endpoint,
+                    Ok(&Reading {
+                        cpu_percent: Some(15),
+                        memory_used,
+                        memory_total: u64::MAX,
+                        load_one_minute,
+                        sampled_at,
+                    }),
+                )
+            })
+            .collect();
+        Report::new(name, sampled_at, sampled_at, Sort::Roster, hosts)
+    }
+
+    fn export() -> String {
+        let comparison = Comparison::new(
+            &report("Before", [(0, 0.0), (u64::MAX, 1.0)]),
+            &report("After", [(u64::MAX, 0.1005), (0, 0.0)]),
+        )
+        .unwrap();
+        let mut bytes = Vec::new();
+        comparison
+            .check(&Limits {
+                cpu_increase_hundredths_pp: Some(1000),
+                memory_used_increase_bytes: Some(u64::MAX - 1),
+                load_increase_thousandths: Some(100),
+            })
+            .unwrap()
+            .write(&mut bytes)
+            .unwrap();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn reopens_writer_output_with_exact_large_deltas() {
+        let document = export();
+        assert!(document.contains("-18446744073709551615"));
+        let report = SavedCheck::parse(document.as_bytes()).unwrap();
+        assert_eq!(report.outcome.label(), "Exceeded");
+        assert_eq!(report.hosts()[0].outcome.label(), "Exceeded");
+        assert_eq!(report.hosts()[1].outcome.label(), "Passed");
+        assert!(report.hosts()[0].checks_caption().contains("limit 0.100"));
+    }
+
+    #[test]
+    fn rejects_changed_verdicts_and_thresholds() {
+        let document = export();
+        let changed_total =
+            document.replacen("\"outcome\": \"exceeded\"", "\"outcome\": \"passed\"", 1);
+        let changed_host_limit = document.replacen("\"maximum\": 10.0", "\"maximum\": 11.0", 1);
+        for (changed, reason) in [
+            (changed_total, "overall outcome"),
+            (changed_host_limit, "measurements and limits"),
+        ] {
+            assert!(
+                SavedCheck::parse(changed.as_bytes())
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains(reason)
+            );
+        }
+    }
+}

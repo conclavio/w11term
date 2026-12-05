@@ -2478,6 +2478,13 @@ Direct clients can send `"verb":"ssh-group-health-snapshot"` with `window_id`, `
 
 Use saved reports from **Save Health report…** or `ssh-group-health-snapshot`. Run the command with the baseline file first.
 
+In Windows, choose **Compare saved diagnostics…** and select the baseline first, then the current report. Use **Open saved diagnostic…** to review a single report. Both work without an SSH session. To open the comparison directly or target a running window, use either of these commands.
+
+~~~powershell
+w11term --open-group-health-report .\before.json --compare-with .\after.json
+w11term-cli --pid 12345 open-diagnostic --window 1 --kind group-health-report --file .\before.json --compare-with .\after.json
+~~~
+
 ```powershell
 w11term-cli compare-ssh-group-health .\before.json .\after.json
 w11term-cli compare-ssh-group-health .\before.json .\after.json --format markdown --output-file .\health-comparison.md
@@ -2518,6 +2525,35 @@ w11term-cli --pid 12345 check-live-ssh-group-health --window 1 --tab 9 --baselin
 ~~~
 
 Version 1 policies use the kind `w11term-ssh-group-health-policy`. The policy file and the resulting check report both record the effective `limits` in hundredths of a CPU percentage point, bytes of used memory, and thousandths of one-minute load.
+
+The Windows group Health comparison also accepts this file through **Open policy…**. It evaluates the two reports already shown and displays each metric's limit and outcome. Choose **Change policy…** to apply a different saved policy to the same comparison.
+
+Use **New policy…** or **Edit policy…** in the comparison to create or revise a policy. The editor accepts CPU percentage points with up to two decimals, whole MiB or exact bytes for RAM, and load with up to three decimals. Leave a field blank to skip that metric. **Save and apply…** saves a policy that the CLI can also read with `--policy` and applies it to the reports already shown.
+
+In the comparison, **Save check report…** writes the displayed policy result in the `w11term-ssh-group-health-check` JSON format described above. It uses the readings and limits that were in view when you opened the Save dialog.
+
+### Reopen a saved group Health check
+
+Choose **Open saved diagnostic…** and select a check report from Windows, `check-ssh-group-health`, or `check-live-ssh-group-health`. Diagnostics shows the overall verdict, baseline and current scope, effective limits, and per-host checks. The outcome filter lets you inspect failures and missing readings separately. The report opens independently of its sources and policy file.
+
+~~~powershell
+w11term --open-group-health-check .\group-health-check.json
+w11term-cli --pid 12345 open-diagnostic --window 1 --kind group-health-check --file .\group-health-check.json
+~~~
+
+### Compare saved SSH group Health checks
+
+In Diagnostics, choose **Compare saved diagnostics…** and select two check reports in Before and After order. Recent diagnostics keeps the pair. **Changes only** shows changes in verdict or roster membership. The same comparison is available offline from the CLI.
+
+~~~powershell
+w11term-cli compare-ssh-group-health-checks .\before-check.json .\after-check.json --changes-only
+w11term-cli compare-ssh-group-health-checks .\before-check.json .\after-check.json --format markdown --output-file .\review.md
+w11term --open-group-health-check .\before-check.json --compare-with .\after-check.json
+~~~
+
+Hosts are matched by SSH username, host, and port. With matching limits and baseline, Passed to Exceeded is a regression and Exceeded to Passed is a recovery. Inconclusive transitions and missing or added hosts have their own statuses. When either the baseline or limits differ, matched hosts show both verdicts with a **Not comparable** status.
+
+New check reports include the SHA-256 of the baseline data serialized by w11term. Whitespace in the source file does not affect the digest. When either saved check predates that digest, the comparison uses the recorded baseline group name and completion time and labels this match in the output.
 
 The **Memory** section compares saved host swap-in, swap-out, and major page fault rates. **Process major page faults** ranks the measured process groups by the largest rate seen on either side. A group combines the processes with that exact name, with coverage shown for each snapshot. A partial rate is labeled **At least** and the comparison gives a delta only when both scans and matching groups are complete. In a single snapshot, the section ranks measured PIDs.
 
