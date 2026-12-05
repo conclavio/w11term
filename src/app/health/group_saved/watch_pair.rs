@@ -30,6 +30,7 @@ pub struct WatchPair {
     comparison: Arc<WatchComparison>,
     rows: Arc<[usize]>,
     breaches_only: bool,
+    show_peaks: bool,
     inspection: Inspection,
 }
 
@@ -40,6 +41,7 @@ impl WatchPair {
             comparison: Arc::new(comparison),
             rows,
             breaches_only: false,
+            show_peaks: false,
             inspection: Inspection::default(),
         }
     }
@@ -56,6 +58,10 @@ impl WatchPair {
             .enumerate()
             .filter_map(|(index, host)| (!enabled || host.breached()).then_some(index))
             .collect();
+    }
+
+    pub(super) fn show_peaks(&mut self, enabled: bool) {
+        self.show_peaks = enabled;
     }
 
     pub(super) fn comparison(&self) -> Arc<WatchComparison> {
@@ -146,6 +152,8 @@ impl WatchPair {
         let watch_buttons = sides.map(|side| inspect::button(side, None, visit, enabled, &sender));
         let visit = visit.clone();
         let inspect_visit = visit.clone();
+        let peaks_visit = visit.clone();
+        let show_peaks = self.show_peaks;
         let comparison = Arc::clone(&self.comparison);
         let rows = Arc::clone(&self.rows);
         let keys = Arc::clone(&self.rows);
@@ -160,22 +168,39 @@ impl WatchPair {
                 .spacing(6.0)
                 .children(watch_buttons),
             StackPanel::new().spacing(4.0).keyed_children(policy),
-            CheckBox::new()
-                .automation_name("Hosts with breaches only")
-                .is_checked(self.breaches_only)
-                .on_is_checked_changed(ctx.callback(move |enabled| {
-                    Message::Health(super::super::Action::GroupSaved(
-                        GroupAction::WatchBreachesOnly(visit.clone(), enabled),
-                    ))
-                }))
-                .content("Hosts with breaches only"),
+            Grid::new()
+                .columns([GridLength::Star(1.0), GridLength::Star(1.0)])
+                .column_spacing(8.0)
+                .children((
+                    CheckBox::new()
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .automation_name("Hosts with breaches only")
+                        .is_checked(self.breaches_only)
+                        .on_is_checked_changed(ctx.callback(move |enabled| {
+                            Message::Health(super::super::Action::GroupSaved(
+                                GroupAction::WatchBreachesOnly(visit.clone(), enabled),
+                            ))
+                        }))
+                        .content(caption("Hosts with breaches only")),
+                    CheckBox::new()
+                        .grid_column(1)
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .automation_name("Show peak increases")
+                        .is_checked(show_peaks)
+                        .on_is_checked_changed(ctx.callback(move |enabled| {
+                            Message::Health(super::super::Action::GroupSaved(
+                                GroupAction::WatchShowPeaks(peaks_visit.clone(), enabled),
+                            ))
+                        }))
+                        .content(caption("Show peak increases")),
+                )),
             caption(&format!(
                 "Showing {} of {} hosts",
                 self.rows.len(),
                 self.comparison.hosts().len()
             )),
             ItemsRepeater::new().virtual_source(VirtualSource::new(
-                u64::from(self.breaches_only),
+                u64::from(self.breaches_only) | (u64::from(show_peaks) << 1),
                 rows.len(),
                 move |index| keys[index],
                 move |index| {
@@ -199,6 +224,31 @@ impl WatchPair {
                                     })
                             }))
                     });
+                    let peaks = if show_peaks {
+                        StackPanel::new().spacing(2.0).keyed_children(
+                            sides
+                                .into_iter()
+                                .flat_map(|side| {
+                                    host.peak_lines(side).map(move |line| (side, line))
+                                })
+                                .enumerate()
+                                .map(|(key, (side, line))| {
+                                    KeyedView::new(
+                                        key,
+                                        inspect::peak_button(
+                                            side,
+                                            line,
+                                            &title,
+                                            &inspect_visit,
+                                            enabled,
+                                            &sender,
+                                        ),
+                                    )
+                                }),
+                        )
+                    } else {
+                        View::empty()
+                    };
                     StackPanel::new()
                         .margin(Thickness::new(0.0, 0.0, 0.0, 12.0))
                         .spacing(4.0)
@@ -207,6 +257,7 @@ impl WatchPair {
                             caption(&before),
                             caption(&after),
                             buttons.unwrap_or_else(View::empty),
+                            peaks,
                         ))
                 },
             )),

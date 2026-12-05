@@ -79,6 +79,7 @@ pub enum Action {
     ChangesOnly(Arc<()>, bool),
     WatchRound(Arc<()>, usize),
     WatchBreachesOnly(Arc<()>, bool),
+    WatchShowPeaks(Arc<()>, bool),
     WatchExport(Arc<()>, WatchExport),
     WatchInspect(WatchInspect),
 }
@@ -377,6 +378,17 @@ impl TerminalApp {
                     && Arc::ptr_eq(visit, &expected)
                 {
                     pair.breaches_only(enabled);
+                }
+                return;
+            }
+            Action::WatchShowPeaks(expected, enabled) => {
+                if let Some(ViewState::GroupHealth(State::Ready {
+                    visit,
+                    loaded: Loaded::WatchPair { pair, .. },
+                })) = &mut self.health.saved
+                    && Arc::ptr_eq(visit, &expected)
+                {
+                    pair.show_peaks(enabled);
                 }
                 return;
             }

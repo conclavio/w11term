@@ -1,6 +1,6 @@
 use super::{Action, Evidence, Verdict, *};
 use anyhow::{Context, ensure};
-use w11term::ssh::health::{group::watch::evidence::comparison::BreachLocation, saved::Outcome};
+use w11term::ssh::health::group::watch::evidence::comparison::HostRound;
 
 pub struct Watch {
     evidence: Evidence,
@@ -18,17 +18,14 @@ impl Watch {
         Self { evidence, selected }
     }
 
-    pub(super) fn at_breach(evidence: Evidence, target: BreachLocation) -> anyhow::Result<Self> {
+    pub(super) fn at_host_round(evidence: Evidence, target: HostRound) -> anyhow::Result<Self> {
         let report = evidence
             .rounds
             .get(target.round_index)
-            .context("The original watch is missing the breach round")?;
+            .context("The original watch is missing the requested round")?;
         ensure!(
-            report
-                .hosts()
-                .get(target.host_index)
-                .is_some_and(|host| host.outcome == Outcome::Exceeded),
-            "The original watch is missing the host breach"
+            target.host_index < report.hosts().len(),
+            "The original watch round is missing the requested host"
         );
         let mut verdict = Verdict::from_shared(Arc::clone(report));
         verdict.show_host_first(target.host_index);

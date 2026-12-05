@@ -124,6 +124,18 @@ impl CheckReport<'_> {
 }
 
 impl Checks {
+    pub(in crate::ssh::health::group) fn observed_cpu(&self) -> Option<f64> {
+        self.cpu_increase_percentage_points.as_ref()?.observed
+    }
+
+    pub(in crate::ssh::health::group) fn observed_ram(&self) -> Option<u64> {
+        self.memory_used_increase_bytes.as_ref()?.observed
+    }
+
+    pub(in crate::ssh::health::group) fn observed_load(&self) -> Option<f64> {
+        self.load_one_minute_increase.as_ref()?.observed
+    }
+
     pub(in crate::ssh::health::group) fn caption(&self) -> String {
         [
             self.cpu_increase_percentage_points

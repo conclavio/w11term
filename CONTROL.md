@@ -2561,6 +2561,8 @@ w11term-cli --pid 12345 open-diagnostic --window 1 --kind group-health-watch --f
 
 The comparison matches SSH endpoints by account, host, and port. It counts passed, exceeded, inconclusive, and absent host results across each watch's completed rounds. An absent round has no check row for that endpoint. A zero-round watch records no observations. Each side includes the first breach's round number, completion time, and original checks if a breach was observed. JSON keeps the recorded timestamp offset. Diagnostics and Markdown display the client machine's local time. The comparison reports whether the baseline SHA-256 and policy limits match, and shows each watch's results under its own limits. A valid comparison exits 0 even when a watch recorded a breach.
 
+**Show peak increases** in Diagnostics displays each host's highest observed increase for every metric covered by the watch's policy. The JSON `peaks` object and Markdown report include the same data. A zero is a measured result. An unmeasured metric shows a null peak and its zero coverage. Each peak records how many of the completed rounds measured that metric, the earliest round that reached the peak, and that round's completion time. Select a peak in Diagnostics to inspect its original round, even if the host passed that round.
+
 Choose **Save watch comparison…** to keep both original watches in one archive. Saving checks that the original files still match the comparison you opened. After saving, **Open saved diagnostic…** reopens the archive independently of the original files. **Export comparison as Markdown…** is available for both the original pair and the reopened archive.
 
 ```powershell

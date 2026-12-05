@@ -1,8 +1,8 @@
 use super::{GroupAction, Watch, WatchComparison, *};
-use w11term::ssh::health::group::watch::evidence::comparison::{ArchiveSide, BreachLocation};
+use w11term::ssh::health::group::watch::evidence::comparison::{ArchiveSide, HostRound, PeakLine};
 
 pub enum Action {
-    Open(Arc<()>, ArchiveSide, Option<BreachLocation>),
+    Open(Arc<()>, ArchiveSide, Option<HostRound>),
     Loaded(Arc<()>, Result<Box<Watch>, String>),
     Back(Arc<()>),
 }
@@ -173,11 +173,11 @@ impl Inspection {
 fn load(
     comparison: &WatchComparison,
     side: ArchiveSide,
-    target: Option<BreachLocation>,
+    target: Option<HostRound>,
 ) -> anyhow::Result<Watch> {
     let evidence = comparison.inspect_watch(side)?;
     match target {
-        Some(location) => Watch::at_breach(evidence, location),
+        Some(location) => Watch::at_host_round(evidence, location),
         None => Ok(Watch::new(evidence)),
     }
 }
@@ -190,7 +190,7 @@ pub(super) fn message(action: Action) -> Message {
 
 pub(super) fn button(
     side: ArchiveSide,
-    breach: Option<(BreachLocation, &str)>,
+    breach: Option<(HostRound, &str)>,
     visit: &Arc<()>,
     enabled: bool,
     sender: &LocalSender<Message>,
@@ -208,13 +208,46 @@ pub(super) fn button(
         let label = format!("Inspect {} watch", side.label());
         (label.clone(), label)
     };
-    let visit = visit.clone();
     let target = breach.map(|(target, _)| target);
+    open_button(side, target, &text, name, visit, enabled, sender)
+}
+
+pub(super) fn peak_button(
+    side: ArchiveSide,
+    line: PeakLine,
+    host: &str,
+    visit: &Arc<()>,
+    enabled: bool,
+    sender: &LocalSender<Message>,
+) -> View {
+    let text = format!("{} peak · {}", side.label(), line.text);
+    let Some(location) = line.location else {
+        return caption(&text).into();
+    };
+    let name = format!(
+        "Inspect {} {} peak in round {} for {host}",
+        side.label(),
+        line.metric,
+        location.round_index + 1
+    );
+    open_button(side, Some(location), &text, name, visit, enabled, sender)
+}
+
+fn open_button(
+    side: ArchiveSide,
+    target: Option<HostRound>,
+    text: &str,
+    name: String,
+    visit: &Arc<()>,
+    enabled: bool,
+    sender: &LocalSender<Message>,
+) -> View {
+    let visit = visit.clone();
     Button::new()
         .style(ButtonStyle::Subtle)
         .horizontal_alignment(HorizontalAlignment::Left)
         .automation_name(name)
         .is_enabled(enabled)
         .on_click(sender.callback(move |_| message(Action::Open(visit.clone(), side, target))))
-        .content(text)
+        .content(caption(text))
 }

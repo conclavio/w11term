@@ -669,6 +669,10 @@ fn compares_watch_breaches_and_counts_unobserved_rounds_separately() {
     assert_eq!(additional["before"]["absent"], 1);
     assert_eq!(additional["after"]["absent"], 2);
     assert_eq!(additional["after"]["inconclusive"], 0);
+    assert_eq!(
+        additional["after"]["peaks"]["cpu_increase_percentage_points"],
+        json!({"measured_rounds": 0, "peak": null})
+    );
 
     let changed_baseline = sample(19, false);
     write(
@@ -891,6 +895,106 @@ fn a_watch_comparison_archive_reopens_and_extracts_both_original_watches() {
     fs::write(dir.join("tampered.json"), tampered).unwrap();
     assert!(!combine(&["tampered.json"]).status.success());
     assert!(!extract("tampered.json", "before").status.success());
+}
+
+#[test]
+fn watch_comparisons_report_exact_peaks_and_coverage_below_the_limits() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let sample = |round, cpu, memory, load| {
+        let mut host = group_host("ops@edge:22", "Edge", memory, load);
+        host["reading"]["cpu_percent"] = json!(cpu);
+        host["reading"]["memory_total_bytes"] = json!(u64::MAX);
+        let mut report = group_report(&[host, gate_host("ops@sparse:22", None, 3, 0.2)]);
+        report["completed_at"] = json!(format!("2026-11-01T01:00:{:02}.000-08:00", 12 + round));
+        GroupReport::from_document(report).unwrap()
+    };
+    let baseline = sample(0, Some(20), 10, 0.2);
+    let ram_peak = i64::MAX as u64 + 4;
+    let round_1 = GroupComparison::new(&baseline, &sample(1, Some(25), 5, 0.1)).unwrap();
+    let round_2 = GroupComparison::new(&baseline, &sample(2, None, ram_peak + 10, 0.3)).unwrap();
+    let round_3 = GroupComparison::new(&baseline, &sample(3, Some(25), 20, 0.8)).unwrap();
+    let write = |path, limits, rounds: &[(&GroupComparison, Outcome)]| {
+        evidence::write(
+            evidence::Plan {
+                group: "Fleet",
+                policy: "Rollout policy",
+                baseline: &baseline,
+                limits,
+                schedule: Schedule::new(rounds.len() as u64, 5).unwrap(),
+                timeout_seconds: 30,
+                captured_at: Local::now().fixed_offset(),
+            },
+            evidence::Status::Finished,
+            None,
+            rounds,
+            fs::File::create(dir.join(path)).unwrap(),
+        )
+        .unwrap();
+    };
+    let ram_only = GroupLimits {
+        memory_used_increase_bytes: Some(u64::MAX),
+        ..GroupLimits::default()
+    };
+    write(
+        "before.json",
+        ram_only,
+        &[(&round_1, Outcome::Passed), (&round_1, Outcome::Passed)],
+    );
+    write(
+        "after.json",
+        GroupLimits {
+            cpu_increase_hundredths_pp: Some(1000),
+            load_increase_thousandths: Some(10000),
+            ..ram_only
+        },
+        &[
+            (&round_1, Outcome::Inconclusive),
+            (&round_2, Outcome::Inconclusive),
+            (&round_3, Outcome::Inconclusive),
+        ],
+    );
+    let compare = |flags: &[&str]| {
+        let mut args = vec!["before.json", "after.json"];
+        args.extend_from_slice(flags);
+        run(dir, "compare-ssh-group-health-watches", &args)
+    };
+    let json = compare(&[]);
+    assert!(json.status.success(), "{json:?}");
+    let json: Value = serde_json::from_slice(&json.stdout).unwrap();
+    let edge = &json["hosts"][0];
+    assert_eq!(edge["endpoint"], "ops@edge:22");
+    assert_eq!(edge["after"]["first_breach"], Value::Null);
+    let before = edge["before"]["peaks"].as_object().unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(before["memory_used_increase_bytes"]["peak"]["value"], 0);
+    assert_eq!(before["memory_used_increase_bytes"]["measured_rounds"], 2);
+    let after = &edge["after"]["peaks"];
+    assert_eq!(
+        after["cpu_increase_percentage_points"],
+        json!({"measured_rounds": 2, "peak": {
+            "value": 5.0, "round": 1, "completed_at": "2026-11-01T01:00:13.000-08:00"
+        }})
+    );
+    assert_eq!(after["memory_used_increase_bytes"]["measured_rounds"], 3);
+    assert_eq!(
+        after["memory_used_increase_bytes"]["peak"]["value"],
+        ram_peak
+    );
+    assert_eq!(after["memory_used_increase_bytes"]["peak"]["round"], 2);
+    assert_eq!(after["load_one_minute_increase"]["measured_rounds"], 3);
+    assert_eq!(after["load_one_minute_increase"]["peak"]["value"], 0.6);
+    assert_eq!(after["load_one_minute_increase"]["peak"]["round"], 3);
+    assert_eq!(
+        json["hosts"][1]["after"]["peaks"]["cpu_increase_percentage_points"],
+        json!({"measured_rounds": 0, "peak": null})
+    );
+    let markdown = compare(&["--format", "markdown"]);
+    assert!(markdown.status.success(), "{markdown:?}");
+    let text = String::from_utf8(markdown.stdout).unwrap();
+    assert!(text.contains("After peak · CPU 5.00 pp · round 1"));
+    assert!(text.contains("Before peak · RAM 0 B · round 1"));
+    assert!(text.contains("CPU · No measurement · 0 of 3 rounds measured"));
 }
 
 #[test]

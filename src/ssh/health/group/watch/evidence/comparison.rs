@@ -4,7 +4,7 @@ use crate::{
     ssh::{
         Endpoint,
         health::{
-            group::comparison::{Checks, SavedHostReview},
+            group::comparison::{Checks, Limits, SavedHostReview},
             saved::Outcome,
         },
     },
@@ -15,12 +15,16 @@ use std::{
     collections::{BTreeMap, btree_map::Entry},
     io::{self, BufWriter, Write},
     path::Path,
+    sync::Arc,
 };
 
 mod archive;
+mod peaks;
 pub use archive::ArchiveSide;
 pub(in crate::ssh::health) use archive::{ARCHIVE_KIND, ARCHIVE_MAX_BYTES};
 use archive::{Originals, Source};
+pub use peaks::PeakLine;
+use peaks::Peaks;
 
 #[derive(Serialize)]
 pub struct Comparison {
@@ -58,6 +62,7 @@ struct Coverage {
     inconclusive: usize,
     absent: usize,
     first_breach: Option<Breach>,
+    peaks: Peaks,
 }
 
 #[derive(Serialize)]
@@ -70,10 +75,12 @@ struct Breach {
 }
 
 #[derive(Clone, Copy)]
-pub struct BreachLocation {
+pub struct HostRound {
     pub round_index: usize,
     pub host_index: usize,
 }
+
+pub type BreachLocation = HostRound;
 
 impl Comparison {
     pub fn open(before: &Path, after: &Path) -> Result<Self> {
@@ -108,8 +115,10 @@ impl Comparison {
         let hosts = hosts
             .into_values()
             .map(|mut host| {
-                host.before.set_absent(before.samples_completed);
-                host.after.set_absent(after.samples_completed);
+                host.before
+                    .finish(before.samples_completed, before.watch.limits);
+                host.after
+                    .finish(after.samples_completed, after.watch.limits);
                 host
             })
             .collect();
@@ -224,6 +233,12 @@ impl Comparison {
             for caption in host.captions() {
                 writeln!(output, "- {}", markdown_literal(&caption))?;
             }
+            for side in [ArchiveSide::Before, ArchiveSide::After] {
+                for peak in host.peak_lines(side) {
+                    let detail = format!("{} peak · {}", side.label(), peak.text);
+                    writeln!(output, "- {}", markdown_literal(&detail))?;
+                }
+            }
         }
         Ok(())
     }
@@ -240,6 +255,7 @@ fn collect(
 ) -> Result<Scope> {
     let samples_completed = evidence.rounds.len();
     for (index, round) in evidence.rounds.into_iter().enumerate() {
+        let completed_at = Arc::<str>::from(round.current_completed_at());
         for (host_index, checked_host) in round.hosts().iter().enumerate() {
             let (name, endpoint) = checked_host.identity();
             let key = Endpoint::from_display(endpoint).context("Invalid SSH endpoint in watch")?;
@@ -253,10 +269,12 @@ fn collect(
                 }),
             };
             side(host).record(
-                index + 1,
-                round.current_completed_at(),
+                HostRound {
+                    round_index: index,
+                    host_index,
+                },
+                &completed_at,
                 checked_host,
-                host_index,
             );
         }
     }
@@ -280,10 +298,16 @@ impl Host {
             .pick([&self.before, &self.after])
             .first_breach
             .as_ref()?;
-        Some(BreachLocation {
+        Some(HostRound {
             round_index: breach.round - 1,
             host_index: breach.host_index,
         })
+    }
+
+    pub fn peak_lines(&self, side: ArchiveSide) -> impl Iterator<Item = PeakLine> + '_ {
+        let results = side.pick([&self.before, &self.after]);
+        let rounds = results.passed + results.exceeded + results.inconclusive + results.absent;
+        results.peaks.lines(rounds)
     }
 
     pub fn captions(&self) -> [String; 2] {
@@ -308,29 +332,25 @@ impl Host {
 }
 
 impl Coverage {
-    fn record(
-        &mut self,
-        round: usize,
-        completed_at: &str,
-        host: &SavedHostReview,
-        host_index: usize,
-    ) {
+    fn record(&mut self, location: HostRound, completed_at: &Arc<str>, host: &SavedHostReview) {
+        self.peaks.record(host.checks(), location, completed_at);
         match host.outcome {
             Outcome::Passed => self.passed += 1,
             Outcome::Inconclusive => self.inconclusive += 1,
             Outcome::Exceeded => {
                 self.exceeded += 1;
                 self.first_breach.get_or_insert_with(|| Breach {
-                    round,
-                    completed_at: completed_at.to_owned(),
+                    round: location.round_index + 1,
+                    completed_at: completed_at.to_string(),
                     checks: host.checks().clone(),
-                    host_index,
+                    host_index: location.host_index,
                 });
             }
         }
     }
 
-    fn set_absent(&mut self, rounds: usize) {
+    fn finish(&mut self, rounds: usize, limits: Limits) {
         self.absent = rounds - self.passed - self.exceeded - self.inconclusive;
+        self.peaks.note_limits(limits);
     }
 }

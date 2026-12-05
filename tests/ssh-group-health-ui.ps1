@@ -46,7 +46,8 @@ function Write-Sample([bool]$Second) {
     [IO.File]::WriteAllText($sample, ($lines -join "`n") + "`n")
 }
 
-function Click([string]$Name) {
+function Click([string]$Name, [switch]$Scroll) {
+    $search = @{ scroll = $null }
     $null = Wait-Until "invoke '$Name'" {
         try {
             $control = Find-Element $Name $button -Visible
@@ -54,19 +55,21 @@ function Click([string]$Name) {
                 Invoke-Button $control
                 return $true
             }
+            if ($Scroll) { Move-NativeControlIntoView (Find-Element $Name $button) $search }
         } catch {
             if (!(Test-RetiredNativeProvider $_)) { throw }
         }
     }
 }
 
-function Enable-WatchBreachFilter {
-    $null = Wait-Until 'enable the Health watch comparison breach filter' {
+function Set-WatchComparisonOption([string]$Name, [bool]$Enabled) {
+    $expected = if ($Enabled) { [System.Windows.Automation.ToggleState]::On } else { [System.Windows.Automation.ToggleState]::Off }
+    $null = Wait-Until "set '$Name' to $expected" {
         try {
-            $checkbox = Find-Element 'Hosts with breaches only' ([System.Windows.Automation.ControlType]::CheckBox) -Visible
+            $checkbox = Find-Element $Name ([System.Windows.Automation.ControlType]::CheckBox) -Visible
             if ($checkbox -and $checkbox.Current.IsEnabled) {
                 $toggle = $checkbox.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
-                if ($toggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) { $toggle.Toggle() }
+                if ($toggle.Current.ToggleState -ne $expected) { $toggle.Toggle() }
                 return $true
             }
         } catch {
@@ -863,7 +866,7 @@ try {
             ($labels -contains "Different baselines $dot Different limits") -and
             (@($labels -like "Before $dot *Finished*ssh-group-health-watch.json").Count -eq 1)
     }
-    Enable-WatchBreachFilter
+    Set-WatchComparisonOption 'Hosts with breaches only' $true
     $null = Wait-Until 'the breach filter keeps the affected host' {
         (Find-Element 'Showing 1 of 3 hosts' $text) -and
             (Find-Element "Fleet South $dot $southEndpoint" $text)
@@ -915,8 +918,19 @@ try {
     if ($archiveReceipt.kind -cne 'group-health-watch-comparison' -or !$archiveReceipt.comparison) {
         throw 'The control pipe failed to open a standalone watch comparison archive'
     }
-    Enable-WatchBreachFilter
-    Click "Inspect After breach in round 1 for Fleet South $dot $southEndpoint"
+    Set-WatchComparisonOption 'Show peak increases' $true
+    $westPeak = "Inspect After 1 min load peak in round 1 for Fleet West $dot $($cliWest.endpoint)"
+    Click $westPeak -Scroll
+    $null = Wait-Until 'open the original round for the passing peak on West' {
+        (Find-Element "After watch $dot full-roster-watch.json" $text) -and
+            (Find-Element "Fleet West $dot $($cliWest.endpoint)" $text) -and
+            (Find-Element "Policy result $dot Passed" $text)
+    }
+    Click 'Back to watch comparison'
+    $null = Wait-Until 'Back restores the peak display' { Find-Element $westPeak $button }
+    Set-WatchComparisonOption 'Show peak increases' $false
+    Set-WatchComparisonOption 'Hosts with breaches only' $true
+    Click "Inspect After breach in round 1 for Fleet South $dot $southEndpoint" -Scroll
     $null = Wait-Until 'inspect the archived original after both watch files move' {
         (Find-Element "After watch $dot full-roster-watch.json" $text) -and
             (Find-Element "Policy result $dot Exceeded" $text)
@@ -928,8 +942,9 @@ try {
     $null = Wait-Until 'export Markdown from the archived pair' { [FixtureDialog]::ClickButton($dialog, 1) }
     Wait-HealthSave 'SSH group Health watch comparison Markdown' $comparisonMarkdown
     $markdownText = [IO.File]::ReadAllText($comparisonMarkdown)
-    if (!$markdownText.Contains('First breach in round 2') -or !$markdownText.Contains('Different baselines')) {
-        throw 'Markdown from the archived pair did not retain the breach and baseline provenance'
+    if (!$markdownText.Contains('First breach in round 2') -or !$markdownText.Contains('Different baselines') -or
+        !$markdownText.Contains("After peak $dot 1 min load")) {
+        throw 'Markdown from the archived pair did not retain the breach, peaks, and baseline provenance'
     }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)`nWest Health trace: $((Get-Content -LiteralPath $trace) -join ' | ')`nSouth Health trace: $((Get-Content -LiteralPath $southTrace) -join ' | ')`nUI: $((Get-NativeTextLabels) -join ' | ')"
