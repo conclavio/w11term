@@ -26,6 +26,7 @@ $saveReport = "Save Health report$ellipsis"
 $reportTitle = 'Save SSH group Health report'
 $reportPath = Join-Path $State 'ssh-group-health.json'
 $compareReport = "Compare with baseline$ellipsis"
+$rolloutCheck = "Check against rollout baseline$ellipsis"
 $baselineTitle = 'Choose baseline SSH group Health report'
 $policyTitle = 'Open SSH group Health policy'
 $savePolicyCheck = "Save check report$ellipsis"
@@ -265,6 +266,14 @@ try {
     }
     Wait-HealthSave 'SSH group Health report' $reportPath
 
+    $baselineTime = [DateTimeOffset]::ParseExact($report.completed_at, "yyyy-MM-dd'T'HH:mm:ss.fffzzz",
+        [Globalization.CultureInfo]::InvariantCulture).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz')
+    $pinnedLabel = "Rollout baseline $dot $($report.group) $dot $baselineTime $dot 2 of 3 hosts sampled"
+    Invoke-NativeMenuAction 'Rollout baseline actions' 'Capture current readings'
+    $null = Wait-Until 'capture a rollout baseline from the completed report' {
+        Find-Element $pinnedLabel $text
+    }
+
     $baseline = $reportText | ConvertFrom-Json
     $baseline.group = 'Earlier check'
     $baseline.started_at = '2026-01-10T12:00:00.000-08:00'
@@ -480,6 +489,23 @@ try {
     $windowGroups = (Control @('list-ssh-groups')).windows | Where-Object { $_.groups.Count -eq 1 }
     $tabId = $windowGroups.groups[0].tab_id
     $scope = @('--window', "$($windowGroups.window_id)", '--tab', "$tabId")
+    Set-WatchRoster 'Fleet South'
+    $southTraceBeforeMismatch = [IO.File]::ReadAllText($southTrace)
+    Invoke-NativeMenuAction 'Roster actions' $rolloutCheck
+    $null = Wait-Until 'a different visible roster cannot use the captured baseline' {
+        (Find-Element $pinnedLabel $text) -and
+            (Find-Element 'The checked, shown SSH hosts differ from the rollout baseline. Restore that selection or capture a new baseline.' $text)
+    }
+    if ([IO.File]::ReadAllText($southTrace) -cne $southTraceBeforeMismatch) {
+        throw 'A mismatched rollout roster started an SSH Health probe'
+    }
+    Click 'Back to host group'
+    $field = Wait-Until 'show the original rollout roster' { Find-Element 'Host filter' $edit -Visible }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Fleet')
+    $null = Wait-Until 'the three original rollout hosts are checked and shown again' {
+        $current = (Control (@('get-ssh-group-roster') + $scope)).roster
+        @($current.hosts | Where-Object { $_.shown -and $_.checked }).Count -eq 3
+    }
     $roster = (Control (@('get-ssh-group-roster') + $scope)).roster
     $expectedOrder = ($roster.hosts | Where-Object { $_.shown -and $_.checked }).pane_id -join ','
     $witnessPane = ($sessions | Where-Object label -eq 'Witness').id
@@ -536,6 +562,38 @@ try {
     $policyPath = Join-Path $State 'health-policy.json'
     $policyReply = & $Cli save-ssh-group-health-policy --max-load-increase 0.100 --output-file $policyPath | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or !$policyReply.ok) { throw 'The group Health policy could not be saved' }
+
+    Run-Palette 'SSH host group'
+    Invoke-NativeMenuAction 'Roster actions' $rolloutCheck
+    $null = Wait-Until 'a fresh rollout comparison opens with the captured baseline' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'SSH group Health comparison') -and
+            ($labels -contains "Baseline $dot $($report.group) $dot $baselineTime") -and
+            ($labels -contains "CPU unavailable $dot RAM 0 B used $dot 1 min load +0.75")
+    }
+    Pick-HealthPolicy "Open policy$ellipsis" $policyPath
+    $null = Wait-Until 'apply a watch policy to the retained baseline comparison' {
+        Find-Element "health-policy.json $dot Exceeded" $text
+    }
+    Click "Watch Health$ellipsis"
+    $null = Wait-Until 'the retained baseline comparison can start a watch' {
+        Find-Element 'Start watch' $button -Visible
+    }
+    Click 'Back to Health comparison'
+    Click 'Back to Health report'
+    Invoke-NativeMenuAction 'Rollout baseline actions' 'Replace with current readings'
+    $null = Wait-Until 'replace the rollout baseline with the new report' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -like "Rollout baseline $dot $($report.group) $dot * $dot 2 of 3 hosts sampled") -and
+            ($labels -notcontains $pinnedLabel)
+    }
+    Invoke-NativeMenuAction 'Rollout baseline actions' 'Clear rollout baseline'
+    $null = Wait-Until 'clear the in-memory rollout baseline' {
+        -not (@(Get-NativeTextLabels) -like "Rollout baseline $dot *")
+    }
+    Click 'Back to host group'
+    $null = Control @('focus-pane', '--pane', "$witnessPane")
+
     $liveCheckPath = Join-Path $State 'live-health-check.json'
     $liveArgs = @('check-live-ssh-group-health') + $scope +
         @('--baseline', $reportPath, '--policy', $policyPath, '--timeout', '8', '--output-file', $liveCheckPath)

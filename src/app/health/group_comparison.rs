@@ -80,7 +80,7 @@ impl Page {
         }
     }
 
-    pub(in crate::app) fn live(baseline: Report, current: &Report) -> Result<Self> {
+    pub(in crate::app) fn live(baseline: Arc<Report>, current: &Report) -> Result<Self> {
         let comparison = Arc::new(Comparison::new(&baseline, current)?);
         let mut page = Self::new(comparison, None);
         page.watch = Some(watch::ViewState::new(baseline));
