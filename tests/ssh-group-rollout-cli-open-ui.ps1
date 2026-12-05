@@ -417,10 +417,81 @@ try {
     $null = Wait-Until 'the restarted watch finishes against the archived baseline' {
         @(Get-NativeTextLabels) -contains "Watch finished $dot 2 of 2 rounds $dot Inconclusive"
     }
+
+    $null = Control @('focus-pane','--pane',"$($demo.id)")
+    $freshArgs = @('watch-live-ssh-group-health','--window',$owner,'--repeat-watch',$singleWatch,'--open-group')
+    $groupsBeforeCli = ((Control @('list-ssh-groups')).windows | Where-Object window_id -eq $owner).groups.Count
+    $plan = & $Cli --pid $app.Id @freshArgs --dry-run | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $plan.type -cne 'group_plan' -or !$plan.launchable -or
+        $plan.hosts.Count -ne 1 -or $plan.hosts[0].endpoint -cne $eastAddress -or $plan.hosts[0].profile -cne 'East') {
+        throw 'The CLI preview did not match the sampled East host to its local profile'
+    }
+    $rejectedError = Join-Path $State 'rejected-open-watch.stderr'
+    $rejectedArgs = @('--pid',"$($app.Id)") + $freshArgs + @('--evidence-file',$singleWatch)
+    $rejected = Start-Process -FilePath $Cli -ArgumentList ($rejectedArgs | ForEach-Object { '"' + $_ + '"' }) `
+        -WindowStyle Hidden -PassThru -Wait -RedirectStandardError $rejectedError
+    if ($rejected.ExitCode -ne 1 -or
+        ([IO.File]::ReadAllText($rejectedError) | ConvertFrom-Json).error -notlike '*evidence destination already exists*' -or
+        ((Control @('list-ssh-groups')).windows | Where-Object window_id -eq $owner).groups.Count -ne $groupsBeforeCli) {
+        throw 'A CLI preview or a rejected evidence path opened an SSH group'
+    }
+
+    [IO.File]::WriteAllBytes($gate, @())
+    $beforeCli = [IO.File]::ReadAllText($eastTrace)
+    $connectFailure = Join-Path $State 'cli-connection-timeout.json'
+    $timedOut = @(& $Cli --pid $app.Id @freshArgs --connect-timeout 1 --evidence-file $connectFailure |
+        ForEach-Object { ConvertFrom-Json $_ })
+    if ($LASTEXITCODE -ne 1 -or ($timedOut.type -join ',') -cne 'group_opened,finished' -or
+        $timedOut[-1].samples_completed -ne 0 -or $timedOut[-1].reason -cne 'snapshot_failed' -or
+        $timedOut[-1].error -notlike '*Timed out waiting for all SSH Health connections*' -or
+        [IO.File]::ReadAllText($eastTrace) -cne $beforeCli) {
+        throw "The CLI connection timeout sent probes or lost its group details: $($timedOut | ConvertTo-Json -Depth 8 -Compress)"
+    }
+    $timeoutArchive = [IO.File]::ReadAllText($connectFailure) | ConvertFrom-Json
+    if ($timeoutArchive.watch.status -cne 'failed' -or $timeoutArchive.rounds.Count -ne 0 -or
+        $timeoutArchive.watch.timeout_seconds -ne 8) {
+        throw 'The connection timeout did not save zero-round evidence with the archived sampling deadline'
+    }
+    [IO.File]::Delete($gate)
+    $null = Control @('wait-ssh-connected','--pane',"$($timedOut[0].members[0].pane_id)",'--timeout','15')
+
+    [IO.File]::WriteAllBytes($gate, @())
+    $cliEvidence = Join-Path $State 'cli-fresh-watch.json'
+    $cliStart = [Diagnostics.ProcessStartInfo]::new($Cli)
+    $cliArgs = @('--pid',"$($app.Id)") + $freshArgs + @('--profile','East','--connect-timeout','8','--evidence-file',$cliEvidence)
+    $cliStart.Arguments = ($cliArgs | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    $cliStart.UseShellExecute = $false
+    $cliStart.CreateNoWindow = $true
+    $cliStart.RedirectStandardOutput = $true
+    $cliStart.RedirectStandardError = $true
+    $cliRepeat = [Diagnostics.Process]::Start($cliStart)
+    $cliError = $cliRepeat.StandardError.ReadToEndAsync()
+    $firstLine = $cliRepeat.StandardOutput.ReadLineAsync()
+    $null = Wait-Until 'the CLI announces its new group while the shell is held' { $firstLine.IsCompleted }
+    if (!$firstLine.Result) { throw "The CLI did not announce the new group: $($cliError.Result)" }
+    $fresh = $firstLine.Result | ConvertFrom-Json
+    if ($fresh.type -cne 'group_opened' -or !$fresh.tab_id -or $fresh.members.Count -ne 1 -or
+        $fresh.members[0].profile -cne 'East' -or $fresh.members[0].endpoint -cne $eastAddress -or
+        [IO.File]::ReadAllText($eastTrace) -cne $beforeCli) {
+        throw 'The CLI opened unexpected SSH panes or probed before the connection was ready'
+    }
+    $remaining = $cliRepeat.StandardOutput.ReadToEndAsync()
+    [IO.File]::Delete($gate)
+    if (!$cliRepeat.WaitForExit(25000)) { throw 'The fresh CLI watch did not complete' }
+    $results = @($remaining.Result -split '\r?\n' | Where-Object { $_ } | ForEach-Object { ConvertFrom-Json $_ })
+    $freshArchive = [IO.File]::ReadAllText($cliEvidence) | ConvertFrom-Json
+    if ($cliRepeat.ExitCode -ne 1 -or ($results.type -join ',') -cne 'sample,sample,finished' -or
+        $results[-1].reason -cne 'all_samples' -or $results[-1].outcome -cne 'inconclusive' -or
+        $freshArchive.watch.baseline_sha256 -cne $check.baseline_sha256 -or
+        $freshArchive.watch.timeout_seconds -ne 8 -or $freshArchive.watch.interval_seconds -ne 1 -or
+        ((Control @('list')).sessions | Where-Object active).id -ne $demo.id) {
+        throw "The fresh CLI repeat lost its archived inputs, completion, or focus: $($cliError.Result)"
+    }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally {
     if ($gate -and [IO.File]::Exists($gate)) { [IO.File]::Delete($gate) }
+    if ($cliRepeat) { Close-FixtureApp $cliRepeat }
     if ($watch) { Close-FixtureApp $watch }
     Close-FixtureApp $app
 }

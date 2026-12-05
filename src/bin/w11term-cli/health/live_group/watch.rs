@@ -6,6 +6,7 @@ use std::{
     fs,
     future::Future,
     io::{self, Write},
+    num::NonZeroU64,
     path::{self, Path, PathBuf},
     process::ExitCode,
 };
@@ -14,7 +15,7 @@ use w11term::{
     ssh::health::{
         group::{
             comparison::CheckReport,
-            report::Report,
+            report::{Report, RolloutRoster},
             watch::{
                 DEFAULT_INTERVAL_SECONDS, Progress, Schedule,
                 evidence::{self, Evidence, RepeatPlan},
@@ -25,12 +26,18 @@ use w11term::{
     transcript,
 };
 
+#[path = "watch/fresh.rs"]
+mod fresh;
+
 pub(crate) const HELP: &str = concat!(
     "w11term-cli [--pid PID] watch-live-ssh-group-health --window ID --tab ID ",
     "(--retained-setup | --setup FILE | --baseline FILE [--policy PATH | LIMITS]) --samples COUNT ",
     "[--interval SECONDS] [--timeout SECONDS] [--output-directory NEW_DIRECTORY] [--evidence-file PATH]\n",
     "w11term-cli [--pid PID] watch-live-ssh-group-health --window ID --tab ID ",
     "--repeat-watch FILE [--baseline FILE] [--output-directory NEW_DIRECTORY] [--evidence-file PATH]\n",
+    "w11term-cli [--pid PID] watch-live-ssh-group-health --window ID --repeat-watch FILE --open-group ",
+    "[--baseline FILE] [--profile NAME ...] [--connect-timeout SECONDS] [--dry-run] ",
+    "[--output-directory NEW_DIRECTORY] [--evidence-file PATH]\n",
     "Repeat a saved watch with its archived settings. For a version 1 archive, provide the original baseline report.\n",
     "Take 2 to 60 snapshots, waiting 5 seconds by default after each round. ",
     "Stop at the first breach.\n",
@@ -49,6 +56,16 @@ pub(super) struct Repeat<'a> {
     pub(super) inputs: GroupCheckInputs,
     pub(super) options: Options<'a>,
     pub(super) timeout_seconds: u64,
+    roster: std::sync::Arc<RolloutRoster>,
+}
+
+pub(super) struct NewGroup<'a> {
+    pub(super) pid: Option<u32>,
+    pub(super) window_id: NonZeroU64,
+    pub(super) profiles: Vec<String>,
+    pub(super) dry_run: bool,
+    pub(super) connect_timeout: u64,
+    pub(super) repeat: Repeat<'a>,
 }
 
 impl<'a> Repeat<'a> {
@@ -76,6 +93,7 @@ impl<'a> Repeat<'a> {
                 evidence_file,
             },
             timeout_seconds,
+            roster,
         })
     }
 }
@@ -129,6 +147,11 @@ struct Capture {
     rounds: Vec<(GroupComparison, Outcome)>,
 }
 
+struct Destinations {
+    directory: Option<PathBuf>,
+    evidence: Option<PathBuf>,
+}
+
 impl<'a> Options<'a> {
     pub(super) fn new(
         samples: u64,
@@ -153,6 +176,12 @@ impl<'a> Options<'a> {
         inputs: &GroupCheckInputs,
         pid: Option<u32>,
     ) -> Result<ExitCode> {
+        let destinations = self.prepare_destinations()?;
+        let pid = control::resolve_pid(pid).await?;
+        self.run_prepared(target, inputs, pid, destinations).await
+    }
+
+    fn prepare_destinations(self) -> Result<Destinations> {
         let directory = self.directory.map(path::absolute).transpose()?;
         if let Some(directory) = &directory {
             ensure!(
@@ -167,13 +196,29 @@ impl<'a> Options<'a> {
         let evidence = self
             .evidence_file
             .map(|path| prepare_evidence_path(path, directory.as_deref(), self.schedule))
-            .transpose()?
-            .map(|path| Capture {
-                path,
-                group: format!("SSH group tab {}", target.tab_id),
-                rounds: Vec::new(),
-            });
-        let pid = control::resolve_pid(pid).await?;
+            .transpose()?;
+        Ok(Destinations {
+            directory,
+            evidence,
+        })
+    }
+
+    async fn run_prepared(
+        self,
+        target: &GroupTarget,
+        inputs: &GroupCheckInputs,
+        pid: u32,
+        destinations: Destinations,
+    ) -> Result<ExitCode> {
+        let Destinations {
+            directory,
+            evidence,
+        } = destinations;
+        let evidence = evidence.map(|path| Capture {
+            path,
+            group: format!("SSH group tab {}", target.tab_id),
+            rounds: Vec::new(),
+        });
         if let Some(directory) = &directory {
             fs::create_dir(directory)
                 .with_context(|| format!("Creating {}", directory.display()))?;
@@ -203,8 +248,18 @@ impl<'a> Options<'a> {
     ) -> Result<Stop> {
         let mut roster = inputs.pinned_roster.clone();
         for index in 1..=self.schedule.samples() {
+            let wait_connected = if index == 1 {
+                target.connect_timeout_seconds
+            } else {
+                None
+            };
             let snapshot = target
-                .snapshot(Some(pid), roster.clone(), inputs.rollout_roster.as_deref())
+                .snapshot(
+                    Some(pid),
+                    roster.clone(),
+                    inputs.rollout_roster.as_deref(),
+                    wait_connected,
+                )
                 .await
                 .and_then(|snapshot| pin_roster(snapshot, &mut roster));
             let current = match snapshot {
@@ -382,7 +437,7 @@ fn pin_roster(snapshot: Snapshot, roster: &mut Option<String>) -> Result<Report>
     Ok(snapshot.report)
 }
 
-fn emit(event: &Event<'_>) -> Result<()> {
+fn emit(event: &impl Serialize) -> Result<()> {
     let mut stdout = io::stdout().lock();
     serde_json::to_writer(&mut stdout, event)?;
     stdout.write_all(b"\n")?;

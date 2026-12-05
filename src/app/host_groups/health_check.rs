@@ -1045,15 +1045,31 @@ impl TerminalApp {
         Ok(())
     }
 
-    pub(in crate::app) fn control_open_rollout_group(
+    pub(in crate::app) fn control_open_group_health_profiles(
         &mut self,
-        request: w11term::control::SshGroupRolloutLaunch,
+        request: w11term::control::SshGroupHealthLaunch,
         ctx: &ComponentContext<Self>,
     ) -> Result<serde_json::Value> {
-        let mut plan = RolloutProfilePlan::new(&request.baseline, &self.store.catalog()?)?;
+        use w11term::control::SshGroupHealthLaunchSource::{Rollout, Watch};
+        let catalog = self.store.catalog()?;
+        let (mut plan, name, policy) = match &request.source {
+            Rollout { baseline, policy } => (
+                RolloutProfilePlan::new(baseline, &catalog)?,
+                baseline.group_name().to_owned(),
+                Some(policy.clone()),
+            ),
+            Watch { name, roster } => (
+                RolloutProfilePlan::for_addresses(roster.addresses(), &catalog),
+                w11term::diagnostic_text::safe_text(name),
+                None,
+            ),
+        };
         plan.choose_profiles(&request.profiles)?;
-        let name = request.baseline.group_name().to_owned();
         let window_id = self.registry.window_id();
+        let mut result = serde_json::json!({ "window_id": window_id, "name": name });
+        if let Some(policy) = policy {
+            result["policy"] = serde_json::json!(policy);
+        }
         if request.dry_run {
             let hosts: Vec<_> = plan
                 .rows
@@ -1066,23 +1082,31 @@ impl TerminalApp {
                     })
                 })
                 .collect();
-            return Ok(serde_json::json!({
-                "window_id": window_id,
-                "name": name,
-                "policy": request.policy,
-                "dry_run": true,
-                "launchable": plan.ready(),
-                "hosts": hosts,
-            }));
+            result["dry_run"] = serde_json::json!(true);
+            result["launchable"] = serde_json::json!(plan.ready());
+            result["hosts"] = serde_json::json!(hosts);
+            return Ok(result);
         }
 
         let members = plan
             .members()
             .context("Review matches with --dry-run before launching")?;
         let previous = self.tabs.active_id();
-        let policy = request.policy.clone();
-        let (id, launched) =
-            self.install_rollout_group(Arc::new(request.baseline), request.policy, members)?;
+        let (id, launched) = match request.source {
+            Rollout { baseline, policy } => {
+                self.install_rollout_group(Arc::new(baseline), policy, members)?
+            }
+            Watch { name, roster } => {
+                let group = self.install_watch_group(&name, &roster, members)?;
+                result["roster_token"] = serde_json::json!(group::snapshot_roster_token(
+                    group
+                        .roster
+                        .iter()
+                        .map(|(pane, address)| (*pane, address.as_str())),
+                )?);
+                (group.id, group.panes)
+            }
+        };
         self.tabs.select(previous.unwrap_or(id));
         self.sync_selection(ctx);
         self.publish_panes();
@@ -1098,13 +1122,9 @@ impl TerminalApp {
                 })
             })
             .collect();
-        Ok(serde_json::json!({
-            "window_id": window_id,
-            "tab_id": id,
-            "name": name,
-            "policy": policy,
-            "members": members,
-        }))
+        result["tab_id"] = serde_json::json!(id);
+        result["members"] = serde_json::json!(members);
+        Ok(result)
     }
 
     fn install_rollout_group(

@@ -4,7 +4,10 @@ use crate::ssh::{
     health::{
         InvocationId, JournalBootId, JournalSeverity, LogRange, OomIncrease, ProcessScope,
         ServiceRunList, ServiceUnit, Target as HealthTarget,
-        group::{report::Report as GroupHealthReport, rollout_setup::NamedPolicy},
+        group::{
+            SnapshotPlan, report::Report as GroupHealthReport, rollout_setup::NamedPolicy,
+            watch::validate_connection_wait,
+        },
         log_snapshot::{
             capture as health_log,
             comparison::{CaptureRequest, CaptureSource, save_journal_archive},
@@ -33,6 +36,29 @@ pub struct RetainedGroupRollout {
     pub baseline: Arc<GroupHealthReport>,
     pub policy: NamedPolicy,
     pub roster_token: String,
+}
+
+pub(super) struct GroupHealthScope<'a> {
+    pub expected_roster: Option<&'a str>,
+    pub expected_rollout_roster: Option<&'a str>,
+    pub wait_connected_seconds: Option<u64>,
+}
+
+impl GroupHealthScope<'_> {
+    fn check(&self, plan: &SnapshotPlan, roster_token: &str) -> Result<()> {
+        ensure!(
+            self.expected_roster
+                .is_none_or(|expected| expected == roster_token),
+            "The checked, shown SSH group roster changed"
+        );
+        if let Some(expected) = self.expected_rollout_roster {
+            ensure!(
+                plan.rollout_roster_digest()? == expected,
+                "The recorded rollout roster and the checked, shown hosts must have the same SSH addresses"
+            );
+        }
+        Ok(())
+    }
 }
 
 impl std::fmt::Debug for RetainedGroupRollout {
@@ -575,31 +601,48 @@ impl Registry {
         tab_id: u64,
         timeout_seconds: u64,
         output_file: Option<PathBuf>,
-        expected_roster: Option<&str>,
-        expected_rollout_roster: Option<&str>,
+        scope: GroupHealthScope<'_>,
     ) -> Result<Value> {
         let timeout = crate::ssh::health::group::validate_snapshot_timeout(timeout_seconds)?;
         if let Some(path) = &output_file {
             diagnostic_destination(path, "SSH group Health report")?;
         }
-        let (reply, response) = oneshot::channel();
-        self.window_ui(window_id)?(UiRequest::GetSshGroupHealthPlan { tab_id, reply });
-        let plan = tokio::time::timeout(TIMEOUT, response)
-            .await
-            .context("Timed out reading the SSH group Health roster")?
-            .context("The SSH group window closed during roster selection")?
-            .map_err(anyhow::Error::msg)?;
-        let roster_token = plan.roster_token()?;
-        ensure!(
-            expected_roster.is_none_or(|expected| expected == roster_token),
-            "The checked, shown SSH group roster changed"
-        );
-        if let Some(expected) = expected_rollout_roster {
+        let deadline = scope
+            .wait_connected_seconds
+            .map(validate_connection_wait)
+            .transpose()?
+            .map(|wait| tokio::time::Instant::now() + wait);
+        if deadline.is_some() {
             ensure!(
-                plan.rollout_roster_digest()? == expected,
-                "The recorded rollout roster and the checked, shown hosts must have the same SSH addresses"
+                scope.expected_roster.is_some(),
+                "Waiting for SSH Health connections requires a pinned group roster"
             );
         }
+        let timeout_error = "Timed out waiting for all SSH Health connections";
+        let (plan, roster_token) = loop {
+            ensure!(
+                deadline.is_none_or(|deadline| tokio::time::Instant::now() < deadline),
+                "{timeout_error}"
+            );
+            let reading = self.group_health_plan(window_id, tab_id);
+            let plan = if let Some(deadline) = deadline {
+                tokio::time::timeout_at(deadline, reading)
+                    .await
+                    .context(timeout_error)??
+            } else {
+                reading.await?
+            };
+            let roster_token = plan.roster_token()?;
+            scope.check(&plan, &roster_token)?;
+            let Some(deadline) = deadline else {
+                break (plan, roster_token);
+            };
+            if plan.hosts.iter().all(|host| host.source.is_ok()) {
+                break (plan, roster_token);
+            }
+            let next = tokio::time::Instant::now() + Duration::from_millis(250);
+            tokio::time::sleep_until(next.min(deadline)).await;
+        };
         let report = plan.collect(timeout).await?;
         if let Some(path) = output_file {
             let path = tokio::task::spawn_blocking(move || -> Result<_> {
@@ -616,6 +659,16 @@ impl Registry {
                 "roster_token": roster_token,
             }))
         }
+    }
+
+    async fn group_health_plan(&self, window: WindowId, tab_id: u64) -> Result<SnapshotPlan> {
+        let (reply, response) = oneshot::channel();
+        self.window_ui(window)?(UiRequest::GetSshGroupHealthPlan { tab_id, reply });
+        tokio::time::timeout(TIMEOUT, response)
+            .await
+            .context("Timed out reading the SSH group Health roster")?
+            .context("The SSH group window closed during roster selection")?
+            .map_err(anyhow::Error::msg)
     }
 
     pub(super) async fn ssh_health_record(

@@ -2628,6 +2628,15 @@ To repeat after restarting w11term, choose **Open new watch group…** in that r
 w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --repeat-watch .\watch.json --evidence-file .\repeat.json
 ```
 
+Use **`--open-group`** to repeat from the CLI when the original group is gone. Omit `--tab`. Use `--dry-run` to preview the matching local profiles and `--profile NAME` to resolve an ambiguous address. The actual run opens only the archived addresses in a background group, emits a `group_opened` JSON record with the new tab and panes, then waits for their SSH connections before the first sample. Set `--connect-timeout` to change the 120-second wait. The archived round timeout still applies to each sample. A connection timeout ends the watch with zero rounds and preserves the opened group so you can inspect its sessions.
+
+```powershell
+w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --repeat-watch .\watch.json --open-group --dry-run
+w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --repeat-watch .\watch.json --open-group --profile 'West backup' --evidence-file .\repeat.json
+```
+
+Direct control clients can send `open-ssh-group-health-watch-roster` with `window_id`, `name`, an `addresses` array, optional `profiles`, and optional `dry_run`. Use the launch reply's `roster_token` as `expected_roster` on each `ssh-group-health-snapshot` request. Set `wait_connected_seconds` on the first snapshot to wait for every connection in that roster before measuring it.
+
 The CLI compares two completed or partial watch archives offline and writes JSON or Markdown.
 
 ```powershell

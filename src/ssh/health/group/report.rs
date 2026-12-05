@@ -133,7 +133,7 @@ impl Report {
         addresses: impl IntoIterator<Item = &'a str>,
     ) -> Result<usize> {
         let saved = self.rollout_roster()?;
-        let selected = RolloutRoster::selected(addresses)?;
+        let selected = RolloutRoster::from_addresses(addresses)?;
         ensure!(
             saved == selected,
             "The saved baseline and the checked, shown hosts must have the same SSH addresses"
@@ -214,7 +214,7 @@ impl RolloutRoster {
         self.0.iter()
     }
 
-    pub(super) fn selected<'a>(addresses: impl IntoIterator<Item = &'a str>) -> Result<Self> {
+    pub fn from_addresses<'a>(addresses: impl IntoIterator<Item = &'a str>) -> Result<Self> {
         let mut selected = BTreeSet::new();
         for address in addresses {
             let endpoint = Endpoint::from_display(address)
@@ -242,7 +242,7 @@ impl RolloutRoster {
         &self,
         addresses: impl IntoIterator<Item = &'a str>,
     ) -> Result<RolloutAddressDifferences> {
-        let selected = Self::selected(addresses)?;
+        let selected = Self::from_addresses(addresses)?;
         Ok(RolloutAddressDifferences {
             missing: self
                 .0

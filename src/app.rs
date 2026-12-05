@@ -6936,12 +6936,12 @@ impl Component for TerminalApp {
                     let _ = reply.send(result.map_err(|error| format!("{error:#}")));
                 }
             }
-            Message::Control(w11term::control::UiRequest::OpenSshGroupHealthRolloutSetup {
+            Message::Control(w11term::control::UiRequest::OpenSshGroupHealthProfiles {
                 launch,
                 reply,
             }) => {
                 if !reply.is_closed() {
-                    let result = self.control_open_rollout_group(*launch, context);
+                    let result = self.control_open_group_health_profiles(*launch, context);
                     let _ = reply.send(result.map_err(|error| format!("{error:#}")));
                 }
             }
