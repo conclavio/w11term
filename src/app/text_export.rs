@@ -570,6 +570,7 @@ impl TerminalApp {
                 let artifact = match subject {
                     Subject::SshHealthSnapshot => Some(Kind::HealthSnapshot),
                     Subject::SshGroupHealth => Some(Kind::GroupHealthReport),
+                    Subject::SshGroupHealthCheck => Some(Kind::GroupHealthCheck),
                     Subject::SshProcessMemory(_) => Some(Kind::HealthProcessMemory),
                     Subject::SshProcessMemoryHistory(_) => Some(Kind::HealthProcessMemoryHistory),
                     Subject::SshProcessMemoryHistoryComparison => {

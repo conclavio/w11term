@@ -6,6 +6,12 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, BufWriter, Write};
 
 mod policy;
+mod saved;
+pub(in crate::ssh::health) use saved::CHECK_MAX_BYTES;
+pub use saved::{SavedCheck, SavedHostReview};
+
+pub(in crate::ssh::health) const CHECK_KIND: &str = "w11term-ssh-group-health-check";
+const CHECK_VERSION: u32 = 1;
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -37,7 +43,7 @@ struct HostReview<'a> {
     checks: Checks,
 }
 
-#[derive(Serialize)]
+#[derive(PartialEq, Serialize)]
 struct Checks {
     #[serde(skip_serializing_if = "Option::is_none")]
     cpu_increase_percentage_points: Option<Evaluation<f64>>,
@@ -47,7 +53,7 @@ struct Checks {
     load_one_minute_increase: Option<Evaluation<f64>>,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, PartialEq, Serialize)]
 struct Evaluation<T> {
     maximum: T,
     observed: Option<T>,
@@ -88,8 +94,8 @@ impl Comparison {
             .map(|host| host.outcome)
             .fold(Outcome::Passed, combine);
         Ok(CheckReport {
-            kind: "w11term-ssh-group-health-check",
-            schema_version: 1,
+            kind: CHECK_KIND,
+            schema_version: CHECK_VERSION,
             outcome,
             baseline: &self.baseline,
             current: &self.current,
@@ -197,6 +203,14 @@ impl<T: Copy + PartialOrd> Evaluation<T> {
             maximum,
             observed,
             outcome,
+        }
+    }
+
+    fn map<U>(self, convert: impl Fn(T) -> U) -> Evaluation<U> {
+        Evaluation {
+            maximum: convert(self.maximum),
+            observed: self.observed.map(convert),
+            outcome: self.outcome,
         }
     }
 

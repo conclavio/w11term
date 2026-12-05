@@ -121,6 +121,39 @@ try {
         throw 'The control pipe did not confirm opening the saved comparison'
     }
     Wait-Comparison
+    [IO.File]::Move($before, (Join-Path $State 'moved-baseline.json'))
+    [IO.File]::Move($after, (Join-Path $State 'moved-current.json'))
+    [IO.File]::Move($policy, (Join-Path $State 'moved-policy.json'))
+    Click 'Return to diagnostics overview'
+    Click "Open saved diagnostic$ellipsis"
+    Pick 'Open saved diagnostic' $output
+    $null = Wait-Until 'open a verdict with its limits and both source captions' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'Saved SSH group Health check report') -and
+            ($labels -contains "Overall result $dot Exceeded") -and
+            ($labels -contains "Limits $dot CPU 10.00 pp") -and
+            ($labels -contains "Baseline $dot Baseline fleet $dot $localStamp") -and
+            ($labels -contains "Current $dot Current fleet $dot $localStamp") -and
+            ($labels -contains 'CPU 15.00 pp, limit 10.00 pp (Exceeded)') -and
+            ($labels -contains 'Showing 2 of 2 hosts')
+    }
+    Select-NativeComboItem 'Filter checked hosts by outcome' 'Inconclusive' -Close
+    $null = Wait-Until 'the inconclusive filter shows the missing worker alone' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'Showing 1 of 2 hosts') -and
+            ($labels -contains "Missing worker $dot ops@worker.example:22") -and
+            ($labels -notcontains "Web server $dot ops@web.example:22")
+    }
+    Select-NativeComboItem 'Filter checked hosts by outcome' 'Passed' -Close
+    $null = Wait-Until 'the passed filter shows there are no matching hosts' {
+        Find-Element 'Showing 0 of 2 hosts' $text
+    }
+    $openCheck = @('open-diagnostic', '--window', "$windowId", '--kind', 'group-health-check', '--file', $output)
+    $checkReceipt = Control $openCheck
+    if ($checkReceipt.kind -cne 'group-health-check' -or !$checkReceipt.comparison) {
+        throw 'The control pipe did not confirm reopening the check verdict'
+    }
+    $null = Wait-Until 'reopening the check restores all hosts' { Find-Element 'Showing 2 of 2 hosts' $text }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Offline group Health opened a terminal session' }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"

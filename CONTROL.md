@@ -2532,6 +2532,15 @@ Use **New policy…** or **Edit policy…** in the comparison to create or revis
 
 In the comparison, **Save check report…** writes the displayed policy result in the `w11term-ssh-group-health-check` JSON format described above. It uses the readings and limits that were in view when you opened the Save dialog.
 
+### Reopen a saved group Health check
+
+Choose **Open saved diagnostic…** and select a check report from Windows, `check-ssh-group-health`, or `check-live-ssh-group-health`. Diagnostics shows the overall verdict, baseline and current scope, effective limits, and per-host checks. The outcome filter lets you inspect failures and missing readings separately. The report opens independently of its sources and policy file.
+
+~~~powershell
+w11term --open-group-health-check .\group-health-check.json
+w11term-cli --pid 12345 open-diagnostic --window 1 --kind group-health-check --file .\group-health-check.json
+~~~
+
 The **Memory** section compares saved host swap-in, swap-out, and major page fault rates. **Process major page faults** ranks the measured process groups by the largest rate seen on either side. A group combines the processes with that exact name, with coverage shown for each snapshot. A partial rate is labeled **At least** and the comparison gives a delta only when both scans and matching groups are complete. In a single snapshot, the section ranks measured PIDs.
 
 #### Check saved SSH Health snapshot budgets

@@ -2,15 +2,30 @@ use super::{group_comparison, saved::ViewState, *};
 use w11term::{
     diagnostic_history::Kind,
     diagnostic_text::safe_text,
-    ssh::health::group::{comparison::Comparison, report::Report},
+    ssh::health::group::{
+        comparison::{Comparison, SavedCheck},
+        report::Report,
+    },
 };
+
+mod verdict;
+use verdict::Verdict;
 
 const REPORT_TITLE: &str = "Saved SSH group Health report";
 const COMPARISON_TITLE: &str = "SSH group Health comparison";
+const CHECK_TITLE: &str = "Saved SSH group Health check report";
 
 enum Input {
     Report(PathBuf),
     Pair([PathBuf; 2]),
+    Check(PathBuf),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Screen {
+    Report,
+    Pair,
+    Check,
 }
 
 pub enum Loaded {
@@ -22,19 +37,32 @@ pub enum Loaded {
         paths: [PathBuf; 2],
         page: Box<group_comparison::Page>,
     },
+    Check {
+        path: PathBuf,
+        verdict: Verdict,
+    },
 }
 
 pub enum Action {
     Loaded(Arc<()>, Result<Option<Loaded>, String>),
+    Filter(Arc<()>, usize),
 }
 
 pub(super) enum State {
-    Loading { ticket: Arc<()>, comparing: bool },
+    Loading { ticket: Arc<()>, screen: Screen },
     Ready { visit: Arc<()>, loaded: Loaded },
-    Failed { error: String, comparing: bool },
+    Failed { error: String, screen: Screen },
 }
 
 impl Input {
+    fn screen(&self) -> Screen {
+        match self {
+            Self::Report(_) => Screen::Report,
+            Self::Pair(_) => Screen::Pair,
+            Self::Check(_) => Screen::Check,
+        }
+    }
+
     fn load(self) -> anyhow::Result<Loaded> {
         match self {
             Self::Report(path) => {
@@ -45,6 +73,10 @@ impl Input {
                 let comparison = Arc::new(Comparison::open(&paths[0], &paths[1])?);
                 let page = Box::new(group_comparison::Page::new(comparison, Some(paths.clone())));
                 Ok(Loaded::Comparison { paths, page })
+            }
+            Self::Check(path) => {
+                let verdict = Verdict::new(SavedCheck::load(&path)?);
+                Ok(Loaded::Check { path, verdict })
             }
         }
     }
@@ -59,14 +91,18 @@ impl State {
     }
 
     pub(super) fn title(&self) -> &'static str {
-        let comparing = match self {
-            Self::Loading { comparing, .. } | Self::Failed { comparing, .. } => *comparing,
-            Self::Ready { loaded, .. } => matches!(loaded, Loaded::Comparison { .. }),
+        let screen = match self {
+            Self::Loading { screen, .. } | Self::Failed { screen, .. } => *screen,
+            Self::Ready { loaded, .. } => match loaded {
+                Loaded::Report { .. } => Screen::Report,
+                Loaded::Comparison { .. } => Screen::Pair,
+                Loaded::Check { .. } => Screen::Check,
+            },
         };
-        if comparing {
-            COMPARISON_TITLE
-        } else {
-            REPORT_TITLE
+        match screen {
+            Screen::Report => REPORT_TITLE,
+            Screen::Pair => COMPARISON_TITLE,
+            Screen::Check => CHECK_TITLE,
         }
     }
 
@@ -103,6 +139,10 @@ impl State {
                         )),
                     ))
                 }
+                Loaded::Check { path, verdict } => StackPanel::new().spacing(12.0).children((
+                    caption(&safe_text(&path.to_string_lossy())),
+                    verdict.view(visit, ctx),
+                )),
             },
         };
         Grid::new()
@@ -144,6 +184,14 @@ impl TerminalApp {
         true
     }
 
+    pub(in crate::app) fn open_saved_group_health_check(
+        &mut self,
+        path: PathBuf,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.begin_saved_group_health(Input::Check(path), ctx);
+    }
+
     fn begin_saved_group_health(&mut self, input: Input, ctx: &ComponentContext<Self>) {
         self.close_health();
         self.command_reference.close();
@@ -152,7 +200,7 @@ impl TerminalApp {
         self.health.open = true;
         self.health.saved = Some(ViewState::GroupHealth(State::Loading {
             ticket: ticket.clone(),
-            comparing: matches!(input, Input::Pair(_)),
+            screen: input.screen(),
         }));
         let message = |ticket, outcome| {
             Message::Health(super::Action::GroupSaved(Action::Loaded(ticket, outcome)))
@@ -175,11 +223,24 @@ impl TerminalApp {
     }
 
     pub(super) fn group_saved_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
-        let Action::Loaded(ticket, result) = action;
+        let (ticket, result) = match action {
+            Action::Loaded(ticket, result) => (ticket, result),
+            Action::Filter(expected, index) => {
+                if let Some(ViewState::GroupHealth(State::Ready {
+                    visit,
+                    loaded: Loaded::Check { verdict, .. },
+                })) = &mut self.health.saved
+                    && Arc::ptr_eq(visit, &expected)
+                {
+                    verdict.filter(index);
+                }
+                return;
+            }
+        };
         self.diagnostic_control.finish(&ticket, &result);
         let Some(ViewState::GroupHealth(State::Loading {
             ticket: pending,
-            comparing,
+            screen,
         })) = &self.health.saved
         else {
             return;
@@ -187,7 +248,7 @@ impl TerminalApp {
         if !Arc::ptr_eq(pending, &ticket) {
             return;
         }
-        let comparing = *comparing;
+        let screen = *screen;
         let next = match result {
             Ok(Some(loaded)) => {
                 let kind = Kind::GroupHealthReport;
@@ -207,6 +268,9 @@ impl TerminalApp {
                             ctx,
                         );
                     }
+                    Loaded::Check { path, .. } => {
+                        self.remember_diagnostic(Kind::GroupHealthCheck, [path.clone()], ctx);
+                    }
                 }
                 State::Ready {
                     visit: ticket,
@@ -215,9 +279,9 @@ impl TerminalApp {
             }
             Ok(None) => State::Failed {
                 error: "Opening saved SSH group Health data was canceled.".into(),
-                comparing,
+                screen,
             },
-            Err(error) => State::Failed { error, comparing },
+            Err(error) => State::Failed { error, screen },
         };
         self.health.saved = Some(ViewState::GroupHealth(next));
     }
@@ -235,7 +299,7 @@ impl TerminalApp {
         }
         match loaded {
             Loaded::Comparison { page, .. } => Some(page.as_mut()),
-            Loaded::Report { .. } => None,
+            Loaded::Report { .. } | Loaded::Check { .. } => None,
         }
     }
 }

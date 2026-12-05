@@ -5,7 +5,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, BufWriter, Write},
@@ -13,7 +13,8 @@ use std::{
 };
 
 mod gate;
-pub use gate::{CheckReport, Limits};
+pub(in crate::ssh::health) use gate::{CHECK_KIND, CHECK_MAX_BYTES};
+pub use gate::{CheckReport, Limits, SavedCheck, SavedHostReview};
 
 #[derive(Serialize)]
 pub struct Comparison {
@@ -24,7 +25,7 @@ pub struct Comparison {
     hosts: Vec<HostChange>,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 struct Check {
     group: String,
     completed_at: String,
@@ -170,14 +171,21 @@ impl Comparison {
 
 impl Check {
     fn new(report: &Report) -> Result<Self> {
-        let completed = DateTime::parse_from_rfc3339(&report.completed_at)
-            .context("Invalid SSH group Health completion time")?
-            .with_timezone(&Local);
-        Ok(Self {
+        Self {
             group: report.group.clone(),
             completed_at: report.completed_at.clone(),
-            local_completed_at: completed.format("%Y-%m-%d %H:%M:%S %:z").to_string(),
-        })
+            local_completed_at: String::new(),
+        }
+        .localize()
+    }
+
+    fn localize(mut self) -> Result<Self> {
+        self.local_completed_at = DateTime::parse_from_rfc3339(&self.completed_at)
+            .context("Invalid SSH group Health completion time")?
+            .with_timezone(&Local)
+            .format("%Y-%m-%d %H:%M:%S %:z")
+            .to_string();
+        Ok(self)
     }
 
     fn caption(&self, label: &str) -> String {

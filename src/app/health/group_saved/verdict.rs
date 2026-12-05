@@ -1,0 +1,95 @@
+use super::{Action, *};
+use w11term::ssh::health::{group::comparison::SavedCheck, saved::Outcome};
+
+const FILTERS: [(&str, Option<Outcome>); 4] = [
+    ("All hosts", None),
+    ("Exceeded", Some(Outcome::Exceeded)),
+    ("Inconclusive", Some(Outcome::Inconclusive)),
+    ("Passed", Some(Outcome::Passed)),
+];
+
+pub struct Verdict {
+    report: Arc<SavedCheck>,
+    filter: usize,
+    rows: Arc<[usize]>,
+}
+
+impl Verdict {
+    pub(super) fn new(report: SavedCheck) -> Self {
+        Self {
+            rows: (0..report.hosts().len()).collect(),
+            filter: 0,
+            report: Arc::new(report),
+        }
+    }
+
+    pub(super) fn filter(&mut self, index: usize) {
+        let Some((_, outcome)) = FILTERS.get(index) else {
+            return;
+        };
+        if index == self.filter {
+            return;
+        }
+        self.filter = index;
+        self.rows = self
+            .report
+            .hosts()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, host)| {
+                outcome
+                    .is_none_or(|value| host.outcome == value)
+                    .then_some(i)
+            })
+            .collect();
+    }
+
+    pub(super) fn view(&self, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
+        let visit = visit.clone();
+        let report = Arc::clone(&self.report);
+        let rows = Arc::clone(&self.rows);
+        let keys = Arc::clone(&self.rows);
+        let hosts = ItemsRepeater::new().virtual_source(VirtualSource::new(
+            self.filter as u64,
+            rows.len(),
+            move |i| keys[i],
+            move |i| {
+                let host = &report.hosts()[rows[i]];
+                StackPanel::new()
+                    .margin(Thickness::new(0.0, 0.0, 0.0, 12.0))
+                    .spacing(4.0)
+                    .children((
+                        caption(&host.title()),
+                        caption(&host.detail()),
+                        caption(&format!("Policy result · {}", host.outcome.label())),
+                        caption(&host.checks_caption()),
+                    ))
+            },
+        ));
+        StackPanel::new().spacing(8.0).children((
+            caption(&format!("Overall result · {}", self.report.outcome.label())),
+            caption(&self.report.baseline_caption()),
+            caption(&self.report.current_caption()),
+            caption(&format!("Limits · {}", self.report.limits_caption())),
+            ComboBox::new()
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .automation_name("Filter checked hosts by outcome")
+                .items_source(FILTERS.map(|(label, _)| label))
+                .selected_index(Some(self.filter))
+                .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                    index.map_or(Message::ControlIdle, |index| {
+                        Message::Health(super::super::Action::GroupSaved(Action::Filter(
+                            visit.clone(),
+                            index,
+                        )))
+                    })
+                })),
+            caption(&format!(
+                "Showing {} of {} hosts",
+                self.rows.len(),
+                self.report.hosts().len()
+            )),
+            hosts,
+        ))
+    }
+}

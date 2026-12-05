@@ -1046,6 +1046,8 @@ Choose **New policy…** or **Edit policy…** to set the thresholds in Windows.
 
 Use **Save check report…** beside the applied policy to save the verdict, effective limits, and per-host results in the same JSON format as `check-ssh-group-health`.
 
+Open a saved check report from **Open saved diagnostic…** or **Recent diagnostics** to review its overall verdict, thresholds, and host results without the source reports or policy file. Filter to **Exceeded**, **Inconclusive**, or **Passed** to focus on the hosts you need. [Reopen a group Health check report](CONTROL.md#reopen-a-saved-group-health-check)
+
 Use `w11term-cli compare-ssh-group-health BEFORE AFTER` to compare two saved group reports offline. The default is JSON. Use `--format markdown` for a report you can share. [CLI options](CONTROL.md#compare-saved-ssh-group-health-reports)
 
 Use `w11term-cli ssh-group-health-snapshot --window ID --tab ID` to collect a report from an open group's checked, shown hosts. Add `--output-file PATH` to save the report for a later comparison. [CLI options](CONTROL.md#collect-an-ssh-group-health-snapshot)

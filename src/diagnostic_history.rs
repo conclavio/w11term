@@ -27,6 +27,7 @@ pub enum Kind {
     TriageComparisonBundle,
     HealthSnapshot,
     GroupHealthReport,
+    GroupHealthCheck,
     HealthComparison,
     HealthHistory,
     HealthOomEvidence,
@@ -55,6 +56,7 @@ impl Kind {
             self,
             Self::TriageComparisonBundle
                 | Self::DeploymentComparisonBundle
+                | Self::GroupHealthCheck
                 | Self::HealthComparison
                 | Self::HealthHistoryComparison
                 | Self::HealthProcessMemoryComparison

@@ -277,14 +277,21 @@ impl Section {
 pub const HISTORY_KIND: &str = "w11term-ssh-health-history";
 
 pub fn artifact_kind(path: &Path) -> Option<Kind> {
+    use super::group::comparison::{CHECK_KIND, CHECK_MAX_BYTES};
     let data = read_bounded(
         path,
-        history::ARCHIVE_FILE_LIMIT,
-        "SSH Health history comparison exceeds 35 MiB",
+        history::ARCHIVE_FILE_LIMIT.max(CHECK_MAX_BYTES),
+        "Saved SSH Health diagnostic is too large",
     )
     .ok()?;
     let size = data.len() as u64;
     let marker = serde_json::from_slice::<Marker>(&data).ok()?;
+    if marker.kind.as_deref() == Some(CHECK_KIND) {
+        return (size <= CHECK_MAX_BYTES).then_some(Kind::GroupHealthCheck);
+    }
+    if size > history::ARCHIVE_FILE_LIMIT {
+        return None;
+    }
     match marker.kind.as_deref() {
         Some(KIND) if size <= ARCHIVE_BYTES => Some(Kind::HealthSnapshot),
         Some(super::group::report::KIND) if size <= super::group::report::MAX_BYTES => {
