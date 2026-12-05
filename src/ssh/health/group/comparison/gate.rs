@@ -44,8 +44,8 @@ struct HostReview<'a> {
     checks: Checks,
 }
 
-#[derive(PartialEq, Serialize)]
-struct Checks {
+#[derive(Clone, PartialEq, Serialize)]
+pub(in crate::ssh::health::group) struct Checks {
     #[serde(skip_serializing_if = "Option::is_none")]
     cpu_increase_percentage_points: Option<Evaluation<f64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -54,7 +54,7 @@ struct Checks {
     load_one_minute_increase: Option<Evaluation<f64>>,
 }
 
-#[derive(Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 struct Evaluation<T> {
     maximum: T,
     observed: Option<T>,
@@ -124,7 +124,7 @@ impl CheckReport<'_> {
 }
 
 impl Checks {
-    fn caption(&self) -> String {
+    pub(in crate::ssh::health::group) fn caption(&self) -> String {
         [
             self.cpu_increase_percentage_points
                 .as_ref()

@@ -603,7 +603,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             }),
                         ),
                         Kind::GroupHealthWatch => (
-                            w!("Choose SSH group Health watch evidence"),
+                            w!("Choose after SSH group Health watch"),
                             Some(COMDLG_FILTERSPEC {
                                 pszName: w!("SSH group Health watch evidence"),
                                 pszSpec: w!("*.json"),

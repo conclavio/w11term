@@ -197,6 +197,14 @@ impl Limits {
 }
 
 impl SavedHostReview {
+    pub(in crate::ssh::health::group) fn identity(&self) -> (&str, &str) {
+        (&self.host.name, &self.host.endpoint)
+    }
+
+    pub(in crate::ssh::health::group) fn checks(&self) -> &Checks {
+        &self.checks
+    }
+
     pub fn title(&self) -> String {
         self.host.title()
     }

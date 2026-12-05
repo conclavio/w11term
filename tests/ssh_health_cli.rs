@@ -564,6 +564,168 @@ fn cli_summarizes_watch_evidence_and_extracts_exact_round_numbers() {
 }
 
 #[test]
+fn compares_watch_breaches_and_counts_unobserved_rounds_separately() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let baseline = GroupReport::from_document(group_report(&[
+        gate_host("ops@EDGE:22", Some(20), 3, 0.2),
+        gate_host("ops@stable:22", Some(20), 3, 0.2),
+    ]))
+    .unwrap();
+    let sample = |cpu, include_additional| {
+        let mut hosts = vec![
+            gate_host("ops@edge:22", Some(cpu), 3, 0.2),
+            gate_host("ops@stable:22", Some(20), 3, 0.2),
+        ];
+        if include_additional {
+            hosts.push(gate_host("other@edge:22", Some(20), 3, 0.2));
+        }
+        GroupReport::from_document(group_report(&hosts)).unwrap()
+    };
+    let passing = GroupComparison::new(&baseline, &sample(20, false)).unwrap();
+    let inconclusive = GroupComparison::new(&baseline, &sample(20, true)).unwrap();
+    let breach = GroupComparison::new(&baseline, &sample(23, false)).unwrap();
+    let limits = GroupLimits {
+        cpu_increase_hundredths_pp: Some(100),
+        ..GroupLimits::default()
+    };
+    let write = |path, baseline, limits, status, rounds: &[(&GroupComparison, Outcome)]| {
+        evidence::write(
+            evidence::Plan {
+                group: "Fleet <ops>",
+                policy: "Local policy",
+                baseline,
+                limits,
+                schedule: Schedule::new(4, 5).unwrap(),
+                timeout_seconds: 30,
+                captured_at: Local::now().fixed_offset(),
+            },
+            status,
+            None,
+            rounds,
+            fs::File::create(dir.join(path)).unwrap(),
+        )
+        .unwrap();
+    };
+    write(
+        "before.json",
+        &baseline,
+        limits,
+        evidence::Status::Canceled,
+        &[
+            (&passing, Outcome::Passed),
+            (&inconclusive, Outcome::Inconclusive),
+        ],
+    );
+    write(
+        "after.json",
+        &baseline,
+        limits,
+        evidence::Status::Finished,
+        &[(&passing, Outcome::Passed), (&breach, Outcome::Exceeded)],
+    );
+    let compare = |other, flags: &[&str]| {
+        let mut args = vec!["before.json", other];
+        args.extend_from_slice(flags);
+        run(dir, "compare-ssh-group-health-watches", &args)
+    };
+    let json = |other| {
+        let output = compare(other, &[]);
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let result = json("after.json");
+    assert_eq!(result["kind"], "w11term-ssh-group-health-watch-comparison");
+    assert_eq!(result["baseline_match"], true);
+    assert_eq!(result["limits_match"], true);
+    assert_eq!(result["before"]["watch"]["status"], "canceled");
+    assert_eq!(result["before"]["samples_completed"], 2);
+    assert_eq!(result["after"]["watch"]["outcome"], "exceeded");
+    let hosts = result["hosts"].as_array().unwrap();
+    assert_eq!(hosts.len(), 3);
+    let find = |endpoint: &str| {
+        hosts
+            .iter()
+            .find(|host| {
+                host["endpoint"]
+                    .as_str()
+                    .unwrap()
+                    .eq_ignore_ascii_case(endpoint)
+            })
+            .unwrap()
+    };
+    let edge = find("ops@edge:22");
+    assert_eq!(edge["before"]["passed"], 2);
+    assert_eq!(edge["before"]["first_breach"], Value::Null);
+    let first = &edge["after"]["first_breach"];
+    assert_eq!(first["round"], 2);
+    assert_eq!(first["completed_at"], "2026-11-01T01:00:12.000-08:00");
+    assert_eq!(
+        first["checks"]["cpu_increase_percentage_points"],
+        json!({"maximum": 1.0, "observed": 3.0, "outcome": "exceeded"})
+    );
+    let additional = find("other@edge:22");
+    assert_eq!(additional["before"]["inconclusive"], 1);
+    assert_eq!(additional["before"]["absent"], 1);
+    assert_eq!(additional["after"]["absent"], 2);
+    assert_eq!(additional["after"]["inconclusive"], 0);
+
+    let changed_baseline = sample(19, false);
+    write(
+        "different-baseline.json",
+        &changed_baseline,
+        limits,
+        evidence::Status::Canceled,
+        &[],
+    );
+    let other = json("different-baseline.json");
+    assert_eq!(other["baseline_match"], false);
+    assert_eq!(other["limits_match"], true);
+    assert_eq!(other["after"]["samples_completed"], 0);
+    write(
+        "different-limits.json",
+        &baseline,
+        GroupLimits {
+            cpu_increase_hundredths_pp: Some(200),
+            ..limits
+        },
+        evidence::Status::Canceled,
+        &[],
+    );
+    let other = json("different-limits.json");
+    assert_eq!(other["baseline_match"], true);
+    assert_eq!(other["limits_match"], false);
+
+    let output = compare(
+        "after.json",
+        &["--format", "markdown", "--output-file", "compare.md"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let markdown = fs::read_to_string(dir.join("compare.md")).unwrap();
+    assert!(markdown.contains("First breach in round 2"));
+    assert!(
+        markdown.lines().any(|line| {
+            line.starts_with("- ` Before · Fleet <ops> · ") && line.ends_with(" `")
+        })
+    );
+    let output = compare("after.json", &["--output-file", "compare.md"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(dir.join("compare.md")).unwrap(),
+        markdown
+    );
+
+    let invalid = fs::read_to_string(dir.join("after.json"))
+        .unwrap()
+        .replace("\"baseline_sha256\": \"", "\"baseline_sha256\": \"1");
+    fs::write(dir.join("invalid.json"), invalid).unwrap();
+    let output = compare("invalid.json", &["--output-file", "invalid-export.json"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Loading the After Health watch"));
+    assert!(!dir.join("invalid-export.json").exists());
+}
+
+#[test]
 fn offline_group_health_check_uses_inclusive_limits_and_ignores_decreases() {
     let directory = tempfile::tempdir().unwrap();
     let dir = directory.path();

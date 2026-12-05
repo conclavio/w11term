@@ -1,6 +1,5 @@
 use super::{Action, Evidence, Verdict, *};
 use std::path::Path;
-use w11term::ssh::health::group::watch::evidence::Status;
 
 pub struct Watch {
     evidence: Evidence,
@@ -42,12 +41,7 @@ impl Watch {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let summary = &self.evidence.summary;
-        let state = match summary.status {
-            Status::InProgress => "Captured while running",
-            Status::Finished => "Finished",
-            Status::Canceled => "Canceled",
-            Status::Failed => "Collection stopped",
-        };
+        let state = summary.status.label();
         let round = match &self.selected {
             None => StackPanel::new().spacing(8.0).children((
                 caption(&summary.baseline_caption()),

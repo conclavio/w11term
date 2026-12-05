@@ -538,6 +538,16 @@ try {
     $activePane = (Control @('list')).sessions | Where-Object active
     if ($activePane.id -ne $witnessPane) { throw 'Collecting and checking group Health changed the active pane' }
 
+    $wideWatch = Join-Path $State 'full-roster-watch.json'
+    $wideArgs = @('watch-live-ssh-group-health') + $scope +
+        @('--baseline', $reportPath, '--max-load-increase', '100', '--samples', '2', '--interval', '1',
+          '--timeout', '8', '--evidence-file', $wideWatch)
+    $wideEvents = @(& $Cli --pid $app.Id @wideArgs | ForEach-Object { ConvertFrom-Json $_ })
+    if ($LASTEXITCODE -ne 1 -or $wideEvents[-1].outcome -cne 'inconclusive' -or
+        $wideEvents[-1].samples_completed -ne 2 -or $wideEvents[0].report.hosts.Count -ne 3) {
+        throw 'The full-roster watch failed to preserve three host results in two rounds'
+    }
+
     Run-Palette 'SSH host group'
     Set-WatchRoster 'Fleet South'
     $southBaseline = $savedText | ConvertFrom-Json
@@ -796,6 +806,56 @@ try {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains "Canceled $dot 0 of 4 rounds $dot Inconclusive") -and
             ($labels -contains 'No completed rounds')
+    }
+
+    Run-Palette 'Diagnostics overview'
+    Invoke-NativeMenuAction 'More diagnostic file actions' "Compare saved diagnostics$ellipsis"
+    foreach ($source in @(
+        @{ Title = 'Choose baseline diagnostic'; Path = $canceledArchive },
+        @{ Title = 'Choose after SSH group Health watch'; Path = $watchArchive }
+    )) {
+        $dialog = Wait-OwnedDialog $source.Title
+        Enter-OpenDialogPath $dialog $source.Path
+        $null = Wait-Until "choose $($source.Title)" { [FixtureDialog]::ClickButton($dialog, 1) }
+    }
+    $null = Wait-Until 'the watch pair shows coverage and the first breach' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'SSH group Health watch comparison') -and
+            ($labels -contains "Matching baseline SHA-256 $dot Matching limits") -and
+            ($labels -contains 'Showing 1 of 1 hosts') -and
+            ($labels -contains "Before $dot 0 passed $dot 0 exceeded $dot 0 inconclusive $dot 0 absent") -and
+            (@($labels -like "*First breach in round 2*").Count -eq 1)
+    }
+    Click 'Return to diagnostics overview'
+    Click "Reopen comparison SSH group Health watches $dot canceled-watch.json $([char]0x2192) ssh-group-health-watch.json"
+    $null = Wait-Until 'recent diagnostics reopens the watch pair in order' {
+        @(Get-NativeTextLabels | Where-Object { $_ -like "Before $dot *Canceled*canceled-watch.json" }).Count -eq 1
+    }
+    $openedPair = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)",
+        '--kind', 'group-health-watch', '--file', $watchArchive, '--compare-with', $wideWatch)
+    if ($openedPair.kind -cne 'group-health-watch' -or !$openedPair.comparison) {
+        throw 'The control pipe failed to open a watch comparison'
+    }
+    $null = Wait-Until 'the control pipe respects the supplied order and shows the mismatched policy' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'Showing 3 of 3 hosts') -and
+            ($labels -contains "Different baselines $dot Different limits") -and
+            (@($labels -like "Before $dot *Finished*ssh-group-health-watch.json").Count -eq 1)
+    }
+    $null = Wait-Until 'toggle the Health watch comparison breach filter' {
+        try {
+            $checkbox = Find-Element 'Hosts with breaches only' ([System.Windows.Automation.ControlType]::CheckBox) -Visible
+            if ($checkbox -and $checkbox.Current.IsEnabled) {
+                ($checkbox.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)).Toggle()
+                return $true
+            }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+    $null = Wait-Until 'the breach filter keeps the affected host' {
+        (Find-Element 'Showing 1 of 3 hosts' $text) -and
+            (Find-Element "Fleet South $dot $southEndpoint" $text)
     }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)`nWest Health trace: $((Get-Content -LiteralPath $trace) -join ' | ')`nSouth Health trace: $((Get-Content -LiteralPath $southTrace) -join ' | ')`nUI: $((Get-NativeTextLabels) -join ' | ')"

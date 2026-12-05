@@ -1068,6 +1068,8 @@ Choose **Save watch…** to keep the policy, watch state, and every completed ro
 
 Scripts can write the same file with `watch-live-ssh-group-health --evidence-file PATH`, summarize it offline, and extract an individual round as a check report. [CLI evidence options](CONTROL.md#watch-a-live-ssh-group-after-a-rollout)
 
+Use **Compare saved diagnostics…** to compare two watch archives. Diagnostics shows when each host first breached a limit, how many completed rounds included it, and whether both watches used the same baseline and limits. **Hosts with breaches only** filters the list. The CLI can export the comparison as JSON or Markdown. [Watch comparison commands](CONTROL.md#watch-a-live-ssh-group-after-a-rollout)
+
 Use `w11term-cli save-ssh-group-health-policy` to reuse the same limits across live and offline group checks. [Group Health policies](CONTROL.md#save-and-reuse-group-health-policies)
 
 Expand **Memory** to see RAM used and swap used over the same window. RAM used is total RAM minus Linux's estimate of available memory. Each chart uses the capacity reported with that sample. Swap history appears when the host reports configured swap during the window.

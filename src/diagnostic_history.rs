@@ -64,7 +64,6 @@ impl Kind {
                 | Self::HealthProcessStorageComparison
                 | Self::HealthLogComparison
                 | Self::HealthLogTimeline
-                | Self::GroupHealthWatch
         )
     }
 

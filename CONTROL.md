@@ -2550,6 +2550,17 @@ w11term-cli extract-ssh-group-health-watch-round .\rollout-health\watch.json --r
 
 Both commands validate the complete evidence file offline. The summary lists the saved state, schedule, limits, and each round's completion time and host verdict counts. Extraction uses one-based round numbers and emits a standalone Health check report on standard output or writes it to a new file.
 
+The CLI compares two completed or partial watch archives offline and writes JSON or Markdown.
+
+```powershell
+w11term-cli compare-ssh-group-health-watches .\before-watch.json .\after-watch.json
+w11term-cli compare-ssh-group-health-watches .\before-watch.json .\after-watch.json --format markdown --output-file .\watch-comparison.md
+w11term --open-group-health-watch .\before-watch.json --compare-with .\after-watch.json
+w11term-cli --pid 12345 open-diagnostic --window 1 --kind group-health-watch --file .\before-watch.json --compare-with .\after-watch.json
+```
+
+The comparison matches SSH endpoints by account, host, and port. It counts passed, exceeded, inconclusive, and absent host results across each watch's completed rounds. An absent round has no check row for that endpoint. A zero-round watch records no observations. Each side includes the first breach's round number, completion time, and original checks if a breach was observed. JSON keeps the recorded timestamp offset. Diagnostics and Markdown display the client machine's local time. The comparison reports whether the baseline SHA-256 and policy limits match, and shows each watch's results under its own limits. A valid comparison exits 0 even when a watch recorded a breach.
+
 ### Save and reuse group Health policies
 
 Use `save-ssh-group-health-policy` to write limits to a new JSON file. Both the offline and live checks accept the same file through `--policy`. Each invocation accepts either a policy file or inline limits.

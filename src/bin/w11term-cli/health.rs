@@ -3,7 +3,10 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{io::Write, path::Path, process::ExitCode};
 use w11term::ssh::health::{
     HISTORY_SLOTS,
-    group::comparison::{Comparison as GroupComparison, Limits as GroupLimits, VerdictComparison},
+    group::{
+        comparison::{Comparison as GroupComparison, Limits as GroupLimits, VerdictComparison},
+        watch::evidence::comparison::Comparison as WatchComparison,
+    },
     memory_activity::Metric as MemoryMetric,
     saved::{Archive, Budget, Document, Metric, Outcome, StorageDirection, history},
 };
@@ -29,6 +32,8 @@ pub(super) const COMPARE_GROUP_VERB: &str = "compare-ssh-group-health";
 pub(super) const COMPARE_GROUP_HELP: &str = "w11term-cli compare-ssh-group-health BEFORE AFTER [--format json|markdown] [--output-file PATH]";
 pub(super) const COMPARE_GROUP_CHECKS_VERB: &str = "compare-ssh-group-health-checks";
 pub(super) const COMPARE_GROUP_CHECKS_HELP: &str = "w11term-cli compare-ssh-group-health-checks BEFORE_CHECK AFTER_CHECK [--changes-only] [--format json|markdown] [--output-file PATH]";
+pub(super) const COMPARE_GROUP_WATCHES_VERB: &str = "compare-ssh-group-health-watches";
+pub(super) const COMPARE_GROUP_WATCHES_HELP: &str = "w11term-cli compare-ssh-group-health-watches BEFORE_WATCH AFTER_WATCH [--format json|markdown] [--output-file PATH]";
 pub(super) const CHECK_GROUP_VERB: &str = "check-ssh-group-health";
 pub(super) const CHECK_GROUP_HELP: &str = concat!(
     "w11term-cli check-ssh-group-health BEFORE AFTER [--policy PATH | LIMITS] [--output-file PATH]\n",
@@ -214,6 +219,19 @@ pub(super) fn compare_group_checks(args: &[String], stdout: &mut dyn Write) -> R
             comparison.write_markdown(dest, options.changes_only)
         } else {
             comparison.write_json(dest, options.changes_only)
+        }
+    })
+}
+
+pub(super) fn compare_group_watches(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let (before, after, flags) = group_paths(args)?;
+    let options = group_comparison_flags(flags, COMPARE_GROUP_WATCHES_VERB)?;
+    let comparison = WatchComparison::open(before, after)?;
+    offline::write_report(stdout, options.output_file, |dest| {
+        if options.markdown {
+            comparison.write_markdown(dest)
+        } else {
+            comparison.write_json(dest)
         }
     })
 }
