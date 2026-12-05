@@ -200,10 +200,16 @@ impl Page {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let policy = self.policy.as_ref();
-        if let (Some(watch), Some(policy)) = (&self.watch, policy)
+        if let Some(watch) = &self.watch
             && watch.open
+            && let Some(view) = watch.view(
+                target,
+                policy.map(|policy| policy.name.as_str()),
+                export_busy,
+                ctx,
+            )
         {
-            return watch.view(target, &policy.name, export_busy, ctx);
+            return view;
         }
         let can_open_picker = !self.policy_loading() && !export_busy;
         if let Some(draft) = &self.draft {

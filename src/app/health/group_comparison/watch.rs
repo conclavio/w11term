@@ -1,9 +1,12 @@
-use super::{Action as PageAction, Target, caption, comparison_rows};
+use super::{Action as PageAction, Page, Target, caption, comparison_rows};
 use crate::app::{Message, TabId, TerminalApp, text_export};
 use anyhow::{Context, Result, ensure};
 use std::{
     io,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::oneshot;
@@ -48,6 +51,7 @@ pub(super) struct ViewState {
 }
 
 struct Run {
+    id: u64,
     roster: String,
     policy_name: String,
     limits: Limits,
@@ -82,6 +86,11 @@ struct Job {
     limits: Limits,
 }
 
+struct WatchNotice {
+    watch: u64,
+    message: String,
+}
+
 impl Job {
     fn collect(self) -> Result<Arc<Round>> {
         let current = self.plan.collect_blocking(
@@ -109,23 +118,82 @@ impl Run {
         }
     }
 
-    fn finish_round(&mut self, ticket: &Arc<()>, result: Result<Arc<Round>, String>) {
+    fn finish_round(
+        &mut self,
+        ticket: &Arc<()>,
+        result: Result<Arc<Round>, String>,
+    ) -> Option<WatchNotice> {
         if !matches!(&self.phase, Phase::Sampling { ticket: pending, .. } if Arc::ptr_eq(pending, ticket))
         {
-            return;
+            return None;
         }
-        match result {
-            Ok(round) => {
-                let finished = self.progress.record(round.outcome);
-                self.rounds.push(round);
-                self.phase = if finished {
-                    Phase::Finished
-                } else {
-                    Phase::Waiting(Instant::now() + self.progress.schedule.interval())
-                };
+        let round = match result {
+            Ok(round) => round,
+            Err(error) => return Some(self.fail(error)),
+        };
+        let finished = self.progress.record(round.outcome);
+        self.rounds.push(round);
+        if finished {
+            self.phase = Phase::Finished;
+            self.completed_notice()
+        } else {
+            self.phase = Phase::Waiting(Instant::now() + self.progress.schedule.interval());
+            None
+        }
+    }
+
+    fn alert_round(&self) -> Option<usize> {
+        if !matches!(self.phase, Phase::Finished) || self.progress.outcome == Outcome::Passed {
+            return None;
+        }
+        self.rounds
+            .iter()
+            .position(|round| round.outcome == self.progress.outcome)
+    }
+
+    fn completed_notice(&self) -> Option<WatchNotice> {
+        let index = self.alert_round()?;
+        let round = &self.rounds[index];
+        let headline = if round.outcome == Outcome::Exceeded {
+            "Health watch exceeded limits"
+        } else {
+            "Health watch inconclusive"
+        };
+        let mut affected = round
+            .comparison
+            .hosts()
+            .iter()
+            .zip(round.hosts.iter())
+            .filter(|(_, (outcome, _))| *outcome == round.outcome);
+        let mut message = format!("{headline} · Round {}", index + 1);
+        if let Some((host, _)) = affected.next() {
+            let count = affected.count() + 1;
+            if count > 1 {
+                message.push_str(&format!(" · {count} hosts"));
             }
-            Err(error) => self.phase = Phase::Failed(error),
+            message.push_str(&format!(" · {}", host.title()));
         }
+        Some(WatchNotice {
+            watch: self.id,
+            message,
+        })
+    }
+
+    fn fail(&mut self, error: String) -> WatchNotice {
+        let message = format!(
+            "Health watch inconclusive · {} of {} rounds · {error}",
+            self.progress.completed,
+            self.progress.schedule.samples(),
+        );
+        self.phase = Phase::Failed(error);
+        WatchNotice {
+            watch: self.id,
+            message,
+        }
+    }
+
+    fn retains_alert(&self, watch: u64) -> bool {
+        self.id == watch && (matches!(self.phase, Phase::Failed(_)) || self.alert_round().is_some())
     }
 
     fn selected_round(&self) -> Option<(usize, &Arc<Round>)> {
@@ -147,6 +215,25 @@ impl Run {
             ),
             Phase::Canceled => format!("Watch canceled · {count}"),
             Phase::Failed(_) => format!("Watch stopped · {count} · Inconclusive"),
+        }
+    }
+}
+
+impl Page {
+    pub(in crate::app) fn retains_watch_alert(&self, watch: u64) -> bool {
+        self.watch
+            .as_ref()
+            .and_then(|view| view.run.as_ref())
+            .is_some_and(|run| run.retains_alert(watch))
+    }
+
+    pub(in crate::app) fn show_watch_alert(&mut self, watch: u64) {
+        if let Some(view) = &mut self.watch
+            && let Some(run) = &mut view.run
+            && run.retains_alert(watch)
+        {
+            run.selected = run.alert_round();
+            view.open = true;
         }
     }
 }
@@ -187,10 +274,15 @@ impl ViewState {
         )
     }
 
-    fn prepare_job(&mut self, plan: Result<SnapshotPlan, String>) -> Option<Job> {
-        let run = self.run.as_mut()?;
+    fn prepare_job(
+        &mut self,
+        plan: Result<SnapshotPlan, String>,
+    ) -> Result<Option<Job>, WatchNotice> {
+        let Some(run) = self.run.as_mut() else {
+            return Ok(None);
+        };
         if !matches!(run.phase, Phase::Waiting(_)) {
-            return None;
+            return Ok(None);
         }
         let plan = plan.map_err(anyhow::Error::msg).and_then(|plan| {
             ensure!(
@@ -199,35 +291,34 @@ impl ViewState {
             );
             Ok(plan)
         });
-        let plan = match plan {
-            Ok(plan) => plan,
-            Err(error) => {
-                run.phase = Phase::Failed(format!("{error:#}"));
-                return None;
-            }
-        };
+        let plan = plan.map_err(|error| run.fail(format!("{error:#}")))?;
         let (cancel, canceled) = oneshot::channel();
         let ticket = Arc::new(());
         run.phase = Phase::Sampling {
             ticket: Arc::clone(&ticket),
             _cancel: cancel,
         };
-        Some(Job {
+        Ok(Some(Job {
             ticket,
             canceled,
             plan,
             baseline: Arc::clone(&self.baseline),
             limits: run.limits,
-        })
+        }))
     }
 
     pub(super) fn view(
         &self,
         target: &Target,
-        policy_name: &str,
+        policy_name: Option<&str>,
         export_busy: bool,
         ctx: &ViewContext<TerminalApp>,
-    ) -> View {
+    ) -> Option<View> {
+        let applied_policy = self
+            .run
+            .as_ref()
+            .map(|run| run.policy_name.as_str())
+            .or(policy_name)?;
         let action = |action| target.click(PageAction::Watch(action), ctx);
         let back = Button::new()
             .on_click(action(Action::Back))
@@ -277,6 +368,7 @@ impl ViewState {
                                     .content("Cancel watch")
                             } else {
                                 Button::new()
+                                    .is_enabled(policy_name.is_some())
                                     .on_click(action(Action::Reset))
                                     .content("New watch…")
                             },
@@ -301,29 +393,26 @@ impl ViewState {
                 (controls, rows)
             }
         };
-        Grid::new()
-            .margin(16.0)
-            .row_spacing(12.0)
-            .rows([GridLength::Auto, GridLength::STAR])
-            .children((
-                StackPanel::new().spacing(8.0).children((
-                    TextBlock::new()
-                        .text("SSH group Health watch")
-                        .font_size(24.0),
-                    caption(self.baseline.caption()),
-                    caption(format!(
-                        "Policy · {}",
-                        self.run
-                            .as_ref()
-                            .map_or(policy_name, |run| &run.policy_name)
+        Some(
+            Grid::new()
+                .margin(16.0)
+                .row_spacing(12.0)
+                .rows([GridLength::Auto, GridLength::STAR])
+                .children((
+                    StackPanel::new().spacing(8.0).children((
+                        TextBlock::new()
+                            .text("SSH group Health watch")
+                            .font_size(24.0),
+                        caption(self.baseline.caption()),
+                        caption(format!("Policy · {applied_policy}")),
+                        controls,
                     )),
-                    controls,
+                    ScrollViewer::new()
+                        .grid_row(1)
+                        .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                        .content(rows),
                 )),
-                ScrollViewer::new()
-                    .grid_row(1)
-                    .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                    .content(rows),
-            ))
+        )
     }
 
     fn setup(&self, target: &Target, back: View, ctx: &ViewContext<TerminalApp>) -> View {
@@ -406,7 +495,7 @@ impl TerminalApp {
                     watch.open = false;
                 }
             }
-            Action::Reset if !watch.active() => watch.run = None,
+            Action::Reset if page.policy.is_some() && !watch.active() => watch.run = None,
             Action::Select(index) => {
                 if let Some(run) = &mut watch.run
                     && index < run.rounds.len()
@@ -436,11 +525,28 @@ impl TerminalApp {
                 }
             }
             Action::Finished(ticket, result) => {
-                if let Some(run) = &mut watch.run {
-                    run.finish_round(&ticket, result);
+                if let Some(notice) = watch
+                    .run
+                    .as_mut()
+                    .and_then(|run| run.finish_round(&ticket, result))
+                {
+                    self.publish_health_watch_notice(&target, notice);
                 }
             }
             _ => {}
+        }
+    }
+
+    fn publish_health_watch_notice(&self, target: &Target, notice: WatchNotice) {
+        if let Target::Live(id, _) = target
+            && let Some(tab) = self.tabs.get(*id)
+        {
+            self.inbox.group_health_watch_needs_attention(
+                *id,
+                notice.watch,
+                &tab.label,
+                &notice.message,
+            );
         }
     }
 
@@ -484,7 +590,9 @@ impl TerminalApp {
             }
         };
         watch.error = None;
+        static NEXT_WATCH: AtomicU64 = AtomicU64::new(1);
         watch.run = Some(Run {
+            id: NEXT_WATCH.fetch_add(1, Ordering::Relaxed),
             roster,
             policy_name,
             limits,
@@ -505,12 +613,19 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         let target = Target::Live(id, revision);
-        let Some(job) = self
+        let Some(watch) = self
             .group_comparison_mut(&target, false)
             .and_then(|page| page.watch.as_mut())
-            .and_then(|watch| watch.prepare_job(plan))
         else {
             return;
+        };
+        let job = match watch.prepare_job(plan) {
+            Ok(Some(job)) => job,
+            Ok(None) => return,
+            Err(notice) => {
+                self.publish_health_watch_notice(&target, notice);
+                return;
+            }
         };
         let rejected = target.message(PageAction::Watch(Action::Finished(
             Arc::clone(&job.ticket),

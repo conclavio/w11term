@@ -47,7 +47,17 @@ function Write-Sample([bool]$Second) {
 }
 
 function Click([string]$Name) {
-    Invoke-Button (Wait-Until "'$Name' is available" { Find-Element $Name $button -Visible })
+    $null = Wait-Until "invoke '$Name'" {
+        try {
+            $control = Find-Element $Name $button -Visible
+            if ($control -and $control.Current.IsEnabled) {
+                Invoke-Button $control
+                return $true
+            }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
 }
 
 function Pick-HealthPolicy([string]$Action, [string]$File) {
@@ -604,7 +614,8 @@ try {
     Click 'Start watch'
     $null = Wait-Until 'the first native watch round passed' {
         (Find-Element "Watch running $dot 1 of 4 rounds" $text) -and
-            (Find-Element "Policy result $dot Passed" $text)
+            (Find-Element "Policy result $dot Passed" $text) -and
+            (Find-Element 'Attention inbox, 0 unread' $button)
     }
     $southProbes = @(Get-Content -LiteralPath $southTrace | Where-Object { $_ -like 'probe *' }).Count
     [IO.File]::WriteAllText($southPath, $higherLoad)
@@ -612,12 +623,18 @@ try {
     $null = Wait-Until 'the native watch probes South while the Witness pane is active' {
         @(Get-Content -LiteralPath $southTrace | Where-Object { $_ -like 'probe *' }).Count -ge ($southProbes + 2)
     }
+    $null = Wait-Until 'the background breach creates one unread alert' {
+        Find-Element 'Attention inbox, 1 unread' $button
+    }
     $activePane = (Control @('list')).sessions | Where-Object active
     if ($activePane.id -ne $witnessPane) { throw 'The native watch stole focus from the Witness pane' }
-    Run-Palette 'SSH host group'
-    $null = Wait-Until 'the native watch stops after the background breach' {
+    $breachMessage = "Health watch exceeded limits $dot Round 2 $dot Fleet South $dot $southEndpoint"
+    Click 'Attention inbox, 1 unread'
+    Click "Unread $dot $($roster.label) $dot $breachMessage"
+    $null = Wait-Until 'the alert opens the breached round and marks itself read' {
         (Find-Element "Watch finished $dot 2 of 4 rounds $dot Exceeded" $text) -and
-            (Find-Element "Policy result $dot Exceeded" $text)
+            (Find-Element "Policy result $dot Exceeded" $text) -and
+            (Find-Element 'Attention inbox, 0 unread' $button)
     }
     Select-NativeComboItem 'Health watch round' "Round 1 $dot Passed" -Close
     $null = Wait-Until 'the earlier passing verdict is still inspectable' {
@@ -636,6 +653,17 @@ try {
         throw 'The selected native watch verdict is not a compatible passing report'
     }
 
+    Click 'Back to Health comparison'
+    Click 'Clear policy'
+    Click 'Attention inbox, 0 unread'
+    Click "Read $dot $($roster.label) $dot $breachMessage"
+    $null = Wait-Until 'the acknowledged alert still opens round two under its original policy' {
+        (Find-Element "Policy result $dot Exceeded" $text) -and
+            (Find-Element "Policy $dot health-policy.json" $text)
+    }
+    Click 'Back to Health comparison'
+    Pick-HealthPolicy "Open policy$ellipsis" $policyPath
+    Click "Watch Health$ellipsis"
     Click "New watch$ellipsis"
     [IO.File]::WriteAllText((Join-Path $south 'health-mode'), 'hold')
     Click 'Start watch'
@@ -648,7 +676,44 @@ try {
         (Get-Content -LiteralPath $southTrace) -contains ($held -replace '^probe ', 'close ')
     }
     $null = Wait-Until 'the canceled watch shows no fabricated verdict' {
-        Find-Element "Watch canceled $dot 0 of 4 rounds" $text
+        (Find-Element "Watch canceled $dot 0 of 4 rounds" $text) -and
+            (Find-Element 'Attention inbox, 0 unread' $button)
+    }
+    Click 'Attention inbox, 0 unread'
+    $null = Wait-Until 'an older watch alert cannot open its replacement' {
+        $old = Find-Element "Read $dot $($roster.label) (watch results unavailable) $dot $breachMessage" $button -Visible
+        $old -and !$old.Current.IsEnabled
+    }
+
+    [IO.File]::WriteAllText((Join-Path $south 'health-mode'), 'sample')
+    Run-Palette 'SSH host group'
+    Click 'Back to Health comparison'
+    Pick-HealthPolicy "Change policy$ellipsis" $inclusivePolicy
+    $null = Wait-Until 'the CPU policy has been applied before starting another watch' {
+        Find-Element "inclusive-policy.json $dot Inconclusive" $text
+    }
+    Click "Watch Health$ellipsis"
+    Click "New watch$ellipsis"
+    (Get-PolicyField 'Watch samples').SetValue('2')
+    (Get-PolicyField 'Watch interval (seconds)').SetValue('1')
+    Click 'Start watch'
+    $null = Wait-Until 'an inconclusive watch creates one alert when it finishes' {
+        (Find-Element "Watch finished $dot 2 of 2 rounds $dot Inconclusive" $text) -and
+            (Find-Element 'Attention inbox, 1 unread' $button)
+    }
+    Click 'Attention inbox, 1 unread'
+    Click "Unread $dot $($roster.label) $dot Health watch inconclusive $dot Round 1 $dot Fleet South $dot $southEndpoint"
+    $null = Wait-Until 'the inconclusive alert opens its first incomplete round' {
+        try {
+            $roundPicker = Find-Element 'Health watch round' ([System.Windows.Automation.ControlType]::ComboBox) -Visible
+            if (!$roundPicker) { return }
+            $selected = @($roundPicker.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection())
+            ($selected.Count -eq 1) -and ($selected[0].Current.Name -ceq "Round 1 $dot Inconclusive") -and
+                (Find-Element "Policy result $dot Inconclusive" $text) -and
+                (Find-Element 'Attention inbox, 0 unread' $button)
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
     }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)`nWest Health trace: $((Get-Content -LiteralPath $trace) -join ' | ')`nSouth Health trace: $((Get-Content -LiteralPath $southTrace) -join ' | ')`nUI: $((Get-NativeTextLabels) -join ' | ')"

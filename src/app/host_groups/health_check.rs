@@ -352,6 +352,28 @@ impl State {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn group_health_watch_retained(&self, id: TabId, watch: u64) -> bool {
+        let Some(Page::HostGroup(group)) = self.tabs.get(id).map(|tab| &tab.page) else {
+            return false;
+        };
+        group
+            .health_check
+            .check
+            .as_ref()
+            .and_then(|check| check.comparison.as_ref())
+            .is_some_and(|page| page.retains_watch_alert(watch))
+    }
+
+    pub(in crate::app) fn show_group_health_watch_alert(&mut self, id: TabId, watch: u64) {
+        if let Some(page) = self
+            .host_group_by_id_mut(id)
+            .and_then(|group| group.health_check.check.as_mut())
+            .and_then(|check| check.comparison.as_mut())
+        {
+            page.show_watch_alert(watch);
+        }
+    }
+
     pub(super) fn poll_group_health_watches(&mut self, ctx: &ComponentContext<Self>) {
         let now = std::time::Instant::now();
         let due: Vec<_> = self
