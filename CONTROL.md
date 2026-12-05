@@ -2616,6 +2616,8 @@ w11term-cli check-ssh-group-health-watch .\watch.json --policy .\revised-policy.
 w11term-cli check-ssh-group-health-watch .\comparison.json --side after --max-load-increase 0.3 --output-file .\review.json
 ```
 
+In Windows Diagnostics, open a saved watch or inspect either watch in a comparison. Choose **Check with another policy…**, then edit the limits or use **Open policy…** to load a policy file. **Check recorded rounds** shows the verdict, opens the first breach when one exists, and lets you inspect the other rounds. **Save recheck report…** exports the same JSON as the CLI. **Back to saved watch** restores the recorded policy and the round you were viewing.
+
 Choose **Review rollout setup…** in a saved watch with an embedded baseline to reuse its baseline and policy directly. The review can apply the setup to an open SSH group or start a new group from local SSH profiles. Connections and roster changes require approval. **Back to saved watch** restores the selected round, including when you opened the watch from a comparison archive.
 
 Choose **Save rollout setup…** to keep a separate file, even when collection stopped before the first round. The CLI can also recover a setup from version 1 evidence when you supply the original baseline report. The report must match the archived digest.

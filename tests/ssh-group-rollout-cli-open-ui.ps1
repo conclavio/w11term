@@ -13,11 +13,13 @@ $launch = @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '95','--r
 $app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -PassThru `
     -RedirectStandardError (Join-Path $State 'gui.log')
 $watch = $null
-function Invoke-RolloutButton([string]$Name) {
+function Invoke-RolloutButton([string]$Name, [switch]$Scroll) {
     $button = [System.Windows.Automation.ControlType]::Button
+    $search = @{ scroll = $null }
     $target = Wait-Until "the '$Name' button is ready" {
         $item = Find-Element $Name $button -Visible
-        if ($item -and $item.Current.IsEnabled) { $item }
+        if ($item -and $item.Current.IsEnabled) { return $item }
+        if ($Scroll) { Move-NativeControlIntoView (Find-Element $Name $button) $search }
     }
     Invoke-Button $target
 }
@@ -323,6 +325,61 @@ try {
     $null = Wait-Until 'inspect the original round without its source file' {
         (Find-Element 'Saved Health watch round' ([System.Windows.Automation.ControlType]::ComboBox)) -and
             (@(Get-NativeTextLabels) -contains "Before watch $dot moved-retained-watch.json")
+    }
+    Invoke-RolloutButton "Check with another policy$ellipsis"
+    $candidatePath = Join-Path $State 'recheck-policy.json'
+    $null = & $Cli save-ssh-group-health-policy --max-load-increase 0.200 --output-file $candidatePath
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create a fixture recheck policy' }
+    Invoke-RolloutButton "Open policy$ellipsis" -Scroll
+    $dialog = Wait-OwnedDialog 'Open SSH group Health policy'
+    Enter-OpenDialogPath $dialog $candidatePath
+    $null = Wait-Until 'load the saved recheck limits' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the chosen policy is ready to check' {
+        @(Get-NativeTextLabels) -contains "Limits from $dot recheck-policy.json"
+    }
+    Invoke-RolloutButton 'Check recorded rounds' -Scroll
+    $null = Wait-Until 'a looser policy cannot fill in missing rounds' {
+        @(Get-NativeTextLabels) -contains "Recheck $dot Inconclusive $dot 1 of 2 rounds $dot The recorded watch is missing requested rounds"
+    }
+    Invoke-RolloutButton 'Back to saved watch'
+    $null = Wait-Until 'return to the recorded Before policy' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "Policy $dot Fixture load policy") -and
+            ($labels -contains "Before watch $dot moved-retained-watch.json")
+    }
+    Invoke-RolloutButton 'Back to watch comparison'
+    Invoke-RolloutButton 'Inspect After watch'
+    Select-NativeComboItem 'Saved Health watch round' "Round 1 $dot Passed" -Close
+    Invoke-RolloutButton "Check with another policy$ellipsis"
+    $limit = Wait-Until 'the recheck limit input is available' {
+        Find-Element 'One-minute load increase limit' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    $limit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('0.010')
+    Invoke-RolloutButton 'Check recorded rounds' -Scroll
+    $null = Wait-Until 'a tighter policy reports the first recorded breach' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "Recheck $dot Exceeded $dot 2 of 2 rounds $dot First breach in round 1") -and
+            ($labels -contains "Policy result $dot Exceeded")
+    }
+    Select-NativeComboItem 'Rechecked Health watch round' "Round 2 $dot Exceeded" -Close
+    Invoke-RolloutButton "Save recheck report$ellipsis" -Scroll
+    $dialog = Wait-OwnedDialog 'Save SSH group Health watch recheck'
+    $recheckFile = Join-Path $State 'ssh-group-health-watch-recheck.json'
+    $null = Wait-Until 'save the native recheck report' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the native recheck report is written' { [IO.File]::Exists($recheckFile) }
+    $recheck = [IO.File]::ReadAllText($recheckFile) | ConvertFrom-Json
+    if ($recheck.first_breach_round -ne 1 -or $recheck.watch.policy -cne 'Fixture load policy' -or
+        $recheck.watch.outcome -cne 'passed' -or $recheck.policy.limits.load_increase_thousandths -ne 10 -or
+        ($recheck.rounds.report.outcome -join ',') -cne 'exceeded,exceeded') {
+        throw 'The native recheck did not preserve the recorded policy and both recalculated verdicts'
+    }
+    Invoke-RolloutButton 'Back to saved watch' -Scroll
+    $null = Wait-Until 'the recorded After round remains selected' {
+        $combo = Find-Element 'Saved Health watch round' ([System.Windows.Automation.ControlType]::ComboBox)
+        if ($combo) {
+            $selection = $combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+            $selection.Count -eq 1 -and $selection[0].Current.Name -ceq "Round 1 $dot Passed"
+        }
     }
     Invoke-RolloutButton 'Back to watch comparison'
     $comparisonArchive = Join-Path $State 'ssh-group-health-watch-comparison.json'

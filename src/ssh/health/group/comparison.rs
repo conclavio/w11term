@@ -40,7 +40,7 @@ pub(super) struct Check {
     local_completed_at: String,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct HostChange {
     name: String,
     endpoint: String,
@@ -48,7 +48,7 @@ pub struct HostChange {
     outcome: Outcome,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum Outcome {
     Compared {

@@ -1,6 +1,6 @@
 use super::{Evidence, Outcome, Summary};
 use crate::ssh::health::group::{
-    comparison::CheckReport,
+    comparison::{CheckReport, SavedCheck},
     rollout_setup::NamedPolicy,
     watch::{Progress, Schedule},
 };
@@ -82,6 +82,34 @@ impl Evidence {
 }
 
 impl PolicyReview<'_> {
+    pub fn first_breach_round(&self) -> Option<usize> {
+        self.first_breach_round
+    }
+
+    pub fn caption(&self) -> String {
+        let outcome = self.outcome.label();
+        let reason = match self.reason {
+            Reason::LimitExceeded => format!(
+                "First breach in round {}",
+                self.first_breach_round
+                    .expect("an exceeded review has a first breach")
+            ),
+            Reason::AllSamplesPassed => "All requested rounds passed".into(),
+            Reason::MissingRounds => "The recorded watch is missing requested rounds".into(),
+            Reason::InconclusiveReadings => "One or more readings were inconclusive".into(),
+        };
+        format!(
+            "Recheck · {outcome} · {} of {} rounds · {reason}",
+            self.samples_completed, self.watch.samples_requested
+        )
+    }
+
+    pub fn into_rounds(self) -> impl Iterator<Item = SavedCheck> {
+        self.rounds
+            .into_iter()
+            .map(|round| round.report.into_saved())
+    }
+
     pub fn write(&self, output: impl Write) -> io::Result<()> {
         let mut output = BufWriter::new(output);
         serde_json::to_writer_pretty(&mut output, self)?;

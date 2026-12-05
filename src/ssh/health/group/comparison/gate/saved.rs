@@ -224,6 +224,27 @@ impl SavedCheck {
     }
 }
 
+impl CheckReport<'_> {
+    pub(in crate::ssh::health::group) fn into_saved(self) -> SavedCheck {
+        SavedCheck {
+            baseline: self.baseline.clone(),
+            current: self.current.clone(),
+            baseline_sha256: self.baseline_sha256.map(str::to_owned),
+            limits: self.limits,
+            outcome: self.outcome,
+            hosts: self
+                .hosts
+                .into_iter()
+                .map(|review| SavedHostReview {
+                    host: review.host.clone(),
+                    outcome: review.outcome,
+                    checks: review.checks,
+                })
+                .collect(),
+        }
+    }
+}
+
 impl Limits {
     pub(in crate::ssh::health::group) fn caption(self) -> String {
         [

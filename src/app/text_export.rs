@@ -133,6 +133,7 @@ pub enum Subject {
     SshGroupHealthRolloutSetup,
     SshGroupHealthCheck,
     SshGroupHealthWatch,
+    SshGroupHealthWatchPolicyCheck,
     SshGroupHealthWatchComparisonArchive,
     SshGroupHealthWatchComparisonMarkdown,
     SshProcessMemory(u32),
@@ -226,6 +227,7 @@ impl Subject {
             Self::SshGroupHealthRolloutSetup => "SSH group Health rollout setup".into(),
             Self::SshGroupHealthCheck => "SSH group Health check report".into(),
             Self::SshGroupHealthWatch => "SSH group Health watch".into(),
+            Self::SshGroupHealthWatchPolicyCheck => "SSH group Health watch recheck".into(),
             Self::SshGroupHealthWatchComparisonArchive => {
                 "SSH group Health watch comparison archive".into()
             }
@@ -369,6 +371,9 @@ impl Subject {
             Self::SshGroupHealthRolloutSetup => file_picker::Purpose::SshGroupHealthRolloutSetup,
             Self::SshGroupHealthCheck => file_picker::Purpose::SshGroupHealthCheck,
             Self::SshGroupHealthWatch => file_picker::Purpose::SshGroupHealthWatch,
+            Self::SshGroupHealthWatchPolicyCheck => {
+                file_picker::Purpose::SshGroupHealthWatchPolicyCheck
+            }
             Self::SshGroupHealthWatchComparisonArchive => {
                 file_picker::Purpose::SshGroupHealthWatchComparisonArchive
             }

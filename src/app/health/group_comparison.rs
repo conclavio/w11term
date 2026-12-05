@@ -13,8 +13,8 @@ use windows_reactor::*;
 
 mod editor;
 mod watch;
-use editor::Draft;
 use editor::Edit;
+pub(in crate::app) use editor::{Draft, Field};
 pub(in crate::app) use watch::{ArchivedWatchRepeat, WatchCapture};
 
 #[derive(Clone, Copy)]

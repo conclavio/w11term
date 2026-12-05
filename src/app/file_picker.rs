@@ -121,6 +121,7 @@ pub(super) enum Purpose {
     SshGroupHealthRolloutSetup,
     SshGroupHealthCheck,
     SshGroupHealthWatch,
+    SshGroupHealthWatchPolicyCheck,
     SshGroupHealthWatchComparisonArchive,
     SshGroupHealthWatchComparisonMarkdown,
     SaveSshGroupHealthPolicy,
@@ -1672,6 +1673,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshGroupHealthRolloutSetup
             | Purpose::SshGroupHealthCheck
             | Purpose::SshGroupHealthWatch
+            | Purpose::SshGroupHealthWatchPolicyCheck
             | Purpose::SshGroupHealthWatchComparisonArchive
             | Purpose::SshGroupHealthWatchComparisonMarkdown
             | Purpose::SaveSshGroupHealthPolicy
@@ -1823,6 +1825,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::SshGroupHealthWatch => (
                         w!("Save SSH group Health watch"),
                         "ssh-group-health-watch.json",
+                        w!("json"),
+                    ),
+                    Purpose::SshGroupHealthWatchPolicyCheck => (
+                        w!("Save SSH group Health watch recheck"),
+                        "ssh-group-health-watch-recheck.json",
                         w!("json"),
                     ),
                     Purpose::SshGroupHealthWatchComparisonArchive => (

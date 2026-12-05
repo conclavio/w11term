@@ -111,6 +111,7 @@ pub enum Action {
     WatchSetupBack(Arc<()>),
     WatchSetupExport(Arc<()>),
     WatchRepeat(Arc<()>, watch::RepeatAction),
+    WatchPolicy(Arc<()>, watch::PolicyAction),
     WatchExport(Arc<()>, WatchExport),
     WatchInspect(WatchInspect),
 }
@@ -564,6 +565,10 @@ impl TerminalApp {
             }
             Action::WatchRepeat(expected, action) => {
                 self.review_archived_watch(&expected, action, ctx);
+                return;
+            }
+            Action::WatchPolicy(expected, action) => {
+                self.review_saved_watch_policy(&expected, action, ctx);
                 return;
             }
             Action::WatchExport(expected, format) => {
