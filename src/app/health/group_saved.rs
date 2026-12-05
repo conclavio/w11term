@@ -108,6 +108,7 @@ pub enum Action {
     ChangesOnly(Arc<()>, bool),
     WatchRound(Arc<()>, usize),
     WatchHostHistory(Arc<()>, watch::HistoryAction),
+    WatchHostHistoryExport(Arc<()>),
     WatchBreachesOnly(Arc<()>, bool),
     WatchShowPeaks(Arc<()>, bool),
     WatchSetupReview(Arc<()>, String),
@@ -611,6 +612,21 @@ impl TerminalApp {
                 {
                     let comparison = pair.comparison();
                     watch_pair::export(comparison, format, self, ctx);
+                }
+                return;
+            }
+            Action::WatchHostHistoryExport(expected) => {
+                if let Some(ViewState::GroupHealth(State::Ready {
+                    loaded: Loaded::WatchPair { pair, .. },
+                    ..
+                })) = &self.health.saved
+                    && let Some(report) = pair.host_history_report(&expected)
+                {
+                    self.begin_text_export(
+                        text_export::Subject::SshGroupHealthWatchHostHistoryComparison,
+                        move |file| report.write(file),
+                        ctx,
+                    );
                 }
                 return;
             }

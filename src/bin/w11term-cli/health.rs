@@ -39,8 +39,10 @@ pub(super) const COMPARE_GROUP_CHECKS_HELP: &str = "w11term-cli compare-ssh-grou
 pub(super) const COMPARE_GROUP_WATCHES_VERB: &str = "compare-ssh-group-health-watches";
 pub(super) const COMPARE_GROUP_WATCHES_HELP: &str = concat!(
     "w11term-cli compare-ssh-group-health-watches (BEFORE_WATCH AFTER_WATCH | COMPARISON_ARCHIVE) ",
-    "[--policy PATH | LIMITS | --recorded-policies] [--require-passing-repeat] [--format json|markdown|archive] [--output-file PATH]\n",
+    "[--policy PATH | LIMITS | --recorded-policies] [--host USER@HOST:PORT | --require-passing-repeat] ",
+    "[--format json|markdown|archive] [--output-file PATH]\n",
     "Apply the same policy to both watches. LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N.\n",
+    "--host exports both histories for one endpoint as JSON. ",
     "An archive restores its saved shared policy. Use --recorded-policies to compare the recorded verdicts. With --require-passing-repeat, ",
     "exit 0 passes, exit 2 records a comparable breach, and exit 1 is inconclusive or an error."
 );
@@ -169,6 +171,7 @@ struct GroupComparisonFlags<'a> {
     markdown: bool,
     archive: bool,
     output_file: Option<&'a str>,
+    host: Option<&'a str>,
     changes_only: bool,
     require_passing_repeat: bool,
     shared_policy: GroupLimitInput<'a>,
@@ -179,6 +182,7 @@ fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupCo
     let mut flags = flags.iter().peekable();
     let mut format = None;
     let mut output_file = None;
+    let mut host = None;
     let mut changes_only = false;
     let mut require_passing_repeat = false;
     let mut shared_policy = GroupLimitInput::default();
@@ -193,6 +197,7 @@ fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupCo
         let target = match flag.as_str() {
             "--format" => &mut format,
             "--output-file" => &mut output_file,
+            "--host" if verb == COMPARE_GROUP_WATCHES_VERB => &mut host,
             "--changes-only" if verb == COMPARE_GROUP_CHECKS_VERB => {
                 ensure!(!changes_only, "specify {flag} only once");
                 changes_only = true;
@@ -235,6 +240,7 @@ fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupCo
         markdown,
         archive,
         output_file,
+        host,
         changes_only,
         require_passing_repeat,
         shared_policy,
@@ -272,6 +278,11 @@ pub(super) fn compare_group_watches(args: &[String], stdout: &mut dyn Write) -> 
     let (Inputs { before, after }, flags) = inputs(args)?;
     let options = group_comparison_flags(flags, COMPARE_GROUP_WATCHES_VERB)?;
     ensure!(
+        options.host.is_none()
+            || (!options.markdown && !options.archive && !options.require_passing_repeat),
+        "--host requires JSON output and cannot be combined with --require-passing-repeat"
+    );
+    ensure!(
         !options.recorded_policies
             || matches!(options.shared_policy, GroupLimitInput::Inline(limits) if limits.is_empty()),
         "--recorded-policies cannot be combined with --policy or inline limits"
@@ -284,6 +295,11 @@ pub(super) fn compare_group_watches(args: &[String], stdout: &mut dyn Write) -> 
     } else {
         WatchComparison::open_archive_with_policy(before, policy)?
     };
+    if let Some(host) = options.host {
+        let report = comparison.host_history_comparison(host)?;
+        offline::write_report(stdout, options.output_file, |dest| report.write(dest))?;
+        return Ok(ExitCode::SUCCESS);
+    }
     ensure!(
         !options.archive || comparison.can_save_archive(),
         "--format archive requires two watch files or a change to the saved policy"

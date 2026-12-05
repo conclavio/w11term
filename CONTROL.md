@@ -2700,6 +2700,12 @@ w11term-cli compare-ssh-group-health-watches .\comparison.json --policy .\revise
 
 Choose **Compare host history…** on a host in the comparison to view its Before and After readings on the same scale. Select CPU, RAM used, or one-minute load, then choose a round to read both local timestamps and verdicts. Columns align by recorded round number. Each watch keeps its own baseline and schedule, and a missing round or reading leaves a gap. An active shared policy applies to both charts. With recorded policies selected, each chart marks its own limit.
 
+Choose **Save host comparison as JSON…** to export both watch histories for that host. In the CLI, add `--host` to the comparison command. The report includes both schedules, original timestamps, exact measurement deltas, and the effective policy for each watch. With a shared policy, each host entry also includes its recorded verdict. A recorded round with no matching host has `"host":null`. Use `--require-passing-repeat` on the whole group comparison to evaluate the rollout gate.
+
+```powershell
+w11term-cli compare-ssh-group-health-watches .\comparison.json --host ops@web:22 --output-file .\host-comparison.json
+```
+
 Choose **Save watch comparison…** to keep both original watches and any active shared policy in one archive. Saving checks that the source still matches the comparison you opened. After saving, **Open saved diagnostic…** reopens the archive independently of the original files. Choose another shared policy or **Use recorded policies** to save a new copy with that choice. **Export comparison as Markdown…** is available for both the original pair and the reopened archive. Archives with a shared policy use format version 2 and require a build that supports it.
 
 ```powershell

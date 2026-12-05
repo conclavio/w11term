@@ -3,30 +3,14 @@ use crate::app::health::group_saved::watch::history::plot::{self, Metric};
 use anyhow::{Context, Result};
 use w11term::ssh::health::group::{
     comparison::{HostDeltas, Limits},
-    watch::evidence::{Evidence, comparison::ArchiveSide},
+    watch::evidence::{ComparedHostHistory, HostHistoryComparison, comparison::ArchiveSide},
 };
 
 pub struct Pair {
-    title: String,
-    baselines_match: bool,
-    sides: [Side; 2],
+    report: Arc<HostHistoryComparison>,
+    changes: [Vec<Option<HostDeltas>>; 2],
     metric: Metric,
     round: usize,
-}
-
-struct Side {
-    label: String,
-    baseline: String,
-    timing: String,
-    policy: NamedPolicy,
-    requested: u64,
-    changes: Vec<Option<HostDeltas>>,
-    rounds: Vec<Round>,
-}
-
-struct Round {
-    caption: String,
-    detail: Option<String>,
 }
 
 impl Pair {
@@ -35,20 +19,32 @@ impl Pair {
             .hosts()
             .get(index)
             .context("The comparison no longer has this host")?;
-        let shared = comparison.shared_policy();
-        let sides = comparison.inspect_watches(|side, evidence| {
-            let label = side.pick(comparison.source_labels());
-            Side::read(&evidence, host.endpoint(), label, shared)
-                .with_context(|| format!("Reading {} host history", side.label()))
-        })?;
-        let metric = Metric::initial_pair(sides.each_ref().map(Side::series));
-        Ok(Self {
-            title: host.title(),
-            baselines_match: comparison.baselines_match(),
-            sides,
-            metric,
+        let report = Arc::new(comparison.host_history_comparison(host.endpoint())?);
+        let changes = report.sides().map(|side| {
+            side.rounds
+                .iter()
+                .map(|round| round.host.as_ref()?.deltas())
+                .collect()
+        });
+        let mut pair = Self {
+            report,
+            changes,
+            metric: Metric::Cpu,
             round: 0,
-        })
+        };
+        pair.metric = Metric::initial_pair(pair.series());
+        Ok(pair)
+    }
+
+    pub(super) fn report(&self) -> Arc<HostHistoryComparison> {
+        Arc::clone(&self.report)
+    }
+
+    fn series(&self) -> [(&[Option<HostDeltas>], Limits); 2] {
+        [
+            (&self.changes[0], self.report.before.policy.limits),
+            (&self.changes[1], self.report.after.policy.limits),
+        ]
     }
 
     pub(super) fn select_metric(&mut self, metric: Metric) {
@@ -62,22 +58,24 @@ impl Pair {
     }
 
     fn round_count(&self) -> usize {
-        self.sides[0].rounds.len().max(self.sides[1].rounds.len())
+        self.changes[0].len().max(self.changes[1].len())
     }
 
-    pub(super) fn view(&self, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn view(
+        &self,
+        visit: &Arc<()>,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let metric = visit.clone();
         let round = visit.clone();
-        let [before, after] = &self.sides;
-        let [before_chart, after_chart] = plot::compare(
-            self.metric,
-            self.sides.each_ref().map(Side::series),
-            self.round,
-        );
+        let export = visit.clone();
+        let [before, after] = self.report.sides();
+        let [before_chart, after_chart] = plot::compare(self.metric, self.series(), self.round);
         StackPanel::new().spacing(8.0).children((
             TextBlock::new().text("Watch host history comparison").font_size(24.0),
-            caption(&self.title),
-            caption(if self.baselines_match {
+            caption(&self.report.title()),
+            caption(if self.report.baseline_match {
                 "Columns align by recorded round number. Both charts use the same scale and baseline."
             } else {
                 "Columns align by recorded round number. The scale is shared and each watch uses its own baseline."
@@ -103,6 +101,14 @@ impl Pair {
                             |index| inspect::message(inspect::Action::HistoryRound(round.clone(), index)),
                         )
                     })),
+                Button::new()
+                    .is_enabled(export_idle)
+                    .on_click(ctx.callback(move |_| {
+                        Message::Health(super::super::super::Action::GroupSaved(
+                            GroupAction::WatchHostHistoryExport(export.clone()),
+                        ))
+                    }))
+                    .content("Save host comparison as JSON…"),
             )),
             Grid::new()
                 .columns([GridLength::Star(1.0), GridLength::Star(1.0)])
@@ -110,99 +116,51 @@ impl Pair {
                 .column_spacing(12.0)
                 .row_spacing(6.0)
                 .children((
-                    before.heading(ArchiveSide::Before),
-                    Border::new().grid_column(1).content(after.heading(ArchiveSide::After)),
+                    heading(before, ArchiveSide::Before),
+                    Border::new().grid_column(1).content(heading(after, ArchiveSide::After)),
                     Border::new().grid_row(1).content(before_chart),
                     Border::new().grid_row(1).grid_column(1).content(after_chart),
-                    Border::new().grid_row(2).content(before.round_detail(ArchiveSide::Before, self.round)),
-                    Border::new().grid_row(2).grid_column(1).content(after.round_detail(ArchiveSide::After, self.round)),
+                    Border::new().grid_row(2).content(round_detail(before, ArchiveSide::Before, self.round)),
+                    Border::new().grid_row(2).grid_column(1).content(round_detail(after, ArchiveSide::After, self.round)),
                 )),
             caption("Gray marks zero and amber marks a policy limit. Blank columns have no measurement."),
         ))
     }
 }
 
-impl Side {
-    fn read(
-        evidence: &Evidence,
-        endpoint: &str,
-        label: &str,
-        shared: Option<&NamedPolicy>,
-    ) -> Result<Self> {
-        let policy = shared.cloned().unwrap_or_else(|| evidence.rollout_policy());
-        let review = shared
-            .map(|policy| evidence.check_policy(policy.clone()))
-            .transpose()?;
-        let mut changes = Vec::with_capacity(evidence.rounds.len());
-        let rounds = evidence
-            .host_rounds(endpoint)?
-            .into_iter()
-            .enumerate()
-            .map(|(index, round)| {
-                let outcome = match (&review, round.host_index) {
-                    (Some(review), Some(host)) => Some(
-                        review
-                            .host_outcome(index, host)
-                            .context("The recheck has no verdict for this host")?,
-                    ),
-                    _ => round.host.map(|host| host.outcome),
-                };
-                changes.push(round.host.and_then(|host| host.deltas()));
-                Ok(Round {
-                    caption: round.caption_with_outcome(outcome),
-                    detail: round.host.map(|host| host.detail()),
-                })
-            })
-            .collect::<Result<_>>()?;
-        Ok(Self {
-            label: safe_text(label),
-            baseline: evidence.summary.baseline_caption(),
-            timing: format!(
-                "{} s between rounds · {} s round timeout",
-                evidence.summary.interval_seconds, evidence.summary.timeout_seconds
-            ),
-            policy,
-            requested: evidence.summary.samples_requested,
-            changes,
-            rounds,
-        })
-    }
+fn heading(history: &ComparedHostHistory, side: ArchiveSide) -> View {
+    let label = side.label();
+    StackPanel::new().spacing(4.0).children((
+        caption(&format!("{label} · {}", safe_text(&history.label))),
+        caption(&history.watch.baseline_caption()),
+        caption(&format!(
+            "{label} policy · {}",
+            safe_text(&history.policy.name)
+        )),
+        caption(&format!(
+            "{} of {} rounds recorded",
+            history.rounds.len(),
+            history.watch.samples_requested
+        )),
+        caption(&format!(
+            "{} s between rounds · {} s round timeout",
+            history.watch.interval_seconds, history.watch.timeout_seconds
+        )),
+    ))
+}
 
-    fn series(&self) -> (&[Option<HostDeltas>], Limits) {
-        (&self.changes, self.policy.limits)
-    }
-
-    fn heading(&self, side: ArchiveSide) -> View {
-        let label = side.label();
-        StackPanel::new().spacing(4.0).children((
-            caption(&format!("{label} · {}", self.label)),
-            caption(&self.baseline),
-            caption(&format!(
-                "{label} policy · {}",
-                safe_text(&self.policy.name)
-            )),
-            caption(&format!(
-                "{} of {} rounds recorded",
-                self.rounds.len(),
-                self.requested
-            )),
-            caption(&self.timing),
-        ))
-    }
-
-    fn round_detail(&self, side: ArchiveSide, round: usize) -> View {
-        let label = side.label();
-        self.rounds.get(round).map_or_else(
-            || caption(&format!("{label} · Round {} was not recorded", round + 1)).into(),
-            |sample| {
-                StackPanel::new().spacing(4.0).children((
-                    caption(&format!("{label} · {}", sample.caption)),
-                    sample
-                        .detail
-                        .as_deref()
-                        .map_or_else(View::empty, |detail| caption(detail).into()),
-                ))
-            },
-        )
-    }
+fn round_detail(history: &ComparedHostHistory, side: ArchiveSide, round: usize) -> View {
+    let label = side.label();
+    history.rounds.get(round).map_or_else(
+        || caption(&format!("{label} · Round {} was not recorded", round + 1)).into(),
+        |sample| {
+            StackPanel::new().spacing(4.0).children((
+                caption(&format!("{label} · {}", sample.caption())),
+                sample
+                    .host
+                    .as_ref()
+                    .map_or_else(View::empty, |host| caption(&host.detail()).into()),
+            ))
+        },
+    )
 }

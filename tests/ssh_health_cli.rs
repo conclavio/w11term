@@ -751,6 +751,23 @@ fn cli_summarizes_watch_evidence_and_extracts_exact_round_numbers() {
     assert_eq!(history["samples_completed"], 2);
     assert_eq!(history["rounds"][0]["host"]["memory_used_delta_bytes"], 0);
     assert_eq!(history["rounds"][1]["host"]["outcome"], "passed");
+    let compared = run(
+        dir,
+        "compare-ssh-group-health-watches",
+        &[
+            "watch evidence.json",
+            "watch evidence.json",
+            "--host",
+            "ops@FALL:22",
+        ],
+    );
+    assert!(compared.status.success(), "{compared:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&compared.stdout)
+            .matches("\"memory_used_delta_bytes\":-18446744073709551615")
+            .count(),
+        2
+    );
 
     let extract = |flags: &[&str]| {
         let mut args = vec!["watch evidence.json"];
@@ -805,27 +822,31 @@ fn watch_host_history_keeps_absent_rounds_and_reads_an_archive_side() {
         (&discovered, Outcome::Inconclusive),
         (&steady, Outcome::Passed),
     ];
-    evidence::write(
-        evidence::Plan {
-            group: "Fleet",
-            policy: "Local policy",
-            baseline: &baseline,
-            limits,
-            schedule: Schedule::new(2, 5).unwrap(),
-            timeout_seconds: 30,
-            captured_at: Local::now().fixed_offset(),
-        },
-        evidence::Status::Finished,
-        None,
-        &rounds,
-        fs::File::create(dir.join("watch.json")).unwrap(),
-    )
-    .unwrap();
+    let write_watch = |file, rounds: &[(&GroupComparison, Outcome)]| {
+        evidence::write(
+            evidence::Plan {
+                group: "Fleet",
+                policy: "Local policy",
+                baseline: &baseline,
+                limits,
+                schedule: Schedule::new(2, 5).unwrap(),
+                timeout_seconds: 30,
+                captured_at: Local::now().fixed_offset(),
+            },
+            evidence::Status::Finished,
+            None,
+            rounds,
+            fs::File::create(dir.join(file)).unwrap(),
+        )
+        .unwrap();
+    };
+    write_watch("before.json", &[(&steady, Outcome::Passed); 2]);
+    write_watch("watch.json", &rounds);
     let packaged = run(
         dir,
         "compare-ssh-group-health-watches",
         &[
-            "watch.json",
+            "before.json",
             "watch.json",
             "--format",
             "archive",
@@ -834,6 +855,7 @@ fn watch_host_history_keeps_absent_rounds_and_reads_an_archive_side() {
         ],
     );
     assert!(packaged.status.success(), "{packaged:?}");
+    fs::remove_file(dir.join("before.json")).unwrap();
     fs::remove_file(dir.join("watch.json")).unwrap();
     let history = run(
         dir,
@@ -856,6 +878,17 @@ fn watch_host_history_keeps_absent_rounds_and_reads_an_archive_side() {
     assert_eq!(value["rounds"][0]["host"]["outcome"], "inconclusive");
     assert_eq!(value["rounds"][1]["round"], 2);
     assert_eq!(value["rounds"][1]["host"], Value::Null);
+    let paired = run(
+        dir,
+        "compare-ssh-group-health-watches",
+        &["comparison.json", "--host", "ops@[0:0:0:0:0:0:0:1]:2200"],
+    );
+    assert!(paired.status.success(), "{paired:?}");
+    let paired: Value = serde_json::from_slice(&paired.stdout).unwrap();
+    assert_eq!(paired["endpoint"], "ops@[::1]:2200");
+    assert_eq!(paired["before"]["rounds"][0]["host"], Value::Null);
+    assert_eq!(paired["before"]["rounds"][1]["host"], Value::Null);
+    assert_eq!(paired["after"]["rounds"], value["rounds"]);
 
     let unknown = run(
         dir,
@@ -1447,6 +1480,55 @@ fn compares_watches_under_shared_limits_without_replacing_the_recorded_evidence(
     assert_eq!(saved["after"], source);
     fs::remove_file(dir.join("before.json")).unwrap();
     fs::remove_file(dir.join("after.json")).unwrap();
+    let host_args = ["pair.json", "--host", "ops@EAST:22"];
+    let host_history = review(&host_args, 0);
+    assert_eq!(host_history["shared_policy"], shared["shared_policy"]);
+    assert_eq!(host_history["baseline_match"], true);
+    assert_eq!(
+        host_history["before"]["rounds"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(host_history["after"]["rounds"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        host_history["after"]["rounds"][0]["host"]["outcome"],
+        "passed"
+    );
+    assert_eq!(
+        host_history["after"]["rounds"][0]["completed_at"],
+        source["rounds"][0]["current"]["completed_at"]
+    );
+    let overridden = review(
+        &[host_args.as_slice(), &["--max-load-increase", "0.050"]].concat(),
+        0,
+    );
+    let measured = &overridden["after"]["rounds"][0];
+    assert_eq!(measured["recorded_outcome"], "passed");
+    assert_eq!(measured["host"]["outcome"], "exceeded");
+    assert_eq!(
+        measured["host"]["checks"]["load_one_minute_increase"]["maximum"],
+        0.05
+    );
+    let original = review(
+        &[host_args.as_slice(), &["--recorded-policies"]].concat(),
+        0,
+    );
+    assert!(original.get("shared_policy").is_none());
+    assert_eq!(
+        original["before"]["policy"]["limits"]["memory_used_increase_bytes"],
+        0
+    );
+    assert_eq!(
+        original["after"]["policy"]["limits"]["memory_used_increase_bytes"],
+        1
+    );
+    assert!(
+        original["after"]["rounds"][0]
+            .get("recorded_outcome")
+            .is_none()
+    );
+    let gate = compare(&[host_args.as_slice(), &["--require-passing-repeat"]].concat());
+    assert_eq!(gate.status.code(), Some(1), "{gate:?}");
+    assert!(String::from_utf8_lossy(&gate.stderr).contains("--host requires JSON output"));
     assert_eq!(
         review(&["pair.json", "--require-passing-repeat"], 0),
         shared

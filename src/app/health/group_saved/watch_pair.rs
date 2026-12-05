@@ -1,5 +1,6 @@
 use super::{Action as GroupAction, WatchComparison, *};
 use std::io;
+use w11term::ssh::health::group::watch::evidence::HostHistoryComparison;
 use w11term::ssh::health::group::watch::evidence::comparison::ArchiveSide;
 
 mod history;
@@ -90,6 +91,13 @@ impl WatchPair {
 
     pub(super) fn inspected_watch(&mut self, visit: &Arc<()>) -> Option<&mut Watch> {
         self.inspection.watch_mut(visit)
+    }
+
+    pub(super) fn host_history_report(
+        &self,
+        visit: &Arc<()>,
+    ) -> Option<Arc<HostHistoryComparison>> {
+        self.inspection.host_history_report(visit)
     }
 
     pub(super) fn inspect(

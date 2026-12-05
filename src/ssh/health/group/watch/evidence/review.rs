@@ -134,12 +134,6 @@ impl PolicyReview<'_> {
         self.rounds.get(index).map(|round| &round.report)
     }
 
-    pub fn host_outcome(&self, round: usize, host: usize) -> Option<Outcome> {
-        self.round_report(round)
-            .and_then(|report| report.host_verdict(host))
-            .map(|(outcome, _)| outcome)
-    }
-
     pub fn into_rounds(self) -> impl Iterator<Item = SavedCheck> {
         self.rounds
             .into_iter()

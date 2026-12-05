@@ -368,6 +368,18 @@ try {
             (Find-Element 'After RAM used change by watch round') -and
             (@(@(Get-NativeTextLabels) -eq 'No policy limit for this metric').Count -eq 2)
     }
+    Invoke-RolloutButton "Save host comparison as JSON$ellipsis"
+    $dialog = Wait-OwnedDialog 'Save SSH group Health watch host comparison'
+    $null = Wait-Until 'save the host history comparison JSON' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $hostHistoryJson = Join-Path $State 'ssh-group-health-watch-host-comparison.json'
+    $null = Wait-Until 'the host history report is written' { [IO.File]::Exists($hostHistoryJson) }
+    $rendered = [IO.File]::ReadAllText($hostHistoryJson) | ConvertFrom-Json
+    if ($rendered.endpoint -cne $eastAddress -or $rendered.shared_policy.name -cne 'comparison-policy.json' -or
+        $rendered.before.rounds.Count -ne 1 -or $rendered.after.rounds.Count -ne 2 -or
+        $rendered.after.rounds[1].host.outcome -cne 'exceeded' -or
+        $rendered.after.rounds[1].recorded_outcome -cne 'passed') {
+        throw 'The Windows export lost a watch, its active policy, or its recorded verdict'
+    }
     Invoke-RolloutButton 'Back to watch comparison'
     $null = Wait-Until 'the host filter and shared verdicts survive the history review' {
         $labels = @(Get-NativeTextLabels)
@@ -454,6 +466,12 @@ try {
         $sharedBundle.before.watch.policy -cne 'Fixture load policy' -or
         $sharedBundle.after.watch.policy -cne 'Fixture load policy') {
         throw 'Saving the shared policy comparison did not preserve the selected and recorded policies'
+    }
+    $cliHostHistoryJson = Join-Path $State 'cli-host-history-comparison.json'
+    $null = & $Cli compare-ssh-group-health-watches $sharedArchive --host $eastAddress --output-file $cliHostHistoryJson
+    if ($LASTEXITCODE -ne 0 -or
+        [IO.File]::ReadAllText($cliHostHistoryJson) -cne [IO.File]::ReadAllText($hostHistoryJson)) {
+        throw 'Windows and CLI exported different histories for the same comparison and host'
     }
     Invoke-RolloutButton 'Use recorded policies'
     $null = Wait-Until 'restore both recorded policies and the current filter' {

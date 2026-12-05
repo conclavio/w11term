@@ -413,6 +413,10 @@ impl Host {
         &self.endpoint
     }
 
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
     pub fn breached(&self) -> bool {
         self.before.exceeded > 0 || self.after.exceeded > 0
     }

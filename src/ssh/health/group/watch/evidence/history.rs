@@ -7,6 +7,9 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use std::sync::Arc;
 
+mod comparison;
+pub use comparison::{ComparedHostHistory, HostHistoryComparison};
+
 #[derive(Serialize)]
 pub struct HostHistory<'a> {
     kind: &'static str,
@@ -81,17 +84,17 @@ impl<'a> HostHistory<'a> {
 
 impl HostHistoryRound<'_> {
     pub fn caption(&self) -> String {
-        self.caption_with_outcome(self.host.map(|host| host.outcome))
-    }
-
-    pub fn caption_with_outcome(&self, outcome: Option<Outcome>) -> String {
-        let status = outcome.map_or("No host entry", |value| value.label());
-        format!(
-            "Round {} · {} · {status}",
+        round_caption(
             self.round,
-            local_time(self.completed_at)
+            self.completed_at,
+            self.host.map(|host| host.outcome),
         )
     }
+}
+
+fn round_caption(round: usize, completed_at: &str, outcome: Option<Outcome>) -> String {
+    let status = outcome.map_or("No host entry", |value| value.label());
+    format!("Round {round} · {} · {status}", local_time(completed_at))
 }
 
 fn host_rounds<'a>(

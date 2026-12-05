@@ -32,7 +32,7 @@ pub struct SavedCheck {
     hosts: Vec<SavedHostReview>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct SavedHostReview {
     #[serde(flatten)]
     host: HostChange,
@@ -272,6 +272,15 @@ impl Limits {
 impl SavedHostReview {
     pub fn endpoint(&self) -> &str {
         &self.host.endpoint
+    }
+
+    pub(in crate::ssh::health::group) fn recheck(&self, limits: &Limits) -> Self {
+        let review = HostReview::new(&self.host, limits);
+        Self {
+            host: self.host.clone(),
+            outcome: review.outcome,
+            checks: review.checks,
+        }
     }
 
     pub fn deltas(&self) -> Option<HostDeltas> {

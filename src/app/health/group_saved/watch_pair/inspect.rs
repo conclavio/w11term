@@ -106,6 +106,19 @@ impl Inspection {
         }
     }
 
+    pub(super) fn host_history_report(
+        &self,
+        expected: &Arc<()>,
+    ) -> Option<Arc<HostHistoryComparison>> {
+        match self {
+            Self::Ready {
+                ticket,
+                loaded: Loaded::HostHistory(history),
+            } if Arc::ptr_eq(ticket, expected) => Some(history.report()),
+            _ => None,
+        }
+    }
+
     pub(super) fn view(
         &self,
         comparison: &WatchComparison,
@@ -141,7 +154,7 @@ impl Inspection {
                         export_idle,
                         ctx,
                     ),
-                    Loaded::HostHistory(history) => history.view(ticket, ctx),
+                    Loaded::HostHistory(history) => history.view(ticket, export_idle, ctx),
                 },
             ),
         };
