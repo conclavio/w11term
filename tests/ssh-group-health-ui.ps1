@@ -27,6 +27,9 @@ $reportTitle = 'Save SSH group Health report'
 $reportPath = Join-Path $State 'ssh-group-health.json'
 $compareReport = "Compare with baseline$ellipsis"
 $rolloutCheck = "Check against rollout baseline$ellipsis"
+$restoreRollout = "Restore rollout baseline$ellipsis"
+$restoreRolloutTitle = 'Restore SSH group Health rollout baseline'
+$saveRolloutTitle = 'Save SSH group Health rollout setup'
 $baselineTitle = 'Choose baseline SSH group Health report'
 $policyTitle = 'Open SSH group Health policy'
 $savePolicyCheck = "Save check report$ellipsis"
@@ -288,6 +291,27 @@ try {
     $null = Wait-Until 'retain the chosen policy with the rollout baseline' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'show the retained rollout policy' { Find-Element $rolloutPolicyLabel $text }
     [IO.File]::Move($rolloutPolicy, (Join-Path $State 'moved-rollout-policy.json'))
+    $setupPath = Join-Path $State 'ssh-group-health-rollout-setup.json'
+    Invoke-NativeMenuAction 'Rollout baseline actions' "Save rollout setup$ellipsis"
+    $dialog = Wait-OwnedDialog $saveRolloutTitle
+    $null = Wait-Until 'save the retained rollout readings and policy' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-HealthSave 'SSH group Health rollout setup' $setupPath
+    $setupText = [IO.File]::ReadAllText($setupPath)
+    $setup = $setupText | ConvertFrom-Json
+    if ($setup.kind -cne 'w11term-ssh-group-health-rollout-setup' -or $setup.schema_version -ne 1 -or
+        $setup.baseline.completed_at -cne $report.completed_at -or
+        ($setup.baseline.hosts.endpoint -join ',') -cne ($report.hosts.endpoint -join ',') -or
+        $setup.policy.name -cne 'retained-rollout-policy.json' -or
+        $setup.policy.limits.load_increase_thousandths -ne 100) {
+        throw "The saved setup lost the retained report or policy. $setupText"
+    }
+    $setupSummary = & $Cli inspect-ssh-group-health-rollout-setup $setupPath | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$setupSummary.ok -or $setupSummary.result.sampled_hosts -ne 2 -or
+        $setupSummary.result.hosts.Count -ne 3 -or
+        $setupSummary.result.policy.name -cne 'retained-rollout-policy.json' -or
+        $setupSummary.result.policy.limits.load_increase_thousandths -ne 100) {
+        throw 'The CLI could not inspect the rollout setup saved from the native menu'
+    }
     $invalidRolloutPolicy = Join-Path $State 'invalid-rollout-policy.json'
     [IO.File]::WriteAllText($invalidRolloutPolicy, '{}')
     Invoke-NativeMenuAction 'Rollout baseline actions' "Change rollout policy$ellipsis"
@@ -622,11 +646,187 @@ try {
         -not (@(Get-NativeTextLabels) -like "Rollout baseline $dot *")
     }
     Click 'Back to host group'
+
+    $savedRollout = $reportText | ConvertFrom-Json
+    $savedRollout.group = 'Saved before rollout'
+    foreach ($hostRow in $savedRollout.hosts) {
+        $hostRow.pane_id += 900
+        $hostRow.name = "Former $($hostRow.name)"
+    }
+    $savedRolloutPath = Join-Path $State 'saved-rollout.json'
+    [IO.File]::WriteAllText($savedRolloutPath, ($savedRollout | ConvertTo-Json -Depth 12))
+    $restoredLabel = "Rollout baseline $dot Saved before rollout $dot $baselineTime $dot 2 of 3 hosts sampled"
+    $westBeforeRestore = [IO.File]::ReadAllText($trace)
+    $southBeforeRestore = [IO.File]::ReadAllText($southTrace)
+    Invoke-NativeMenuAction 'Roster actions' $restoreRollout
+    $dialog = Wait-OwnedDialog $restoreRolloutTitle
+    Enter-OpenDialogPath $dialog $savedRolloutPath
+    $null = Wait-Until 'open the previous rollout baseline' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'show the restored baseline on the roster' { Find-Element $restoredLabel $text }
+    [IO.File]::Delete($savedRolloutPath)
+
+    Invoke-NativeMenuAction 'Roster actions' $restoreRollout
+    $dialog = Wait-OwnedDialog $restoreRolloutTitle
+    $null = Wait-Until 'cancel switching to a different rollout baseline' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'cancel keeps the restored baseline' {
+        !(Find-OwnedDialog $restoreRolloutTitle) -and
+            !(Find-Element "Opening rollout baseline$ellipsis" $text) -and
+            (Find-Element $restoredLabel $text)
+    }
+    Invoke-NativeMenuAction 'Roster actions' $restoreRollout
+    $dialog = Wait-OwnedDialog $restoreRolloutTitle
+    Enter-OpenDialogPath $dialog $baselinePath
+    $null = Wait-Until 'try a baseline with a different SSH address' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'reject the mismatched baseline and keep the restored one' {
+        (Find-Element $restoredLabel $text) -and
+            (Find-Element 'Could not restore rollout baseline. The saved baseline and the checked, shown hosts must have the same SSH addresses' $text)
+    }
+    $badSetup = $setupText | ConvertFrom-Json
+    $badSetup.policy.limits = @{}
+    $badSetupPath = Join-Path $State 'invalid-rollout-setup.json'
+    [IO.File]::WriteAllText($badSetupPath, ($badSetup | ConvertTo-Json -Depth 12))
+    Invoke-NativeMenuAction 'Roster actions' $restoreRollout
+    $dialog = Wait-OwnedDialog $restoreRolloutTitle
+    Enter-OpenDialogPath $dialog $badSetupPath
+    $null = Wait-Until 'try a setup with invalid limits' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'reject invalid setup limits without replacing the earlier report' {
+        (Find-Element $restoredLabel $text) -and !(Find-Element $rolloutPolicyLabel $text) -and
+            (@(Get-NativeTextLabels) -like 'Could not restore rollout baseline.*Specify at least one SSH group Health limit*')
+    }
+
+    # A setup carried from an earlier app session has different pane IDs and labels.
+    $setup.baseline = $savedRollout
+    [IO.File]::WriteAllText($setupPath, ($setup | ConvertTo-Json -Depth 12))
+    Invoke-NativeMenuAction 'Roster actions' $restoreRollout
+    $dialog = Wait-OwnedDialog $restoreRolloutTitle
+    Enter-OpenDialogPath $dialog $setupPath
+    $null = Wait-Until 'open the portable rollout setup' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'show the setup readings and policy before collecting fresh data' {
+        (Find-Element $restoredLabel $text) -and (Find-Element $rolloutPolicyLabel $text)
+    }
+    [IO.File]::Delete($setupPath)
+    if ([IO.File]::ReadAllText($trace) -cne $westBeforeRestore -or
+        [IO.File]::ReadAllText($southTrace) -cne $southBeforeRestore) {
+        throw 'Restoring a rollout baseline started an SSH Health probe'
+    }
+
+    Invoke-NativeMenuAction 'Roster actions' $rolloutCheck
+    $null = Wait-Until 'the first restored check applies the setup policy to readings from new pane IDs' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "Baseline $dot Saved before rollout $dot $baselineTime") -and
+            ($labels -contains "CPU unavailable $dot RAM 0 B used $dot 1 min load +0.75") -and
+            ($labels -contains "retained-rollout-policy.json $dot Exceeded") -and
+            ($labels -like '*1 min load 0.750, limit 0.100 (Exceeded)*')
+    }
+    Click 'Back to Health report'
+    Invoke-NativeMenuAction 'Rollout baseline actions' 'Clear rollout baseline'
+    $null = Wait-Until 'clear the restored rollout baseline' { !(Find-Element $restoredLabel $text) }
+    Click 'Back to host group'
     $null = Control @('focus-pane', '--pane', "$witnessPane")
+
+    $cliSetupPath = Join-Path $State 'CLI rollout setup.json'
+    [IO.File]::WriteAllText($cliSetupPath, ($setup | ConvertTo-Json -Depth 12))
+    $wrongSetupPath = Join-Path $State 'wrong rollout roster.json'
+    $wrongSetup = $setupText | ConvertFrom-Json
+    $wrongSetup.baseline = $baseline
+    [IO.File]::WriteAllText($wrongSetupPath, ($wrongSetup | ConvertTo-Json -Depth 12))
+    $eastTrace = Join-Path ([IO.File]::ReadAllText((Join-Path $State 'Fleet East'))) 'health-trace'
+    $eastBeforeReject = [IO.File]::ReadAllText($eastTrace)
+    $westBeforeReject = [IO.File]::ReadAllText($trace)
+    $southBeforeReject = [IO.File]::ReadAllText($southTrace)
+    $reviewRollout = "Use in SSH group$ellipsis"
+    $null = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)",
+        '--kind', 'group-health-rollout-setup', '--file', $wrongSetupPath)
+    Click $reviewRollout
+    $null = Wait-Until 'review explains the missing and extra addresses before installing the setup' {
+        $labels = @(Get-NativeTextLabels)
+        $apply = Find-Element 'Apply rollout setup' $button
+        $apply -and !$apply.Current.IsEnabled -and
+            (@($labels -like '*Missing from checked roster*test@retired.invalid:22*').Count -eq 1) -and
+            (@($labels -like "*Extra checked addresses*$southEndpoint*").Count -eq 1)
+    }
+    Click 'Back to saved rollout setup'
+    $null = Wait-Until 'Back leaves the saved setup available for review' { Find-Element $reviewRollout $button }
+    $null = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)",
+        '--kind', 'group-health-rollout-setup', '--file', $cliSetupPath)
+    Click $reviewRollout
+    $null = Wait-Until 'the live group has the exact setup addresses and can apply it' {
+        (Find-Element '3 checked SSH addresses match the setup.' $text) -and
+            (Find-Element 'Apply rollout setup' $button).Current.IsEnabled
+    }
+    $movedCliSetup = Join-Path $State 'moved CLI rollout setup.json'
+    [IO.File]::Move($cliSetupPath, $movedCliSetup)
+    Click 'Apply rollout setup'
+    $null = Wait-Until 'applying the reviewed setup returns to the group with the baseline and policy' {
+        (Find-Element 'Host filter' $edit -Visible) -and
+            (Find-Element $restoredLabel $text) -and (Find-Element $rolloutPolicyLabel $text)
+    }
+    [IO.File]::Move($movedCliSetup, $cliSetupPath)
+
+    Click 'Deselect shown'
+    $null = Wait-Until 'the previously shown rollout hosts are unchecked' {
+        $hosts = (Control (@('get-ssh-group-roster') + $scope)).roster.hosts
+        @($hosts | Where-Object { $_.shown -and $_.checked }).Count -eq 0
+    }
+    $hostFilter = Wait-Until 'the group roster filter is editable' { Find-Element 'Host filter' $edit -Visible }
+    $hostFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Witness')
+    $null = Wait-Until 'the roster filter shows only Witness' {
+        $shown = (Control (@('get-ssh-group-roster') + $scope)).roster.hosts | Where-Object shown
+        ($shown.pane_id -join ',') -eq "$witnessPane"
+    }
+    $witnessRow = (Control (@('get-ssh-group-roster') + $scope)).roster.hosts |
+        Where-Object pane_id -eq $witnessPane
+    if (!$witnessRow.checked) { Click 'Select shown' }
+    $null = Wait-Until 'the unrelated Witness is the only checked host before matching the setup' {
+        $checked = (Control (@('get-ssh-group-roster') + $scope)).roster.hosts | Where-Object checked
+        ($checked.pane_id -join ',') -eq "$witnessPane"
+    }
+    $null = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)",
+        '--kind', 'group-health-rollout-setup', '--file', $cliSetupPath)
+    Click $reviewRollout
+    $null = Wait-Until 'the setup review previews checking, unchecking, and revealing matching panes' {
+        $labels = @(Get-NativeTextLabels)
+        (Find-Element 'Match roster and apply setup' $button).Current.IsEnabled -and
+            (@($labels -like "Select 3 setup hosts $dot Check 3 $dot Uncheck 1 $dot Clear roster filters*").Count -eq 1)
+    }
+    $stillChecked = (Control (@('get-ssh-group-roster') + $scope)).roster.hosts | Where-Object checked
+    if (($stillChecked.pane_id -join ',') -ne "$witnessPane") {
+        throw 'Previewing the setup changed the checked roster before approval'
+    }
+    Click 'Match roster and apply setup'
+    $null = Wait-Until 'applying checks exactly the setup hosts and reveals them in the roster' {
+        $afterMatch = (Control (@('get-ssh-group-roster') + $scope)).roster.hosts
+        $checked = @($afterMatch | Where-Object checked)
+        $filterAfter = Find-Element 'Host filter' $edit -Visible
+        ($checked.Count -eq 3) -and (@($checked | Where-Object shown).Count -eq 3) -and
+            @($checked | Where-Object pane_id -eq $witnessPane).Count -eq 0 -and
+            $filterAfter -and !$filterAfter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -and
+            (Find-Element $restoredLabel $text) -and (Find-Element $rolloutPolicyLabel $text)
+    }
+    $null = Control @('focus-pane', '--pane', "$witnessPane")
+    if ([IO.File]::ReadAllText($trace) -cne $westBeforeReject -or
+        [IO.File]::ReadAllText($eastTrace) -cne $eastBeforeReject -or
+        [IO.File]::ReadAllText($southTrace) -cne $southBeforeReject) {
+        throw 'Reviewing and applying the setup started SSH Health probes'
+    }
+    $guardOutput = Join-Path $State 'rejected-rollout-check.json'
+    $guardError = Join-Path $State 'rejected-rollout-check.err'
+    $guardArgs = @('--pid', "$($app.Id)", 'check-live-ssh-group-health') + $scope +
+        @('--setup', ('"' + $wrongSetupPath + '"'), '--output-file', ('"' + $guardOutput + '"'))
+    $rejected = Start-Process -FilePath $Cli -ArgumentList $guardArgs -WindowStyle Hidden -PassThru -Wait `
+        -RedirectStandardError $guardError
+    $guardReply = [IO.File]::ReadAllText($guardError) | ConvertFrom-Json
+    if ($rejected.ExitCode -ne 1 -or $guardReply.ok -or
+        $guardReply.error -notlike '*checked, shown hosts must have the same SSH addresses*' -or
+        [IO.File]::Exists($guardOutput) -or [IO.File]::ReadAllText($trace) -cne $westBeforeReject -or
+        [IO.File]::ReadAllText($eastTrace) -cne $eastBeforeReject -or
+        [IO.File]::ReadAllText($southTrace) -cne $southBeforeReject) {
+        throw 'A saved setup with a different roster did not stop before opening SSH tool channels'
+    }
 
     $liveCheckPath = Join-Path $State 'live-health-check.json'
     $liveArgs = @('check-live-ssh-group-health') + $scope +
-        @('--baseline', $reportPath, '--policy', $policyPath, '--timeout', '8', '--output-file', $liveCheckPath)
+        @('--setup', $cliSetupPath, '--timeout', '8', '--output-file', $liveCheckPath)
     $liveReply = & $Cli --pid $app.Id @liveArgs | ConvertFrom-Json
     if ($LASTEXITCODE -ne 2 -or !$liveReply.ok -or
         ![FixtureDialog]::SameFile($liveCheckPath, $liveReply.result.path)) {
@@ -644,14 +844,24 @@ try {
     $activePane = (Control @('list')).sessions | Where-Object active
     if ($activePane.id -ne $witnessPane) { throw 'Collecting and checking group Health changed the active pane' }
 
+    # Use a different limit so the later comparison can distinguish the two watch policies.
+    $wideSetupPath = Join-Path $State 'wide watch setup.json'
+    $setup.policy.name = 'wide-watch-policy.json'
+    $setup.policy.limits.load_increase_thousandths = 200
+    [IO.File]::WriteAllText($wideSetupPath, ($setup | ConvertTo-Json -Depth 12))
     $wideWatch = Join-Path $State 'full-roster-watch.json'
     $wideArgs = @('watch-live-ssh-group-health') + $scope +
-        @('--baseline', $reportPath, '--max-load-increase', '0.200', '--samples', '2', '--interval', '1',
+        @('--setup', $wideSetupPath, '--samples', '2', '--interval', '1',
           '--timeout', '8', '--evidence-file', $wideWatch)
     $wideEvents = @(& $Cli --pid $app.Id @wideArgs | ForEach-Object { ConvertFrom-Json $_ })
     if ($LASTEXITCODE -ne 2 -or $wideEvents[-1].outcome -cne 'exceeded' -or
-        $wideEvents[-1].samples_completed -ne 1 -or $wideEvents[0].report.hosts.Count -ne 3) {
+        $wideEvents[-1].samples_completed -ne 1 -or $wideEvents[0].report.hosts.Count -ne 3 -or
+        $wideEvents[0].report.limits.load_increase_thousandths -ne 200) {
         throw 'The full-roster watch failed to preserve three host results and an early breach'
+    }
+    $portableWatch = & $Cli summarize-ssh-group-health-watch $wideWatch | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $portableWatch.result.watch.policy -cne 'wide-watch-policy.json') {
+        throw 'The watch evidence did not preserve the setup policy name'
     }
 
     Run-Palette 'SSH host group'
@@ -1036,6 +1246,39 @@ try {
     if (!$markdownText.Contains('First breach in round 2') -or !$markdownText.Contains('Different baselines') -or
         !$markdownText.Contains("After peak $dot 1 min load")) {
         throw 'Markdown from the archived pair did not retain the breach, peaks, and baseline provenance'
+    }
+
+    $tracesBeforePreview = @($trace, $eastTrace, $southTrace) |
+        ForEach-Object { [IO.File]::ReadAllText($_) }
+    Click 'Return to diagnostics overview'
+    Click "Open saved diagnostic$ellipsis"
+    $dialog = Wait-OwnedDialog 'Open saved diagnostic'
+    Enter-OpenDialogPath $dialog $cliSetupPath
+    $null = Wait-Until 'open the rollout setup through the generic Diagnostics picker' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'show the setup baseline, captured rows, and embedded policy' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'Saved SSH group Health rollout setup') -and
+            ($labels -contains "Baseline $dot Saved before rollout $dot $baselineTime $dot 2 of 3 hosts sampled") -and
+            ($labels -contains "Policy $dot retained-rollout-policy.json") -and
+            ($labels -contains "Limits $dot 1 min load 0.100") -and
+            (@($labels -like "Former Fleet East $dot test@*").Count -eq 1) -and
+            (@($labels -like '*The server rejected the SSH exec request for SSH Health*').Count -ge 1)
+    }
+    $openSetup = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)",
+        '--kind', 'group-health-rollout-setup', '--file', $cliSetupPath)
+    if ($openSetup.kind -cne 'group-health-rollout-setup' -or $openSetup.comparison) {
+        throw 'The control pipe did not open the setup as an individual diagnostic'
+    }
+    $null = Wait-Until 'the opened setup is listed in saved diagnostics' {
+        $list = & $Cli list-saved-diagnostics --kind group-health-rollout-setup --path-contains 'CLI rollout setup.json' |
+            ConvertFrom-Json
+        $list.ok -and $list.result.entries.Count -eq 1 -and
+            [FixtureDialog]::SameFile($cliSetupPath, $list.result.entries[0].paths[0])
+    }
+    $tracesAfterPreview = @($trace, $eastTrace, $southTrace) |
+        ForEach-Object { [IO.File]::ReadAllText($_) }
+    if (Compare-Object $tracesBeforePreview $tracesAfterPreview -SyncWindow 0) {
+        throw 'Opening the rollout setup in Diagnostics changed the SSH probe traces'
     }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)`nWest Health trace: $((Get-Content -LiteralPath $trace) -join ' | ')`nSouth Health trace: $((Get-Content -LiteralPath $southTrace) -join ' | ')`nUI: $((Get-NativeTextLabels) -join ' | ')"

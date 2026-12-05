@@ -11,6 +11,7 @@ use tokio::{
 
 pub mod comparison;
 pub mod report;
+pub mod rollout_setup;
 pub mod watch;
 
 const MAX_CONCURRENT_HOSTS: usize = 4;
@@ -57,6 +58,12 @@ pub struct SnapshotHost {
 }
 
 impl SnapshotPlan {
+    pub(crate) fn rollout_roster_digest(&self) -> Result<String> {
+        report::rollout_roster_digest(&report::selected_rollout_endpoints(
+            self.hosts.iter().map(|host| host.endpoint.as_str()),
+        )?)
+    }
+
     /// Bind later snapshots to the same process, panes and destinations, independent of display order.
     pub fn roster_token(&self) -> Result<String> {
         static INSTANCE: OnceLock<[u8; 16]> = OnceLock::new();
@@ -199,14 +206,20 @@ mod tests {
             hosts: vec![host(1, "ops@east:22"), host(2, "ops@west:22")],
         };
         let token = plan.roster_token().unwrap();
+        let rollout = plan.rollout_roster_digest().unwrap();
         plan.hosts.reverse();
         plan.hosts[0].name = "Renamed".into();
         assert_eq!(plan.roster_token().unwrap(), token);
+        assert_eq!(plan.rollout_roster_digest().unwrap(), rollout);
 
         plan.hosts[0].endpoint = "ops@south:22".into();
         assert_ne!(plan.roster_token().unwrap(), token);
-        plan.hosts[0] = host(3, "ops@west:22");
+        assert_ne!(plan.rollout_roster_digest().unwrap(), rollout);
+        plan.hosts[0] = host(3, "ops@WEST:22");
         assert_ne!(plan.roster_token().unwrap(), token);
+        assert_eq!(plan.rollout_roster_digest().unwrap(), rollout);
+        plan.hosts[0].endpoint = "ops@EAST:22".into();
+        assert!(plan.rollout_roster_digest().is_err());
         plan.hosts.pop();
         assert_ne!(plan.roster_token().unwrap(), token);
     }

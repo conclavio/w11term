@@ -89,9 +89,17 @@ function Resize-HealthFixture([double]$Dip) {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
     $pixels = [int][Math]::Round($Dip * $scale)
     if (![HealthSplitterInput]::SetWidth($window, $pixels)) { throw 'Unable to size the fixture window' }
+    $resize = @{ InRange = $false }
     try {
         $null = Wait-Until "fixture window near $Dip DIPs" {
-            [Math]::Abs($root.Current.BoundingRectangle.Width - $pixels) -lt (40 * $scale)
+            if ([Math]::Abs($root.Current.BoundingRectangle.Width - $pixels) -lt (40 * $scale)) {
+                if ($resize.InRange) { return $true }
+                $resize.InRange = $true
+                return
+            }
+            # Restoring and launching the window can apply its startup size after the first request.
+            $resize.InRange = $false
+            if (![HealthSplitterInput]::SetWidth($window, $pixels)) { throw 'Unable to size the fixture window' }
         }
     } catch {
         throw "$_ DPI scale $scale, expected $pixels pixels, measured $($root.Current.BoundingRectangle.Width)."

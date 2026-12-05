@@ -58,6 +58,20 @@ function Wait-EditorConnection {
     $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15','src/trace.rs')
 }
 
+function Wait-ReviewedUpload([string]$ExpectedBase64, [string]$Description) {
+    $null = Wait-Until $Description {
+        if (Find-Element 'Close editor' $button) { return }
+        try {
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -ceq $ExpectedBase64
+        } catch [IO.IOException] {
+            # The loopback SFTP peer can still be releasing the file after the editor closes.
+            $cause = $_.Exception.GetBaseException()
+            if (($cause.HResult -band 0xffff) -in 32,33) { return }
+            throw
+        }
+    }
+}
+
 function Open-EditorDrawer {
     Wait-EditorConnection
     Run-Palette 'Open files here'
@@ -954,10 +968,7 @@ try {
     (Wait-CheckBox 'Keep deployed version' Off).Toggle()
     $null = Wait-CheckBox 'Keep deployed version' On
     Click-Work 'Upload reviewed changes'
-    $null = Wait-Until 'explicit upload commits the reviewed snapshot' {
-        ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -ceq $savedBytes) -and
-            !(Find-Element 'Close editor' $button)
-    }
+    Wait-ReviewedUpload $savedBytes 'explicit upload commits the reviewed snapshot'
     $deployment = @(Get-ChildItem -LiteralPath (Join-Path $env:W11TERM_DATA_DIR 'editor-work') -Filter 'deployed.json' -Recurse -File)
     if ($deployment.Count -ne 1) {
         throw 'The successful upload did not create exactly one deployment receipt'
@@ -1102,11 +1113,8 @@ try {
     }
     $expectedRollback = $liveAfterDeploy.Replace('offline correction', 'old command')
     Click-Work 'Upload reviewed changes'
-    $null = Wait-Until 'the approved rollback reverses the deployment and keeps the newer remote edit' {
-        ([Convert]::ToBase64String([IO.File]::ReadAllBytes($remote)) -ceq
-            [Convert]::ToBase64String($utf8.GetBytes($expectedRollback))) -and
-            !(Find-Element 'Close editor' $button)
-    }
+    Wait-ReviewedUpload ([Convert]::ToBase64String($utf8.GetBytes($expectedRollback))) `
+        'the approved rollback reverses the deployment and keeps the newer remote edit'
 } catch {
     $details = foreach ($log in 'gui.log','gui-offline.log','gui-restarted.log','gui-review-saved.log','data/startup.log') {
         $path = Join-Path $State $log

@@ -188,6 +188,8 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         health::SAVE_GROUP_POLICY_VERB => {
             (health::SAVE_GROUP_POLICY_HELP, health::save_group_policy)
         }
+        health::rollout::SAVE_VERB => (health::rollout::SAVE_HELP, health::rollout::save),
+        health::rollout::INSPECT_VERB => (health::rollout::INSPECT_HELP, health::rollout::inspect),
         sftp_folder_capture::SAVE_SETTINGS_VERB => (
             sftp_folder_capture::SAVE_SETTINGS_HELP,
             sftp_folder_capture::save_settings,

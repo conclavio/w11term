@@ -1,15 +1,11 @@
 use crate::app::{Message, TabId, TerminalApp, diagnostics, file_picker, text_export};
-use anyhow::{Context, Result};
-use std::{
-    io,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Instant,
-};
+use anyhow::Result;
+use std::{io, path::PathBuf, sync::Arc, time::Instant};
 use w11term::ssh::health::{
     group::{
         comparison::{Comparison, Limits},
         report::Report,
+        rollout_setup::NamedPolicy,
     },
     saved::Outcome,
 };
@@ -40,7 +36,7 @@ pub enum Action {
     EditPolicy(Edit),
     SavePolicyDraft,
     SavePolicyCheck,
-    PolicyLoaded(Result<Option<PolicyDefinition>, String>),
+    PolicyLoaded(Result<Option<NamedPolicy>, String>),
     Watch(watch::Action),
 }
 
@@ -70,26 +66,6 @@ struct AppliedPolicy {
     limits: Limits,
     outcome: Outcome,
     hosts: Arc<[(Outcome, String)]>,
-}
-
-#[derive(Clone)]
-pub(crate) struct PolicyDefinition {
-    pub name: String,
-    limits: Limits,
-}
-
-impl PolicyDefinition {
-    pub(in crate::app) fn load(path: &Path) -> Result<Self> {
-        Self::named(path, Limits::load_policy(path)?)
-    }
-
-    fn named(path: &Path, limits: Limits) -> Result<Self> {
-        let name = path.file_name().context("The policy needs a file name")?;
-        Ok(Self {
-            name: w11term::diagnostic_text::safe_text(&name.to_string_lossy()),
-            limits,
-        })
-    }
 }
 
 impl Page {
@@ -164,8 +140,8 @@ impl Page {
         Some(file)
     }
 
-    pub(in crate::app) fn apply_policy(&mut self, definition: PolicyDefinition) -> Result<()> {
-        let PolicyDefinition { name, limits } = definition;
+    pub(in crate::app) fn apply_policy(&mut self, policy: NamedPolicy) -> Result<()> {
+        let NamedPolicy { name, limits } = policy;
         let report = self.comparison.check(&limits)?;
         self.policy = Some(AppliedPolicy {
             name,
@@ -178,7 +154,7 @@ impl Page {
         Ok(())
     }
 
-    fn finish_policy(&mut self, result: Result<Option<PolicyDefinition>, String>) {
+    fn finish_policy(&mut self, result: Result<Option<NamedPolicy>, String>) {
         let Some(file) = self.policy_file.take() else {
             return;
         };
@@ -491,9 +467,9 @@ impl TerminalApp {
                         return Ok(None);
                     }
                     let policy = match file {
-                        PolicyFile::Open => PolicyDefinition::load(&selected.path)?,
+                        PolicyFile::Open => NamedPolicy::load(&selected.path)?,
                         PolicyFile::Save(limits) => {
-                            let policy = PolicyDefinition::named(&selected.path, limits)?;
+                            let policy = NamedPolicy::for_file(&selected.path, limits)?;
                             w11term::transcript::save_with(
                                 &selected.path,
                                 selected.overwrite,

@@ -130,6 +130,7 @@ pub enum Subject {
     SshOomEvidence,
     SshHealthSnapshot,
     SshGroupHealth,
+    SshGroupHealthRolloutSetup,
     SshGroupHealthCheck,
     SshGroupHealthWatch,
     SshGroupHealthWatchComparisonArchive,
@@ -222,6 +223,7 @@ impl Subject {
             Self::SshOomEvidence => "SSH OOM evidence bundle".into(),
             Self::SshHealthSnapshot => "SSH Health snapshot".into(),
             Self::SshGroupHealth => "SSH group Health report".into(),
+            Self::SshGroupHealthRolloutSetup => "SSH group Health rollout setup".into(),
             Self::SshGroupHealthCheck => "SSH group Health check report".into(),
             Self::SshGroupHealthWatch => "SSH group Health watch".into(),
             Self::SshGroupHealthWatchComparisonArchive => {
@@ -364,6 +366,7 @@ impl Subject {
             Self::SshOomEvidence => file_picker::Purpose::SshOomEvidence,
             Self::SshHealthSnapshot => file_picker::Purpose::SshHealthSnapshot,
             Self::SshGroupHealth => file_picker::Purpose::SshGroupHealth,
+            Self::SshGroupHealthRolloutSetup => file_picker::Purpose::SshGroupHealthRolloutSetup,
             Self::SshGroupHealthCheck => file_picker::Purpose::SshGroupHealthCheck,
             Self::SshGroupHealthWatch => file_picker::Purpose::SshGroupHealthWatch,
             Self::SshGroupHealthWatchComparisonArchive => {
@@ -587,6 +590,7 @@ impl TerminalApp {
                 let artifact = match subject {
                     Subject::SshHealthSnapshot => Some(Kind::HealthSnapshot),
                     Subject::SshGroupHealth => Some(Kind::GroupHealthReport),
+                    Subject::SshGroupHealthRolloutSetup => Some(Kind::GroupHealthRolloutSetup),
                     Subject::SshGroupHealthCheck => Some(Kind::GroupHealthCheck),
                     Subject::SshGroupHealthWatch => Some(Kind::GroupHealthWatch),
                     Subject::SshGroupHealthWatchComparisonArchive => {

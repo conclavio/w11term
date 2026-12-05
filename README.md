@@ -1042,6 +1042,10 @@ Before a rollout, choose **Rollout baseline → Capture current readings** from 
 
 Use **Choose rollout policy…** under **Rollout baseline** to keep the verified limits with that baseline. Follow-up checks apply those limits automatically, even after the policy file moves. Change or clear the policy in the same menu.
 
+Use **Rollout baseline → Save rollout setup…** to save the baseline readings and selected policy together. To resume in a new tab or after restarting w11term, check and show the same SSH addresses, with one pane per address. Open the setup with **Roster actions → Restore rollout baseline…**. The roster shows the saved timestamp, sampled host count, and policy. Choose **Check against rollout baseline…** to take fresh readings and apply the saved limits. The restore action also accepts plain group Health reports.
+
+To review a setup's readings and policy before connecting, choose **Diagnostics → Open saved diagnostic…**. When a group tab is open, **Use in SSH group…** also checks the live roster and lets you apply the reviewed setup.
+
 Use **Open saved diagnostic…** in Diagnostics to review a saved group Health report, or **Compare saved diagnostics…** to choose a baseline and current report. The offline comparison can apply policies and save a check report. Recent diagnostics remembers the two files in order. [Open reports from the command line](CONTROL.md#compare-saved-ssh-group-health-reports)
 
 Choose **Open policy…** in that comparison to apply the same saved thresholds as the CLI. Each host shows the observed increase, limit, and result for every configured metric. **Change policy…** reevaluates the same readings, and **Clear policy** returns to the deltas alone. [Create a group Health policy](CONTROL.md#save-and-reuse-group-health-policies)
@@ -1060,7 +1064,7 @@ Use `w11term-cli ssh-group-health-snapshot --window ID --tab ID` to collect a re
 
 Use `w11term-cli check-ssh-group-health BEFORE AFTER` with CPU, RAM, or load limits to use those saved reports as a regression check. The JSON records each host's outcome, including cases where a reading is missing. [CLI options and exit codes](CONTROL.md#check-saved-ssh-group-health-reports)
 
-Use `w11term-cli check-live-ssh-group-health` to collect a fresh reading from a running group's checked hosts and check it against a saved baseline in one invocation. [Live check options](CONTROL.md#check-a-live-ssh-group-against-a-baseline)
+Use `w11term-cli check-live-ssh-group-health` to collect a fresh reading from a running group's checked hosts and check it against a saved baseline. Add `--setup FILE` to use the baseline and limits saved together by **Save rollout setup…**. [Live check options](CONTROL.md#check-a-live-ssh-group-against-a-baseline)
 
 Use `w11term-cli watch-live-ssh-group-health` to repeat a baseline check after a rollout. It stops when a limit is exceeded, reports gaps in sampling, and can save each round as a verdict for Diagnostics. [Watch a live group](CONTROL.md#watch-a-live-ssh-group-after-a-rollout)
 

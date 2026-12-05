@@ -1,4 +1,4 @@
-use super::{GroupComparison, LiveCheck, Snapshot, check_exit_code};
+use super::{GroupCheckInputs, GroupComparison, LiveCheck, Snapshot, check_exit_code};
 use anyhow::{Context, Result, ensure};
 use chrono::Local;
 use serde::Serialize;
@@ -23,9 +23,9 @@ use w11term::{
 };
 
 pub(crate) const HELP: &str = concat!(
-    "w11term-cli [--pid PID] watch-live-ssh-group-health --window ID --tab ID --baseline FILE ",
-    "--samples COUNT [--interval SECONDS] [--timeout SECONDS] ",
-    "[--policy PATH | LIMITS] [--output-directory NEW_DIRECTORY] [--evidence-file PATH]\n",
+    "w11term-cli [--pid PID] watch-live-ssh-group-health --window ID --tab ID ",
+    "(--setup FILE | --baseline FILE [--policy PATH | LIMITS]) --samples COUNT ",
+    "[--interval SECONDS] [--timeout SECONDS] [--output-directory NEW_DIRECTORY] [--evidence-file PATH]\n",
     "Take 2 to 60 snapshots, waiting 5 seconds by default after each round. ",
     "Stop at the first breach.\n",
     "LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N.\n",
@@ -106,7 +106,11 @@ impl<'a> Options<'a> {
         })
     }
 
-    pub(super) async fn run(self, check: &LiveCheck<'_>, baseline: &Report) -> Result<ExitCode> {
+    pub(super) async fn run(
+        self,
+        check: &LiveCheck<'_>,
+        inputs: &GroupCheckInputs,
+    ) -> Result<ExitCode> {
         let directory = self.directory.map(path::absolute).transpose()?;
         if let Some(directory) = &directory {
             ensure!(
@@ -139,26 +143,26 @@ impl<'a> Options<'a> {
             directory,
             evidence,
         };
-        let collecting = self.collect(check, baseline, pid, &mut collection);
+        let collecting = self.collect(check, inputs, pid, &mut collection);
         let stop = if observe_interrupt {
             watch_until_interrupt(collecting, console_interrupt()).await?
         } else {
             collecting.await?
         };
-        self.finish(check, baseline, collection, stop)
+        self.finish(check, inputs, collection, stop)
     }
 
     async fn collect(
         self,
         check: &LiveCheck<'_>,
-        baseline: &Report,
+        inputs: &GroupCheckInputs,
         pid: u32,
         collection: &mut Collection,
     ) -> Result<Stop> {
         let mut roster = None;
         for index in 1..=self.schedule.samples() {
             let snapshot = check
-                .snapshot(Some(pid), roster.clone())
+                .snapshot(Some(pid), roster.clone(), inputs.rollout_roster.as_deref())
                 .await
                 .and_then(|snapshot| pin_roster(snapshot, &mut roster));
             let current = match snapshot {
@@ -167,8 +171,8 @@ impl<'a> Options<'a> {
                     return Ok(Stop::SnapshotFailed(format!("{error:#}")));
                 }
             };
-            let comparison = GroupComparison::new(baseline, &current)?;
-            let report = comparison.check(&check.limits)?;
+            let comparison = GroupComparison::new(&inputs.baseline, &current)?;
+            let report = comparison.check(&inputs.limits)?;
             let path = collection
                 .directory
                 .as_ref()
@@ -199,7 +203,7 @@ impl<'a> Options<'a> {
     fn finish(
         self,
         check: &LiveCheck<'_>,
-        baseline: &Report,
+        inputs: &GroupCheckInputs,
         collection: Collection,
         stop: Stop,
     ) -> Result<ExitCode> {
@@ -232,9 +236,9 @@ impl<'a> Options<'a> {
         let evidence_path = if let Some(capture) = &collection.evidence {
             let plan = evidence::Plan {
                 group: &capture.group,
-                policy: check.policy_name,
-                baseline,
-                limits: check.limits,
+                policy: &inputs.policy_name,
+                baseline: &inputs.baseline,
+                limits: inputs.limits,
                 schedule: self.schedule,
                 timeout_seconds: check.timeout_seconds,
                 captured_at: Local::now().fixed_offset(),

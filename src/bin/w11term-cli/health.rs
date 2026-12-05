@@ -5,6 +5,8 @@ use w11term::ssh::health::{
     HISTORY_SLOTS,
     group::{
         comparison::{Comparison as GroupComparison, Limits as GroupLimits, VerdictComparison},
+        report::Report as GroupReport,
+        rollout_setup::NamedPolicy,
         watch::evidence::comparison::Comparison as WatchComparison,
     },
     memory_activity::Metric as MemoryMetric,
@@ -23,6 +25,8 @@ pub(super) mod oom_bundle;
 pub(super) mod process_memory;
 #[path = "health/process_storage_history.rs"]
 pub(super) mod process_storage_history;
+#[path = "health/rollout.rs"]
+pub(super) mod rollout;
 #[path = "health/watch_evidence.rs"]
 pub(super) mod watch_evidence;
 
@@ -40,9 +44,9 @@ pub(super) const COMPARE_GROUP_WATCHES_HELP: &str = concat!(
 );
 pub(super) const CHECK_GROUP_VERB: &str = "check-ssh-group-health";
 pub(super) const CHECK_GROUP_HELP: &str = concat!(
-    "w11term-cli check-ssh-group-health BEFORE AFTER [--policy PATH | LIMITS] [--output-file PATH]\n",
+    "w11term-cli check-ssh-group-health (BEFORE AFTER [--policy PATH | LIMITS] | --setup FILE AFTER) [--output-file PATH]\n",
     "LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N.\n",
-    "Specify a policy or at least one limit. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
+    "A rollout setup supplies both the baseline and limits. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
 );
 pub(super) const SAVE_GROUP_POLICY_VERB: &str = "save-ssh-group-health-policy";
 pub(super) const SAVE_GROUP_POLICY_HELP: &str = concat!(
@@ -259,17 +263,32 @@ pub(super) fn compare_group_watches(args: &[String], stdout: &mut dyn Write) -> 
 }
 
 pub(super) fn check_group_files(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
-    let (before, after, flags) = group_paths(args)?;
-    let mut flags = flags.iter().peekable();
+    let mut flags = args.iter().peekable();
+    let mut reports = Vec::new();
+    let mut setup = None;
     let mut limits = GroupLimitInput::default();
     let mut output_file = None;
     while let Some(flag) = flags.next() {
+        if !flag.starts_with("--") {
+            ensure!(
+                !flag.is_empty() && reports.len() < 2,
+                "Provide two saved SSH group Health reports or one current report with --setup"
+            );
+            reports.push(Path::new(flag));
+            continue;
+        }
         let mut value = || {
             flags
                 .next_if(|arg| !arg.is_empty() && !arg.starts_with("--"))
                 .with_context(|| format!("{flag} requires a value"))
         };
         match flag.as_str() {
+            "--setup" => {
+                ensure!(
+                    setup.replace(Path::new(value()?)).is_none(),
+                    "specify --setup only once"
+                );
+            }
             "--output-file" => {
                 ensure!(output_file.is_none(), "specify {flag} only once");
                 output_file = Some(value()?.as_str());
@@ -277,13 +296,90 @@ pub(super) fn check_group_files(args: &[String], stdout: &mut dyn Write) -> Resu
             _ => limits.apply(flag, value()?, CHECK_GROUP_VERB)?,
         }
     }
-    let limits = limits.resolve()?;
-    let comparison = GroupComparison::open(before, after)?;
-    let report = comparison.check(&limits)?;
+    let (baseline, after) = match reports.as_slice() {
+        [before, after] => (Some(*before), *after),
+        [after] if setup.is_some() => (None, *after),
+        _ => bail!("Provide two saved SSH group Health reports or one current report with --setup"),
+    };
+    let inputs = GroupCheckSource::new(baseline, setup, limits)?.resolve()?;
+    let current = GroupReport::load(after).context("Loading the current group Health report")?;
+    if let Some(expected) = &inputs.rollout_roster {
+        ensure!(
+            current.rollout_roster_digest()? == *expected,
+            "The saved rollout setup and the current report must have the same SSH addresses"
+        );
+    }
+    let comparison = GroupComparison::new(&inputs.baseline, &current)?;
+    let report = comparison.check(&inputs.limits)?;
     offline::write_report(stdout, output_file, |dest| report.write(dest))?;
     Ok(check_exit_code(report.outcome))
 }
 
+#[derive(Clone, Copy)]
+enum GroupCheckSource<'a> {
+    Report(&'a Path, GroupLimitInput<'a>),
+    Setup(&'a Path),
+}
+
+struct GroupCheckInputs {
+    baseline: GroupReport,
+    limits: GroupLimits,
+    policy_name: String,
+    rollout_roster: Option<String>,
+}
+
+impl<'a> GroupCheckSource<'a> {
+    fn new(
+        baseline: Option<&'a Path>,
+        setup: Option<&'a Path>,
+        limits: GroupLimitInput<'a>,
+    ) -> Result<Self> {
+        if let Some(setup) = setup {
+            ensure!(
+                baseline.is_none(),
+                "--setup cannot be combined with a separate baseline"
+            );
+            ensure!(
+                matches!(limits, GroupLimitInput::Inline(limits) if limits.is_empty()),
+                "--setup cannot be combined with --policy or inline Health limits"
+            );
+            Ok(Self::Setup(setup))
+        } else {
+            Ok(Self::Report(
+                baseline.context("--baseline or --setup is required")?,
+                limits,
+            ))
+        }
+    }
+
+    fn resolve(self) -> Result<GroupCheckInputs> {
+        match self {
+            Self::Report(path, source) => {
+                let NamedPolicy { name, limits } = source.resolve_policy()?;
+                let baseline =
+                    GroupReport::load(path).context("Loading the baseline group Health report")?;
+                Ok(GroupCheckInputs {
+                    baseline,
+                    limits,
+                    policy_name: name,
+                    rollout_roster: None,
+                })
+            }
+            Self::Setup(path) => {
+                let (baseline, policy) = rollout::load(path)?;
+                let rollout_roster = Some(baseline.rollout_roster_digest()?);
+                Ok(GroupCheckInputs {
+                    baseline,
+                    limits: policy.limits,
+                    policy_name: policy.name,
+                    rollout_roster,
+                })
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 enum GroupLimitInput<'a> {
     Inline(GroupLimits),
     Policy(&'a Path),
@@ -316,14 +412,17 @@ impl<'a> GroupLimitInput<'a> {
         }
     }
 
-    fn resolve(self) -> Result<GroupLimits> {
+    fn resolve_policy(self) -> Result<NamedPolicy> {
         match self {
             Self::Inline(limits) => {
                 limits.validate()?;
-                Ok(limits)
+                Ok(NamedPolicy {
+                    name: "Inline limits".into(),
+                    limits,
+                })
             }
             Self::Policy(path) => {
-                GroupLimits::load_policy(path).context("Loading the SSH group Health policy")
+                NamedPolicy::load(path).context("Loading the SSH group Health policy")
             }
         }
     }

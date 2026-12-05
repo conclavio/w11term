@@ -1,6 +1,4 @@
-use super::{
-    Action, PolicyDefinition, ROLLOUT_CHECK_LABEL, RolloutOrigin, Row, message, report, *,
-};
+use super::*;
 
 const CAPTURE: &str = "Capture current readings";
 const REPLACE: &str = "Replace with current readings";
@@ -8,36 +6,59 @@ const CLEAR: &str = "Clear rollout baseline";
 const CHOOSE_POLICY: &str = "Choose rollout policy…";
 const CHANGE_POLICY: &str = "Change rollout policy…";
 const CLEAR_POLICY: &str = "Clear rollout policy";
+const SAVE_SETUP: &str = "Save rollout setup…";
 
-pub(super) struct Baseline {
+pub(crate) struct Baseline {
     pub(super) revision: u64,
     report: Arc<report::Report>,
     roster: BTreeMap<u64, String>,
     sampled: usize,
-    policy: Option<PolicyDefinition>,
+    policy: Option<NamedPolicy>,
     policy_request: Option<Arc<()>>,
     policy_error: Option<String>,
 }
 
 pub(super) struct ComparisonInput {
     pub(super) report: Arc<report::Report>,
-    pub(super) policy: Option<PolicyDefinition>,
+    pub(super) policy: Option<NamedPolicy>,
 }
 
 impl Baseline {
     pub(super) fn capture(revision: u64, report: report::Report, rows: &[Row]) -> Self {
+        let roster = rows
+            .iter()
+            .map(|row| (row.pane, row.names.address().to_owned()))
+            .collect();
+        let sampled = rows
+            .iter()
+            .filter(|row| row.reading.as_ref().is_some_and(Result::is_ok))
+            .count();
+        Self::new(revision, Arc::new(report), roster, sampled, None)
+    }
+
+    pub(super) fn restore(
+        revision: u64,
+        report: Arc<report::Report>,
+        roster: BTreeMap<u64, String>,
+        policy: Option<NamedPolicy>,
+    ) -> anyhow::Result<Self> {
+        let sampled = report.match_rollout_roster(roster.values().map(String::as_str))?;
+        Ok(Self::new(revision, report, roster, sampled, policy))
+    }
+
+    fn new(
+        revision: u64,
+        report: Arc<report::Report>,
+        roster: BTreeMap<u64, String>,
+        sampled: usize,
+        policy: Option<NamedPolicy>,
+    ) -> Self {
         Self {
             revision,
-            report: Arc::new(report),
-            roster: rows
-                .iter()
-                .map(|row| (row.pane, row.names.address().to_owned()))
-                .collect(),
-            sampled: rows
-                .iter()
-                .filter(|row| row.reading.as_ref().is_some_and(Result::is_ok))
-                .count(),
-            policy: None,
+            report,
+            roster,
+            sampled,
+            policy,
             policy_request: None,
             policy_error: None,
         }
@@ -69,7 +90,7 @@ impl Baseline {
     pub(super) fn finish_policy(
         &mut self,
         ticket: &Arc<()>,
-        result: Result<Option<PolicyDefinition>, String>,
+        result: Result<Option<NamedPolicy>, String>,
     ) {
         if !self
             .policy_request
@@ -102,13 +123,19 @@ impl Baseline {
         })
     }
 
-    fn caption(&self) -> String {
+    pub(super) fn caption(&self) -> String {
         format!(
             "Rollout baseline · {} · {} of {} hosts sampled",
             self.report.caption(),
             self.sampled,
             self.roster.len()
         )
+    }
+
+    pub(super) fn policy_caption(&self) -> Option<String> {
+        self.policy
+            .as_ref()
+            .map(|policy| format!("Rollout policy · {}", policy.name))
     }
 }
 
@@ -117,6 +144,7 @@ pub(super) fn toolbar(
     revision: u64,
     idle: bool,
     can_use_report: bool,
+    export_busy: bool,
     baseline: Option<&Baseline>,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
@@ -130,6 +158,7 @@ pub(super) fn toolbar(
         baseline: baseline.map(|baseline| baseline.revision),
         idle: idle && !policy_loading,
         policy_loading,
+        export_busy,
         has_policy: baseline.is_some_and(|baseline| baseline.policy.is_some()),
         can_capture: can_use_report
             && !policy_loading
@@ -150,9 +179,9 @@ pub(super) fn toolbar(
                     .spacing(3.0)
                     .children((
                         rollout_text(baseline.caption()),
-                        baseline.policy.as_ref().map_or_else(View::empty, |policy| {
-                            rollout_text(format!("Rollout policy · {}", policy.name)).into()
-                        }),
+                        baseline
+                            .policy_caption()
+                            .map_or_else(View::empty, |caption| rollout_text(caption).into()),
                         baseline
                             .policy_error
                             .as_ref()
@@ -175,6 +204,7 @@ struct Scope {
     baseline: Option<u64>,
     idle: bool,
     policy_loading: bool,
+    export_busy: bool,
     can_capture: bool,
     has_policy: bool,
 }
@@ -195,6 +225,9 @@ impl Scope {
             CLEAR_POLICY if self.idle && self.has_policy => self
                 .baseline
                 .map(|baseline| Action::ClearRolloutPolicy(self.revision, baseline)),
+            SAVE_SETUP if self.idle && self.has_policy && !self.export_busy => self
+                .baseline
+                .map(|baseline| Action::SaveRolloutSetup(self.revision, baseline)),
             _ => None,
         };
         action.map_or(Message::ControlIdle, |action| message(self.id, action))
@@ -246,6 +279,11 @@ impl Component for RolloutMenu {
                 MenuItem::separator("policy"),
                 command_menu_item("choose-policy", policy, available),
                 command_menu_item("clear-policy", CLEAR_POLICY, available && scope.has_policy),
+                command_menu_item(
+                    "save-setup",
+                    SAVE_SETUP,
+                    available && scope.has_policy && !scope.export_busy,
+                ),
             ]);
         }
         Button::new()

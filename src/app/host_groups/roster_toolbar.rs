@@ -52,6 +52,7 @@ pub(super) fn view(
             export_variables: environment::available(page, selected),
             recipient_sets: page.saved.origin().is_some(),
             rollout_baseline: page.health_check.rollout_check_revision(),
+            rollout_restoring: page.health_check.rollout_restore_pending(),
         },
     });
     let display = View::component::<RosterDisplay>(DisplayInput {
@@ -99,6 +100,7 @@ struct Scope {
     export_variables: bool,
     recipient_sets: bool,
     rollout_baseline: Option<u64>,
+    rollout_restoring: bool,
 }
 
 impl Scope {
@@ -120,8 +122,16 @@ impl Scope {
             deployment::MENU_LABEL if !self.checked.is_empty() => {
                 Action::Deployment(id, deployment::Action::Open)
             }
-            health_check::MENU_LABEL if !self.checked.is_empty() => {
+            health_check::MENU_LABEL if !self.checked.is_empty() && !self.rollout_restoring => {
                 Action::HealthCheck(id, health_check::Action::Open(self.checked.clone()))
+            }
+            health_check::ROLLOUT_RESTORE_LABEL
+                if !self.checked.is_empty() && !self.rollout_restoring =>
+            {
+                Action::HealthCheck(
+                    id,
+                    health_check::Action::RestoreRollout(self.checked.clone()),
+                )
             }
             health_check::ROLLOUT_CHECK_LABEL if !self.checked.is_empty() => {
                 let Some(baseline) = self.rollout_baseline else {
@@ -176,7 +186,12 @@ impl Component for RosterMenu {
             command_menu_item(
                 "health",
                 health_check::MENU_LABEL,
-                !scope.checked.is_empty(),
+                !scope.checked.is_empty() && !scope.rollout_restoring,
+            ),
+            command_menu_item(
+                "restore-rollout-baseline",
+                health_check::ROLLOUT_RESTORE_LABEL,
+                !scope.checked.is_empty() && !scope.rollout_restoring,
             ),
         ];
         if scope.rollout_baseline.is_some() {
@@ -198,6 +213,7 @@ impl Component for RosterMenu {
             ]);
         }
         title_tools::button("Roster actions")
+            .is_enabled(!scope.rollout_restoring)
             .content(
                 FontIcon::new()
                     .glyph("\u{e712}")

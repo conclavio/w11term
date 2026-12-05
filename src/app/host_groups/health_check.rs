@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::health::group_comparison::{self as comparison, PolicyDefinition};
+use crate::app::health::group_comparison as comparison;
 use anyhow::{Context, Result};
 use chrono::{DateTime, FixedOffset, Local};
 use std::sync::Arc;
@@ -10,12 +10,14 @@ use w11term::{
         group::{
             self,
             report::{self, Sort as Order},
+            rollout_setup::{self, NamedPolicy},
         },
     },
 };
 
 pub(super) const MENU_LABEL: &str = "Check SSH Health…";
 pub(super) const ROLLOUT_CHECK_LABEL: &str = "Check against rollout baseline…";
+pub(super) const ROLLOUT_RESTORE_LABEL: &str = "Restore rollout baseline…";
 const SAVE_LABEL: &str = "Save Health report…";
 const COMPARE_LABEL: &str = "Compare with baseline…";
 
@@ -28,6 +30,43 @@ pub(super) struct State {
     check: Option<Check>,
     order: Order,
     rollout_baseline: Option<RolloutBaseline>,
+    rollout_restore: Option<Arc<()>>,
+    rollout_restore_error: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(in crate::app) struct ReviewedRolloutGroup {
+    id: TabId,
+    revision: u64,
+    roster: BTreeMap<u64, String>,
+    pub(in crate::app) replacing: bool,
+    selection: Option<Box<RolloutSelection>>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct RolloutSelection {
+    before: BTreeSet<u64>,
+    cleared_filter: Option<(String, RosterStatus)>,
+}
+
+impl ReviewedRolloutGroup {
+    pub(in crate::app) fn host_count(&self) -> usize {
+        self.roster.len()
+    }
+
+    pub(in crate::app) fn selection_changes(&self) -> Option<(usize, usize, bool)> {
+        let change = self.selection.as_ref()?;
+        let kept = self
+            .roster
+            .keys()
+            .filter(|pane| change.before.contains(pane))
+            .count();
+        Some((
+            self.roster.len() - kept,
+            change.before.len() - kept,
+            change.cleared_filter.is_some(),
+        ))
+    }
 }
 
 const ORDERS: [Order; 4] = [Order::Roster, Order::Cpu, Order::Memory, Order::Load];
@@ -74,11 +113,14 @@ pub enum Action {
     Save(u64),
     Compare(u64),
     PinRollout(u64),
+    RestoreRollout(BTreeSet<u64>),
+    RolloutRestored(Arc<()>, Result<Option<Box<RolloutBaseline>>, String>),
     ClearRollout(u64, u64),
     CheckRollout(u64, RolloutOrigin),
     ChooseRolloutPolicy(u64, u64),
     ClearRolloutPolicy(u64, u64),
-    RolloutPolicyLoaded(u64, Arc<()>, Result<Option<PolicyDefinition>, String>),
+    RolloutPolicyLoaded(u64, Arc<()>, Result<Option<NamedPolicy>, String>),
+    SaveRolloutSetup(u64, u64),
     BaselineLoaded(u64, Result<Option<Box<comparison::Page>>, String>),
     Finished(u64, Result<group::Results, String>),
 }
@@ -110,6 +152,35 @@ fn selected_hosts<'a>(
         .collect();
     page.sort_shown(&mut shown);
     Ok(shown)
+}
+
+fn rollout_match_error(
+    differences: Result<report::RolloutAddressDifferences>,
+    matches: &report::RolloutPaneMatches,
+) -> anyhow::Error {
+    let mut issues = Vec::new();
+    let mut describe = |label: &str, addresses: &[String]| {
+        if addresses.is_empty() {
+            return;
+        }
+        let shown = addresses
+            .iter()
+            .take(4)
+            .map(|address| w11term::diagnostic_text::safe_text(address))
+            .collect::<Vec<_>>()
+            .join(", ");
+        issues.push(match addresses.len().saturating_sub(4) {
+            0 => format!("{label} · {shown}"),
+            remaining => format!("{label} · {shown} · {remaining} more"),
+        });
+    };
+    if let Ok(difference) = &differences {
+        describe("Missing from checked roster", &difference.missing);
+        describe("Extra checked addresses", &difference.extra);
+    }
+    describe("Unavailable in this SSH group", &matches.unavailable);
+    describe("Choose one pane for these addresses", &matches.ambiguous);
+    anyhow::anyhow!("{}", issues.join("\n"))
 }
 
 impl Check {
@@ -255,7 +326,49 @@ impl Row {
 }
 
 impl State {
+    fn install_rollout(&mut self, baseline: RolloutBaseline) {
+        self.revision = baseline.revision;
+        self.rollout_baseline = Some(baseline);
+        self.rollout_restore_error = None;
+    }
+
+    pub(super) fn rollout_restore_pending(&self) -> bool {
+        self.rollout_restore.is_some()
+    }
+
+    pub(super) fn roster_rollout_status(&self) -> View {
+        let caption = self.rollout_baseline.as_ref().map(RolloutBaseline::caption);
+        let policy = self
+            .rollout_baseline
+            .as_ref()
+            .and_then(RolloutBaseline::policy_caption);
+        let restore_status = if self.rollout_restore_pending() {
+            Some("Opening rollout baseline…")
+        } else {
+            self.rollout_restore_error.as_deref()
+        };
+        if caption.is_none() && restore_status.is_none() {
+            return View::empty();
+        }
+        let status_text = |text: Option<&str>| {
+            text.map_or_else(View::empty, |text| {
+                TextBlock::new()
+                    .text(text)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into()
+            })
+        };
+        StackPanel::new().spacing(3.0).children((
+            status_text(caption.as_deref()),
+            status_text(policy.as_deref()),
+            status_text(restore_status),
+        ))
+    }
+
     pub(super) fn rollout_check_revision(&self) -> Option<u64> {
+        if self.rollout_restore_pending() {
+            return None;
+        }
         self.rollout_baseline
             .as_ref()
             .filter(|baseline| !baseline.policy_loading())
@@ -418,6 +531,7 @@ impl State {
                             revision,
                             check.idle(),
                             can_use_report,
+                            export_busy,
                             self.rollout_baseline.as_ref(),
                             ctx,
                         ),
@@ -494,6 +608,10 @@ impl TerminalApp {
             Action::Save(revision) => self.save_group_health(id, revision, ctx),
             Action::Compare(revision) => self.compare_group_health(id, revision, ctx),
             Action::PinRollout(revision) => self.pin_rollout_baseline(id, revision),
+            Action::RestoreRollout(expected) => self.restore_rollout_baseline(id, expected, ctx),
+            Action::RolloutRestored(ticket, result) => {
+                self.finish_rollout_restore(id, &ticket, result);
+            }
             Action::ClearRollout(revision, baseline) => {
                 if let Some(page) = self.host_group_mut(id)
                     && page.health_check.revision == revision
@@ -501,6 +619,7 @@ impl TerminalApp {
                     && page.health_check.rollout_check_revision() == Some(baseline)
                 {
                     page.health_check.rollout_baseline = None;
+                    page.health_check.rollout_restore_error = None;
                 }
             }
             Action::CheckRollout(baseline, origin) => {
@@ -508,6 +627,9 @@ impl TerminalApp {
             }
             Action::ChooseRolloutPolicy(revision, baseline) => {
                 self.choose_rollout_policy(id, revision, baseline, ctx)
+            }
+            Action::SaveRolloutSetup(revision, baseline) => {
+                self.save_rollout_setup(id, revision, baseline, ctx)
             }
             Action::ClearRolloutPolicy(revision, baseline) => {
                 if let Some(baseline) = self.rollout_baseline_from_report(id, revision, baseline) {
@@ -637,6 +759,7 @@ impl TerminalApp {
             && let Some(check) = &mut state.check
         {
             state.rollout_baseline = Some(RolloutBaseline::capture(revision, report, &check.rows));
+            state.rollout_restore_error = None;
             check.status = None;
         }
     }
@@ -665,6 +788,235 @@ impl TerminalApp {
             _ => return,
         };
         self.start_host_group_health(id, selected, Some(baseline), ctx);
+    }
+
+    fn restore_rollout_baseline(
+        &mut self,
+        id: TabId,
+        expected: BTreeSet<u64>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(owner) = self
+            .keyboard
+            .hwnd()
+            .filter(|_| self.export.pending.is_none())
+        else {
+            return;
+        };
+        let targets = self.host_group_targets();
+        let Some(page) = self.host_group_mut(id) else {
+            return;
+        };
+        if page.health_check.check.is_some() || page.health_check.rollout_restore_pending() {
+            return;
+        }
+        let roster = match selected_hosts(page, &targets, Some(&expected)) {
+            Ok(shown) => shown
+                .into_iter()
+                .map(|target| (target.pane, target.names.address().to_owned()))
+                .collect(),
+            Err(_) => {
+                page.health_check.rollout_restore_error = Some(
+                    "The checked, shown hosts changed. Choose Restore rollout baseline again."
+                        .into(),
+                );
+                return;
+            }
+        };
+        let ticket = Arc::new(());
+        let state = &mut page.health_check;
+        state.rollout_restore = Some(ticket.clone());
+        state.rollout_restore_error = None;
+        let revision = state.revision + 1;
+        let owner = owner.0 as usize;
+        let rejected = message(
+            id,
+            Action::RolloutRestored(
+                ticket.clone(),
+                Err("The baseline picker is unavailable".into()),
+            ),
+        );
+        ctx.spawn_background_with_rejection(
+            move |scope| {
+                let load = || -> Result<_> {
+                    if scope.is_cancelled() {
+                        return Ok(None);
+                    }
+                    let Some(selected) = file_picker::pick(
+                        owner,
+                        file_picker::Purpose::RestoreSshGroupHealthRollout,
+                    )?
+                    else {
+                        return Ok(None);
+                    };
+                    if scope.is_cancelled() {
+                        return Ok(None);
+                    }
+                    let (report, policy) = rollout_setup::load(&selected.path)?;
+                    let baseline =
+                        RolloutBaseline::restore(revision, Arc::new(report), roster, policy)?;
+                    Ok(Some(Box::new(baseline)))
+                };
+                message(
+                    id,
+                    Action::RolloutRestored(ticket, load().map_err(|error| format!("{error:#}"))),
+                )
+            },
+            rejected,
+        );
+    }
+
+    fn finish_rollout_restore(
+        &mut self,
+        id: TabId,
+        ticket: &Arc<()>,
+        result: Result<Option<Box<RolloutBaseline>>, String>,
+    ) {
+        let targets = result
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .map(|_| self.host_group_targets());
+        let Some(page) = self.host_group_by_id_mut(id) else {
+            return;
+        };
+        if !page
+            .health_check
+            .rollout_restore
+            .as_ref()
+            .is_some_and(|pending| Arc::ptr_eq(pending, ticket))
+        {
+            return;
+        }
+        let result = result.and_then(|baseline| {
+            if let Some(baseline) = baseline.as_ref()
+                && let Some(targets) = targets.as_ref()
+                && !selected_hosts(page, targets, None).is_ok_and(|shown| baseline.matches(&shown))
+            {
+                return Err(
+                    "The checked, shown hosts changed while the baseline was opening.".into(),
+                );
+            }
+            Ok(baseline)
+        });
+        let state = &mut page.health_check;
+        state.rollout_restore = None;
+        match result {
+            Ok(Some(baseline)) => {
+                state.install_rollout(*baseline);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                state.rollout_restore_error =
+                    Some(format!("Could not restore rollout baseline. {error}"));
+            }
+        }
+    }
+
+    pub(in crate::app) fn saved_rollout_groups(&self) -> Vec<(TabId, String)> {
+        self.tabs
+            .entries()
+            .iter()
+            .filter(|entry| matches!(entry.value.page, Page::HostGroup(_)))
+            .map(|entry| (entry.id, entry.value.label.clone()))
+            .collect()
+    }
+
+    pub(in crate::app) fn review_rollout_group(
+        &self,
+        id: TabId,
+        report: &report::Report,
+    ) -> Result<ReviewedRolloutGroup> {
+        let Some(Page::HostGroup(page)) = self.tabs.get(id).map(|tab| &tab.page) else {
+            anyhow::bail!("This SSH group is no longer open.");
+        };
+        let state = &page.health_check;
+        anyhow::ensure!(
+            state.check.is_none() && !state.rollout_restore_pending(),
+            "Return to this group's roster and let any pending restore finish before using the setup."
+        );
+        let targets = self.host_group_targets();
+        let shown = page
+            .shown(&targets)
+            .map(|target| target.pane)
+            .collect::<BTreeSet<_>>();
+        let roster: BTreeMap<_, _> = page
+            .scoped_targets(&targets)
+            .filter(|target| shown.contains(&target.pane) && page.selected.contains(&target.pane))
+            .map(|target| (target.pane, target.names.address().to_owned()))
+            .collect();
+        let mut scope = ReviewedRolloutGroup {
+            id,
+            revision: state.revision,
+            roster,
+            replacing: state.rollout_baseline.is_some(),
+            selection: None,
+        };
+
+        let differences =
+            report.rollout_address_differences(scope.roster.values().map(String::as_str));
+        if differences
+            .as_ref()
+            .is_ok_and(|difference| difference.missing.is_empty() && difference.extra.is_empty())
+        {
+            return Ok(scope);
+        }
+
+        let matched = report.rollout_pane_matches(
+            page.scoped_targets(&targets)
+                .map(|target| (target.pane, target.names.address())),
+        )?;
+        if !matched.unavailable.is_empty() || !matched.ambiguous.is_empty() {
+            return Err(rollout_match_error(differences, &matched));
+        }
+        let cleared_filter = matched
+            .panes
+            .keys()
+            .any(|pane| !shown.contains(pane))
+            .then(|| (page.filter.query().to_owned(), page.filter.status()));
+        scope.roster = matched.panes;
+        scope.selection = Some(Box::new(RolloutSelection {
+            before: page.selected.clone(),
+            cleared_filter,
+        }));
+        Ok(scope)
+    }
+
+    pub(in crate::app) fn apply_reviewed_rollout(
+        &mut self,
+        reviewed: &ReviewedRolloutGroup,
+        report: Arc<report::Report>,
+        policy: NamedPolicy,
+        ctx: &ComponentContext<Self>,
+    ) -> Result<()> {
+        let changed = "The checked roster or retained baseline changed. Review the group again.";
+        let current = self
+            .review_rollout_group(reviewed.id, &report)
+            .context(changed)?;
+        anyhow::ensure!(current == *reviewed, "{changed}");
+        let selection = current.selection.as_ref().map(|selection| {
+            (
+                current.roster.keys().copied().collect(),
+                selection.cleared_filter.is_some(),
+            )
+        });
+        let baseline =
+            RolloutBaseline::restore(current.revision + 1, report, current.roster, Some(policy))?;
+        let group = self
+            .host_group_by_id_mut(reviewed.id)
+            .context("This SSH group is no longer open.")?;
+        if let Some((checked, clear_filter)) = selection {
+            group.selected = checked;
+            if clear_filter {
+                group.filter.clear();
+            }
+        }
+        group.health_check.install_rollout(baseline);
+        self.tabs.select(reviewed.id);
+        self.close_health();
+        self.sync_selection(ctx);
+        self.activate(ctx);
+        Ok(())
     }
 
     fn rollout_baseline_from_report(
@@ -726,7 +1078,7 @@ impl TerminalApp {
                     if scope.is_cancelled() {
                         return Ok(None);
                     }
-                    Ok(Some(PolicyDefinition::load(&selected.path)?))
+                    Ok(Some(NamedPolicy::load(&selected.path)?))
                 };
                 message(
                     id,
@@ -738,6 +1090,29 @@ impl TerminalApp {
                 )
             },
             rejected,
+        );
+    }
+
+    fn save_rollout_setup(
+        &mut self,
+        id: TabId,
+        revision: u64,
+        baseline: u64,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(rollout::ComparisonInput {
+            report,
+            policy: Some(policy),
+        }) = self
+            .rollout_baseline_from_report(id, revision, baseline)
+            .and_then(|baseline| baseline.comparison_input())
+        else {
+            return;
+        };
+        self.begin_text_export(
+            text_export::Subject::SshGroupHealthRolloutSetup,
+            move |file| rollout_setup::write(&report, policy, file),
+            ctx,
         );
     }
 
@@ -837,6 +1212,9 @@ impl TerminalApp {
         let Some(page) = self.host_group_mut(id) else {
             return;
         };
+        if page.health_check.rollout_restore_pending() {
+            return;
+        }
         let started_at = Local::now().fixed_offset();
         let shown = match selected_hosts(page, &targets, expected.as_ref()) {
             Ok(shown) => shown,
@@ -891,6 +1269,9 @@ impl TerminalApp {
         let Some(page) = self.host_group_mut(id) else {
             return;
         };
+        if compare_rollout.is_some() {
+            page.health_check.rollout_restore_error = None;
+        }
         page.health_check.revision += 1;
         let revision = page.health_check.revision;
         let (cancel, stopped) = oneshot::channel();

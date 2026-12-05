@@ -959,6 +959,7 @@ pub(super) fn parse(
                 timeout_seconds,
                 output_file: output_file.map(|file| file.path),
                 expected_roster: None,
+                expected_rollout_roster: None,
             }
         }
         "ssh-health-history" => Request::SshHealthHistory {

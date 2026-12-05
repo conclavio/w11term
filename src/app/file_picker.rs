@@ -118,6 +118,7 @@ pub(super) enum Purpose {
     SshOomEvidence,
     SshHealthSnapshot,
     SshGroupHealth,
+    SshGroupHealthRolloutSetup,
     SshGroupHealthCheck,
     SshGroupHealthWatch,
     SshGroupHealthWatchComparisonArchive,
@@ -144,6 +145,7 @@ pub(super) enum Purpose {
     SshHealthHistoryComparisonMarkdown,
     OpenHealthBaseline,
     OpenSshGroupHealth,
+    RestoreSshGroupHealthRollout,
     OpenSshGroupHealthPolicy,
     OpenHealthHistoryBaseline,
     OpenProcessMemoryBaseline,
@@ -426,6 +428,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::RestoreLogTimelineBundle(_)
                 | Purpose::OpenHealthBaseline
                 | Purpose::OpenSshGroupHealth
+                | Purpose::RestoreSshGroupHealthRollout
                 | Purpose::OpenSshGroupHealthPolicy
                 | Purpose::OpenHealthHistoryBaseline
                 | Purpose::OpenProcessMemoryBaseline
@@ -597,6 +600,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                                 pszSpec: w!("*.json"),
                             }),
                         ),
+                        Kind::GroupHealthRolloutSetup => (
+                            w!("Open SSH group Health rollout setup"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("SSH group Health rollout setups"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
                         Kind::GroupHealthCheck => (
                             w!("Choose after SSH group Health check report"),
                             Some(COMDLG_FILTERSPEC {
@@ -743,6 +753,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             }
             Purpose::OpenHealthBaseline
             | Purpose::OpenSshGroupHealth
+            | Purpose::RestoreSshGroupHealthRollout
             | Purpose::OpenSshGroupHealthPolicy
             | Purpose::OpenHealthHistoryBaseline
             | Purpose::OpenProcessMemoryBaseline
@@ -752,6 +763,10 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::OpenSshGroupHealth => (
                         w!("Choose baseline SSH group Health report"),
                         w!("SSH group Health reports"),
+                    ),
+                    Purpose::RestoreSshGroupHealthRollout => (
+                        w!("Restore SSH group Health rollout baseline"),
+                        w!("SSH group Health reports and rollout setups"),
                     ),
                     Purpose::OpenSshGroupHealthPolicy => (
                         w!("Open SSH group Health policy"),
@@ -1654,6 +1669,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshOomEvidence
             | Purpose::SshHealthSnapshot
             | Purpose::SshGroupHealth
+            | Purpose::SshGroupHealthRolloutSetup
             | Purpose::SshGroupHealthCheck
             | Purpose::SshGroupHealthWatch
             | Purpose::SshGroupHealthWatchComparisonArchive
@@ -1792,6 +1808,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::SshGroupHealth => (
                         w!("Save SSH group Health report"),
                         "ssh-group-health.json",
+                        w!("json"),
+                    ),
+                    Purpose::SshGroupHealthRolloutSetup => (
+                        w!("Save SSH group Health rollout setup"),
+                        "ssh-group-health-rollout-setup.json",
                         w!("json"),
                     ),
                     Purpose::SshGroupHealthCheck => (

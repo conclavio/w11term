@@ -29,6 +29,7 @@ mod dispatch_settings;
 mod environment;
 mod filter;
 mod health_check;
+pub(super) use health_check::ReviewedRolloutGroup;
 mod host_list_export;
 mod import;
 mod live_output;
@@ -2293,6 +2294,7 @@ impl TerminalApp {
                     .into()
             }),
             roster_toolbar::view(id, page, &selected, &shown, ctx),
+            page.health_check.roster_rollout_status(),
             reconnect::selection_controls(
                 id,
                 page,
