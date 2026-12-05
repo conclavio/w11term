@@ -1,4 +1,4 @@
-use super::super::{Evidence, Status, Summary};
+use super::super::{Evidence, Status, Summary, review::PolicyVerdict};
 use crate::ssh::health::{group::report::RolloutRoster, saved::Outcome};
 use anyhow::{Context, Result};
 use chrono::{DateTime, FixedOffset};
@@ -61,6 +61,7 @@ impl RepeatGate {
         after_inputs: RecordedInputs,
         baseline_match: bool,
         limits_match: bool,
+        after_recheck: Option<PolicyVerdict>,
     ) -> Self {
         let mut issues = Vec::new();
         if !baseline_match {
@@ -106,13 +107,17 @@ impl RepeatGate {
             issues.push(Issue::AfterNotLater);
         }
 
-        if after.status != Status::Finished {
+        let (after_outcome, incomplete) = match after_recheck {
+            Some(recheck) => (recheck.outcome, recheck.missing_rounds()),
+            None => (after.outcome, after.status != Status::Finished),
+        };
+        if incomplete {
             issues.push(Issue::AfterIncomplete);
-        } else if after.outcome == Outcome::Inconclusive {
+        } else if after_outcome == Outcome::Inconclusive {
             issues.push(Issue::AfterInconclusive);
         }
         let outcome = if issues.is_empty() {
-            after.outcome
+            after_outcome
         } else {
             Outcome::Inconclusive
         };

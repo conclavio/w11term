@@ -2672,6 +2672,12 @@ Add `--require-passing-repeat` to use a comparison as a rollout gate. Before sup
 w11term-cli compare-ssh-group-health-watches .\comparison.json --require-passing-repeat
 ```
 
+Pass `--policy PATH` or inline Health limits to recheck both sides under the same policy. The comparison shows the recorded verdicts alongside the rechecked verdicts. Host counts, peaks, and the repeat gate use the shared policy. The gate still requires a matching baseline, SSH roster, schedule, and round timeout, and it still treats missing rounds as missing evidence. A portable archive keeps its original watches. Supply the shared policy again to reproduce the rechecked comparison.
+
+```powershell
+w11term-cli compare-ssh-group-health-watches .\comparison.json --policy .\revised-policy.json --format markdown
+```
+
 **Show peak increases** in Diagnostics displays each host's highest observed increase for every metric covered by the watch's policy. The JSON `peaks` object and Markdown report include the same data. A zero is a measured result. An unmeasured metric shows a null peak and its zero coverage. Each peak records how many of the completed rounds measured that metric, the earliest round that reached the peak, and that round's completion time. Select a peak in Diagnostics to inspect its original round, even if the host passed that round.
 
 Choose **Save watch comparison…** to keep both original watches in one archive. Saving checks that the original files still match the comparison you opened. After saving, **Open saved diagnostic…** reopens the archive independently of the original files. **Export comparison as Markdown…** is available for both the original pair and the reopened archive.

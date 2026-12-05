@@ -39,7 +39,8 @@ pub(super) const COMPARE_GROUP_CHECKS_HELP: &str = "w11term-cli compare-ssh-grou
 pub(super) const COMPARE_GROUP_WATCHES_VERB: &str = "compare-ssh-group-health-watches";
 pub(super) const COMPARE_GROUP_WATCHES_HELP: &str = concat!(
     "w11term-cli compare-ssh-group-health-watches (BEFORE_WATCH AFTER_WATCH | COMPARISON_ARCHIVE) ",
-    "[--require-passing-repeat] [--format json|markdown|archive] [--output-file PATH]\n",
+    "[--policy PATH | LIMITS] [--require-passing-repeat] [--format json|markdown|archive] [--output-file PATH]\n",
+    "Apply the same policy to both watches. LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N.\n",
     "--format archive requires two watch files. With --require-passing-repeat, ",
     "exit 0 passes, exit 2 records a comparable breach, and exit 1 is inconclusive or an error."
 );
@@ -170,6 +171,7 @@ struct GroupComparisonFlags<'a> {
     output_file: Option<&'a str>,
     changes_only: bool,
     require_passing_repeat: bool,
+    shared_policy: GroupLimitInput<'a>,
 }
 
 fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupComparisonFlags<'a>> {
@@ -178,7 +180,14 @@ fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupCo
     let mut output_file = None;
     let mut changes_only = false;
     let mut require_passing_repeat = false;
+    let mut shared_policy = GroupLimitInput::default();
     while let Some(flag) = flags.next() {
+        let mut value = || {
+            flags
+                .next_if(|arg| !arg.is_empty() && !arg.starts_with("--"))
+                .with_context(|| format!("{flag} requires a value"))
+                .map(String::as_str)
+        };
         let target = match flag.as_str() {
             "--format" => &mut format,
             "--output-file" => &mut output_file,
@@ -192,15 +201,19 @@ fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupCo
                 require_passing_repeat = true;
                 continue;
             }
+            "--policy"
+            | "--max-cpu-increase-pp"
+            | "--max-ram-increase-mib"
+            | "--max-load-increase"
+                if verb == COMPARE_GROUP_WATCHES_VERB =>
+            {
+                shared_policy.apply(flag, value()?, verb)?;
+                continue;
+            }
             _ => bail!("unknown option {flag} for {verb}"),
         };
         ensure!(target.is_none(), "specify {flag} only once");
-        *target = Some(
-            flags
-                .next_if(|arg| !arg.is_empty() && !arg.starts_with("--"))
-                .with_context(|| format!("{flag} requires a value"))?
-                .as_str(),
-        );
+        *target = Some(value()?);
     }
     let (markdown, archive) = match format {
         None | Some("json") => (false, false),
@@ -217,6 +230,7 @@ fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupCo
         output_file,
         changes_only,
         require_passing_repeat,
+        shared_policy,
     })
 }
 
@@ -249,14 +263,15 @@ pub(super) fn compare_group_checks(args: &[String], stdout: &mut dyn Write) -> R
 pub(super) fn compare_group_watches(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
     let (Inputs { before, after }, flags) = inputs(args)?;
     let options = group_comparison_flags(flags, COMPARE_GROUP_WATCHES_VERB)?;
+    let policy = options.shared_policy.resolve_override()?;
     let comparison = if let Some(after) = after {
-        WatchComparison::open(before, after)?
+        WatchComparison::open_with_policy(before, after, policy)?
     } else {
         ensure!(
             !options.archive,
             "--format archive requires two watch files"
         );
-        WatchComparison::open_archive(before)?
+        WatchComparison::open_archive_with_policy(before, policy)?
     };
     offline::write_report(stdout, options.output_file, |dest| {
         if options.archive {
@@ -453,6 +468,13 @@ impl<'a> GroupLimitInput<'a> {
             Self::Policy(path) => {
                 NamedPolicy::load(path).context("Loading the SSH group Health policy")
             }
+        }
+    }
+
+    fn resolve_override(self) -> Result<Option<NamedPolicy>> {
+        match self {
+            Self::Inline(limits) if limits.is_empty() => Ok(None),
+            input => input.resolve_policy().map(Some),
         }
     }
 }

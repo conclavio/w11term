@@ -454,6 +454,15 @@ try {
         $revisedEvidence.after.watch.interval_seconds -ne 12 -or $revisedEvidence.after.watch.timeout_seconds -ne 8) {
         throw 'The revised CLI repeat changed inputs other than its policy'
     }
+    $common = & $Cli compare-ssh-group-health-watches $revisedArchive --max-load-increase 0.125 --require-passing-repeat |
+        ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $common.limits_match -or
+        $common.before.policy_recheck.outcome -cne 'passed' -or
+        $common.after.watch.outcome -cne 'exceeded' -or
+        $common.after.policy_recheck.reason -cne 'missing_rounds' -or
+        ($common.repeat_gate.issues -join ',') -cne 'after_incomplete') {
+        throw 'The shared policy did not distinguish the recorded breach from the incomplete recheck'
+    }
 
     $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch','--file',$nativeArchive)
     Invoke-RolloutButton "Check with another policy$ellipsis"

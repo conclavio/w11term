@@ -14,21 +14,46 @@ pub struct PolicyReview<'a> {
     schema_version: u32,
     watch: &'a Summary,
     policy: NamedPolicy,
-    pub outcome: Outcome,
-    reason: Reason,
+    #[serde(flatten)]
+    verdict: PolicyVerdict,
     samples_completed: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    first_breach_round: Option<usize>,
     rounds: Vec<Round<'a>>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Reason {
     LimitExceeded,
     AllSamplesPassed,
     MissingRounds,
     InconclusiveReadings,
+}
+
+#[derive(Clone, Copy, Serialize)]
+pub(super) struct PolicyVerdict {
+    pub(super) outcome: Outcome,
+    reason: Reason,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_breach_round: Option<usize>,
+}
+
+impl PolicyVerdict {
+    pub(super) fn missing_rounds(&self) -> bool {
+        matches!(self.reason, Reason::MissingRounds)
+    }
+
+    pub(super) fn reason_caption(&self) -> String {
+        match self.reason {
+            Reason::LimitExceeded => format!(
+                "First breach in round {}",
+                self.first_breach_round
+                    .expect("an exceeded review has a first breach")
+            ),
+            Reason::AllSamplesPassed => "All requested rounds passed".into(),
+            Reason::MissingRounds => "The recorded watch is missing requested rounds".into(),
+            Reason::InconclusiveReadings => "One or more readings were inconclusive".into(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -72,36 +97,41 @@ impl Evidence {
             schema_version: 1,
             watch: &self.summary,
             policy,
-            outcome,
-            reason,
+            verdict: PolicyVerdict {
+                outcome,
+                reason,
+                first_breach_round,
+            },
             samples_completed: rounds.len(),
-            first_breach_round,
             rounds,
         })
     }
 }
 
 impl PolicyReview<'_> {
+    pub fn outcome(&self) -> Outcome {
+        self.verdict.outcome
+    }
+
     pub fn first_breach_round(&self) -> Option<usize> {
-        self.first_breach_round
+        self.verdict.first_breach_round
     }
 
     pub fn caption(&self) -> String {
-        let outcome = self.outcome.label();
-        let reason = match self.reason {
-            Reason::LimitExceeded => format!(
-                "First breach in round {}",
-                self.first_breach_round
-                    .expect("an exceeded review has a first breach")
-            ),
-            Reason::AllSamplesPassed => "All requested rounds passed".into(),
-            Reason::MissingRounds => "The recorded watch is missing requested rounds".into(),
-            Reason::InconclusiveReadings => "One or more readings were inconclusive".into(),
-        };
+        let outcome = self.verdict.outcome.label();
+        let reason = self.verdict.reason_caption();
         format!(
             "Recheck · {outcome} · {} of {} rounds · {reason}",
             self.samples_completed, self.watch.samples_requested
         )
+    }
+
+    pub(super) fn verdict(&self) -> PolicyVerdict {
+        self.verdict
+    }
+
+    pub(super) fn round_report(&self, index: usize) -> Option<&CheckReport<'_>> {
+        self.rounds.get(index).map(|round| &round.report)
     }
 
     pub fn into_rounds(self) -> impl Iterator<Item = SavedCheck> {

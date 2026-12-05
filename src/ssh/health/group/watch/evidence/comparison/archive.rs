@@ -1,6 +1,6 @@
 use super::{
     super::{Evidence, MAX_BYTES, TOO_LARGE, WatchDocument, read_bounded},
-    Comparison,
+    Comparison, NamedPolicy,
 };
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -183,10 +183,18 @@ impl Comparison {
     }
 
     pub fn open_archive(path: &Path) -> Result<Self> {
+        Self::open_archive_with_policy(path, None)
+    }
+
+    pub fn open_archive_with_policy(
+        path: &Path,
+        shared_policy: Option<NamedPolicy>,
+    ) -> Result<Self> {
         let (data, source) = Source::capture(path, ARCHIVE_MAX_BYTES, ARCHIVE_TOO_LARGE)?;
         let archive = Archive::read(&data)?;
         Self::build(
             archive.labels.clone(),
+            shared_policy,
             |side| Ok((archive.load_watch(side)?, ())),
             |_| Originals::Archive(source),
         )

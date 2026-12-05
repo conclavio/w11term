@@ -96,13 +96,12 @@ pub(crate) fn check(args: &[String], output: &mut dyn Write) -> Result<ExitCode>
     } else {
         Evidence::load(path)?
     };
-    let policy = match policy {
-        GroupLimitInput::Inline(limits) if limits.is_empty() => evidence.rollout_policy(),
-        input => input.resolve_policy()?,
-    };
+    let policy = policy
+        .resolve_override()?
+        .unwrap_or_else(|| evidence.rollout_policy());
     let review = evidence.check_policy(policy)?;
     offline::write_report(output, destination, |dest| review.write(dest))?;
-    Ok(check_exit_code(review.outcome))
+    Ok(check_exit_code(review.outcome()))
 }
 
 pub(crate) fn extract_setup(args: &[String], output: &mut dyn Write) -> Result<()> {

@@ -127,6 +127,15 @@ impl<'a> CheckReport<'a> {
             .map(|host| (host.outcome, host.checks.caption()))
     }
 
+    pub(in crate::ssh::health::group) fn host_verdict(
+        &self,
+        index: usize,
+    ) -> Option<(Outcome, &Checks)> {
+        self.hosts
+            .get(index)
+            .map(|host| (host.outcome, &host.checks))
+    }
+
     pub fn write(&self, output: impl Write) -> io::Result<()> {
         let mut output = BufWriter::new(output);
         serde_json::to_writer_pretty(&mut output, self)?;
