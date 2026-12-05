@@ -39,8 +39,9 @@ pub(super) const COMPARE_GROUP_CHECKS_HELP: &str = "w11term-cli compare-ssh-grou
 pub(super) const COMPARE_GROUP_WATCHES_VERB: &str = "compare-ssh-group-health-watches";
 pub(super) const COMPARE_GROUP_WATCHES_HELP: &str = concat!(
     "w11term-cli compare-ssh-group-health-watches (BEFORE_WATCH AFTER_WATCH | COMPARISON_ARCHIVE) ",
-    "[--format json|markdown|archive] [--output-file PATH]\n",
-    "--format archive requires two watch files."
+    "[--require-passing-repeat] [--format json|markdown|archive] [--output-file PATH]\n",
+    "--format archive requires two watch files. With --require-passing-repeat, ",
+    "exit 0 passes, exit 2 records a comparable breach, and exit 1 is inconclusive or an error."
 );
 pub(super) const CHECK_GROUP_VERB: &str = "check-ssh-group-health";
 pub(super) const CHECK_GROUP_HELP: &str = concat!(
@@ -168,6 +169,7 @@ struct GroupComparisonFlags<'a> {
     archive: bool,
     output_file: Option<&'a str>,
     changes_only: bool,
+    require_passing_repeat: bool,
 }
 
 fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupComparisonFlags<'a>> {
@@ -175,6 +177,7 @@ fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupCo
     let mut format = None;
     let mut output_file = None;
     let mut changes_only = false;
+    let mut require_passing_repeat = false;
     while let Some(flag) = flags.next() {
         let target = match flag.as_str() {
             "--format" => &mut format,
@@ -182,6 +185,11 @@ fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupCo
             "--changes-only" if verb == COMPARE_GROUP_CHECKS_VERB => {
                 ensure!(!changes_only, "specify {flag} only once");
                 changes_only = true;
+                continue;
+            }
+            "--require-passing-repeat" if verb == COMPARE_GROUP_WATCHES_VERB => {
+                ensure!(!require_passing_repeat, "specify {flag} only once");
+                require_passing_repeat = true;
                 continue;
             }
             _ => bail!("unknown option {flag} for {verb}"),
@@ -208,6 +216,7 @@ fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupCo
         archive,
         output_file,
         changes_only,
+        require_passing_repeat,
     })
 }
 
@@ -237,7 +246,7 @@ pub(super) fn compare_group_checks(args: &[String], stdout: &mut dyn Write) -> R
     })
 }
 
-pub(super) fn compare_group_watches(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+pub(super) fn compare_group_watches(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
     let (Inputs { before, after }, flags) = inputs(args)?;
     let options = group_comparison_flags(flags, COMPARE_GROUP_WATCHES_VERB)?;
     let comparison = if let Some(after) = after {
@@ -259,6 +268,11 @@ pub(super) fn compare_group_watches(args: &[String], stdout: &mut dyn Write) -> 
         } else {
             comparison.write_json(dest)
         }
+    })?;
+    Ok(if options.require_passing_repeat {
+        check_exit_code(comparison.repeat_gate().outcome)
+    } else {
+        ExitCode::SUCCESS
     })
 }
 

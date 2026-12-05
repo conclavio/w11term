@@ -171,6 +171,7 @@ impl WatchPair {
                 .spacing(6.0)
                 .children(watch_buttons),
             StackPanel::new().spacing(4.0).keyed_children(policy),
+            caption(&comparison.repeat_gate().caption()),
             Grid::new()
                 .columns([GridLength::Star(1.0), GridLength::Star(1.0)])
                 .column_spacing(8.0)

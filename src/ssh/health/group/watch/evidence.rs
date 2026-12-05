@@ -217,8 +217,15 @@ impl Evidence {
     }
 
     fn repeat_roster(&self, baseline: &Report) -> Result<RolloutRoster> {
+        match self.observed_roster()? {
+            Some(roster) => Ok(roster),
+            None => baseline.rollout_roster(),
+        }
+    }
+
+    fn observed_roster(&self) -> Result<Option<RolloutRoster>> {
         let Some((first, later)) = self.rounds.split_first() else {
-            return baseline.rollout_roster();
+            return Ok(None);
         };
         let roster = first
             .current_roster()
@@ -233,7 +240,7 @@ impl Evidence {
                 "Watch round {number} used a different SSH roster"
             );
         }
-        Ok(roster)
+        Ok(Some(roster))
     }
 
     fn parse(data: &[u8]) -> Result<Self> {

@@ -315,6 +315,7 @@ try {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains 'SSH group Health watch comparison') -and
             ($labels -contains "Matching baseline SHA-256 $dot Matching limits") -and
+            ($labels -contains "Repeat gate $dot Passed") -and
             (@($labels -like "Before $dot *1 of 2 rounds $dot moved-retained-watch.json").Count -eq 1) -and
             (@($labels -like "After $dot *2 of 2 rounds $dot Repeated watch").Count -eq 1)
     }

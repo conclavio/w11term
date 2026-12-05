@@ -19,10 +19,13 @@ use std::{
 };
 
 mod archive;
+mod gate;
 mod peaks;
 pub use archive::ArchiveSide;
 pub(in crate::ssh::health) use archive::{ARCHIVE_KIND, ARCHIVE_MAX_BYTES};
 use archive::{Originals, Source};
+use gate::RecordedInputs;
+pub use gate::RepeatGate;
 pub use peaks::PeakLine;
 use peaks::Peaks;
 
@@ -34,6 +37,7 @@ pub struct Comparison {
     after: Scope,
     baseline_match: bool,
     limits_match: bool,
+    repeat_gate: RepeatGate,
     hosts: Vec<Host>,
     #[serde(skip)]
     labels: [String; 2],
@@ -115,13 +119,21 @@ impl Comparison {
         let mut hosts = BTreeMap::new();
         let (before, before_source) =
             read(ArchiveSide::Before).context("Loading the Before Health watch")?;
-        let before = collect(before, &mut hosts, |host| &mut host.before)?;
+        let (before, before_inputs) = collect(before, &mut hosts, |host| &mut host.before)?;
         let (after, after_source) =
             read(ArchiveSide::After).context("Loading the After Health watch")?;
-        let after = collect(after, &mut hosts, |host| &mut host.after)?;
+        let (after, after_inputs) = collect(after, &mut hosts, |host| &mut host.after)?;
         let baseline_match = before.watch.baseline_sha256 == after.watch.baseline_sha256
             && before.watch.baseline.same_source(&after.watch.baseline);
         let limits_match = before.watch.limits == after.watch.limits;
+        let repeat_gate = RepeatGate::check(
+            &before.watch,
+            before_inputs,
+            &after.watch,
+            after_inputs,
+            baseline_match,
+            limits_match,
+        );
         let hosts = hosts
             .into_values()
             .map(|mut host| {
@@ -139,6 +151,7 @@ impl Comparison {
             after,
             baseline_match,
             limits_match,
+            repeat_gate,
             hosts,
             labels,
             originals: originals([before_source, after_source]),
@@ -155,6 +168,10 @@ impl Comparison {
 
     pub fn hosts(&self) -> &[Host] {
         &self.hosts
+    }
+
+    pub fn repeat_gate(&self) -> &RepeatGate {
+        &self.repeat_gate
     }
 
     pub fn captions(&self) -> [String; 2] {
@@ -232,6 +249,7 @@ impl Comparison {
             .into_iter()
             .chain(self.timing_captions())
             .chain(self.policy_captions())
+            .chain([self.repeat_gate.caption()])
         {
             writeln!(output, "- {}", markdown_literal(&caption))?;
         }
@@ -262,10 +280,12 @@ fn collect(
     evidence: Evidence,
     hosts: &mut BTreeMap<Endpoint, Host>,
     side: impl Fn(&mut Host) -> &mut Coverage,
-) -> Result<Scope> {
+) -> Result<(Scope, RecordedInputs)> {
     let samples_completed = evidence.rounds.len();
+    let mut inputs = RecordedInputs::new(&evidence);
     for (index, round) in evidence.rounds.into_iter().enumerate() {
         let completed_at = Arc::<str>::from(round.current_completed_at());
+        inputs.record_time(&completed_at)?;
         for (host_index, checked_host) in round.hosts().iter().enumerate() {
             let (name, endpoint) = checked_host.identity();
             let key = Endpoint::from_display(endpoint).context("Invalid SSH endpoint in watch")?;
@@ -288,10 +308,13 @@ fn collect(
             );
         }
     }
-    Ok(Scope {
-        watch: evidence.summary,
-        samples_completed,
-    })
+    Ok((
+        Scope {
+            watch: evidence.summary,
+            samples_completed,
+        },
+        inputs,
+    ))
 }
 
 impl Host {

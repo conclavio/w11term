@@ -67,6 +67,13 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             health::check_group_files,
         ));
     }
+    if verb == health::COMPARE_GROUP_WATCHES_VERB {
+        return Some(run_command(
+            args,
+            health::COMPARE_GROUP_WATCHES_HELP,
+            health::compare_group_watches,
+        ));
+    }
     if verb == sftp_folder_check::VERB {
         return Some(run_command(
             args,
@@ -254,10 +261,6 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         health::COMPARE_GROUP_CHECKS_VERB => (
             health::COMPARE_GROUP_CHECKS_HELP,
             health::compare_group_checks,
-        ),
-        health::COMPARE_GROUP_WATCHES_VERB => (
-            health::COMPARE_GROUP_WATCHES_HELP,
-            health::compare_group_watches,
         ),
         health::watch_evidence::SUMMARY_VERB => (
             health::watch_evidence::SUMMARY_HELP,
