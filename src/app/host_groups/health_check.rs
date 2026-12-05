@@ -23,6 +23,8 @@ const COMPARE_LABEL: &str = "Compare with baseline…";
 
 mod rollout;
 use rollout::Baseline as RolloutBaseline;
+mod profiles;
+pub(in crate::app) use profiles::{Plan as RolloutProfilePlan, Row as RolloutProfileRow};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -930,6 +932,82 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) -> Result<()> {
         self.check_saved_group_launch()?;
+        let (id, _) = self.install_rollout_group(report, policy, members)?;
+        self.tabs.select(id);
+        self.close_health();
+        self.sync_selection(ctx);
+        self.activate(ctx);
+        Ok(())
+    }
+
+    pub(in crate::app) fn control_open_rollout_group(
+        &mut self,
+        request: w11term::control::SshGroupRolloutLaunch,
+        ctx: &ComponentContext<Self>,
+    ) -> Result<serde_json::Value> {
+        let mut plan = RolloutProfilePlan::new(&request.baseline, &self.store.catalog()?)?;
+        plan.choose_profiles(&request.profiles)?;
+        let name = request.baseline.group_name().to_owned();
+        let window_id = self.registry.window_id();
+        if request.dry_run {
+            let hosts: Vec<_> = plan
+                .rows
+                .iter()
+                .map(|row| {
+                    serde_json::json!({
+                        "endpoint": row.address,
+                        "profile": row.selected_profile().map(|(name, _)| name),
+                        "candidates": row.profiles.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            return Ok(serde_json::json!({
+                "window_id": window_id,
+                "name": name,
+                "policy": request.policy,
+                "dry_run": true,
+                "launchable": plan.ready(),
+                "hosts": hosts,
+            }));
+        }
+
+        let members = plan
+            .members()
+            .context("Review matches with --dry-run before launching")?;
+        let previous = self.tabs.active_id();
+        let policy = request.policy.clone();
+        let (id, launched) =
+            self.install_rollout_group(Arc::new(request.baseline), request.policy, members)?;
+        self.tabs.select(previous.unwrap_or(id));
+        self.sync_selection(ctx);
+        self.publish_panes();
+        let members: Vec<_> = launched
+            .into_iter()
+            .zip(plan.rows)
+            .map(|(pane, row)| {
+                serde_json::json!({
+                    "profile": row.selected_profile().map(|(name, _)| name),
+                    "endpoint": row.address,
+                    "pane_id": pane.pane_id,
+                    "tab_id": pane.tab_id,
+                })
+            })
+            .collect();
+        Ok(serde_json::json!({
+            "window_id": window_id,
+            "tab_id": id,
+            "name": name,
+            "policy": policy,
+            "members": members,
+        }))
+    }
+
+    fn install_rollout_group(
+        &mut self,
+        report: Arc<report::Report>,
+        policy: NamedPolicy,
+        members: Vec<(String, SshOptions)>,
+    ) -> Result<(TabId, Vec<LaunchedGroupPane>)> {
         let addresses: Vec<_> = members
             .iter()
             .map(|(_, ssh)| address::display(&ssh.user, &ssh.host, ssh.port))
@@ -945,7 +1023,7 @@ impl TerminalApp {
             None,
         );
         let roster = panes
-            .into_iter()
+            .iter()
             .zip(addresses)
             .map(|(pane, address)| (pane.pane_id, address))
             .collect();
@@ -959,11 +1037,7 @@ impl TerminalApp {
                 sampled,
                 Some(policy),
             ));
-        self.tabs.select(id);
-        self.close_health();
-        self.sync_selection(ctx);
-        self.activate(ctx);
-        Ok(())
+        Ok((id, panes))
     }
 
     pub(in crate::app) fn review_rollout_group(

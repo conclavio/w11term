@@ -2549,6 +2549,17 @@ w11term-cli save-ssh-group-health-rollout-setup --baseline .\before.json --max-l
 w11term-cli inspect-ssh-group-health-rollout-setup .\rollout.json
 ```
 
+To reopen a setup from a script, get the target window ID with `list-ssh-groups`. A `--dry-run` reply includes `launchable` and a `hosts` list with each `endpoint`, its eligible `candidates` and its selected `profile`. A unique profile is selected automatically. A null `profile` means the address needs a match or a choice. Repeat `--profile NAME` to choose one profile for each ambiguous address.
+
+```powershell
+w11term-cli --pid 12345 open-ssh-group-health-rollout-setup --window 1 --setup .\rollout.json --dry-run
+w11term-cli --pid 12345 open-ssh-group-health-rollout-setup --window 1 --setup .\rollout.json --profile 'West backup'
+```
+
+The launch validates the file and current profiles before opening a new background group. It returns the group tab ID and ordered members with their profile, endpoint, tab and pane IDs. The group starts with the saved baseline and policy. Use the returned group tab ID with `check-live-ssh-group-health` or `watch-live-ssh-group-health` when you want fresh readings.
+
+Direct clients send `"verb":"open-ssh-group-health-rollout-setup"` with `window_id`, an absolute `setup` path, an optional array of `profiles` and optional `dry_run`.
+
 Use `--setup` to reuse the same file in scripts. The setup supplies both the baseline and the limits. For a live check or watch, use the GUI and CLI from the same build. The checked, shown roster must match the setup's SSH usernames, hosts, and ports before any probes run. For an offline check the current report must contain the same addresses. Each address must occur once. A setup cannot be combined with a separate baseline, a policy file, or inline limits. The watch records the setup's policy name in its evidence.
 
 ```powershell

@@ -1,6 +1,6 @@
 use super::*;
-use anyhow::{Context, Result, ensure};
-use w11term::{diagnostic_text::ssh_endpoint, ssh::Endpoint};
+use crate::app::host_groups::{RolloutProfilePlan as Plan, RolloutProfileRow as Row};
+use anyhow::{Context, Result};
 
 #[derive(Clone)]
 pub(crate) enum Action {
@@ -13,92 +13,6 @@ pub(crate) struct Review {
     generation: Arc<()>,
     plan: Result<Plan>,
     feedback: Option<String>,
-}
-
-struct Plan {
-    rows: Vec<Row>,
-}
-
-struct Row {
-    address: String,
-    profiles: Vec<(String, SshOptions)>,
-    selected: Option<usize>,
-}
-
-impl Plan {
-    fn new(report: &Report, catalog: &Profiles) -> Result<Self> {
-        let mut by_address = BTreeMap::<Endpoint, Vec<_>>::new();
-        for name in catalog.profiles.keys() {
-            if let Some(ssh) = catalog.ssh_host_group_member(name) {
-                by_address
-                    .entry(Endpoint::from(ssh))
-                    .or_default()
-                    .push((name, ssh));
-            }
-        }
-        let rows = report
-            .rollout_addresses()?
-            .into_iter()
-            .map(|endpoint| {
-                let profiles = by_address
-                    .remove(&endpoint)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|(name, ssh)| (name.clone(), ssh.clone()))
-                    .collect::<Vec<_>>();
-                Row {
-                    address: safe_text(&ssh_endpoint(
-                        &endpoint.user,
-                        &endpoint.host,
-                        endpoint.port,
-                    )),
-                    selected: (profiles.len() == 1).then_some(0),
-                    profiles,
-                }
-            })
-            .collect();
-        Ok(Self { rows })
-    }
-
-    fn ready(&self) -> bool {
-        !self.rows.is_empty() && self.rows.iter().all(|row| row.selected.is_some())
-    }
-
-    fn select(&mut self, row: usize, choice: Option<usize>) {
-        if let Some(row) = self.rows.get_mut(row)
-            && row.profiles.len() > 1
-        {
-            row.selected = choice.filter(|index| *index < row.profiles.len());
-        }
-    }
-
-    fn members(&self, report: &Report, catalog: &Profiles) -> Result<Vec<(String, SshOptions)>> {
-        let current = Self::new(report, catalog)?;
-        ensure!(
-            self.rows.len() == current.rows.len()
-                && self
-                    .rows
-                    .iter()
-                    .zip(current.rows)
-                    .all(|(reviewed, current)| {
-                        reviewed.address == current.address && reviewed.profiles == current.profiles
-                    }),
-            "Matching SSH profiles changed. Refresh the review before opening the group."
-        );
-        ensure!(
-            self.ready(),
-            "Choose a local SSH profile for every setup address."
-        );
-        Ok(self
-            .rows
-            .iter()
-            .filter_map(|row| {
-                row.selected
-                    .and_then(|index| row.profiles.get(index))
-                    .cloned()
-            })
-            .collect())
-    }
 }
 
 impl Review {
@@ -137,7 +51,8 @@ impl Review {
             app.store
                 .catalog()
                 .context("Could not read local SSH profiles")
-                .and_then(|catalog| plan.members(baseline, &catalog)),
+                .and_then(|catalog| plan.revalidate(baseline, &catalog))
+                .and_then(|_| plan.members()),
         )
     }
 
@@ -210,16 +125,17 @@ impl Row {
         index: usize,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        let address = safe_text(&self.address);
         match self.profiles.as_slice() {
-            [] => caption(&format!("{} · No matching local SSH profile", self.address)).into(),
-            [(name, _)] => caption(&format!("{} · {}", self.address, safe_text(name))).into(),
+            [] => caption(&format!("{address} · No matching local SSH profile")).into(),
+            [(name, _)] => caption(&format!("{address} · {}", safe_text(name))).into(),
             profiles => {
                 let visit = visit.clone();
                 let revision = revision.clone();
                 StackPanel::new().spacing(3.0).children((
-                    caption(&self.address),
+                    caption(&address),
                     ComboBox::new()
-                        .automation_name(format!("SSH profile for {}", self.address))
+                        .automation_name(format!("SSH profile for {address}"))
                         .placeholder_text("Choose a local SSH profile")
                         .items_source(
                             profiles
@@ -241,69 +157,5 @@ impl Row {
                 ))
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use w11term::ssh::health::group::report::{Host, Sort};
-
-    #[test]
-    fn profile_review_matches_normalized_endpoints_and_checks_options_again() {
-        let now = chrono::Local::now().fixed_offset();
-        let report = Report::new(
-            "Fleet",
-            now,
-            now,
-            Sort::Roster,
-            vec![
-                Host::new(1, "Lab", None, "dev@[2001:0db8::1]:22", Err("no probe")),
-                Host::new(2, "Web", None, "Admin@WEB.example:2222", Err("no probe")),
-            ],
-        );
-        let profile = |user, host, port| {
-            serde_json::from_value(serde_json::json!({
-                "user": user, "host": host, "port": port, "auth": "none"
-            }))
-            .unwrap()
-        };
-        let mut catalog = Profiles::default();
-        let mut durable: SshOptions = profile("dev", "2001:db8::1", 22);
-        durable.durable = true;
-        catalog.profiles = BTreeMap::from([
-            ("Web default".into(), profile("Admin", "web.example", 2222)),
-            ("Web other".into(), profile("Admin", "WEB.example", 2222)),
-            ("Different port".into(), profile("Admin", "web.example", 22)),
-            (
-                "Different user".into(),
-                profile("admin", "web.example", 2222),
-            ),
-            ("Durable Lab".into(), durable),
-        ]);
-        let missing = Plan::new(&report, &catalog).unwrap();
-        assert_eq!(missing.rows[0].address, "dev@[2001:db8::1]:22");
-        assert!(missing.rows[0].profiles.is_empty());
-        assert_eq!(missing.rows[1].profiles.len(), 2);
-        assert!(!missing.ready());
-
-        catalog
-            .profiles
-            .insert("Lab".into(), profile("dev", "2001:db8::1", 22));
-        let mut plan = Plan::new(&report, &catalog).unwrap();
-        assert!(!plan.ready());
-        plan.select(1, Some(1));
-        let members = plan.members(&report, &catalog).unwrap();
-        assert_eq!(
-            [members[0].0.as_str(), members[1].0.as_str()],
-            ["Lab", "Web other"]
-        );
-
-        catalog
-            .profiles
-            .get_mut("Web other")
-            .unwrap()
-            .host_key_alias = Some("changed".into());
-        assert!(plan.members(&report, &catalog).is_err());
     }
 }

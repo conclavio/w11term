@@ -6936,6 +6936,15 @@ impl Component for TerminalApp {
                     let _ = reply.send(result.map_err(|error| format!("{error:#}")));
                 }
             }
+            Message::Control(w11term::control::UiRequest::OpenSshGroupHealthRolloutSetup {
+                launch,
+                reply,
+            }) => {
+                if !reply.is_closed() {
+                    let result = self.control_open_rollout_group(*launch, context);
+                    let _ = reply.send(result.map_err(|error| format!("{error:#}")));
+                }
+            }
             Message::Control(w11term::control::UiRequest::ListSavedSshGroups { reply }) => {
                 if !reply.is_closed() {
                     let result = self.control_list_saved_host_groups();

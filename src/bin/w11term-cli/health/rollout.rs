@@ -1,7 +1,7 @@
 use super::{GroupLimitInput, GroupReport, NamedPolicy, offline};
 use anyhow::{Context, Result, bail, ensure};
 use std::{io::Write, path::Path};
-use w11term::ssh::health::group::rollout_setup;
+use w11term::{control::Request, ssh::health::group::rollout_setup};
 
 pub(crate) const SAVE_VERB: &str = "save-ssh-group-health-rollout-setup";
 pub(crate) const SAVE_HELP: &str = concat!(
@@ -11,6 +11,56 @@ pub(crate) const SAVE_HELP: &str = concat!(
 );
 pub(crate) const INSPECT_VERB: &str = "inspect-ssh-group-health-rollout-setup";
 pub(crate) const INSPECT_HELP: &str = "w11term-cli inspect-ssh-group-health-rollout-setup FILE";
+pub(crate) const OPEN_VERB: &str = "open-ssh-group-health-rollout-setup";
+pub(crate) const OPEN_HELP: &str = concat!(
+    "w11term-cli [--pid PID] open-ssh-group-health-rollout-setup --window ID ",
+    "--setup FILE [--profile NAME ...] [--dry-run]\n",
+    "Preview matching local profiles or open the setup in a new background SSH group."
+);
+
+pub(crate) fn parse_open(args: impl IntoIterator<Item = String>) -> Result<Request> {
+    let mut args = args.into_iter().peekable();
+    let mut window = None;
+    let mut setup = None;
+    let mut profiles = Vec::new();
+    let mut dry_run = false;
+    while let Some(flag) = args.next() {
+        if flag == "--dry-run" {
+            ensure!(!dry_run, "specify --dry-run only once");
+            dry_run = true;
+            continue;
+        }
+        ensure!(
+            matches!(flag.as_str(), "--window" | "--setup" | "--profile"),
+            "unknown option {flag} for {OPEN_VERB}"
+        );
+        let value = args
+            .next_if(|value| !value.trim().is_empty() && !value.starts_with("--"))
+            .with_context(|| format!("{flag} requires a value"))?;
+        match flag.as_str() {
+            "--window" => {
+                ensure!(window.is_none(), "specify --window only once");
+                window = Some(
+                    value
+                        .parse::<std::num::NonZeroU64>()
+                        .context("--window requires a positive window ID")?
+                        .get(),
+                );
+            }
+            "--setup" => {
+                ensure!(setup.is_none(), "specify --setup only once");
+                setup = Some(std::path::absolute(value)?);
+            }
+            _ => profiles.push(value),
+        }
+    }
+    Ok(Request::OpenSshGroupHealthRolloutSetup {
+        window_id: window.context("--window is required (from list-ssh-groups)")?,
+        setup: setup.context("--setup is required")?,
+        profiles,
+        dry_run,
+    })
+}
 
 pub(super) fn load(path: &Path) -> Result<(GroupReport, NamedPolicy)> {
     rollout_setup::load_setup(path).context("Loading the SSH group Health rollout setup")

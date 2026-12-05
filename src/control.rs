@@ -57,6 +57,7 @@ pub use sftp_folder_comparison::{
     SftpRosterMember, SftpRosterSelection, SftpRosterSnapshot,
 };
 pub use sftp_transfers::{SftpCancelState, SftpTransferStatus};
+pub use ssh_groups::SshGroupRolloutLaunch;
 
 pub const VERSION: u32 = 1;
 pub const MAX_BYTES: usize = 1024 * 1024;
@@ -598,6 +599,14 @@ pub enum Request {
         window_id: WindowId,
         name: String,
     },
+    OpenSshGroupHealthRolloutSetup {
+        window_id: WindowId,
+        setup: PathBuf,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        profiles: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+    },
     GetSshGroupRoster {
         window_id: WindowId,
         tab_id: u64,
@@ -866,6 +875,10 @@ pub enum UiRequest {
         name: String,
         reply: oneshot::Sender<Result<Value, String>>,
     },
+    OpenSshGroupHealthRolloutSetup {
+        launch: Box<SshGroupRolloutLaunch>,
+        reply: oneshot::Sender<Result<Value, String>>,
+    },
     SaveWorkspace {
         name: String,
         reply: oneshot::Sender<Result<Value, String>>,
@@ -1051,6 +1064,7 @@ impl UiRequest {
             | Self::ListProfiles { reply }
             | Self::OpenProfileWindow { reply, .. }
             | Self::OpenSshGroup { reply, .. }
+            | Self::OpenSshGroupHealthRolloutSetup { reply, .. }
             | Self::SaveWorkspace { reply, .. }
             | Self::RepairWorkspace { reply, .. }
             | Self::TabOrder { reply, .. }
@@ -2349,6 +2363,15 @@ impl Registry {
                 self.list_saved_ssh_groups(window_id).await
             }
             Request::OpenSshGroup { window_id, name } => self.open_ssh_group(window_id, name).await,
+            Request::OpenSshGroupHealthRolloutSetup {
+                window_id,
+                setup,
+                profiles,
+                dry_run,
+            } => {
+                self.open_ssh_group_rollout(window_id, setup, profiles, dry_run)
+                    .await
+            }
             Request::GetSshGroupRoster { window_id, tab_id } => {
                 self.query_ssh_group_roster(window_id, tab_id, None).await
             }

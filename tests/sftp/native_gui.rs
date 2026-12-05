@@ -3577,6 +3577,74 @@ async fn native_ssh_group_health_reports_mixed_results_and_cancels_pending_reads
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "previews and opens a saved Health rollout in the background through the control pipe"]
+async fn native_control_opens_ssh_rollout_setup_without_focus() {
+    use w11term::ssh::health::group::{
+        Reading,
+        comparison::Limits,
+        report::{Host, Report, Sort},
+        rollout_setup::{self, NamedPolicy},
+    };
+    let state = tempfile::tempdir().unwrap();
+    let mut profiles = serde_json::Map::new();
+    let mut peers = Vec::new();
+    let mut hosts = Vec::new();
+    let now = chrono::Local::now().fixed_offset();
+    let reading = Reading {
+        cpu_percent: Some(10),
+        memory_used: 1024,
+        memory_total: 4096,
+        load_one_minute: 0.25,
+        sampled_at: now,
+    };
+    for (pane, name) in [(1, "West"), (2, "East")] {
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let (Source::Ssh(ssh), root, _, server) =
+            fixture_counting_accepts(false, 1, accepted.clone()).await
+        else {
+            unreachable!()
+        };
+        fs::write(root.path().join("health-mode"), b"sample").unwrap();
+        fs::write(root.path().join("health-trace"), b"").unwrap();
+        let endpoint = w11term::diagnostic_text::ssh_endpoint(&ssh.user, &ssh.host, ssh.port);
+        hosts.push(Host::new(pane, name, Some(name), &endpoint, Ok(&reading)));
+        profiles.insert(name.into(), serde_json::to_value(ssh).unwrap());
+        peers.push((root, accepted, server));
+    }
+    profiles.insert("West backup".into(), profiles["West"].clone());
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({ "profiles": profiles })).unwrap(),
+    )
+    .unwrap();
+    let report = Report::new("CLI rollout fixture", now, now, Sort::Roster, hosts);
+    let policy = NamedPolicy {
+        name: "Fixture load policy".into(),
+        limits: Limits {
+            load_increase_thousandths: Some(125),
+            ..Limits::default()
+        },
+    };
+    rollout_setup::write(
+        &report,
+        policy,
+        fs::File::create(state.path().join("staging rollout.json")).unwrap(),
+    )
+    .unwrap();
+    drive_gui("ssh-group-rollout-cli-open-ui.ps1", state.path());
+    for (root, accepted, server) in peers {
+        assert_eq!(accepted.load(Ordering::Relaxed), 1);
+        assert!(
+            !fs::read_to_string(root.path().join("health-trace"))
+                .unwrap()
+                .lines()
+                .any(|line| line.starts_with("probe "))
+        );
+        server.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens a saved group in a second native window and closes just its sessions"]
 async fn native_saved_ssh_group_opens_in_an_independent_window() {
     let state = tempfile::tempdir().unwrap();

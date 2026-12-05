@@ -201,6 +201,17 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 );
                 return Ok(Invocation::new(pid, diagnostics::parse(args)?));
             }
+            health::rollout::OPEN_VERB if verb.is_none() => {
+                ensure!(
+                    pane.is_none()
+                        && payload.is_none()
+                        && path.is_none()
+                        && !no_paste
+                        && connection_generation.is_none(),
+                    "open-ssh-group-health-rollout-setup accepts --pid before the command"
+                );
+                return Ok(Invocation::new(pid, health::rollout::parse_open(args)?));
+            }
             local_forwards::LIST
             | local_forwards::START
             | local_forwards::STOP
@@ -529,6 +540,7 @@ async fn main() -> ExitCode {
         println!("{}", health::SAVE_GROUP_POLICY_HELP);
         println!("{}", health::rollout::SAVE_HELP);
         println!("{}", health::rollout::INSPECT_HELP);
+        println!("{}", health::rollout::OPEN_HELP);
         println!("{}", health::live_group::HELP);
         println!("{}", health::live_group::WATCH_HELP);
         println!("{}", health::watch_evidence::SUMMARY_HELP);
@@ -627,6 +639,11 @@ async fn main() -> ExitCode {
     }
     if args == ["open-diagnostic", "--help"] || args == ["open-diagnostic", "-h"] {
         println!("{}", diagnostics::HELP);
+        return ExitCode::SUCCESS;
+    }
+    if args == [health::rollout::OPEN_VERB, "--help"] || args == [health::rollout::OPEN_VERB, "-h"]
+    {
+        println!("{}", health::rollout::OPEN_HELP);
         return ExitCode::SUCCESS;
     }
     if matches!(
@@ -1946,6 +1963,53 @@ mod tests {
                 parse(invalid.split_whitespace().map(str::to_owned)).is_err(),
                 "{invalid}"
             );
+        }
+    }
+
+    #[test]
+    fn parses_background_rollout_group_launch_and_preview() {
+        let verb = health::rollout::OPEN_VERB;
+        let (pid, request) = parse(
+            [
+                "--pid",
+                "7",
+                verb,
+                "--window",
+                "3",
+                "--setup",
+                "staging rollout.json",
+                "--profile",
+                "West backup",
+                "--profile",
+                "East",
+                "--dry-run",
+            ]
+            .map(str::to_owned),
+        )
+        .unwrap();
+        assert_eq!(pid, Some(7));
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            serde_json::json!({
+                "verb": verb,
+                "window_id": 3,
+                "setup": std::path::absolute("staging rollout.json").unwrap(),
+                "profiles": ["West backup", "East"],
+                "dry_run": true,
+            })
+        );
+        for invalid in [
+            "--setup setup.json",
+            "--window 3",
+            "--window 0 --setup setup.json",
+            "--window 3 --window 4 --setup setup.json",
+            "--window 3 --setup setup.json --setup other.json",
+            "--window 3 --setup setup.json --profile --dry-run",
+            "--window 3 --setup setup.json --dry-run --dry-run",
+            "--window 3 --setup setup.json --activate",
+        ] {
+            let args = std::iter::once(verb).chain(invalid.split_ascii_whitespace());
+            assert!(parse(args.map(str::to_owned)).is_err(), "{invalid}");
         }
     }
 

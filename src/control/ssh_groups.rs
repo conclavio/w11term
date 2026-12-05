@@ -1,5 +1,9 @@
 use super::*;
 use crate::events::{GroupTranscriptLine, GroupTranscriptOutput};
+use crate::ssh::health::group::{
+    report::Report,
+    rollout_setup::{self, NamedPolicy},
+};
 use anyhow::bail;
 use regex::Regex;
 use std::{
@@ -16,6 +20,21 @@ pub struct SshGroupOutput {
     pub output: GroupTranscriptOutput,
     pub hosts: BTreeMap<u64, (String, String)>,
     pub retained: Option<watch::Receiver<()>>,
+}
+
+pub struct SshGroupRolloutLaunch {
+    pub baseline: Report,
+    pub policy: NamedPolicy,
+    pub profiles: Vec<String>,
+    pub dry_run: bool,
+}
+
+impl std::fmt::Debug for SshGroupRolloutLaunch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SshGroupRolloutLaunch")
+            .field("dry_run", &self.dry_run)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -303,6 +322,48 @@ impl Registry {
             bail!("SSH group launch was not acknowledged. Check list-ssh-groups before retrying");
         };
         group.map_err(anyhow::Error::msg)
+    }
+
+    pub(super) async fn open_ssh_group_rollout(
+        &self,
+        window: WindowId,
+        setup: PathBuf,
+        profiles: Vec<String>,
+        dry_run: bool,
+    ) -> Result<Value> {
+        ensure!(setup.is_absolute(), "rollout setup path must be absolute");
+        let deadline = Instant::now() + TIMEOUT;
+        let ui = self.window_ui(window)?;
+        let (baseline, policy) = tokio::time::timeout_at(
+            deadline,
+            tokio::task::spawn_blocking(move || rollout_setup::load_setup(&setup)),
+        )
+        .await
+        .context("Reading the rollout setup timed out")??
+        .context("Could not read the rollout setup")?;
+        ensure!(
+            Instant::now() < deadline,
+            "Reading the rollout setup timed out"
+        );
+        let (reply, response) = oneshot::channel();
+        ui(UiRequest::OpenSshGroupHealthRolloutSetup {
+            launch: Box::new(SshGroupRolloutLaunch {
+                baseline,
+                policy,
+                profiles,
+                dry_run,
+            }),
+            reply,
+        });
+        let Ok(Ok(result)) = tokio::time::timeout_at(deadline, response).await else {
+            if dry_run {
+                bail!("The rollout preview was not acknowledged");
+            }
+            bail!(
+                "The rollout group launch was not acknowledged. Check list-ssh-groups before retrying"
+            );
+        };
+        result.map_err(anyhow::Error::msg)
     }
 
     pub(super) async fn submit_ssh_group_command(
