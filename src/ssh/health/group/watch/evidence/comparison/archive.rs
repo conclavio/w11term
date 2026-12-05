@@ -151,13 +151,17 @@ impl<'a> Archive<'a> {
         Evidence::parse(self.document(side).get().as_bytes())
     }
 
+    fn validate_other_watch(&self, side: ArchiveSide) -> Result<()> {
+        let other = side.pick([ArchiveSide::After, ArchiveSide::Before]);
+        self.load_watch(other)
+            .with_context(|| format!("Loading the {} Health watch", other.label()))?;
+        Ok(())
+    }
+
     fn load_checked_watch(&self, side: ArchiveSide) -> Result<Evidence> {
-        let load = |side: ArchiveSide| {
-            self.load_watch(side)
-                .with_context(|| format!("Loading the {} Health watch", side.label()))
-        };
-        load(side.pick([ArchiveSide::After, ArchiveSide::Before]))?;
-        load(side)
+        self.validate_other_watch(side)?;
+        self.load_watch(side)
+            .with_context(|| format!("Loading the {} Health watch", side.label()))
     }
 }
 
@@ -326,5 +330,20 @@ impl Comparison {
     pub fn read_archive_evidence(path: &Path, side: ArchiveSide) -> Result<Evidence> {
         let data = read_bounded(path, ARCHIVE_MAX_BYTES, ARCHIVE_TOO_LARGE)?;
         Archive::read(&data)?.load_checked_watch(side)
+    }
+
+    pub fn read_archive_document(
+        path: &Path,
+        side: ArchiveSide,
+    ) -> Result<(WatchDocument, Option<NamedPolicy>)> {
+        let data = read_bounded(path, ARCHIVE_MAX_BYTES, ARCHIVE_TOO_LARGE)?;
+        let archive = Archive::read(&data)?;
+        archive.validate_other_watch(side)?;
+        let document = WatchDocument::from_data(
+            side.pick(archive.labels.each_ref()).clone(),
+            archive.document(side).get().as_bytes().to_vec(),
+        )
+        .with_context(|| format!("Loading the {} Health watch", side.label()))?;
+        Ok((document, archive.shared_policy))
     }
 }

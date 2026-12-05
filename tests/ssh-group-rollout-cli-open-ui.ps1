@@ -503,20 +503,44 @@ try {
     $strictPolicyPath = Join-Path $State 'revised-watch-policy.json'
     $null = & $Cli save-ssh-group-health-policy --max-load-increase 0.010 --output-file $strictPolicyPath
     if ($LASTEXITCODE -ne 0) { throw 'Could not save a revised Health watch policy' }
+    $archivePreviewArgs = @('watch-live-ssh-group-health','--window',$owner,'--repeat-watch',$sharedArchive,
+        '--side','after','--open-group','--dry-run','--profile','West backup')
+    $recordedPreview = & $Cli --pid $app.Id @archivePreviewArgs | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$recordedPreview.launchable -or
+        $recordedPreview.policy.name -cne 'Fixture load policy' -or
+        $recordedPreview.policy.limits.load_increase_thousandths -ne 125) {
+        throw 'Repeating a comparison side did not default to its recorded limits'
+    }
+    $overridePreview = & $Cli --pid $app.Id @archivePreviewArgs --repeat-policy $strictPolicyPath | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$overridePreview.launchable -or
+        $overridePreview.policy.name -cne 'revised-watch-policy.json' -or
+        $overridePreview.policy.limits.load_increase_thousandths -ne 10) {
+        throw 'A repeat policy file did not override the selected watch policy'
+    }
     $revisedArchive = Join-Path $State 'revised-watch-comparison.json'
-    $revised = @(& $Cli --pid $app.Id @retryArgs $nativeArchive --repeat-policy $strictPolicyPath --comparison-file $revisedArchive |
+    $revised = @(& $Cli --pid $app.Id @retryArgs $sharedArchive --side after --use-shared-policy --comparison-file $revisedArchive |
         ForEach-Object { ConvertFrom-Json $_ })
     if ($LASTEXITCODE -ne 2 -or ($revised.type -join ',') -cne 'sample,finished' -or
         $revised[-1].samples_completed -ne 1 -or $revised[-1].samples_requested -ne 2) {
-        throw 'The revised CLI repeat did not breach on its first round or keep the archived schedule'
+        throw 'Repeating the archived After watch did not breach on its first round or keep the archived schedule'
     }
     $revisedEvidence = [IO.File]::ReadAllText($revisedArchive) | ConvertFrom-Json
-    if ($revisedEvidence.before.watch.limits.load_increase_thousandths -ne 125 -or
-        $revisedEvidence.after.watch.policy -cne 'revised-watch-policy.json' -or
+    if ($revisedEvidence.schema_version -ne 2 -or $revisedEvidence.shared_policy.name -cne 'comparison-policy.json' -or
+        $revisedEvidence.shared_policy.limits.load_increase_thousandths -ne 10 -or
+        $revisedEvidence.before.watch.limits.load_increase_thousandths -ne 125 -or
+        $revisedEvidence.after.watch.policy -cne 'comparison-policy.json' -or
         $revisedEvidence.after.watch.limits.load_increase_thousandths -ne 10 -or
         $revisedEvidence.after.watch.baseline_sha256 -cne $check.baseline_sha256 -or
         $revisedEvidence.after.watch.interval_seconds -ne 12 -or $revisedEvidence.after.watch.timeout_seconds -ne 8) {
         throw 'The revised CLI repeat changed inputs other than its policy'
+    }
+    $selectedOriginal = Join-Path $State 'selected-after-watch.json'
+    $retainedOriginal = Join-Path $State 'repeated-comparison-before.json'
+    $null = & $Cli extract-ssh-group-health-watch $sharedArchive --side after --output-file $selectedOriginal
+    if ($LASTEXITCODE -ne 0) { throw 'Could not extract the selected After watch' }
+    $null = & $Cli extract-ssh-group-health-watch $revisedArchive --side before --output-file $retainedOriginal
+    if ($LASTEXITCODE -ne 0 -or [IO.File]::ReadAllText($selectedOriginal) -cne [IO.File]::ReadAllText($retainedOriginal)) {
+        throw 'The revised comparison did not preserve the exact After watch as its Before evidence'
     }
     $common = & $Cli compare-ssh-group-health-watches $revisedArchive --max-load-increase 0.125 --require-passing-repeat |
         ConvertFrom-Json
@@ -706,8 +730,9 @@ try {
     $cliEvidence = Join-Path $State 'cli-fresh-watch.json'
     $cliComparison = Join-Path $State 'cli-fresh-watch-comparison.json'
     $cliStart = [Diagnostics.ProcessStartInfo]::new($Cli)
-    $cliArgs = @('--pid',"$($app.Id)") + $freshArgs + @('--profile','East','--connect-timeout','8','--evidence-file',$cliEvidence,
-        '--comparison-file',$cliComparison)
+    $cliArgs = @('--pid',"$($app.Id)",'watch-live-ssh-group-health','--window',$owner,
+        '--repeat-watch',$connectFailure,'--side','before','--open-group','--profile','East',
+        '--connect-timeout','8','--evidence-file',$cliEvidence,'--comparison-file',$cliComparison)
     $cliStart.Arguments = ($cliArgs | ForEach-Object { '"' + $_ + '"' }) -join ' '
     $cliStart.UseShellExecute = $false
     $cliStart.CreateNoWindow = $true
@@ -725,8 +750,8 @@ try {
         throw 'The CLI opened unexpected SSH panes or probed before the connection was ready'
     }
     $remaining = $cliRepeat.StandardOutput.ReadToEndAsync()
-    $relocated = Join-Path $State 'relocated-fresh-watch-original.json'
-    [IO.File]::Move($singleWatch, $relocated)
+    $relocated = Join-Path $State 'relocated-fresh-watch-comparison.json'
+    [IO.File]::Move($connectFailure, $relocated)
     [IO.File]::Delete($gate)
     if (!$cliRepeat.WaitForExit(25000)) { throw 'The fresh CLI watch did not complete' }
     $results = @($remaining.Result -split '\r?\n' | Where-Object { $_ } | ForEach-Object { ConvertFrom-Json $_ })
@@ -742,8 +767,8 @@ try {
     $freshBefore = Join-Path $State 'fresh-group-comparison-before.json'
     $null = & $Cli extract-ssh-group-health-watch $cliComparison --side before --output-file $freshBefore
     if ($LASTEXITCODE -ne 0 -or
-        [IO.File]::ReadAllText($freshBefore).Trim() -cne [IO.File]::ReadAllText($relocated).Trim()) {
-        throw 'The fresh-group comparison did not preserve the original JSON when its file moved during the repeat'
+        [IO.File]::ReadAllText($freshBefore).Trim() -cne [IO.File]::ReadAllText($singleWatch).Trim()) {
+        throw 'The fresh-group comparison did not preserve the selected Before watch when the archive moved'
     }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"

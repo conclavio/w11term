@@ -23,7 +23,8 @@ use w11term::{
             watch::{
                 DEFAULT_INTERVAL_SECONDS, Progress, Schedule,
                 evidence::{
-                    self, RepeatPlan, WatchDocument, comparison::Comparison as WatchComparison,
+                    self, RepeatPlan, WatchDocument,
+                    comparison::{ArchiveSide, Comparison as WatchComparison},
                 },
             },
         },
@@ -41,12 +42,15 @@ pub(crate) const HELP: &str = concat!(
     "(--retained-setup | --setup FILE | --baseline FILE [--policy PATH | LIMITS]) --samples COUNT ",
     "[--interval SECONDS] [--timeout SECONDS] [--output-directory NEW_DIRECTORY] [--evidence-file PATH]\n",
     "w11term-cli [--pid PID] watch-live-ssh-group-health --window ID --tab ID ",
-    "--repeat-watch FILE [--baseline FILE] [--repeat-policy PATH] [--output-directory NEW_DIRECTORY] [--evidence-file PATH] [--comparison-file PATH]\n",
-    "w11term-cli [--pid PID] watch-live-ssh-group-health --window ID --repeat-watch FILE --open-group ",
-    "[--baseline FILE] [--repeat-policy PATH] [--profile NAME ...] [--connect-timeout SECONDS] [--dry-run] ",
+    "--repeat-watch FILE [--side before|after] [--baseline FILE] [--repeat-policy PATH | --use-shared-policy] ",
     "[--output-directory NEW_DIRECTORY] [--evidence-file PATH] [--comparison-file PATH]\n",
-    "Repeat a saved watch with its archived settings. --repeat-policy replaces the policy. ",
-    "For a version 1 archive, provide the original baseline report.\n",
+    "w11term-cli [--pid PID] watch-live-ssh-group-health --window ID --repeat-watch FILE --open-group ",
+    "[--side before|after] [--baseline FILE] [--repeat-policy PATH | --use-shared-policy] ",
+    "[--profile NAME ...] [--connect-timeout SECONDS] [--dry-run] ",
+    "[--output-directory NEW_DIRECTORY] [--evidence-file PATH] [--comparison-file PATH]\n",
+    "Repeat a saved watch with its recorded settings. Use --side to select a watch in a comparison archive. ",
+    "Use --repeat-policy to load new limits or --use-shared-policy to use the comparison's saved shared policy. ",
+    "If the watch stores only a baseline digest, provide the original report with --baseline.\n",
     "Take 2 to 60 snapshots, waiting 5 seconds by default after each round. ",
     "Stop at the first breach.\n",
     "LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N.\n",
@@ -64,6 +68,14 @@ pub(super) struct Options<'a> {
 struct ComparisonOutput<P> {
     path: P,
     original: Arc<WatchDocument>,
+    shared_policy: Option<NamedPolicy>,
+}
+
+pub(super) struct RepeatSource<'a> {
+    pub(super) path: &'a Path,
+    pub(super) side: Option<ArchiveSide>,
+    pub(super) policy_file: Option<&'a Path>,
+    pub(super) use_shared_policy: bool,
 }
 
 pub(super) struct Repeat<'a> {
@@ -84,22 +96,37 @@ pub(super) struct NewGroup<'a> {
 
 impl<'a> Repeat<'a> {
     pub(super) fn load(
-        archive: &Path,
+        source: RepeatSource<'_>,
         original_baseline: Option<&Path>,
-        repeat_policy: Option<&Path>,
         directory: Option<&'a Path>,
         evidence_file: Option<&'a Path>,
         comparison_file: Option<&'a Path>,
     ) -> Result<Self> {
-        let original =
-            WatchDocument::load(archive).context("Loading the archived SSH group Health watch")?;
+        let (original, embedded_policy) = if let Some(side) = source.side {
+            WatchComparison::read_archive_document(source.path, side)
+                .context("Loading the SSH group Health watch comparison archive")?
+        } else {
+            (
+                WatchDocument::load(source.path).context(
+                    "Loading the archived SSH group Health watch. For a comparison archive, choose --side before or after",
+                )?,
+                None,
+            )
+        };
         let evidence = original.evidence();
         let baseline = super::super::watch_evidence::load_baseline(evidence, original_baseline)?;
-        let plan = match repeat_policy {
-            Some(path) => evidence.repeat_plan_with_policy(
-                baseline,
-                NamedPolicy::load(path).context("Loading the revised Health watch policy")?,
-            )?,
+        let shared_policy = if source.use_shared_policy {
+            Some(embedded_policy.context("This comparison archive has no saved shared policy")?)
+        } else {
+            None
+        };
+        let override_policy = if let Some(path) = source.policy_file {
+            Some(NamedPolicy::load(path).context("Loading the revised Health watch policy")?)
+        } else {
+            shared_policy.clone()
+        };
+        let plan = match override_policy {
+            Some(policy) => evidence.repeat_plan_with_policy(baseline, policy)?,
             None => evidence.repeat_plan(baseline)?,
         };
         let RepeatPlan {
@@ -118,6 +145,7 @@ impl<'a> Repeat<'a> {
                 comparison: comparison_file.map(|path| ComparisonOutput {
                     path,
                     original: Arc::new(original),
+                    shared_policy,
                 }),
             },
             timeout_seconds,
@@ -243,6 +271,7 @@ impl<'a> Options<'a> {
                         self.schedule,
                     )?,
                     original: Arc::clone(&output.original),
+                    shared_policy: output.shared_policy.clone(),
                 })
             })
             .transpose()?;
@@ -414,10 +443,10 @@ impl<'a> Options<'a> {
                     |name| name.to_string_lossy().into_owned(),
                 );
                 let repeat = Arc::new(WatchDocument::capture(label, plan, status, error, &rounds)?);
-                let archive = WatchComparison::from_documents([
-                    Arc::clone(&output.original),
-                    Arc::clone(&repeat),
-                ])?;
+                let archive = WatchComparison::from_documents_with_policy(
+                    [Arc::clone(&output.original), Arc::clone(&repeat)],
+                    output.shared_policy.clone(),
+                )?;
                 if let Some(evidence) = evidence {
                     transcript::save_with(evidence, false, |file| repeat.write_json(file))?;
                 }

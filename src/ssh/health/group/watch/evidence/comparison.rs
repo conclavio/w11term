@@ -118,11 +118,18 @@ impl Comparison {
     }
 
     pub fn from_documents(documents: [Arc<WatchDocument>; 2]) -> Result<Self> {
+        Self::from_documents_with_policy(documents, None)
+    }
+
+    pub fn from_documents_with_policy(
+        documents: [Arc<WatchDocument>; 2],
+        shared_policy: Option<NamedPolicy>,
+    ) -> Result<Self> {
         let labels = documents.each_ref().map(|watch| watch.label.clone());
         let originals = documents.clone();
         Self::build(
             labels,
-            None,
+            shared_policy,
             |side| Ok((side.pick(documents.each_ref()).evidence().clone(), ())),
             |_| Originals::Documents(originals),
         )

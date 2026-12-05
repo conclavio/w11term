@@ -2633,6 +2633,8 @@ Use `--repeat-watch` to run the archived baseline, limits, sample count, interva
 
 Add `--repeat-policy PATH` to apply a saved Health policy while keeping the archived baseline, SSH roster, and timing. It works in an existing tab or with `--open-group`. A fresh-group `--dry-run` includes the policy it would use. A saved comparison shows any changed limits so the original and revised repeat can be reviewed together.
 
+To repeat directly from a comparison archive, pass `--side before` or `--side after` with `--repeat-watch`. The selected watch supplies the baseline, roster, timing, and recorded policy. Use `--use-shared-policy` to apply the comparison's saved shared policy instead. It requires a saved shared policy and cannot be combined with `--repeat-policy`. If you save a new comparison with `--comparison-file`, Before contains the selected watch as originally recorded, After contains the fresh repeat, and the new archive carries the shared policy when you used it for the repeat.
+
 In Windows, open a saved watch with an embedded baseline and choose **Repeat watch…**. Select an open SSH group. When its checked, shown addresses match the archive, choose **Start repeated watch**. If the group contains the archived hosts and the selection differs, the review previews the checkbox and filter changes. Choose **Match roster and repeat** to apply those changes and start the watch. Missing addresses and addresses with multiple candidate panes need manual review. Refresh the review if the group changes. The watch uses the archived settings while keeping the group's retained rollout baseline, and can be saved as separate evidence.
 
 After a repeated watch stops, choose **Compare with original…**. Before shows the saved watch and After shows the repeat. You can inspect either watch, export Markdown, or save a comparison archive containing both watches. The comparison uses the original watch as it was when you opened it, so you can still compare after moving the source file. Choose **Back to repeated watch** to return to the live watch results.
@@ -2642,6 +2644,7 @@ To repeat after restarting w11term, choose **Open new watch group…** in that r
 ```powershell
 w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --repeat-watch .\watch.json --evidence-file .\repeat.json
 w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --repeat-watch .\watch.json --comparison-file .\comparison.json
+w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --repeat-watch .\comparison.json --side after --use-shared-policy --comparison-file .\next-comparison.json
 ```
 
 Use `--comparison-file` with either repeat mode to save Before and After in a single archive. To also save the repeat on its own, pass `--evidence-file` with a separate new destination. The archive keeps the original as read at startup and the completed rounds even if the repeat stops early, a snapshot fails, or you press Ctrl+C. The final JSON Lines record includes `comparison_path` after publication and the command retains its usual watch exit status. Open the archive in Diagnostics or use the CLI to compare or extract its watches offline.

@@ -193,7 +193,7 @@ pub(crate) fn extract_archive(args: &[String], output: &mut dyn Write) -> Result
     })
 }
 
-fn archive_side(value: &str) -> Result<ArchiveSide> {
+pub(super) fn archive_side(value: &str) -> Result<ArchiveSide> {
     match value {
         "before" => Ok(ArchiveSide::Before),
         "after" => Ok(ArchiveSide::After),

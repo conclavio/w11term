@@ -645,6 +645,7 @@ fn group_health_watch_reserves_its_evidence_path_before_collecting() {
             &["--repeat-policy", "policy.json"][..],
             "--repeat-policy requires --repeat-watch",
         ),
+        (&["--side", "before"][..], "--side requires --repeat-watch"),
         (
             &[
                 "--output-directory",
@@ -1394,7 +1395,7 @@ fn compares_watches_under_shared_limits_without_replacing_the_recorded_evidence(
     assert_eq!(conflict.status.code(), Some(1), "{conflict:?}");
     assert!(String::from_utf8_lossy(&conflict.stderr).contains("--recorded-policies cannot"));
 
-    let mut bad_archive = saved;
+    let mut bad_archive = saved.clone();
     bad_archive["shared_policy"]["limits"] = json!({});
     fs::write(
         dir.join("invalid.json"),
@@ -1404,6 +1405,68 @@ fn compares_watches_under_shared_limits_without_replacing_the_recorded_evidence(
     let invalid = compare(&["invalid.json", "--policy", "shared.json"]);
     assert_eq!(invalid.status.code(), Some(1), "{invalid:?}");
     assert!(String::from_utf8_lossy(&invalid.stderr).contains("Invalid shared policy"));
+
+    let mut damaged = saved;
+    damaged["before"]["watch"]["status"] = json!("unknown");
+    fs::write(
+        dir.join("damaged.json"),
+        serde_json::to_vec(&damaged).unwrap(),
+    )
+    .unwrap();
+    for (flags, message) in [
+        (&["pair.json"][..], "choose --side before or after"),
+        (
+            &["pair.json", "--use-shared-policy"][..],
+            "--use-shared-policy requires --repeat-watch FILE --side",
+        ),
+        (
+            &["pair.json", "--side", "latest"][..],
+            "--side requires before or after",
+        ),
+        (
+            &[
+                "pair.json",
+                "--side",
+                "after",
+                "--use-shared-policy",
+                "--repeat-policy",
+                "shared.json",
+            ][..],
+            "--use-shared-policy cannot be combined with --repeat-policy",
+        ),
+        (
+            &["recorded.json", "--side", "after", "--use-shared-policy"][..],
+            "has no saved shared policy",
+        ),
+        (
+            &["damaged.json", "--side", "after"][..],
+            "Loading the Before Health watch",
+        ),
+        (
+            &["invalid.json", "--side", "after"][..],
+            "Invalid shared policy",
+        ),
+    ] {
+        let mut args = vec![
+            "--pid",
+            "4294967295",
+            "--window",
+            "1",
+            "--tab",
+            "2",
+            "--repeat-watch",
+        ];
+        args.extend_from_slice(flags);
+        args.extend(["--comparison-file", "unused.json"]);
+        let output = run(dir, "watch-live-ssh-group-health", &args);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(message),
+            "{output:?}"
+        );
+        assert!(!dir.join("unused.json").exists());
+    }
 }
 
 #[test]

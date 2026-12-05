@@ -105,7 +105,9 @@ impl<'a> LiveCheck<'a> {
         let mut setup = None;
         let mut retained = false;
         let mut repeat_watch = None;
+        let mut repeat_side = None;
         let mut repeat_policy = None;
+        let mut use_shared_policy = false;
         let mut open_group = false;
         let mut dry_run = false;
         let mut profiles = Vec::new();
@@ -127,11 +129,16 @@ impl<'a> LiveCheck<'a> {
                 retained = true;
                 continue;
             }
-            if mode == Mode::Watch && matches!(flag.as_str(), "--open-group" | "--dry-run") {
-                let offered = if flag == "--open-group" {
-                    &mut open_group
-                } else {
-                    &mut dry_run
+            if mode == Mode::Watch
+                && matches!(
+                    flag.as_str(),
+                    "--open-group" | "--dry-run" | "--use-shared-policy"
+                )
+            {
+                let offered = match flag.as_str() {
+                    "--open-group" => &mut open_group,
+                    "--dry-run" => &mut dry_run,
+                    _ => &mut use_shared_policy,
                 };
                 ensure!(
                     !std::mem::replace(offered, true),
@@ -176,6 +183,10 @@ impl<'a> LiveCheck<'a> {
                         repeat_watch.replace(Path::new(value)).is_none(),
                         "specify --repeat-watch only once"
                     );
+                }
+                "--side" if mode == Mode::Watch => {
+                    ensure!(repeat_side.is_none(), "specify --side only once");
+                    repeat_side = Some(super::watch_evidence::archive_side(value)?);
                 }
                 "--repeat-policy" if mode == Mode::Watch => {
                     ensure!(
@@ -254,6 +265,18 @@ impl<'a> LiveCheck<'a> {
             repeat_policy.is_none() || repeat_watch.is_some(),
             "--repeat-policy requires --repeat-watch"
         );
+        ensure!(
+            repeat_side.is_none() || repeat_watch.is_some(),
+            "--side requires --repeat-watch"
+        );
+        ensure!(
+            !use_shared_policy || repeat_side.is_some(),
+            "--use-shared-policy requires --repeat-watch FILE --side before|after"
+        );
+        ensure!(
+            !use_shared_policy || repeat_policy.is_none(),
+            "--use-shared-policy cannot be combined with --repeat-policy"
+        );
         let pid = pid.map(NonZeroU32::get);
         let window_id = window_id.context("--window is required (from list-ssh-groups)")?;
         let (source, output, timeout_seconds) = if let Some(archive) = repeat_watch {
@@ -267,9 +290,13 @@ impl<'a> LiveCheck<'a> {
                 "--repeat-watch uses the archived policy and schedule by default. Use --repeat-policy to replace the policy. Choose an existing tab or --open-group and supply the original baseline if needed"
             );
             let repeat = watch::Repeat::load(
-                archive,
+                watch::RepeatSource {
+                    path: archive,
+                    side: repeat_side,
+                    policy_file: repeat_policy,
+                    use_shared_policy,
+                },
                 baseline,
-                repeat_policy,
                 output_directory,
                 evidence_file,
                 comparison_file,
