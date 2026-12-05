@@ -2609,7 +2609,9 @@ w11term-cli extract-ssh-group-health-watch-round .\rollout-health\watch.json --r
 
 Both commands validate the complete evidence file offline. The summary lists the saved state, schedule, limits, and each round's completion time and host verdict counts. Extraction uses one-based round numbers and emits a standalone Health check report on standard output or writes it to a new file.
 
-Choose **Save rollout setup…** in a saved watch with an embedded baseline to reuse its baseline and policy, even when collection stopped before the first round. Open the exported setup in Diagnostics to use it with a live SSH group. The CLI can also recover a setup from version 1 evidence when you supply the original baseline report. The report must match the archived digest.
+Choose **Review rollout setup…** in a saved watch with an embedded baseline to reuse its baseline and policy directly. The review can apply the setup to an open SSH group or start a new group from local SSH profiles. Connections and roster changes require approval. **Back to saved watch** restores the selected round, including when you opened the watch from a comparison archive.
+
+Choose **Save rollout setup…** to keep a separate file, even when collection stopped before the first round. The CLI can also recover a setup from version 1 evidence when you supply the original baseline report. The report must match the archived digest.
 
 ```powershell
 w11term-cli extract-ssh-group-health-watch-setup .\watch.json --output-file .\rollout.json

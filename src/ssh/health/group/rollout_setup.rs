@@ -37,7 +37,7 @@ impl NamedPolicy {
         self.limits.caption()
     }
 
-    fn validate(mut self) -> Result<Self> {
+    pub fn validate(mut self) -> Result<Self> {
         self.name = safe_text(&self.name).replace('\t', "\\t");
         ensure!(
             !self.name.trim().is_empty() && self.name.len() <= 4096,

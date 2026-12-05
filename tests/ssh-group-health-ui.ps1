@@ -1227,6 +1227,18 @@ try {
             (Find-Element "Fleet West $dot $($cliWest.endpoint)" $text) -and
             (Find-Element "Policy result $dot Passed" $text)
     }
+    Click "Review rollout setup$ellipsis" -Scroll
+    $null = Wait-Until 'the inspected side of an archived comparison opens its embedded setup' {
+        (Find-Element 'Saved SSH group Health rollout setup' $text) -and
+            (Find-Element "Policy $dot wide-watch-policy.json" $text) -and
+            (Find-Element "After watch $dot full-roster-watch.json" $text)
+    }
+    Click 'Back to saved watch'
+    $null = Wait-Until 'Back restores the inspected side, original round and focused host' {
+        (Find-Element "After watch $dot full-roster-watch.json" $text) -and
+            (Find-Element "Fleet West $dot $($cliWest.endpoint)" $text) -and
+            (Find-Element "Policy result $dot Passed" $text)
+    }
     Click 'Back to watch comparison'
     $null = Wait-Until 'Back restores the peak display' { Find-Element $westPeak $button }
     Set-WatchComparisonOption 'Show peak increases' $false

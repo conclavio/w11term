@@ -13,6 +13,15 @@ $launch = @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '95','--r
 $app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -PassThru `
     -RedirectStandardError (Join-Path $State 'gui.log')
 $watch = $null
+function Invoke-RolloutButton([string]$Name) {
+    $button = [System.Windows.Automation.ControlType]::Button
+    $target = Wait-Until "the '$Name' button is ready" {
+        $item = Find-Element $Name $button -Visible
+        if ($item -and $item.Current.IsEnabled) { $item }
+    }
+    Invoke-Button $target
+}
+
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
@@ -173,6 +182,40 @@ try {
         $restoredSetup.result.policy.name -cne 'Fixture load policy' -or
         $restoredSetup.result.policy.limits.load_increase_thousandths -ne 125) {
         throw 'The saved watch exported different baseline readings or policy inputs'
+    }
+    [IO.File]::Move($restored, (Join-Path $State 'moved-exported-setup.json'))
+    [IO.File]::Move($evidence, (Join-Path $State 'moved-retained-watch.json'))
+    $ellipsis = [char]0x2026
+    Invoke-RolloutButton "Review rollout setup$ellipsis"
+    $null = Wait-Until 'the loaded watch provides its baseline and policy without rereading a file' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'Saved SSH group Health rollout setup') -and
+            ($labels -like "Baseline $dot CLI rollout fixture*2 of 2 hosts sampled") -and
+            ($labels -contains "Policy $dot Fixture load policy") -and
+            ($labels -contains "Limits $dot 1 min load 0.125")
+    }
+    Invoke-RolloutButton 'Back to saved watch'
+    $null = Wait-Until 'Back restores the open watch and its round' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'Saved SSH group Health watch') -and
+            ($labels -contains "Policy result $dot Passed") -and
+            ($labels -like '*1 of 2 rounds*')
+    }
+    Invoke-RolloutButton "Review rollout setup$ellipsis"
+    Invoke-RolloutButton "Use in SSH group$ellipsis"
+    $null = Wait-Until 'the review previews revealing both archived hosts' {
+        @(Get-NativeTextLabels) -like "Select 2 setup hosts $dot Clear roster filters*"
+    }
+    if ((Control (@('get-ssh-group-roster') + $scope)).roster.counts.checked_shown -ne 1) {
+        throw 'Reviewing a rollout from a watch changed the live group before approval'
+    }
+    Invoke-RolloutButton 'Match roster and apply setup'
+    $null = Wait-Until 'approval applies the archived policy to the original panes' {
+        $applied = (Control (@('get-ssh-group-roster') + $scope)).roster
+        $labels = @(Get-NativeTextLabels)
+        $applied.counts.checked_shown -eq 2 -and !$applied.filter.query -and
+            ($applied.hosts.pane_id -join ',') -ceq ($opened.members.pane_id -join ',') -and
+            ($labels -contains "Rollout policy $dot Fixture load policy")
     }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
