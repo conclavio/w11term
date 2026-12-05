@@ -484,6 +484,7 @@ fn artifact_kind(artifact: &Artifact) -> &'static str {
         Kind::GroupHealthReport => "SSH group Health report",
         Kind::GroupHealthCheck => "SSH group Health check report",
         Kind::GroupHealthWatch => "SSH group Health watch",
+        Kind::GroupHealthWatchComparison => "SSH group Health watch comparison archive",
         Kind::HealthComparison => "SSH Health comparison",
         Kind::HealthHistory => "SSH Health history",
         Kind::HealthOomEvidence => "SSH OOM evidence",
@@ -691,6 +692,7 @@ impl TerminalApp {
             | Kind::GroupHealthReport
             | Kind::GroupHealthCheck
             | Kind::GroupHealthWatch
+            | Kind::GroupHealthWatchComparison
             | Kind::HealthComparison
             | Kind::HealthHistory
             | Kind::HealthOomEvidence
@@ -955,6 +957,7 @@ impl TerminalApp {
             | Kind::HealthSnapshot
             | Kind::GroupHealthReport
             | Kind::GroupHealthCheck
+            | Kind::GroupHealthWatch
             | Kind::HealthHistory
             | Kind::HealthOomEvidence
             | Kind::HealthProcessHandles
@@ -967,7 +970,7 @@ impl TerminalApp {
             }
             Kind::DeploymentComparisonBundle
             | Kind::TriageComparisonBundle
-            | Kind::GroupHealthWatch
+            | Kind::GroupHealthWatchComparison
             | Kind::HealthComparison
             | Kind::HealthHistoryComparison
             | Kind::HealthProcessMemoryComparison
@@ -1076,6 +1079,9 @@ impl TerminalApp {
             }
             (Kind::GroupHealthWatch, [path]) => {
                 self.open_saved_group_health_watch(path.clone(), ctx)
+            }
+            (Kind::GroupHealthWatchComparison, [path]) => {
+                self.open_saved_group_health_watch_comparison(path.clone(), ctx)
             }
             (Kind::HealthHistory, [path]) => self.open_saved_health_history(path.clone(), ctx),
             (Kind::HealthOomEvidence, [path]) => self.open_oom_evidence(path.clone(), ctx),
@@ -1194,6 +1200,9 @@ impl TerminalApp {
             }
             (Kind::GroupHealthCheck, [before], [after]) => {
                 self.compare_saved_group_health_checks([before.clone(), after.clone()], ctx)
+            }
+            (Kind::GroupHealthWatch, [before], [after]) => {
+                self.compare_saved_group_health_watches([before.clone(), after.clone()], ctx)
             }
             (Kind::HealthHistory, [before], [after]) => {
                 self.compare_saved_health_histories([before.clone(), after.clone()], ctx)
@@ -1462,6 +1471,7 @@ impl TerminalApp {
                 Kind::GroupHealthReport => "SSH group Health reports",
                 Kind::GroupHealthCheck => "SSH group Health check reports",
                 Kind::GroupHealthWatch => "SSH group Health watches",
+                Kind::GroupHealthWatchComparison => "SSH group Health watch comparison archives",
                 Kind::HealthComparison => "SSH Health comparisons",
                 Kind::HealthHistory => "SSH Health histories",
                 Kind::HealthOomEvidence => "SSH OOM evidence bundles",

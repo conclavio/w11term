@@ -12,6 +12,7 @@ pub struct Verdict {
     report: Arc<SavedCheck>,
     filter: usize,
     rows: Arc<[usize]>,
+    first_host: Option<usize>,
 }
 
 impl Verdict {
@@ -24,18 +25,26 @@ impl Verdict {
             rows: (0..report.hosts().len()).collect(),
             filter: 0,
             report,
+            first_host: None,
         }
     }
 
     pub(super) fn filter(&mut self, index: usize) {
-        let Some((_, outcome)) = FILTERS.get(index) else {
-            return;
-        };
-        if index == self.filter {
+        if index == self.filter || index >= FILTERS.len() {
             return;
         }
         self.filter = index;
-        self.rows = self
+        self.update_rows();
+    }
+
+    pub(super) fn show_host_first(&mut self, index: usize) {
+        self.first_host = Some(index);
+        self.update_rows();
+    }
+
+    fn update_rows(&mut self) {
+        let outcome = FILTERS[self.filter].1;
+        let mut rows: Vec<_> = self
             .report
             .hosts()
             .iter()
@@ -46,6 +55,12 @@ impl Verdict {
                     .then_some(i)
             })
             .collect();
+        if let Some(first) = self.first_host
+            && let Some(position) = rows.iter().position(|row| *row == first)
+        {
+            rows[..=position].rotate_right(1);
+        }
+        self.rows = rows.into();
     }
 
     pub(super) fn view(&self, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
@@ -53,8 +68,12 @@ impl Verdict {
         let report = Arc::clone(&self.report);
         let rows = Arc::clone(&self.rows);
         let keys = Arc::clone(&self.rows);
+        let revision = self
+            .first_host
+            .map_or(0, |index| (index as u64 + 1) * FILTERS.len() as u64)
+            + self.filter as u64;
         let hosts = ItemsRepeater::new().virtual_source(VirtualSource::new(
-            self.filter as u64,
+            revision,
             rows.len(),
             move |i| keys[i],
             move |i| {

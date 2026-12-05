@@ -3,7 +3,10 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{io::Write, path::Path, process::ExitCode};
 use w11term::ssh::health::{
     HISTORY_SLOTS,
-    group::comparison::{Comparison as GroupComparison, Limits as GroupLimits, VerdictComparison},
+    group::{
+        comparison::{Comparison as GroupComparison, Limits as GroupLimits, VerdictComparison},
+        watch::evidence::comparison::Comparison as WatchComparison,
+    },
     memory_activity::Metric as MemoryMetric,
     saved::{Archive, Budget, Document, Metric, Outcome, StorageDirection, history},
 };
@@ -29,6 +32,12 @@ pub(super) const COMPARE_GROUP_VERB: &str = "compare-ssh-group-health";
 pub(super) const COMPARE_GROUP_HELP: &str = "w11term-cli compare-ssh-group-health BEFORE AFTER [--format json|markdown] [--output-file PATH]";
 pub(super) const COMPARE_GROUP_CHECKS_VERB: &str = "compare-ssh-group-health-checks";
 pub(super) const COMPARE_GROUP_CHECKS_HELP: &str = "w11term-cli compare-ssh-group-health-checks BEFORE_CHECK AFTER_CHECK [--changes-only] [--format json|markdown] [--output-file PATH]";
+pub(super) const COMPARE_GROUP_WATCHES_VERB: &str = "compare-ssh-group-health-watches";
+pub(super) const COMPARE_GROUP_WATCHES_HELP: &str = concat!(
+    "w11term-cli compare-ssh-group-health-watches (BEFORE_WATCH AFTER_WATCH | COMPARISON_ARCHIVE) ",
+    "[--format json|markdown|archive] [--output-file PATH]\n",
+    "--format archive requires two watch files."
+);
 pub(super) const CHECK_GROUP_VERB: &str = "check-ssh-group-health";
 pub(super) const CHECK_GROUP_HELP: &str = concat!(
     "w11term-cli check-ssh-group-health BEFORE AFTER [--policy PATH | LIMITS] [--output-file PATH]\n",
@@ -152,6 +161,7 @@ fn group_paths(args: &[String]) -> Result<(&Path, &Path, &[String])> {
 
 struct GroupComparisonFlags<'a> {
     markdown: bool,
+    archive: bool,
     output_file: Option<&'a str>,
     changes_only: bool,
 }
@@ -180,13 +190,18 @@ fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupCo
                 .as_str(),
         );
     }
-    let markdown = match format {
-        None | Some("json") => false,
-        Some("markdown") => true,
+    let (markdown, archive) = match format {
+        None | Some("json") => (false, false),
+        Some("markdown") => (true, false),
+        Some("archive") if verb == COMPARE_GROUP_WATCHES_VERB => (false, true),
+        Some(_) if verb == COMPARE_GROUP_WATCHES_VERB => {
+            bail!("--format requires json, markdown, or archive")
+        }
         Some(_) => bail!("--format requires json or markdown"),
     };
     Ok(GroupComparisonFlags {
         markdown,
+        archive,
         output_file,
         changes_only,
     })
@@ -214,6 +229,31 @@ pub(super) fn compare_group_checks(args: &[String], stdout: &mut dyn Write) -> R
             comparison.write_markdown(dest, options.changes_only)
         } else {
             comparison.write_json(dest, options.changes_only)
+        }
+    })
+}
+
+pub(super) fn compare_group_watches(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let (Inputs { before, after }, flags) = inputs(args)?;
+    let options = group_comparison_flags(flags, COMPARE_GROUP_WATCHES_VERB)?;
+    let comparison = if let Some(after) = after {
+        WatchComparison::open(before, after)?
+    } else {
+        ensure!(
+            !options.archive,
+            "--format archive requires two watch files"
+        );
+        WatchComparison::open_archive(before)?
+    };
+    offline::write_report(stdout, options.output_file, |dest| {
+        if options.archive {
+            comparison
+                .write_archive(dest)
+                .map_err(std::io::Error::other)
+        } else if options.markdown {
+            comparison.write_markdown(dest)
+        } else {
+            comparison.write_json(dest)
         }
     })
 }

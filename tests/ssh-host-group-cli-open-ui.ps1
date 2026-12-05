@@ -1388,7 +1388,17 @@ try {
         $catalog = [IO.File]::ReadAllText($recents) | ConvertFrom-Json
         !($catalog.entries | Where-Object { [FixtureDialog]::SameFile($invalidEarlier, $_.paths[0]) })
     }
-    Invoke-Button (Find-Element 'Close deployment evidence' $button -Visible)
+    $null = Wait-Until 'close the invalid deployment evidence viewer after it appears' {
+        try {
+            $close = Find-Element 'Close deployment evidence' $button -Visible
+            if ($close -and $close.Current.IsEnabled) {
+                Invoke-Button $close
+                $true
+            }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
     Close-FixtureApp $app
     $app = $null
     $openBundle = @('--profiles',('"' + $profiles + '"'),'--open-deployment-comparison',('"' + $portablePair + '"'))

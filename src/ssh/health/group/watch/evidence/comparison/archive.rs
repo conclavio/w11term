@@ -1,0 +1,197 @@
+use super::{
+    super::{Evidence, MAX_BYTES, TOO_LARGE, read_bounded},
+    Comparison,
+};
+use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
+use serde_json::value::RawValue;
+use sha2::{Digest, Sha256};
+use std::{
+    io::{BufWriter, Write},
+    path::{Path, PathBuf},
+};
+
+pub(in crate::ssh::health) const ARCHIVE_KIND: &str =
+    "w11term-ssh-group-health-watch-comparison-archive";
+pub(in crate::ssh::health) const ARCHIVE_MAX_BYTES: u64 = 2 * MAX_BYTES + 16 * 1024;
+const ARCHIVE_VERSION: u32 = 1;
+const MAX_LABEL_BYTES: usize = 1024;
+const ARCHIVE_TOO_LARGE: &str = "SSH group Health watch comparison archive exceeds its size limit";
+
+#[derive(Clone, Copy)]
+pub enum ArchiveSide {
+    Before,
+    After,
+}
+
+impl ArchiveSide {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Before => "Before",
+            Self::After => "After",
+        }
+    }
+
+    pub fn pick<T>(self, [before, after]: [T; 2]) -> T {
+        match self {
+            Self::Before => before,
+            Self::After => after,
+        }
+    }
+}
+
+pub(super) enum Originals {
+    Pair([Source; 2]),
+    Archive(Source),
+}
+
+pub(super) struct Source {
+    path: PathBuf,
+    sha256: [u8; 32],
+}
+
+impl Source {
+    pub(super) fn open(path: &Path) -> Result<(Evidence, Self)> {
+        let (data, source) = Self::capture(path, MAX_BYTES, TOO_LARGE)?;
+        Ok((Evidence::parse(&data)?, source))
+    }
+
+    fn capture(path: &Path, max_bytes: u64, too_large: &str) -> Result<(Vec<u8>, Self)> {
+        let path = std::path::absolute(path)?;
+        let data = read_bounded(&path, max_bytes, too_large)?;
+        let source = Self {
+            path,
+            sha256: Sha256::digest(&data).into(),
+        };
+        Ok((data, source))
+    }
+
+    fn verified(&self, max_bytes: u64, too_large: &str, label: &str) -> Result<Vec<u8>> {
+        let data = read_bounded(&self.path, max_bytes, too_large)
+            .with_context(|| format!("Reading the {label} for this comparison"))?;
+        let digest: [u8; 32] = Sha256::digest(&data).into();
+        ensure!(
+            digest == self.sha256,
+            "The {label} changed. Reopen the comparison."
+        );
+        Ok(data)
+    }
+
+    fn copy(&self, side: ArchiveSide, mut dest: impl Write) -> Result<()> {
+        let data = self.verified(MAX_BYTES, TOO_LARGE, &format!("{} watch", side.label()))?;
+        dest.write_all(&data).context("Writing the archived watch")
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Archive<'a> {
+    kind: &'a str,
+    schema_version: u32,
+    labels: [String; 2],
+    #[serde(borrow)]
+    before: &'a RawValue,
+    #[serde(borrow)]
+    after: &'a RawValue,
+}
+
+impl<'a> Archive<'a> {
+    fn read(data: &'a [u8]) -> Result<Self> {
+        let archive: Self =
+            serde_json::from_slice(data).context("Invalid SSH group Health watch archive")?;
+        ensure!(
+            archive.kind == ARCHIVE_KIND && archive.schema_version == ARCHIVE_VERSION,
+            "Expected a version 1 SSH group Health watch comparison archive"
+        );
+        check_labels(&archive.labels)?;
+        for side in [ArchiveSide::Before, ArchiveSide::After] {
+            ensure!(
+                archive.document(side).get().len() as u64 <= MAX_BYTES,
+                "{} watch evidence exceeds 128 MiB",
+                side.label()
+            );
+        }
+        Ok(archive)
+    }
+
+    fn document(&self, side: ArchiveSide) -> &'a RawValue {
+        match side {
+            ArchiveSide::Before => self.before,
+            ArchiveSide::After => self.after,
+        }
+    }
+
+    fn load_watch(&self, side: ArchiveSide) -> Result<Evidence> {
+        Evidence::parse(self.document(side).get().as_bytes())
+    }
+}
+
+fn check_labels(labels: &[String; 2]) -> Result<()> {
+    ensure!(
+        labels
+            .iter()
+            .all(|name| !name.is_empty() && name.len() <= MAX_LABEL_BYTES),
+        "Each archived watch needs a file label of at most 1024 bytes"
+    );
+    Ok(())
+}
+
+impl Comparison {
+    pub fn write_archive(&self, output: impl Write) -> Result<()> {
+        let Originals::Pair([before, after]) = &self.originals else {
+            anyhow::bail!("Open two watch files to create a comparison archive");
+        };
+        check_labels(&self.labels)?;
+        let mut output = BufWriter::new(output);
+        write!(
+            output,
+            "{{\"kind\":\"{ARCHIVE_KIND}\",\"schema_version\":{ARCHIVE_VERSION},\"labels\":"
+        )?;
+        serde_json::to_writer(&mut output, &self.labels)?;
+        output.write_all(b",\"before\":")?;
+        before.copy(ArchiveSide::Before, &mut output)?;
+        output.write_all(b",\"after\":")?;
+        after.copy(ArchiveSide::After, &mut output)?;
+        output.write_all(b"}\n")?;
+        output
+            .flush()
+            .context("Writing the Health watch comparison archive")
+    }
+
+    pub fn open_archive(path: &Path) -> Result<Self> {
+        let (data, source) = Source::capture(path, ARCHIVE_MAX_BYTES, ARCHIVE_TOO_LARGE)?;
+        let archive = Archive::read(&data)?;
+        Self::build(
+            archive.labels.clone(),
+            |side| Ok((archive.load_watch(side)?, ())),
+            |_| Originals::Archive(source),
+        )
+    }
+
+    pub fn inspect_watch(&self, side: ArchiveSide) -> Result<Evidence> {
+        match &self.originals {
+            Originals::Pair([before, after]) => {
+                let source = side.pick([before, after]);
+                let data =
+                    source.verified(MAX_BYTES, TOO_LARGE, &format!("{} watch", side.label()))?;
+                Evidence::parse(&data)
+            }
+            Originals::Archive(source) => {
+                let data =
+                    source.verified(ARCHIVE_MAX_BYTES, ARCHIVE_TOO_LARGE, "comparison archive")?;
+                Archive::read(&data)?.load_watch(side)
+            }
+        }
+    }
+
+    pub fn read_archive_watch(path: &Path, side: ArchiveSide) -> Result<Box<RawValue>> {
+        let data = read_bounded(path, ARCHIVE_MAX_BYTES, ARCHIVE_TOO_LARGE)?;
+        let archive = Archive::read(&data)?;
+        for entry in [ArchiveSide::Before, ArchiveSide::After] {
+            archive
+                .load_watch(entry)
+                .with_context(|| format!("Loading the {} Health watch", entry.label()))?;
+        }
+        Ok(archive.document(side).to_owned())
+    }
+}

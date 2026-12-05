@@ -242,9 +242,9 @@ impl Page {
 }
 
 impl ViewState {
-    pub(super) fn new(baseline: Report) -> Self {
+    pub(super) fn new(baseline: Arc<Report>) -> Self {
         Self {
-            baseline: Arc::new(baseline),
+            baseline,
             open: false,
             samples: DEFAULT_SAMPLES.to_string(),
             interval: DEFAULT_INTERVAL_SECONDS.to_string(),

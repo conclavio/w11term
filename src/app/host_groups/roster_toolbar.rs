@@ -51,6 +51,7 @@ pub(super) fn view(
             download: transfer::Direction::Download.available(selected),
             export_variables: environment::available(page, selected),
             recipient_sets: page.saved.origin().is_some(),
+            rollout_baseline: page.health_check.rollout_check_revision(),
         },
     });
     let display = View::component::<RosterDisplay>(DisplayInput {
@@ -97,6 +98,7 @@ struct Scope {
     download: bool,
     export_variables: bool,
     recipient_sets: bool,
+    rollout_baseline: Option<u64>,
 }
 
 impl Scope {
@@ -120,6 +122,18 @@ impl Scope {
             }
             health_check::MENU_LABEL if !self.checked.is_empty() => {
                 Action::HealthCheck(id, health_check::Action::Open(self.checked.clone()))
+            }
+            health_check::ROLLOUT_CHECK_LABEL if !self.checked.is_empty() => {
+                let Some(baseline) = self.rollout_baseline else {
+                    return Message::ControlIdle;
+                };
+                Action::HealthCheck(
+                    id,
+                    health_check::Action::CheckRollout(
+                        baseline,
+                        health_check::RolloutOrigin::Roster(self.checked.clone()),
+                    ),
+                )
             }
             EXPORT_VARIABLES if self.export_variables => {
                 Action::Environment(id, environment::Action::Open)
@@ -164,10 +178,19 @@ impl Component for RosterMenu {
                 health_check::MENU_LABEL,
                 !scope.checked.is_empty(),
             ),
+        ];
+        if scope.rollout_baseline.is_some() {
+            items.push(command_menu_item(
+                "check-rollout-baseline",
+                health_check::ROLLOUT_CHECK_LABEL,
+                !scope.checked.is_empty(),
+            ));
+        }
+        items.extend([
             command_menu_item("variables", EXPORT_VARIABLES, scope.export_variables),
             command_menu_item("hosts", host_list_export::LABEL, !scope.checked.is_empty()),
             command_menu_item("copy", COPY, !scope.shown.is_empty()),
-        ];
+        ]);
         if scope.recipient_sets {
             items.extend([
                 MenuItem::separator("roster-report-end"),

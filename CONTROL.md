@@ -2518,6 +2518,10 @@ The command validates the baseline, limits, and any output path before asking w1
 
 ### Watch a live SSH group after a rollout
 
+In Windows, finish a group Health check before the rollout and choose **Rollout baseline → Capture current readings**. Return to the roster to work on the rollout. **Check against rollout baseline…**, available from the roster or Health report, takes fresh readings from the same checked, shown SSH panes and opens the comparison. Apply a policy and choose **Watch Health…** to continue sampling. Replace or clear the retained baseline from the Health report. To keep a baseline for another app session or for scripts, use **Save Health report…**.
+
+**Choose rollout policy…** keeps the selected file's validated limits with the current baseline. Each fresh check against that baseline applies the retained limits automatically. **Watch Health…** uses the comparison's applied policy. **Change rollout policy…** and **Clear rollout policy** control what future checks use. A replacement baseline starts with its own policy choice.
+
 In a live group's Health comparison, apply a policy and choose **Watch Health…**. Set the sample count and interval and choose **Start watch**. The watch uses the loaded baseline and policy, and each round has a 30-second deadline. Switching tabs leaves it running. Choose a completed round to inspect and save its report. **Cancel watch** or **Back to Health comparison** stops collection. Completed rounds remain available when you reopen the watch from the same comparison.
 
 A native watch posts one **Attention inbox** entry if it exceeds a limit or ends inconclusively. Open it to review the breached round, the first incomplete round, or the error that stopped collection. The inbox keeps the alert summary when its watch is replaced or closed.
@@ -2549,6 +2553,33 @@ w11term-cli extract-ssh-group-health-watch-round .\rollout-health\watch.json --r
 ```
 
 Both commands validate the complete evidence file offline. The summary lists the saved state, schedule, limits, and each round's completion time and host verdict counts. Extraction uses one-based round numbers and emits a standalone Health check report on standard output or writes it to a new file.
+
+The CLI compares two completed or partial watch archives offline and writes JSON or Markdown.
+
+```powershell
+w11term-cli compare-ssh-group-health-watches .\before-watch.json .\after-watch.json
+w11term-cli compare-ssh-group-health-watches .\before-watch.json .\after-watch.json --format markdown --output-file .\watch-comparison.md
+w11term --open-group-health-watch .\before-watch.json --compare-with .\after-watch.json
+w11term-cli --pid 12345 open-diagnostic --window 1 --kind group-health-watch --file .\before-watch.json --compare-with .\after-watch.json
+```
+
+The comparison matches SSH endpoints by account, host, and port. It counts passed, exceeded, inconclusive, and absent host results across each watch's completed rounds. An absent round has no check row for that endpoint. A zero-round watch records no observations. Each side includes the first breach's round number, completion time, and original checks if a breach was observed. JSON keeps the recorded timestamp offset. Diagnostics and Markdown display the client machine's local time. The comparison reports whether the baseline SHA-256 and policy limits match, and shows each watch's results under its own limits. A valid comparison exits 0 even when a watch recorded a breach.
+
+**Show peak increases** in Diagnostics displays each host's highest observed increase for every metric covered by the watch's policy. The JSON `peaks` object and Markdown report include the same data. A zero is a measured result. An unmeasured metric shows a null peak and its zero coverage. Each peak records how many of the completed rounds measured that metric, the earliest round that reached the peak, and that round's completion time. Select a peak in Diagnostics to inspect its original round, even if the host passed that round.
+
+Choose **Save watch comparison…** to keep both original watches in one archive. Saving checks that the original files still match the comparison you opened. After saving, **Open saved diagnostic…** reopens the archive independently of the original files. **Export comparison as Markdown…** is available for both the original pair and the reopened archive.
+
+```powershell
+w11term-cli compare-ssh-group-health-watches .\before-watch.json .\after-watch.json --format archive --output-file .\watch-comparison.json
+w11term-cli compare-ssh-group-health-watches .\watch-comparison.json --format markdown
+w11term-cli extract-ssh-group-health-watch .\watch-comparison.json --side after --output-file .\after-watch.json
+w11term --open-group-health-watch-comparison .\watch-comparison.json
+w11term-cli --pid 12345 open-diagnostic --window 1 --kind group-health-watch-comparison --file .\watch-comparison.json
+```
+
+Version 1 archives use kind `w11term-ssh-group-health-watch-comparison-archive`. They keep Before and After in the chosen order, carry the source file names, and preserve the embedded watch documents and exact number tokens. Each watch is still limited to 128 MiB. The archive reader validates both watches, including when extracting a single side.
+
+From either comparison view, inspect the Before or After watch to browse its original rounds. A host’s breach button opens the corresponding round and puts that host first. Back restores the comparison and its host filter. If a source file or the comparison archive changes while the comparison is open, reopen it before drilling into the new data.
 
 ### Save and reuse group Health policies
 

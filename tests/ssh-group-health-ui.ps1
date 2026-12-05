@@ -26,6 +26,7 @@ $saveReport = "Save Health report$ellipsis"
 $reportTitle = 'Save SSH group Health report'
 $reportPath = Join-Path $State 'ssh-group-health.json'
 $compareReport = "Compare with baseline$ellipsis"
+$rolloutCheck = "Check against rollout baseline$ellipsis"
 $baselineTitle = 'Choose baseline SSH group Health report'
 $policyTitle = 'Open SSH group Health policy'
 $savePolicyCheck = "Save check report$ellipsis"
@@ -46,12 +47,30 @@ function Write-Sample([bool]$Second) {
     [IO.File]::WriteAllText($sample, ($lines -join "`n") + "`n")
 }
 
-function Click([string]$Name) {
+function Click([string]$Name, [switch]$Scroll) {
+    $search = @{ scroll = $null }
     $null = Wait-Until "invoke '$Name'" {
         try {
             $control = Find-Element $Name $button -Visible
             if ($control -and $control.Current.IsEnabled) {
                 Invoke-Button $control
+                return $true
+            }
+            if ($Scroll) { Move-NativeControlIntoView (Find-Element $Name $button) $search }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
+
+function Set-WatchComparisonOption([string]$Name, [bool]$Enabled) {
+    $expected = if ($Enabled) { [System.Windows.Automation.ToggleState]::On } else { [System.Windows.Automation.ToggleState]::Off }
+    $null = Wait-Until "set '$Name' to $expected" {
+        try {
+            $checkbox = Find-Element $Name ([System.Windows.Automation.ControlType]::CheckBox) -Visible
+            if ($checkbox -and $checkbox.Current.IsEnabled) {
+                $toggle = $checkbox.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+                if ($toggle.Current.ToggleState -ne $expected) { $toggle.Toggle() }
                 return $true
             }
         } catch {
@@ -246,6 +265,39 @@ try {
         if ($time.Offset -ne $time.ToLocalTime().Offset) { throw 'The Health report did not use Windows local time' }
     }
     Wait-HealthSave 'SSH group Health report' $reportPath
+
+    $baselineTime = [DateTimeOffset]::ParseExact($report.completed_at, "yyyy-MM-dd'T'HH:mm:ss.fffzzz",
+        [Globalization.CultureInfo]::InvariantCulture).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz')
+    $pinnedLabel = "Rollout baseline $dot $($report.group) $dot $baselineTime $dot 2 of 3 hosts sampled"
+    Invoke-NativeMenuAction 'Rollout baseline actions' 'Capture current readings'
+    $null = Wait-Until 'capture a rollout baseline from the completed report' {
+        Find-Element $pinnedLabel $text
+    }
+    $rolloutPolicy = Join-Path $State 'retained-rollout-policy.json'
+    $rolloutPolicyLabel = "Rollout policy $dot retained-rollout-policy.json"
+    $createdRolloutPolicy = & $Cli save-ssh-group-health-policy --max-load-increase 0.100 --output-file $rolloutPolicy |
+        ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$createdRolloutPolicy.ok) { throw 'Could not create the rollout policy fixture' }
+    Invoke-NativeMenuAction 'Rollout baseline actions' "Choose rollout policy$ellipsis"
+    $dialog = Wait-OwnedDialog $policyTitle
+    $null = Wait-Until 'cancel choosing a rollout policy' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'the canceled rollout policy picker closes' { !(Find-OwnedDialog $policyTitle) }
+    Invoke-NativeMenuAction 'Rollout baseline actions' "Choose rollout policy$ellipsis"
+    $dialog = Wait-OwnedDialog $policyTitle
+    Enter-OpenDialogPath $dialog $rolloutPolicy
+    $null = Wait-Until 'retain the chosen policy with the rollout baseline' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'show the retained rollout policy' { Find-Element $rolloutPolicyLabel $text }
+    [IO.File]::Move($rolloutPolicy, (Join-Path $State 'moved-rollout-policy.json'))
+    $invalidRolloutPolicy = Join-Path $State 'invalid-rollout-policy.json'
+    [IO.File]::WriteAllText($invalidRolloutPolicy, '{}')
+    Invoke-NativeMenuAction 'Rollout baseline actions' "Change rollout policy$ellipsis"
+    $dialog = Wait-OwnedDialog $policyTitle
+    Enter-OpenDialogPath $dialog $invalidRolloutPolicy
+    $null = Wait-Until 'test an invalid replacement rollout policy' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the invalid file leaves the previous rollout policy available' {
+        (Find-Element $rolloutPolicyLabel $text) -and
+            (@(Get-NativeTextLabels) -like 'Could not open rollout policy.*Invalid SSH group Health policy*')
+    }
 
     $baseline = $reportText | ConvertFrom-Json
     $baseline.group = 'Earlier check'
@@ -462,6 +514,23 @@ try {
     $windowGroups = (Control @('list-ssh-groups')).windows | Where-Object { $_.groups.Count -eq 1 }
     $tabId = $windowGroups.groups[0].tab_id
     $scope = @('--window', "$($windowGroups.window_id)", '--tab', "$tabId")
+    Set-WatchRoster 'Fleet South'
+    $southTraceBeforeMismatch = [IO.File]::ReadAllText($southTrace)
+    Invoke-NativeMenuAction 'Roster actions' $rolloutCheck
+    $null = Wait-Until 'a different visible roster cannot use the captured baseline' {
+        (Find-Element $pinnedLabel $text) -and
+            (Find-Element 'The checked, shown SSH hosts differ from the rollout baseline. Restore that selection or capture a new baseline.' $text)
+    }
+    if ([IO.File]::ReadAllText($southTrace) -cne $southTraceBeforeMismatch) {
+        throw 'A mismatched rollout roster started an SSH Health probe'
+    }
+    Click 'Back to host group'
+    $field = Wait-Until 'show the original rollout roster' { Find-Element 'Host filter' $edit -Visible }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Fleet')
+    $null = Wait-Until 'the three original rollout hosts are checked and shown again' {
+        $current = (Control (@('get-ssh-group-roster') + $scope)).roster
+        @($current.hosts | Where-Object { $_.shown -and $_.checked }).Count -eq 3
+    }
     $roster = (Control (@('get-ssh-group-roster') + $scope)).roster
     $expectedOrder = ($roster.hosts | Where-Object { $_.shown -and $_.checked }).pane_id -join ','
     $witnessPane = ($sessions | Where-Object label -eq 'Witness').id
@@ -518,6 +587,43 @@ try {
     $policyPath = Join-Path $State 'health-policy.json'
     $policyReply = & $Cli save-ssh-group-health-policy --max-load-increase 0.100 --output-file $policyPath | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or !$policyReply.ok) { throw 'The group Health policy could not be saved' }
+
+    Run-Palette 'SSH host group'
+    Invoke-NativeMenuAction 'Roster actions' $rolloutCheck
+    $null = Wait-Until 'a fresh rollout comparison opens with the captured baseline' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'SSH group Health comparison') -and
+            ($labels -contains "Baseline $dot $($report.group) $dot $baselineTime") -and
+            ($labels -contains "CPU unavailable $dot RAM 0 B used $dot 1 min load +0.75")
+    }
+    $null = Wait-Until 'apply the retained policy from memory to the new comparison' {
+        (Find-Element "retained-rollout-policy.json $dot Exceeded" $text) -and
+            (@(Get-NativeTextLabels) -like '*1 min load 0.750, limit 0.100 (Exceeded)*')
+    }
+    Click "Watch Health$ellipsis"
+    $null = Wait-Until 'the retained baseline comparison can start a watch' {
+        (Find-Element 'Start watch' $button -Visible) -and
+            (Find-Element "Policy $dot retained-rollout-policy.json" $text)
+    }
+    Click 'Back to Health comparison'
+    Click 'Back to Health report'
+    Invoke-NativeMenuAction 'Rollout baseline actions' 'Clear rollout policy'
+    $null = Wait-Until 'clear the policy while retaining the captured baseline' {
+        (Find-Element $pinnedLabel $text) -and !(Find-Element $rolloutPolicyLabel $text)
+    }
+    Invoke-NativeMenuAction 'Rollout baseline actions' 'Replace with current readings'
+    $null = Wait-Until 'replace the rollout baseline with the new report' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -like "Rollout baseline $dot $($report.group) $dot * $dot 2 of 3 hosts sampled") -and
+            ($labels -notcontains $pinnedLabel)
+    }
+    Invoke-NativeMenuAction 'Rollout baseline actions' 'Clear rollout baseline'
+    $null = Wait-Until 'clear the in-memory rollout baseline' {
+        -not (@(Get-NativeTextLabels) -like "Rollout baseline $dot *")
+    }
+    Click 'Back to host group'
+    $null = Control @('focus-pane', '--pane', "$witnessPane")
+
     $liveCheckPath = Join-Path $State 'live-health-check.json'
     $liveArgs = @('check-live-ssh-group-health') + $scope +
         @('--baseline', $reportPath, '--policy', $policyPath, '--timeout', '8', '--output-file', $liveCheckPath)
@@ -537,6 +643,16 @@ try {
     }
     $activePane = (Control @('list')).sessions | Where-Object active
     if ($activePane.id -ne $witnessPane) { throw 'Collecting and checking group Health changed the active pane' }
+
+    $wideWatch = Join-Path $State 'full-roster-watch.json'
+    $wideArgs = @('watch-live-ssh-group-health') + $scope +
+        @('--baseline', $reportPath, '--max-load-increase', '0.200', '--samples', '2', '--interval', '1',
+          '--timeout', '8', '--evidence-file', $wideWatch)
+    $wideEvents = @(& $Cli --pid $app.Id @wideArgs | ForEach-Object { ConvertFrom-Json $_ })
+    if ($LASTEXITCODE -ne 2 -or $wideEvents[-1].outcome -cne 'exceeded' -or
+        $wideEvents[-1].samples_completed -ne 1 -or $wideEvents[0].report.hosts.Count -ne 3) {
+        throw 'The full-roster watch failed to preserve three host results and an early breach'
+    }
 
     Run-Palette 'SSH host group'
     Set-WatchRoster 'Fleet South'
@@ -796,6 +912,130 @@ try {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains "Canceled $dot 0 of 4 rounds $dot Inconclusive") -and
             ($labels -contains 'No completed rounds')
+    }
+
+    Run-Palette 'Diagnostics overview'
+    Invoke-NativeMenuAction 'More diagnostic file actions' "Compare saved diagnostics$ellipsis"
+    foreach ($source in @(
+        @{ Title = 'Choose baseline diagnostic'; Path = $canceledArchive },
+        @{ Title = 'Choose after SSH group Health watch'; Path = $watchArchive }
+    )) {
+        $dialog = Wait-OwnedDialog $source.Title
+        Enter-OpenDialogPath $dialog $source.Path
+        $null = Wait-Until "choose $($source.Title)" { [FixtureDialog]::ClickButton($dialog, 1) }
+    }
+    $null = Wait-Until 'the watch pair shows coverage and the first breach' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'SSH group Health watch comparison') -and
+            ($labels -contains "Matching baseline SHA-256 $dot Matching limits") -and
+            ($labels -contains 'Showing 1 of 1 hosts') -and
+            ($labels -contains "Before $dot 0 passed $dot 0 exceeded $dot 0 inconclusive $dot 0 absent") -and
+            (@($labels -like "*First breach in round 2*").Count -eq 1)
+    }
+    Click 'Inspect Before watch'
+    $null = Wait-Until 'inspect the canceled Before watch' {
+        (Find-Element "Before watch $dot canceled-watch.json" $text) -and
+            (Find-Element 'No completed rounds' $text)
+    }
+    Click 'Back to watch comparison'
+    Click 'Return to diagnostics overview'
+    Click "Reopen comparison SSH group Health watches $dot canceled-watch.json $([char]0x2192) ssh-group-health-watch.json"
+    $null = Wait-Until 'recent diagnostics reopens the watch pair in order' {
+        @(Get-NativeTextLabels | Where-Object { $_ -like "Before $dot *Canceled*canceled-watch.json" }).Count -eq 1
+    }
+    $openedPair = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)",
+        '--kind', 'group-health-watch', '--file', $watchArchive, '--compare-with', $wideWatch)
+    if ($openedPair.kind -cne 'group-health-watch' -or !$openedPair.comparison) {
+        throw 'The control pipe failed to open a watch comparison'
+    }
+    $null = Wait-Until 'the control pipe respects the supplied order and shows the mismatched policy' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'Showing 3 of 3 hosts') -and
+            ($labels -contains "Different baselines $dot Different limits") -and
+            (@($labels -like "Before $dot *Finished*ssh-group-health-watch.json").Count -eq 1)
+    }
+    Set-WatchComparisonOption 'Hosts with breaches only' $true
+    $null = Wait-Until 'the breach filter keeps the affected host' {
+        (Find-Element 'Showing 1 of 3 hosts' $text) -and
+            (Find-Element "Fleet South $dot $southEndpoint" $text)
+    }
+
+    Click "Inspect Before breach in round 2 for Fleet South $dot $southEndpoint"
+    $null = Wait-Until 'the breach opens the original Before watch' {
+        (Find-Element "Before watch $dot ssh-group-health-watch.json" $text) -and
+            (Find-Element "Policy result $dot Exceeded" $text)
+    }
+    Select-NativeComboItem 'Saved Health watch round' "Round 1 $dot Passed" -Close
+    $null = Wait-Until 'inspect an earlier round of the Before watch' {
+        Find-Element "Policy result $dot Passed" $text
+    }
+    Click 'Back to watch comparison'
+    $null = Wait-Until 'the comparison restores its breach filter after inspecting Before' {
+        Find-Element 'Showing 1 of 3 hosts' $text
+    }
+    Click "Inspect After breach in round 1 for Fleet South $dot $southEndpoint"
+    $null = Wait-Until 'the After breach puts South above the first roster host' {
+        $target = Find-Element "Fleet South $dot $southEndpoint" $text -Visible
+        $west = Find-Element "Fleet West $dot $($cliWest.endpoint)" $text -Visible
+        (Find-Element "After watch $dot full-roster-watch.json" $text) -and
+            $target -and $west -and ($target.Current.BoundingRectangle.Top -lt $west.Current.BoundingRectangle.Top)
+    }
+    Click 'Back to watch comparison'
+    $comparisonArchive = Join-Path $State 'ssh-group-health-watch-comparison.json'
+    Click "Save watch comparison$ellipsis"
+    $dialog = Wait-OwnedDialog 'Save SSH group Health watch comparison'
+    $null = Wait-Until 'save the self-contained watch comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-HealthSave 'SSH group Health watch comparison archive' $comparisonArchive
+    [IO.File]::Move($watchArchive, (Join-Path $State 'moved-watch.json'))
+    [IO.File]::Move($wideWatch, (Join-Path $State 'moved-full-roster-watch.json'))
+    Click 'Return to diagnostics overview'
+    Click "Open saved diagnostic$ellipsis"
+    $dialog = Wait-OwnedDialog 'Open saved diagnostic'
+    Enter-OpenDialogPath $dialog $comparisonArchive
+    $null = Wait-Until 'open the comparison archive from Diagnostics' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the archive restores both original watches and all host rows' {
+        $labels = @(Get-NativeTextLabels)
+        $selectedFile = @($labels | Where-Object {
+            $_ -like '*ssh-group-health-watch-comparison.json' -and [FixtureDialog]::SameFile($comparisonArchive, $_)
+        })
+        ($labels -contains 'SSH group Health watch comparison') -and
+            ($selectedFile.Count -eq 1) -and
+            ($labels -contains 'Showing 3 of 3 hosts') -and
+            (@($labels -like "Before $dot *Finished*ssh-group-health-watch.json").Count -eq 1) -and
+            (@($labels -like "After $dot *full-roster-watch.json").Count -eq 1)
+    }
+    $archiveReceipt = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)",
+        '--kind', 'group-health-watch-comparison', '--file', $comparisonArchive)
+    if ($archiveReceipt.kind -cne 'group-health-watch-comparison' -or !$archiveReceipt.comparison) {
+        throw 'The control pipe failed to open a standalone watch comparison archive'
+    }
+    Set-WatchComparisonOption 'Show peak increases' $true
+    $westPeak = "Inspect After 1 min load peak in round 1 for Fleet West $dot $($cliWest.endpoint)"
+    Click $westPeak -Scroll
+    $null = Wait-Until 'open the original round for the passing peak on West' {
+        (Find-Element "After watch $dot full-roster-watch.json" $text) -and
+            (Find-Element "Fleet West $dot $($cliWest.endpoint)" $text) -and
+            (Find-Element "Policy result $dot Passed" $text)
+    }
+    Click 'Back to watch comparison'
+    $null = Wait-Until 'Back restores the peak display' { Find-Element $westPeak $button }
+    Set-WatchComparisonOption 'Show peak increases' $false
+    Set-WatchComparisonOption 'Hosts with breaches only' $true
+    Click "Inspect After breach in round 1 for Fleet South $dot $southEndpoint" -Scroll
+    $null = Wait-Until 'inspect the archived original after both watch files move' {
+        (Find-Element "After watch $dot full-roster-watch.json" $text) -and
+            (Find-Element "Policy result $dot Exceeded" $text)
+    }
+    Click 'Back to watch comparison'
+    $comparisonMarkdown = Join-Path $State 'ssh-group-health-watch-comparison.md'
+    Click "Export comparison as Markdown$ellipsis"
+    $dialog = Wait-OwnedDialog 'Export SSH group Health watch comparison as Markdown'
+    $null = Wait-Until 'export Markdown from the archived pair' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-HealthSave 'SSH group Health watch comparison Markdown' $comparisonMarkdown
+    $markdownText = [IO.File]::ReadAllText($comparisonMarkdown)
+    if (!$markdownText.Contains('First breach in round 2') -or !$markdownText.Contains('Different baselines') -or
+        !$markdownText.Contains("After peak $dot 1 min load")) {
+        throw 'Markdown from the archived pair did not retain the breach, peaks, and baseline provenance'
     }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)`nWest Health trace: $((Get-Content -LiteralPath $trace) -join ' | ')`nSouth Health trace: $((Get-Content -LiteralPath $southTrace) -join ' | ')`nUI: $((Get-NativeTextLabels) -join ' | ')"

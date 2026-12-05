@@ -21,6 +21,8 @@ use std::{
     sync::Arc,
 };
 
+pub mod comparison;
+
 pub(in crate::ssh::health) const KIND: &str = "w11term-ssh-group-health-watch";
 pub(in crate::ssh::health) const MAX_BYTES: u64 = 128 * 1024 * 1024;
 const VERSION: u32 = 1;
@@ -43,6 +45,17 @@ pub enum Status {
     Finished,
     Canceled,
     Failed,
+}
+
+impl Status {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::InProgress => "Captured while running",
+            Self::Finished => "Finished",
+            Self::Canceled => "Canceled",
+            Self::Failed => "Collection stopped",
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]

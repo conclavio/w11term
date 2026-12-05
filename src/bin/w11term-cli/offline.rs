@@ -253,6 +253,10 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             health::COMPARE_GROUP_CHECKS_HELP,
             health::compare_group_checks,
         ),
+        health::COMPARE_GROUP_WATCHES_VERB => (
+            health::COMPARE_GROUP_WATCHES_HELP,
+            health::compare_group_watches,
+        ),
         health::watch_evidence::SUMMARY_VERB => (
             health::watch_evidence::SUMMARY_HELP,
             health::watch_evidence::summarize,
@@ -260,6 +264,10 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         health::watch_evidence::EXTRACT_VERB => (
             health::watch_evidence::EXTRACT_HELP,
             health::watch_evidence::extract,
+        ),
+        health::watch_evidence::EXTRACT_ARCHIVE_VERB => (
+            health::watch_evidence::EXTRACT_ARCHIVE_HELP,
+            health::watch_evidence::extract_archive,
         ),
         health::COMPARE_HISTORY_VERB => (health::COMPARE_HISTORY_HELP, health::compare_histories),
         health::process_memory::VERB => (

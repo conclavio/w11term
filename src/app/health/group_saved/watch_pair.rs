@@ -1,0 +1,289 @@
+use super::{Action as GroupAction, WatchComparison, *};
+use std::io;
+use w11term::ssh::health::group::watch::evidence::comparison::ArchiveSide;
+
+mod inspect;
+pub use inspect::Action as InspectAction;
+use inspect::Inspection;
+
+pub enum Source {
+    Pair([PathBuf; 2]),
+    Archive(PathBuf),
+}
+
+impl Source {
+    pub(super) fn open(&self) -> anyhow::Result<WatchComparison> {
+        match self {
+            Self::Pair([before, after]) => WatchComparison::open(before, after),
+            Self::Archive(file) => WatchComparison::open_archive(file),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Export {
+    Archive,
+    Markdown,
+}
+
+pub struct WatchPair {
+    comparison: Arc<WatchComparison>,
+    rows: Arc<[usize]>,
+    breaches_only: bool,
+    show_peaks: bool,
+    inspection: Inspection,
+}
+
+impl WatchPair {
+    pub(super) fn new(comparison: WatchComparison) -> Self {
+        let rows = (0..comparison.hosts().len()).collect();
+        Self {
+            comparison: Arc::new(comparison),
+            rows,
+            breaches_only: false,
+            show_peaks: false,
+            inspection: Inspection::default(),
+        }
+    }
+
+    pub(super) fn breaches_only(&mut self, enabled: bool) {
+        if enabled == self.breaches_only {
+            return;
+        }
+        self.breaches_only = enabled;
+        self.rows = self
+            .comparison
+            .hosts()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, host)| (!enabled || host.breached()).then_some(index))
+            .collect();
+    }
+
+    pub(super) fn show_peaks(&mut self, enabled: bool) {
+        self.show_peaks = enabled;
+    }
+
+    pub(super) fn comparison(&self) -> Arc<WatchComparison> {
+        self.comparison.clone()
+    }
+
+    pub(super) fn inspected_watch(&mut self, visit: &Arc<()>) -> Option<&mut Watch> {
+        self.inspection.watch_mut(visit)
+    }
+
+    pub(super) fn inspect(
+        &mut self,
+        action: InspectAction,
+        visit: &Arc<()>,
+        ctx: &ComponentContext<TerminalApp>,
+    ) {
+        self.inspection.update(action, visit, &self.comparison, ctx);
+    }
+
+    pub(super) fn inspection_view(
+        &self,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<(View, Callback<()>)> {
+        self.inspection.view(&self.comparison, ctx)
+    }
+
+    pub(super) fn actions(
+        &self,
+        visit: &Arc<()>,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let archive = visit.clone();
+        let markdown = visit.clone();
+        StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .children((
+                super::super::saved::comparison_button(
+                    "Export comparison as Markdown…",
+                    "\u{e72d}",
+                    export_idle,
+                    ctx.callback(move |_| {
+                        Message::Health(super::super::Action::GroupSaved(GroupAction::WatchExport(
+                            markdown.clone(),
+                            Export::Markdown,
+                        )))
+                    }),
+                ),
+                if self.comparison.can_save_archive() {
+                    super::super::saved::comparison_button(
+                        "Save watch comparison…",
+                        "\u{e74e}",
+                        export_idle,
+                        ctx.callback(move |_| {
+                            Message::Health(super::super::Action::GroupSaved(
+                                GroupAction::WatchExport(archive.clone(), Export::Archive),
+                            ))
+                        }),
+                    )
+                } else {
+                    View::empty()
+                },
+            ))
+    }
+
+    pub(super) fn view(
+        &self,
+        source: &Source,
+        visit: &Arc<()>,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let [before, after] = self.comparison.captions();
+        let [before_time, after_time] = self.comparison.timing_captions();
+        let [before_file, after_file] = self.comparison.source_labels().map(safe_text);
+        let archive = match source {
+            Source::Pair(_) => View::empty(),
+            Source::Archive(path) => caption(&safe_text(&path.to_string_lossy())).into(),
+        };
+        let policy = self
+            .comparison
+            .policy_captions()
+            .into_iter()
+            .enumerate()
+            .map(|(index, line)| KeyedView::new(index, caption(&line)));
+        let enabled = self.inspection.can_open();
+        let sender = ctx.sender();
+        let sides = [ArchiveSide::Before, ArchiveSide::After];
+        let watch_buttons = sides.map(|side| inspect::button(side, None, visit, enabled, &sender));
+        let visit = visit.clone();
+        let inspect_visit = visit.clone();
+        let peaks_visit = visit.clone();
+        let show_peaks = self.show_peaks;
+        let comparison = Arc::clone(&self.comparison);
+        let rows = Arc::clone(&self.rows);
+        let keys = Arc::clone(&self.rows);
+        StackPanel::new().spacing(8.0).children((
+            archive,
+            caption(&format!("{before} · {before_file}")),
+            caption(&before_time),
+            caption(&format!("{after} · {after_file}")),
+            caption(&after_time),
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .children(watch_buttons),
+            StackPanel::new().spacing(4.0).keyed_children(policy),
+            Grid::new()
+                .columns([GridLength::Star(1.0), GridLength::Star(1.0)])
+                .column_spacing(8.0)
+                .children((
+                    CheckBox::new()
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .automation_name("Hosts with breaches only")
+                        .is_checked(self.breaches_only)
+                        .on_is_checked_changed(ctx.callback(move |enabled| {
+                            Message::Health(super::super::Action::GroupSaved(
+                                GroupAction::WatchBreachesOnly(visit.clone(), enabled),
+                            ))
+                        }))
+                        .content(caption("Hosts with breaches only")),
+                    CheckBox::new()
+                        .grid_column(1)
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .automation_name("Show peak increases")
+                        .is_checked(show_peaks)
+                        .on_is_checked_changed(ctx.callback(move |enabled| {
+                            Message::Health(super::super::Action::GroupSaved(
+                                GroupAction::WatchShowPeaks(peaks_visit.clone(), enabled),
+                            ))
+                        }))
+                        .content(caption("Show peak increases")),
+                )),
+            caption(&format!(
+                "Showing {} of {} hosts",
+                self.rows.len(),
+                self.comparison.hosts().len()
+            )),
+            ItemsRepeater::new().virtual_source(VirtualSource::new(
+                u64::from(self.breaches_only) | (u64::from(show_peaks) << 1),
+                rows.len(),
+                move |index| keys[index],
+                move |index| {
+                    let host = &comparison.hosts()[rows[index]];
+                    let [before, after] = host.captions();
+                    let title = host.title();
+                    let buttons = host.breached().then(|| {
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(6.0)
+                            .children(sides.map(|side| {
+                                host.breach_location(side)
+                                    .map_or_else(View::empty, |target| {
+                                        inspect::button(
+                                            side,
+                                            Some((target, &title)),
+                                            &inspect_visit,
+                                            enabled,
+                                            &sender,
+                                        )
+                                    })
+                            }))
+                    });
+                    let peaks = if show_peaks {
+                        StackPanel::new().spacing(2.0).keyed_children(
+                            sides
+                                .into_iter()
+                                .flat_map(|side| {
+                                    host.peak_lines(side).map(move |line| (side, line))
+                                })
+                                .enumerate()
+                                .map(|(key, (side, line))| {
+                                    KeyedView::new(
+                                        key,
+                                        inspect::peak_button(
+                                            side,
+                                            line,
+                                            &title,
+                                            &inspect_visit,
+                                            enabled,
+                                            &sender,
+                                        ),
+                                    )
+                                }),
+                        )
+                    } else {
+                        View::empty()
+                    };
+                    StackPanel::new()
+                        .margin(Thickness::new(0.0, 0.0, 0.0, 12.0))
+                        .spacing(4.0)
+                        .children((
+                            caption(&title),
+                            caption(&before),
+                            caption(&after),
+                            buttons.unwrap_or_else(View::empty),
+                            peaks,
+                        ))
+                },
+            )),
+        ))
+    }
+}
+
+pub(super) fn export(
+    comparison: Arc<WatchComparison>,
+    format: Export,
+    app: &mut TerminalApp,
+    ctx: &ComponentContext<TerminalApp>,
+) {
+    let subject = match format {
+        Export::Archive if comparison.can_save_archive() => {
+            text_export::Subject::SshGroupHealthWatchComparisonArchive
+        }
+        Export::Archive => return,
+        Export::Markdown => text_export::Subject::SshGroupHealthWatchComparisonMarkdown,
+    };
+    app.begin_text_export(
+        subject,
+        move |file| match format {
+            Export::Archive => comparison.write_archive(file).map_err(io::Error::other),
+            Export::Markdown => comparison.write_markdown(file),
+        },
+        ctx,
+    );
+}

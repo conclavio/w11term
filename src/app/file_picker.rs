@@ -120,6 +120,8 @@ pub(super) enum Purpose {
     SshGroupHealth,
     SshGroupHealthCheck,
     SshGroupHealthWatch,
+    SshGroupHealthWatchComparisonArchive,
+    SshGroupHealthWatchComparisonMarkdown,
     SaveSshGroupHealthPolicy,
     SshProcessHandles(String),
     SshProcessMemory(String),
@@ -603,9 +605,16 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             }),
                         ),
                         Kind::GroupHealthWatch => (
-                            w!("Choose SSH group Health watch evidence"),
+                            w!("Choose after SSH group Health watch"),
                             Some(COMDLG_FILTERSPEC {
                                 pszName: w!("SSH group Health watch evidence"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
+                        Kind::GroupHealthWatchComparison => (
+                            w!("Open SSH group Health watch comparison"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("SSH group Health watch comparison archives"),
                                 pszSpec: w!("*.json"),
                             }),
                         ),
@@ -1647,6 +1656,8 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshGroupHealth
             | Purpose::SshGroupHealthCheck
             | Purpose::SshGroupHealthWatch
+            | Purpose::SshGroupHealthWatchComparisonArchive
+            | Purpose::SshGroupHealthWatchComparisonMarkdown
             | Purpose::SaveSshGroupHealthPolicy
             | Purpose::SshProcessHandles(_)
             | Purpose::SshProcessMemory(_)
@@ -1792,6 +1803,16 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         w!("Save SSH group Health watch"),
                         "ssh-group-health-watch.json",
                         w!("json"),
+                    ),
+                    Purpose::SshGroupHealthWatchComparisonArchive => (
+                        w!("Save SSH group Health watch comparison"),
+                        "ssh-group-health-watch-comparison.json",
+                        w!("json"),
+                    ),
+                    Purpose::SshGroupHealthWatchComparisonMarkdown => (
+                        w!("Export SSH group Health watch comparison as Markdown"),
+                        "ssh-group-health-watch-comparison.md",
+                        w!("md"),
                     ),
                     Purpose::SaveSshGroupHealthPolicy => (
                         w!("Save SSH group Health policy"),
@@ -1963,6 +1984,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         | Purpose::SshHealthComparison
                         | Purpose::SshHealthIntervalComparison
                         | Purpose::SshHealthHistoryComparisonMarkdown
+                        | Purpose::SshGroupHealthWatchComparisonMarkdown
                         | Purpose::SshProcessMemoryHistoryComparisonMarkdown
                         | Purpose::SshLogTimelineMarkdown
                         | Purpose::SshLogSourceComparisonMarkdown

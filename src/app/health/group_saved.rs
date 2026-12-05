@@ -5,7 +5,7 @@ use w11term::{
     ssh::health::group::{
         comparison::{Comparison, SavedCheck, VerdictComparison},
         report::Report,
-        watch::evidence::Evidence,
+        watch::evidence::{Evidence, comparison::Comparison as WatchComparison},
     },
 };
 
@@ -15,12 +15,17 @@ mod verdict_pair;
 use verdict_pair::VerdictPair;
 mod watch;
 use watch::Watch;
+mod watch_pair;
+use watch_pair::{
+    Export as WatchExport, InspectAction as WatchInspect, Source as WatchSource, WatchPair,
+};
 
 const REPORT_TITLE: &str = "Saved SSH group Health report";
 const COMPARISON_TITLE: &str = "SSH group Health comparison";
 const CHECK_TITLE: &str = "Saved SSH group Health check report";
 const CHECK_PAIR_TITLE: &str = "SSH group Health verdict comparison";
 const WATCH_TITLE: &str = "Saved SSH group Health watch";
+const WATCH_PAIR_TITLE: &str = "SSH group Health watch comparison";
 
 enum Input {
     Report(PathBuf),
@@ -28,6 +33,7 @@ enum Input {
     Check(PathBuf),
     CheckPair([PathBuf; 2]),
     Watch(PathBuf),
+    WatchPair(WatchSource),
 }
 
 #[derive(Clone, Copy)]
@@ -37,6 +43,7 @@ pub(super) enum Screen {
     Check,
     CheckPair,
     Watch,
+    WatchPair,
 }
 
 pub enum Loaded {
@@ -60,6 +67,10 @@ pub enum Loaded {
         path: PathBuf,
         watch: Box<Watch>,
     },
+    WatchPair {
+        source: WatchSource,
+        pair: WatchPair,
+    },
 }
 
 pub enum Action {
@@ -67,6 +78,10 @@ pub enum Action {
     Filter(Arc<()>, usize),
     ChangesOnly(Arc<()>, bool),
     WatchRound(Arc<()>, usize),
+    WatchBreachesOnly(Arc<()>, bool),
+    WatchShowPeaks(Arc<()>, bool),
+    WatchExport(Arc<()>, WatchExport),
+    WatchInspect(WatchInspect),
 }
 
 pub(super) enum State {
@@ -83,6 +98,7 @@ impl Input {
             Self::Check(_) => Screen::Check,
             Self::CheckPair(_) => Screen::CheckPair,
             Self::Watch(_) => Screen::Watch,
+            Self::WatchPair(_) => Screen::WatchPair,
         }
     }
 
@@ -109,6 +125,10 @@ impl Input {
                 let watch = Box::new(Watch::new(Evidence::load(&path)?));
                 Ok(Loaded::Watch { path, watch })
             }
+            Self::WatchPair(source) => {
+                let pair = WatchPair::new(source.open()?);
+                Ok(Loaded::WatchPair { source, pair })
+            }
         }
     }
 }
@@ -130,6 +150,7 @@ impl State {
                 Loaded::Check { .. } => Screen::Check,
                 Loaded::CheckPair { .. } => Screen::CheckPair,
                 Loaded::Watch { .. } => Screen::Watch,
+                Loaded::WatchPair { .. } => Screen::WatchPair,
             },
         };
         match screen {
@@ -138,10 +159,14 @@ impl State {
             Screen::Check => CHECK_TITLE,
             Screen::CheckPair => CHECK_PAIR_TITLE,
             Screen::Watch => WATCH_TITLE,
+            Screen::WatchPair => WATCH_PAIR_TITLE,
         }
     }
 
     pub(super) fn view(&self, export_busy: bool, ctx: &ViewContext<TerminalApp>) -> View {
+        let mut actions = None;
+        let mut back = None;
+        let mut body_key = "body";
         let body = match self {
             Self::Loading { .. } => caption("Opening saved SSH group Health data…").into(),
             Self::Failed { error, .. } => caption(&safe_text(error)).into(),
@@ -179,24 +204,37 @@ impl State {
                     verdict.view(visit, ctx),
                 )),
                 Loaded::CheckPair { paths, pair } => pair.view(paths, visit, ctx),
-                Loaded::Watch { path, watch } => watch.view(path, visit, ctx),
+                Loaded::Watch { path, watch } => watch.view(&path.to_string_lossy(), visit, ctx),
+                Loaded::WatchPair { source, pair } => {
+                    if let Some((inspection, go_back)) = pair.inspection_view(ctx) {
+                        body_key = "watch-inspection";
+                        back = Some(("Back to watch comparison", go_back));
+                        inspection
+                    } else {
+                        actions = Some(pair.actions(visit, !export_busy, ctx));
+                        pair.view(source, visit, ctx)
+                    }
+                }
             },
         };
         Grid::new()
             .margin(12.0)
             .row_spacing(12.0)
             .rows([GridLength::Auto, GridLength::STAR])
-            .children((
-                diagnostics::header_with_action(
-                    self.title(),
-                    "Close saved SSH group Health",
-                    ctx.callback(|_| Message::Health(super::Action::Close)),
-                    None,
-                    None,
-                    ctx,
+            .keyed_children([
+                KeyedView::new(
+                    "header",
+                    diagnostics::header_with_action(
+                        self.title(),
+                        "Close saved SSH group Health",
+                        ctx.callback(|_| Message::Health(super::Action::Close)),
+                        actions,
+                        back,
+                        ctx,
+                    ),
                 ),
-                ScrollViewer::new().grid_row(1).content(body),
-            ))
+                KeyedView::new(body_key, ScrollViewer::new().grid_row(1).content(body)),
+            ])
     }
 }
 
@@ -249,6 +287,26 @@ impl TerminalApp {
         self.begin_saved_group_health(Input::Watch(path), ctx);
     }
 
+    pub(in crate::app) fn compare_saved_group_health_watches(
+        &mut self,
+        paths: [PathBuf; 2],
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        if self.health.snapshot_ticket().is_some() {
+            return false;
+        }
+        self.begin_saved_group_health(Input::WatchPair(WatchSource::Pair(paths)), ctx);
+        true
+    }
+
+    pub(in crate::app) fn open_saved_group_health_watch_comparison(
+        &mut self,
+        path: PathBuf,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.begin_saved_group_health(Input::WatchPair(WatchSource::Archive(path)), ctx);
+    }
+
     fn begin_saved_group_health(&mut self, input: Input, ctx: &ComponentContext<Self>) {
         self.close_health();
         self.command_reference.close();
@@ -283,15 +341,15 @@ impl TerminalApp {
         let (ticket, result) = match action {
             Action::Loaded(ticket, result) => (ticket, result),
             Action::Filter(expected, index) => {
-                if let Some(ViewState::GroupHealth(State::Ready { visit, loaded })) =
-                    &mut self.health.saved
+                if let Some(watch) = self.saved_watch_mut(&expected) {
+                    watch.filter(index);
+                } else if let Some(ViewState::GroupHealth(State::Ready {
+                    visit,
+                    loaded: Loaded::Check { verdict, .. },
+                })) = &mut self.health.saved
                     && Arc::ptr_eq(visit, &expected)
                 {
-                    match loaded {
-                        Loaded::Check { verdict, .. } => verdict.filter(index),
-                        Loaded::Watch { watch, .. } => watch.filter(index),
-                        _ => {}
-                    }
+                    verdict.filter(index);
                 }
                 return;
             }
@@ -307,13 +365,52 @@ impl TerminalApp {
                 return;
             }
             Action::WatchRound(expected, index) => {
+                if let Some(watch) = self.saved_watch_mut(&expected) {
+                    watch.select(index);
+                }
+                return;
+            }
+            Action::WatchBreachesOnly(expected, enabled) => {
                 if let Some(ViewState::GroupHealth(State::Ready {
                     visit,
-                    loaded: Loaded::Watch { watch, .. },
+                    loaded: Loaded::WatchPair { pair, .. },
                 })) = &mut self.health.saved
                     && Arc::ptr_eq(visit, &expected)
                 {
-                    watch.select(index);
+                    pair.breaches_only(enabled);
+                }
+                return;
+            }
+            Action::WatchShowPeaks(expected, enabled) => {
+                if let Some(ViewState::GroupHealth(State::Ready {
+                    visit,
+                    loaded: Loaded::WatchPair { pair, .. },
+                })) = &mut self.health.saved
+                    && Arc::ptr_eq(visit, &expected)
+                {
+                    pair.show_peaks(enabled);
+                }
+                return;
+            }
+            Action::WatchExport(expected, format) => {
+                if let Some(ViewState::GroupHealth(State::Ready {
+                    visit,
+                    loaded: Loaded::WatchPair { pair, .. },
+                })) = &self.health.saved
+                    && Arc::ptr_eq(visit, &expected)
+                {
+                    let comparison = pair.comparison();
+                    watch_pair::export(comparison, format, self, ctx);
+                }
+                return;
+            }
+            Action::WatchInspect(action) => {
+                if let Some(ViewState::GroupHealth(State::Ready {
+                    visit,
+                    loaded: Loaded::WatchPair { pair, .. },
+                })) = &mut self.health.saved
+                {
+                    pair.inspect(action, visit, ctx);
                 }
                 return;
             }
@@ -337,17 +434,8 @@ impl TerminalApp {
                     Loaded::Report { path, .. } => {
                         self.remember_diagnostic(kind, [path.clone()], ctx)
                     }
-                    Loaded::Comparison {
-                        paths: [before, after],
-                        ..
-                    } => {
-                        self.remember_diagnostic(kind, [before.clone()], ctx);
-                        self.remember_diagnostic(kind, [after.clone()], ctx);
-                        self.remember_diagnostic_comparison(
-                            kind,
-                            [vec![before.clone()], vec![after.clone()]],
-                            ctx,
-                        );
+                    Loaded::Comparison { paths, .. } => {
+                        self.remember_group_health_pair(kind, paths, ctx)
                     }
                     Loaded::Check { path, .. } => {
                         self.remember_diagnostic(Kind::GroupHealthCheck, [path.clone()], ctx);
@@ -355,19 +443,21 @@ impl TerminalApp {
                     Loaded::Watch { path, .. } => {
                         self.remember_diagnostic(Kind::GroupHealthWatch, [path.clone()], ctx);
                     }
-                    Loaded::CheckPair {
-                        paths: [before, after],
+                    Loaded::WatchPair {
+                        source: WatchSource::Archive(path),
                         ..
-                    } => {
-                        let kind = Kind::GroupHealthCheck;
-                        self.remember_diagnostic(kind, [before.clone()], ctx);
-                        self.remember_diagnostic(kind, [after.clone()], ctx);
-                        self.remember_diagnostic_comparison(
-                            kind,
-                            [vec![before.clone()], vec![after.clone()]],
-                            ctx,
-                        );
+                    } => self.remember_diagnostic(
+                        Kind::GroupHealthWatchComparison,
+                        [path.clone()],
+                        ctx,
+                    ),
+                    Loaded::CheckPair { paths, .. } => {
+                        self.remember_group_health_pair(Kind::GroupHealthCheck, paths, ctx)
                     }
+                    Loaded::WatchPair {
+                        source: WatchSource::Pair(paths),
+                        ..
+                    } => self.remember_group_health_pair(Kind::GroupHealthWatch, paths, ctx),
                 }
                 State::Ready {
                     visit: ticket,
@@ -381,6 +471,29 @@ impl TerminalApp {
             Err(error) => State::Failed { error, screen },
         };
         self.health.saved = Some(ViewState::GroupHealth(next));
+    }
+
+    fn saved_watch_mut(&mut self, expected: &Arc<()>) -> Option<&mut Watch> {
+        let Some(ViewState::GroupHealth(State::Ready { visit, loaded })) = &mut self.health.saved
+        else {
+            return None;
+        };
+        match loaded {
+            Loaded::Watch { watch, .. } if Arc::ptr_eq(visit, expected) => Some(watch),
+            Loaded::WatchPair { pair, .. } => pair.inspected_watch(expected),
+            _ => None,
+        }
+    }
+
+    fn remember_group_health_pair(
+        &mut self,
+        kind: Kind,
+        [before, after]: &[PathBuf; 2],
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.remember_diagnostic(kind, [before.clone()], ctx);
+        self.remember_diagnostic(kind, [after.clone()], ctx);
+        self.remember_diagnostic_comparison(kind, [vec![before.clone()], vec![after.clone()]], ctx);
     }
 
     pub(super) fn saved_group_health_comparison_mut(
@@ -399,7 +512,8 @@ impl TerminalApp {
             Loaded::Report { .. }
             | Loaded::Check { .. }
             | Loaded::CheckPair { .. }
-            | Loaded::Watch { .. } => None,
+            | Loaded::Watch { .. }
+            | Loaded::WatchPair { .. } => None,
         }
     }
 }

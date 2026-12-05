@@ -14,6 +14,7 @@ use std::{
 };
 
 mod gate;
+pub(in crate::ssh::health::group) use gate::Checks;
 pub use gate::{
     BaselineMatch, CheckReport, Limits, SavedCheck, SavedHostReview, VerdictChange,
     VerdictComparison,

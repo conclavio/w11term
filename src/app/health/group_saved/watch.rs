@@ -1,6 +1,6 @@
 use super::{Action, Evidence, Verdict, *};
-use std::path::Path;
-use w11term::ssh::health::group::watch::evidence::Status;
+use anyhow::{Context, ensure};
+use w11term::ssh::health::group::watch::evidence::comparison::HostRound;
 
 pub struct Watch {
     evidence: Evidence,
@@ -16,6 +16,23 @@ impl Watch {
             )
         });
         Self { evidence, selected }
+    }
+
+    pub(super) fn at_host_round(evidence: Evidence, target: HostRound) -> anyhow::Result<Self> {
+        let report = evidence
+            .rounds
+            .get(target.round_index)
+            .context("The original watch is missing the requested round")?;
+        ensure!(
+            target.host_index < report.hosts().len(),
+            "The original watch round is missing the requested host"
+        );
+        let mut verdict = Verdict::from_shared(Arc::clone(report));
+        verdict.show_host_first(target.host_index);
+        Ok(Self {
+            evidence,
+            selected: Some((target.round_index, verdict)),
+        })
     }
 
     pub(super) fn select(&mut self, index: usize) {
@@ -37,17 +54,12 @@ impl Watch {
 
     pub(super) fn view(
         &self,
-        path: &Path,
+        source: &str,
         visit: &Arc<()>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let summary = &self.evidence.summary;
-        let state = match summary.status {
-            Status::InProgress => "Captured while running",
-            Status::Finished => "Finished",
-            Status::Canceled => "Canceled",
-            Status::Failed => "Collection stopped",
-        };
+        let state = summary.status.label();
         let round = match &self.selected {
             None => StackPanel::new().spacing(8.0).children((
                 caption(&summary.baseline_caption()),
@@ -78,7 +90,7 @@ impl Watch {
             }
         };
         StackPanel::new().spacing(8.0).children((
-            caption(&safe_text(&path.to_string_lossy())),
+            caption(&safe_text(source)),
             caption(&safe_text(&summary.group)),
             caption(&format!("Policy · {}", safe_text(&summary.policy))),
             caption(&format!(

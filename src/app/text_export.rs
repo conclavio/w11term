@@ -132,6 +132,8 @@ pub enum Subject {
     SshGroupHealth,
     SshGroupHealthCheck,
     SshGroupHealthWatch,
+    SshGroupHealthWatchComparisonArchive,
+    SshGroupHealthWatchComparisonMarkdown,
     SshProcessMemory(u32),
     SshProcessMemoryHistory(u32),
     SshProcessMemoryHistoryComparison,
@@ -222,6 +224,12 @@ impl Subject {
             Self::SshGroupHealth => "SSH group Health report".into(),
             Self::SshGroupHealthCheck => "SSH group Health check report".into(),
             Self::SshGroupHealthWatch => "SSH group Health watch".into(),
+            Self::SshGroupHealthWatchComparisonArchive => {
+                "SSH group Health watch comparison archive".into()
+            }
+            Self::SshGroupHealthWatchComparisonMarkdown => {
+                "SSH group Health watch comparison Markdown".into()
+            }
             Self::SshProcessMemory(_) => "SSH process memory report".into(),
             Self::SshProcessMemoryHistory(_) => "SSH process memory history".into(),
             Self::SshProcessMemoryHistoryComparison => {
@@ -358,6 +366,12 @@ impl Subject {
             Self::SshGroupHealth => file_picker::Purpose::SshGroupHealth,
             Self::SshGroupHealthCheck => file_picker::Purpose::SshGroupHealthCheck,
             Self::SshGroupHealthWatch => file_picker::Purpose::SshGroupHealthWatch,
+            Self::SshGroupHealthWatchComparisonArchive => {
+                file_picker::Purpose::SshGroupHealthWatchComparisonArchive
+            }
+            Self::SshGroupHealthWatchComparisonMarkdown => {
+                file_picker::Purpose::SshGroupHealthWatchComparisonMarkdown
+            }
             Self::SshProcessMemory(pid) => {
                 file_picker::Purpose::SshProcessMemory(format!("ssh-process-memory-{pid}.json"))
             }
@@ -575,6 +589,9 @@ impl TerminalApp {
                     Subject::SshGroupHealth => Some(Kind::GroupHealthReport),
                     Subject::SshGroupHealthCheck => Some(Kind::GroupHealthCheck),
                     Subject::SshGroupHealthWatch => Some(Kind::GroupHealthWatch),
+                    Subject::SshGroupHealthWatchComparisonArchive => {
+                        Some(Kind::GroupHealthWatchComparison)
+                    }
                     Subject::SshProcessMemory(_) => Some(Kind::HealthProcessMemory),
                     Subject::SshProcessMemoryHistory(_) => Some(Kind::HealthProcessMemoryHistory),
                     Subject::SshProcessMemoryHistoryComparison => {
