@@ -11,7 +11,7 @@ pub use policy::Action as PolicyAction;
 pub enum Source {
     Pair([PathBuf; 2]),
     Archive(PathBuf),
-    Documents([Arc<WatchDocument>; 2]),
+    Documents([Arc<WatchDocument>; 2], Option<NamedPolicy>),
 }
 
 impl Source {
@@ -19,7 +19,9 @@ impl Source {
         match self {
             Self::Pair([before, after]) => WatchComparison::open(before, after),
             Self::Archive(file) => WatchComparison::open_archive(file),
-            Self::Documents(documents) => WatchComparison::from_documents(documents.clone()),
+            Self::Documents(documents, policy) => {
+                WatchComparison::from_documents_with_policy(documents.clone(), policy.clone())
+            }
         }
     }
 }
@@ -93,13 +95,18 @@ impl WatchPair {
         &mut self,
         action: InspectAction,
         visit: &Arc<()>,
+        export_idle: bool,
         ctx: &ComponentContext<TerminalApp>,
-    ) {
-        if self.policy.waiting.is_some() && matches!(action, InspectAction::Open(..)) {
-            return;
+    ) -> Option<Arc<()>> {
+        if let InspectAction::Open(_, side, target) = &action
+            && (self.policy.waiting.is_some()
+                || (matches!(target, inspect::Target::Repeat)
+                    && (!export_idle || !self.active_comparison().has_embedded_baseline(*side))))
+        {
+            return None;
         }
         let comparison = self.comparison();
-        self.inspection.update(action, visit, &comparison, ctx);
+        self.inspection.update(action, visit, &comparison, ctx)
     }
 
     pub(super) fn inspection_view(
@@ -161,6 +168,7 @@ impl WatchPair {
         &self,
         source: &Source,
         visit: &Arc<()>,
+        export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let comparison = self.comparison();
@@ -168,7 +176,7 @@ impl WatchPair {
         let [before_time, after_time] = comparison.timing_captions();
         let [before_file, after_file] = comparison.source_labels().map(safe_text);
         let archive = match source {
-            Source::Pair(_) | Source::Documents(_) => View::empty(),
+            Source::Pair(_) | Source::Documents(..) => View::empty(),
             Source::Archive(path) => caption(&safe_text(&path.to_string_lossy())).into(),
         };
         let policy = comparison
@@ -179,7 +187,9 @@ impl WatchPair {
         let enabled = self.inspection.can_open() && self.policy.waiting.is_none();
         let sender = ctx.sender();
         let sides = [ArchiveSide::Before, ArchiveSide::After];
-        let watch_buttons = sides.map(|side| inspect::button(side, None, visit, enabled, &sender));
+        let [before_button, after_button] =
+            sides.map(|side| inspect::button(side, None, visit, enabled, &sender));
+        let repeat = inspect::repeat_menu(&comparison, visit, enabled && export_idle, &sender);
         let visit = visit.clone();
         let inspect_visit = visit.clone();
         let peaks_visit = visit.clone();
@@ -195,7 +205,7 @@ impl WatchPair {
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
                 .spacing(6.0)
-                .children(watch_buttons),
+                .children((before_button, after_button, repeat)),
             StackPanel::new().spacing(4.0).keyed_children(policy),
             self.policy.status(),
             caption(&comparison.repeat_gate().caption()),

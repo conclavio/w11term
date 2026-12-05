@@ -564,6 +564,64 @@ try {
         ($labels -contains "Repeat gate $dot Passed") -and
             ($labels -notcontains "Shared policy $dot comparison-policy.json $dot 1 min load 0.010")
     }
+    Invoke-NativeMenuAction 'Repeat watch' "Repeat Before watch$ellipsis"
+    $null = Wait-Until 'the Before repeat review uses its recorded policy' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'Review repeated watch') -and
+            ($labels -contains "Before watch $dot moved-retained-watch.json") -and
+            ($labels -contains "Policy $dot Fixture load policy") -and
+            ($labels -contains "Limits $dot 1 min load 0.125")
+    }
+    Invoke-RolloutButton "Open new watch group$ellipsis"
+    $null = Wait-Until 'the Before repeat can review profiles for its archived roster' {
+        @(Get-NativeTextLabels) -contains 'Review local SSH profiles for 2 watch hosts.'
+    }
+    Invoke-RolloutButton 'Back to repeat review' -Scroll
+    Invoke-RolloutButton 'Close watch review'
+    $null = Wait-Until 'closing the repeat review preserves the recorded comparison' {
+        @(Get-NativeTextLabels) -contains "Repeat gate $dot Passed"
+    }
+    $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch-comparison','--file',$sharedArchive)
+    $null = Wait-Until 'reopen the shared comparison for a repeat' {
+        @(Get-NativeTextLabels) -contains "Shared policy $dot comparison-policy.json $dot 1 min load 0.010"
+    }
+    Invoke-NativeMenuAction 'Repeat watch' "Repeat After watch$ellipsis"
+    $null = Wait-Until 'the After repeat review uses the active shared policy' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "After watch $dot Repeated watch") -and
+            ($labels -contains "Policy $dot comparison-policy.json") -and
+            ($labels -contains "Limits $dot 1 min load 0.010") -and
+            ($labels -contains "2 rounds $dot 12 s between rounds $dot 8 s round timeout")
+    }
+    [IO.File]::Move($sharedArchive, (Join-Path $State 'moved-shared-policy-comparison.json'))
+    Invoke-RolloutButton 'Start repeated watch'
+    $null = Wait-Until 'the comparison repeat runs under the shared limits' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "Watch finished $dot 1 of 2 rounds $dot Exceeded") -and
+            ($labels -contains "Policy $dot comparison-policy.json")
+    }
+    Invoke-RolloutButton "Compare with original$ellipsis"
+    $null = Wait-Until 'the new comparison keeps the shared policy and the selected source' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "Shared policy $dot comparison-policy.json $dot 1 min load 0.010") -and
+            ($labels -contains "Repeat gate $dot Exceeded") -and
+            (@($labels -like "Before $dot *2 of 2 rounds $dot Repeated watch").Count -eq 1)
+    }
+    [IO.File]::Move($comparisonArchive, (Join-Path $State 'recorded-policy-comparison.json'))
+    Invoke-RolloutButton "Save watch comparison$ellipsis"
+    $dialog = Wait-OwnedDialog 'Save SSH group Health watch comparison'
+    $null = Wait-Until 'save the new shared policy comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the new shared policy comparison is written' { [IO.File]::Exists($comparisonArchive) }
+    $savedDirect = [IO.File]::ReadAllText($comparisonArchive) | ConvertFrom-Json
+    $directBefore = Join-Path $State 'direct-comparison-before.json'
+    $null = & $Cli extract-ssh-group-health-watch $comparisonArchive --side before --output-file $directBefore
+    if ($LASTEXITCODE -ne 0 -or $savedDirect.schema_version -ne 2 -or
+        $savedDirect.shared_policy.name -cne 'comparison-policy.json' -or
+        [IO.File]::ReadAllText($directBefore) -cne [IO.File]::ReadAllText($selectedOriginal)) {
+        throw 'The saved comparison lost the shared policy or changed the selected After evidence'
+    }
+    Invoke-RolloutButton 'Back to repeated watch'
+    Invoke-RolloutButton 'Back to host group'
 
     $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch','--file',$nativeArchive)
     Invoke-RolloutButton "Check with another policy$ellipsis"
@@ -771,7 +829,9 @@ try {
         throw 'The fresh-group comparison did not preserve the selected Before watch when the archive moved'
     }
 } catch {
-    throw "$_ at $($_.ScriptStackTrace)"
+    $problem = $_
+    $labels = try { (@(Get-NativeTextLabels) | Select-Object -First 40) -join ' | ' } catch { '' }
+    throw "$problem at $($problem.ScriptStackTrace). Visible labels: $labels"
 } finally {
     if ($gate -and [IO.File]::Exists($gate)) { [IO.File]::Delete($gate) }
     if ($cliRepeat) { Close-FixtureApp $cliRepeat }

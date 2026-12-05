@@ -2679,6 +2679,8 @@ Pass `--policy PATH` or inline Health limits to recheck both sides under the sam
 
 In Windows Diagnostics, use **Choose shared policy…** in the watch comparison toolbar to open a saved Health policy. Breach and peak links open the matching round and host under that policy. **Use recorded policies** restores the original comparison. Markdown export includes the active policy and its verdicts.
 
+Use **Repeat watch** in the comparison and choose **Repeat Before watch…** or **Repeat After watch…**. The selected watch needs an embedded baseline. The review shows the policy, schedule, and matching SSH hosts before you start in an open group or choose profiles for a new group. A shared policy active in the comparison applies to the repeat and to the next **Compare with original…**. With recorded policies selected, the repeat uses the chosen watch's recorded policy. In either case the next comparison keeps that watch as its original evidence.
+
 ```powershell
 w11term-cli compare-ssh-group-health-watches .\comparison.json --policy .\revised-policy.json --format markdown
 ```

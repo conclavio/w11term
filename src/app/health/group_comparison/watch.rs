@@ -51,6 +51,7 @@ pub enum Action {
 pub(super) struct ViewState {
     baseline: Arc<Report>,
     original: Option<Arc<WatchDocument>>,
+    shared_comparison_policy: Option<NamedPolicy>,
     pub(super) open: bool,
     samples: String,
     interval: String,
@@ -62,6 +63,30 @@ pub(super) struct ViewState {
 pub(in crate::app) struct ArchivedWatchRepeat {
     pub plan: RepeatPlan,
     pub original: Arc<WatchDocument>,
+    pub keep_shared_policy: bool,
+}
+
+impl ArchivedWatchRepeat {
+    pub(in crate::app) fn from_document(
+        original: Arc<WatchDocument>,
+        policy: Option<NamedPolicy>,
+        keep_shared_policy: bool,
+    ) -> Result<Self> {
+        let evidence = original.evidence();
+        let baseline = evidence
+            .baseline_report()
+            .cloned()
+            .context("The selected watch has no embedded baseline")?;
+        let plan = match policy {
+            Some(policy) => evidence.repeat_plan_with_policy(baseline, policy)?,
+            None => evidence.repeat_plan(baseline)?,
+        };
+        Ok(Self {
+            plan,
+            original,
+            keep_shared_policy,
+        })
+    }
 }
 
 pub(in crate::app) struct WatchCapture {
@@ -312,12 +337,17 @@ impl Run {
 
 impl Page {
     pub(in crate::app) fn repeat_watch(
-        ArchivedWatchRepeat { plan, original }: ArchivedWatchRepeat,
+        ArchivedWatchRepeat {
+            plan,
+            original,
+            keep_shared_policy,
+        }: ArchivedWatchRepeat,
         group: String,
         roster: String,
     ) -> Self {
         let mut watch = ViewState::new(plan.baseline);
         watch.original = Some(original);
+        watch.shared_comparison_policy = keep_shared_policy.then(|| plan.policy.clone());
         watch.open = true;
         watch.run = Some(Run::new(
             group,
@@ -360,6 +390,7 @@ impl ViewState {
         Self {
             baseline,
             original: None,
+            shared_comparison_policy: None,
             open: false,
             samples: DEFAULT_SAMPLES.to_string(),
             interval: DEFAULT_INTERVAL_SECONDS.to_string(),
@@ -701,12 +732,18 @@ impl TerminalApp {
             }
             Action::CompareOriginal => {
                 let documents = (!watch.active())
-                    .then(|| Some((Arc::clone(watch.original.as_ref()?), watch.capture()?)))
+                    .then(|| {
+                        Some((
+                            Arc::clone(watch.original.as_ref()?),
+                            watch.capture()?,
+                            watch.shared_comparison_policy.clone(),
+                        ))
+                    })
                     .flatten();
-                if let Some((original, capture)) = documents
+                if let Some((original, capture, shared_policy)) = documents
                     && self.export.pending.is_none()
                 {
-                    self.compare_repeated_group_health_watch(original, capture, ctx);
+                    self.compare_repeated_group_health_watch(original, capture, shared_policy, ctx);
                 }
             }
             Action::Finished(ticket, result) => {

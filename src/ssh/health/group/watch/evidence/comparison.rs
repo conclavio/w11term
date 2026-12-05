@@ -54,6 +54,8 @@ pub struct Comparison {
 struct Scope {
     watch: Summary,
     samples_completed: usize,
+    #[serde(skip)]
+    has_baseline: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     policy_recheck: Option<PolicyVerdict>,
 }
@@ -202,6 +204,10 @@ impl Comparison {
 
     pub fn shared_policy(&self) -> Option<&NamedPolicy> {
         self.shared_policy.as_ref()
+    }
+
+    pub fn has_embedded_baseline(&self, side: ArchiveSide) -> bool {
+        side.pick([&self.before, &self.after]).has_baseline
     }
 
     pub fn can_save_archive(&self) -> bool {
@@ -385,6 +391,7 @@ fn collect(
     let policy_recheck = review.map(|review| review.verdict());
     Ok((
         Scope {
+            has_baseline: evidence.baseline_report().is_some(),
             watch: evidence.summary,
             samples_completed,
             policy_recheck,

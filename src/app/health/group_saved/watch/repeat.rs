@@ -6,6 +6,7 @@ use crate::app::host_groups::ReviewedRolloutGroup;
 pub enum Action {
     Open,
     OpenWithCheckedPolicy,
+    OpenFromComparison,
     Select(Option<TabId>),
     Refresh,
     Start(Arc<()>),
@@ -13,6 +14,11 @@ pub enum Action {
     Profiles(launch::Action),
     BackToGroups,
     Close,
+}
+
+pub(super) enum ComparisonPolicy {
+    Recorded,
+    Shared(NamedPolicy),
 }
 
 pub(super) struct Review {
@@ -166,35 +172,41 @@ impl TerminalApp {
         let Some(watch) = self.saved_watch_mut(visit) else {
             return;
         };
+        if matches!(action, Action::Close) && watch.opens_repeat_review() {
+            self.group_saved_action(
+                SavedAction::WatchInspect(super::super::WatchInspect::Back(visit.clone())),
+                ctx,
+            );
+            return;
+        }
         let next = match action {
-            Action::Open | Action::OpenWithCheckedPolicy
-                if export_idle && !matches!(watch.repeat_review, Some(Ok(_))) =>
+            Action::Open | Action::OpenWithCheckedPolicy | Action::OpenFromComparison
+                if (export_idle || matches!(action, Action::OpenFromComparison))
+                    && !matches!(watch.repeat_review, Some(Ok(_))) =>
             {
                 let revised = matches!(action, Action::OpenWithCheckedPolicy);
-                let policy = match (&watch.policy_review, revised) {
-                    (Some(review), true) => {
-                        let Some(policy) = review.checked_policy() else {
-                            return;
-                        };
-                        Some(policy.clone())
+                let from_comparison = matches!(action, Action::OpenFromComparison);
+                let (policy, keep_shared_policy) = if from_comparison {
+                    match &watch.comparison_repeat {
+                        Some(ComparisonPolicy::Recorded) => (None, false),
+                        Some(ComparisonPolicy::Shared(policy)) => (Some(policy.clone()), true),
+                        None => return,
                     }
-                    (None, false) => None,
-                    _ => return,
+                } else {
+                    match (&watch.policy_review, revised) {
+                        (Some(review), true) => {
+                            let Some(policy) = review.checked_policy() else {
+                                return;
+                            };
+                            (Some(policy.clone()), false)
+                        }
+                        (None, false) => (None, false),
+                        _ => return,
+                    }
                 };
                 let original = Arc::clone(&watch.document);
-                let Some(baseline) = original.evidence().baseline_report().cloned() else {
-                    return;
-                };
-                let evidence = original.evidence();
-                let plan = match policy {
-                    Some(policy) => evidence.repeat_plan_with_policy(baseline, policy),
-                    None => evidence.repeat_plan(baseline),
-                };
-                match plan {
-                    Ok(plan) => Some(Ok(Review::new(
-                        ArchivedWatchRepeat { plan, original },
-                        self,
-                    ))),
+                match ArchivedWatchRepeat::from_document(original, policy, keep_shared_policy) {
+                    Ok(repeat) => Some(Ok(Review::new(repeat, self))),
                     Err(error) if revised => {
                         if let Some(review) = &mut watch.policy_review {
                             review.set_repeat_error(format!(

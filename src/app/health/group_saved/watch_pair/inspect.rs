@@ -2,9 +2,23 @@ use super::{GroupAction, Watch, WatchComparison, *};
 use w11term::ssh::health::group::watch::evidence::comparison::{ArchiveSide, HostRound, PeakLine};
 
 pub enum Action {
-    Open(Arc<()>, ArchiveSide, Option<HostRound>),
+    Open(Arc<()>, ArchiveSide, Target),
     Loaded(Arc<()>, Result<Box<Watch>, String>),
     Back(Arc<()>),
+}
+
+pub enum Target {
+    Inspect(Option<HostRound>),
+    Repeat,
+}
+
+impl Target {
+    fn loading_caption(&self, side: ArchiveSide) -> String {
+        match self {
+            Self::Inspect(_) => format!("Opening {} watch…", side.label()),
+            Self::Repeat => format!("Preparing {} watch repeat…", side.label()),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -14,6 +28,7 @@ pub(super) enum Inspection {
     Loading {
         ticket: Arc<()>,
         side: ArchiveSide,
+        caption: String,
         dismissed: bool,
     },
     Ready {
@@ -51,10 +66,11 @@ impl Inspection {
             | Self::Loading {
                 dismissed: true, ..
             } => return None,
-            Self::Loading { ticket, side, .. } => (
+            Self::Loading {
                 ticket,
-                caption(&format!("Opening {} watch…", side.label())).into(),
-            ),
+                caption: status,
+                ..
+            } => (ticket, caption(status).into()),
             Self::Failed {
                 ticket,
                 side,
@@ -97,7 +113,7 @@ impl Inspection {
         visit: &Arc<()>,
         comparison: &Arc<WatchComparison>,
         ctx: &ComponentContext<TerminalApp>,
-    ) {
+    ) -> Option<Arc<()>> {
         match action {
             Action::Open(expected, side, target)
                 if Arc::ptr_eq(visit, &expected) && self.can_open() =>
@@ -106,6 +122,7 @@ impl Inspection {
                 *self = Self::Loading {
                     ticket: ticket.clone(),
                     side,
+                    caption: target.loading_caption(side),
                     dismissed: false,
                 };
                 let comparison = Arc::clone(comparison);
@@ -132,13 +149,19 @@ impl Inspection {
                     ticket,
                     side,
                     dismissed,
+                    ..
                 } = self
                 else {
-                    return;
+                    return None;
                 };
                 if !Arc::ptr_eq(ticket, &done) {
-                    return;
+                    return None;
                 }
+                let repeat = !*dismissed
+                    && result
+                        .as_ref()
+                        .is_ok_and(|watch| watch.opens_repeat_review());
+                let review = repeat.then(|| Arc::clone(&done));
                 *self = if *dismissed {
                     Self::Closed
                 } else {
@@ -155,6 +178,7 @@ impl Inspection {
                         },
                     }
                 };
+                return review;
             }
             Action::Back(expected) => match self {
                 Self::Loading {
@@ -169,15 +193,18 @@ impl Inspection {
             },
             _ => {}
         }
+        None
     }
 }
 
-fn load(
-    comparison: &WatchComparison,
-    side: ArchiveSide,
-    target: Option<HostRound>,
-) -> anyhow::Result<Watch> {
+fn load(comparison: &WatchComparison, side: ArchiveSide, target: Target) -> anyhow::Result<Watch> {
     let document = comparison.inspect_document(side)?;
+    let Target::Inspect(target) = target else {
+        return Ok(Watch::for_comparison_repeat(
+            document,
+            comparison.shared_policy().cloned(),
+        ));
+    };
     let mut watch = match target {
         Some(location) => Watch::at_host_round(document, location)?,
         None => Watch::new(document),
@@ -254,6 +281,81 @@ fn open_button(
         .horizontal_alignment(HorizontalAlignment::Left)
         .automation_name(name)
         .is_enabled(enabled)
-        .on_click(sender.callback(move |_| message(Action::Open(visit.clone(), side, target))))
+        .on_click(
+            sender.callback(move |_| {
+                message(Action::Open(visit.clone(), side, Target::Inspect(target)))
+            }),
+        )
         .content(caption(text))
+}
+
+pub(super) fn repeat_menu(
+    comparison: &WatchComparison,
+    visit: &Arc<()>,
+    enabled: bool,
+    sender: &LocalSender<Message>,
+) -> View {
+    let available = [ArchiveSide::Before, ArchiveSide::After]
+        .map(|side| comparison.has_embedded_baseline(side));
+    if available == [false, false] {
+        return View::empty();
+    }
+    View::component::<RepeatMenu>(MenuInput {
+        visit: visit.clone(),
+        available,
+        enabled,
+        sender: sender.clone(),
+    })
+}
+
+#[derive(Clone)]
+struct MenuInput {
+    visit: Arc<()>,
+    available: [bool; 2],
+    enabled: bool,
+    sender: LocalSender<Message>,
+}
+
+impl PartialEq for MenuInput {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.visit, &other.visit)
+            && self.available == other.available
+            && self.enabled == other.enabled
+    }
+}
+
+struct RepeatMenu;
+
+impl Component for RepeatMenu {
+    type Input = MenuInput;
+    type Message = ();
+
+    fn create(_: &MenuInput, _: &ComponentContext<Self>) -> Self {
+        Self
+    }
+
+    fn view(&self, input: &MenuInput, _: &mut ViewContext<Self>) -> View {
+        const BEFORE: &str = "Repeat Before watch…";
+        const AFTER: &str = "Repeat After watch…";
+        let [before, after] = input.available;
+        let visit = input.visit.clone();
+        Button::new()
+            .style(ButtonStyle::Subtle)
+            .is_enabled(input.enabled)
+            .content("Repeat watch")
+            .menu(Menu::new(
+                [
+                    command_menu_item("before", BEFORE, before),
+                    command_menu_item("after", AFTER, after),
+                ],
+                input.sender.callback(move |label: String| {
+                    let side = match label.as_str() {
+                        BEFORE => ArchiveSide::Before,
+                        AFTER => ArchiveSide::After,
+                        _ => return Message::ControlIdle,
+                    };
+                    message(Action::Open(visit.clone(), side, Target::Repeat))
+                }),
+            ))
+    }
 }
