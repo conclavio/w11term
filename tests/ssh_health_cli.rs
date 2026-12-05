@@ -64,6 +64,152 @@ fn check_group(directory: &Path, flags: &[&str]) -> Output {
 }
 
 #[test]
+fn saved_group_health_checks_compare_endpoint_outcomes_and_provenance() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let host = |name: &str, cpu| gate_host(&format!("ops@{name}.example:22"), Some(cpu), 3, 0.2);
+    let baseline = group_report(&[
+        host("regression", 20),
+        host("recovery", 20),
+        host("missing", 20),
+        host("available", 20),
+        host("stable", 20),
+    ]);
+    let before = group_report(&[
+        host("REGRESSION", 25),
+        host("recovery", 40),
+        host("missing", 25),
+        host("stable", 20),
+        host("departed", 25),
+    ]);
+    let after = group_report(&[
+        host("regression", 45),
+        host("recovery", 25),
+        host("available", 40),
+        host("arrived", 25),
+        host("stable", 25),
+    ]);
+    for (path, report) in [
+        ("baseline.json", &baseline),
+        ("first.json", &before),
+        ("second.json", &after),
+    ] {
+        fs::write(dir.join(path), report.to_string()).unwrap();
+    }
+    fs::write(
+        dir.join("baseline-pretty.json"),
+        serde_json::to_string_pretty(&baseline).unwrap(),
+    )
+    .unwrap();
+    let make_check = |baseline: &str, current: &str, limit: &str, output_file: &str| {
+        let output = run(
+            dir,
+            "check-ssh-group-health",
+            &[
+                baseline,
+                current,
+                "--max-cpu-increase-pp",
+                limit,
+                "--output-file",
+                output_file,
+            ],
+        );
+        assert!(matches!(output.status.code(), Some(0..=2)), "{output:?}");
+        serde_json::from_slice::<Value>(&fs::read(dir.join(output_file)).unwrap()).unwrap()
+    };
+    let first = make_check("baseline.json", "first.json", "10", "first-check.json");
+    let second = make_check(
+        "baseline-pretty.json",
+        "second.json",
+        "10",
+        "second-check.json",
+    );
+    assert_eq!(first["baseline_sha256"], second["baseline_sha256"]);
+    assert_eq!(first["baseline_sha256"].as_str().unwrap().len(), 64);
+
+    let compare = |after: &str, flags: &[&str]| {
+        let mut args = vec!["first-check.json", after];
+        args.extend_from_slice(flags);
+        let output = run(dir, "compare-ssh-group-health-checks", &args);
+        assert!(output.status.success(), "{output:?}");
+        output.stdout
+    };
+    let result: Value = serde_json::from_slice(&compare("second-check.json", &[])).unwrap();
+    assert_eq!(result["baseline_match"], "matching_digest");
+    assert_eq!(result["limits_match"], true);
+    let class = |name: &str| {
+        result["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["endpoint"] == format!("ops@{name}.example:22"))
+            .unwrap()["change"]
+            .as_str()
+            .unwrap()
+    };
+    for (host, status) in [
+        ("regression", "regressed"),
+        ("recovery", "recovered"),
+        ("missing", "became_inconclusive"),
+        ("available", "now_conclusive"),
+        ("arrived", "added"),
+        ("departed", "removed"),
+        ("stable", "unchanged"),
+    ] {
+        assert_eq!(class(host), status);
+    }
+    let changes: Value =
+        serde_json::from_slice(&compare("second-check.json", &["--changes-only"])).unwrap();
+    assert_eq!(changes["hosts"].as_array().unwrap().len(), 6);
+    let markdown = compare(
+        "second-check.json",
+        &["--changes-only", "--format", "markdown"],
+    );
+    let markdown = String::from_utf8(markdown).unwrap();
+    assert!(markdown.contains("Regressed · Before Passed · After Exceeded"));
+    assert!(!markdown.contains("ops@stable.example"));
+
+    let mut legacy = second.clone();
+    legacy.as_object_mut().unwrap().remove("baseline_sha256");
+    fs::write(dir.join("legacy.json"), legacy.to_string()).unwrap();
+    let legacy: Value = serde_json::from_slice(&compare("legacy.json", &[])).unwrap();
+    assert_eq!(legacy["baseline_match"], "matching_metadata");
+    assert_eq!(legacy["hosts"][0]["change"], "regressed");
+
+    let mut replacement = baseline;
+    replacement["hosts"][0]["reading"]["cpu_percent"] = json!(29);
+    fs::write(dir.join("changed-baseline.json"), replacement.to_string()).unwrap();
+    make_check(
+        "changed-baseline.json",
+        "second.json",
+        "10",
+        "changed-baseline-check.json",
+    );
+    make_check(
+        "baseline.json",
+        "second.json",
+        "20",
+        "changed-limits-check.json",
+    );
+    for (file, baseline_match, limits_match) in [
+        ("changed-baseline-check.json", "different", true),
+        ("changed-limits-check.json", "matching_digest", false),
+    ] {
+        let changed: Value = serde_json::from_slice(&compare(file, &[])).unwrap();
+        assert_eq!(changed["baseline_match"], baseline_match);
+        assert_eq!(changed["limits_match"], limits_match);
+        assert_eq!(changed["hosts"][0]["change"], "incomparable");
+        assert!(
+            changed["hosts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["change"] == "added")
+        );
+    }
+}
+
+#[test]
 fn saved_group_health_policy_reuses_the_inline_limits_without_overwriting() {
     let directory = tempfile::tempdir().unwrap();
     let dir = directory.path();

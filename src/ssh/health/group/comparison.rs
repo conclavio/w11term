@@ -6,6 +6,7 @@ use crate::{
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, BufWriter, Write},
@@ -13,8 +14,11 @@ use std::{
 };
 
 mod gate;
+pub use gate::{
+    BaselineMatch, CheckReport, Limits, SavedCheck, SavedHostReview, VerdictChange,
+    VerdictComparison,
+};
 pub(in crate::ssh::health) use gate::{CHECK_KIND, CHECK_MAX_BYTES};
-pub use gate::{CheckReport, Limits, SavedCheck, SavedHostReview};
 
 #[derive(Serialize)]
 pub struct Comparison {
@@ -22,6 +26,8 @@ pub struct Comparison {
     schema_version: u32,
     baseline: Check,
     current: Check,
+    #[serde(skip)]
+    baseline_sha256: String,
     hosts: Vec<HostChange>,
 }
 
@@ -115,11 +121,14 @@ impl Comparison {
                 outcome,
             });
         }
+        let mut digest = Sha256::new();
+        digest.update(serde_json::to_vec(baseline)?);
         Ok(Self {
             kind: "w11term-ssh-group-health-comparison",
             schema_version: 1,
             baseline: Check::new(baseline)?,
             current: Check::new(current)?,
+            baseline_sha256: crate::sftp::digest_hex(digest),
             hosts,
         })
     }

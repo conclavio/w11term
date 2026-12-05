@@ -1048,6 +1048,8 @@ Use **Save check report…** beside the applied policy to save the verdict, effe
 
 Open a saved check report from **Open saved diagnostic…** or **Recent diagnostics** to review its overall verdict, thresholds, and host results without the source reports or policy file. Filter to **Exceeded**, **Inconclusive**, or **Passed** to focus on the hosts you need. [Reopen a group Health check report](CONTROL.md#reopen-a-saved-group-health-check)
 
+Use **Compare saved diagnostics…** with two saved check reports to review changes by SSH endpoint. The comparison shows regressions, recoveries, sampling gaps, and roster changes. [Compare Health checks from the CLI](CONTROL.md#compare-saved-ssh-group-health-checks)
+
 Use `w11term-cli compare-ssh-group-health BEFORE AFTER` to compare two saved group reports offline. The default is JSON. Use `--format markdown` for a report you can share. [CLI options](CONTROL.md#compare-saved-ssh-group-health-reports)
 
 Use `w11term-cli ssh-group-health-snapshot --window ID --tab ID` to collect a report from an open group's checked, shown hosts. Add `--output-file PATH` to save the report for a later comparison. [CLI options](CONTROL.md#collect-an-ssh-group-health-snapshot)

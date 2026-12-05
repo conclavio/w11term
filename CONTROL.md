@@ -2541,6 +2541,20 @@ w11term --open-group-health-check .\group-health-check.json
 w11term-cli --pid 12345 open-diagnostic --window 1 --kind group-health-check --file .\group-health-check.json
 ~~~
 
+### Compare saved SSH group Health checks
+
+In Diagnostics, choose **Compare saved diagnostics…** and select two check reports in Before and After order. Recent diagnostics keeps the pair. **Changes only** shows changes in verdict or roster membership. The same comparison is available offline from the CLI.
+
+~~~powershell
+w11term-cli compare-ssh-group-health-checks .\before-check.json .\after-check.json --changes-only
+w11term-cli compare-ssh-group-health-checks .\before-check.json .\after-check.json --format markdown --output-file .\review.md
+w11term --open-group-health-check .\before-check.json --compare-with .\after-check.json
+~~~
+
+Hosts are matched by SSH username, host, and port. With matching limits and baseline, Passed to Exceeded is a regression and Exceeded to Passed is a recovery. Inconclusive transitions and missing or added hosts have their own statuses. When either the baseline or limits differ, matched hosts show both verdicts with a **Not comparable** status.
+
+New check reports include the SHA-256 of the baseline data serialized by w11term. Whitespace in the source file does not affect the digest. When either saved check predates that digest, the comparison uses the recorded baseline group name and completion time and labels this match in the output.
+
 The **Memory** section compares saved host swap-in, swap-out, and major page fault rates. **Process major page faults** ranks the measured process groups by the largest rate seen on either side. A group combines the processes with that exact name, with coverage shown for each snapshot. A partial rate is labeled **At least** and the comparison gives a delta only when both scans and matching groups are complete. In a single snapshot, the section ranks measured PIDs.
 
 #### Check saved SSH Health snapshot budgets

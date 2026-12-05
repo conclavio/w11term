@@ -595,7 +595,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             }),
                         ),
                         Kind::GroupHealthCheck => (
-                            w!("Open SSH group Health check report"),
+                            w!("Choose after SSH group Health check report"),
                             Some(COMDLG_FILTERSPEC {
                                 pszName: w!("SSH group Health check reports"),
                                 pszSpec: w!("*.json"),

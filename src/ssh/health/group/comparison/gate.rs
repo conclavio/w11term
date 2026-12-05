@@ -8,12 +8,12 @@ use std::io::{self, BufWriter, Write};
 mod policy;
 mod saved;
 pub(in crate::ssh::health) use saved::CHECK_MAX_BYTES;
-pub use saved::{SavedCheck, SavedHostReview};
+pub use saved::{BaselineMatch, SavedCheck, SavedHostReview, VerdictChange, VerdictComparison};
 
 pub(in crate::ssh::health) const CHECK_KIND: &str = "w11term-ssh-group-health-check";
 const CHECK_VERSION: u32 = 1;
 
-#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -31,6 +31,7 @@ pub struct CheckReport<'a> {
     pub outcome: Outcome,
     baseline: &'a Check,
     current: &'a Check,
+    baseline_sha256: &'a str,
     limits: Limits,
     hosts: Vec<HostReview<'a>>,
 }
@@ -99,6 +100,7 @@ impl Comparison {
             outcome,
             baseline: &self.baseline,
             current: &self.current,
+            baseline_sha256: &self.baseline_sha256,
             limits: *limits,
             hosts,
         })

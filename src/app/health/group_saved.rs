@@ -3,22 +3,26 @@ use w11term::{
     diagnostic_history::Kind,
     diagnostic_text::safe_text,
     ssh::health::group::{
-        comparison::{Comparison, SavedCheck},
+        comparison::{Comparison, SavedCheck, VerdictComparison},
         report::Report,
     },
 };
 
 mod verdict;
 use verdict::Verdict;
+mod verdict_pair;
+use verdict_pair::VerdictPair;
 
 const REPORT_TITLE: &str = "Saved SSH group Health report";
 const COMPARISON_TITLE: &str = "SSH group Health comparison";
 const CHECK_TITLE: &str = "Saved SSH group Health check report";
+const CHECK_PAIR_TITLE: &str = "SSH group Health verdict comparison";
 
 enum Input {
     Report(PathBuf),
     Pair([PathBuf; 2]),
     Check(PathBuf),
+    CheckPair([PathBuf; 2]),
 }
 
 #[derive(Clone, Copy)]
@@ -26,6 +30,7 @@ pub(super) enum Screen {
     Report,
     Pair,
     Check,
+    CheckPair,
 }
 
 pub enum Loaded {
@@ -41,11 +46,16 @@ pub enum Loaded {
         path: PathBuf,
         verdict: Verdict,
     },
+    CheckPair {
+        paths: [PathBuf; 2],
+        pair: VerdictPair,
+    },
 }
 
 pub enum Action {
     Loaded(Arc<()>, Result<Option<Loaded>, String>),
     Filter(Arc<()>, usize),
+    ChangesOnly(Arc<()>, bool),
 }
 
 pub(super) enum State {
@@ -60,6 +70,7 @@ impl Input {
             Self::Report(_) => Screen::Report,
             Self::Pair(_) => Screen::Pair,
             Self::Check(_) => Screen::Check,
+            Self::CheckPair(_) => Screen::CheckPair,
         }
     }
 
@@ -77,6 +88,10 @@ impl Input {
             Self::Check(path) => {
                 let verdict = Verdict::new(SavedCheck::load(&path)?);
                 Ok(Loaded::Check { path, verdict })
+            }
+            Self::CheckPair(paths) => {
+                let pair = VerdictPair::new(VerdictComparison::open(&paths[0], &paths[1])?);
+                Ok(Loaded::CheckPair { paths, pair })
             }
         }
     }
@@ -97,12 +112,14 @@ impl State {
                 Loaded::Report { .. } => Screen::Report,
                 Loaded::Comparison { .. } => Screen::Pair,
                 Loaded::Check { .. } => Screen::Check,
+                Loaded::CheckPair { .. } => Screen::CheckPair,
             },
         };
         match screen {
             Screen::Report => REPORT_TITLE,
             Screen::Pair => COMPARISON_TITLE,
             Screen::Check => CHECK_TITLE,
+            Screen::CheckPair => CHECK_PAIR_TITLE,
         }
     }
 
@@ -143,6 +160,7 @@ impl State {
                     caption(&safe_text(&path.to_string_lossy())),
                     verdict.view(visit, ctx),
                 )),
+                Loaded::CheckPair { paths, pair } => pair.view(paths, visit, ctx),
             },
         };
         Grid::new()
@@ -192,6 +210,18 @@ impl TerminalApp {
         self.begin_saved_group_health(Input::Check(path), ctx);
     }
 
+    pub(in crate::app) fn compare_saved_group_health_checks(
+        &mut self,
+        paths: [PathBuf; 2],
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        if self.health.snapshot_ticket().is_some() {
+            return false;
+        }
+        self.begin_saved_group_health(Input::CheckPair(paths), ctx);
+        true
+    }
+
     fn begin_saved_group_health(&mut self, input: Input, ctx: &ComponentContext<Self>) {
         self.close_health();
         self.command_reference.close();
@@ -236,6 +266,17 @@ impl TerminalApp {
                 }
                 return;
             }
+            Action::ChangesOnly(expected, enabled) => {
+                if let Some(ViewState::GroupHealth(State::Ready {
+                    visit,
+                    loaded: Loaded::CheckPair { pair, .. },
+                })) = &mut self.health.saved
+                    && Arc::ptr_eq(visit, &expected)
+                {
+                    pair.changes_only(enabled);
+                }
+                return;
+            }
         };
         self.diagnostic_control.finish(&ticket, &result);
         let Some(ViewState::GroupHealth(State::Loading {
@@ -271,6 +312,19 @@ impl TerminalApp {
                     Loaded::Check { path, .. } => {
                         self.remember_diagnostic(Kind::GroupHealthCheck, [path.clone()], ctx);
                     }
+                    Loaded::CheckPair {
+                        paths: [before, after],
+                        ..
+                    } => {
+                        let kind = Kind::GroupHealthCheck;
+                        self.remember_diagnostic(kind, [before.clone()], ctx);
+                        self.remember_diagnostic(kind, [after.clone()], ctx);
+                        self.remember_diagnostic_comparison(
+                            kind,
+                            [vec![before.clone()], vec![after.clone()]],
+                            ctx,
+                        );
+                    }
                 }
                 State::Ready {
                     visit: ticket,
@@ -299,7 +353,7 @@ impl TerminalApp {
         }
         match loaded {
             Loaded::Comparison { page, .. } => Some(page.as_mut()),
-            Loaded::Report { .. } | Loaded::Check { .. } => None,
+            Loaded::Report { .. } | Loaded::Check { .. } | Loaded::CheckPair { .. } => None,
         }
     }
 }

@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{io::Write, path::Path, process::ExitCode};
 use w11term::ssh::health::{
     HISTORY_SLOTS,
-    group::comparison::{Comparison as GroupComparison, Limits as GroupLimits},
+    group::comparison::{Comparison as GroupComparison, Limits as GroupLimits, VerdictComparison},
     memory_activity::Metric as MemoryMetric,
     saved::{Archive, Budget, Document, Metric, Outcome, StorageDirection, history},
 };
@@ -25,6 +25,8 @@ pub(super) const COMPARE_VERB: &str = "compare-ssh-health";
 pub(super) const COMPARE_HELP: &str = "w11term-cli compare-ssh-health (BEFORE AFTER | COMPARISON) [--format markdown|json] [--changes-only] [--output-file PATH]";
 pub(super) const COMPARE_GROUP_VERB: &str = "compare-ssh-group-health";
 pub(super) const COMPARE_GROUP_HELP: &str = "w11term-cli compare-ssh-group-health BEFORE AFTER [--format json|markdown] [--output-file PATH]";
+pub(super) const COMPARE_GROUP_CHECKS_VERB: &str = "compare-ssh-group-health-checks";
+pub(super) const COMPARE_GROUP_CHECKS_HELP: &str = "w11term-cli compare-ssh-group-health-checks BEFORE_CHECK AFTER_CHECK [--changes-only] [--format json|markdown] [--output-file PATH]";
 pub(super) const CHECK_GROUP_VERB: &str = "check-ssh-group-health";
 pub(super) const CHECK_GROUP_HELP: &str = concat!(
     "w11term-cli check-ssh-group-health BEFORE AFTER [--policy PATH | LIMITS] [--output-file PATH]\n",
@@ -146,16 +148,27 @@ fn group_paths(args: &[String]) -> Result<(&Path, &Path, &[String])> {
     Ok((Path::new(before), Path::new(after), flags))
 }
 
-pub(super) fn compare_group_files(args: &[String], stdout: &mut dyn Write) -> Result<()> {
-    let (before, after, flags) = group_paths(args)?;
+struct GroupComparisonFlags<'a> {
+    markdown: bool,
+    output_file: Option<&'a str>,
+    changes_only: bool,
+}
+
+fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupComparisonFlags<'a>> {
     let mut flags = flags.iter().peekable();
     let mut format = None;
     let mut output_file = None;
+    let mut changes_only = false;
     while let Some(flag) = flags.next() {
         let target = match flag.as_str() {
             "--format" => &mut format,
             "--output-file" => &mut output_file,
-            _ => bail!("unknown option {flag} for {COMPARE_GROUP_VERB}"),
+            "--changes-only" if verb == COMPARE_GROUP_CHECKS_VERB => {
+                ensure!(!changes_only, "specify {flag} only once");
+                changes_only = true;
+                continue;
+            }
+            _ => bail!("unknown option {flag} for {verb}"),
         };
         ensure!(target.is_none(), "specify {flag} only once");
         *target = Some(
@@ -170,12 +183,35 @@ pub(super) fn compare_group_files(args: &[String], stdout: &mut dyn Write) -> Re
         Some("markdown") => true,
         Some(_) => bail!("--format requires json or markdown"),
     };
+    Ok(GroupComparisonFlags {
+        markdown,
+        output_file,
+        changes_only,
+    })
+}
+
+pub(super) fn compare_group_files(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let (before, after, flags) = group_paths(args)?;
+    let options = group_comparison_flags(flags, COMPARE_GROUP_VERB)?;
     let comparison = GroupComparison::open(before, after)?;
-    offline::write_report(stdout, output_file, |dest| {
-        if markdown {
+    offline::write_report(stdout, options.output_file, |dest| {
+        if options.markdown {
             comparison.write_markdown(dest)
         } else {
             comparison.write_json(dest)
+        }
+    })
+}
+
+pub(super) fn compare_group_checks(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let (before, after, flags) = group_paths(args)?;
+    let options = group_comparison_flags(flags, COMPARE_GROUP_CHECKS_VERB)?;
+    let comparison = VerdictComparison::open(before, after)?;
+    offline::write_report(stdout, options.output_file, |dest| {
+        if options.markdown {
+            comparison.write_markdown(dest, options.changes_only)
+        } else {
+            comparison.write_json(dest, options.changes_only)
         }
     })
 }

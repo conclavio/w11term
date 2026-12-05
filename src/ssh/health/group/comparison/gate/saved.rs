@@ -6,6 +6,9 @@ use serde::{Deserialize, Deserializer, de};
 use serde_json::value::RawValue;
 use std::{collections::BTreeSet, path::Path};
 
+mod comparison;
+pub use comparison::{BaselineMatch, VerdictChange, VerdictComparison};
+
 // Pretty-printed checks include two reports' distinct endpoints and up to three
 // evaluations per endpoint. Their JSON can be much larger than either source.
 pub(in crate::ssh::health) const CHECK_MAX_BYTES: u64 = 128 * 1024 * 1024;
@@ -13,6 +16,7 @@ pub(in crate::ssh::health) const CHECK_MAX_BYTES: u64 = 128 * 1024 * 1024;
 pub struct SavedCheck {
     baseline: Check,
     current: Check,
+    baseline_sha256: Option<String>,
     limits: Limits,
     pub outcome: Outcome,
     hosts: Vec<SavedHostReview>,
@@ -30,6 +34,7 @@ struct Document {
     schema_version: u32,
     baseline: Check,
     current: Check,
+    baseline_sha256: Option<String>,
     limits: Limits,
     outcome: Outcome,
     hosts: Vec<StoredHost>,
@@ -107,6 +112,16 @@ impl SavedCheck {
         );
         let limits = document.limits;
         limits.validate()?;
+        let baseline_sha256 = document
+            .baseline_sha256
+            .map(|digest| {
+                ensure!(
+                    digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                    "Invalid baseline SHA-256 in group Health check"
+                );
+                Ok(digest.to_ascii_lowercase())
+            })
+            .transpose()?;
         let mut endpoints = BTreeSet::new();
         let mut outcome = Outcome::Passed;
         let mut hosts = Vec::with_capacity(document.hosts.len());
@@ -125,6 +140,7 @@ impl SavedCheck {
         Ok(Self {
             baseline: document.baseline.localize()?,
             current: document.current.localize()?,
+            baseline_sha256,
             limits,
             outcome,
             hosts,
@@ -140,25 +156,28 @@ impl SavedCheck {
     }
 
     pub fn limits_caption(&self) -> String {
+        self.limits.caption()
+    }
+
+    pub fn hosts(&self) -> &[SavedHostReview] {
+        &self.hosts
+    }
+}
+
+impl Limits {
+    fn caption(self) -> String {
         [
-            self.limits
-                .cpu_increase_hundredths_pp
+            self.cpu_increase_hundredths_pp
                 .map(|value| format!("CPU {:.2} pp", f64::from(value) / 100.0)),
-            self.limits
-                .memory_used_increase_bytes
+            self.memory_used_increase_bytes
                 .map(|value| format!("RAM used {}", bytes(value))),
-            self.limits
-                .load_increase_thousandths
+            self.load_increase_thousandths
                 .map(|value| format!("1 min load {:.3}", value as f64 / 1000.0)),
         ]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ")
-    }
-
-    pub fn hosts(&self) -> &[SavedHostReview] {
-        &self.hosts
     }
 }
 

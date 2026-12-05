@@ -121,8 +121,14 @@ try {
         throw 'The control pipe did not confirm opening the saved comparison'
     }
     Wait-Comparison
+    $recoveredReading = Join-Path $State 'recovered group Health.json'
+    $recoveredCheck = Join-Path $State 'recovered-health-check.json'
+    Write-GroupReport $recoveredReading 'Recovered fleet' @((Reading 'Web server' 25 2GB 0.25))
+    $newCheck = & $Cli check-ssh-group-health $before $recoveredReading --policy $policy --output-file $recoveredCheck | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or !$newCheck.ok) { throw 'The recovery check could not be saved' }
     [IO.File]::Move($before, (Join-Path $State 'moved-baseline.json'))
     [IO.File]::Move($after, (Join-Path $State 'moved-current.json'))
+    [IO.File]::Move($recoveredReading, (Join-Path $State 'moved-recovered.json'))
     [IO.File]::Move($policy, (Join-Path $State 'moved-policy.json'))
     Click 'Return to diagnostics overview'
     Click "Open saved diagnostic$ellipsis"
@@ -154,6 +160,37 @@ try {
         throw 'The control pipe did not confirm reopening the check verdict'
     }
     $null = Wait-Until 'reopening the check restores all hosts' { Find-Element 'Showing 2 of 2 hosts' $text }
+    Click 'Return to diagnostics overview'
+    Invoke-NativeMenuAction 'More diagnostic file actions' "Compare saved diagnostics$ellipsis"
+    Pick 'Choose baseline diagnostic' $output
+    Pick 'Choose after SSH group Health check report' $recoveredCheck
+    $null = Wait-Until 'the verdict comparison shows the recovered host and unchanged worker' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'SSH group Health verdict comparison') -and
+            ($labels -contains "Matching baseline SHA-256 $dot Matching limits") -and
+            ($labels -contains "Recovered $dot Before Exceeded $dot After Passed") -and
+            ($labels -contains "Unchanged $dot Before Inconclusive $dot After Inconclusive")
+    }
+    $filter = Wait-Until 'the verdict comparison offers Changes only' {
+        Find-Element 'Changes only' ([System.Windows.Automation.ControlType]::CheckBox) -Visible
+    }
+    $filter.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    $null = Wait-Until 'Changes only keeps the changed verdicts' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'Showing 1 of 2 hosts') -and
+            ($labels -contains "Web server $dot ops@web.example:22") -and
+            ($labels -notcontains "Missing worker $dot ops@worker.example:22")
+    }
+    Click 'Return to diagnostics overview'
+    $checks = "SSH group Health check reports $dot ssh-group-health-check.json $([char]0x2192) recovered-health-check.json"
+    Click "Reopen comparison $checks"
+    $null = Wait-Until 'Recent diagnostics reopens the verdict pair in order' {
+        Find-Element "Recovered $dot Before Exceeded $dot After Passed" $text
+    }
+    $receipt = Control ($openCheck + @('--compare-with', $recoveredCheck))
+    if ($receipt.kind -cne 'group-health-check' -or !$receipt.comparison) {
+        throw 'The control pipe did not open two check reports as a verdict comparison'
+    }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Offline group Health opened a terminal session' }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"

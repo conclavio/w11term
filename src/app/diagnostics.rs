@@ -952,6 +952,7 @@ impl TerminalApp {
             | Kind::TriageReport
             | Kind::HealthSnapshot
             | Kind::GroupHealthReport
+            | Kind::GroupHealthCheck
             | Kind::HealthHistory
             | Kind::HealthOomEvidence
             | Kind::HealthProcessHandles
@@ -964,7 +965,6 @@ impl TerminalApp {
             }
             Kind::DeploymentComparisonBundle
             | Kind::TriageComparisonBundle
-            | Kind::GroupHealthCheck
             | Kind::HealthComparison
             | Kind::HealthHistoryComparison
             | Kind::HealthProcessMemoryComparison
@@ -1185,6 +1185,9 @@ impl TerminalApp {
             }
             (Kind::GroupHealthReport, [before], [after]) => {
                 self.compare_saved_group_health_reports([before.clone(), after.clone()], ctx)
+            }
+            (Kind::GroupHealthCheck, [before], [after]) => {
+                self.compare_saved_group_health_checks([before.clone(), after.clone()], ctx)
             }
             (Kind::HealthHistory, [before], [after]) => {
                 self.compare_saved_health_histories([before.clone(), after.clone()], ctx)
