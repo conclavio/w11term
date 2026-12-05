@@ -9,6 +9,7 @@ use w11term::ssh::health::{
     group::{
         comparison::{Comparison as GroupComparison, Limits as GroupLimits},
         report::Report as GroupReport,
+        rollout_setup::{self, NamedPolicy},
         watch::{Schedule, evidence},
     },
     saved::{Document, Outcome},
@@ -68,6 +69,90 @@ fn check_group(directory: &Path, flags: &[&str]) -> Output {
     let mut args = vec!["before.json", "after.json"];
     args.extend_from_slice(flags);
     run(directory, "check-ssh-group-health", &args)
+}
+
+#[test]
+fn saved_rollout_setup_uses_exact_limits_and_requires_the_same_report_scope() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let before = group_report(&[gate_host("ops@WEB.example:22", Some(20), 3, 0.1)]);
+    let current_host = gate_host("ops@web.example:22", Some(20), 3, 0.25);
+    fs::write(dir.join("before.json"), before.to_string()).unwrap();
+    fs::write(
+        dir.join("after.json"),
+        group_report(std::slice::from_ref(&current_host)).to_string(),
+    )
+    .unwrap();
+    let baseline = GroupReport::from_document(before).unwrap();
+    rollout_setup::write(
+        &baseline,
+        NamedPolicy {
+            name: "canary.json".into(),
+            limits: GroupLimits {
+                load_increase_thousandths: Some(100),
+                ..Default::default()
+            },
+        },
+        fs::File::create(dir.join("setup.json")).unwrap(),
+    )
+    .unwrap();
+    let result = run(
+        dir,
+        "check-ssh-group-health",
+        &["--setup", "setup.json", "after.json"],
+    );
+    assert_eq!(result.status.code(), Some(2), "{result:?}");
+    let verdict: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(verdict["outcome"], "exceeded");
+    assert_eq!(verdict["limits"]["load_increase_thousandths"], 100);
+    let old = check_group(dir, &["--max-load-increase", "0.100"]);
+    assert_eq!(result.stdout, old.stdout);
+
+    for (args, message) in [
+        (
+            &["--setup", "before.json", "after.json"][..],
+            "requires a saved rollout setup",
+        ),
+        (
+            &["before.json", "after.json", "--setup", "setup.json"][..],
+            "cannot be combined with a separate baseline",
+        ),
+        (
+            &[
+                "--setup",
+                "setup.json",
+                "after.json",
+                "--max-load-increase",
+                "5",
+            ][..],
+            "cannot be combined with --policy or inline Health limits",
+        ),
+    ] {
+        let rejected = run(dir, "check-ssh-group-health", args);
+        assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+        assert!(rejected.stdout.is_empty(), "{rejected:?}");
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains(message),
+            "{rejected:?}"
+        );
+    }
+
+    fs::write(
+        dir.join("more.json"),
+        group_report(&[
+            current_host,
+            gate_host("ops@other.example:22", Some(20), 3, 0.25),
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let mismatch = run(
+        dir,
+        "check-ssh-group-health",
+        &["more.json", "--setup", "setup.json"],
+    );
+    assert_eq!(mismatch.status.code(), Some(1), "{mismatch:?}");
+    assert!(String::from_utf8_lossy(&mismatch.stderr).contains("must have the same SSH addresses"));
 }
 
 #[test]

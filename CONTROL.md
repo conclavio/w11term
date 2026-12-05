@@ -2476,6 +2476,8 @@ Direct clients can send `"verb":"ssh-group-health-snapshot"` with `window_id`, `
 
 An inline reply also includes `result.roster_token`. Send that value as `expected_roster` on a later request to require the same selected panes and SSH endpoints before probes begin. A token is scoped to the running process and survives a change in display order or host labels.
 
+The setup-aware CLI also sends `expected_rollout_roster`. It is the SHA-256 of the compact JSON array of unique SSH endpoint tuples `[user, host, port]`, sorted by username, normalized host, and numeric port. ASCII hostname letters are lowercased, and IPv6 addresses are normalized. The server checks this value against the selected endpoints before collecting any readings.
+
 ### Compare saved SSH group Health reports
 
 Use saved reports from **Save Health report…** or `ssh-group-health-snapshot`. Run the command with the baseline file first.
@@ -2525,6 +2527,14 @@ Use **Save Health report…** to keep the readings for scripts or a later app se
 **Choose rollout policy…** keeps the selected file's validated limits with the current baseline. Each fresh check against that baseline applies the retained limits automatically. **Watch Health…** uses the comparison's applied policy. **Change rollout policy…** and **Clear rollout policy** control what future checks use. A replacement baseline starts with its own policy choice.
 
 With a policy selected, choose **Rollout baseline → Save rollout setup…** to save both inputs in one JSON file. **Restore rollout baseline…** accepts this file and applies its limits to the first fresh comparison. The `w11term-ssh-group-health-rollout-setup` version 1 document contains the ordinary group Health report in `baseline` and the display `name` and exact `limits` in `policy`. It embeds the readings and limits so reopening it does not require either source file.
+
+Use `--setup` to reuse the same file in scripts. The setup supplies both the baseline and the limits. For a live check or watch, use the GUI and CLI from the same build. The checked, shown roster must match the setup's SSH usernames, hosts, and ports before any probes run. For an offline check the current report must contain the same addresses. Each address must occur once. A setup cannot be combined with a separate baseline, a policy file, or inline limits. The watch records the setup's policy name in its evidence.
+
+```powershell
+w11term-cli check-ssh-group-health --setup .\rollout.json .\after.json
+w11term-cli --pid 12345 check-live-ssh-group-health --window 1 --tab 9 --setup .\rollout.json
+w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --setup .\rollout.json --samples 12 --evidence-file .\watch.json
+```
 
 In a live group's Health comparison, apply a policy and choose **Watch Health…**. Set the sample count and interval and choose **Start watch**. The watch uses the loaded baseline and policy, and each round has a 30-second deadline. Switching tabs leaves it running. Choose a completed round to inspect and save its report. **Cancel watch** or **Back to Health comparison** stops collection. Completed rounds remain available when you reopen the watch from the same comparison.
 

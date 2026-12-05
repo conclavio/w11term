@@ -538,6 +538,7 @@ impl Registry {
         timeout_seconds: u64,
         output_file: Option<PathBuf>,
         expected_roster: Option<&str>,
+        expected_rollout_roster: Option<&str>,
     ) -> Result<Value> {
         let timeout = crate::ssh::health::group::validate_snapshot_timeout(timeout_seconds)?;
         if let Some(path) = &output_file {
@@ -555,6 +556,12 @@ impl Registry {
             expected_roster.is_none_or(|expected| expected == roster_token),
             "The checked, shown SSH group roster changed"
         );
+        if let Some(expected) = expected_rollout_roster {
+            ensure!(
+                plan.rollout_roster_digest()? == expected,
+                "The saved rollout setup and the checked, shown hosts must have the same SSH addresses"
+            );
+        }
         let report = plan.collect(timeout).await?;
         if let Some(path) = output_file {
             let path = tokio::task::spawn_blocking(move || -> Result<_> {

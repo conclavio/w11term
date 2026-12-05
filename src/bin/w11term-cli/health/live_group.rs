@@ -1,4 +1,6 @@
-use super::{GroupComparison, GroupLimitInput, GroupLimits, check_exit_code, offline};
+use super::{
+    GroupCheckInputs, GroupCheckSource, GroupComparison, GroupLimitInput, check_exit_code, offline,
+};
 use anyhow::{Context, Result, ensure};
 use std::{
     io,
@@ -17,10 +19,10 @@ mod watch;
 const CHECK_VERB: &str = "check-live-ssh-group-health";
 const WATCH_VERB: &str = "watch-live-ssh-group-health";
 pub(crate) const HELP: &str = concat!(
-    "w11term-cli [--pid PID] check-live-ssh-group-health --window ID --tab ID --baseline FILE ",
-    "[--timeout SECONDS] [--policy PATH | LIMITS] [--output-file PATH]\n",
+    "w11term-cli [--pid PID] check-live-ssh-group-health --window ID --tab ID ",
+    "(--setup FILE | --baseline FILE [--policy PATH | LIMITS]) [--timeout SECONDS] [--output-file PATH]\n",
     "LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N.\n",
-    "Specify a policy or at least one limit. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
+    "A rollout setup requires matching checked, shown SSH addresses. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
 );
 pub(crate) use watch::HELP as WATCH_HELP;
 
@@ -55,12 +57,10 @@ enum Output<'a> {
 
 struct LiveCheck<'a> {
     pid: Option<u32>,
-    baseline: &'a Path,
+    source: GroupCheckSource<'a>,
     window_id: NonZeroU64,
     tab_id: NonZeroU64,
     timeout_seconds: u64,
-    limits: GroupLimits,
-    policy_name: &'a str,
     output: Output<'a>,
 }
 
@@ -76,6 +76,7 @@ impl<'a> LiveCheck<'a> {
             .transpose()
             .context("--pid requires a positive PID")?;
         let mut baseline = None;
+        let mut setup = None;
         let mut window_id = None;
         let mut tab_id = None;
         let mut timeout = None;
@@ -108,10 +109,15 @@ impl<'a> LiveCheck<'a> {
                             .with_context(|| format!("{flag} requires a positive ID"))?,
                     );
                 }
-                "--baseline" => {
+                "--baseline" | "--setup" => {
+                    let destination = if flag == "--baseline" {
+                        &mut baseline
+                    } else {
+                        &mut setup
+                    };
                     ensure!(
-                        baseline.replace(Path::new(value)).is_none(),
-                        "specify --baseline only once"
+                        destination.replace(Path::new(value)).is_none(),
+                        "specify {flag} only once"
                     );
                 }
                 "--timeout" => {
@@ -155,7 +161,7 @@ impl<'a> LiveCheck<'a> {
                 _ => limits.apply(flag, value, mode.verb())?,
             }
         }
-        let baseline = baseline.context("--baseline is required")?;
+        let source = GroupCheckSource::new(baseline, setup, limits)?;
         let timeout_seconds = timeout.unwrap_or_else(default_snapshot_timeout);
         validate_snapshot_timeout(timeout_seconds)?;
         let output = match mode {
@@ -167,31 +173,21 @@ impl<'a> LiveCheck<'a> {
                 evidence_file,
             )?),
         };
-        let policy_name = match &limits {
-            GroupLimitInput::Inline(_) => "Inline limits",
-            GroupLimitInput::Policy(file) => file
-                .file_name()
-                .and_then(std::ffi::OsStr::to_str)
-                .unwrap_or("Saved policy"),
-        };
         Ok(Self {
             pid: pid.map(NonZeroU32::get),
-            baseline,
+            source,
             window_id: window_id.context("--window is required (from list-ssh-groups)")?,
             tab_id: tab_id.context("--tab is required (from list-ssh-groups)")?,
             timeout_seconds,
-            limits: limits.resolve()?,
-            policy_name,
             output,
         })
     }
 
     async fn run(self) -> Result<ExitCode> {
-        let baseline =
-            Report::load(self.baseline).context("Loading the baseline group Health report")?;
+        let inputs = self.source.resolve()?;
         let output_file = match self.output {
             Output::Check(output_file) => output_file,
-            Output::Watch(options) => return options.run(&self, &baseline).await,
+            Output::Watch(options) => return options.run(&self, &inputs).await,
         };
         if let Some(path) = output_file {
             let path = std::path::absolute(path)?;
@@ -204,9 +200,12 @@ impl<'a> LiveCheck<'a> {
                 "The group Health check destination already exists"
             );
         }
-        let current = self.snapshot(self.pid, None).await?.report;
-        let comparison = GroupComparison::new(&baseline, &current)?;
-        let report = comparison.check(&self.limits)?;
+        let current = self
+            .snapshot(self.pid, None, inputs.rollout_roster.as_deref())
+            .await?
+            .report;
+        let comparison = GroupComparison::new(&inputs.baseline, &current)?;
+        let report = comparison.check(&inputs.limits)?;
         offline::write_report(&mut io::stdout().lock(), output_file, |dest| {
             report.write(dest)
         })?;
@@ -217,6 +216,7 @@ impl<'a> LiveCheck<'a> {
         &self,
         pid: Option<u32>,
         expected_roster: Option<String>,
+        expected_rollout_roster: Option<&str>,
     ) -> Result<Snapshot> {
         let request = Request::SshGroupHealthSnapshot {
             window_id: self.window_id,
@@ -224,6 +224,7 @@ impl<'a> LiveCheck<'a> {
             timeout_seconds: self.timeout_seconds,
             output_file: None,
             expected_roster,
+            expected_rollout_roster: expected_rollout_roster.map(str::to_owned),
         };
         let reply = control::call(pid, &request).await?;
         ensure!(

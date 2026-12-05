@@ -717,9 +717,34 @@ try {
     Click 'Back to host group'
     $null = Control @('focus-pane', '--pane', "$witnessPane")
 
+    $cliSetupPath = Join-Path $State 'CLI rollout setup.json'
+    [IO.File]::WriteAllText($cliSetupPath, ($setup | ConvertTo-Json -Depth 12))
+    $wrongSetupPath = Join-Path $State 'wrong rollout roster.json'
+    $wrongSetup = $setupText | ConvertFrom-Json
+    $wrongSetup.baseline = $baseline
+    [IO.File]::WriteAllText($wrongSetupPath, ($wrongSetup | ConvertTo-Json -Depth 12))
+    $eastTrace = Join-Path ([IO.File]::ReadAllText((Join-Path $State 'Fleet East'))) 'health-trace'
+    $eastBeforeReject = [IO.File]::ReadAllText($eastTrace)
+    $westBeforeReject = [IO.File]::ReadAllText($trace)
+    $southBeforeReject = [IO.File]::ReadAllText($southTrace)
+    $guardOutput = Join-Path $State 'rejected-rollout-check.json'
+    $guardError = Join-Path $State 'rejected-rollout-check.err'
+    $guardArgs = @('--pid', "$($app.Id)", 'check-live-ssh-group-health') + $scope +
+        @('--setup', ('"' + $wrongSetupPath + '"'), '--output-file', ('"' + $guardOutput + '"'))
+    $rejected = Start-Process -FilePath $Cli -ArgumentList $guardArgs -WindowStyle Hidden -PassThru -Wait `
+        -RedirectStandardError $guardError
+    $guardReply = [IO.File]::ReadAllText($guardError) | ConvertFrom-Json
+    if ($rejected.ExitCode -ne 1 -or $guardReply.ok -or
+        $guardReply.error -notlike '*checked, shown hosts must have the same SSH addresses*' -or
+        [IO.File]::Exists($guardOutput) -or [IO.File]::ReadAllText($trace) -cne $westBeforeReject -or
+        [IO.File]::ReadAllText($eastTrace) -cne $eastBeforeReject -or
+        [IO.File]::ReadAllText($southTrace) -cne $southBeforeReject) {
+        throw 'A saved setup with a different roster did not stop before opening SSH tool channels'
+    }
+
     $liveCheckPath = Join-Path $State 'live-health-check.json'
     $liveArgs = @('check-live-ssh-group-health') + $scope +
-        @('--baseline', $reportPath, '--policy', $policyPath, '--timeout', '8', '--output-file', $liveCheckPath)
+        @('--setup', $cliSetupPath, '--timeout', '8', '--output-file', $liveCheckPath)
     $liveReply = & $Cli --pid $app.Id @liveArgs | ConvertFrom-Json
     if ($LASTEXITCODE -ne 2 -or !$liveReply.ok -or
         ![FixtureDialog]::SameFile($liveCheckPath, $liveReply.result.path)) {
@@ -737,14 +762,24 @@ try {
     $activePane = (Control @('list')).sessions | Where-Object active
     if ($activePane.id -ne $witnessPane) { throw 'Collecting and checking group Health changed the active pane' }
 
+    # Use a different limit so the later comparison can distinguish the two watch policies.
+    $wideSetupPath = Join-Path $State 'wide watch setup.json'
+    $setup.policy.name = 'wide-watch-policy.json'
+    $setup.policy.limits.load_increase_thousandths = 200
+    [IO.File]::WriteAllText($wideSetupPath, ($setup | ConvertTo-Json -Depth 12))
     $wideWatch = Join-Path $State 'full-roster-watch.json'
     $wideArgs = @('watch-live-ssh-group-health') + $scope +
-        @('--baseline', $reportPath, '--max-load-increase', '0.200', '--samples', '2', '--interval', '1',
+        @('--setup', $wideSetupPath, '--samples', '2', '--interval', '1',
           '--timeout', '8', '--evidence-file', $wideWatch)
     $wideEvents = @(& $Cli --pid $app.Id @wideArgs | ForEach-Object { ConvertFrom-Json $_ })
     if ($LASTEXITCODE -ne 2 -or $wideEvents[-1].outcome -cne 'exceeded' -or
-        $wideEvents[-1].samples_completed -ne 1 -or $wideEvents[0].report.hosts.Count -ne 3) {
+        $wideEvents[-1].samples_completed -ne 1 -or $wideEvents[0].report.hosts.Count -ne 3 -or
+        $wideEvents[0].report.limits.load_increase_thousandths -ne 200) {
         throw 'The full-roster watch failed to preserve three host results and an early breach'
+    }
+    $portableWatch = & $Cli summarize-ssh-group-health-watch $wideWatch | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $portableWatch.result.watch.policy -cne 'wide-watch-policy.json') {
+        throw 'The watch evidence did not preserve the setup policy name'
     }
 
     Run-Palette 'SSH host group'

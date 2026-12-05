@@ -90,6 +90,8 @@ pub enum Request {
         output_file: Option<PathBuf>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_roster: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_rollout_roster: Option<String>,
     },
     SshHealthHistory {
         pane: u64,
@@ -1829,6 +1831,7 @@ impl Registry {
                 timeout_seconds,
                 output_file,
                 expected_roster,
+                expected_rollout_roster,
             } => {
                 self.ssh_group_health_snapshot(
                     window_id.get(),
@@ -1836,6 +1839,7 @@ impl Registry {
                     timeout_seconds,
                     output_file,
                     expected_roster.as_deref(),
+                    expected_rollout_roster.as_deref(),
                 )
                 .await
             }

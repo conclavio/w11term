@@ -6,6 +6,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, FixedOffset, Local, SecondsFormat};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     io::{self, BufWriter, Write},
@@ -111,15 +112,7 @@ impl Report {
         addresses: impl IntoIterator<Item = &'a str>,
     ) -> Result<usize> {
         let saved = self.rollout_endpoints()?;
-        let mut selected = BTreeSet::new();
-        for address in addresses {
-            let endpoint = Endpoint::from_display(address)
-                .context("A checked host has an invalid SSH address")?;
-            ensure!(
-                selected.insert(endpoint),
-                "Check only one pane for each SSH address before restoring a rollout baseline"
-            );
-        }
+        let selected = selected_rollout_endpoints(addresses)?;
         ensure!(
             saved == selected,
             "The saved baseline and the checked, shown hosts must have the same SSH addresses"
@@ -129,6 +122,10 @@ impl Report {
             .iter()
             .filter(|host| host.reading.is_some())
             .count())
+    }
+
+    pub fn rollout_roster_digest(&self) -> Result<String> {
+        rollout_roster_digest(&self.rollout_endpoints()?)
     }
 
     pub(super) fn rollout_endpoints(&self) -> Result<BTreeSet<Endpoint>> {
@@ -181,6 +178,31 @@ impl Report {
         }
         Ok(())
     }
+}
+
+pub(super) fn selected_rollout_endpoints<'a>(
+    addresses: impl IntoIterator<Item = &'a str>,
+) -> Result<BTreeSet<Endpoint>> {
+    let mut selected = BTreeSet::new();
+    for address in addresses {
+        let endpoint =
+            Endpoint::from_display(address).context("A checked host has an invalid SSH address")?;
+        ensure!(
+            selected.insert(endpoint),
+            "Check only one pane for each SSH address in the rollout roster"
+        );
+    }
+    Ok(selected)
+}
+
+pub(super) fn rollout_roster_digest(endpoints: &BTreeSet<Endpoint>) -> Result<String> {
+    let addresses: Vec<_> = endpoints
+        .iter()
+        .map(|endpoint| (&endpoint.user, &endpoint.host, endpoint.port))
+        .collect();
+    let mut digest = Sha256::new();
+    digest.update(serde_json::to_vec(&addresses)?);
+    Ok(crate::sftp::digest_hex(digest))
 }
 
 impl Host {
