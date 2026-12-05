@@ -3527,8 +3527,9 @@ async fn native_ssh_group_health_reports_mixed_results_and_cancels_pending_reads
         ("Witness", "reject"),
     ] {
         let accepted = Arc::new(AtomicUsize::new(0));
+        let connections = if name == "Witness" { 1 } else { 2 };
         let (Source::Ssh(ssh), root, _, server) =
-            fixture_counting_accepts(false, 1, accepted.clone()).await
+            fixture_counting_accepts(false, connections, accepted.clone()).await
         else {
             unreachable!()
         };
@@ -3568,8 +3569,8 @@ async fn native_ssh_group_health_reports_mixed_results_and_cancels_pending_reads
         }
         assert_eq!(
             accepted.load(Ordering::Relaxed),
-            1,
-            "the tool channels reuse the existing SSH transport"
+            if name == "Witness" { 1 } else { 2 },
+            "the extra connection opens only for a setup host after the launch is approved"
         );
         server.abort();
     }

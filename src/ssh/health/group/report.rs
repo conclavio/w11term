@@ -191,18 +191,24 @@ impl Report {
         Ok(matches)
     }
 
-    pub(super) fn rollout_endpoints(&self) -> Result<BTreeSet<Endpoint>> {
-        let mut endpoints = BTreeSet::new();
-        for host in &self.hosts {
-            let endpoint = host
-                .key()
-                .context("The saved baseline has an invalid SSH address")?;
-            ensure!(
-                endpoints.insert(endpoint),
-                "The saved baseline lists the same SSH address more than once"
-            );
-        }
+    pub fn rollout_addresses(&self) -> Result<Vec<Endpoint>> {
+        let endpoints = self
+            .hosts
+            .iter()
+            .map(|host| {
+                host.key()
+                    .context("The saved baseline has an invalid SSH address")
+            })
+            .collect::<Result<Vec<_>>>()?;
+        ensure!(
+            endpoints.iter().collect::<BTreeSet<_>>().len() == endpoints.len(),
+            "The saved baseline lists the same SSH address more than once"
+        );
         Ok(endpoints)
+    }
+
+    pub(super) fn rollout_endpoints(&self) -> Result<BTreeSet<Endpoint>> {
+        Ok(self.rollout_addresses()?.into_iter().collect())
     }
 
     pub fn load(path: &Path) -> Result<Self> {

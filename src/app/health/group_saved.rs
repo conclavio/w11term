@@ -222,17 +222,6 @@ impl State {
                         ));
                         review.view(app, visit, policy, ctx)
                     } else {
-                        if !app.saved_rollout_groups().is_empty() {
-                            actions = Some(
-                                Button::new()
-                                    .on_click(rollout::callback(
-                                        visit,
-                                        rollout::ReviewAction::Open,
-                                        ctx,
-                                    ))
-                                    .content("Use in SSH group…"),
-                            );
-                        }
                         StackPanel::new().spacing(12.0).children((
                             caption(&safe_text(&path.to_string_lossy())),
                             caption(&format!(
@@ -243,6 +232,29 @@ impl State {
                             )),
                             caption(&format!("Policy · {}", policy.name)),
                             caption(&format!("Limits · {}", policy.limits_caption())),
+                            StackPanel::new()
+                                .orientation(Orientation::Horizontal)
+                                .spacing(6.0)
+                                .children((
+                                    Button::new()
+                                        .on_click(rollout::callback(
+                                            visit,
+                                            rollout::ReviewAction::ReviewProfiles,
+                                            ctx,
+                                        ))
+                                        .content("Open new SSH group…"),
+                                    if app.saved_rollout_groups().is_empty() {
+                                        View::empty()
+                                    } else {
+                                        Button::new()
+                                            .on_click(rollout::callback(
+                                                visit,
+                                                rollout::ReviewAction::Open,
+                                                ctx,
+                                            ))
+                                            .content("Use in SSH group…")
+                                    },
+                                )),
                             report_rows(baseline),
                         ))
                     }

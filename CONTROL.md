@@ -2534,6 +2534,8 @@ When an SSH group tab is open in the same window, choose **Use in SSH group…**
 
 If every saved address has one matching pane in the group's roster, **Match roster and apply setup** can check the setup's hosts and uncheck the others. The review shows the changes and tells you if roster filters need clearing to reveal all matching panes. If several panes share a required address, choose one in the roster before applying the setup.
 
+Choose **Open new SSH group…** to resume a saved rollout after restarting w11term. Review each address, choose a profile where several match, and use **Refresh local profiles** after adding or changing a profile. **Open group with setup** starts the reviewed SSH sessions in a new group tab and loads the saved baseline and policy. Choose **Check against rollout baseline…** when you want fresh readings.
+
 ```powershell
 w11term --open-group-health-rollout-setup .\rollout.json
 w11term-cli --pid 12345 open-diagnostic --window 1 --kind group-health-rollout-setup --file .\rollout.json

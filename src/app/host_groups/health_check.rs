@@ -922,6 +922,50 @@ impl TerminalApp {
             .collect()
     }
 
+    pub(in crate::app) fn open_rollout_profile_group(
+        &mut self,
+        report: Arc<report::Report>,
+        policy: NamedPolicy,
+        members: Vec<(String, SshOptions)>,
+        ctx: &ComponentContext<Self>,
+    ) -> Result<()> {
+        self.check_saved_group_launch()?;
+        let addresses: Vec<_> = members
+            .iter()
+            .map(|(_, ssh)| address::display(&ssh.user, &ssh.host, ssh.port))
+            .collect();
+        let sampled = report.match_rollout_roster(addresses.iter().map(String::as_str))?;
+        let name = w11term::diagnostic_text::safe_text(report.group_name());
+        let id = self.new_host_group_tab(Some(&name));
+        let panes = self.install_host_group_panes(
+            id,
+            BTreeSet::new(),
+            members.into_iter().map(|(name, ssh)| (Some(name), ssh)),
+            PaneLaunch::Select,
+            None,
+        );
+        let roster = panes
+            .into_iter()
+            .zip(addresses)
+            .map(|(pane, address)| (pane.pane_id, address))
+            .collect();
+        self.host_group_by_id_mut(id)
+            .expect("the new rollout has its own SSH group tab")
+            .health_check
+            .install_rollout(RolloutBaseline::new(
+                1,
+                report,
+                roster,
+                sampled,
+                Some(policy),
+            ));
+        self.tabs.select(id);
+        self.close_health();
+        self.sync_selection(ctx);
+        self.activate(ctx);
+        Ok(())
+    }
+
     pub(in crate::app) fn review_rollout_group(
         &self,
         id: TabId,

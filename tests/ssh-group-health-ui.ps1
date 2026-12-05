@@ -1280,6 +1280,79 @@ try {
     if (Compare-Object $tracesBeforePreview $tracesAfterPreview -SyncWindow 0) {
         throw 'Opening the rollout setup in Diagnostics changed the SSH probe traces'
     }
+
+    Close-FixtureApp $app
+    $profileFile = [IO.File]::ReadAllText($profiles) | ConvertFrom-Json
+    $southProfile = $profileFile.profiles.'Fleet South'
+    $profileFile.profiles.PSObject.Properties.Remove('Fleet South')
+    $profileFile.profiles | Add-Member -NotePropertyName 'East alternate profile' -NotePropertyValue $profileFile.profiles.'Fleet East'
+    [IO.File]::WriteAllText($profiles, ($profileFile | ConvertTo-Json -Depth 12))
+    $restart = @('--profiles', ('"' + $profiles + '"'), '--open-group-health-rollout-setup',
+        ('"' + $cliSetupPath + '"'), '--cols','110','--rows','32')
+    $app = Start-Process -FilePath $Gui -ArgumentList $restart -WindowStyle Hidden -PassThru `
+        -RedirectStandardError (Join-Path $State 'reopened-setup-gui.log')
+    $window = Wait-InputWindow
+    $null = Wait-Until 'restarted control manifest' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $sessionCount = @((Control @('list')).sessions).Count
+    Click "Open new SSH group$ellipsis" -Scroll
+    $profilePicker = "SSH profile for $($endpoints['Fleet East'])"
+    $openNewGroup = 'Open group with setup'
+    $null = Wait-Until 'review reports missing and ambiguous local profiles and disables launch' {
+        $launchButton = Find-Element $openNewGroup $button
+        $launchButton -and !$launchButton.Current.IsEnabled -and
+            (Find-Element "$southEndpoint $dot No matching local SSH profile" $text) -and
+            (Find-Element $profilePicker ([System.Windows.Automation.ControlType]::ComboBox))
+    }
+    $profileFile.profiles | Add-Member -NotePropertyName 'Fleet South' -NotePropertyValue $southProfile
+    $restoredCatalog = $profileFile | ConvertTo-Json -Depth 12
+    [IO.File]::WriteAllText($profiles, $restoredCatalog)
+    Click 'Refresh local profiles'
+    $null = Wait-Until 'refresh finds the restored profile while launch still requires the East choice' {
+        $launchButton = Find-Element $openNewGroup $button
+        $launchButton -and !$launchButton.Current.IsEnabled -and
+            (Find-Element "$southEndpoint $dot Fleet South" $text)
+    }
+    Select-NativeComboItem $profilePicker 'East alternate profile' -Close
+    $profileFile.profiles.'East alternate profile' |
+        Add-Member -NotePropertyName connect_timeout_seconds -NotePropertyValue 12 -Force
+    [IO.File]::WriteAllText($profiles, ($profileFile | ConvertTo-Json -Depth 12))
+    Click $openNewGroup
+    $null = Wait-Until 'the launch rejects a matching profile whose options changed after review' {
+        Find-Element 'Matching SSH profiles changed. Refresh the review before opening the group.' $text
+    }
+    if (@((Control @('list')).sessions).Count -ne $sessionCount -or
+        @((Control @('list-ssh-groups')).windows | ForEach-Object groups).Count -ne 0) {
+        throw 'The review or stale launch opened a group or SSH session'
+    }
+    [IO.File]::WriteAllText($profiles, $restoredCatalog)
+    Click 'Refresh local profiles'
+    Select-NativeComboItem $profilePicker 'East alternate profile' -Close
+    Click $openNewGroup
+    $newWindow = Wait-Until 'the reviewed setup opens a single new SSH group' {
+        (Control @('list-ssh-groups')).windows | Where-Object { $_.groups.Count -eq 1 }
+    }
+    $newScope = @('--window', "$($newWindow.window_id)", '--tab', "$($newWindow.groups[0].tab_id)")
+    $newHosts = @((Control (@('get-ssh-group-roster') + $newScope)).roster.hosts)
+    if ($newHosts.Count -ne 3 -or @($newHosts | Where-Object { $_.checked -and $_.shown }).Count -ne 3 -or
+        (($newHosts.profile | Sort-Object) -join ',') -cne 'East alternate profile,Fleet South,Fleet West') {
+        throw 'The reopened group does not contain exactly the reviewed local profiles'
+    }
+    foreach ($entry in $newHosts) {
+        $null = Control @('wait-ssh-connected','--pane',"$($entry.pane_id)",'--timeout','15')
+    }
+    $null = Wait-Until 'the fresh group retains the original rollout baseline and policy' {
+        (Find-Element $restoredLabel $text) -and (Find-Element $rolloutPolicyLabel $text)
+    }
+    $tracesAfterLaunch = @($trace, $eastTrace, $southTrace) |
+        ForEach-Object { [IO.File]::ReadAllText($_) }
+    # The old app can close tool channels while it exits. Compare new probe requests.
+    for ($i = 0; $i -lt $tracesBeforePreview.Count; $i++) {
+        $before = $tracesBeforePreview[$i] -split '\r?\n' | Where-Object { $_ -like 'probe *' }
+        $after = $tracesAfterLaunch[$i] -split '\r?\n' | Where-Object { $_ -like 'probe *' }
+        if (($before -join "`n") -cne ($after -join "`n")) {
+            throw 'The reviewed setup unexpectedly started a Health probe'
+        }
+    }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)`nWest Health trace: $((Get-Content -LiteralPath $trace) -join ' | ')`nSouth Health trace: $((Get-Content -LiteralPath $southTrace) -join ' | ')`nUI: $((Get-NativeTextLabels) -join ' | ')"
 } finally {
