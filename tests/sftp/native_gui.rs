@@ -3599,7 +3599,7 @@ async fn native_control_opens_and_checks_retained_ssh_rollout_setup() {
     };
     for (pane, name) in [(1, "West"), (2, "East")] {
         let accepted = Arc::new(AtomicUsize::new(0));
-        let connections = if name == "East" { 3 } else { 1 };
+        let connections = if name == "East" { 5 } else { 1 };
         let (Source::Ssh(ssh), root, _, server) =
             fixture_counting_accepts(false, connections, accepted.clone()).await
         else {
@@ -3657,7 +3657,7 @@ async fn native_control_opens_and_checks_retained_ssh_rollout_setup() {
     )
     .unwrap();
     drive_gui("ssh-group-rollout-cli-open-ui.ps1", state.path());
-    for ((root, accepted, server, connections), expected_probes) in peers.into_iter().zip([12, 24])
+    for ((root, accepted, server, connections), expected_probes) in peers.into_iter().zip([12, 28])
     {
         assert_eq!(accepted.load(Ordering::Relaxed), connections);
         assert_eq!(
@@ -3667,7 +3667,7 @@ async fn native_control_opens_and_checks_retained_ssh_rollout_setup() {
                 .filter(|line| line.starts_with("probe "))
                 .count(),
             expected_probes,
-            "only completed rounds send two readings per included host. The scoped repeats only read East, and the canceled queued watch sends no probes."
+            "completed rounds read each included host twice. Canceling or timing out before a connection is ready sends no probes."
         );
         server.abort();
     }

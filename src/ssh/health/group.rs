@@ -73,7 +73,7 @@ pub fn snapshot_roster_token<'a>(
 impl SnapshotPlan {
     /// Identify the selected SSH addresses independently of pane IDs and display labels.
     pub(crate) fn rollout_roster_digest(&self) -> Result<String> {
-        report::RolloutRoster::selected(self.hosts.iter().map(|host| host.endpoint.as_str()))?
+        report::RolloutRoster::from_addresses(self.hosts.iter().map(|host| host.endpoint.as_str()))?
             .digest()
     }
 

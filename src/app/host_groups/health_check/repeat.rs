@@ -1,7 +1,14 @@
 use super::*;
 use std::time::{Duration, Instant};
 
-const CONNECTION_WAIT: Duration = Duration::from_secs(120);
+const CONNECTION_WAIT: Duration =
+    Duration::from_secs(group::watch::DEFAULT_CONNECTION_WAIT_SECONDS);
+
+pub(super) struct WatchGroup {
+    pub id: TabId,
+    pub panes: Vec<LaunchedGroupPane>,
+    pub roster: BTreeMap<u64, String>,
+}
 
 pub(super) enum Launch {
     Waiting(Waiting),
@@ -83,34 +90,8 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) -> Result<()> {
         self.check_saved_group_launch()?;
-        let addresses: Vec<_> = members
-            .iter()
-            .map(|(_, ssh)| address::display(&ssh.user, &ssh.host, ssh.port))
-            .collect();
-        let differences = archive
-            .roster
-            .address_differences(addresses.iter().map(String::as_str))?;
-        anyhow::ensure!(
-            differences.missing.is_empty() && differences.extra.is_empty(),
-            "Choose one local SSH profile for each address in the archived watch."
-        );
-        let name = format!(
-            "{} watch",
-            w11term::diagnostic_text::safe_text(archive.baseline.group_name())
-        );
-        let id = self.new_host_group_tab(Some(&name));
-        let panes = self.install_host_group_panes(
-            id,
-            BTreeSet::new(),
-            members.into_iter().map(|(name, ssh)| (Some(name), ssh)),
-            PaneLaunch::Select,
-            None,
-        );
-        let roster = panes
-            .into_iter()
-            .map(|pane| pane.pane_id)
-            .zip(addresses)
-            .collect();
+        let WatchGroup { id, roster, .. } =
+            self.install_watch_group(archive.baseline.group_name(), &archive.roster, members)?;
         self.host_group_by_id_mut(id)
             .expect("the watch launch created an SSH group")
             .health_check
@@ -125,6 +106,38 @@ impl TerminalApp {
         self.activate(ctx);
         self.update_host_group_timer(ctx);
         Ok(())
+    }
+
+    pub(super) fn install_watch_group(
+        &mut self,
+        name: &str,
+        required: &RolloutRoster,
+        members: Vec<(String, SshOptions)>,
+    ) -> Result<WatchGroup> {
+        let addresses: Vec<_> = members
+            .iter()
+            .map(|(_, ssh)| address::display(&ssh.user, &ssh.host, ssh.port))
+            .collect();
+        let differences = required.address_differences(addresses.iter().map(String::as_str))?;
+        anyhow::ensure!(
+            differences.missing.is_empty() && differences.extra.is_empty(),
+            "Choose one local SSH profile for each address in the archived watch."
+        );
+        let name = format!("{} watch", w11term::diagnostic_text::safe_text(name));
+        let id = self.new_host_group_tab(Some(&name));
+        let panes = self.install_host_group_panes(
+            id,
+            BTreeSet::new(),
+            members.into_iter().map(|(name, ssh)| (Some(name), ssh)),
+            PaneLaunch::Select,
+            None,
+        );
+        let roster = panes
+            .iter()
+            .map(|pane| pane.pane_id)
+            .zip(addresses)
+            .collect();
+        Ok(WatchGroup { id, panes, roster })
     }
 
     pub(super) fn poll_queued_health_watches(&mut self, ctx: &ComponentContext<Self>) {

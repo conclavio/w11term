@@ -207,7 +207,7 @@ impl SavedCheck {
             !current.is_empty(),
             "The completed watch round is missing its SSH roster"
         );
-        RolloutRoster::selected(current)
+        RolloutRoster::from_addresses(current)
     }
 }
 
