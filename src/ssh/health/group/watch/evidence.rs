@@ -23,6 +23,8 @@ use std::{
 };
 
 pub mod comparison;
+mod review;
+pub use review::PolicyReview;
 
 pub(in crate::ssh::health) const KIND: &str = "w11term-ssh-group-health-watch";
 pub(in crate::ssh::health) const MAX_BYTES: u64 = 128 * 1024 * 1024;

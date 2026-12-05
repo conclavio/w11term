@@ -2609,6 +2609,13 @@ w11term-cli extract-ssh-group-health-watch-round .\rollout-health\watch.json --r
 
 Both commands validate the complete evidence file offline. The summary lists the saved state, schedule, limits, and each round's completion time and host verdict counts. Extraction uses one-based round numbers and emits a standalone Health check report on standard output or writes it to a new file.
 
+Use `check-ssh-group-health-watch` to apply the recorded policy, a different saved policy, or inline limits to the measurements already collected. It evaluates every recorded round, including metrics the original policy did not check, and reports the first breach plus the checked host results for each round. Exit 0 requires that all requested rounds were recorded and pass. Exit 2 means a recorded round breaches the chosen policy. Exit 1 covers incomplete evidence, inconclusive readings, and errors. A looser policy cannot establish that rounds skipped after an early stop would have passed. The JSON report keeps the original watch summary and the policy used for this check.
+
+```powershell
+w11term-cli check-ssh-group-health-watch .\watch.json --policy .\revised-policy.json
+w11term-cli check-ssh-group-health-watch .\comparison.json --side after --max-load-increase 0.3 --output-file .\review.json
+```
+
 Choose **Review rollout setup…** in a saved watch with an embedded baseline to reuse its baseline and policy directly. The review can apply the setup to an open SSH group or start a new group from local SSH profiles. Connections and roster changes require approval. **Back to saved watch** restores the selected round, including when you opened the watch from a comparison archive.
 
 Choose **Save rollout setup…** to keep a separate file, even when collection stopped before the first round. The CLI can also recover a setup from version 1 evidence when you supply the original baseline report. The report must match the archived digest.

@@ -1136,6 +1136,161 @@ fn compares_watch_breaches_and_counts_unobserved_rounds_separately() {
 }
 
 #[test]
+fn checks_saved_watch_measurements_against_a_new_policy() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let snapshot = |cpu, load| {
+        GroupReport::from_document(group_report(&[gate_host("ops@east:22", cpu, 3, load)])).unwrap()
+    };
+    let baseline = snapshot(Some(20), 0.2);
+    let sample = |cpu, load| GroupComparison::new(&baseline, &snapshot(cpu, load)).unwrap();
+    let first = sample(Some(20), 0.2);
+    let second = sample(Some(27), 0.4);
+    let last = sample(Some(22), 0.2);
+    let no_cpu = sample(None, 0.2);
+    let recorded = GroupLimits {
+        memory_used_increase_bytes: Some(0),
+        ..GroupLimits::default()
+    };
+    let strict = GroupLimits {
+        cpu_increase_hundredths_pp: Some(200),
+        ..GroupLimits::default()
+    };
+    let write = |name, limits, rounds: &[(&GroupComparison, Outcome)]| {
+        evidence::write(
+            evidence::Plan {
+                group: "Fleet",
+                policy: "Rollout policy",
+                baseline: &baseline,
+                limits,
+                schedule: Schedule::new(3, 5).unwrap(),
+                timeout_seconds: 8,
+                captured_at: Local::now().fixed_offset(),
+            },
+            evidence::Status::Finished,
+            None,
+            rounds,
+            fs::File::create(dir.join(name)).unwrap(),
+        )
+        .unwrap();
+    };
+    write(
+        "watch.json",
+        recorded,
+        &[
+            (&first, Outcome::Passed),
+            (&second, Outcome::Passed),
+            (&last, Outcome::Passed),
+        ],
+    );
+    write(
+        "missing.json",
+        recorded,
+        &[
+            (&first, Outcome::Passed),
+            (&no_cpu, Outcome::Passed),
+            (&last, Outcome::Passed),
+        ],
+    );
+    write("early.json", strict, &[(&second, Outcome::Exceeded)]);
+    GroupLimits {
+        cpu_increase_hundredths_pp: Some(1000),
+        ..GroupLimits::default()
+    }
+    .write_policy(fs::File::create(dir.join("looser.json")).unwrap())
+    .unwrap();
+
+    let check = |args: &[&str]| run(dir, "check-ssh-group-health-watch", args);
+    let review = |args: &[&str], code| {
+        let output = check(args);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let original = fs::read(dir.join("watch.json")).unwrap();
+    let same = review(&["watch.json"], 0);
+    assert_eq!(same["reason"], "all_samples_passed");
+    assert_eq!(same["policy"]["name"], "Rollout policy");
+    assert_eq!(
+        same["policy"]["limits"],
+        json!({"memory_used_increase_bytes": 0})
+    );
+
+    let limits = [
+        "--max-cpu-increase-pp",
+        "2.00",
+        "--max-load-increase",
+        "0.100",
+    ];
+    let args = [&["watch.json"][..], &limits].concat();
+    let changed = review(&args, 2);
+    assert_eq!(
+        changed["kind"],
+        "w11term-ssh-group-health-watch-policy-check"
+    );
+    assert_eq!(changed["watch"]["outcome"], "passed");
+    assert_eq!(changed["outcome"], "exceeded");
+    assert_eq!(changed["reason"], "limit_exceeded");
+    assert_eq!(changed["first_breach_round"], 2);
+    assert_eq!(changed["samples_completed"], 3);
+    let host = &changed["rounds"][1]["report"]["hosts"][0]["checks"];
+    assert_eq!(host["cpu_increase_percentage_points"]["observed"], 7.0);
+    assert_eq!(host["load_one_minute_increase"]["observed"], 0.2);
+    assert_eq!(changed["rounds"][2]["report"]["outcome"], "passed");
+    assert_eq!(fs::read(dir.join("watch.json")).unwrap(), original);
+
+    let missing = review(&["missing.json", "--max-cpu-increase-pp", "2"], 1);
+    assert_eq!(missing["reason"], "inconclusive_readings");
+    assert_eq!(missing["rounds"][1]["report"]["outcome"], "inconclusive");
+
+    let looser = review(&["early.json", "--policy", "looser.json"], 1);
+    assert_eq!(looser["watch"]["outcome"], "exceeded");
+    assert_eq!(looser["policy"]["name"], "looser.json");
+    assert_eq!(looser["rounds"][0]["report"]["outcome"], "passed");
+    assert_eq!(looser["reason"], "missing_rounds");
+    assert!(looser.get("first_breach_round").is_none());
+
+    let bundle = run(
+        dir,
+        "compare-ssh-group-health-watches",
+        &[
+            "watch.json",
+            "early.json",
+            "--format",
+            "archive",
+            "--output-file",
+            "pair.json",
+        ],
+    );
+    assert!(bundle.status.success(), "{bundle:?}");
+    fs::remove_file(dir.join("watch.json")).unwrap();
+    fs::remove_file(dir.join("early.json")).unwrap();
+    let after = review(
+        &["pair.json", "--side", "after", "--policy", "looser.json"],
+        1,
+    );
+    assert_eq!(after, looser);
+    let args = [
+        &[
+            "pair.json",
+            "--side",
+            "before",
+            "--output-file",
+            "review.json",
+        ][..],
+        &limits,
+    ]
+    .concat();
+    let output = check(&args);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let review_path = dir.join("review.json");
+    let saved = fs::read_to_string(&review_path).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&saved).unwrap(), changed);
+    let rejected = check(&args);
+    assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+    assert_eq!(fs::read_to_string(&review_path).unwrap(), saved);
+}
+
+#[test]
 fn watch_repeat_gate_requires_a_later_complete_watch_with_the_same_inputs() {
     let directory = tempfile::tempdir().unwrap();
     let dir = directory.path();

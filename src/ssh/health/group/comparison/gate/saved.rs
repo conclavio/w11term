@@ -1,4 +1,7 @@
-use super::{CHECK_KIND, CHECK_VERSION, Check, Checks, Evaluation, HostChange, HostReview, Limits};
+use super::{
+    CHECK_KIND, CHECK_VERSION, Check, CheckReport, Checks, Evaluation, HostChange, HostReview,
+    Limits,
+};
 use super::{Change, Outcome, combine};
 use crate::{
     diagnostic_text::{bytes, safe_text},
@@ -182,6 +185,16 @@ impl SavedCheck {
 
     pub fn hosts(&self) -> &[SavedHostReview] {
         &self.hosts
+    }
+
+    pub(in crate::ssh::health::group) fn check(&self, limits: &Limits) -> Result<CheckReport<'_>> {
+        CheckReport::new(
+            &self.baseline,
+            &self.current,
+            self.baseline_sha256.as_deref(),
+            self.hosts.iter().map(|review| &review.host),
+            limits,
+        )
     }
 
     pub(in crate::ssh::health::group) fn current_roster(&self) -> Result<RolloutRoster> {

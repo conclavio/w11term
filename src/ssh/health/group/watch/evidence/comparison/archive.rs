@@ -125,6 +125,15 @@ impl<'a> Archive<'a> {
     fn load_watch(&self, side: ArchiveSide) -> Result<Evidence> {
         Evidence::parse(self.document(side).get().as_bytes())
     }
+
+    fn load_checked_watch(&self, side: ArchiveSide) -> Result<Evidence> {
+        let load = |side: ArchiveSide| {
+            self.load_watch(side)
+                .with_context(|| format!("Loading the {} Health watch", side.label()))
+        };
+        load(side.pick([ArchiveSide::After, ArchiveSide::Before]))?;
+        load(side)
+    }
 }
 
 fn check_labels(labels: &[String; 2]) -> Result<()> {
@@ -224,11 +233,12 @@ impl Comparison {
     pub fn read_archive_watch(path: &Path, side: ArchiveSide) -> Result<Box<RawValue>> {
         let data = read_bounded(path, ARCHIVE_MAX_BYTES, ARCHIVE_TOO_LARGE)?;
         let archive = Archive::read(&data)?;
-        for entry in [ArchiveSide::Before, ArchiveSide::After] {
-            archive
-                .load_watch(entry)
-                .with_context(|| format!("Loading the {} Health watch", entry.label()))?;
-        }
+        archive.load_checked_watch(side)?;
         Ok(archive.document(side).to_owned())
+    }
+
+    pub fn read_archive_evidence(path: &Path, side: ArchiveSide) -> Result<Evidence> {
+        let data = read_bounded(path, ARCHIVE_MAX_BYTES, ARCHIVE_TOO_LARGE)?;
+        Archive::read(&data)?.load_checked_watch(side)
     }
 }

@@ -74,6 +74,13 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             health::compare_group_watches,
         ));
     }
+    if verb == health::watch_evidence::CHECK_VERB {
+        return Some(run_command(
+            args,
+            health::watch_evidence::CHECK_HELP,
+            health::watch_evidence::check,
+        ));
+    }
     if verb == sftp_folder_check::VERB {
         return Some(run_command(
             args,
