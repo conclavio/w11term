@@ -2518,7 +2518,9 @@ The command validates the baseline, limits, and any output path before asking w1
 
 ### Watch a live SSH group after a rollout
 
-In Windows, finish a group Health check before the rollout and choose **Rollout baseline → Capture current readings**. Return to the roster to work on the rollout. **Check against rollout baseline…**, available from the roster or Health report, takes fresh readings from the same checked, shown SSH panes and opens the comparison. Apply a policy and choose **Watch Health…** to continue sampling. Replace or clear the retained baseline from the Health report. To keep a baseline for another app session or for scripts, use **Save Health report…**.
+In Windows, finish a group Health check before the rollout and choose **Rollout baseline → Capture current readings**. Return to the roster to work on the rollout. **Check against rollout baseline…**, available from the roster or Health report, takes fresh readings from the same checked, shown SSH panes and opens the comparison. Apply a policy and choose **Watch Health…** to continue sampling. Replace or clear the retained baseline from the Health report.
+
+Use **Save Health report…** to keep the readings for scripts or a later app session. In the later session, select the matching SSH addresses in the roster and choose **Roster actions → Restore rollout baseline…**. Restoration uses SSH username, host and port to match the report to the checked, shown panes. It requires one pane per address and completes from the saved report before any new probes run.
 
 **Choose rollout policy…** keeps the selected file's validated limits with the current baseline. Each fresh check against that baseline applies the retained limits automatically. **Watch Health…** uses the comparison's applied policy. **Change rollout policy…** and **Clear rollout policy** control what future checks use. A replacement baseline starts with its own policy choice.
 

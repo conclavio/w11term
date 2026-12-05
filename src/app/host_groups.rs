@@ -2293,6 +2293,7 @@ impl TerminalApp {
                     .into()
             }),
             roster_toolbar::view(id, page, &selected, &shown, ctx),
+            page.health_check.roster_rollout_status(),
             reconnect::selection_controls(
                 id,
                 page,

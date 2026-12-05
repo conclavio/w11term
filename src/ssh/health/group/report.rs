@@ -7,6 +7,7 @@ use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, FixedOffset, Local, SecondsFormat};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     io::{self, BufWriter, Write},
     path::Path,
 };
@@ -103,6 +104,40 @@ impl Report {
 
     pub fn hosts(&self) -> &[Host] {
         &self.hosts
+    }
+
+    pub fn match_rollout_roster<'a>(
+        &self,
+        addresses: impl IntoIterator<Item = &'a str>,
+    ) -> Result<usize> {
+        let mut saved = BTreeSet::new();
+        for host in &self.hosts {
+            let endpoint = host
+                .key()
+                .context("The saved baseline has an invalid SSH address")?;
+            ensure!(
+                saved.insert(endpoint),
+                "The saved baseline lists the same SSH address more than once"
+            );
+        }
+        let mut selected = BTreeSet::new();
+        for address in addresses {
+            let endpoint = Endpoint::from_display(address)
+                .context("A checked host has an invalid SSH address")?;
+            ensure!(
+                selected.insert(endpoint),
+                "Check only one pane for each SSH address before restoring a rollout baseline"
+            );
+        }
+        ensure!(
+            saved == selected,
+            "The saved baseline and the checked, shown hosts must have the same SSH addresses"
+        );
+        Ok(self
+            .hosts
+            .iter()
+            .filter(|host| host.reading.is_some())
+            .count())
     }
 
     pub fn load(path: &Path) -> Result<Self> {
@@ -235,4 +270,47 @@ pub(super) fn local_time(timestamp: &str) -> String {
                 .to_string()
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rollout_roster_matches_unique_ssh_addresses_and_counts_only_samples() {
+        let now = Local::now().fixed_offset();
+        let reading = Reading {
+            cpu_percent: Some(12),
+            memory_used: 1024,
+            memory_total: 4096,
+            load_one_minute: 0.25,
+            sampled_at: now,
+        };
+        let mut report = Report::new(
+            "Fleet",
+            now,
+            now,
+            Sort::Roster,
+            vec![
+                Host::new(81, "Old web", None, "dev@WEB.example:22", Ok(&reading)),
+                Host::new(
+                    82,
+                    "Old db",
+                    None,
+                    "root@[2001:db8::1]:2222",
+                    Err("Offline"),
+                ),
+            ],
+        );
+        let roster = ["root@[2001:0db8:0::1]:2222", "dev@web.example:22"];
+        assert_eq!(report.match_rollout_roster(roster).unwrap(), 1);
+        assert!(
+            report
+                .match_rollout_roster([roster[0], "Dev@web.example:22"])
+                .is_err()
+        );
+        assert!(report.match_rollout_roster([roster[0], roster[0]]).is_err());
+        report.hosts[0].endpoint = "root@[2001:0DB8:0::1]:2222".into();
+        assert!(report.match_rollout_roster(roster).is_err());
+    }
 }

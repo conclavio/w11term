@@ -9,7 +9,7 @@ const CHOOSE_POLICY: &str = "Choose rollout policy…";
 const CHANGE_POLICY: &str = "Change rollout policy…";
 const CLEAR_POLICY: &str = "Clear rollout policy";
 
-pub(super) struct Baseline {
+pub(crate) struct Baseline {
     pub(super) revision: u64,
     report: Arc<report::Report>,
     roster: BTreeMap<u64, String>,
@@ -26,17 +26,37 @@ pub(super) struct ComparisonInput {
 
 impl Baseline {
     pub(super) fn capture(revision: u64, report: report::Report, rows: &[Row]) -> Self {
+        let roster = rows
+            .iter()
+            .map(|row| (row.pane, row.names.address().to_owned()))
+            .collect();
+        let sampled = rows
+            .iter()
+            .filter(|row| row.reading.as_ref().is_some_and(Result::is_ok))
+            .count();
+        Self::new(revision, report, roster, sampled)
+    }
+
+    pub(super) fn restore(
+        revision: u64,
+        report: report::Report,
+        roster: BTreeMap<u64, String>,
+    ) -> anyhow::Result<Self> {
+        let sampled = report.match_rollout_roster(roster.values().map(String::as_str))?;
+        Ok(Self::new(revision, report, roster, sampled))
+    }
+
+    fn new(
+        revision: u64,
+        report: report::Report,
+        roster: BTreeMap<u64, String>,
+        sampled: usize,
+    ) -> Self {
         Self {
             revision,
             report: Arc::new(report),
-            roster: rows
-                .iter()
-                .map(|row| (row.pane, row.names.address().to_owned()))
-                .collect(),
-            sampled: rows
-                .iter()
-                .filter(|row| row.reading.as_ref().is_some_and(Result::is_ok))
-                .count(),
+            roster,
+            sampled,
             policy: None,
             policy_request: None,
             policy_error: None,
@@ -102,7 +122,7 @@ impl Baseline {
         })
     }
 
-    fn caption(&self) -> String {
+    pub(super) fn caption(&self) -> String {
         format!(
             "Rollout baseline · {} · {} of {} hosts sampled",
             self.report.caption(),

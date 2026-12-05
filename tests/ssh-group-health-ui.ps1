@@ -27,6 +27,7 @@ $reportTitle = 'Save SSH group Health report'
 $reportPath = Join-Path $State 'ssh-group-health.json'
 $compareReport = "Compare with baseline$ellipsis"
 $rolloutCheck = "Check against rollout baseline$ellipsis"
+$restoreRollout = "Restore rollout baseline$ellipsis"
 $baselineTitle = 'Choose baseline SSH group Health report'
 $policyTitle = 'Open SSH group Health policy'
 $savePolicyCheck = "Save check report$ellipsis"
@@ -621,6 +622,56 @@ try {
     $null = Wait-Until 'clear the in-memory rollout baseline' {
         -not (@(Get-NativeTextLabels) -like "Rollout baseline $dot *")
     }
+    Click 'Back to host group'
+
+    $savedRollout = $reportText | ConvertFrom-Json
+    $savedRollout.group = 'Saved before rollout'
+    foreach ($hostRow in $savedRollout.hosts) {
+        $hostRow.pane_id += 900
+        $hostRow.name = "Former $($hostRow.name)"
+    }
+    $savedRolloutPath = Join-Path $State 'saved-rollout.json'
+    [IO.File]::WriteAllText($savedRolloutPath, ($savedRollout | ConvertTo-Json -Depth 12))
+    $restoredLabel = "Rollout baseline $dot Saved before rollout $dot $baselineTime $dot 2 of 3 hosts sampled"
+    $westBeforeRestore = [IO.File]::ReadAllText($trace)
+    $southBeforeRestore = [IO.File]::ReadAllText($southTrace)
+    Invoke-NativeMenuAction 'Roster actions' $restoreRollout
+    $dialog = Wait-OwnedDialog $baselineTitle
+    Enter-OpenDialogPath $dialog $savedRolloutPath
+    $null = Wait-Until 'open the previous rollout baseline' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'show the restored baseline on the roster' { Find-Element $restoredLabel $text }
+    [IO.File]::Delete($savedRolloutPath)
+
+    Invoke-NativeMenuAction 'Roster actions' $restoreRollout
+    $dialog = Wait-OwnedDialog $baselineTitle
+    $null = Wait-Until 'cancel switching to a different rollout baseline' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'cancel keeps the restored baseline' {
+        !(Find-OwnedDialog $baselineTitle) -and
+            !(Find-Element "Opening rollout baseline$ellipsis" $text) -and
+            (Find-Element $restoredLabel $text)
+    }
+    Invoke-NativeMenuAction 'Roster actions' $restoreRollout
+    $dialog = Wait-OwnedDialog $baselineTitle
+    Enter-OpenDialogPath $dialog $baselinePath
+    $null = Wait-Until 'try a baseline with a different SSH address' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'reject the mismatched baseline and keep the restored one' {
+        (Find-Element $restoredLabel $text) -and
+            (Find-Element 'Could not restore rollout baseline. The saved baseline and the checked, shown hosts must have the same SSH addresses' $text)
+    }
+    if ([IO.File]::ReadAllText($trace) -cne $westBeforeRestore -or
+        [IO.File]::ReadAllText($southTrace) -cne $southBeforeRestore) {
+        throw 'Restoring a rollout baseline started an SSH Health probe'
+    }
+
+    Invoke-NativeMenuAction 'Roster actions' $rolloutCheck
+    $null = Wait-Until 'compare fresh readings with the restored report from different pane IDs' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "Baseline $dot Saved before rollout $dot $baselineTime") -and
+            ($labels -contains "CPU unavailable $dot RAM 0 B used $dot 1 min load +0.75")
+    }
+    Click 'Back to Health report'
+    Invoke-NativeMenuAction 'Rollout baseline actions' 'Clear rollout baseline'
+    $null = Wait-Until 'clear the restored rollout baseline' { !(Find-Element $restoredLabel $text) }
     Click 'Back to host group'
     $null = Control @('focus-pane', '--pane', "$witnessPane")
 
