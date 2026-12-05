@@ -2620,7 +2620,7 @@ w11term-cli extract-ssh-group-health-watch-setup .\older-watch.json --baseline .
 
 Use `--repeat-watch` to run the archived baseline, limits, sample count, interval, and timeout again. The checked, shown hosts must match the addresses sampled in the saved watch. For evidence without completed rounds, use the baseline's addresses. A repeat needs one pane per address and a consistent archived roster across completed rounds. Use `--baseline` with the digest-matching original report for version 1 evidence.
 
-In Windows, open a saved watch with an embedded baseline and choose **Repeat watch…**. Select an open SSH group. When its checked, shown addresses match the archive, choose **Start repeated watch**. Refresh the review if the group changes. The watch starts with the archived settings, leaves the retained rollout baseline and checkboxes in place, and can be saved as separate evidence.
+In Windows, open a saved watch with an embedded baseline and choose **Repeat watch…**. Select an open SSH group. When its checked, shown addresses match the archive, choose **Start repeated watch**. If the group contains the archived hosts and the selection differs, the review previews the checkbox and filter changes. Choose **Match roster and repeat** to apply those changes and start the watch. Missing addresses and addresses with multiple candidate panes need manual review. Refresh the review if the group changes. The watch uses the archived settings while keeping the group's retained rollout baseline, and can be saved as separate evidence.
 
 ```powershell
 w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --repeat-watch .\watch.json --evidence-file .\repeat.json

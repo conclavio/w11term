@@ -72,10 +72,9 @@ pub fn snapshot_roster_token<'a>(
 
 impl SnapshotPlan {
     /// Identify the selected SSH addresses independently of pane IDs and display labels.
-    pub fn rollout_roster_digest(&self) -> Result<String> {
-        report::rollout_roster_digest(&report::selected_rollout_endpoints(
-            self.hosts.iter().map(|host| host.endpoint.as_str()),
-        )?)
+    pub(crate) fn rollout_roster_digest(&self) -> Result<String> {
+        report::RolloutRoster::selected(self.hosts.iter().map(|host| host.endpoint.as_str()))?
+            .digest()
     }
 
     /// Bind later snapshots to the same process, panes and destinations, independent of display order.
