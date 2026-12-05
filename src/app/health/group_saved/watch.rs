@@ -1,15 +1,20 @@
-use super::{Action, Evidence, Verdict, *};
+use super::{Action, Verdict, WatchDocument, *};
 use anyhow::{Context, ensure};
 use w11term::ssh::health::group::watch::evidence::comparison::HostRound;
 
+mod repeat;
+pub use repeat::Action as RepeatAction;
+
 pub struct Watch {
-    evidence: Evidence,
+    document: Arc<WatchDocument>,
     selected: Option<(usize, Verdict)>,
     setup_issue: Option<String>,
+    repeat_review: Option<Result<repeat::Review, String>>,
 }
 
 impl Watch {
-    pub(super) fn new(evidence: Evidence) -> Self {
+    pub(super) fn new(document: Arc<WatchDocument>) -> Self {
+        let evidence = document.evidence();
         let selected = evidence.rounds.last().map(|report| {
             (
                 evidence.rounds.len() - 1,
@@ -17,14 +22,19 @@ impl Watch {
             )
         });
         Self {
-            evidence,
+            document,
             selected,
             setup_issue: None,
+            repeat_review: None,
         }
     }
 
-    pub(super) fn at_host_round(evidence: Evidence, target: HostRound) -> anyhow::Result<Self> {
-        let report = evidence
+    pub(super) fn at_host_round(
+        document: Arc<WatchDocument>,
+        target: HostRound,
+    ) -> anyhow::Result<Self> {
+        let report = document
+            .evidence()
             .rounds
             .get(target.round_index)
             .context("The original watch is missing the requested round")?;
@@ -35,9 +45,10 @@ impl Watch {
         let mut verdict = Verdict::from_shared(Arc::clone(report));
         verdict.show_host_first(target.host_index);
         Ok(Self {
-            evidence,
+            document,
             selected: Some((target.round_index, verdict)),
             setup_issue: None,
+            repeat_review: None,
         })
     }
 
@@ -46,7 +57,7 @@ impl Watch {
             .selected
             .as_ref()
             .is_none_or(|(selected, _)| *selected != index)
-            && let Some(round) = self.evidence.rounds.get(index)
+            && let Some(round) = self.document.evidence().rounds.get(index)
         {
             self.selected = Some((index, Verdict::from_shared(Arc::clone(round))));
         }
@@ -59,9 +70,10 @@ impl Watch {
     }
 
     pub(super) fn setup_export(&self) -> Option<(Arc<Report>, NamedPolicy)> {
+        let evidence = self.document.evidence();
         Some((
-            Arc::clone(self.evidence.baseline_report()?),
-            self.evidence.rollout_policy(),
+            Arc::clone(evidence.baseline_report()?),
+            evidence.rollout_policy(),
         ))
     }
 
@@ -86,34 +98,53 @@ impl Watch {
         export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        if self.evidence.baseline_report().is_none() {
+        if self.document.evidence().baseline_report().is_none() {
             return View::empty();
         }
         let review = visit.clone();
         let export = visit.clone();
         let label = source.to_owned();
-        StackPanel::new()
-            .orientation(Orientation::Horizontal)
-            .spacing(6.0)
-            .children((
-                Button::new()
-                    .is_enabled(export_idle)
-                    .on_click(ctx.callback(move |_| {
-                        Message::Health(super::super::Action::GroupSaved(Action::WatchSetupReview(
-                            review.clone(),
-                            label.clone(),
-                        )))
-                    }))
-                    .content("Review rollout setup…"),
-                Button::new()
-                    .is_enabled(export_idle)
-                    .on_click(ctx.callback(move |_| {
-                        Message::Health(super::super::Action::GroupSaved(Action::WatchSetupExport(
-                            export.clone(),
-                        )))
-                    }))
-                    .content("Save rollout setup…"),
-            ))
+        let repeat = visit.clone();
+        StackPanel::new().spacing(6.0).children((
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .children((
+                    Button::new()
+                        .is_enabled(export_idle)
+                        .on_click(ctx.callback(move |_| {
+                            Message::Health(super::super::Action::GroupSaved(
+                                Action::WatchSetupReview(review.clone(), label.clone()),
+                            ))
+                        }))
+                        .content("Review rollout setup…"),
+                    Button::new()
+                        .is_enabled(export_idle)
+                        .on_click(ctx.callback(move |_| {
+                            Message::Health(super::super::Action::GroupSaved(
+                                Action::WatchSetupExport(export.clone()),
+                            ))
+                        }))
+                        .content("Save rollout setup…"),
+                )),
+            if let Some(Ok(review)) = &self.repeat_review {
+                review.view(visit, export_idle, ctx)
+            } else {
+                StackPanel::new().spacing(6.0).children((
+                    Button::new()
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .is_enabled(export_idle)
+                        .on_click(
+                            ctx.callback(move |_| repeat::message(&repeat, RepeatAction::Open)),
+                        )
+                        .content("Repeat watch…"),
+                    self.repeat_review
+                        .as_ref()
+                        .and_then(|review| review.as_ref().err())
+                        .map_or_else(View::empty, |error| caption(&safe_text(error)).into()),
+                ))
+            },
+        ))
     }
 
     pub(super) fn view(
@@ -123,7 +154,8 @@ impl Watch {
         export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        let summary = &self.evidence.summary;
+        let evidence = self.document.evidence();
+        let summary = &evidence.summary;
         let state = summary.status.label();
         let round = match &self.selected {
             None => StackPanel::new().spacing(8.0).children((
@@ -137,11 +169,9 @@ impl Watch {
                     ComboBox::new()
                         .horizontal_alignment(HorizontalAlignment::Left)
                         .automation_name("Saved Health watch round")
-                        .items_source(self.evidence.rounds.iter().enumerate().map(
-                            |(index, round)| {
-                                format!("Round {} · {}", index + 1, round.outcome.label())
-                            },
-                        ))
+                        .items_source(evidence.rounds.iter().enumerate().map(|(index, round)| {
+                            format!("Round {} · {}", index + 1, round.outcome.label())
+                        }))
                         .selected_index(Some(*index))
                         .on_selection_changed(ctx.callback(move |index: Option<usize>| {
                             index.map_or(Message::ControlIdle, |index| {
@@ -160,7 +190,7 @@ impl Watch {
             caption(&format!("Policy · {}", safe_text(&summary.policy))),
             caption(&format!(
                 "{state} · {} of {} rounds · {}",
-                self.evidence.rounds.len(),
+                evidence.rounds.len(),
                 summary.samples_requested,
                 summary.outcome.label()
             )),

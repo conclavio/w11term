@@ -38,6 +38,9 @@ pub struct Report {
     pub(super) hosts: Vec<Host>,
 }
 
+#[derive(Eq, PartialEq)]
+pub struct RolloutRoster(BTreeSet<Endpoint>);
+
 pub struct RolloutAddressDifferences {
     pub missing: Vec<String>,
     pub extra: Vec<String>,
@@ -129,8 +132,8 @@ impl Report {
         &self,
         addresses: impl IntoIterator<Item = &'a str>,
     ) -> Result<usize> {
-        let saved = self.rollout_endpoints()?;
-        let selected = selected_rollout_endpoints(addresses)?;
+        let saved = self.rollout_roster()?;
+        let selected = RolloutRoster::from_addresses(addresses)?;
         ensure!(
             saved == selected,
             "The saved baseline and the checked, shown hosts must have the same SSH addresses"
@@ -139,56 +142,7 @@ impl Report {
     }
 
     pub fn rollout_roster_digest(&self) -> Result<String> {
-        rollout_roster_digest(&self.rollout_endpoints()?)
-    }
-
-    pub fn rollout_address_differences<'a>(
-        &self,
-        addresses: impl IntoIterator<Item = &'a str>,
-    ) -> Result<RolloutAddressDifferences> {
-        let saved = self.rollout_endpoints()?;
-        let selected = selected_rollout_endpoints(addresses)?;
-        Ok(RolloutAddressDifferences {
-            missing: saved.difference(&selected).map(endpoint_caption).collect(),
-            extra: selected.difference(&saved).map(endpoint_caption).collect(),
-        })
-    }
-
-    pub fn rollout_pane_matches<'a>(
-        &self,
-        panes: impl IntoIterator<Item = (u64, &'a str)>,
-    ) -> Result<RolloutPaneMatches> {
-        let required = self.rollout_endpoints()?;
-        let mut candidates = BTreeMap::<_, Vec<_>>::new();
-        for (pane, address) in panes {
-            if let Some(endpoint) = Endpoint::from_display(address)
-                && required.contains(&endpoint)
-            {
-                candidates
-                    .entry(endpoint)
-                    .or_default()
-                    .push((pane, address));
-            }
-        }
-        let mut matches = RolloutPaneMatches {
-            panes: BTreeMap::new(),
-            unavailable: Vec::new(),
-            ambiguous: Vec::new(),
-        };
-        for address in &required {
-            match candidates
-                .get(address)
-                .map(Vec::as_slice)
-                .unwrap_or_default()
-            {
-                [] => matches.unavailable.push(endpoint_caption(address)),
-                [(pane, raw)] => {
-                    matches.panes.insert(*pane, (*raw).to_owned());
-                }
-                _ => matches.ambiguous.push(endpoint_caption(address)),
-            }
-        }
-        Ok(matches)
+        self.rollout_roster()?.digest()
     }
 
     pub fn rollout_addresses(&self) -> Result<Vec<Endpoint>> {
@@ -207,8 +161,10 @@ impl Report {
         Ok(endpoints)
     }
 
-    pub(super) fn rollout_endpoints(&self) -> Result<BTreeSet<Endpoint>> {
-        Ok(self.rollout_addresses()?.into_iter().collect())
+    pub fn rollout_roster(&self) -> Result<RolloutRoster> {
+        Ok(RolloutRoster(
+            self.rollout_addresses()?.into_iter().collect(),
+        ))
     }
 
     pub fn load(path: &Path) -> Result<Self> {
@@ -253,29 +209,89 @@ fn endpoint_caption(endpoint: &Endpoint) -> String {
     ssh_endpoint(&endpoint.user, &endpoint.host, endpoint.port)
 }
 
-pub(super) fn selected_rollout_endpoints<'a>(
-    addresses: impl IntoIterator<Item = &'a str>,
-) -> Result<BTreeSet<Endpoint>> {
-    let mut selected = BTreeSet::new();
-    for address in addresses {
-        let endpoint =
-            Endpoint::from_display(address).context("A checked host has an invalid SSH address")?;
-        ensure!(
-            selected.insert(endpoint),
-            "Check only one pane for each SSH address in the rollout roster"
-        );
+impl RolloutRoster {
+    pub fn addresses(&self) -> impl Iterator<Item = &Endpoint> {
+        self.0.iter()
     }
-    Ok(selected)
-}
 
-pub(super) fn rollout_roster_digest(endpoints: &BTreeSet<Endpoint>) -> Result<String> {
-    let addresses: Vec<_> = endpoints
-        .iter()
-        .map(|endpoint| (&endpoint.user, &endpoint.host, endpoint.port))
-        .collect();
-    let mut digest = Sha256::new();
-    digest.update(serde_json::to_vec(&addresses)?);
-    Ok(crate::sftp::digest_hex(digest))
+    pub fn from_addresses<'a>(addresses: impl IntoIterator<Item = &'a str>) -> Result<Self> {
+        let mut selected = BTreeSet::new();
+        for address in addresses {
+            let endpoint = Endpoint::from_display(address)
+                .context("A checked host has an invalid SSH address")?;
+            ensure!(
+                selected.insert(endpoint),
+                "Check only one pane for each SSH address in the rollout roster"
+            );
+        }
+        Ok(Self(selected))
+    }
+
+    pub fn digest(&self) -> Result<String> {
+        let addresses: Vec<_> = self
+            .0
+            .iter()
+            .map(|endpoint| (&endpoint.user, &endpoint.host, endpoint.port))
+            .collect();
+        let mut digest = Sha256::new();
+        digest.update(serde_json::to_vec(&addresses)?);
+        Ok(crate::sftp::digest_hex(digest))
+    }
+
+    pub fn address_differences<'a>(
+        &self,
+        addresses: impl IntoIterator<Item = &'a str>,
+    ) -> Result<RolloutAddressDifferences> {
+        let selected = Self::from_addresses(addresses)?;
+        Ok(RolloutAddressDifferences {
+            missing: self
+                .0
+                .difference(&selected.0)
+                .map(endpoint_caption)
+                .collect(),
+            extra: selected
+                .0
+                .difference(&self.0)
+                .map(endpoint_caption)
+                .collect(),
+        })
+    }
+
+    pub fn pane_matches<'a>(
+        &self,
+        panes: impl IntoIterator<Item = (u64, &'a str)>,
+    ) -> RolloutPaneMatches {
+        let mut candidates = BTreeMap::<_, Vec<_>>::new();
+        for (pane, address) in panes {
+            if let Some(endpoint) = Endpoint::from_display(address)
+                && self.0.contains(&endpoint)
+            {
+                candidates
+                    .entry(endpoint)
+                    .or_default()
+                    .push((pane, address));
+            }
+        }
+        let mut matches = RolloutPaneMatches {
+            panes: BTreeMap::new(),
+            unavailable: Vec::new(),
+            ambiguous: Vec::new(),
+        };
+        for address in &self.0 {
+            match candidates
+                .get(address)
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+            {
+                [] => matches.unavailable.push(endpoint_caption(address)),
+                [(pane, raw)] => {
+                    matches.panes.insert(*pane, (*raw).to_owned());
+                }
+                _ => matches.ambiguous.push(endpoint_caption(address)),
+            }
+        }
+        matches
+    }
 }
 
 impl Host {
@@ -406,27 +422,24 @@ mod tests {
         );
         let roster = ["root@[2001:0db8:0::1]:2222", "dev@web.example:22"];
         assert_eq!(report.match_rollout_roster(roster).unwrap(), 1);
-        let difference = report
-            .rollout_address_differences([roster[0], "ops@New.Example:2222"])
+        let required = report.rollout_roster().unwrap();
+        let difference = required
+            .address_differences([roster[0], "ops@New.Example:2222"])
             .unwrap();
         assert_eq!(difference.missing, ["dev@web.example:22"]);
         assert_eq!(difference.extra, ["ops@new.example:2222"]);
-        let matched = report
-            .rollout_pane_matches([
-                (9, roster[0]),
-                (10, "dev@WEB.example:22"),
-                (11, "dev@extra.example:22"),
-            ])
-            .unwrap();
+        let matched = required.pane_matches([
+            (9, roster[0]),
+            (10, "dev@WEB.example:22"),
+            (11, "dev@extra.example:22"),
+        ]);
         assert!(matched.unavailable.is_empty());
         assert!(matched.ambiguous.is_empty());
         assert_eq!(
             matched.panes,
             BTreeMap::from([(9, roster[0].into()), (10, "dev@WEB.example:22".into())])
         );
-        let ambiguous = report
-            .rollout_pane_matches([(10, roster[1]), (12, "dev@WEB.example:22")])
-            .unwrap();
+        let ambiguous = required.pane_matches([(10, roster[1]), (12, "dev@WEB.example:22")]);
         assert!(ambiguous.panes.is_empty());
         assert_eq!(ambiguous.ambiguous, ["dev@web.example:22"]);
         assert_eq!(ambiguous.unavailable, ["root@[2001:db8::1]:2222"]);

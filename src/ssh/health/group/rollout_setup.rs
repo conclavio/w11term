@@ -112,7 +112,7 @@ pub fn load_setup(path: &Path) -> Result<(report::Report, NamedPolicy)> {
     let (baseline, policy) = load(path)?;
     let policy =
         policy.context("This operation requires a saved rollout setup with an embedded policy")?;
-    baseline.rollout_endpoints()?;
+    baseline.rollout_roster()?;
     Ok((baseline, policy))
 }
 
@@ -149,7 +149,7 @@ pub fn write(
     mut output: impl Write,
 ) -> io::Result<()> {
     baseline.validate().map_err(io::Error::other)?;
-    baseline.rollout_endpoints().map_err(io::Error::other)?;
+    baseline.rollout_roster().map_err(io::Error::other)?;
     let setup = Setup {
         kind: KIND.into(),
         schema_version: VERSION,

@@ -1,8 +1,6 @@
 use super::*;
 use crate::app::host_groups::ReviewedRolloutGroup;
 
-mod launch;
-
 #[derive(Clone)]
 pub(crate) enum ReviewAction {
     Open,
@@ -29,7 +27,15 @@ impl Review {
     ) -> View {
         match self {
             Self::Existing(review) => review.view(app, visit, policy, ctx),
-            Self::NewGroup(review) => review.view(visit, policy, ctx),
+            Self::NewGroup(review) => {
+                let visit = visit.clone();
+                review.view(
+                    policy,
+                    true,
+                    move |action| message(&visit, ReviewAction::Profiles(action)),
+                    ctx,
+                )
+            }
         }
     }
 }
@@ -66,24 +72,12 @@ impl GroupReview {
             .scope
             .as_ref()
             .and_then(|scope| scope.as_ref().ok())
-            .and_then(ReviewedRolloutGroup::selection_changes);
+            .and_then(|scope| scope.selection_caption("setup"));
         let status = match &self.scope {
             Some(Ok(scope)) if selected.is_some() => {
                 let count = scope.host_count();
-                let confirmed = if let Some((checked, unchecked, clears_filter)) = selection_changes
-                {
-                    let noun = if count == 1 { "host" } else { "hosts" };
-                    let mut changes = vec![format!("Select {count} setup {noun}")];
-                    if checked > 0 {
-                        changes.push(format!("Check {checked}"));
-                    }
-                    if unchecked > 0 {
-                        changes.push(format!("Uncheck {unchecked}"));
-                    }
-                    if clears_filter {
-                        changes.push("Clear roster filters".into());
-                    }
-                    format!("{}.", changes.join(" · "))
+                let confirmed = if let Some(changes) = &selection_changes {
+                    changes.clone()
                 } else if count == 1 {
                     "1 checked SSH address matches the setup.".into()
                 } else {
@@ -216,13 +210,14 @@ impl TerminalApp {
                 }
             }
             ReviewAction::ReviewProfiles if review.is_none() => Some(Review::NewGroup(Box::new(
-                launch::Review::new(self, baseline),
+                launch::Review::new(self, launch::Source::Setup(baseline)),
             ))),
             ReviewAction::Profiles(launch::Action::Refresh)
                 if matches!(review, Some(Review::NewGroup(_))) =>
             {
                 Some(Review::NewGroup(Box::new(launch::Review::new(
-                    self, baseline,
+                    self,
+                    launch::Source::Setup(baseline),
                 ))))
             }
             ReviewAction::Profiles(launch::Action::Select(revision, row, choice)) => {
@@ -233,7 +228,8 @@ impl TerminalApp {
             }
             ReviewAction::Profiles(launch::Action::Open(revision))
                 if let Some(Review::NewGroup(review)) = review
-                    && let Some(members) = review.members(&revision, self, baseline) =>
+                    && let Some(members) =
+                        review.members(&revision, self, launch::Source::Setup(baseline)) =>
             {
                 let baseline = baseline.clone();
                 let policy = policy.clone();

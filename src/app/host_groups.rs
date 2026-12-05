@@ -2295,6 +2295,7 @@ impl TerminalApp {
             }),
             roster_toolbar::view(id, page, &selected, &shown, ctx),
             page.health_check.roster_rollout_status(),
+            page.health_check.queued_watch_view(id, ctx),
             reconnect::selection_controls(
                 id,
                 page,

@@ -1,7 +1,7 @@
 use super::*;
 use crate::events::{GroupTranscriptLine, GroupTranscriptOutput};
 use crate::ssh::health::group::{
-    report::Report,
+    report::{Report, RolloutRoster},
     rollout_setup::{self, NamedPolicy},
 };
 use anyhow::bail;
@@ -22,16 +22,26 @@ pub struct SshGroupOutput {
     pub retained: Option<watch::Receiver<()>>,
 }
 
-pub struct SshGroupRolloutLaunch {
-    pub baseline: Report,
-    pub policy: NamedPolicy,
+pub enum SshGroupHealthLaunchSource {
+    Rollout {
+        baseline: Report,
+        policy: NamedPolicy,
+    },
+    Watch {
+        name: String,
+        roster: RolloutRoster,
+    },
+}
+
+pub struct SshGroupHealthLaunch {
+    pub source: SshGroupHealthLaunchSource,
     pub profiles: Vec<String>,
     pub dry_run: bool,
 }
 
-impl std::fmt::Debug for SshGroupRolloutLaunch {
+impl std::fmt::Debug for SshGroupHealthLaunch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SshGroupRolloutLaunch")
+        f.debug_struct("SshGroupHealthLaunch")
             .field("dry_run", &self.dry_run)
             .finish_non_exhaustive()
     }
@@ -232,6 +242,28 @@ pub fn validate_group_panes(pane_ids: &[u64]) -> Result<()> {
     Ok(())
 }
 
+async fn open_health_group(
+    ui: UiHandler,
+    deadline: Instant,
+    launch: SshGroupHealthLaunch,
+) -> Result<Value> {
+    let dry_run = launch.dry_run;
+    let (reply, response) = oneshot::channel();
+    ui(UiRequest::OpenSshGroupHealthProfiles {
+        launch: Box::new(launch),
+        reply,
+    });
+    let Ok(Ok(result)) = tokio::time::timeout_at(deadline, response).await else {
+        if dry_run {
+            bail!("The SSH Health group preview was not acknowledged");
+        }
+        bail!(
+            "The SSH Health group launch was not acknowledged. Check list-ssh-groups before retrying"
+        );
+    };
+    result.map_err(anyhow::Error::msg)
+}
+
 impl Registry {
     pub(super) async fn interrupt_ssh_group_command(
         &self,
@@ -345,25 +377,42 @@ impl Registry {
             Instant::now() < deadline,
             "Reading the rollout setup timed out"
         );
-        let (reply, response) = oneshot::channel();
-        ui(UiRequest::OpenSshGroupHealthRolloutSetup {
-            launch: Box::new(SshGroupRolloutLaunch {
-                baseline,
-                policy,
+        open_health_group(
+            ui,
+            deadline,
+            SshGroupHealthLaunch {
+                source: SshGroupHealthLaunchSource::Rollout { baseline, policy },
                 profiles,
                 dry_run,
-            }),
-            reply,
-        });
-        let Ok(Ok(result)) = tokio::time::timeout_at(deadline, response).await else {
-            if dry_run {
-                bail!("The rollout preview was not acknowledged");
-            }
-            bail!(
-                "The rollout group launch was not acknowledged. Check list-ssh-groups before retrying"
-            );
-        };
-        result.map_err(anyhow::Error::msg)
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn open_ssh_group_watch_roster(
+        &self,
+        window: WindowId,
+        name: String,
+        addresses: Vec<String>,
+        profiles: Vec<String>,
+        dry_run: bool,
+    ) -> Result<Value> {
+        ensure!(
+            !addresses.is_empty(),
+            "The archived watch has no SSH addresses"
+        );
+        let roster = RolloutRoster::from_addresses(addresses.iter().map(String::as_str))?;
+        let ui = self.window_ui(window)?;
+        open_health_group(
+            ui,
+            Instant::now() + TIMEOUT,
+            SshGroupHealthLaunch {
+                source: SshGroupHealthLaunchSource::Watch { name, roster },
+                profiles,
+                dry_run,
+            },
+        )
+        .await
     }
 
     pub(super) async fn submit_ssh_group_command(

@@ -2620,9 +2620,24 @@ w11term-cli extract-ssh-group-health-watch-setup .\older-watch.json --baseline .
 
 Use `--repeat-watch` to run the archived baseline, limits, sample count, interval, and timeout again. The checked, shown hosts must match the addresses sampled in the saved watch. For evidence without completed rounds, use the baseline's addresses. A repeat needs one pane per address and a consistent archived roster across completed rounds. Use `--baseline` with the digest-matching original report for version 1 evidence.
 
+In Windows, open a saved watch with an embedded baseline and choose **Repeat watch…**. Select an open SSH group. When its checked, shown addresses match the archive, choose **Start repeated watch**. If the group contains the archived hosts and the selection differs, the review previews the checkbox and filter changes. Choose **Match roster and repeat** to apply those changes and start the watch. Missing addresses and addresses with multiple candidate panes need manual review. Refresh the review if the group changes. The watch uses the archived settings while keeping the group's retained rollout baseline, and can be saved as separate evidence.
+
+After a repeated watch stops, choose **Compare with original…**. Before shows the saved watch and After shows the repeat. You can inspect either watch, export Markdown, or save a comparison archive containing both watches. The comparison uses the original watch as it was when you opened it, so you can still compare after moving the source file. Choose **Back to repeated watch** to return to the live watch results.
+
+To repeat after restarting w11term, choose **Open new watch group…** in that review. Choose one local profile per archived address, then select **Open group and repeat**. The new group waits up to two minutes for all those SSH connections before taking its first reading. You can switch tabs or complete SSH prompts while it waits. **Cancel queued watch** leaves the opened sessions available. Changing the group's checked, shown panes before the first reading stops the queued watch.
+
 ```powershell
 w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --repeat-watch .\watch.json --evidence-file .\repeat.json
 ```
+
+Use **`--open-group`** to repeat from the CLI when the original group is gone. Omit `--tab`. Use `--dry-run` to preview the matching local profiles and `--profile NAME` to resolve an ambiguous address. The actual run opens only the archived addresses in a background group, emits a `group_opened` JSON record with the new tab and panes, then waits for their SSH connections before the first sample. Set `--connect-timeout` to change the 120-second wait. The archived round timeout still applies to each sample. A connection timeout ends the watch with zero rounds and preserves the opened group so you can inspect its sessions.
+
+```powershell
+w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --repeat-watch .\watch.json --open-group --dry-run
+w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --repeat-watch .\watch.json --open-group --profile 'West backup' --evidence-file .\repeat.json
+```
+
+Direct control clients can send `open-ssh-group-health-watch-roster` with `window_id`, `name`, an `addresses` array, optional `profiles`, and optional `dry_run`. Use the launch reply's `roster_token` as `expected_roster` on each `ssh-group-health-snapshot` request. Set `wait_connected_seconds` on the first snapshot to wait for every connection in that roster before measuring it.
 
 The CLI compares two completed or partial watch archives offline and writes JSON or Markdown.
 
