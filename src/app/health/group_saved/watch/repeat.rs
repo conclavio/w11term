@@ -1,4 +1,5 @@
 use super::{Action as SavedAction, *};
+use crate::app::host_groups::ReviewedRolloutGroup;
 use w11term::ssh::health::group::watch::evidence::RepeatPlan;
 
 #[derive(Clone)]
@@ -14,7 +15,7 @@ pub(super) struct Review {
     plan: RepeatPlan,
     groups: Vec<(TabId, String)>,
     group: Option<TabId>,
-    roster: Option<Result<(String, usize), String>>,
+    roster: Option<Result<ReviewedRolloutGroup, String>>,
     revision: Arc<()>,
 }
 
@@ -41,8 +42,7 @@ impl Review {
         self.group = group;
         self.revision = Arc::new(());
         self.roster = group.map(|id| {
-            app.review_health_watch_roster(id, &self.plan.roster_digest)
-                .and_then(|plan| Ok((plan.roster_token()?, plan.hosts.len())))
+            app.review_saved_health_roster(id, &self.plan.roster)
                 .map_err(|error| format!("{error:#}"))
         });
     }
@@ -57,11 +57,16 @@ impl Review {
             .groups
             .iter()
             .position(|(id, _)| Some(*id) == self.group);
+        let changes = self
+            .roster
+            .as_ref()
+            .and_then(|result| result.as_ref().ok()?.selection_caption("watch"));
+        let needs_match = changes.is_some();
         let status = match &self.roster {
-            Some(Ok((_, 1))) => "1 checked SSH address matches the archived watch.".into(),
-            Some(Ok((_, count))) => {
-                format!("{count} checked SSH addresses match the archived watch.")
-            }
+            Some(Ok(scope)) => changes.unwrap_or_else(|| match scope.host_count() {
+                1 => "1 checked SSH address matches the archived watch.".into(),
+                count => format!("{count} checked SSH addresses match the archived watch."),
+            }),
             Some(Err(error)) => error.clone(),
             None if self.groups.is_empty() => {
                 "Open an SSH group before repeating this watch.".into()
@@ -92,7 +97,11 @@ impl Review {
                 .horizontal_alignment(HorizontalAlignment::Left)
                 .is_enabled(export_idle && self.roster.as_ref().is_some_and(Result::is_ok))
                 .on_click(click(Action::Start(self.revision.clone())))
-                .content("Start repeated watch"),
+                .content(if needs_match {
+                    "Match roster and repeat"
+                } else {
+                    "Start repeated watch"
+                }),
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
                 .spacing(6.0)
@@ -151,15 +160,12 @@ impl TerminalApp {
                             .filter(|id| review.groups.iter().any(|(group, _)| group == id));
                         review.select(group, self);
                     }
-                    Action::Start(revision) if Arc::ptr_eq(&review.revision, &revision) => {
-                        if let (Some(group), Some(Ok((roster, _)))) = (review.group, &review.roster)
-                        {
-                            match self.repeat_group_health_watch(
-                                group,
-                                review.plan.clone(),
-                                roster.clone(),
-                                ctx,
-                            ) {
+                    Action::Start(revision)
+                        if Arc::ptr_eq(&review.revision, &revision)
+                            && self.export.pending.is_none() =>
+                    {
+                        if let Some(Ok(roster)) = &review.roster {
+                            match self.repeat_group_health_watch(roster, review.plan.clone(), ctx) {
                                 Ok(()) => return,
                                 Err(error) => review.roster = Some(Err(format!("{error:#}"))),
                             }

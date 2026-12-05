@@ -9,7 +9,7 @@ use w11term::{
         self,
         group::{
             self,
-            report::{self, Sort as Order},
+            report::{self, RolloutRoster, Sort as Order},
             rollout_setup::{self, NamedPolicy},
             watch::evidence::RepeatPlan,
         },
@@ -57,18 +57,37 @@ impl ReviewedRolloutGroup {
         self.roster.len()
     }
 
-    pub(in crate::app) fn selection_changes(&self) -> Option<(usize, usize, bool)> {
+    pub(in crate::app) fn selection_caption(&self, purpose: &str) -> Option<String> {
         let change = self.selection.as_ref()?;
         let kept = self
             .roster
             .keys()
             .filter(|pane| change.before.contains(pane))
             .count();
-        Some((
-            self.roster.len() - kept,
-            change.before.len() - kept,
-            change.cleared_filter.is_some(),
-        ))
+        let count = self.roster.len();
+        let noun = if count == 1 { "host" } else { "hosts" };
+        let mut changes = vec![format!("Select {count} {purpose} {noun}")];
+        let checked = count - kept;
+        if checked > 0 {
+            changes.push(format!("Check {checked}"));
+        }
+        let unchecked = change.before.len() - kept;
+        if unchecked > 0 {
+            changes.push(format!("Uncheck {unchecked}"));
+        }
+        if change.cleared_filter.is_some() {
+            changes.push("Clear roster filters".into());
+        }
+        Some(format!("{}.", changes.join(" · ")))
+    }
+
+    fn apply_selection(&self, group: &mut HostGroup) {
+        if let Some(selection) = &self.selection {
+            group.selected = self.roster.keys().copied().collect();
+            if selection.cleared_filter.is_some() {
+                group.filter.clear();
+            }
+        }
     }
 }
 
@@ -940,42 +959,42 @@ impl TerminalApp {
             .collect()
     }
 
-    pub(in crate::app) fn review_health_watch_roster(
-        &self,
-        id: TabId,
-        expected_digest: &str,
-    ) -> Result<group::SnapshotPlan> {
-        let Some(Page::HostGroup(group)) = self.tabs.get(id).map(|tab| &tab.page) else {
-            anyhow::bail!("This SSH group is no longer open.");
-        };
-        let state = &group.health_check;
-        anyhow::ensure!(
-            state.check.is_none() && !state.rollout_restore_pending(),
-            "Return to this group's roster and let any pending restore finish before repeating a watch."
-        );
-        let plan = self
-            .control_group_health_plan(id)
-            .map_err(anyhow::Error::msg)?;
-        anyhow::ensure!(
-            plan.rollout_roster_digest()? == expected_digest,
-            "The archived watch and the checked, shown hosts must have the same SSH addresses."
-        );
-        Ok(plan)
-    }
-
     pub(in crate::app) fn repeat_group_health_watch(
         &mut self,
-        id: TabId,
+        reviewed: &ReviewedRolloutGroup,
         archive: RepeatPlan,
-        reviewed_roster: String,
         ctx: &ComponentContext<Self>,
     ) -> Result<()> {
-        let changed = "The checked, shown SSH group changed. Refresh the watch review.";
-        let snapshot = self
-            .review_health_watch_roster(id, &archive.roster_digest)
+        let changed = "The SSH group or its selection changed. Refresh the watch review.";
+        let id = reviewed.id;
+        let current = self
+            .review_saved_health_roster(id, &archive.roster)
             .context(changed)?;
-        anyhow::ensure!(snapshot.roster_token()? == reviewed_roster, "{changed}");
+        anyhow::ensure!(current == *reviewed, "{changed}");
+        let Some(AppTab {
+            label,
+            page: Page::HostGroup(page),
+        }) = self.tabs.get(id)
+        else {
+            anyhow::bail!("{changed}");
+        };
+        let targets = self.host_group_targets();
+        let selected = current.roster.keys().copied().collect();
+        let mut hosts: Vec<_> = page
+            .scoped_targets(&targets)
+            .filter(|target| current.roster.contains_key(&target.pane))
+            .collect();
+        sort_roster(page.roster_preferences.order, &mut hosts, &selected);
+        let roster = group::snapshot_roster_token(
+            current
+                .roster
+                .iter()
+                .map(|(pane, address)| (*pane, address.as_str())),
+        )?;
+        let snapshot = self.group_health_snapshot(label, hosts);
+        anyhow::ensure!(snapshot.roster_token()? == roster, "{changed}");
         let group = self.host_group_by_id_mut(id).context(changed)?;
+        current.apply_selection(group);
         let state = &mut group.health_check;
         state.revision += 1;
         let revision = state.revision;
@@ -983,7 +1002,7 @@ impl TerminalApp {
             comparison: Some(comparison::Page::repeat_watch(
                 archive,
                 snapshot.label.clone(),
-                reviewed_roster,
+                roster,
             )),
             ..Check::empty(Local::now().fixed_offset())
         });
@@ -1117,13 +1136,21 @@ impl TerminalApp {
         id: TabId,
         report: &report::Report,
     ) -> Result<ReviewedRolloutGroup> {
+        self.review_saved_health_roster(id, &report.rollout_roster()?)
+    }
+
+    pub(in crate::app) fn review_saved_health_roster(
+        &self,
+        id: TabId,
+        required: &RolloutRoster,
+    ) -> Result<ReviewedRolloutGroup> {
         let Some(Page::HostGroup(page)) = self.tabs.get(id).map(|tab| &tab.page) else {
             anyhow::bail!("This SSH group is no longer open.");
         };
         let state = &page.health_check;
         anyhow::ensure!(
             state.check.is_none() && !state.rollout_restore_pending(),
-            "Return to this group's roster and let any pending restore finish before using the setup."
+            "Return to this group's roster and let any pending restore finish before using saved Health data."
         );
         let targets = self.host_group_targets();
         let shown = page
@@ -1143,8 +1170,7 @@ impl TerminalApp {
             selection: None,
         };
 
-        let differences =
-            report.rollout_address_differences(scope.roster.values().map(String::as_str));
+        let differences = required.address_differences(scope.roster.values().map(String::as_str));
         if differences
             .as_ref()
             .is_ok_and(|difference| difference.missing.is_empty() && difference.extra.is_empty())
@@ -1152,10 +1178,10 @@ impl TerminalApp {
             return Ok(scope);
         }
 
-        let matched = report.rollout_pane_matches(
+        let matched = required.pane_matches(
             page.scoped_targets(&targets)
                 .map(|target| (target.pane, target.names.address())),
-        )?;
+        );
         if !matched.unavailable.is_empty() || !matched.ambiguous.is_empty() {
             return Err(rollout_match_error(differences, &matched));
         }
@@ -1184,23 +1210,16 @@ impl TerminalApp {
             .review_rollout_group(reviewed.id, &report)
             .context(changed)?;
         anyhow::ensure!(current == *reviewed, "{changed}");
-        let selection = current.selection.as_ref().map(|selection| {
-            (
-                current.roster.keys().copied().collect(),
-                selection.cleared_filter.is_some(),
-            )
-        });
-        let baseline =
-            RolloutBaseline::restore(current.revision + 1, report, current.roster, Some(policy))?;
+        let baseline = RolloutBaseline::restore(
+            current.revision + 1,
+            report,
+            current.roster.clone(),
+            Some(policy),
+        )?;
         let group = self
             .host_group_by_id_mut(reviewed.id)
             .context("This SSH group is no longer open.")?;
-        if let Some((checked, clear_filter)) = selection {
-            group.selected = checked;
-            if clear_filter {
-                group.filter.clear();
-            }
-        }
+        current.apply_selection(group);
         group.health_check.install_rollout(baseline);
         self.tabs.select(reviewed.id);
         self.close_health();
@@ -1552,7 +1571,12 @@ impl TerminalApp {
             return Err(format!("unknown SSH group tab {id} in this window"));
         };
         let targets = self.host_group_targets();
-        let hosts = selected_hosts(page, &targets, None)?
+        let hosts = selected_hosts(page, &targets, None)?;
+        Ok(self.group_health_snapshot(label, hosts))
+    }
+
+    fn group_health_snapshot(&self, label: &str, hosts: Vec<&Target>) -> group::SnapshotPlan {
+        let hosts = hosts
             .into_iter()
             .map(|target| group::SnapshotHost {
                 pane_id: target.pane,
@@ -1564,10 +1588,10 @@ impl TerminalApp {
                     .map_err(|error| format!("{error:#}")),
             })
             .collect();
-        Ok(group::SnapshotPlan {
-            label: label.clone(),
+        group::SnapshotPlan {
+            label: label.to_owned(),
             hosts,
-        })
+        }
     }
 
     fn group_health_target(&self, pane: u64) -> Result<health::Target> {

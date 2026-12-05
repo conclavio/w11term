@@ -2,7 +2,7 @@ use super::{Progress, Schedule};
 use crate::ssh::health::{
     group::{
         comparison::{Check, Comparison, Limits, SavedCheck, baseline_digest},
-        report::{Report, local_time, stamp},
+        report::{Report, RolloutRoster, local_time, stamp},
         rollout_setup::NamedPolicy,
         validate_snapshot_timeout,
     },
@@ -113,7 +113,7 @@ pub struct RepeatPlan {
     pub policy: NamedPolicy,
     pub schedule: Schedule,
     pub timeout_seconds: u64,
-    pub roster_digest: String,
+    pub roster: Arc<RolloutRoster>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -163,29 +163,29 @@ impl Evidence {
                 self.summary.interval_seconds,
             )?,
             timeout_seconds: self.summary.timeout_seconds,
-            roster_digest: self.repeat_roster_digest(&baseline)?,
+            roster: Arc::new(self.repeat_roster(&baseline)?),
             baseline,
         })
     }
 
-    fn repeat_roster_digest(&self, baseline: &Report) -> Result<String> {
+    fn repeat_roster(&self, baseline: &Report) -> Result<RolloutRoster> {
         let Some((first, later)) = self.rounds.split_first() else {
-            return baseline.rollout_roster_digest();
+            return baseline.rollout_roster();
         };
-        let digest = first
-            .current_roster_digest()
+        let roster = first
+            .current_roster()
             .context("Reading the roster from watch round 1")?;
         for (index, round) in later.iter().enumerate() {
             let number = index + 2;
             let actual = round
-                .current_roster_digest()
+                .current_roster()
                 .with_context(|| format!("Reading the roster from watch round {number}"))?;
             ensure!(
-                actual == digest,
+                actual == roster,
                 "Watch round {number} used a different SSH roster"
             );
         }
-        Ok(digest)
+        Ok(roster)
     }
 
     fn parse(data: &[u8]) -> Result<Self> {
@@ -579,7 +579,7 @@ mod tests {
             .repeat_plan(west_evidence.baseline_report().unwrap().clone())
             .unwrap();
         assert_eq!(
-            repeat.roster_digest,
+            repeat.roster.digest().unwrap(),
             current.rollout_roster_digest().unwrap()
         );
         assert_eq!(repeat.policy.name, "Memory limit");
@@ -589,7 +589,7 @@ mod tests {
         assert_eq!(repeat.timeout_seconds, 30);
         let empty = evidence(&[]);
         assert_eq!(
-            empty.repeat_roster_digest(&baseline).unwrap(),
+            empty.repeat_roster(&baseline).unwrap().digest().unwrap(),
             baseline.rollout_roster_digest().unwrap()
         );
         let changed = evidence(&[
@@ -598,8 +598,9 @@ mod tests {
         ]);
         assert!(
             changed
-                .repeat_roster_digest(&baseline)
-                .unwrap_err()
+                .repeat_roster(&baseline)
+                .err()
+                .unwrap()
                 .to_string()
                 .contains("round 2")
         );
@@ -616,8 +617,9 @@ mod tests {
         );
         let ambiguous = Comparison::new(&baseline, &duplicate).unwrap();
         let error = evidence(&[(&ambiguous, Outcome::Inconclusive)])
-            .repeat_roster_digest(&baseline)
-            .unwrap_err();
+            .repeat_roster(&baseline)
+            .err()
+            .unwrap();
         assert!(format!("{error:#}").contains("more than one pane for ops@west:22"));
     }
 

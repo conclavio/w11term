@@ -66,24 +66,12 @@ impl GroupReview {
             .scope
             .as_ref()
             .and_then(|scope| scope.as_ref().ok())
-            .and_then(ReviewedRolloutGroup::selection_changes);
+            .and_then(|scope| scope.selection_caption("setup"));
         let status = match &self.scope {
             Some(Ok(scope)) if selected.is_some() => {
                 let count = scope.host_count();
-                let confirmed = if let Some((checked, unchecked, clears_filter)) = selection_changes
-                {
-                    let noun = if count == 1 { "host" } else { "hosts" };
-                    let mut changes = vec![format!("Select {count} setup {noun}")];
-                    if checked > 0 {
-                        changes.push(format!("Check {checked}"));
-                    }
-                    if unchecked > 0 {
-                        changes.push(format!("Uncheck {unchecked}"));
-                    }
-                    if clears_filter {
-                        changes.push("Clear roster filters".into());
-                    }
-                    format!("{}.", changes.join(" · "))
+                let confirmed = if let Some(changes) = &selection_changes {
+                    changes.clone()
                 } else if count == 1 {
                     "1 checked SSH address matches the setup.".into()
                 } else {

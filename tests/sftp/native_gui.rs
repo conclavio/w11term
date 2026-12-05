@@ -3632,6 +3632,9 @@ async fn native_control_opens_and_checks_retained_ssh_rollout_setup() {
     )
     .unwrap();
     let report = Report::new("CLI rollout fixture", now, now, Sort::Roster, hosts);
+    report
+        .write(fs::File::create(state.path().join("rollout-baseline.json")).unwrap())
+        .unwrap();
     let policy = NamedPolicy {
         name: "Fixture load policy".into(),
         limits: Limits {
@@ -3646,7 +3649,7 @@ async fn native_control_opens_and_checks_retained_ssh_rollout_setup() {
     )
     .unwrap();
     drive_gui("ssh-group-rollout-cli-open-ui.ps1", state.path());
-    for (root, accepted, server) in peers {
+    for ((root, accepted, server), expected_probes) in peers.into_iter().zip([12, 20]) {
         assert_eq!(accepted.load(Ordering::Relaxed), 1);
         assert_eq!(
             fs::read_to_string(root.path().join("health-trace"))
@@ -3654,8 +3657,8 @@ async fn native_control_opens_and_checks_retained_ssh_rollout_setup() {
                 .lines()
                 .filter(|line| line.starts_with("probe "))
                 .count(),
-            12,
-            "the check and five completed watch rounds take two readings each. Rejected samples take none."
+            expected_probes,
+            "the check and each completed round take two readings per included host. The scoped watch and its repeat only read East."
         );
         server.abort();
     }

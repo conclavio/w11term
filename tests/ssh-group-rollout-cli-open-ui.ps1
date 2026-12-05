@@ -173,13 +173,35 @@ try {
         throw 'A fresh retained check accepted a roster that differs from its loaded baseline'
     }
 
-    $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch','--file',$evidence)
+    $singleWatch = Join-Path $State 'east-only-watch.json'
+    $singleArgs = @('watch-live-ssh-group-health') + $scope + @(
+        '--baseline', (Join-Path $State 'rollout-baseline.json'), '--max-load-increase','0.125',
+        '--samples','2','--interval','1','--timeout','8','--evidence-file',$singleWatch)
+    $single = @(& $Cli --pid $app.Id @singleArgs | ForEach-Object { ConvertFrom-Json $_ })
+    $westAddress,$eastAddress = $opened.members.endpoint
+    if ($LASTEXITCODE -ne 1 -or $single[-1].samples_completed -ne 2 -or
+        $single[-1].outcome -cne 'inconclusive' -or
+        ($single[0].report.hosts | Where-Object endpoint -eq $westAddress).status -cne 'only_in_baseline' -or
+        ($single[0].report.hosts | Where-Object endpoint -eq $eastAddress).status -cne 'compared') {
+        throw 'The scoped watch fixture must measure only East against the two-host baseline'
+    }
+
     $ellipsis = [char]0x2026
+    $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch','--file',$singleWatch)
     Invoke-RolloutButton "Repeat watch$ellipsis"
-    $null = Wait-Until 'the repeat review rejects the filtered roster' {
-        $start = Find-Element 'Start repeated watch' ([System.Windows.Automation.ControlType]::Button)
-        $start -and !$start.Current.IsEnabled -and
-            (@(Get-NativeTextLabels) -contains 'The archived watch and the checked, shown hosts must have the same SSH addresses.')
+    $null = Wait-Until 'the single scoped host already matches the archived watch' {
+        $start = Find-Element 'Start repeated watch' ([System.Windows.Automation.ControlType]::Button) -Visible
+        $start -and $start.Current.IsEnabled -and
+            (@(Get-NativeTextLabels) -contains '1 checked SSH address matches the archived watch.')
+    }
+
+    $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch','--file',$evidence)
+    Invoke-RolloutButton "Repeat watch$ellipsis"
+    $null = Wait-Until 'the repeat review previews clearing the filter' {
+        @(Get-NativeTextLabels) -contains "Select 2 watch hosts $dot Clear roster filters."
+    }
+    if ((Control (@('get-ssh-group-roster') + $scope)).roster.counts.checked_shown -ne 1) {
+        throw 'Reviewing a repeat changed the filter before approval'
     }
     Invoke-RolloutButton 'Close watch review'
     $save = Wait-Until 'the saved watch offers rollout setup export' {
@@ -252,12 +274,19 @@ try {
         throw 'The repeated evidence did not retain the archived interval, timeout or policy'
     }
 
+    $filter = Wait-Until 'the current roster filter after the setup review' {
+        Find-Element 'Host filter' ([System.Windows.Automation.ControlType]::Edit) -Visible
+    }
+    $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('East')
+    $null = Wait-Until 'the restored group is filtered again' {
+        (Control (@('get-ssh-group-roster') + $scope)).roster.counts.checked_shown -eq 1
+    }
     $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch','--file',$movedWatch)
     Invoke-RolloutButton "Repeat watch$ellipsis"
-    $null = Wait-Until 'the repeat review accepts both archived hosts' {
-        @(Get-NativeTextLabels) -contains '2 checked SSH addresses match the archived watch.'
+    $null = Wait-Until 'the repeat preview offers to restore both archived hosts' {
+        @(Get-NativeTextLabels) -contains "Select 2 watch hosts $dot Clear roster filters."
     }
-    Invoke-RolloutButton 'Start repeated watch'
+    Invoke-RolloutButton 'Match roster and repeat'
     $null = Wait-Until 'the new watch completes both originally scheduled rounds' {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains 'SSH group Health watch') -and
@@ -278,11 +307,31 @@ try {
         throw 'The Windows repeat did not preserve the archived schedule, inputs or original evidence'
     }
     Invoke-RolloutButton 'Back to host group'
-    $null = Wait-Until 'return to the unchanged rollout roster' {
+    $null = Wait-Until 'return to the matched roster with its retained rollout policy' {
         $after = (Control (@('get-ssh-group-roster') + $scope)).roster
         $after.counts.checked_shown -eq 2 -and !$after.filter.query -and
             ($after.hosts.pane_id -join ',') -ceq ($opened.members.pane_id -join ',') -and
             (@(Get-NativeTextLabels) -contains "Rollout policy $dot Fixture load policy")
+    }
+
+    $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch','--file',$singleWatch)
+    Invoke-RolloutButton "Repeat watch$ellipsis"
+    $null = Wait-Until 'the repeat preview uses the observed roster and proposes unchecking West' {
+        @(Get-NativeTextLabels) -contains "Select 1 watch host $dot Uncheck 1."
+    }
+    if ((Control (@('get-ssh-group-roster') + $scope)).roster.counts.checked_shown -ne 2) {
+        throw 'Reviewing a scoped repeat unchecked a host before approval'
+    }
+    Invoke-RolloutButton 'Match roster and repeat'
+    $null = Wait-Until 'the observed one-host watch completes against the original two-host baseline' {
+        @(Get-NativeTextLabels) -contains "Watch finished $dot 2 of 2 rounds $dot Inconclusive"
+    }
+    Invoke-RolloutButton 'Back to host group'
+    $null = Wait-Until 'West remains a member and only East is checked' {
+        $after = (Control (@('get-ssh-group-roster') + $scope)).roster
+        $checked = @($after.hosts | Where-Object checked)
+        $after.hosts.Count -eq 2 -and $checked.Count -eq 1 -and $checked[0].address -ceq $eastAddress -and
+            !$after.filter.query -and (@(Get-NativeTextLabels) -contains "Rollout policy $dot Fixture load policy")
     }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"

@@ -66,10 +66,10 @@ impl<'a> Repeat<'a> {
             policy,
             schedule,
             timeout_seconds,
-            roster_digest,
+            roster,
         } = evidence.repeat_plan(baseline)?;
         Ok(Self {
-            inputs: GroupCheckInputs::with_policy(baseline, policy, Some(roster_digest)),
+            inputs: GroupCheckInputs::with_policy(baseline, policy, Some(roster.digest()?)),
             options: Options {
                 schedule,
                 directory,
