@@ -6,7 +6,8 @@ pub enum Action {
     Open(Arc<()>, Request),
     Loaded(Arc<()>, Result<Loaded, String>),
     HistoryMetric(Arc<()>, Metric),
-    HistoryRound(Arc<()>, usize),
+    HistoryAlignment(Arc<()>, history::Alignment),
+    HistoryRound(Arc<()>, history::Alignment, usize),
     Back(Arc<()>),
 }
 
@@ -235,9 +236,14 @@ impl Inspection {
                     history.select_metric(metric);
                 }
             }
-            Action::HistoryRound(expected, round) => {
+            Action::HistoryAlignment(expected, alignment) => {
                 if let Some(history) = self.history_mut(&expected) {
-                    history.select_round(round);
+                    history.select_alignment(alignment);
+                }
+            }
+            Action::HistoryRound(expected, alignment, round) => {
+                if let Some(history) = self.history_mut(&expected) {
+                    history.select_round(alignment, round);
                 }
             }
             Action::Back(expected) => match self {

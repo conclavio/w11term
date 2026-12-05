@@ -9,6 +9,22 @@ const PADDING: f64 = 4.0;
 const MARK: f64 = 2.0;
 
 #[derive(Clone, Copy)]
+pub(in crate::app::health::group_saved) struct TimeAxis<'a> {
+    pub columns: &'a [GridLength],
+    pub positions: &'a [usize],
+    pub selected: Option<usize>,
+    pub cursor: usize,
+}
+
+enum Axis<'a> {
+    Rounds {
+        columns: usize,
+        selected: Option<usize>,
+    },
+    Elapsed(TimeAxis<'a>),
+}
+
+#[derive(Clone, Copy)]
 pub enum Metric {
     Cpu,
     Ram,
@@ -175,8 +191,10 @@ pub(super) fn view(history: &HostHistory<'_>, metric: Metric) -> View {
     StackPanel::new().spacing(4.0).max_width(560.0)
         .horizontal_alignment(HorizontalAlignment::Left)
         .children((
-            draw(metric, &points, limit, &Scale::new(min, max, limit), points.len(),
-                None, ""),
+            draw(metric, &points, limit, &Scale::new(min, max, limit), Axis::Rounds {
+                columns: points.len(),
+                selected: None,
+            }, ""),
             caption(if limit == Some(0.0) {
                 "Rounds run left to right. The amber line is both the baseline and the limit. Blank columns have no reading."
             } else if limit.is_some() {
@@ -191,6 +209,7 @@ pub(in crate::app::health::group_saved) fn compare(
     metric: Metric,
     inputs: [(&[Option<HostDeltas>], Limits); 2],
     round: usize,
+    elapsed: Option<[TimeAxis<'_>; 2]>,
 ) -> [View; 2] {
     let [before, after] = inputs.map(|(samples, limits)| {
         let points: Vec<_> = samples
@@ -203,8 +222,15 @@ pub(in crate::app::health::group_saved) fn compare(
     let (min, max) = range(before.0.iter().chain(&after.0).copied().flatten()).unwrap_or_default();
     let upper_limit = before.1.into_iter().chain(after.1).reduce(f64::max);
     let scale = Scale::new(min, max, upper_limit);
-    [("Before ", before), ("After ", after)].map(|(label, (points, limit))| {
-        draw(metric, &points, limit, &scale, columns, Some(round), label)
+    [("Before ", before, 0), ("After ", after, 1)].map(|(label, (points, limit), side)| {
+        let axis = elapsed.map_or(
+            Axis::Rounds {
+                columns,
+                selected: Some(round),
+            },
+            |axes| Axis::Elapsed(axes[side]),
+        );
+        draw(metric, &points, limit, &scale, axis, label)
     })
 }
 
@@ -228,51 +254,28 @@ fn draw(
     points: &[Option<f64>],
     limit: Option<f64>,
     scale: &Scale,
-    columns: usize,
-    selected: Option<usize>,
+    axis: Axis<'_>,
     prefix: &str,
 ) -> View {
     let baseline = scale.y(0.0);
     let limit_line = limit.map_or_else(View::empty, |value| {
         mark(scale.y(value) - 0.5, 1.0, Color::rgb(254, 192, 106)).into()
     });
-    let bars = (0..columns).map(|column| {
-        let point = points.get(column).copied().flatten();
-        let background = match (selected == Some(column), point.is_some()) {
-            (true, _) => Color::rgb(67, 72, 86),
-            (false, true) => Color::rgb(39, 43, 50),
-            (false, false) => Color::rgb(30, 33, 41),
-        };
-        let cell = Border::new()
-            .grid_column(column as i32)
-            .background(background);
-        let cell = if let Some(value) = point {
-            let (top, height) = scale.bar(value);
-            let color = if value < 0.0 {
-                Color::rgb(172, 167, 243)
-            } else {
-                Color::rgb(91, 207, 215)
-            };
-            cell.content(mark(top, height, color))
-        } else {
-            cell.into()
-        };
-        KeyedView::new(column, cell)
-    });
+    let (bars, axis_name) = match axis {
+        Axis::Rounds { columns, selected } => {
+            (round_bars(points, scale, columns, selected), "watch round")
+        }
+        Axis::Elapsed(axis) => (elapsed_bars(points, scale, axis), "elapsed time"),
+    };
     let plot = Border::new()
         .height(HEIGHT)
         .background(Color::rgb(30, 33, 41))
-        .automation_name(format!("{prefix}{} change by watch round", metric.label()))
-        .content(
-            Grid::new().children((
-                Grid::new()
-                    .columns((0..columns).map(|_| GridLength::Star(1.0)))
-                    .column_spacing(1.0)
-                    .keyed_children(bars),
-                mark(baseline - 0.5, 1.0, Color::rgb(160, 167, 181)),
-                limit_line,
-            )),
-        );
+        .automation_name(format!("{prefix}{} change by {axis_name}", metric.label()))
+        .content(Grid::new().children((
+            bars,
+            mark(baseline - 0.5, 1.0, Color::rgb(160, 167, 181)),
+            limit_line,
+        )));
     let coverage = range(points.iter().copied().flatten()).map_or_else(
         || "No readings in the recorded rounds".into(),
         |(min, max)| {
@@ -293,6 +296,82 @@ fn draw(
         plot,
         caption(&limit_caption(limit, metric)),
     ))
+}
+
+fn round_bars(
+    points: &[Option<f64>],
+    scale: &Scale,
+    columns: usize,
+    selected: Option<usize>,
+) -> View {
+    let bars = (0..columns).map(|column| {
+        let point = points.get(column).copied().flatten();
+        let background = match (selected == Some(column), point.is_some()) {
+            (true, _) => Color::rgb(67, 72, 86),
+            (false, true) => Color::rgb(39, 43, 50),
+            (false, false) => Color::rgb(30, 33, 41),
+        };
+        let cell = Border::new()
+            .grid_column(column as i32)
+            .background(background);
+        let cell = if let Some(value) = point {
+            let (top, height) = scale.bar(value);
+            cell.content(mark(top, height, bar_color(value)))
+        } else {
+            cell.into()
+        };
+        KeyedView::new(column, cell)
+    });
+    Grid::new()
+        .columns((0..columns).map(|_| GridLength::Star(1.0)))
+        .column_spacing(1.0)
+        .keyed_children(bars)
+}
+
+fn elapsed_bars(points: &[Option<f64>], scale: &Scale, axis: TimeAxis<'_>) -> View {
+    let bar = |round: usize, value, width| {
+        let (top, height) = scale.bar(value);
+        KeyedView::new(
+            round + 1,
+            time_mark(axis.positions[round], top, height, width, bar_color(value)),
+        )
+    };
+    let mut marks = vec![KeyedView::new(
+        0usize,
+        time_mark(axis.cursor, 0.0, HEIGHT, 2.0, Color::rgb(112, 122, 143)),
+    )];
+    marks.extend(
+        points
+            .iter()
+            .enumerate()
+            .filter(|(round, _)| Some(*round) != axis.selected)
+            .filter_map(|(round, &point)| Some(bar(round, point?, 3.0))),
+    );
+    if let Some((round, value)) = axis
+        .selected
+        .and_then(|round| Some((round, points[round]?)))
+    {
+        marks.push(bar(round, value, 6.0));
+    }
+    Grid::new()
+        .columns(axis.columns.iter().copied())
+        .keyed_children(marks)
+}
+
+fn time_mark(column: usize, top: f64, height: f64, width: f64, color: Color) -> Border {
+    mark(top, height, color)
+        .grid_column(column as i32)
+        .horizontal_alignment(HorizontalAlignment::Left)
+        .width(width)
+        .margin(Thickness::new(-width / 2.0, top, 0.0, 0.0))
+}
+
+fn bar_color(value: f64) -> Color {
+    if value < 0.0 {
+        Color::rgb(172, 167, 243)
+    } else {
+        Color::rgb(91, 207, 215)
+    }
 }
 
 fn mark(top: f64, height: f64, color: Color) -> Border {

@@ -1,16 +1,44 @@
 use super::{WatchComparison, inspect, *};
-use crate::app::health::group_saved::watch::history::plot::{self, Metric};
+use crate::app::health::group_saved::watch::history::plot::{self, Metric, TimeAxis};
 use anyhow::{Context, Result};
 use w11term::ssh::health::group::{
     comparison::{HostDeltas, Limits},
     watch::evidence::{ComparedHostHistory, HostHistoryComparison, comparison::ArchiveSide},
 };
 
+mod elapsed;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Alignment {
+    Round,
+    Elapsed,
+}
+
+impl Alignment {
+    const ALL: [Self; 2] = [Self::Round, Self::Elapsed];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Round => "Round number",
+            Self::Elapsed => "Elapsed time",
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::Round => 0,
+            Self::Elapsed => 1,
+        }
+    }
+}
+
 pub struct Pair {
     report: Arc<HostHistoryComparison>,
     changes: [Vec<Option<HostDeltas>>; 2],
+    timeline: elapsed::Timeline,
     metric: Metric,
-    round: usize,
+    alignment: Alignment,
+    selected: usize,
 }
 
 impl Pair {
@@ -20,6 +48,7 @@ impl Pair {
             .get(index)
             .context("The comparison no longer has this host")?;
         let report = Arc::new(comparison.host_history_comparison(host.endpoint())?);
+        let timeline = elapsed::Timeline::new(report.sides())?;
         let changes = report.sides().map(|side| {
             side.rounds
                 .iter()
@@ -29,8 +58,10 @@ impl Pair {
         let mut pair = Self {
             report,
             changes,
+            timeline,
             metric: Metric::Cpu,
-            round: 0,
+            alignment: Alignment::Round,
+            selected: 0,
         };
         pair.metric = Metric::initial_pair(pair.series());
         Ok(pair)
@@ -51,9 +82,48 @@ impl Pair {
         self.metric = metric;
     }
 
-    pub(super) fn select_round(&mut self, round: usize) {
-        if round < self.round_count() {
-            self.round = round;
+    pub(super) fn select_alignment(&mut self, alignment: Alignment) {
+        if self.alignment == alignment {
+            return;
+        }
+        let anchor = self
+            .selected_rounds()
+            .into_iter()
+            .enumerate()
+            .find_map(|(side, round)| round.map(|round| (side, round)));
+        self.selected = anchor
+            .and_then(|(side, round)| match alignment {
+                Alignment::Round => Some(round),
+                Alignment::Elapsed => self.timeline.slot_for(side, round),
+            })
+            .unwrap_or_default();
+        self.alignment = alignment;
+    }
+
+    pub(super) fn select_round(&mut self, alignment: Alignment, index: usize) {
+        if self.alignment == alignment && index < self.selection_count() {
+            self.selected = index;
+        }
+    }
+
+    fn selection_count(&self) -> usize {
+        match self.alignment {
+            Alignment::Round => self.round_count(),
+            Alignment::Elapsed => self.timeline.slots.len(),
+        }
+    }
+
+    fn selected_rounds(&self) -> [Option<usize>; 2] {
+        match self.alignment {
+            Alignment::Round => self
+                .changes
+                .each_ref()
+                .map(|points| (self.selected < points.len()).then_some(self.selected)),
+            Alignment::Elapsed => self
+                .timeline
+                .slots
+                .get(self.selected)
+                .map_or([None; 2], |slot| slot.rounds),
         }
     }
 
@@ -68,19 +138,65 @@ impl Pair {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let metric = visit.clone();
+        let alignment_visit = visit.clone();
         let round = visit.clone();
         let export = visit.clone();
         let [before, after] = self.report.sides();
-        let [before_chart, after_chart] = plot::compare(self.metric, self.series(), self.round);
+        let alignment = self.alignment;
+        let rounds = self.selected_rounds();
+        let elapsed = (alignment == Alignment::Elapsed)
+            .then(|| self.timeline.slots.get(self.selected))
+            .flatten()
+            .map(|slot| {
+                [0, 1].map(|side| TimeAxis {
+                    columns: &self.timeline.columns,
+                    positions: &self.timeline.positions[side],
+                    selected: rounds[side],
+                    cursor: slot.column,
+                })
+            });
+        let [before_chart, after_chart] =
+            plot::compare(self.metric, self.series(), self.selected, elapsed);
+        let (selector_name, items, alignment_note, missing) = match alignment {
+            Alignment::Round => (
+                "Compared watch history round",
+                (1..=self.round_count())
+                    .map(|round| format!("Round {round}"))
+                    .collect::<Vec<_>>(),
+                "Columns align by recorded round number.",
+                format!("Round {} was not recorded", self.selected + 1),
+            ),
+            Alignment::Elapsed => (
+                "Compared watch history time",
+                self.timeline
+                    .slots
+                    .iter()
+                    .map(elapsed::Slot::label)
+                    .collect(),
+                "Positions show elapsed time since each watch's first recorded round.",
+                "No round at this elapsed time".into(),
+            ),
+        };
+        let baseline_note = if self.report.baseline_match {
+            "Both charts use the same scale and baseline."
+        } else {
+            "The scale is shared and each watch uses its own baseline."
+        };
         StackPanel::new().spacing(8.0).children((
             TextBlock::new().text("Watch host history comparison").font_size(24.0),
             caption(&self.report.title()),
-            caption(if self.report.baseline_match {
-                "Columns align by recorded round number. Both charts use the same scale and baseline."
-            } else {
-                "Columns align by recorded round number. The scale is shared and each watch uses its own baseline."
-            }),
+            caption(&format!("{alignment_note} {baseline_note}")),
             StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
+                ComboBox::new()
+                    .automation_name("Watch history alignment")
+                    .items_source(Alignment::ALL.map(Alignment::label))
+                    .selected_index(Some(alignment.index()))
+                    .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                        index.and_then(|index| Alignment::ALL.get(index)).map_or(
+                            Message::ControlIdle,
+                            |value| inspect::message(inspect::Action::HistoryAlignment(alignment_visit.clone(), *value)),
+                        )
+                    })),
                 ComboBox::new()
                     .automation_name("Compared watch history metric")
                     .items_source(Metric::ALL.map(Metric::label))
@@ -92,15 +208,17 @@ impl Pair {
                         )
                     })),
                 ComboBox::new()
-                    .automation_name("Compared watch history round")
-                    .items_source((1..=self.round_count()).map(|round| format!("Round {round}")))
-                    .selected_index(Some(self.round))
+                    .automation_name(selector_name)
+                    .items_source(items)
+                    .selected_index((self.selection_count() > 0).then_some(self.selected))
                     .on_selection_changed(ctx.callback(move |index: Option<usize>| {
                         index.map_or(
                             Message::ControlIdle,
-                            |index| inspect::message(inspect::Action::HistoryRound(round.clone(), index)),
+                            |index| inspect::message(inspect::Action::HistoryRound(round.clone(), alignment, index)),
                         )
                     })),
+            )),
+            StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
                 Button::new()
                     .is_enabled(export_idle)
                     .on_click(ctx.callback(move |_| {
@@ -109,6 +227,13 @@ impl Pair {
                         ))
                     }))
                     .content("Save host comparison as JSON…"),
+                if alignment == Alignment::Elapsed {
+                    self.timeline.range().map_or_else(View::empty, |range| {
+                        caption(&format!("Elapsed time · {range}")).vertical_alignment(VerticalAlignment::Center).into()
+                    })
+                } else {
+                    View::empty()
+                },
             )),
             Grid::new()
                 .columns([GridLength::Star(1.0), GridLength::Star(1.0)])
@@ -120,10 +245,13 @@ impl Pair {
                     Border::new().grid_column(1).content(heading(after, ArchiveSide::After)),
                     Border::new().grid_row(1).content(before_chart),
                     Border::new().grid_row(1).grid_column(1).content(after_chart),
-                    Border::new().grid_row(2).content(round_detail(before, ArchiveSide::Before, self.round)),
-                    Border::new().grid_row(2).grid_column(1).content(round_detail(after, ArchiveSide::After, self.round)),
+                    Border::new().grid_row(2).content(round_detail(before, ArchiveSide::Before, rounds[0], &missing)),
+                    Border::new().grid_row(2).grid_column(1).content(round_detail(after, ArchiveSide::After, rounds[1], &missing)),
                 )),
-            caption("Gray marks zero and amber marks a policy limit. Blank columns have no measurement."),
+            caption(match alignment {
+                Alignment::Round => "Gray marks zero and amber marks a policy limit. Blank columns have no measurement.",
+                Alignment::Elapsed => "Gray marks zero and amber marks a policy limit. The vertical line marks the selected time.",
+            }),
         ))
     }
 }
@@ -149,18 +277,25 @@ fn heading(history: &ComparedHostHistory, side: ArchiveSide) -> View {
     ))
 }
 
-fn round_detail(history: &ComparedHostHistory, side: ArchiveSide, round: usize) -> View {
+fn round_detail(
+    history: &ComparedHostHistory,
+    side: ArchiveSide,
+    round: Option<usize>,
+    missing: &str,
+) -> View {
     let label = side.label();
-    history.rounds.get(round).map_or_else(
-        || caption(&format!("{label} · Round {} was not recorded", round + 1)).into(),
-        |sample| {
-            StackPanel::new().spacing(4.0).children((
-                caption(&format!("{label} · {}", sample.caption())),
-                sample
-                    .host
-                    .as_ref()
-                    .map_or_else(View::empty, |host| caption(&host.detail()).into()),
-            ))
-        },
-    )
+    round
+        .and_then(|index| history.rounds.get(index))
+        .map_or_else(
+            || caption(&format!("{label} · {missing}")).into(),
+            |sample| {
+                StackPanel::new().spacing(4.0).children((
+                    caption(&format!("{label} · {}", sample.caption())),
+                    sample
+                        .host
+                        .as_ref()
+                        .map_or_else(View::empty, |host| caption(&host.detail()).into()),
+                ))
+            },
+        )
 }

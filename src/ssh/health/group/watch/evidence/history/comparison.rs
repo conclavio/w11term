@@ -127,6 +127,10 @@ impl ComparedHostHistory {
 }
 
 impl ComparedRound {
+    pub fn completed_at(&self) -> &str {
+        &self.completed_at
+    }
+
     pub fn caption(&self) -> String {
         round_caption(
             self.round,

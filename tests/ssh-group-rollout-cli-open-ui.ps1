@@ -362,6 +362,21 @@ try {
         ($labels -contains "Before $dot Round 2 was not recorded") -and
             (@($labels -like "After $dot Round 2 $dot * $dot Exceeded").Count -eq 1)
     }
+    Select-NativeComboItem 'Watch history alignment' 'Elapsed time' -Close
+    $null = Wait-Until 'elapsed alignment retains the selected After round without inventing a Before round' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "Before $dot No round at this elapsed time") -and
+            (@($labels -like "After $dot Round 2 $dot * $dot Exceeded").Count -eq 1) -and
+            (Find-Element 'Before 1 min load change by elapsed time') -and
+            (Find-Element 'After 1 min load change by elapsed time')
+    }
+    Select-NativeComboItem 'Compared watch history time' '0 s' -Close
+    $null = Wait-Until 'time zero selects the first recorded round on both sides' {
+        $labels = @(Get-NativeTextLabels)
+        (@($labels -like "Before $dot Round 1 $dot *").Count -eq 1) -and
+            (@($labels -like "After $dot Round 1 $dot * $dot Exceeded").Count -eq 1)
+    }
+    Select-NativeComboItem 'Watch history alignment' 'Round number' -Close
     Select-NativeComboItem 'Compared watch history metric' 'RAM used' -Close
     $null = Wait-Until 'the same metric selector updates both plots' {
         (Find-Element 'Before RAM used change by watch round') -and
