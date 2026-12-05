@@ -11,7 +11,6 @@ use w11term::{
             self,
             report::{self, RolloutRoster, Sort as Order},
             rollout_setup::{self, NamedPolicy},
-            watch::evidence::RepeatPlan,
         },
     },
 };
@@ -425,7 +424,12 @@ impl State {
                 .is_some_and(comparison::Page::watch_active)
     }
 
-    fn install_repeat(&mut self, archive: RepeatPlan, group: String, roster: String) -> u64 {
+    fn install_repeat(
+        &mut self,
+        archive: comparison::ArchivedWatchRepeat,
+        group: String,
+        roster: String,
+    ) -> u64 {
         self.queued_watch = None;
         self.revision += 1;
         self.check = Some(Check {
@@ -984,13 +988,13 @@ impl TerminalApp {
     pub(in crate::app) fn repeat_group_health_watch(
         &mut self,
         reviewed: &ReviewedRolloutGroup,
-        archive: RepeatPlan,
+        archive: comparison::ArchivedWatchRepeat,
         ctx: &ComponentContext<Self>,
     ) -> Result<()> {
         let changed = "The SSH group or its selection changed. Refresh the watch review.";
         let id = reviewed.id;
         let current = self
-            .review_saved_health_roster(id, &archive.roster)
+            .review_saved_health_roster(id, &archive.plan.roster)
             .context(changed)?;
         anyhow::ensure!(current == *reviewed, "{changed}");
         let Some(AppTab {

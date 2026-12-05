@@ -1,4 +1,4 @@
-use super::{Evidence, Summary, local_time};
+use super::{Evidence, Summary, WatchDocument, local_time};
 use crate::{
     diagnostic_text::{markdown_literal, safe_text},
     ssh::{
@@ -97,6 +97,16 @@ impl Comparison {
         )
     }
 
+    pub fn from_documents(documents: [Arc<WatchDocument>; 2]) -> Result<Self> {
+        let labels = documents.each_ref().map(|watch| watch.label.clone());
+        let originals = documents.clone();
+        Self::build(
+            labels,
+            |side| Ok((side.pick(documents.each_ref()).evidence().clone(), ())),
+            |_| Originals::Documents(originals),
+        )
+    }
+
     fn build<T>(
         labels: [String; 2],
         mut read: impl FnMut(ArchiveSide) -> Result<(Evidence, T)>,
@@ -140,7 +150,7 @@ impl Comparison {
     }
 
     pub fn can_save_archive(&self) -> bool {
-        matches!(self.originals, Originals::Pair(_))
+        !matches!(self.originals, Originals::Archive(_))
     }
 
     pub fn hosts(&self) -> &[Host] {

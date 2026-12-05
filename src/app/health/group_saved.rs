@@ -6,7 +6,7 @@ use w11term::{
         comparison::{Comparison, SavedCheck, VerdictComparison},
         report::Report,
         rollout_setup::{self, NamedPolicy},
-        watch::evidence::{Evidence, comparison::Comparison as WatchComparison},
+        watch::evidence::{WatchDocument, comparison::Comparison as WatchComparison},
     },
 };
 
@@ -39,6 +39,10 @@ enum Input {
     CheckPair([PathBuf; 2]),
     Watch(PathBuf),
     WatchPair(WatchSource),
+    RepeatedWatch {
+        original: Arc<WatchDocument>,
+        repeat: Box<group_comparison::WatchCapture>,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -126,7 +130,7 @@ impl Input {
             Self::Check(_) => Screen::Check,
             Self::CheckPair(_) => Screen::CheckPair,
             Self::Watch(_) => Screen::Watch,
-            Self::WatchPair(_) => Screen::WatchPair,
+            Self::WatchPair(_) | Self::RepeatedWatch { .. } => Screen::WatchPair,
         }
     }
 
@@ -159,12 +163,15 @@ impl Input {
                 Ok(Loaded::CheckPair { paths, pair })
             }
             Self::Watch(path) => {
-                let watch = Box::new(Watch::new(Evidence::load(&path)?));
+                let watch = Box::new(Watch::new(Arc::new(WatchDocument::load(&path)?)));
                 Ok(Loaded::Watch { path, watch })
             }
             Self::WatchPair(source) => {
                 let pair = WatchPair::new(source.open()?);
                 Ok(Loaded::WatchPair { source, pair })
+            }
+            Self::RepeatedWatch { original, repeat } => {
+                Self::WatchPair(WatchSource::Documents([original, repeat.document()?])).load()
             }
         }
     }
@@ -303,6 +310,12 @@ impl State {
                         back = Some(("Back to watch comparison", go_back));
                         inspection
                     } else {
+                        if matches!(source, WatchSource::Documents(_)) {
+                            back = Some((
+                                "Back to repeated watch",
+                                ctx.callback(|_| Message::Health(super::Action::Close)),
+                            ));
+                        }
                         actions = Some(pair.actions(visit, !export_busy, ctx));
                         pair.view(source, visit, ctx)
                     }
@@ -414,6 +427,21 @@ impl TerminalApp {
         }
         self.begin_saved_group_health(Input::WatchPair(WatchSource::Pair(paths)), ctx);
         true
+    }
+
+    pub(in crate::app) fn compare_repeated_group_health_watch(
+        &mut self,
+        original: Arc<WatchDocument>,
+        repeat: group_comparison::WatchCapture,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.begin_saved_group_health(
+            Input::RepeatedWatch {
+                original,
+                repeat: Box::new(repeat),
+            },
+            ctx,
+        );
     }
 
     pub(in crate::app) fn open_saved_group_health_watch_comparison(
@@ -618,6 +646,10 @@ impl TerminalApp {
                         source: WatchSource::Pair(paths),
                         ..
                     } => self.remember_group_health_pair(Kind::GroupHealthWatch, paths, ctx),
+                    Loaded::WatchPair {
+                        source: WatchSource::Documents(_),
+                        ..
+                    } => {}
                 }
                 State::Ready {
                     visit: ticket,

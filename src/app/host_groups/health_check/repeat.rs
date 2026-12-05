@@ -16,14 +16,15 @@ pub(super) enum Launch {
 }
 
 pub(super) struct Waiting {
-    archive: RepeatPlan,
+    archive: comparison::ArchivedWatchRepeat,
     roster: BTreeMap<u64, String>,
     deadline: Instant,
 }
 
 impl Waiting {
     fn ready(
-        &self,
+        roster: &BTreeMap<u64, String>,
+        deadline: Instant,
         plan: Result<group::SnapshotPlan, String>,
         now: Instant,
     ) -> Option<Result<(group::SnapshotPlan, String), String>> {
@@ -31,15 +32,15 @@ impl Waiting {
         let Ok(plan) = plan else {
             return Some(Err(changed.into()));
         };
-        if plan.hosts.len() != self.roster.len()
+        if plan.hosts.len() != roster.len()
             || plan
                 .hosts
                 .iter()
-                .any(|host| self.roster.get(&host.pane_id) != Some(&host.endpoint))
+                .any(|host| roster.get(&host.pane_id) != Some(&host.endpoint))
         {
             return Some(Err(changed.into()));
         }
-        if now >= self.deadline {
+        if now >= deadline {
             return Some(Err(
                 "The archived Health watch timed out waiting for SSH connections.".into(),
             ));
@@ -85,13 +86,16 @@ impl State {
 impl TerminalApp {
     pub(in crate::app) fn open_group_for_repeated_watch(
         &mut self,
-        archive: RepeatPlan,
+        archive: comparison::ArchivedWatchRepeat,
         members: Vec<(String, SshOptions)>,
         ctx: &ComponentContext<Self>,
     ) -> Result<()> {
         self.check_saved_group_launch()?;
-        let WatchGroup { id, roster, .. } =
-            self.install_watch_group(archive.baseline.group_name(), &archive.roster, members)?;
+        let WatchGroup { id, roster, .. } = self.install_watch_group(
+            archive.plan.baseline.group_name(),
+            &archive.plan.roster,
+            members,
+        )?;
         self.host_group_by_id_mut(id)
             .expect("the watch launch created an SSH group")
             .health_check
@@ -152,7 +156,7 @@ impl TerminalApp {
             let result = if page.health_check.check.is_some() || page.health_check.rollout_restore_pending() {
                 Err("Another SSH Health operation was opened before the archived watch could start.".into())
             } else {
-                waiting.ready(self.control_group_health_plan(entry.id), now)?
+                Waiting::ready(&waiting.roster, waiting.deadline, self.control_group_health_plan(entry.id), now)?
             };
             Some((entry.id, result))
         }).collect();
@@ -179,37 +183,13 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use w11term::ssh::health::group::{comparison::Limits, report::Host, watch::Schedule};
 
     #[test]
     fn queued_watch_waits_for_the_same_panes_until_its_deadline() {
         let now = Instant::now();
-        let timestamp = Local::now().fixed_offset();
         let address = "ops@east:22";
-        let baseline = Arc::new(report::Report::new(
-            "Fleet",
-            timestamp,
-            timestamp,
-            Order::Roster,
-            vec![Host::new(7, "East", None, address, Err("No reading"))],
-        ));
-        let waiting = Waiting {
-            archive: RepeatPlan {
-                roster: Arc::new(baseline.rollout_roster().unwrap()),
-                baseline,
-                policy: NamedPolicy {
-                    name: "Load".into(),
-                    limits: Limits {
-                        load_increase_thousandths: Some(125),
-                        ..Limits::default()
-                    },
-                },
-                schedule: Schedule::new(2, 1).unwrap(),
-                timeout_seconds: 8,
-            },
-            roster: BTreeMap::from([(7, address.into())]),
-            deadline: now + CONNECTION_WAIT,
-        };
+        let roster = BTreeMap::from([(7, address.into())]);
+        let deadline = now + CONNECTION_WAIT;
         let disconnected = |pane_id| {
             Ok(group::SnapshotPlan {
                 label: "Fleet".into(),
@@ -222,13 +202,11 @@ mod tests {
                 }],
             })
         };
-        assert!(waiting.ready(disconnected(7), now).is_none());
-        let changed = waiting.ready(disconnected(8), now).unwrap().unwrap_err();
+        let ready = |pane, at| Waiting::ready(&roster, deadline, disconnected(pane), at);
+        assert!(ready(7, now).is_none());
+        let changed = ready(8, now).unwrap().unwrap_err();
         assert!(changed.contains("selection changed"));
-        let expired = waiting
-            .ready(disconnected(7), waiting.deadline)
-            .unwrap()
-            .unwrap_err();
+        let expired = ready(7, deadline).unwrap().unwrap_err();
         assert!(expired.contains("timed out waiting"));
     }
 }

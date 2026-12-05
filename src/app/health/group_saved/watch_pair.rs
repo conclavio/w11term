@@ -9,6 +9,7 @@ use inspect::Inspection;
 pub enum Source {
     Pair([PathBuf; 2]),
     Archive(PathBuf),
+    Documents([Arc<WatchDocument>; 2]),
 }
 
 impl Source {
@@ -16,6 +17,7 @@ impl Source {
         match self {
             Self::Pair([before, after]) => WatchComparison::open(before, after),
             Self::Archive(file) => WatchComparison::open_archive(file),
+            Self::Documents(documents) => WatchComparison::from_documents(documents.clone()),
         }
     }
 }
@@ -138,7 +140,7 @@ impl WatchPair {
         let [before_time, after_time] = self.comparison.timing_captions();
         let [before_file, after_file] = self.comparison.source_labels().map(safe_text);
         let archive = match source {
-            Source::Pair(_) => View::empty(),
+            Source::Pair(_) | Source::Documents(_) => View::empty(),
             Source::Archive(path) => caption(&safe_text(&path.to_string_lossy())).into(),
         };
         let policy = self

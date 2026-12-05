@@ -1,5 +1,5 @@
 use super::{
-    super::{Evidence, MAX_BYTES, TOO_LARGE, read_bounded},
+    super::{Evidence, MAX_BYTES, TOO_LARGE, WatchDocument, read_bounded},
     Comparison,
 };
 use anyhow::{Context, Result, ensure};
@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::{
     io::{BufWriter, Write},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 pub(in crate::ssh::health) const ARCHIVE_KIND: &str =
@@ -43,6 +44,7 @@ impl ArchiveSide {
 pub(super) enum Originals {
     Pair([Source; 2]),
     Archive(Source),
+    Documents([Arc<WatchDocument>; 2]),
 }
 
 pub(super) struct Source {
@@ -77,9 +79,8 @@ impl Source {
         Ok(data)
     }
 
-    fn copy(&self, side: ArchiveSide, mut dest: impl Write) -> Result<()> {
-        let data = self.verified(MAX_BYTES, TOO_LARGE, &format!("{} watch", side.label()))?;
-        dest.write_all(&data).context("Writing the archived watch")
+    fn watch_bytes(&self, side: ArchiveSide) -> Result<Vec<u8>> {
+        self.verified(MAX_BYTES, TOO_LARGE, &format!("{} watch", side.label()))
     }
 }
 
@@ -138,9 +139,10 @@ fn check_labels(labels: &[String; 2]) -> Result<()> {
 
 impl Comparison {
     pub fn write_archive(&self, output: impl Write) -> Result<()> {
-        let Originals::Pair([before, after]) = &self.originals else {
-            anyhow::bail!("Open two watch files to create a comparison archive");
-        };
+        ensure!(
+            self.can_save_archive(),
+            "This watch comparison is already archived"
+        );
         check_labels(&self.labels)?;
         let mut output = BufWriter::new(output);
         write!(
@@ -148,10 +150,23 @@ impl Comparison {
             "{{\"kind\":\"{ARCHIVE_KIND}\",\"schema_version\":{ARCHIVE_VERSION},\"labels\":"
         )?;
         serde_json::to_writer(&mut output, &self.labels)?;
-        output.write_all(b",\"before\":")?;
-        before.copy(ArchiveSide::Before, &mut output)?;
-        output.write_all(b",\"after\":")?;
-        after.copy(ArchiveSide::After, &mut output)?;
+        for (side, key) in [
+            (ArchiveSide::Before, "before"),
+            (ArchiveSide::After, "after"),
+        ] {
+            write!(output, ",\"{key}\":")?;
+            match &self.originals {
+                Originals::Pair(files) => {
+                    output.write_all(&side.pick(files.each_ref()).watch_bytes(side)?)?
+                }
+                Originals::Documents(documents) => {
+                    output.write_all(&side.pick(documents.each_ref()).bytes)?
+                }
+                Originals::Archive(_) => {
+                    unreachable!("saving the archive requires separate watch documents")
+                }
+            }
+        }
         output.write_all(b"}\n")?;
         output
             .flush()
@@ -172,8 +187,7 @@ impl Comparison {
         match &self.originals {
             Originals::Pair([before, after]) => {
                 let source = side.pick([before, after]);
-                let data =
-                    source.verified(MAX_BYTES, TOO_LARGE, &format!("{} watch", side.label()))?;
+                let data = source.watch_bytes(side)?;
                 Evidence::parse(&data)
             }
             Originals::Archive(source) => {
@@ -181,7 +195,30 @@ impl Comparison {
                     source.verified(ARCHIVE_MAX_BYTES, ARCHIVE_TOO_LARGE, "comparison archive")?;
                 Archive::read(&data)?.load_watch(side)
             }
+            Originals::Documents(documents) => Ok(side.pick(documents.each_ref()).evidence.clone()),
         }
+    }
+
+    pub fn inspect_document(&self, side: ArchiveSide) -> Result<Arc<WatchDocument>> {
+        let bytes = match &self.originals {
+            Originals::Pair(files) => side.pick(files.each_ref()).watch_bytes(side)?,
+            Originals::Archive(source) => {
+                let data =
+                    source.verified(ARCHIVE_MAX_BYTES, ARCHIVE_TOO_LARGE, "comparison archive")?;
+                Archive::read(&data)?
+                    .document(side)
+                    .get()
+                    .as_bytes()
+                    .to_vec()
+            }
+            Originals::Documents(documents) => {
+                return Ok(Arc::clone(side.pick(documents.each_ref())));
+            }
+        };
+        Ok(Arc::new(WatchDocument::from_data(
+            side.pick(self.labels.each_ref()).clone(),
+            bytes,
+        )?))
     }
 
     pub fn read_archive_watch(path: &Path, side: ArchiveSide) -> Result<Box<RawValue>> {

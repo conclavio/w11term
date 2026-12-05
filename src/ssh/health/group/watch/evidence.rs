@@ -60,7 +60,7 @@ impl Status {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Summary {
     pub group: String,
     pub policy: String,
@@ -101,10 +101,54 @@ impl Summary {
     }
 }
 
+#[derive(Clone)]
 pub struct Evidence {
     pub summary: Summary,
     pub rounds: Vec<Arc<SavedCheck>>,
     baseline_report: Option<Arc<Report>>,
+}
+
+/// A validated watch and the original JSON needed to archive it without rereading a file.
+pub struct WatchDocument {
+    label: String,
+    bytes: Vec<u8>,
+    evidence: Evidence,
+}
+
+impl WatchDocument {
+    pub fn load(path: &Path) -> Result<Self> {
+        let label = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        Self::from_data(label, read_bounded(path, MAX_BYTES, TOO_LARGE)?)
+    }
+
+    pub fn capture(
+        label: String,
+        plan: Plan<'_>,
+        status: Status,
+        error: Option<&str>,
+        rounds: &[(&Comparison, Outcome)],
+    ) -> Result<Self> {
+        let mut bytes = Vec::new();
+        write(plan, status, error, rounds, &mut bytes)?;
+        Self::from_data(label, bytes)
+    }
+
+    fn from_data(label: String, bytes: Vec<u8>) -> Result<Self> {
+        let evidence = Evidence::parse(&bytes)?;
+        Ok(Self {
+            label,
+            bytes,
+            evidence,
+        })
+    }
+
+    pub fn evidence(&self) -> &Evidence {
+        &self.evidence
+    }
 }
 
 #[derive(Clone)]

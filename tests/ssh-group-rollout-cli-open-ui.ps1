@@ -300,6 +300,40 @@ try {
             ($labels -contains "Watch finished $dot 2 of 2 rounds $dot Passed") -and
             ($labels -contains "Policy $dot Fixture load policy")
     } 30
+    $heldOriginal = Join-Path $State 'original-held-during-compare.json'
+    [IO.File]::Move($movedWatch, $heldOriginal)
+    Invoke-RolloutButton "Compare with original$ellipsis"
+    $null = Wait-Until 'the comparison shows the retained original and the new watch' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'SSH group Health watch comparison') -and
+            ($labels -contains "Matching baseline SHA-256 $dot Matching limits") -and
+            (@($labels -like "Before $dot *1 of 2 rounds $dot moved-retained-watch.json").Count -eq 1) -and
+            (@($labels -like "After $dot *2 of 2 rounds $dot Repeated watch").Count -eq 1)
+    }
+    Invoke-RolloutButton 'Inspect Before watch'
+    $null = Wait-Until 'inspect the original round without its source file' {
+        (Find-Element 'Saved Health watch round' ([System.Windows.Automation.ControlType]::ComboBox)) -and
+            (@(Get-NativeTextLabels) -contains "Before watch $dot moved-retained-watch.json")
+    }
+    Invoke-RolloutButton 'Back to watch comparison'
+    $comparisonArchive = Join-Path $State 'ssh-group-health-watch-comparison.json'
+    Invoke-RolloutButton "Save watch comparison$ellipsis"
+    $dialog = Wait-OwnedDialog 'Save SSH group Health watch comparison'
+    $null = Wait-Until 'save the comparison archive' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the comparison archive is written' { [IO.File]::Exists($comparisonArchive) }
+    $comparison = [IO.File]::ReadAllText($comparisonArchive) | ConvertFrom-Json
+    if ($comparison.before.rounds.Count -ne 1 -or $comparison.after.rounds.Count -ne 2 -or
+        $comparison.before.watch.baseline_sha256 -cne $comparison.after.watch.baseline_sha256 -or
+        $comparison.after.watch.timeout_seconds -ne 8) {
+        throw 'The comparison archive did not contain both watches with their expected inputs'
+    }
+    $extracted = Join-Path $State 'extracted-original-watch.json'
+    $null = & $Cli extract-ssh-group-health-watch $comparisonArchive --side before --output-file $extracted
+    if ($LASTEXITCODE -ne 0 -or [IO.File]::ReadAllText($extracted).Trim() -cne $originalWatchBytes.Trim()) {
+        throw 'The comparison archive did not preserve the original watch JSON'
+    }
+    Invoke-RolloutButton 'Back to repeated watch'
+    [IO.File]::Move($heldOriginal, $movedWatch)
     Invoke-RolloutButton "Save watch$ellipsis"
     $dialog = Wait-OwnedDialog 'Save SSH group Health watch'
     $nativeArchive = Join-Path $State 'ssh-group-health-watch.json'

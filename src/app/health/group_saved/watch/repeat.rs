@@ -1,6 +1,6 @@
 use super::{Action as SavedAction, *};
+use crate::app::health::group_comparison::ArchivedWatchRepeat;
 use crate::app::host_groups::ReviewedRolloutGroup;
-use w11term::ssh::health::group::watch::evidence::RepeatPlan;
 
 #[derive(Clone)]
 pub enum Action {
@@ -15,7 +15,7 @@ pub enum Action {
 }
 
 pub(super) struct Review {
-    plan: RepeatPlan,
+    repeat: ArchivedWatchRepeat,
     groups: Vec<(TabId, String)>,
     group: Option<TabId>,
     roster: Option<Result<ReviewedRolloutGroup, String>>,
@@ -24,7 +24,7 @@ pub(super) struct Review {
 }
 
 impl Review {
-    fn new(plan: RepeatPlan, app: &TerminalApp) -> Self {
+    fn new(repeat: ArchivedWatchRepeat, app: &TerminalApp) -> Self {
         let groups = app.saved_rollout_groups();
         let group = app
             .tabs
@@ -32,7 +32,7 @@ impl Review {
             .filter(|id| groups.iter().any(|(group, _)| group == id))
             .or_else(|| groups.first().map(|(id, _)| *id));
         let mut review = Self {
-            plan,
+            repeat,
             groups,
             group,
             roster: None,
@@ -47,7 +47,7 @@ impl Review {
         self.group = group;
         self.revision = Arc::new(());
         self.roster = group.map(|id| {
-            app.review_saved_health_roster(id, &self.plan.roster)
+            app.review_saved_health_roster(id, &self.repeat.plan.roster)
                 .map_err(|error| format!("{error:#}"))
         });
     }
@@ -66,7 +66,7 @@ impl Review {
             let visit = visit.clone();
             return StackPanel::new().spacing(6.0).children((
                 profiles.view(
-                    &self.plan.policy,
+                    &self.repeat.plan.policy,
                     export_idle,
                     move |action| message(&visit, Action::Profiles(action)),
                     ctx,
@@ -162,14 +162,15 @@ impl TerminalApp {
         };
         let next = match action {
             Action::Open if !matches!(watch.repeat_review, Some(Ok(_))) => {
-                let Some(baseline) = watch.evidence.baseline_report().cloned() else {
+                let original = Arc::clone(&watch.document);
+                let Some(baseline) = original.evidence().baseline_report().cloned() else {
                     return;
                 };
                 Some(
-                    watch
-                        .evidence
+                    original
+                        .evidence()
                         .repeat_plan(baseline)
-                        .map(|plan| Review::new(plan, self))
+                        .map(|plan| Review::new(ArchivedWatchRepeat { plan, original }, self))
                         .map_err(|error| format!("{error:#}")),
                 )
             }
@@ -195,7 +196,8 @@ impl TerminalApp {
                             && self.export.pending.is_none() =>
                     {
                         if let Some(Ok(roster)) = &review.roster {
-                            match self.repeat_group_health_watch(roster, review.plan.clone(), ctx) {
+                            match self.repeat_group_health_watch(roster, review.repeat.clone(), ctx)
+                            {
                                 Ok(()) => return,
                                 Err(error) => review.roster = Some(Err(format!("{error:#}"))),
                             }
@@ -204,7 +206,7 @@ impl TerminalApp {
                     Action::ReviewProfiles | Action::Profiles(launch::Action::Refresh) => {
                         review.profiles = Some(launch::Review::new(
                             self,
-                            launch::Source::Watch(&review.plan.roster),
+                            launch::Source::Watch(&review.repeat.plan.roster),
                         ));
                     }
                     Action::Profiles(launch::Action::Select(revision, row, choice)) => {
@@ -219,12 +221,12 @@ impl TerminalApp {
                             && let Some(members) = profiles.members(
                                 &revision,
                                 self,
-                                launch::Source::Watch(&review.plan.roster),
+                                launch::Source::Watch(&review.repeat.plan.roster),
                             )
                         {
                             match members.and_then(|members| {
                                 self.open_group_for_repeated_watch(
-                                    review.plan.clone(),
+                                    review.repeat.clone(),
                                     members,
                                     ctx,
                                 )

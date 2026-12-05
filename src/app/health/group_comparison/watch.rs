@@ -1,7 +1,7 @@
 use super::{Action as PageAction, Page, Target, caption, comparison_rows};
 use crate::app::{Message, TabId, TerminalApp, text_export};
 use anyhow::{Context, Result, ensure};
-use chrono::Local;
+use chrono::{DateTime, FixedOffset, Local};
 use std::{
     io,
     sync::{
@@ -20,7 +20,7 @@ use w11term::ssh::health::{
         rollout_setup::NamedPolicy,
         watch::{
             DEFAULT_INTERVAL_SECONDS, DEFAULT_SAMPLES, Progress, Schedule,
-            evidence::{self, RepeatPlan},
+            evidence::{self, RepeatPlan, WatchDocument},
         },
     },
     saved::Outcome,
@@ -44,16 +44,79 @@ pub enum Action {
     Select(usize),
     SaveRound,
     SaveWatch,
+    CompareOriginal,
     Finished(Arc<()>, Result<Arc<Round>, String>),
 }
 
 pub(super) struct ViewState {
     baseline: Arc<Report>,
+    original: Option<Arc<WatchDocument>>,
     pub(super) open: bool,
     samples: String,
     interval: String,
     error: Option<String>,
     run: Option<Run>,
+}
+
+#[derive(Clone)]
+pub(in crate::app) struct ArchivedWatchRepeat {
+    pub plan: RepeatPlan,
+    pub original: Arc<WatchDocument>,
+}
+
+pub(in crate::app) struct WatchCapture {
+    baseline: Arc<Report>,
+    group: String,
+    policy: String,
+    limits: Limits,
+    schedule: Schedule,
+    timeout_seconds: u64,
+    captured_at: DateTime<FixedOffset>,
+    rounds: Vec<Arc<Round>>,
+    status: evidence::Status,
+    error: Option<String>,
+}
+
+impl WatchCapture {
+    fn plan(&self) -> evidence::Plan<'_> {
+        evidence::Plan {
+            group: &self.group,
+            policy: &self.policy,
+            baseline: &self.baseline,
+            limits: self.limits,
+            schedule: self.schedule,
+            timeout_seconds: self.timeout_seconds,
+            captured_at: self.captured_at,
+        }
+    }
+
+    fn checks(&self) -> Vec<(&Comparison, Outcome)> {
+        self.rounds
+            .iter()
+            .map(|round| (round.comparison.as_ref(), round.outcome))
+            .collect()
+    }
+
+    fn write(&self, file: impl io::Write) -> io::Result<()> {
+        evidence::write(
+            self.plan(),
+            self.status,
+            self.error.as_deref(),
+            &self.checks(),
+            file,
+        )
+        .map_err(|error| io::Error::other(format!("{error:#}")))
+    }
+
+    pub(in crate::app) fn document(&self) -> Result<Arc<WatchDocument>> {
+        Ok(Arc::new(WatchDocument::capture(
+            "Repeated watch".into(),
+            self.plan(),
+            self.status,
+            self.error.as_deref(),
+            &self.checks(),
+        )?))
+    }
 }
 
 struct Run {
@@ -248,8 +311,13 @@ impl Run {
 }
 
 impl Page {
-    pub(in crate::app) fn repeat_watch(plan: RepeatPlan, group: String, roster: String) -> Self {
+    pub(in crate::app) fn repeat_watch(
+        ArchivedWatchRepeat { plan, original }: ArchivedWatchRepeat,
+        group: String,
+        roster: String,
+    ) -> Self {
         let mut watch = ViewState::new(plan.baseline);
+        watch.original = Some(original);
         watch.open = true;
         watch.run = Some(Run::new(
             group,
@@ -291,6 +359,7 @@ impl ViewState {
     pub(super) fn new(baseline: Arc<Report>) -> Self {
         Self {
             baseline,
+            original: None,
             open: false,
             samples: DEFAULT_SAMPLES.to_string(),
             interval: DEFAULT_INTERVAL_SECONDS.to_string(),
@@ -301,6 +370,28 @@ impl ViewState {
 
     pub(super) fn active(&self) -> bool {
         self.run.as_ref().is_some_and(Run::active)
+    }
+
+    fn capture(&self) -> Option<WatchCapture> {
+        let run = self.run.as_ref()?;
+        let (status, error) = match &run.phase {
+            Phase::Waiting(_) | Phase::Sampling { .. } => (evidence::Status::InProgress, None),
+            Phase::Finished => (evidence::Status::Finished, None),
+            Phase::Canceled => (evidence::Status::Canceled, None),
+            Phase::Failed(error) => (evidence::Status::Failed, Some(error.clone())),
+        };
+        Some(WatchCapture {
+            baseline: Arc::clone(&self.baseline),
+            group: run.group.clone(),
+            policy: run.policy_name.clone(),
+            limits: run.limits,
+            schedule: run.progress.schedule,
+            timeout_seconds: run.timeout_seconds,
+            captured_at: Local::now().fixed_offset(),
+            rounds: run.rounds.clone(),
+            status,
+            error,
+        })
     }
 
     pub(super) fn due(&self, now: Instant) -> bool {
@@ -438,6 +529,13 @@ impl ViewState {
                                 .on_click(action(Action::SaveWatch))
                                 .content("Save watch…"),
                         )),
+                    self.original.as_ref().map_or_else(View::empty, |_| {
+                        Button::new()
+                            .horizontal_alignment(HorizontalAlignment::Left)
+                            .is_enabled(!run.active() && !export_busy)
+                            .on_click(action(Action::CompareOriginal))
+                            .content("Compare with original…")
+                    }),
                     round_selection,
                     selection.map_or_else(View::empty, |(_, round)| {
                         caption(round.comparison.current_caption()).into()
@@ -593,44 +691,22 @@ impl TerminalApp {
                 }
             }
             Action::SaveWatch => {
-                if let Some(run) = &watch.run {
-                    let baseline = Arc::clone(&watch.baseline);
-                    let group = run.group.clone();
-                    let policy = run.policy_name.clone();
-                    let limits = run.limits;
-                    let schedule = run.progress.schedule;
-                    let timeout_seconds = run.timeout_seconds;
-                    let captured_at = Local::now().fixed_offset();
-                    let rounds = run.rounds.clone();
-                    let (status, error) = match &run.phase {
-                        Phase::Waiting(_) | Phase::Sampling { .. } => {
-                            (evidence::Status::InProgress, None)
-                        }
-                        Phase::Finished => (evidence::Status::Finished, None),
-                        Phase::Canceled => (evidence::Status::Canceled, None),
-                        Phase::Failed(error) => (evidence::Status::Failed, Some(error.clone())),
-                    };
+                if let Some(capture) = watch.capture() {
                     self.begin_text_export(
                         text_export::Subject::SshGroupHealthWatch,
-                        move |file| {
-                            let plan = evidence::Plan {
-                                group: &group,
-                                policy: &policy,
-                                baseline: &baseline,
-                                limits,
-                                schedule,
-                                timeout_seconds,
-                                captured_at,
-                            };
-                            let checks: Vec<_> = rounds
-                                .iter()
-                                .map(|round| (round.comparison.as_ref(), round.outcome))
-                                .collect();
-                            evidence::write(plan, status, error.as_deref(), &checks, file)
-                                .map_err(|error| io::Error::other(format!("{error:#}")))
-                        },
+                        move |file| capture.write(file),
                         ctx,
                     );
+                }
+            }
+            Action::CompareOriginal => {
+                let documents = (!watch.active())
+                    .then(|| Some((Arc::clone(watch.original.as_ref()?), watch.capture()?)))
+                    .flatten();
+                if let Some((original, capture)) = documents
+                    && self.export.pending.is_none()
+                {
+                    self.compare_repeated_group_health_watch(original, capture, ctx);
                 }
             }
             Action::Finished(ticket, result) => {

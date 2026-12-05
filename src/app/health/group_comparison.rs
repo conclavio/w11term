@@ -15,6 +15,7 @@ mod editor;
 mod watch;
 use editor::Draft;
 use editor::Edit;
+pub(in crate::app) use watch::{ArchivedWatchRepeat, WatchCapture};
 
 #[derive(Clone, Copy)]
 enum PolicyFile {
