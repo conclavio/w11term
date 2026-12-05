@@ -14,6 +14,7 @@ mod verdict;
 use verdict::Verdict;
 mod verdict_pair;
 use verdict_pair::VerdictPair;
+mod launch;
 mod rollout;
 mod watch;
 use watch::Watch;

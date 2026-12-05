@@ -1,8 +1,6 @@
 use super::*;
 use crate::app::host_groups::ReviewedRolloutGroup;
 
-mod launch;
-
 #[derive(Clone)]
 pub(crate) enum ReviewAction {
     Open,
@@ -29,7 +27,15 @@ impl Review {
     ) -> View {
         match self {
             Self::Existing(review) => review.view(app, visit, policy, ctx),
-            Self::NewGroup(review) => review.view(visit, policy, ctx),
+            Self::NewGroup(review) => {
+                let visit = visit.clone();
+                review.view(
+                    policy,
+                    true,
+                    move |action| message(&visit, ReviewAction::Profiles(action)),
+                    ctx,
+                )
+            }
         }
     }
 }
@@ -204,13 +210,14 @@ impl TerminalApp {
                 }
             }
             ReviewAction::ReviewProfiles if review.is_none() => Some(Review::NewGroup(Box::new(
-                launch::Review::new(self, baseline),
+                launch::Review::new(self, launch::Source::Setup(baseline)),
             ))),
             ReviewAction::Profiles(launch::Action::Refresh)
                 if matches!(review, Some(Review::NewGroup(_))) =>
             {
                 Some(Review::NewGroup(Box::new(launch::Review::new(
-                    self, baseline,
+                    self,
+                    launch::Source::Setup(baseline),
                 ))))
             }
             ReviewAction::Profiles(launch::Action::Select(revision, row, choice)) => {
@@ -221,7 +228,8 @@ impl TerminalApp {
             }
             ReviewAction::Profiles(launch::Action::Open(revision))
                 if let Some(Review::NewGroup(review)) = review
-                    && let Some(members) = review.members(&revision, self, baseline) =>
+                    && let Some(members) =
+                        review.members(&revision, self, launch::Source::Setup(baseline)) =>
             {
                 let baseline = baseline.clone();
                 let policy = policy.clone();

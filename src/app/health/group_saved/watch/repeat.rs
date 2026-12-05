@@ -8,6 +8,9 @@ pub enum Action {
     Select(Option<TabId>),
     Refresh,
     Start(Arc<()>),
+    ReviewProfiles,
+    Profiles(launch::Action),
+    BackToGroups,
     Close,
 }
 
@@ -17,6 +20,7 @@ pub(super) struct Review {
     group: Option<TabId>,
     roster: Option<Result<ReviewedRolloutGroup, String>>,
     revision: Arc<()>,
+    profiles: Option<launch::Review>,
 }
 
 impl Review {
@@ -33,6 +37,7 @@ impl Review {
             group,
             roster: None,
             revision: Arc::new(()),
+            profiles: None,
         };
         review.select(group, app);
         review
@@ -53,6 +58,24 @@ impl Review {
         export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        let click = |action: Action| {
+            let visit = visit.clone();
+            ctx.callback(move |_| message(&visit, action.clone()))
+        };
+        if let Some(profiles) = &self.profiles {
+            let visit = visit.clone();
+            return StackPanel::new().spacing(6.0).children((
+                profiles.view(
+                    &self.plan.policy,
+                    export_idle,
+                    move |action| message(&visit, Action::Profiles(action)),
+                    ctx,
+                ),
+                Button::new()
+                    .on_click(click(Action::BackToGroups))
+                    .content("Back to repeat review"),
+            ));
+        }
         let selected = self
             .groups
             .iter()
@@ -69,16 +92,12 @@ impl Review {
             }),
             Some(Err(error)) => error.clone(),
             None if self.groups.is_empty() => {
-                "Open an SSH group before repeating this watch.".into()
+                "Choose local profiles to open the archived watch group.".into()
             }
             None => "Choose an open SSH group.".into(),
         };
         let groups = self.groups.clone();
         let selection = visit.clone();
-        let click = |action: Action| {
-            let visit = visit.clone();
-            ctx.callback(move |_| message(&visit, action.clone()))
-        };
         StackPanel::new().spacing(6.0).children((
             ComboBox::new()
                 .automation_name("SSH group for repeated watch")
@@ -93,15 +112,23 @@ impl Review {
                     )
                 })),
             caption(&status),
-            Button::new()
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .is_enabled(export_idle && self.roster.as_ref().is_some_and(Result::is_ok))
-                .on_click(click(Action::Start(self.revision.clone())))
-                .content(if needs_match {
-                    "Match roster and repeat"
-                } else {
-                    "Start repeated watch"
-                }),
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .children((
+                    Button::new()
+                        .is_enabled(export_idle && self.roster.as_ref().is_some_and(Result::is_ok))
+                        .on_click(click(Action::Start(self.revision.clone())))
+                        .content(if needs_match {
+                            "Match roster and repeat"
+                        } else {
+                            "Start repeated watch"
+                        }),
+                    Button::new()
+                        .is_enabled(export_idle)
+                        .on_click(click(Action::ReviewProfiles))
+                        .content("Open new watch group…"),
+                )),
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
                 .spacing(6.0)
@@ -152,8 +179,10 @@ impl TerminalApp {
                     return;
                 };
                 match action {
-                    Action::Select(group) if review.group != group => review.select(group, self),
-                    Action::Refresh => {
+                    Action::Select(group) if review.profiles.is_none() && review.group != group => {
+                        review.select(group, self)
+                    }
+                    Action::Refresh if review.profiles.is_none() => {
                         review.groups = self.saved_rollout_groups();
                         let group = review
                             .group
@@ -162,6 +191,7 @@ impl TerminalApp {
                     }
                     Action::Start(revision)
                         if Arc::ptr_eq(&review.revision, &revision)
+                            && review.profiles.is_none()
                             && self.export.pending.is_none() =>
                     {
                         if let Some(Ok(roster)) = &review.roster {
@@ -171,6 +201,40 @@ impl TerminalApp {
                             }
                         }
                     }
+                    Action::ReviewProfiles | Action::Profiles(launch::Action::Refresh) => {
+                        review.profiles = Some(launch::Review::new(
+                            self,
+                            launch::Source::Watch(&review.plan.roster),
+                        ));
+                    }
+                    Action::Profiles(launch::Action::Select(revision, row, choice)) => {
+                        if let Some(profiles) = &mut review.profiles {
+                            profiles.select(&revision, row, choice);
+                        }
+                    }
+                    Action::Profiles(launch::Action::Open(revision))
+                        if self.export.pending.is_none() =>
+                    {
+                        if let Some(profiles) = &mut review.profiles
+                            && let Some(members) = profiles.members(
+                                &revision,
+                                self,
+                                launch::Source::Watch(&review.plan.roster),
+                            )
+                        {
+                            match members.and_then(|members| {
+                                self.open_group_for_repeated_watch(
+                                    review.plan.clone(),
+                                    members,
+                                    ctx,
+                                )
+                            }) {
+                                Ok(()) => return,
+                                Err(error) => profiles.fail(error),
+                            }
+                        }
+                    }
+                    Action::BackToGroups => review.profiles = None,
                     _ => {}
                 }
                 Some(Ok(review))

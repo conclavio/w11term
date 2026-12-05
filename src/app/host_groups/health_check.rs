@@ -25,6 +25,7 @@ const COMPARE_LABEL: &str = "Compare with baseline…";
 mod rollout;
 use rollout::Baseline as RolloutBaseline;
 mod profiles;
+mod repeat;
 pub(in crate::app) use profiles::{Plan as RolloutProfilePlan, Row as RolloutProfileRow};
 
 #[derive(Default)]
@@ -35,6 +36,7 @@ pub(super) struct State {
     rollout_baseline: Option<RolloutBaseline>,
     rollout_restore: Option<Arc<()>>,
     rollout_restore_error: Option<String>,
+    queued_watch: Option<repeat::Launch>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -143,6 +145,7 @@ pub enum Action {
     ClearRolloutPolicy(u64, u64),
     RolloutPolicyLoaded(u64, Arc<()>, Result<Option<NamedPolicy>, String>),
     SaveRolloutSetup(u64, u64),
+    DismissQueuedWatch,
     BaselineLoaded(u64, Result<Option<Box<comparison::Page>>, String>),
     Finished(u64, Result<group::Results, String>),
 }
@@ -414,10 +417,22 @@ impl State {
     }
 
     pub(super) fn watch_active(&self) -> bool {
-        self.check
-            .as_ref()
-            .and_then(|check| check.comparison.as_ref())
-            .is_some_and(comparison::Page::watch_active)
+        self.watch_waiting()
+            || self
+                .check
+                .as_ref()
+                .and_then(|check| check.comparison.as_ref())
+                .is_some_and(comparison::Page::watch_active)
+    }
+
+    fn install_repeat(&mut self, archive: RepeatPlan, group: String, roster: String) -> u64 {
+        self.queued_watch = None;
+        self.revision += 1;
+        self.check = Some(Check {
+            comparison: Some(comparison::Page::repeat_watch(archive, group, roster)),
+            ..Check::empty(Local::now().fixed_offset())
+        });
+        self.revision
     }
 
     pub(super) fn watch_due(&self, now: std::time::Instant) -> Option<u64> {
@@ -598,6 +613,7 @@ impl TerminalApp {
     }
 
     pub(super) fn poll_group_health_watches(&mut self, ctx: &ComponentContext<Self>) {
+        self.poll_queued_health_watches(ctx);
         let now = std::time::Instant::now();
         let due: Vec<_> = self
             .tabs
@@ -659,6 +675,12 @@ impl TerminalApp {
             }
             Action::SaveRolloutSetup(revision, baseline) => {
                 self.save_rollout_setup(id, revision, baseline, ctx)
+            }
+            Action::DismissQueuedWatch => {
+                if let Some(group) = self.host_group_mut(id) {
+                    group.health_check.queued_watch = None;
+                    self.update_host_group_timer(ctx);
+                }
             }
             Action::ClearRolloutPolicy(revision, baseline) => {
                 if let Some(baseline) = self.rollout_baseline_from_report(id, revision, baseline) {
@@ -995,17 +1017,9 @@ impl TerminalApp {
         anyhow::ensure!(snapshot.roster_token()? == roster, "{changed}");
         let group = self.host_group_by_id_mut(id).context(changed)?;
         current.apply_selection(group);
-        let state = &mut group.health_check;
-        state.revision += 1;
-        let revision = state.revision;
-        state.check = Some(Check {
-            comparison: Some(comparison::Page::repeat_watch(
-                archive,
-                snapshot.label.clone(),
-                roster,
-            )),
-            ..Check::empty(Local::now().fixed_offset())
-        });
+        let revision = group
+            .health_check
+            .install_repeat(archive, snapshot.label.clone(), roster);
         self.tabs.select(id);
         self.close_health();
         self.sync_selection(ctx);
@@ -1151,6 +1165,10 @@ impl TerminalApp {
         anyhow::ensure!(
             state.check.is_none() && !state.rollout_restore_pending(),
             "Return to this group's roster and let any pending restore finish before using saved Health data."
+        );
+        anyhow::ensure!(
+            !state.watch_waiting(),
+            "Cancel this group's queued Health watch before using other saved Health data."
         );
         let targets = self.host_group_targets();
         let shown = page

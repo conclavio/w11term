@@ -2622,6 +2622,8 @@ Use `--repeat-watch` to run the archived baseline, limits, sample count, interva
 
 In Windows, open a saved watch with an embedded baseline and choose **Repeat watch…**. Select an open SSH group. When its checked, shown addresses match the archive, choose **Start repeated watch**. If the group contains the archived hosts and the selection differs, the review previews the checkbox and filter changes. Choose **Match roster and repeat** to apply those changes and start the watch. Missing addresses and addresses with multiple candidate panes need manual review. Refresh the review if the group changes. The watch uses the archived settings while keeping the group's retained rollout baseline, and can be saved as separate evidence.
 
+To repeat after restarting w11term, choose **Open new watch group…** in that review. Choose one local profile per archived address, then select **Open group and repeat**. The new group waits up to two minutes for all those SSH connections before taking its first reading. You can switch tabs or complete SSH prompts while it waits. **Cancel queued watch** leaves the opened sessions available. Changing the group's checked, shown panes before the first reading stops the queued watch.
+
 ```powershell
 w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --repeat-watch .\watch.json --evidence-file .\repeat.json
 ```

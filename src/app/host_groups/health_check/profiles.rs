@@ -17,6 +17,13 @@ pub(in crate::app) struct Row {
 
 impl Plan {
     pub(in crate::app) fn new(report: &Report, catalog: &Profiles) -> Result<Self> {
+        Ok(Self::for_addresses(&report.rollout_addresses()?, catalog))
+    }
+
+    pub(in crate::app) fn for_addresses<'a>(
+        addresses: impl IntoIterator<Item = &'a Endpoint>,
+        catalog: &Profiles,
+    ) -> Self {
         let mut by_address = BTreeMap::<Endpoint, Vec<_>>::new();
         for name in catalog.profiles.keys() {
             if let Some(ssh) = catalog.ssh_host_group_member(name) {
@@ -26,12 +33,11 @@ impl Plan {
                     .push((name, ssh));
             }
         }
-        let rows = report
-            .rollout_addresses()?
+        let rows = addresses
             .into_iter()
             .map(|endpoint| {
                 let profiles = by_address
-                    .remove(&endpoint)
+                    .remove(endpoint)
                     .unwrap_or_default()
                     .into_iter()
                     .map(|(name, ssh)| (name.clone(), ssh.clone()))
@@ -43,7 +49,7 @@ impl Plan {
                 }
             })
             .collect();
-        Ok(Self { rows })
+        Self { rows }
     }
 
     pub(in crate::app) fn ready(&self) -> bool {
@@ -90,8 +96,7 @@ impl Plan {
         Ok(())
     }
 
-    pub(in crate::app) fn revalidate(&self, report: &Report, catalog: &Profiles) -> Result<()> {
-        let current = Self::new(report, catalog)?;
+    pub(in crate::app) fn revalidate(&self, current: Self) -> Result<()> {
         ensure!(
             self.rows.len() == current.rows.len()
                 && self
@@ -178,7 +183,8 @@ mod tests {
         let mut plan = Plan::new(&report, &catalog).unwrap();
         assert!(!plan.ready());
         plan.select(1, Some(1));
-        plan.revalidate(&report, &catalog).unwrap();
+        plan.revalidate(Plan::new(&report, &catalog).unwrap())
+            .unwrap();
         let members = plan.members().unwrap();
         assert_eq!(
             [members[0].0.as_str(), members[1].0.as_str()],
@@ -207,6 +213,9 @@ mod tests {
             .get_mut("Web other")
             .unwrap()
             .host_key_alias = Some("changed".into());
-        assert!(plan.revalidate(&report, &catalog).is_err());
+        assert!(
+            plan.revalidate(Plan::new(&report, &catalog).unwrap())
+                .is_err()
+        );
     }
 }

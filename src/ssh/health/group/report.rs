@@ -210,6 +210,10 @@ fn endpoint_caption(endpoint: &Endpoint) -> String {
 }
 
 impl RolloutRoster {
+    pub fn addresses(&self) -> impl Iterator<Item = &Endpoint> {
+        self.0.iter()
+    }
+
     pub(super) fn selected<'a>(addresses: impl IntoIterator<Item = &'a str>) -> Result<Self> {
         let mut selected = BTreeSet::new();
         for address in addresses {
