@@ -2609,6 +2609,15 @@ w11term-cli extract-ssh-group-health-watch-round .\rollout-health\watch.json --r
 
 Both commands validate the complete evidence file offline. The summary lists the saved state, schedule, limits, and each round's completion time and host verdict counts. Extraction uses one-based round numbers and emits a standalone Health check report on standard output or writes it to a new file.
 
+Choose **Host history…** on a host in a saved or rechecked watch round to follow that SSH endpoint across all recorded rounds. The view shows the current review policy, completion times in your Windows time zone, and measured changes from the baseline. Select a round to open it with the host first. **Back to watch round** restores the round you were already viewing.
+
+```powershell
+w11term-cli ssh-group-health-watch-host-history .\watch.json --host ops@web:22
+w11term-cli ssh-group-health-watch-host-history .\comparison.json --side after --host 'ops@[::1]:2200' --output-file .\host-history.json
+```
+
+The CLI reports the recorded policy, original timestamp offsets, and exact measurement deltas. A round with no entry for that endpoint has `"host":null`. A recorded host with an unavailable reading keeps its status and errors. The history includes completed rounds only and also reports how many rounds were requested.
+
 Use `check-ssh-group-health-watch` to apply the recorded policy, a different saved policy, or inline limits to the measurements already collected. It evaluates every recorded round, including metrics the original policy did not check, and reports the first breach plus the checked host results for each round. Exit 0 requires that all requested rounds were recorded and pass. Exit 2 means a recorded round breaches the chosen policy. Exit 1 covers incomplete evidence, inconclusive readings, and errors. A looser policy cannot establish that rounds skipped after an early stop would have passed. The JSON report keeps the original watch summary and the policy used for this check.
 
 ```powershell

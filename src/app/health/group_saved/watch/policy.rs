@@ -110,6 +110,21 @@ impl Results {
 }
 
 impl Review {
+    pub(super) fn history_rounds(&self) -> Option<(&str, &[Arc<SavedCheck>])> {
+        let result = self.result.as_ref()?;
+        Some((&result.policy.name, &result.rounds))
+    }
+
+    pub(super) fn inspect_history_round(&mut self, round: usize, host: usize) {
+        if let Some(result) = &mut self.result {
+            result.select(round);
+            if let Some((_, verdict)) = &mut result.selected {
+                verdict.filter(0);
+                verdict.show_host_first(host);
+            }
+        }
+    }
+
     fn new(policy: NamedPolicy) -> Self {
         Self {
             recorded_label: policy.name.clone(),
@@ -216,7 +231,7 @@ impl Review {
                                     message(&expected, Action::Round(index))
                                 })
                             })),
-                        verdict.view(visit, ctx),
+                        verdict.watch_view(visit, ctx),
                     ))
                 });
             View::fragment((

@@ -11,7 +11,7 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Deserializer, de};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::value::RawValue;
 use std::{collections::BTreeSet, path::Path};
 
@@ -31,7 +31,9 @@ pub struct SavedCheck {
     hosts: Vec<SavedHostReview>,
 }
 
+#[derive(Serialize)]
 pub struct SavedHostReview {
+    #[serde(flatten)]
     host: HostChange,
     pub outcome: Outcome,
     checks: Checks,
@@ -263,6 +265,10 @@ impl Limits {
 }
 
 impl SavedHostReview {
+    pub fn endpoint(&self) -> &str {
+        &self.host.endpoint
+    }
+
     pub(in crate::ssh::health::group) fn identity(&self) -> (&str, &str) {
         (&self.host.name, &self.host.endpoint)
     }

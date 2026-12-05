@@ -107,6 +107,7 @@ pub enum Action {
     Filter(Arc<()>, usize),
     ChangesOnly(Arc<()>, bool),
     WatchRound(Arc<()>, usize),
+    WatchHostHistory(Arc<()>, watch::HistoryAction),
     WatchBreachesOnly(Arc<()>, bool),
     WatchShowPeaks(Arc<()>, bool),
     WatchSetupReview(Arc<()>, String),
@@ -528,6 +529,12 @@ impl TerminalApp {
             Action::WatchRound(expected, index) => {
                 if let Some(watch) = self.saved_watch_mut(&expected) {
                     watch.select(index);
+                }
+                return;
+            }
+            Action::WatchHostHistory(expected, action) => {
+                if let Some(watch) = self.saved_watch_mut(&expected) {
+                    watch.update_history(action);
                 }
                 return;
             }

@@ -734,6 +734,23 @@ fn cli_summarizes_watch_evidence_and_extracts_exact_round_numbers() {
         result["rounds"][1]["completed_at"],
         "2026-11-01T01:00:12.000-08:00"
     );
+    let host_history = |host: &str| {
+        run(
+            dir,
+            "ssh-group-health-watch-host-history",
+            &["watch evidence.json", "--host", host],
+        )
+    };
+    let history = host_history("ops@FALL:22");
+    assert!(history.status.success(), "{history:?}");
+    assert!(String::from_utf8_lossy(&history.stdout).contains("-18446744073709551615"));
+    let history: Value = serde_json::from_slice(&history.stdout).unwrap();
+    assert_eq!(history["endpoint"], "ops@fall:22");
+    assert_eq!(history["policy"], "Local policy");
+    assert_eq!(history["samples_requested"], 4);
+    assert_eq!(history["samples_completed"], 2);
+    assert_eq!(history["rounds"][0]["host"]["memory_used_delta_bytes"], 0);
+    assert_eq!(history["rounds"][1]["host"]["outcome"], "passed");
 
     let extract = |flags: &[&str]| {
         let mut args = vec!["watch evidence.json"];
@@ -767,6 +784,92 @@ fn cli_summarizes_watch_evidence_and_extracts_exact_round_numbers() {
         String::from_utf8_lossy(&invalid.stderr).contains("different baseline evidence or limits")
     );
     assert!(!dir.join("invalid.json").exists());
+}
+
+#[test]
+fn watch_host_history_keeps_absent_rounds_and_reads_an_archive_side() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let present = gate_host("ops@web:22", Some(20), 1, 0.2);
+    let extra = gate_host("ops@[::1]:2200", None, 2, 0.4);
+    let baseline =
+        GroupReport::from_document(group_report(std::slice::from_ref(&present))).unwrap();
+    let polled = GroupReport::from_document(group_report(&[present, extra])).unwrap();
+    let discovered = GroupComparison::new(&baseline, &polled).unwrap();
+    let steady = GroupComparison::new(&baseline, &baseline).unwrap();
+    let limits = GroupLimits {
+        load_increase_thousandths: Some(100),
+        ..GroupLimits::default()
+    };
+    let rounds = [
+        (&discovered, Outcome::Inconclusive),
+        (&steady, Outcome::Passed),
+    ];
+    evidence::write(
+        evidence::Plan {
+            group: "Fleet",
+            policy: "Local policy",
+            baseline: &baseline,
+            limits,
+            schedule: Schedule::new(2, 5).unwrap(),
+            timeout_seconds: 30,
+            captured_at: Local::now().fixed_offset(),
+        },
+        evidence::Status::Finished,
+        None,
+        &rounds,
+        fs::File::create(dir.join("watch.json")).unwrap(),
+    )
+    .unwrap();
+    let packaged = run(
+        dir,
+        "compare-ssh-group-health-watches",
+        &[
+            "watch.json",
+            "watch.json",
+            "--format",
+            "archive",
+            "--output-file",
+            "comparison.json",
+        ],
+    );
+    assert!(packaged.status.success(), "{packaged:?}");
+    fs::remove_file(dir.join("watch.json")).unwrap();
+    let history = run(
+        dir,
+        "ssh-group-health-watch-host-history",
+        &[
+            "comparison.json",
+            "--side",
+            "after",
+            "--host",
+            "ops@[0:0:0:0:0:0:0:1]:2200",
+            "--output-file",
+            "history.json",
+        ],
+    );
+    assert!(history.status.success(), "{history:?}");
+    let value: Value =
+        serde_json::from_slice(&fs::read(dir.join("history.json")).unwrap()).unwrap();
+    assert_eq!(value["endpoint"], "ops@[::1]:2200");
+    assert_eq!(value["rounds"][0]["host"]["status"], "only_in_current");
+    assert_eq!(value["rounds"][0]["host"]["outcome"], "inconclusive");
+    assert_eq!(value["rounds"][1]["round"], 2);
+    assert_eq!(value["rounds"][1]["host"], Value::Null);
+
+    let unknown = run(
+        dir,
+        "ssh-group-health-watch-host-history",
+        &[
+            "comparison.json",
+            "--side",
+            "before",
+            "--host",
+            "ops@[::1]:22",
+        ],
+    );
+    assert_eq!(unknown.status.code(), Some(1), "{unknown:?}");
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("No recorded rounds contain"));
 }
 
 #[test]

@@ -2,8 +2,10 @@ use super::{Action, Verdict, WatchDocument, *};
 use anyhow::{Context, ensure};
 use w11term::ssh::health::group::watch::evidence::comparison::HostRound;
 
+mod history;
 mod policy;
 mod repeat;
+pub use history::Action as HistoryAction;
 pub use policy::Action as PolicyAction;
 pub use repeat::Action as RepeatAction;
 
@@ -11,6 +13,7 @@ pub struct Watch {
     document: Arc<WatchDocument>,
     selected: Option<(usize, Verdict)>,
     setup_issue: Option<String>,
+    history_endpoint: Option<String>,
     repeat_review: Option<Result<repeat::Review, String>>,
     policy_review: Option<policy::Review>,
     comparison_repeat: Option<repeat::ComparisonPolicy>,
@@ -29,6 +32,7 @@ impl Watch {
             document,
             selected,
             setup_issue: None,
+            history_endpoint: None,
             repeat_review: None,
             policy_review: None,
             comparison_repeat: None,
@@ -70,6 +74,7 @@ impl Watch {
             document,
             selected: Some((target.round_index, verdict)),
             setup_issue: None,
+            history_endpoint: None,
             repeat_review: None,
             policy_review: None,
             comparison_repeat: None,
@@ -206,6 +211,9 @@ impl Watch {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let evidence = self.document.evidence();
+        if let Some(history) = self.history_view(visit, ctx) {
+            return history;
+        }
         if self.opens_repeat_review() {
             let review = match &self.repeat_review {
                 Some(Ok(review)) => StackPanel::new().spacing(6.0).children((
@@ -275,7 +283,7 @@ impl Watch {
                                 ))
                             })
                         })),
-                    verdict.view(visit, ctx),
+                    verdict.watch_view(visit, ctx),
                 ))
             }
         };

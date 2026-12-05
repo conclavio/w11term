@@ -356,12 +356,49 @@ try {
                 ($labels -contains "Policy result $dot Exceeded") -and ($labels -contains $targetTitle)
         }
     }
+    Invoke-RolloutButton "Show watch history for $targetTitle" -Scroll
+    $null = Wait-Until 'the host history retains both verdicts under the shared policy' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'SSH Health watch host history') -and
+            ($labels -contains $targetTitle) -and
+            ($labels -contains "Policy $dot comparison-policy.json") -and
+            ($labels -contains '2 of 2 rounds recorded') -and
+            (@($labels -like "Round 1 $dot * $dot Exceeded").Count -eq 1) -and
+            (@($labels -like "Round 2 $dot * $dot Exceeded").Count -eq 1) -and
+            (@($labels -like "CPU * $dot RAM * used $dot 1 min load *").Count -ge 2)
+    }
+    Invoke-RolloutButton 'Back to watch round'
+    $null = Wait-Until 'leaving the host history keeps the current rechecked round' {
+        $combo = Find-Element 'Rechecked Health watch round' ([System.Windows.Automation.ControlType]::ComboBox)
+        if ($combo) {
+            $selection = $combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+            $selection.Count -eq 1 -and $selection[0].Current.Name -ceq "Round 1 $dot Exceeded"
+        }
+    }
+    Invoke-RolloutButton "Show watch history for $targetTitle" -Scroll
+    Invoke-RolloutButton 'Inspect watch round 2'
+    $null = Wait-Until 'selecting a history row opens its host in the matching rechecked round' {
+        $combo = Find-Element 'Rechecked Health watch round' ([System.Windows.Automation.ControlType]::ComboBox)
+        if ($combo) {
+            $selection = $combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+            $selection.Count -eq 1 -and $selection[0].Current.Name -ceq "Round 2 $dot Exceeded" -and
+                (@(Get-NativeTextLabels) -contains $targetTitle)
+        }
+    }
     Invoke-RolloutButton 'Back to saved watch'
     $null = Wait-Until 'the recorded watch still passes at the same round' {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains "Policy $dot Fixture load policy") -and
             ($labels -contains "Overall result $dot Passed")
     }
+    Invoke-RolloutButton "Show watch history for $targetTitle" -Scroll
+    $null = Wait-Until 'the same history shows the recorded verdicts after leaving the recheck' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "Policy $dot Fixture load policy") -and
+            (@($labels -like "Round 1 $dot * $dot Passed").Count -eq 1) -and
+            (@($labels -like "Round 2 $dot * $dot Passed").Count -eq 1)
+    }
+    Invoke-RolloutButton 'Back to watch round'
     Invoke-RolloutButton 'Back to watch comparison'
     $comparisonArchive = Join-Path $State 'ssh-group-health-watch-comparison.json'
     $sharedArchive = Join-Path $State 'shared-policy-comparison.json'
