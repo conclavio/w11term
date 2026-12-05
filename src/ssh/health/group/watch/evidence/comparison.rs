@@ -1,10 +1,13 @@
-use super::{Evidence, Summary, WatchDocument, local_time};
+use super::{Evidence, Summary, WatchDocument, local_time, review::PolicyVerdict};
 use crate::{
     diagnostic_text::{markdown_literal, safe_text},
     ssh::{
         Endpoint,
         health::{
-            group::comparison::{Checks, Limits, SavedHostReview},
+            group::{
+                comparison::{Checks, Limits},
+                rollout_setup::NamedPolicy,
+            },
             saved::Outcome,
         },
     },
@@ -19,10 +22,13 @@ use std::{
 };
 
 mod archive;
+mod gate;
 mod peaks;
 pub use archive::ArchiveSide;
 pub(in crate::ssh::health) use archive::{ARCHIVE_KIND, ARCHIVE_MAX_BYTES};
 use archive::{Originals, Source};
+use gate::RecordedInputs;
+pub use gate::RepeatGate;
 pub use peaks::PeakLine;
 use peaks::Peaks;
 
@@ -34,6 +40,9 @@ pub struct Comparison {
     after: Scope,
     baseline_match: bool,
     limits_match: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shared_policy: Option<NamedPolicy>,
+    repeat_gate: RepeatGate,
     hosts: Vec<Host>,
     #[serde(skip)]
     labels: [String; 2],
@@ -45,6 +54,8 @@ pub struct Comparison {
 struct Scope {
     watch: Summary,
     samples_completed: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    policy_recheck: Option<PolicyVerdict>,
 }
 
 #[derive(Serialize)]
@@ -84,6 +95,14 @@ pub type BreachLocation = HostRound;
 
 impl Comparison {
     pub fn open(before: &Path, after: &Path) -> Result<Self> {
+        Self::open_with_policy(before, after, None)
+    }
+
+    pub fn open_with_policy(
+        before: &Path,
+        after: &Path,
+        shared_policy: Option<NamedPolicy>,
+    ) -> Result<Self> {
         let labels = [before, after].map(|path| {
             path.file_name()
                 .unwrap_or(path.as_os_str())
@@ -92,6 +111,7 @@ impl Comparison {
         });
         Self::build(
             labels,
+            shared_policy,
             |side| Source::open(side.pick([before, after])),
             Originals::Pair,
         )
@@ -102,6 +122,7 @@ impl Comparison {
         let originals = documents.clone();
         Self::build(
             labels,
+            None,
             |side| Ok((side.pick(documents.each_ref()).evidence().clone(), ())),
             |_| Originals::Documents(originals),
         )
@@ -109,26 +130,47 @@ impl Comparison {
 
     fn build<T>(
         labels: [String; 2],
+        shared_policy: Option<NamedPolicy>,
         mut read: impl FnMut(ArchiveSide) -> Result<(Evidence, T)>,
         originals: impl FnOnce([T; 2]) -> Originals,
     ) -> Result<Self> {
+        let shared_policy = shared_policy.map(NamedPolicy::validate).transpose()?;
         let mut hosts = BTreeMap::new();
         let (before, before_source) =
             read(ArchiveSide::Before).context("Loading the Before Health watch")?;
-        let before = collect(before, &mut hosts, |host| &mut host.before)?;
+        let (before, before_inputs) =
+            collect(before, shared_policy.as_ref(), &mut hosts, |host| {
+                &mut host.before
+            })?;
         let (after, after_source) =
             read(ArchiveSide::After).context("Loading the After Health watch")?;
-        let after = collect(after, &mut hosts, |host| &mut host.after)?;
+        let (after, after_inputs) = collect(after, shared_policy.as_ref(), &mut hosts, |host| {
+            &mut host.after
+        })?;
         let baseline_match = before.watch.baseline_sha256 == after.watch.baseline_sha256
             && before.watch.baseline.same_source(&after.watch.baseline);
         let limits_match = before.watch.limits == after.watch.limits;
+        let repeat_gate = RepeatGate::check(
+            &before.watch,
+            before_inputs,
+            &after.watch,
+            after_inputs,
+            baseline_match,
+            limits_match || shared_policy.is_some(),
+            after.policy_recheck,
+        );
+        let limits = |scope: &Scope| {
+            shared_policy
+                .as_ref()
+                .map_or(scope.watch.limits, |policy| policy.limits)
+        };
+        let before_limits = limits(&before);
+        let after_limits = limits(&after);
         let hosts = hosts
             .into_values()
             .map(|mut host| {
-                host.before
-                    .finish(before.samples_completed, before.watch.limits);
-                host.after
-                    .finish(after.samples_completed, after.watch.limits);
+                host.before.finish(before.samples_completed, before_limits);
+                host.after.finish(after.samples_completed, after_limits);
                 host
             })
             .collect();
@@ -139,6 +181,8 @@ impl Comparison {
             after,
             baseline_match,
             limits_match,
+            shared_policy,
+            repeat_gate,
             hosts,
             labels,
             originals: originals([before_source, after_source]),
@@ -149,12 +193,23 @@ impl Comparison {
         self.labels.each_ref().map(String::as_str)
     }
 
+    pub fn shared_policy(&self) -> Option<&NamedPolicy> {
+        self.shared_policy.as_ref()
+    }
+
     pub fn can_save_archive(&self) -> bool {
-        !matches!(self.originals, Originals::Archive(_))
+        match &self.originals {
+            Originals::Archive { shared_policy, .. } => *shared_policy != self.shared_policy,
+            Originals::Pair(_) | Originals::Documents(_) => true,
+        }
     }
 
     pub fn hosts(&self) -> &[Host] {
         &self.hosts
+    }
+
+    pub fn repeat_gate(&self) -> &RepeatGate {
+        &self.repeat_gate
     }
 
     pub fn captions(&self) -> [String; 2] {
@@ -215,6 +270,22 @@ impl Comparison {
                 captions.push(format!("{label} · {}", safe_text(error)));
             }
         }
+        if let Some(policy) = &self.shared_policy {
+            captions.push(format!(
+                "Shared policy · {} · {}",
+                safe_text(&policy.name),
+                policy.limits_caption()
+            ));
+            for (label, side) in self.sides() {
+                if let Some(recheck) = side.policy_recheck {
+                    captions.push(format!(
+                        "{label} rechecked · {} · {}",
+                        recheck.outcome.label(),
+                        recheck.reason_caption()
+                    ));
+                }
+            }
+        }
         captions
     }
 
@@ -232,6 +303,7 @@ impl Comparison {
             .into_iter()
             .chain(self.timing_captions())
             .chain(self.policy_captions())
+            .chain([self.repeat_gate.caption()])
         {
             writeln!(output, "- {}", markdown_literal(&caption))?;
         }
@@ -260,12 +332,19 @@ impl Comparison {
 
 fn collect(
     evidence: Evidence,
+    shared_policy: Option<&NamedPolicy>,
     hosts: &mut BTreeMap<Endpoint, Host>,
     side: impl Fn(&mut Host) -> &mut Coverage,
-) -> Result<Scope> {
+) -> Result<(Scope, RecordedInputs)> {
     let samples_completed = evidence.rounds.len();
-    for (index, round) in evidence.rounds.into_iter().enumerate() {
+    let mut inputs = RecordedInputs::new(&evidence);
+    let review = shared_policy
+        .cloned()
+        .map(|policy| evidence.check_policy(policy))
+        .transpose()?;
+    for (index, round) in evidence.rounds.iter().enumerate() {
         let completed_at = Arc::<str>::from(round.current_completed_at());
+        inputs.record_time(&completed_at)?;
         for (host_index, checked_host) in round.hosts().iter().enumerate() {
             let (name, endpoint) = checked_host.identity();
             let key = Endpoint::from_display(endpoint).context("Invalid SSH endpoint in watch")?;
@@ -278,20 +357,33 @@ fn collect(
                     after: Coverage::default(),
                 }),
             };
+            let (outcome, checks) = match &review {
+                Some(review) => review
+                    .round_report(index)
+                    .and_then(|report| report.host_verdict(host_index))
+                    .context("The policy recheck is missing an archived host result")?,
+                None => (checked_host.outcome, checked_host.checks()),
+            };
             side(host).record(
                 HostRound {
                     round_index: index,
                     host_index,
                 },
                 &completed_at,
-                checked_host,
+                outcome,
+                checks,
             );
         }
     }
-    Ok(Scope {
-        watch: evidence.summary,
-        samples_completed,
-    })
+    let policy_recheck = review.map(|review| review.verdict());
+    Ok((
+        Scope {
+            watch: evidence.summary,
+            samples_completed,
+            policy_recheck,
+        },
+        inputs,
+    ))
 }
 
 impl Host {
@@ -342,9 +434,15 @@ impl Host {
 }
 
 impl Coverage {
-    fn record(&mut self, location: HostRound, completed_at: &Arc<str>, host: &SavedHostReview) {
-        self.peaks.record(host.checks(), location, completed_at);
-        match host.outcome {
+    fn record(
+        &mut self,
+        location: HostRound,
+        completed_at: &Arc<str>,
+        outcome: Outcome,
+        checks: &Checks,
+    ) {
+        self.peaks.record(checks, location, completed_at);
+        match outcome {
             Outcome::Passed => self.passed += 1,
             Outcome::Inconclusive => self.inconclusive += 1,
             Outcome::Exceeded => {
@@ -352,7 +450,7 @@ impl Coverage {
                 self.first_breach.get_or_insert_with(|| Breach {
                     round: location.round_index + 1,
                     completed_at: completed_at.to_string(),
-                    checks: host.checks().clone(),
+                    checks: checks.clone(),
                     host_index: location.host_index,
                 });
             }

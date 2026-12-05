@@ -5,6 +5,7 @@ use crate::app::host_groups::ReviewedRolloutGroup;
 #[derive(Clone)]
 pub enum Action {
     Open,
+    OpenWithCheckedPolicy,
     Select(Option<TabId>),
     Refresh,
     Start(Arc<()>),
@@ -50,6 +51,10 @@ impl Review {
             app.review_saved_health_roster(id, &self.repeat.plan.roster)
                 .map_err(|error| format!("{error:#}"))
         });
+    }
+
+    pub(super) fn policy(&self) -> &NamedPolicy {
+        &self.repeat.plan.policy
     }
 
     pub(super) fn view(
@@ -157,22 +162,49 @@ impl TerminalApp {
         action: Action,
         ctx: &ComponentContext<Self>,
     ) {
+        let export_idle = self.export.pending.is_none();
         let Some(watch) = self.saved_watch_mut(visit) else {
             return;
         };
         let next = match action {
-            Action::Open if !matches!(watch.repeat_review, Some(Ok(_))) => {
+            Action::Open | Action::OpenWithCheckedPolicy
+                if export_idle && !matches!(watch.repeat_review, Some(Ok(_))) =>
+            {
+                let revised = matches!(action, Action::OpenWithCheckedPolicy);
+                let policy = match (&watch.policy_review, revised) {
+                    (Some(review), true) => {
+                        let Some(policy) = review.checked_policy() else {
+                            return;
+                        };
+                        Some(policy.clone())
+                    }
+                    (None, false) => None,
+                    _ => return,
+                };
                 let original = Arc::clone(&watch.document);
                 let Some(baseline) = original.evidence().baseline_report().cloned() else {
                     return;
                 };
-                Some(
-                    original
-                        .evidence()
-                        .repeat_plan(baseline)
-                        .map(|plan| Review::new(ArchivedWatchRepeat { plan, original }, self))
-                        .map_err(|error| format!("{error:#}")),
-                )
+                let evidence = original.evidence();
+                let plan = match policy {
+                    Some(policy) => evidence.repeat_plan_with_policy(baseline, policy),
+                    None => evidence.repeat_plan(baseline),
+                };
+                match plan {
+                    Ok(plan) => Some(Ok(Review::new(
+                        ArchivedWatchRepeat { plan, original },
+                        self,
+                    ))),
+                    Err(error) if revised => {
+                        if let Some(review) = &mut watch.policy_review {
+                            review.set_repeat_error(format!(
+                                "Could not prepare the repeat. {error:#}"
+                            ));
+                        }
+                        return;
+                    }
+                    Err(error) => Some(Err(format!("{error:#}"))),
+                }
             }
             Action::Close => None,
             action => {

@@ -1,4 +1,7 @@
-use super::{CHECK_KIND, CHECK_VERSION, Check, Checks, Evaluation, HostChange, HostReview, Limits};
+use super::{
+    CHECK_KIND, CHECK_VERSION, Check, CheckReport, Checks, Evaluation, HostChange, HostReview,
+    Limits,
+};
 use super::{Change, Outcome, combine};
 use crate::{
     diagnostic_text::{bytes, safe_text},
@@ -184,6 +187,16 @@ impl SavedCheck {
         &self.hosts
     }
 
+    pub(in crate::ssh::health::group) fn check(&self, limits: &Limits) -> Result<CheckReport<'_>> {
+        CheckReport::new(
+            &self.baseline,
+            &self.current,
+            self.baseline_sha256.as_deref(),
+            self.hosts.iter().map(|review| &review.host),
+            limits,
+        )
+    }
+
     pub(in crate::ssh::health::group) fn current_roster(&self) -> Result<RolloutRoster> {
         let mut current = Vec::with_capacity(self.hosts.len());
         for row in &self.hosts {
@@ -208,6 +221,27 @@ impl SavedCheck {
             "The completed watch round is missing its SSH roster"
         );
         RolloutRoster::from_addresses(current)
+    }
+}
+
+impl CheckReport<'_> {
+    pub(in crate::ssh::health::group) fn into_saved(self) -> SavedCheck {
+        SavedCheck {
+            baseline: self.baseline.clone(),
+            current: self.current.clone(),
+            baseline_sha256: self.baseline_sha256.map(str::to_owned),
+            limits: self.limits,
+            outcome: self.outcome,
+            hosts: self
+                .hosts
+                .into_iter()
+                .map(|review| SavedHostReview {
+                    host: review.host.clone(),
+                    outcome: review.outcome,
+                    checks: review.checks,
+                })
+                .collect(),
+        }
     }
 }
 

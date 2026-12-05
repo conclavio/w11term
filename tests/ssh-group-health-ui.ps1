@@ -1162,6 +1162,7 @@ try {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains 'Showing 3 of 3 hosts') -and
             ($labels -contains "Different baselines $dot Different limits") -and
+            (@($labels -like "Repeat gate $dot Inconclusive*Baseline changed*").Count -eq 1) -and
             (@($labels -like "Before $dot *Finished*ssh-group-health-watch.json").Count -eq 1)
     }
     Set-WatchComparisonOption 'Hosts with breaches only' $true
@@ -1170,7 +1171,7 @@ try {
             (Find-Element "Fleet South $dot $southEndpoint" $text)
     }
 
-    Click "Inspect Before breach in round 2 for Fleet South $dot $southEndpoint"
+    Click "Inspect Before breach in round 2 for Fleet South $dot $southEndpoint" -Scroll
     $null = Wait-Until 'the breach opens the original Before watch' {
         (Find-Element "Before watch $dot ssh-group-health-watch.json" $text) -and
             (Find-Element "Policy result $dot Exceeded" $text)
@@ -1183,7 +1184,7 @@ try {
     $null = Wait-Until 'the comparison restores its breach filter after inspecting Before' {
         Find-Element 'Showing 1 of 3 hosts' $text
     }
-    Click "Inspect After breach in round 1 for Fleet South $dot $southEndpoint"
+    Click "Inspect After breach in round 1 for Fleet South $dot $southEndpoint" -Scroll
     $null = Wait-Until 'the After breach puts South above the first roster host' {
         $target = Find-Element "Fleet South $dot $southEndpoint" $text -Visible
         $west = Find-Element "Fleet West $dot $($cliWest.endpoint)" $text -Visible

@@ -26,6 +26,7 @@ enum LaunchEvent<'a> {
     GroupPlan {
         #[serde(flatten)]
         group: &'a serde_json::Value,
+        policy: NamedPolicy,
     },
     GroupOpened {
         #[serde(flatten)]
@@ -66,7 +67,13 @@ impl NewGroup<'_> {
             .result
             .context("The archived watch launch is missing its result")?;
         if self.dry_run {
-            emit(&LaunchEvent::GroupPlan { group: &result })?;
+            emit(&LaunchEvent::GroupPlan {
+                group: &result,
+                policy: NamedPolicy {
+                    name: inputs.policy_name,
+                    limits: inputs.limits,
+                },
+            })?;
             return Ok(ExitCode::SUCCESS);
         }
         let opened: OpenedGroup = serde_json::from_value(result)

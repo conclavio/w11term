@@ -1,7 +1,7 @@
-use super::{GroupReport, Outcome, offline};
+use super::{GroupLimitInput, GroupReport, Outcome, check_exit_code, offline};
 use crate::diagnostics::read_capture_flags;
 use anyhow::{Context, Result, bail, ensure};
-use std::{io::Write, num::NonZeroUsize, path::Path, sync::Arc};
+use std::{io::Write, num::NonZeroUsize, path::Path, process::ExitCode, sync::Arc};
 use w11term::ssh::health::group::{
     rollout_setup,
     watch::evidence::{
@@ -12,6 +12,13 @@ use w11term::ssh::health::group::{
 
 pub(crate) const SUMMARY_VERB: &str = "summarize-ssh-group-health-watch";
 pub(crate) const SUMMARY_HELP: &str = "w11term-cli summarize-ssh-group-health-watch EVIDENCE";
+pub(crate) const CHECK_VERB: &str = "check-ssh-group-health-watch";
+pub(crate) const CHECK_HELP: &str = concat!(
+    "w11term-cli check-ssh-group-health-watch (EVIDENCE | COMPARISON_ARCHIVE --side before|after) ",
+    "[--policy PATH | LIMITS] [--output-file PATH]\n",
+    "LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N. ",
+    "Without overrides, use the saved policy. Exit 0 passes, 2 records a breach, and 1 is inconclusive or an error."
+);
 pub(crate) const EXTRACT_VERB: &str = "extract-ssh-group-health-watch-round";
 pub(crate) const EXTRACT_HELP: &str =
     "w11term-cli extract-ssh-group-health-watch-round EVIDENCE --round N [--output-file PATH]";
@@ -56,6 +63,45 @@ pub(crate) fn summarize(args: &[String], output: &mut dyn Write) -> Result<()> {
             "rounds": rounds,
         }),
     )
+}
+
+pub(crate) fn check(args: &[String], output: &mut dyn Write) -> Result<ExitCode> {
+    let [file, flags @ ..] = args else {
+        bail!("{CHECK_HELP}");
+    };
+    ensure!(path_argument(file), "{CHECK_HELP}");
+    let mut flags = flags.iter().peekable();
+    let mut side = None;
+    let mut destination = None;
+    let mut policy = GroupLimitInput::default();
+    while let Some(flag) = flags.next() {
+        let value = flags
+            .next_if(|value| path_argument(value))
+            .with_context(|| format!("{flag} requires a value"))?;
+        match flag.as_str() {
+            "--side" => {
+                ensure!(side.is_none(), "specify --side only once");
+                side = Some(archive_side(value)?);
+            }
+            "--output-file" => {
+                ensure!(destination.is_none(), "specify --output-file only once");
+                destination = Some(value.as_str());
+            }
+            _ => policy.apply(flag, value, CHECK_VERB)?,
+        }
+    }
+    let path = Path::new(file);
+    let evidence = if let Some(side) = side {
+        Comparison::read_archive_evidence(path, side)?
+    } else {
+        Evidence::load(path)?
+    };
+    let policy = policy
+        .resolve_override()?
+        .unwrap_or_else(|| evidence.rollout_policy());
+    let review = evidence.check_policy(policy)?;
+    offline::write_report(output, destination, |dest| review.write(dest))?;
+    Ok(check_exit_code(review.outcome()))
 }
 
 pub(crate) fn extract_setup(args: &[String], output: &mut dyn Write) -> Result<()> {
@@ -134,11 +180,7 @@ pub(crate) fn extract_archive(args: &[String], output: &mut dyn Write) -> Result
         matches!(flag, "--side" | "--output-file")
     })?
     .flags;
-    let side = match options.remove("--side").as_deref() {
-        Some("before") => ArchiveSide::Before,
-        Some("after") => ArchiveSide::After,
-        _ => bail!("--side requires before or after"),
-    };
+    let side = archive_side(options.remove("--side").as_deref().unwrap_or_default())?;
     let destination = options.remove("--output-file");
     ensure!(
         destination.as_deref().is_none_or(path_argument),
@@ -149,4 +191,12 @@ pub(crate) fn extract_archive(args: &[String], output: &mut dyn Write) -> Result
         output.write_all(watch.get().as_bytes())?;
         writeln!(output)
     })
+}
+
+fn archive_side(value: &str) -> Result<ArchiveSide> {
+    match value {
+        "before" => Ok(ArchiveSide::Before),
+        "after" => Ok(ArchiveSide::After),
+        _ => bail!("--side requires before or after"),
+    }
 }

@@ -39,8 +39,10 @@ pub(super) const COMPARE_GROUP_CHECKS_HELP: &str = "w11term-cli compare-ssh-grou
 pub(super) const COMPARE_GROUP_WATCHES_VERB: &str = "compare-ssh-group-health-watches";
 pub(super) const COMPARE_GROUP_WATCHES_HELP: &str = concat!(
     "w11term-cli compare-ssh-group-health-watches (BEFORE_WATCH AFTER_WATCH | COMPARISON_ARCHIVE) ",
-    "[--format json|markdown|archive] [--output-file PATH]\n",
-    "--format archive requires two watch files."
+    "[--policy PATH | LIMITS | --recorded-policies] [--require-passing-repeat] [--format json|markdown|archive] [--output-file PATH]\n",
+    "Apply the same policy to both watches. LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N.\n",
+    "An archive restores its saved shared policy. Use --recorded-policies to compare the recorded verdicts. With --require-passing-repeat, ",
+    "exit 0 passes, exit 2 records a comparable breach, and exit 1 is inconclusive or an error."
 );
 pub(super) const CHECK_GROUP_VERB: &str = "check-ssh-group-health";
 pub(super) const CHECK_GROUP_HELP: &str = concat!(
@@ -168,6 +170,9 @@ struct GroupComparisonFlags<'a> {
     archive: bool,
     output_file: Option<&'a str>,
     changes_only: bool,
+    require_passing_repeat: bool,
+    shared_policy: GroupLimitInput<'a>,
+    recorded_policies: bool,
 }
 
 fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupComparisonFlags<'a>> {
@@ -175,7 +180,16 @@ fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupCo
     let mut format = None;
     let mut output_file = None;
     let mut changes_only = false;
+    let mut require_passing_repeat = false;
+    let mut shared_policy = GroupLimitInput::default();
+    let mut recorded_policies = false;
     while let Some(flag) = flags.next() {
+        let mut value = || {
+            flags
+                .next_if(|arg| !arg.is_empty() && !arg.starts_with("--"))
+                .with_context(|| format!("{flag} requires a value"))
+                .map(String::as_str)
+        };
         let target = match flag.as_str() {
             "--format" => &mut format,
             "--output-file" => &mut output_file,
@@ -184,15 +198,29 @@ fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupCo
                 changes_only = true;
                 continue;
             }
+            "--require-passing-repeat" if verb == COMPARE_GROUP_WATCHES_VERB => {
+                ensure!(!require_passing_repeat, "specify {flag} only once");
+                require_passing_repeat = true;
+                continue;
+            }
+            "--recorded-policies" if verb == COMPARE_GROUP_WATCHES_VERB => {
+                ensure!(!recorded_policies, "specify {flag} only once");
+                recorded_policies = true;
+                continue;
+            }
+            "--policy"
+            | "--max-cpu-increase-pp"
+            | "--max-ram-increase-mib"
+            | "--max-load-increase"
+                if verb == COMPARE_GROUP_WATCHES_VERB =>
+            {
+                shared_policy.apply(flag, value()?, verb)?;
+                continue;
+            }
             _ => bail!("unknown option {flag} for {verb}"),
         };
         ensure!(target.is_none(), "specify {flag} only once");
-        *target = Some(
-            flags
-                .next_if(|arg| !arg.is_empty() && !arg.starts_with("--"))
-                .with_context(|| format!("{flag} requires a value"))?
-                .as_str(),
-        );
+        *target = Some(value()?);
     }
     let (markdown, archive) = match format {
         None | Some("json") => (false, false),
@@ -208,6 +236,9 @@ fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupCo
         archive,
         output_file,
         changes_only,
+        require_passing_repeat,
+        shared_policy,
+        recorded_policies,
     })
 }
 
@@ -237,18 +268,26 @@ pub(super) fn compare_group_checks(args: &[String], stdout: &mut dyn Write) -> R
     })
 }
 
-pub(super) fn compare_group_watches(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+pub(super) fn compare_group_watches(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
     let (Inputs { before, after }, flags) = inputs(args)?;
     let options = group_comparison_flags(flags, COMPARE_GROUP_WATCHES_VERB)?;
+    ensure!(
+        !options.recorded_policies
+            || matches!(options.shared_policy, GroupLimitInput::Inline(limits) if limits.is_empty()),
+        "--recorded-policies cannot be combined with --policy or inline limits"
+    );
+    let policy = options.shared_policy.resolve_override()?;
     let comparison = if let Some(after) = after {
-        WatchComparison::open(before, after)?
+        WatchComparison::open_with_policy(before, after, policy)?
+    } else if options.recorded_policies {
+        WatchComparison::open_archive_with_recorded_policies(before)?
     } else {
-        ensure!(
-            !options.archive,
-            "--format archive requires two watch files"
-        );
-        WatchComparison::open_archive(before)?
+        WatchComparison::open_archive_with_policy(before, policy)?
     };
+    ensure!(
+        !options.archive || comparison.can_save_archive(),
+        "--format archive requires two watch files or a change to the saved policy"
+    );
     offline::write_report(stdout, options.output_file, |dest| {
         if options.archive {
             comparison
@@ -259,6 +298,11 @@ pub(super) fn compare_group_watches(args: &[String], stdout: &mut dyn Write) -> 
         } else {
             comparison.write_json(dest)
         }
+    })?;
+    Ok(if options.require_passing_repeat {
+        check_exit_code(comparison.repeat_gate().outcome)
+    } else {
+        ExitCode::SUCCESS
     })
 }
 
@@ -439,6 +483,13 @@ impl<'a> GroupLimitInput<'a> {
             Self::Policy(path) => {
                 NamedPolicy::load(path).context("Loading the SSH group Health policy")
             }
+        }
+    }
+
+    fn resolve_override(self) -> Result<Option<NamedPolicy>> {
+        match self {
+            Self::Inline(limits) if limits.is_empty() => Ok(None),
+            input => input.resolve_policy().map(Some),
         }
     }
 }

@@ -638,6 +638,14 @@ fn group_health_watch_reserves_its_evidence_path_before_collecting() {
             "evidence destination already exists",
         ),
         (
+            &["--comparison-file", "comparison.json"][..],
+            "--comparison-file requires --repeat-watch",
+        ),
+        (
+            &["--repeat-policy", "policy.json"][..],
+            "--repeat-policy requires --repeat-watch",
+        ),
+        (
             &[
                 "--output-directory",
                 "report dir",
@@ -876,6 +884,13 @@ fn extracts_portable_setup_from_an_embedded_or_verified_legacy_watch_baseline() 
     assert!(
         String::from_utf8_lossy(&legacy_missing.stderr).contains("original report with --baseline")
     );
+    let missing_policy = repeat(&["watch.json", "--repeat-policy", "missing-policy.json"]);
+    assert_eq!(missing_policy.status.code(), Some(1), "{missing_policy:?}");
+    assert!(missing_policy.stdout.is_empty(), "{missing_policy:?}");
+    assert!(
+        String::from_utf8_lossy(&missing_policy.stderr)
+            .contains("Loading the revised Health watch policy")
+    );
 
     for flags in [
         &["--samples", "3"][..],
@@ -913,6 +928,55 @@ fn extracts_portable_setup_from_an_embedded_or_verified_legacy_watch_baseline() 
             "{collision:?}"
         );
     }
+    for (args, message) in [
+        (
+            &["--comparison-file", "watch.json"][..],
+            "watch comparison destination already exists",
+        ),
+        (
+            &["--comparison-file", "missing/comparison.json"][..],
+            "Choose an existing directory for the Health watch comparison",
+        ),
+        (
+            &[
+                "--output-directory",
+                "reports",
+                "--comparison-file",
+                "REPORTS/SAmple-02.json",
+            ][..],
+            "collide with a per-round report",
+        ),
+        (
+            &[
+                "--output-directory",
+                "reports",
+                "--comparison-file",
+                "REPORTS",
+            ][..],
+            "replace the per-round report directory",
+        ),
+        (
+            &[
+                "--output-directory",
+                "reports",
+                "--evidence-file",
+                "reports/repeat.json",
+                "--comparison-file",
+                "REPORTS/REPEAT.json",
+            ][..],
+            "evidence and comparison need separate destinations",
+        ),
+    ] {
+        let flags = [&["watch.json"][..], args].concat();
+        let collision = repeat(&flags);
+        assert_eq!(collision.status.code(), Some(1), "{collision:?}");
+        assert!(collision.stdout.is_empty(), "{collision:?}");
+        assert!(
+            String::from_utf8_lossy(&collision.stderr).contains(message),
+            "{collision:?}"
+        );
+    }
+    assert!(!dir.join("reports").exists());
     assert_eq!(fs::read(dir.join("watch.json")).unwrap(), archive);
 }
 
@@ -1083,6 +1147,639 @@ fn compares_watch_breaches_and_counts_unobserved_rounds_separately() {
 }
 
 #[test]
+fn compares_watches_under_shared_limits_without_replacing_the_recorded_evidence() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let snapshot = |time, cpu, load| {
+        let mut value = group_report(&[gate_host("ops@east:22", Some(cpu), 3, load)]);
+        value["started_at"] = json!(time);
+        value["completed_at"] = json!(time);
+        GroupReport::from_document(value).unwrap()
+    };
+    let baseline = snapshot("2026-11-01T07:58:00Z", 20, 0.20);
+    let sample =
+        |time, cpu, load| GroupComparison::new(&baseline, &snapshot(time, cpu, load)).unwrap();
+    let before = sample("2026-11-01T08:00:00Z", 20, 0.24);
+    let after = sample("2026-11-01T08:10:00Z", 26, 0.27);
+    let memory = GroupLimits {
+        memory_used_increase_bytes: Some(0),
+        ..GroupLimits::default()
+    };
+    let cpu = GroupLimits {
+        cpu_increase_hundredths_pp: Some(100),
+        ..GroupLimits::default()
+    };
+    let write = |file, limits, status, rounds: &[(&GroupComparison, Outcome)]| {
+        evidence::write(
+            evidence::Plan {
+                group: "Fleet",
+                policy: "Recorded",
+                baseline: &baseline,
+                limits,
+                schedule: Schedule::new(2, 5).unwrap(),
+                timeout_seconds: 8,
+                captured_at: Local::now().fixed_offset(),
+            },
+            status,
+            None,
+            rounds,
+            fs::File::create(dir.join(file)).unwrap(),
+        )
+        .unwrap();
+    };
+    write(
+        "before.json",
+        memory,
+        evidence::Status::Canceled,
+        &[(&before, Outcome::Passed)],
+    );
+    write(
+        "after.json",
+        GroupLimits {
+            memory_used_increase_bytes: Some(1),
+            ..memory
+        },
+        evidence::Status::Finished,
+        &[(&after, Outcome::Passed); 2],
+    );
+    write(
+        "early.json",
+        cpu,
+        evidence::Status::Finished,
+        &[(&after, Outcome::Exceeded)],
+    );
+    write(
+        "canceled.json",
+        memory,
+        evidence::Status::Canceled,
+        &[(&after, Outcome::Passed)],
+    );
+    GroupLimits {
+        load_increase_thousandths: Some(80),
+        ..GroupLimits::default()
+    }
+    .write_policy(fs::File::create(dir.join("shared.json")).unwrap())
+    .unwrap();
+    let compare = |args: &[&str]| run(dir, "compare-ssh-group-health-watches", args);
+    let review = |args: &[&str], code| {
+        let output = compare(args);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+
+    let recorded = review(
+        &["before.json", "after.json", "--require-passing-repeat"],
+        1,
+    );
+    assert!(recorded.get("shared_policy").is_none());
+    assert_eq!(recorded["repeat_gate"]["issues"], json!(["limits_changed"]));
+    let shared = review(
+        &[
+            "before.json",
+            "after.json",
+            "--policy",
+            "shared.json",
+            "--require-passing-repeat",
+        ],
+        0,
+    );
+    assert_eq!(shared["shared_policy"]["name"], "shared.json");
+    assert_eq!(shared["limits_match"], false);
+    assert_eq!(shared["before"]["watch"]["status"], "canceled");
+    assert_eq!(
+        shared["before"]["policy_recheck"]["reason"],
+        "missing_rounds"
+    );
+    assert_eq!(
+        shared["after"]["watch"]["limits"]["memory_used_increase_bytes"],
+        1
+    );
+    assert_eq!(shared["after"]["policy_recheck"]["outcome"], "passed");
+    assert_eq!(shared["repeat_gate"]["outcome"], "passed");
+    assert_eq!(
+        shared["hosts"][0]["after"]["peaks"]["load_one_minute_increase"]["peak"]["value"],
+        0.07
+    );
+    let wrong_order = review(
+        &[
+            "canceled.json",
+            "after.json",
+            "--policy",
+            "shared.json",
+            "--require-passing-repeat",
+        ],
+        1,
+    );
+    assert_eq!(wrong_order["after"]["policy_recheck"]["outcome"], "passed");
+    assert_eq!(
+        wrong_order["repeat_gate"]["issues"],
+        json!(["after_not_later"])
+    );
+
+    let incomplete = review(
+        &[
+            "before.json",
+            "early.json",
+            "--policy",
+            "shared.json",
+            "--require-passing-repeat",
+        ],
+        1,
+    );
+    assert_eq!(incomplete["after"]["watch"]["outcome"], "exceeded");
+    assert_eq!(
+        incomplete["after"]["policy_recheck"]["reason"],
+        "missing_rounds"
+    );
+    assert_eq!(
+        incomplete["repeat_gate"]["issues"],
+        json!(["after_incomplete"])
+    );
+    let breach = review(
+        &[
+            "before.json",
+            "canceled.json",
+            "--max-load-increase",
+            "0.050",
+            "--require-passing-repeat",
+        ],
+        2,
+    );
+    assert_eq!(breach["after"]["watch"]["status"], "canceled");
+    assert_eq!(breach["after"]["policy_recheck"]["first_breach_round"], 1);
+    assert_eq!(breach["repeat_gate"]["outcome"], "exceeded");
+    assert_eq!(
+        breach["hosts"][0]["after"]["first_breach"]["checks"]["load_one_minute_increase"]["observed"],
+        0.07
+    );
+
+    let bad = compare(&[
+        "before.json",
+        "after.json",
+        "--policy",
+        "shared.json",
+        "--max-load-increase",
+        "0.050",
+    ]);
+    assert_eq!(bad.status.code(), Some(1), "{bad:?}");
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("--policy cannot be combined"));
+    let archive = compare(&[
+        "before.json",
+        "after.json",
+        "--policy",
+        "shared.json",
+        "--require-passing-repeat",
+        "--format",
+        "archive",
+        "--output-file",
+        "pair.json",
+    ]);
+    assert!(archive.status.success(), "{archive:?}");
+    let source: Value = serde_json::from_slice(&fs::read(dir.join("after.json")).unwrap()).unwrap();
+    let saved_bytes = fs::read(dir.join("pair.json")).unwrap();
+    let saved: Value = serde_json::from_slice(&saved_bytes).unwrap();
+    assert_eq!(saved["schema_version"], 2);
+    assert_eq!(saved["shared_policy"], shared["shared_policy"]);
+    assert_eq!(saved["after"], source);
+    fs::remove_file(dir.join("before.json")).unwrap();
+    fs::remove_file(dir.join("after.json")).unwrap();
+    assert_eq!(
+        review(&["pair.json", "--require-passing-repeat"], 0),
+        shared
+    );
+    assert_eq!(
+        review(
+            &[
+                "pair.json",
+                "--recorded-policies",
+                "--require-passing-repeat"
+            ],
+            1,
+        ),
+        recorded
+    );
+    let markdown = compare(&["pair.json", "--format", "markdown"]);
+    assert!(markdown.status.success(), "{markdown:?}");
+    let markdown = String::from_utf8(markdown.stdout).unwrap();
+    assert!(markdown.contains("Shared policy · shared.json"));
+    assert!(markdown.contains("After rechecked · Passed"));
+
+    for (options, file, version, code) in [
+        (&["--recorded-policies"][..], "recorded.json", 1, 1),
+        (&["--max-load-increase", "0.050"][..], "revised.json", 2, 2),
+    ] {
+        let mut args = vec!["pair.json"];
+        args.extend_from_slice(options);
+        let mut override_args = args.clone();
+        override_args.push("--require-passing-repeat");
+        let expected = review(&override_args, code);
+        args.extend(["--format", "archive", "--output-file", file]);
+        let output = compare(&args);
+        assert!(output.status.success(), "{output:?}");
+        let copy: Value = serde_json::from_slice(&fs::read(dir.join(file)).unwrap()).unwrap();
+        assert_eq!(copy["schema_version"], version);
+        assert_eq!(copy.get("shared_policy"), expected.get("shared_policy"));
+        assert_eq!(copy["before"], saved["before"]);
+        assert_eq!(copy["after"], saved["after"]);
+        assert_eq!(review(&[file, "--require-passing-repeat"], code), expected);
+    }
+    assert_eq!(fs::read(dir.join("pair.json")).unwrap(), saved_bytes);
+
+    let conflict = compare(&[
+        "pair.json",
+        "--recorded-policies",
+        "--policy",
+        "shared.json",
+    ]);
+    assert_eq!(conflict.status.code(), Some(1), "{conflict:?}");
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("--recorded-policies cannot"));
+
+    let mut bad_archive = saved;
+    bad_archive["shared_policy"]["limits"] = json!({});
+    fs::write(
+        dir.join("invalid.json"),
+        serde_json::to_vec(&bad_archive).unwrap(),
+    )
+    .unwrap();
+    let invalid = compare(&["invalid.json", "--policy", "shared.json"]);
+    assert_eq!(invalid.status.code(), Some(1), "{invalid:?}");
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("Invalid shared policy"));
+}
+
+#[test]
+fn checks_saved_watch_measurements_against_a_new_policy() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let snapshot = |cpu, load| {
+        GroupReport::from_document(group_report(&[gate_host("ops@east:22", cpu, 3, load)])).unwrap()
+    };
+    let baseline = snapshot(Some(20), 0.2);
+    let sample = |cpu, load| GroupComparison::new(&baseline, &snapshot(cpu, load)).unwrap();
+    let first = sample(Some(20), 0.2);
+    let second = sample(Some(27), 0.4);
+    let last = sample(Some(22), 0.2);
+    let no_cpu = sample(None, 0.2);
+    let recorded = GroupLimits {
+        memory_used_increase_bytes: Some(0),
+        ..GroupLimits::default()
+    };
+    let strict = GroupLimits {
+        cpu_increase_hundredths_pp: Some(200),
+        ..GroupLimits::default()
+    };
+    let write = |name, limits, rounds: &[(&GroupComparison, Outcome)]| {
+        evidence::write(
+            evidence::Plan {
+                group: "Fleet",
+                policy: "Rollout policy",
+                baseline: &baseline,
+                limits,
+                schedule: Schedule::new(3, 5).unwrap(),
+                timeout_seconds: 8,
+                captured_at: Local::now().fixed_offset(),
+            },
+            evidence::Status::Finished,
+            None,
+            rounds,
+            fs::File::create(dir.join(name)).unwrap(),
+        )
+        .unwrap();
+    };
+    write(
+        "watch.json",
+        recorded,
+        &[
+            (&first, Outcome::Passed),
+            (&second, Outcome::Passed),
+            (&last, Outcome::Passed),
+        ],
+    );
+    write(
+        "missing.json",
+        recorded,
+        &[
+            (&first, Outcome::Passed),
+            (&no_cpu, Outcome::Passed),
+            (&last, Outcome::Passed),
+        ],
+    );
+    write("early.json", strict, &[(&second, Outcome::Exceeded)]);
+    GroupLimits {
+        cpu_increase_hundredths_pp: Some(1000),
+        ..GroupLimits::default()
+    }
+    .write_policy(fs::File::create(dir.join("looser.json")).unwrap())
+    .unwrap();
+
+    let check = |args: &[&str]| run(dir, "check-ssh-group-health-watch", args);
+    let review = |args: &[&str], code| {
+        let output = check(args);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let original = fs::read(dir.join("watch.json")).unwrap();
+    let same = review(&["watch.json"], 0);
+    assert_eq!(same["reason"], "all_samples_passed");
+    assert_eq!(same["policy"]["name"], "Rollout policy");
+    assert_eq!(
+        same["policy"]["limits"],
+        json!({"memory_used_increase_bytes": 0})
+    );
+
+    let limits = [
+        "--max-cpu-increase-pp",
+        "2.00",
+        "--max-load-increase",
+        "0.100",
+    ];
+    let args = [&["watch.json"][..], &limits].concat();
+    let changed = review(&args, 2);
+    assert_eq!(
+        changed["kind"],
+        "w11term-ssh-group-health-watch-policy-check"
+    );
+    assert_eq!(changed["watch"]["outcome"], "passed");
+    assert_eq!(changed["outcome"], "exceeded");
+    assert_eq!(changed["reason"], "limit_exceeded");
+    assert_eq!(changed["first_breach_round"], 2);
+    assert_eq!(changed["samples_completed"], 3);
+    let host = &changed["rounds"][1]["report"]["hosts"][0]["checks"];
+    assert_eq!(host["cpu_increase_percentage_points"]["observed"], 7.0);
+    assert_eq!(host["load_one_minute_increase"]["observed"], 0.2);
+    assert_eq!(changed["rounds"][2]["report"]["outcome"], "passed");
+    assert_eq!(fs::read(dir.join("watch.json")).unwrap(), original);
+
+    let missing = review(&["missing.json", "--max-cpu-increase-pp", "2"], 1);
+    assert_eq!(missing["reason"], "inconclusive_readings");
+    assert_eq!(missing["rounds"][1]["report"]["outcome"], "inconclusive");
+
+    let looser = review(&["early.json", "--policy", "looser.json"], 1);
+    assert_eq!(looser["watch"]["outcome"], "exceeded");
+    assert_eq!(looser["policy"]["name"], "looser.json");
+    assert_eq!(looser["rounds"][0]["report"]["outcome"], "passed");
+    assert_eq!(looser["reason"], "missing_rounds");
+    assert!(looser.get("first_breach_round").is_none());
+
+    let bundle = run(
+        dir,
+        "compare-ssh-group-health-watches",
+        &[
+            "watch.json",
+            "early.json",
+            "--format",
+            "archive",
+            "--output-file",
+            "pair.json",
+        ],
+    );
+    assert!(bundle.status.success(), "{bundle:?}");
+    fs::remove_file(dir.join("watch.json")).unwrap();
+    fs::remove_file(dir.join("early.json")).unwrap();
+    let after = review(
+        &["pair.json", "--side", "after", "--policy", "looser.json"],
+        1,
+    );
+    assert_eq!(after, looser);
+    let args = [
+        &[
+            "pair.json",
+            "--side",
+            "before",
+            "--output-file",
+            "review.json",
+        ][..],
+        &limits,
+    ]
+    .concat();
+    let output = check(&args);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let review_path = dir.join("review.json");
+    let saved = fs::read_to_string(&review_path).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&saved).unwrap(), changed);
+    let rejected = check(&args);
+    assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+    assert_eq!(fs::read_to_string(&review_path).unwrap(), saved);
+}
+
+#[test]
+fn watch_repeat_gate_requires_a_later_complete_watch_with_the_same_inputs() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let report = |time, hosts: &[Value]| {
+        let mut value = group_report(hosts);
+        value["started_at"] = json!(time);
+        value["completed_at"] = json!(time);
+        GroupReport::from_document(value).unwrap()
+    };
+    let west = gate_host("ops@west:22", Some(20), 3, 0.2);
+    let east = gate_host("ops@east:22", Some(20), 3, 0.2);
+    let hosts = [west.clone(), east];
+    let baseline = report("2026-11-01T07:58:00Z", &hosts);
+    let older = report("2026-11-01T01:00:00-07:00", &hosts);
+    let later = report("2026-11-01T01:00:00-08:00", &hosts);
+    let only_west = report("2026-11-01T01:00:00-08:00", std::slice::from_ref(&west));
+    let mut breached_hosts = hosts.clone();
+    breached_hosts[0]["reading"]["cpu_percent"] = json!(25);
+    let breached = report("2026-11-01T01:00:00-08:00", &breached_hosts);
+    let changed_baseline = report("2026-11-01T07:57:00Z", &hosts);
+    let compare = |current| GroupComparison::new(&baseline, current).unwrap();
+    let older = compare(&older);
+    let later = compare(&later);
+    let only_west = compare(&only_west);
+    let breached = compare(&breached);
+    let limits = GroupLimits {
+        cpu_increase_hundredths_pp: Some(100),
+        ..GroupLimits::default()
+    };
+    let plan = || evidence::Plan {
+        group: "Fleet",
+        policy: "CPU",
+        baseline: &baseline,
+        limits,
+        schedule: Schedule::new(2, 5).unwrap(),
+        timeout_seconds: 8,
+        captured_at: DateTime::parse_from_rfc3339("2026-11-01T09:00:01Z").unwrap(),
+    };
+    let before_plan = || evidence::Plan {
+        captured_at: DateTime::parse_from_rfc3339("2026-11-01T08:00:01Z").unwrap(),
+        ..plan()
+    };
+    let write = |path, plan, status, rounds: &[(&GroupComparison, Outcome)]| {
+        evidence::write(
+            plan,
+            status,
+            (status == evidence::Status::Failed).then_some("Connection was closed"),
+            rounds,
+            fs::File::create(dir.join(path)).unwrap(),
+        )
+        .unwrap();
+    };
+    let passed = [(&later, Outcome::Passed); 2];
+    write(
+        "before.json",
+        before_plan(),
+        evidence::Status::Canceled,
+        &[(&older, Outcome::Passed)],
+    );
+    write("after.json", plan(), evidence::Status::Finished, &passed);
+    write(
+        "breach.json",
+        plan(),
+        evidence::Status::Finished,
+        &[(&breached, Outcome::Exceeded)],
+    );
+    write(
+        "same-time.json",
+        plan(),
+        evidence::Status::Finished,
+        &[(&older, Outcome::Passed); 2],
+    );
+    write(
+        "canceled.json",
+        plan(),
+        evidence::Status::Canceled,
+        &passed[..1],
+    );
+    write("failed.json", plan(), evidence::Status::Failed, &[]);
+    write(
+        "other-roster.json",
+        plan(),
+        evidence::Status::Finished,
+        &[(&only_west, Outcome::Inconclusive); 2],
+    );
+    write(
+        "mixed-roster.json",
+        plan(),
+        evidence::Status::Finished,
+        &[passed[0], (&only_west, Outcome::Inconclusive)],
+    );
+    write(
+        "different-plan.json",
+        evidence::Plan {
+            baseline: &changed_baseline,
+            limits: GroupLimits {
+                cpu_increase_hundredths_pp: Some(200),
+                ..limits
+            },
+            schedule: Schedule::new(3, 10).unwrap(),
+            timeout_seconds: 9,
+            ..plan()
+        },
+        evidence::Status::Canceled,
+        &[],
+    );
+    write(
+        "legacy-empty.json",
+        before_plan(),
+        evidence::Status::Canceled,
+        &[],
+    );
+    let mut legacy: Value =
+        serde_json::from_slice(&fs::read(dir.join("legacy-empty.json")).unwrap()).unwrap();
+    legacy["schema_version"] = json!(1);
+    legacy.as_object_mut().unwrap().remove("baseline_report");
+    fs::write(dir.join("legacy-empty.json"), legacy.to_string()).unwrap();
+
+    let gate = |args: &[&str]| run(dir, "compare-ssh-group-health-watches", args);
+    for (before, after, code, outcome, issues) in [
+        ("before.json", "after.json", 0, "passed", json!([])),
+        ("legacy-empty.json", "after.json", 0, "passed", json!([])),
+        ("before.json", "breach.json", 2, "exceeded", json!([])),
+        (
+            "before.json",
+            "same-time.json",
+            1,
+            "inconclusive",
+            json!(["after_not_later"]),
+        ),
+        (
+            "before.json",
+            "canceled.json",
+            1,
+            "inconclusive",
+            json!(["after_incomplete"]),
+        ),
+        (
+            "before.json",
+            "failed.json",
+            1,
+            "inconclusive",
+            json!(["after_incomplete"]),
+        ),
+        (
+            "before.json",
+            "other-roster.json",
+            1,
+            "inconclusive",
+            json!(["roster_changed", "after_inconclusive"]),
+        ),
+        (
+            "before.json",
+            "mixed-roster.json",
+            1,
+            "inconclusive",
+            json!(["after_roster_unverified", "after_inconclusive"]),
+        ),
+        (
+            "mixed-roster.json",
+            "after.json",
+            1,
+            "inconclusive",
+            json!(["before_roster_unverified", "after_not_later"]),
+        ),
+        (
+            "before.json",
+            "different-plan.json",
+            1,
+            "inconclusive",
+            json!([
+                "baseline_changed",
+                "limits_changed",
+                "schedule_changed",
+                "round_timeout_changed",
+                "after_incomplete"
+            ]),
+        ),
+    ] {
+        let output = gate(&[before, after, "--require-passing-repeat"]);
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{before}, {after}: {output:?}"
+        );
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            value["repeat_gate"],
+            json!({"outcome": outcome, "issues": issues}),
+            "{before}, {after}"
+        );
+    }
+
+    let ordinary = gate(&["before.json", "breach.json"]);
+    assert!(ordinary.status.success(), "{ordinary:?}");
+    let archive = gate(&[
+        "before.json",
+        "breach.json",
+        "--format",
+        "archive",
+        "--output-file",
+        "pair.json",
+        "--require-passing-repeat",
+    ]);
+    assert_eq!(archive.status.code(), Some(2), "{archive:?}");
+    fs::remove_file(dir.join("before.json")).unwrap();
+    fs::remove_file(dir.join("breach.json")).unwrap();
+    let portable = gate(&[
+        "pair.json",
+        "--require-passing-repeat",
+        "--format",
+        "markdown",
+    ]);
+    assert_eq!(portable.status.code(), Some(2), "{portable:?}");
+    assert!(String::from_utf8_lossy(&portable.stdout).contains("Repeat gate · Exceeded"));
+}
+
+#[test]
 fn a_watch_comparison_archive_reopens_and_extracts_both_original_watches() {
     use w11term::{
         diagnostic_history::Kind,
@@ -1141,6 +1838,13 @@ fn a_watch_comparison_archive_reopens_and_extracts_both_original_watches() {
     let after = dir.join(after_name);
     let saved_after = fs::read(&after).unwrap();
     let comparison = Comparison::open(&before, &after).unwrap();
+    let shared_policy = || w11term::ssh::health::group::rollout_setup::NamedPolicy {
+        name: "Recheck memory".into(),
+        limits: GroupLimits {
+            memory_used_increase_bytes: Some(u64::MAX),
+            ..GroupLimits::default()
+        },
+    };
     let verify_breach = |comparison: &Comparison| {
         let before = comparison.inspect_watch(ArchiveSide::Before).unwrap();
         assert_eq!(before.rounds.len(), 1);
@@ -1170,6 +1874,8 @@ fn a_watch_comparison_archive_reopens_and_extracts_both_original_watches() {
             .to_string()
             .contains("After watch changed")
     );
+    let error = comparison.recheck(shared_policy()).err().unwrap();
+    assert!(format!("{error:#}").contains("After watch changed"));
     let uncommitted = dir.join("changed-input.json");
     let error = transcript::save_with(&uncommitted, false, |file| {
         comparison
@@ -1214,6 +1920,9 @@ fn a_watch_comparison_archive_reopens_and_extracts_both_original_watches() {
     assert_eq!(reopened.stdout, original.stdout);
     let portable = Comparison::open_archive(&dir.join(archive)).unwrap();
     verify_breach(&portable);
+    let checked = portable.recheck(shared_policy()).unwrap();
+    assert_eq!(checked.shared_policy().unwrap().name, "Recheck memory");
+    assert!(checked.repeat_gate().outcome == Outcome::Inconclusive);
     fs::write(dir.join(archive), format!("{original_bundle}\n")).unwrap();
     assert!(
         portable
@@ -1223,6 +1932,8 @@ fn a_watch_comparison_archive_reopens_and_extracts_both_original_watches() {
             .to_string()
             .contains("comparison archive changed")
     );
+    let error = portable.recheck(shared_policy()).err().unwrap();
+    assert!(format!("{error:#}").contains("comparison archive changed"));
     fs::write(dir.join(archive), &original_bundle).unwrap();
     let markdown = combine(&[archive, "--format", "markdown"]);
     assert!(markdown.status.success(), "{markdown:?}");

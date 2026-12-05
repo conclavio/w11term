@@ -23,6 +23,8 @@ use std::{
 };
 
 pub mod comparison;
+mod review;
+pub use review::PolicyReview;
 
 pub(in crate::ssh::health) const KIND: &str = "w11term-ssh-group-health-watch";
 pub(in crate::ssh::health) const MAX_BYTES: u64 = 128 * 1024 * 1024;
@@ -149,6 +151,10 @@ impl WatchDocument {
     pub fn evidence(&self) -> &Evidence {
         &self.evidence
     }
+
+    pub fn write_json(&self, mut output: impl Write) -> io::Result<()> {
+        output.write_all(&self.bytes)
+    }
 }
 
 #[derive(Clone)]
@@ -192,6 +198,15 @@ impl Evidence {
 
     /// Recover the original policy and schedule for the addresses measured by this watch.
     pub fn repeat_plan(&self, baseline: Arc<Report>) -> Result<RepeatPlan> {
+        self.repeat_plan_with_policy(baseline, self.rollout_policy())
+    }
+
+    /// Use revised limits with the archived baseline, schedule, timeout and measured roster.
+    pub fn repeat_plan_with_policy(
+        &self,
+        baseline: Arc<Report>,
+        policy: NamedPolicy,
+    ) -> Result<RepeatPlan> {
         if !self
             .baseline_report
             .as_ref()
@@ -201,7 +216,7 @@ impl Evidence {
         }
         validate_snapshot_timeout(self.summary.timeout_seconds)?;
         Ok(RepeatPlan {
-            policy: self.rollout_policy().validate()?,
+            policy: policy.validate()?,
             schedule: Schedule::new(
                 self.summary.samples_requested,
                 self.summary.interval_seconds,
@@ -213,8 +228,15 @@ impl Evidence {
     }
 
     fn repeat_roster(&self, baseline: &Report) -> Result<RolloutRoster> {
+        match self.observed_roster()? {
+            Some(roster) => Ok(roster),
+            None => baseline.rollout_roster(),
+        }
+    }
+
+    fn observed_roster(&self) -> Result<Option<RolloutRoster>> {
         let Some((first, later)) = self.rounds.split_first() else {
-            return baseline.rollout_roster();
+            return Ok(None);
         };
         let roster = first
             .current_roster()
@@ -229,7 +251,7 @@ impl Evidence {
                 "Watch round {number} used a different SSH roster"
             );
         }
-        Ok(roster)
+        Ok(Some(roster))
     }
 
     fn parse(data: &[u8]) -> Result<Self> {

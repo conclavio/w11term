@@ -31,7 +31,8 @@ pub struct CheckReport<'a> {
     pub outcome: Outcome,
     baseline: &'a Check,
     current: &'a Check,
-    baseline_sha256: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    baseline_sha256: Option<&'a str>,
     limits: Limits,
     hosts: Vec<HostReview<'a>>,
 }
@@ -84,35 +85,55 @@ impl Limits {
 
 impl Comparison {
     pub fn check(&self, limits: &Limits) -> Result<CheckReport<'_>> {
+        CheckReport::new(
+            &self.baseline,
+            &self.current,
+            Some(&self.baseline_sha256),
+            self.hosts.iter(),
+            limits,
+        )
+    }
+}
+
+impl<'a> CheckReport<'a> {
+    fn new(
+        baseline: &'a Check,
+        current: &'a Check,
+        baseline_sha256: Option<&'a str>,
+        hosts: impl Iterator<Item = &'a HostChange>,
+        limits: &Limits,
+    ) -> Result<Self> {
         limits.validate()?;
-        let hosts: Vec<_> = self
-            .hosts
-            .iter()
-            .map(|host| HostReview::new(host, limits))
-            .collect();
+        let hosts: Vec<_> = hosts.map(|host| HostReview::new(host, limits)).collect();
         let outcome = hosts
             .iter()
             .map(|host| host.outcome)
             .fold(Outcome::Passed, combine);
-        Ok(CheckReport {
+        Ok(Self {
             kind: CHECK_KIND,
             schema_version: CHECK_VERSION,
             outcome,
-            baseline: &self.baseline,
-            current: &self.current,
-            baseline_sha256: &self.baseline_sha256,
+            baseline,
+            current,
+            baseline_sha256,
             limits: *limits,
             hosts,
         })
     }
-}
-
-impl CheckReport<'_> {
     /// Policy results in comparison row order.
     pub fn host_results(&self) -> impl Iterator<Item = (Outcome, String)> + '_ {
         self.hosts
             .iter()
             .map(|host| (host.outcome, host.checks.caption()))
+    }
+
+    pub(in crate::ssh::health::group) fn host_verdict(
+        &self,
+        index: usize,
+    ) -> Option<(Outcome, &Checks)> {
+        self.hosts
+            .get(index)
+            .map(|host| (host.outcome, &host.checks))
     }
 
     pub fn write(&self, output: impl Write) -> io::Result<()> {

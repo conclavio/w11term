@@ -2,7 +2,9 @@ use super::{Action, Verdict, WatchDocument, *};
 use anyhow::{Context, ensure};
 use w11term::ssh::health::group::watch::evidence::comparison::HostRound;
 
+mod policy;
 mod repeat;
+pub use policy::Action as PolicyAction;
 pub use repeat::Action as RepeatAction;
 
 pub struct Watch {
@@ -10,6 +12,7 @@ pub struct Watch {
     selected: Option<(usize, Verdict)>,
     setup_issue: Option<String>,
     repeat_review: Option<Result<repeat::Review, String>>,
+    policy_review: Option<policy::Review>,
 }
 
 impl Watch {
@@ -26,6 +29,7 @@ impl Watch {
             selected,
             setup_issue: None,
             repeat_review: None,
+            policy_review: None,
         }
     }
 
@@ -49,14 +53,29 @@ impl Watch {
             selected: Some((target.round_index, verdict)),
             setup_issue: None,
             repeat_review: None,
+            policy_review: None,
         })
     }
 
+    pub(super) fn apply_comparison_policy(
+        &mut self,
+        policy: NamedPolicy,
+        target: Option<HostRound>,
+    ) -> anyhow::Result<()> {
+        self.policy_review = Some(policy::Review::for_comparison(
+            &self.document,
+            policy,
+            target,
+        )?);
+        Ok(())
+    }
+
     pub(super) fn select(&mut self, index: usize) {
-        if self
-            .selected
-            .as_ref()
-            .is_none_or(|(selected, _)| *selected != index)
+        if self.policy_review.is_none()
+            && self
+                .selected
+                .as_ref()
+                .is_none_or(|(selected, _)| *selected != index)
             && let Some(round) = self.document.evidence().rounds.get(index)
         {
             self.selected = Some((index, Verdict::from_shared(Arc::clone(round))));
@@ -64,7 +83,9 @@ impl Watch {
     }
 
     pub(super) fn filter(&mut self, index: usize) {
-        if let Some((_, verdict)) = &mut self.selected {
+        if let Some(review) = &mut self.policy_review {
+            review.filter(index);
+        } else if let Some((_, verdict)) = &mut self.selected {
             verdict.filter(index);
         }
     }
@@ -98,8 +119,14 @@ impl Watch {
         export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        let policy_visit = visit.clone();
+        let check_policy = Button::new()
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .is_enabled(export_idle)
+            .on_click(ctx.callback(move |_| policy::message(&policy_visit, PolicyAction::Open)))
+            .content("Check with another policy…");
         if self.document.evidence().baseline_report().is_none() {
-            return View::empty();
+            return check_policy;
         }
         let review = visit.clone();
         let export = visit.clone();
@@ -131,13 +158,18 @@ impl Watch {
                 review.view(visit, export_idle, ctx)
             } else {
                 StackPanel::new().spacing(6.0).children((
-                    Button::new()
-                        .horizontal_alignment(HorizontalAlignment::Left)
-                        .is_enabled(export_idle)
-                        .on_click(
-                            ctx.callback(move |_| repeat::message(&repeat, RepeatAction::Open)),
-                        )
-                        .content("Repeat watch…"),
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(6.0)
+                        .children((
+                            Button::new()
+                                .is_enabled(export_idle)
+                                .on_click(ctx.callback(move |_| {
+                                    repeat::message(&repeat, RepeatAction::Open)
+                                }))
+                                .content("Repeat watch…"),
+                            check_policy,
+                        )),
                     self.repeat_review
                         .as_ref()
                         .and_then(|review| review.as_ref().err())
@@ -155,6 +187,26 @@ impl Watch {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let evidence = self.document.evidence();
+        if let Some(recheck) = &self.policy_review {
+            if let Some(Ok(repeat)) = &self.repeat_review {
+                return StackPanel::new().spacing(8.0).children((
+                    TextBlock::new()
+                        .text("Repeat with revised policy")
+                        .font_size(24.0),
+                    caption(&safe_text(source)),
+                    caption(&format!("Policy · {}", safe_text(&repeat.policy().name))),
+                    caption(&format!("Limits · {}", repeat.policy().limits_caption())),
+                    repeat.view(visit, export_idle, ctx),
+                ));
+            }
+            return recheck.view(
+                source,
+                visit,
+                export_idle,
+                evidence.baseline_report().is_some(),
+                ctx,
+            );
+        }
         let summary = &evidence.summary;
         let state = summary.status.label();
         let round = match &self.selected {

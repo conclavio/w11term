@@ -2609,6 +2609,17 @@ w11term-cli extract-ssh-group-health-watch-round .\rollout-health\watch.json --r
 
 Both commands validate the complete evidence file offline. The summary lists the saved state, schedule, limits, and each round's completion time and host verdict counts. Extraction uses one-based round numbers and emits a standalone Health check report on standard output or writes it to a new file.
 
+Use `check-ssh-group-health-watch` to apply the recorded policy, a different saved policy, or inline limits to the measurements already collected. It evaluates every recorded round, including metrics the original policy did not check, and reports the first breach plus the checked host results for each round. Exit 0 requires that all requested rounds were recorded and pass. Exit 2 means a recorded round breaches the chosen policy. Exit 1 covers incomplete evidence, inconclusive readings, and errors. A looser policy cannot establish that rounds skipped after an early stop would have passed. The JSON report keeps the original watch summary and the policy used for this check.
+
+```powershell
+w11term-cli check-ssh-group-health-watch .\watch.json --policy .\revised-policy.json
+w11term-cli check-ssh-group-health-watch .\comparison.json --side after --max-load-increase 0.3 --output-file .\review.json
+```
+
+In Windows Diagnostics, open a saved watch or inspect either watch in a comparison. Choose **Check with another policy…**, then edit the limits or use **Open policy…** to load a policy file. **Check recorded rounds** shows the verdict, opens the first breach when one exists, and lets you inspect the other rounds. **Save recheck report…** exports the same JSON as the CLI. **Back to saved watch** restores the recorded policy and the round you were viewing.
+
+With an embedded baseline, choose **Repeat with this policy…** from the recheck result to preview a fresh watch under the checked limits. Review the archived roster in an existing group or choose profiles for a new group. The repeat keeps the original baseline, sample count, interval, and round timeout. Closing the roster review returns to the recheck result.
+
 Choose **Review rollout setup…** in a saved watch with an embedded baseline to reuse its baseline and policy directly. The review can apply the setup to an open SSH group or start a new group from local SSH profiles. Connections and roster changes require approval. **Back to saved watch** restores the selected round, including when you opened the watch from a comparison archive.
 
 Choose **Save rollout setup…** to keep a separate file, even when collection stopped before the first round. The CLI can also recover a setup from version 1 evidence when you supply the original baseline report. The report must match the archived digest.
@@ -2620,6 +2631,8 @@ w11term-cli extract-ssh-group-health-watch-setup .\older-watch.json --baseline .
 
 Use `--repeat-watch` to run the archived baseline, limits, sample count, interval, and timeout again. The checked, shown hosts must match the addresses sampled in the saved watch. For evidence without completed rounds, use the baseline's addresses. A repeat needs one pane per address and a consistent archived roster across completed rounds. Use `--baseline` with the digest-matching original report for version 1 evidence.
 
+Add `--repeat-policy PATH` to apply a saved Health policy while keeping the archived baseline, SSH roster, and timing. It works in an existing tab or with `--open-group`. A fresh-group `--dry-run` includes the policy it would use. A saved comparison shows any changed limits so the original and revised repeat can be reviewed together.
+
 In Windows, open a saved watch with an embedded baseline and choose **Repeat watch…**. Select an open SSH group. When its checked, shown addresses match the archive, choose **Start repeated watch**. If the group contains the archived hosts and the selection differs, the review previews the checkbox and filter changes. Choose **Match roster and repeat** to apply those changes and start the watch. Missing addresses and addresses with multiple candidate panes need manual review. Refresh the review if the group changes. The watch uses the archived settings while keeping the group's retained rollout baseline, and can be saved as separate evidence.
 
 After a repeated watch stops, choose **Compare with original…**. Before shows the saved watch and After shows the repeat. You can inspect either watch, export Markdown, or save a comparison archive containing both watches. The comparison uses the original watch as it was when you opened it, so you can still compare after moving the source file. Choose **Back to repeated watch** to return to the live watch results.
@@ -2628,7 +2641,10 @@ To repeat after restarting w11term, choose **Open new watch group…** in that r
 
 ```powershell
 w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --repeat-watch .\watch.json --evidence-file .\repeat.json
+w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --repeat-watch .\watch.json --comparison-file .\comparison.json
 ```
+
+Use `--comparison-file` with either repeat mode to save Before and After in a single archive. To also save the repeat on its own, pass `--evidence-file` with a separate new destination. The archive keeps the original as read at startup and the completed rounds even if the repeat stops early, a snapshot fails, or you press Ctrl+C. The final JSON Lines record includes `comparison_path` after publication and the command retains its usual watch exit status. Open the archive in Diagnostics or use the CLI to compare or extract its watches offline.
 
 Use **`--open-group`** to repeat from the CLI when the original group is gone. Omit `--tab`. Use `--dry-run` to preview the matching local profiles and `--profile NAME` to resolve an ambiguous address. The actual run opens only the archived addresses in a background group, emits a `group_opened` JSON record with the new tab and panes, then waits for their SSH connections before the first sample. Set `--connect-timeout` to change the 120-second wait. The archived round timeout still applies to each sample. A connection timeout ends the watch with zero rounds and preserves the opened group so you can inspect its sessions.
 
@@ -2650,9 +2666,23 @@ w11term-cli --pid 12345 open-diagnostic --window 1 --kind group-health-watch --f
 
 The comparison matches SSH endpoints by account, host, and port. It counts passed, exceeded, inconclusive, and absent host results across each watch's completed rounds. An absent round has no check row for that endpoint. A zero-round watch records no observations. Each side includes the first breach's round number, completion time, and original checks if a breach was observed. JSON keeps the recorded timestamp offset. Diagnostics and Markdown display the client machine's local time. The comparison reports whether the baseline SHA-256 and policy limits match, and shows each watch's results under its own limits. A valid comparison exits 0 even when a watch recorded a breach.
 
+Add `--require-passing-repeat` to use a comparison as a rollout gate. Before supplies the baseline, numeric limits, sample count, interval, round timeout, and SSH roster. If Before recorded no rounds, the gate can use its embedded baseline roster or a verified matching baseline from After. After must sample the same roster in every round. Each After round must finish later than Before's last round, or later than Before's save time when Before recorded no rounds. A completed passing repeat exits 0. A comparable repeat that stopped on a breach exits 2. The gate exits 1 when the inputs changed, After has rounds that finished too early, the roster could not be verified, or the repeat is incomplete or inconclusive. The comparison shows the gate in Diagnostics and Markdown and includes a `repeat_gate` object in JSON. The flag also works with a portable comparison archive.
+
+```powershell
+w11term-cli compare-ssh-group-health-watches .\comparison.json --require-passing-repeat
+```
+
+Pass `--policy PATH` or inline Health limits to recheck both sides under the same policy. The comparison shows the recorded verdicts alongside the rechecked verdicts. Host counts, peaks, and the repeat gate use the shared policy. The gate still requires a matching baseline, SSH roster, schedule, and round timeout, and it still treats missing rounds as missing evidence. An archive restores its saved shared policy when opened. Pass different limits to override it, or use `--recorded-policies` to compare the original verdicts. Either choice can be saved as a new archive.
+
+In Windows Diagnostics, use **Choose shared policy…** in the watch comparison toolbar to open a saved Health policy. Breach and peak links open the matching round and host under that policy. **Use recorded policies** restores the original comparison. Markdown export includes the active policy and its verdicts.
+
+```powershell
+w11term-cli compare-ssh-group-health-watches .\comparison.json --policy .\revised-policy.json --format markdown
+```
+
 **Show peak increases** in Diagnostics displays each host's highest observed increase for every metric covered by the watch's policy. The JSON `peaks` object and Markdown report include the same data. A zero is a measured result. An unmeasured metric shows a null peak and its zero coverage. Each peak records how many of the completed rounds measured that metric, the earliest round that reached the peak, and that round's completion time. Select a peak in Diagnostics to inspect its original round, even if the host passed that round.
 
-Choose **Save watch comparison…** to keep both original watches in one archive. Saving checks that the original files still match the comparison you opened. After saving, **Open saved diagnostic…** reopens the archive independently of the original files. **Export comparison as Markdown…** is available for both the original pair and the reopened archive.
+Choose **Save watch comparison…** to keep both original watches and any active shared policy in one archive. Saving checks that the source still matches the comparison you opened. After saving, **Open saved diagnostic…** reopens the archive independently of the original files. Choose another shared policy or **Use recorded policies** to save a new copy with that choice. **Export comparison as Markdown…** is available for both the original pair and the reopened archive. Archives with a shared policy use format version 2 and require a build that supports it.
 
 ```powershell
 w11term-cli compare-ssh-group-health-watches .\before-watch.json .\after-watch.json --format archive --output-file .\watch-comparison.json

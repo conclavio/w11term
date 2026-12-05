@@ -12,7 +12,7 @@ const VERSION: u32 = 1;
 pub(in crate::ssh::health) const MAX_BYTES: u64 = report::MAX_BYTES + 64 * 1024;
 const TOO_LARGE: &str = "SSH group Health rollout setup exceeds 8 MiB plus 64 KiB";
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NamedPolicy {
     pub name: String,

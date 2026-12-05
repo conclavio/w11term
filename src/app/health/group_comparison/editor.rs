@@ -1,5 +1,5 @@
 use super::{Action, Target, caption};
-use crate::app::TerminalApp;
+use crate::app::{Message, TerminalApp};
 use anyhow::{Context, Result, bail, ensure};
 use w11term::ssh::health::{group::comparison::Limits, saved::history::parse_thousandths};
 use windows_reactor::*;
@@ -20,14 +20,14 @@ pub enum Edit {
     Cancel,
 }
 
-pub(super) struct Draft {
+pub(in crate::app) struct Draft {
     cpu: String,
     ram: String,
     load: String,
 }
 
 impl Draft {
-    pub(super) fn new(limits: Limits) -> Self {
+    pub(in crate::app) fn new(limits: Limits) -> Self {
         Self {
             cpu: limits
                 .cpu_increase_hundredths_pp
@@ -47,7 +47,7 @@ impl Draft {
         }
     }
 
-    pub(super) fn change(&mut self, field: Field, value: String) {
+    pub(in crate::app) fn change(&mut self, field: Field, value: String) {
         match field {
             Field::Cpu => self.cpu = value,
             Field::Ram => self.ram = value,
@@ -55,7 +55,7 @@ impl Draft {
         }
     }
 
-    pub(super) fn limits(&self) -> Result<Limits> {
+    pub(in crate::app) fn limits(&self) -> Result<Limits> {
         let limits = Limits {
             cpu_increase_hundredths_pp: optional(&self.cpu, cpu_increase)?,
             memory_used_increase_bytes: optional(&self.ram, memory_increase)?,
@@ -67,6 +67,34 @@ impl Draft {
         Ok(limits)
     }
 
+    pub(in crate::app) fn fields(
+        &self,
+        busy: bool,
+        on_change: impl Fn(Field, String) -> Message + Clone + 'static,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let input = |field, label: &'static str, value: &str| {
+            let on_change = on_change.clone();
+            StackPanel::new().spacing(4.0).children((
+                TextBlock::new().text(label),
+                TextBox::new()
+                    .automation_name(label)
+                    .text(value)
+                    .is_enabled(!busy)
+                    .on_text_changed(ctx.callback(move |value| on_change(field, value))),
+            ))
+        };
+        View::fragment((
+            input(
+                Field::Cpu,
+                "CPU increase limit (percentage points)",
+                &self.cpu,
+            ),
+            input(Field::Ram, "RAM increase limit (MiB or B)", &self.ram),
+            input(Field::Load, "One-minute load increase limit", &self.load),
+        ))
+    }
+
     pub(super) fn view(
         &self,
         target: &Target,
@@ -75,19 +103,7 @@ impl Draft {
         error: Option<&str>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        let input = |field, label: &'static str, value: &str| {
-            let target = target.clone();
-            StackPanel::new().spacing(4.0).children((
-                TextBlock::new().text(label),
-                TextBox::new()
-                    .automation_name(label)
-                    .text(value)
-                    .is_enabled(!busy)
-                    .on_text_changed(ctx.callback(move |value| {
-                        target.message(Action::EditPolicy(Edit::Change(field, value)))
-                    })),
-            ))
-        };
+        let edit_target = target.clone();
         ScrollViewer::new().content(
             StackPanel::new()
                 .margin(16.0)
@@ -103,13 +119,13 @@ impl Draft {
                         })
                         .font_size(24.0),
                     caption("Leave a limit blank to skip that metric.".into()),
-                    input(
-                        Field::Cpu,
-                        "CPU increase limit (percentage points)",
-                        &self.cpu,
+                    self.fields(
+                        busy,
+                        move |field, value| {
+                            edit_target.message(Action::EditPolicy(Edit::Change(field, value)))
+                        },
+                        ctx,
                     ),
-                    input(Field::Ram, "RAM increase limit (MiB or B)", &self.ram),
-                    input(Field::Load, "One-minute load increase limit", &self.load),
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
                         .spacing(8.0)
