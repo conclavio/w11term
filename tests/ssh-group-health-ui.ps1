@@ -965,8 +965,11 @@ try {
     $null = Wait-Until 'open the comparison archive from Diagnostics' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the archive restores both original watches and all host rows' {
         $labels = @(Get-NativeTextLabels)
+        $selectedFile = @($labels | Where-Object {
+            $_ -like '*ssh-group-health-watch-comparison.json' -and [FixtureDialog]::SameFile($comparisonArchive, $_)
+        })
         ($labels -contains 'SSH group Health watch comparison') -and
-            ($labels -contains $comparisonArchive) -and
+            ($selectedFile.Count -eq 1) -and
             ($labels -contains 'Showing 3 of 3 hosts') -and
             (@($labels -like "Before $dot *Finished*ssh-group-health-watch.json").Count -eq 1) -and
             (@($labels -like "After $dot *full-roster-watch.json").Count -eq 1)
