@@ -19,8 +19,8 @@ use std::{
 
 mod archive;
 pub use archive::ArchiveSide;
-use archive::Source;
 pub(in crate::ssh::health) use archive::{ARCHIVE_KIND, ARCHIVE_MAX_BYTES};
+use archive::{Originals, Source};
 
 #[derive(Serialize)]
 pub struct Comparison {
@@ -34,7 +34,7 @@ pub struct Comparison {
     #[serde(skip)]
     labels: [String; 2],
     #[serde(skip)]
-    sources: Option<[Source; 2]>,
+    originals: Originals,
 }
 
 #[derive(Serialize)]
@@ -65,6 +65,14 @@ struct Breach {
     round: usize,
     completed_at: String,
     checks: Checks,
+    #[serde(skip)]
+    host_index: usize,
+}
+
+#[derive(Clone, Copy)]
+pub struct BreachLocation {
+    pub round_index: usize,
+    pub host_index: usize,
 }
 
 impl Comparison {
@@ -75,19 +83,17 @@ impl Comparison {
                 .to_string_lossy()
                 .into_owned()
         });
-        Self::build(labels, |side| {
-            let path = match side {
-                ArchiveSide::Before => before,
-                ArchiveSide::After => after,
-            };
-            let (evidence, source) = Source::open(path)?;
-            Ok((evidence, Some(source)))
-        })
+        Self::build(
+            labels,
+            |side| Source::open(side.pick([before, after])),
+            Originals::Pair,
+        )
     }
 
-    fn build(
+    fn build<T>(
         labels: [String; 2],
-        mut read: impl FnMut(ArchiveSide) -> Result<(Evidence, Option<Source>)>,
+        mut read: impl FnMut(ArchiveSide) -> Result<(Evidence, T)>,
+        originals: impl FnOnce([T; 2]) -> Originals,
     ) -> Result<Self> {
         let mut hosts = BTreeMap::new();
         let (before, before_source) =
@@ -116,9 +122,7 @@ impl Comparison {
             limits_match,
             hosts,
             labels,
-            sources: before_source
-                .zip(after_source)
-                .map(|(before, after)| [before, after]),
+            originals: originals([before_source, after_source]),
         })
     }
 
@@ -127,7 +131,7 @@ impl Comparison {
     }
 
     pub fn can_save_archive(&self) -> bool {
-        self.sources.is_some()
+        matches!(self.originals, Originals::Pair(_))
     }
 
     pub fn hosts(&self) -> &[Host] {
@@ -236,7 +240,7 @@ fn collect(
 ) -> Result<Scope> {
     let samples_completed = evidence.rounds.len();
     for (index, round) in evidence.rounds.into_iter().enumerate() {
-        for checked_host in round.hosts() {
+        for (host_index, checked_host) in round.hosts().iter().enumerate() {
             let (name, endpoint) = checked_host.identity();
             let key = Endpoint::from_display(endpoint).context("Invalid SSH endpoint in watch")?;
             let host = match hosts.entry(key) {
@@ -248,7 +252,12 @@ fn collect(
                     after: Coverage::default(),
                 }),
             };
-            side(host).record(index + 1, round.current_completed_at(), checked_host);
+            side(host).record(
+                index + 1,
+                round.current_completed_at(),
+                checked_host,
+                host_index,
+            );
         }
     }
     Ok(Scope {
@@ -264,6 +273,17 @@ impl Host {
 
     pub fn breached(&self) -> bool {
         self.before.exceeded > 0 || self.after.exceeded > 0
+    }
+
+    pub fn breach_location(&self, side: ArchiveSide) -> Option<BreachLocation> {
+        let breach = side
+            .pick([&self.before, &self.after])
+            .first_breach
+            .as_ref()?;
+        Some(BreachLocation {
+            round_index: breach.round - 1,
+            host_index: breach.host_index,
+        })
     }
 
     pub fn captions(&self) -> [String; 2] {
@@ -288,7 +308,13 @@ impl Host {
 }
 
 impl Coverage {
-    fn record(&mut self, round: usize, completed_at: &str, host: &SavedHostReview) {
+    fn record(
+        &mut self,
+        round: usize,
+        completed_at: &str,
+        host: &SavedHostReview,
+        host_index: usize,
+    ) {
         match host.outcome {
             Outcome::Passed => self.passed += 1,
             Outcome::Inconclusive => self.inconclusive += 1,
@@ -298,6 +324,7 @@ impl Coverage {
                     round,
                     completed_at: completed_at.to_owned(),
                     checks: host.checks().clone(),
+                    host_index,
                 });
             }
         }

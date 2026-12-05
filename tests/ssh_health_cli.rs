@@ -729,7 +729,10 @@ fn compares_watch_breaches_and_counts_unobserved_rounds_separately() {
 fn a_watch_comparison_archive_reopens_and_extracts_both_original_watches() {
     use w11term::{
         diagnostic_history::Kind,
-        ssh::health::{group::watch::evidence::comparison::Comparison, saved::artifact_kind},
+        ssh::health::{
+            group::watch::evidence::comparison::{ArchiveSide, Comparison},
+            saved::artifact_kind,
+        },
         transcript,
     };
 
@@ -738,7 +741,8 @@ fn a_watch_comparison_archive_reopens_and_extracts_both_original_watches() {
     let report = |used| {
         let mut host = group_host("ops@edge:22", "Edge", used, 0.2);
         host["reading"]["memory_total_bytes"] = json!(u64::MAX);
-        GroupReport::from_document(group_report(&[host])).unwrap()
+        let stable = group_host("ops@stable:22", "Stable", 0, 0.2);
+        GroupReport::from_document(group_report(&[stable, host])).unwrap()
     };
     let baseline = report(0);
     let passed = GroupComparison::new(&baseline, &baseline).unwrap();
@@ -780,7 +784,35 @@ fn a_watch_comparison_archive_reopens_and_extracts_both_original_watches() {
     let after = dir.join(after_name);
     let saved_after = fs::read(&after).unwrap();
     let comparison = Comparison::open(&before, &after).unwrap();
+    let verify_breach = |comparison: &Comparison| {
+        let before = comparison.inspect_watch(ArchiveSide::Before).unwrap();
+        assert_eq!(before.rounds.len(), 1);
+        assert_eq!(before.summary.status, evidence::Status::Canceled);
+        let (host, target) = comparison
+            .hosts()
+            .iter()
+            .find_map(|host| {
+                host.breach_location(ArchiveSide::After)
+                    .map(|target| (host, target))
+            })
+            .unwrap();
+        assert!(host.breach_location(ArchiveSide::Before).is_none());
+        assert_eq!((target.round_index, target.host_index), (1, 1));
+        let after = comparison.inspect_watch(ArchiveSide::After).unwrap();
+        let original = &after.rounds[target.round_index].hosts()[target.host_index];
+        assert_eq!(original.title(), host.title());
+        assert!(original.outcome == Outcome::Exceeded);
+    };
+    verify_breach(&comparison);
     fs::write(&after, [&saved_after[..], b"\n"].concat()).unwrap();
+    assert!(
+        comparison
+            .inspect_watch(ArchiveSide::After)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("After watch changed")
+    );
     let uncommitted = dir.join("changed-input.json");
     let error = transcript::save_with(&uncommitted, false, |file| {
         comparison
@@ -823,6 +855,18 @@ fn a_watch_comparison_archive_reopens_and_extracts_both_original_watches() {
     let reopened = combine(&[archive]);
     assert!(reopened.status.success(), "{reopened:?}");
     assert_eq!(reopened.stdout, original.stdout);
+    let portable = Comparison::open_archive(&dir.join(archive)).unwrap();
+    verify_breach(&portable);
+    fs::write(dir.join(archive), format!("{original_bundle}\n")).unwrap();
+    assert!(
+        portable
+            .inspect_watch(ArchiveSide::Before)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("comparison archive changed")
+    );
+    fs::write(dir.join(archive), &original_bundle).unwrap();
     let markdown = combine(&[archive, "--format", "markdown"]);
     assert!(markdown.status.success(), "{markdown:?}");
     assert!(String::from_utf8_lossy(&markdown.stdout).contains("First breach in round 2"));

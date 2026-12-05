@@ -1072,6 +1072,8 @@ Use **Compare saved diagnostics…** to compare two watch archives. Diagnostics 
 
 Choose **Save watch comparison…** to keep both watches in one file that reopens after the source files move. Export either view as Markdown, or use the CLI to recover an original watch from the comparison archive. [Portable watch comparisons](CONTROL.md#watch-a-live-ssh-group-after-a-rollout)
 
+Choose **Inspect Before watch** or **Inspect After watch** to browse the original rounds from a comparison. A host’s breach button opens the recorded round with that host first. Back returns to the comparison with its filter restored.
+
 Use `w11term-cli save-ssh-group-health-policy` to reuse the same limits across live and offline group checks. [Group Health policies](CONTROL.md#save-and-reuse-group-health-policies)
 
 Expand **Memory** to see RAM used and swap used over the same window. RAM used is total RAM minus Linux's estimate of available memory. Each chart uses the capacity reported with that sample. Swap history appears when the host reports configured swap during the window.

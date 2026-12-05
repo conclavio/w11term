@@ -1,5 +1,6 @@
 use super::{Action, Evidence, Verdict, *};
-use std::path::Path;
+use anyhow::{Context, ensure};
+use w11term::ssh::health::{group::watch::evidence::comparison::BreachLocation, saved::Outcome};
 
 pub struct Watch {
     evidence: Evidence,
@@ -15,6 +16,26 @@ impl Watch {
             )
         });
         Self { evidence, selected }
+    }
+
+    pub(super) fn at_breach(evidence: Evidence, target: BreachLocation) -> anyhow::Result<Self> {
+        let report = evidence
+            .rounds
+            .get(target.round_index)
+            .context("The original watch is missing the breach round")?;
+        ensure!(
+            report
+                .hosts()
+                .get(target.host_index)
+                .is_some_and(|host| host.outcome == Outcome::Exceeded),
+            "The original watch is missing the host breach"
+        );
+        let mut verdict = Verdict::from_shared(Arc::clone(report));
+        verdict.show_host_first(target.host_index);
+        Ok(Self {
+            evidence,
+            selected: Some((target.round_index, verdict)),
+        })
     }
 
     pub(super) fn select(&mut self, index: usize) {
@@ -36,7 +57,7 @@ impl Watch {
 
     pub(super) fn view(
         &self,
-        path: &Path,
+        source: &str,
         visit: &Arc<()>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
@@ -72,7 +93,7 @@ impl Watch {
             }
         };
         StackPanel::new().spacing(8.0).children((
-            caption(&safe_text(&path.to_string_lossy())),
+            caption(&safe_text(source)),
             caption(&safe_text(&summary.group)),
             caption(&format!("Policy · {}", safe_text(&summary.policy))),
             caption(&format!(

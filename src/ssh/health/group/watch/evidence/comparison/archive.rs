@@ -25,12 +25,24 @@ pub enum ArchiveSide {
 }
 
 impl ArchiveSide {
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Before => "Before",
             Self::After => "After",
         }
     }
+
+    pub fn pick<T>(self, [before, after]: [T; 2]) -> T {
+        match self {
+            Self::Before => before,
+            Self::After => after,
+        }
+    }
+}
+
+pub(super) enum Originals {
+    Pair([Source; 2]),
+    Archive(Source),
 }
 
 pub(super) struct Source {
@@ -40,27 +52,33 @@ pub(super) struct Source {
 
 impl Source {
     pub(super) fn open(path: &Path) -> Result<(Evidence, Self)> {
-        let path = std::path::absolute(path)?;
-        let data = read_bounded(&path, MAX_BYTES, TOO_LARGE)?;
-        let evidence = Evidence::parse(&data)?;
-        Ok((
-            evidence,
-            Self {
-                path,
-                sha256: Sha256::digest(&data).into(),
-            },
-        ))
+        let (data, source) = Self::capture(path, MAX_BYTES, TOO_LARGE)?;
+        Ok((Evidence::parse(&data)?, source))
     }
 
-    fn copy(&self, side: ArchiveSide, mut dest: impl Write) -> Result<()> {
-        let label = side.label();
-        let data = read_bounded(&self.path, MAX_BYTES, TOO_LARGE)
-            .with_context(|| format!("Reading the {label} watch for this comparison"))?;
+    fn capture(path: &Path, max_bytes: u64, too_large: &str) -> Result<(Vec<u8>, Self)> {
+        let path = std::path::absolute(path)?;
+        let data = read_bounded(&path, max_bytes, too_large)?;
+        let source = Self {
+            path,
+            sha256: Sha256::digest(&data).into(),
+        };
+        Ok((data, source))
+    }
+
+    fn verified(&self, max_bytes: u64, too_large: &str, label: &str) -> Result<Vec<u8>> {
+        let data = read_bounded(&self.path, max_bytes, too_large)
+            .with_context(|| format!("Reading the {label} for this comparison"))?;
         let digest: [u8; 32] = Sha256::digest(&data).into();
         ensure!(
             digest == self.sha256,
-            "The {label} watch changed. Reopen the comparison before saving it."
+            "The {label} changed. Reopen the comparison."
         );
+        Ok(data)
+    }
+
+    fn copy(&self, side: ArchiveSide, mut dest: impl Write) -> Result<()> {
+        let data = self.verified(MAX_BYTES, TOO_LARGE, &format!("{} watch", side.label()))?;
         dest.write_all(&data).context("Writing the archived watch")
     }
 }
@@ -120,10 +138,9 @@ fn check_labels(labels: &[String; 2]) -> Result<()> {
 
 impl Comparison {
     pub fn write_archive(&self, output: impl Write) -> Result<()> {
-        let [before, after] = self
-            .sources
-            .as_ref()
-            .context("Open two watch files to create a comparison archive")?;
+        let Originals::Pair([before, after]) = &self.originals else {
+            anyhow::bail!("Open two watch files to create a comparison archive");
+        };
         check_labels(&self.labels)?;
         let mut output = BufWriter::new(output);
         write!(
@@ -142,11 +159,29 @@ impl Comparison {
     }
 
     pub fn open_archive(path: &Path) -> Result<Self> {
-        let data = read_bounded(path, ARCHIVE_MAX_BYTES, ARCHIVE_TOO_LARGE)?;
+        let (data, source) = Source::capture(path, ARCHIVE_MAX_BYTES, ARCHIVE_TOO_LARGE)?;
         let archive = Archive::read(&data)?;
-        Self::build(archive.labels.clone(), |side| {
-            Ok((archive.load_watch(side)?, None))
-        })
+        Self::build(
+            archive.labels.clone(),
+            |side| Ok((archive.load_watch(side)?, ())),
+            |_| Originals::Archive(source),
+        )
+    }
+
+    pub fn inspect_watch(&self, side: ArchiveSide) -> Result<Evidence> {
+        match &self.originals {
+            Originals::Pair([before, after]) => {
+                let source = side.pick([before, after]);
+                let data =
+                    source.verified(MAX_BYTES, TOO_LARGE, &format!("{} watch", side.label()))?;
+                Evidence::parse(&data)
+            }
+            Originals::Archive(source) => {
+                let data =
+                    source.verified(ARCHIVE_MAX_BYTES, ARCHIVE_TOO_LARGE, "comparison archive")?;
+                Archive::read(&data)?.load_watch(side)
+            }
+        }
     }
 
     pub fn read_archive_watch(path: &Path, side: ArchiveSide) -> Result<Box<RawValue>> {

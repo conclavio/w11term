@@ -2573,6 +2573,8 @@ w11term-cli --pid 12345 open-diagnostic --window 1 --kind group-health-watch-com
 
 Version 1 archives use kind `w11term-ssh-group-health-watch-comparison-archive`. They keep Before and After in the chosen order, carry the source file names, and preserve the embedded watch documents and exact number tokens. Each watch is still limited to 128 MiB. The archive reader validates both watches, including when extracting a single side.
 
+From either comparison view, inspect the Before or After watch to browse its original rounds. A host’s breach button opens the corresponding round and puts that host first. Back restores the comparison and its host filter. If a source file or the comparison archive changes while the comparison is open, reopen it before drilling into the new data.
+
 ### Save and reuse group Health policies
 
 Use `save-ssh-group-health-policy` to write limits to a new JSON file. Both the offline and live checks accept the same file through `--policy`. Each invocation accepts either a policy file or inline limits.

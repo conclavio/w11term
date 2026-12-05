@@ -1,5 +1,10 @@
-use super::{WatchComparison, *};
+use super::{Action as GroupAction, WatchComparison, *};
 use std::io;
+use w11term::ssh::health::group::watch::evidence::comparison::ArchiveSide;
+
+mod inspect;
+pub use inspect::Action as InspectAction;
+use inspect::Inspection;
 
 pub enum Source {
     Pair([PathBuf; 2]),
@@ -25,6 +30,7 @@ pub struct WatchPair {
     comparison: Arc<WatchComparison>,
     rows: Arc<[usize]>,
     breaches_only: bool,
+    inspection: Inspection,
 }
 
 impl WatchPair {
@@ -34,6 +40,7 @@ impl WatchPair {
             comparison: Arc::new(comparison),
             rows,
             breaches_only: false,
+            inspection: Inspection::default(),
         }
     }
 
@@ -55,6 +62,26 @@ impl WatchPair {
         self.comparison.clone()
     }
 
+    pub(super) fn inspected_watch(&mut self, visit: &Arc<()>) -> Option<&mut Watch> {
+        self.inspection.watch_mut(visit)
+    }
+
+    pub(super) fn inspect(
+        &mut self,
+        action: InspectAction,
+        visit: &Arc<()>,
+        ctx: &ComponentContext<TerminalApp>,
+    ) {
+        self.inspection.update(action, visit, &self.comparison, ctx);
+    }
+
+    pub(super) fn inspection_view(
+        &self,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<(View, Callback<()>)> {
+        self.inspection.view(&self.comparison, ctx)
+    }
+
     pub(super) fn actions(
         &self,
         visit: &Arc<()>,
@@ -71,7 +98,7 @@ impl WatchPair {
                     "\u{e72d}",
                     export_idle,
                     ctx.callback(move |_| {
-                        Message::Health(super::super::Action::GroupSaved(Action::WatchExport(
+                        Message::Health(super::super::Action::GroupSaved(GroupAction::WatchExport(
                             markdown.clone(),
                             Export::Markdown,
                         )))
@@ -83,10 +110,9 @@ impl WatchPair {
                         "\u{e74e}",
                         export_idle,
                         ctx.callback(move |_| {
-                            Message::Health(super::super::Action::GroupSaved(Action::WatchExport(
-                                archive.clone(),
-                                Export::Archive,
-                            )))
+                            Message::Health(super::super::Action::GroupSaved(
+                                GroupAction::WatchExport(archive.clone(), Export::Archive),
+                            ))
                         }),
                     )
                 } else {
@@ -114,7 +140,12 @@ impl WatchPair {
             .into_iter()
             .enumerate()
             .map(|(index, line)| KeyedView::new(index, caption(&line)));
+        let enabled = self.inspection.can_open();
+        let sender = ctx.sender();
+        let sides = [ArchiveSide::Before, ArchiveSide::After];
+        let watch_buttons = sides.map(|side| inspect::button(side, None, visit, enabled, &sender));
         let visit = visit.clone();
+        let inspect_visit = visit.clone();
         let comparison = Arc::clone(&self.comparison);
         let rows = Arc::clone(&self.rows);
         let keys = Arc::clone(&self.rows);
@@ -124,15 +155,18 @@ impl WatchPair {
             caption(&before_time),
             caption(&format!("{after} · {after_file}")),
             caption(&after_time),
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .children(watch_buttons),
             StackPanel::new().spacing(4.0).keyed_children(policy),
             CheckBox::new()
                 .automation_name("Hosts with breaches only")
                 .is_checked(self.breaches_only)
                 .on_is_checked_changed(ctx.callback(move |enabled| {
-                    Message::Health(super::super::Action::GroupSaved(Action::WatchBreachesOnly(
-                        visit.clone(),
-                        enabled,
-                    )))
+                    Message::Health(super::super::Action::GroupSaved(
+                        GroupAction::WatchBreachesOnly(visit.clone(), enabled),
+                    ))
                 }))
                 .content("Hosts with breaches only"),
             caption(&format!(
@@ -147,10 +181,33 @@ impl WatchPair {
                 move |index| {
                     let host = &comparison.hosts()[rows[index]];
                     let [before, after] = host.captions();
+                    let title = host.title();
+                    let buttons = host.breached().then(|| {
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(6.0)
+                            .children(sides.map(|side| {
+                                host.breach_location(side)
+                                    .map_or_else(View::empty, |target| {
+                                        inspect::button(
+                                            side,
+                                            Some((target, &title)),
+                                            &inspect_visit,
+                                            enabled,
+                                            &sender,
+                                        )
+                                    })
+                            }))
+                    });
                     StackPanel::new()
                         .margin(Thickness::new(0.0, 0.0, 0.0, 12.0))
                         .spacing(4.0)
-                        .children((caption(&host.title()), caption(&before), caption(&after)))
+                        .children((
+                            caption(&title),
+                            caption(&before),
+                            caption(&after),
+                            buttons.unwrap_or_else(View::empty),
+                        ))
                 },
             )),
         ))

@@ -60,6 +60,21 @@ function Click([string]$Name) {
     }
 }
 
+function Enable-WatchBreachFilter {
+    $null = Wait-Until 'enable the Health watch comparison breach filter' {
+        try {
+            $checkbox = Find-Element 'Hosts with breaches only' ([System.Windows.Automation.ControlType]::CheckBox) -Visible
+            if ($checkbox -and $checkbox.Current.IsEnabled) {
+                $toggle = $checkbox.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+                if ($toggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) { $toggle.Toggle() }
+                return $true
+            }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
+
 function Pick-HealthPolicy([string]$Action, [string]$File) {
     Click $Action
     $dialog = Wait-OwnedDialog $policyTitle
@@ -540,12 +555,12 @@ try {
 
     $wideWatch = Join-Path $State 'full-roster-watch.json'
     $wideArgs = @('watch-live-ssh-group-health') + $scope +
-        @('--baseline', $reportPath, '--max-load-increase', '100', '--samples', '2', '--interval', '1',
+        @('--baseline', $reportPath, '--max-load-increase', '0.200', '--samples', '2', '--interval', '1',
           '--timeout', '8', '--evidence-file', $wideWatch)
     $wideEvents = @(& $Cli --pid $app.Id @wideArgs | ForEach-Object { ConvertFrom-Json $_ })
-    if ($LASTEXITCODE -ne 1 -or $wideEvents[-1].outcome -cne 'inconclusive' -or
-        $wideEvents[-1].samples_completed -ne 2 -or $wideEvents[0].report.hosts.Count -ne 3) {
-        throw 'The full-roster watch failed to preserve three host results in two rounds'
+    if ($LASTEXITCODE -ne 2 -or $wideEvents[-1].outcome -cne 'exceeded' -or
+        $wideEvents[-1].samples_completed -ne 1 -or $wideEvents[0].report.hosts.Count -ne 3) {
+        throw 'The full-roster watch failed to preserve three host results and an early breach'
     }
 
     Run-Palette 'SSH host group'
@@ -826,6 +841,12 @@ try {
             ($labels -contains "Before $dot 0 passed $dot 0 exceeded $dot 0 inconclusive $dot 0 absent") -and
             (@($labels -like "*First breach in round 2*").Count -eq 1)
     }
+    Click 'Inspect Before watch'
+    $null = Wait-Until 'inspect the canceled Before watch' {
+        (Find-Element "Before watch $dot canceled-watch.json" $text) -and
+            (Find-Element 'No completed rounds' $text)
+    }
+    Click 'Back to watch comparison'
     Click 'Return to diagnostics overview'
     Click "Reopen comparison SSH group Health watches $dot canceled-watch.json $([char]0x2192) ssh-group-health-watch.json"
     $null = Wait-Until 'recent diagnostics reopens the watch pair in order' {
@@ -842,22 +863,33 @@ try {
             ($labels -contains "Different baselines $dot Different limits") -and
             (@($labels -like "Before $dot *Finished*ssh-group-health-watch.json").Count -eq 1)
     }
-    $null = Wait-Until 'toggle the Health watch comparison breach filter' {
-        try {
-            $checkbox = Find-Element 'Hosts with breaches only' ([System.Windows.Automation.ControlType]::CheckBox) -Visible
-            if ($checkbox -and $checkbox.Current.IsEnabled) {
-                ($checkbox.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)).Toggle()
-                return $true
-            }
-        } catch {
-            if (!(Test-RetiredNativeProvider $_)) { throw }
-        }
-    }
+    Enable-WatchBreachFilter
     $null = Wait-Until 'the breach filter keeps the affected host' {
         (Find-Element 'Showing 1 of 3 hosts' $text) -and
             (Find-Element "Fleet South $dot $southEndpoint" $text)
     }
 
+    Click "Inspect Before breach in round 2 for Fleet South $dot $southEndpoint"
+    $null = Wait-Until 'the breach opens the original Before watch' {
+        (Find-Element "Before watch $dot ssh-group-health-watch.json" $text) -and
+            (Find-Element "Policy result $dot Exceeded" $text)
+    }
+    Select-NativeComboItem 'Saved Health watch round' "Round 1 $dot Passed" -Close
+    $null = Wait-Until 'inspect an earlier round of the Before watch' {
+        Find-Element "Policy result $dot Passed" $text
+    }
+    Click 'Back to watch comparison'
+    $null = Wait-Until 'the comparison restores its breach filter after inspecting Before' {
+        Find-Element 'Showing 1 of 3 hosts' $text
+    }
+    Click "Inspect After breach in round 1 for Fleet South $dot $southEndpoint"
+    $null = Wait-Until 'the After breach puts South above the first roster host' {
+        $target = Find-Element "Fleet South $dot $southEndpoint" $text -Visible
+        $west = Find-Element "Fleet West $dot $($cliWest.endpoint)" $text -Visible
+        (Find-Element "After watch $dot full-roster-watch.json" $text) -and
+            $target -and $west -and ($target.Current.BoundingRectangle.Top -lt $west.Current.BoundingRectangle.Top)
+    }
+    Click 'Back to watch comparison'
     $comparisonArchive = Join-Path $State 'ssh-group-health-watch-comparison.json'
     Click "Save watch comparison$ellipsis"
     $dialog = Wait-OwnedDialog 'Save SSH group Health watch comparison'
@@ -883,6 +915,13 @@ try {
     if ($archiveReceipt.kind -cne 'group-health-watch-comparison' -or !$archiveReceipt.comparison) {
         throw 'The control pipe failed to open a standalone watch comparison archive'
     }
+    Enable-WatchBreachFilter
+    Click "Inspect After breach in round 1 for Fleet South $dot $southEndpoint"
+    $null = Wait-Until 'inspect the archived original after both watch files move' {
+        (Find-Element "After watch $dot full-roster-watch.json" $text) -and
+            (Find-Element "Policy result $dot Exceeded" $text)
+    }
+    Click 'Back to watch comparison'
     $comparisonMarkdown = Join-Path $State 'ssh-group-health-watch-comparison.md'
     Click "Export comparison as Markdown$ellipsis"
     $dialog = Wait-OwnedDialog 'Export SSH group Health watch comparison as Markdown'
