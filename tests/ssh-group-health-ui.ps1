@@ -857,6 +857,41 @@ try {
         (Find-Element 'Showing 1 of 3 hosts' $text) -and
             (Find-Element "Fleet South $dot $southEndpoint" $text)
     }
+
+    $comparisonArchive = Join-Path $State 'ssh-group-health-watch-comparison.json'
+    Click "Save watch comparison$ellipsis"
+    $dialog = Wait-OwnedDialog 'Save SSH group Health watch comparison'
+    $null = Wait-Until 'save the self-contained watch comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-HealthSave 'SSH group Health watch comparison archive' $comparisonArchive
+    [IO.File]::Move($watchArchive, (Join-Path $State 'moved-watch.json'))
+    [IO.File]::Move($wideWatch, (Join-Path $State 'moved-full-roster-watch.json'))
+    Click 'Return to diagnostics overview'
+    Click "Open saved diagnostic$ellipsis"
+    $dialog = Wait-OwnedDialog 'Open saved diagnostic'
+    Enter-OpenDialogPath $dialog $comparisonArchive
+    $null = Wait-Until 'open the comparison archive from Diagnostics' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the archive restores both original watches and all host rows' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'SSH group Health watch comparison') -and
+            ($labels -contains $comparisonArchive) -and
+            ($labels -contains 'Showing 3 of 3 hosts') -and
+            (@($labels -like "Before $dot *Finished*ssh-group-health-watch.json").Count -eq 1) -and
+            (@($labels -like "After $dot *full-roster-watch.json").Count -eq 1)
+    }
+    $archiveReceipt = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)",
+        '--kind', 'group-health-watch-comparison', '--file', $comparisonArchive)
+    if ($archiveReceipt.kind -cne 'group-health-watch-comparison' -or !$archiveReceipt.comparison) {
+        throw 'The control pipe failed to open a standalone watch comparison archive'
+    }
+    $comparisonMarkdown = Join-Path $State 'ssh-group-health-watch-comparison.md'
+    Click "Export comparison as Markdown$ellipsis"
+    $dialog = Wait-OwnedDialog 'Export SSH group Health watch comparison as Markdown'
+    $null = Wait-Until 'export Markdown from the archived pair' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-HealthSave 'SSH group Health watch comparison Markdown' $comparisonMarkdown
+    $markdownText = [IO.File]::ReadAllText($comparisonMarkdown)
+    if (!$markdownText.Contains('First breach in round 2') -or !$markdownText.Contains('Different baselines')) {
+        throw 'Markdown from the archived pair did not retain the breach and baseline provenance'
+    }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)`nWest Health trace: $((Get-Content -LiteralPath $trace) -join ' | ')`nSouth Health trace: $((Get-Content -LiteralPath $southTrace) -join ' | ')`nUI: $((Get-NativeTextLabels) -join ' | ')"
 } finally {

@@ -1,4 +1,25 @@
 use super::{WatchComparison, *};
+use std::io;
+
+pub enum Source {
+    Pair([PathBuf; 2]),
+    Archive(PathBuf),
+}
+
+impl Source {
+    pub(super) fn open(&self) -> anyhow::Result<WatchComparison> {
+        match self {
+            Self::Pair([before, after]) => WatchComparison::open(before, after),
+            Self::Archive(file) => WatchComparison::open_archive(file),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Export {
+    Archive,
+    Markdown,
+}
 
 pub struct WatchPair {
     comparison: Arc<WatchComparison>,
@@ -30,22 +51,63 @@ impl WatchPair {
             .collect();
     }
 
+    pub(super) fn comparison(&self) -> Arc<WatchComparison> {
+        self.comparison.clone()
+    }
+
+    pub(super) fn actions(
+        &self,
+        visit: &Arc<()>,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let archive = visit.clone();
+        let markdown = visit.clone();
+        StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .children((
+                super::super::saved::comparison_button(
+                    "Export comparison as Markdown…",
+                    "\u{e72d}",
+                    export_idle,
+                    ctx.callback(move |_| {
+                        Message::Health(super::super::Action::GroupSaved(Action::WatchExport(
+                            markdown.clone(),
+                            Export::Markdown,
+                        )))
+                    }),
+                ),
+                if self.comparison.can_save_archive() {
+                    super::super::saved::comparison_button(
+                        "Save watch comparison…",
+                        "\u{e74e}",
+                        export_idle,
+                        ctx.callback(move |_| {
+                            Message::Health(super::super::Action::GroupSaved(Action::WatchExport(
+                                archive.clone(),
+                                Export::Archive,
+                            )))
+                        }),
+                    )
+                } else {
+                    View::empty()
+                },
+            ))
+    }
+
     pub(super) fn view(
         &self,
-        paths: &[PathBuf; 2],
+        source: &Source,
         visit: &Arc<()>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let [before, after] = self.comparison.captions();
         let [before_time, after_time] = self.comparison.timing_captions();
-        let [before_file, after_file] = paths.each_ref().map(|path| {
-            safe_text(
-                &path
-                    .file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy(),
-            )
-        });
+        let [before_file, after_file] = self.comparison.source_labels().map(safe_text);
+        let archive = match source {
+            Source::Pair(_) => View::empty(),
+            Source::Archive(path) => caption(&safe_text(&path.to_string_lossy())).into(),
+        };
         let policy = self
             .comparison
             .policy_captions()
@@ -57,6 +119,7 @@ impl WatchPair {
         let rows = Arc::clone(&self.rows);
         let keys = Arc::clone(&self.rows);
         StackPanel::new().spacing(8.0).children((
+            archive,
             caption(&format!("{before} · {before_file}")),
             caption(&before_time),
             caption(&format!("{after} · {after_file}")),
@@ -92,4 +155,27 @@ impl WatchPair {
             )),
         ))
     }
+}
+
+pub(super) fn export(
+    comparison: Arc<WatchComparison>,
+    format: Export,
+    app: &mut TerminalApp,
+    ctx: &ComponentContext<TerminalApp>,
+) {
+    let subject = match format {
+        Export::Archive if comparison.can_save_archive() => {
+            text_export::Subject::SshGroupHealthWatchComparisonArchive
+        }
+        Export::Archive => return,
+        Export::Markdown => text_export::Subject::SshGroupHealthWatchComparisonMarkdown,
+    };
+    app.begin_text_export(
+        subject,
+        move |file| match format {
+            Export::Archive => comparison.write_archive(file).map_err(io::Error::other),
+            Export::Markdown => comparison.write_markdown(file),
+        },
+        ctx,
+    );
 }

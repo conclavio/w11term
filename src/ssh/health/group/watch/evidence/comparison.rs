@@ -17,6 +17,11 @@ use std::{
     path::Path,
 };
 
+mod archive;
+pub use archive::ArchiveSide;
+use archive::Source;
+pub(in crate::ssh::health) use archive::{ARCHIVE_KIND, ARCHIVE_MAX_BYTES};
+
 #[derive(Serialize)]
 pub struct Comparison {
     kind: &'static str,
@@ -26,6 +31,10 @@ pub struct Comparison {
     baseline_match: bool,
     limits_match: bool,
     hosts: Vec<Host>,
+    #[serde(skip)]
+    labels: [String; 2],
+    #[serde(skip)]
+    sources: Option<[Source; 2]>,
 }
 
 #[derive(Serialize)]
@@ -60,9 +69,33 @@ struct Breach {
 
 impl Comparison {
     pub fn open(before: &Path, after: &Path) -> Result<Self> {
+        let labels = [before, after].map(|path| {
+            path.file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned()
+        });
+        Self::build(labels, |side| {
+            let path = match side {
+                ArchiveSide::Before => before,
+                ArchiveSide::After => after,
+            };
+            let (evidence, source) = Source::open(path)?;
+            Ok((evidence, Some(source)))
+        })
+    }
+
+    fn build(
+        labels: [String; 2],
+        mut read: impl FnMut(ArchiveSide) -> Result<(Evidence, Option<Source>)>,
+    ) -> Result<Self> {
         let mut hosts = BTreeMap::new();
-        let before = collect(before, "Before", &mut hosts, |host| &mut host.before)?;
-        let after = collect(after, "After", &mut hosts, |host| &mut host.after)?;
+        let (before, before_source) =
+            read(ArchiveSide::Before).context("Loading the Before Health watch")?;
+        let before = collect(before, &mut hosts, |host| &mut host.before)?;
+        let (after, after_source) =
+            read(ArchiveSide::After).context("Loading the After Health watch")?;
+        let after = collect(after, &mut hosts, |host| &mut host.after)?;
         let baseline_match = before.watch.baseline_sha256 == after.watch.baseline_sha256
             && before.watch.baseline.same_source(&after.watch.baseline);
         let limits_match = before.watch.limits == after.watch.limits;
@@ -82,7 +115,19 @@ impl Comparison {
             baseline_match,
             limits_match,
             hosts,
+            labels,
+            sources: before_source
+                .zip(after_source)
+                .map(|(before, after)| [before, after]),
         })
+    }
+
+    pub fn source_labels(&self) -> [&str; 2] {
+        self.labels.each_ref().map(String::as_str)
+    }
+
+    pub fn can_save_archive(&self) -> bool {
+        self.sources.is_some()
     }
 
     pub fn hosts(&self) -> &[Host] {
@@ -185,13 +230,10 @@ impl Comparison {
 }
 
 fn collect(
-    path: &Path,
-    label: &str,
+    evidence: Evidence,
     hosts: &mut BTreeMap<Endpoint, Host>,
     side: impl Fn(&mut Host) -> &mut Coverage,
 ) -> Result<Scope> {
-    let evidence =
-        Evidence::load(path).with_context(|| format!("Loading the {label} Health watch"))?;
     let samples_completed = evidence.rounds.len();
     for (index, round) in evidence.rounds.into_iter().enumerate() {
         for checked_host in round.hosts() {

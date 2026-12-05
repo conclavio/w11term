@@ -281,12 +281,15 @@ pub fn artifact_kind(path: &Path) -> Option<Kind> {
     use super::group::watch::evidence;
     let data = read_bounded(
         path,
-        history::ARCHIVE_FILE_LIMIT.max(CHECK_MAX_BYTES),
+        evidence::comparison::ARCHIVE_MAX_BYTES,
         "Saved SSH Health diagnostic is too large",
     )
     .ok()?;
     let size = data.len() as u64;
     let marker = serde_json::from_slice::<Marker>(&data).ok()?;
+    if marker.kind.as_deref() == Some(evidence::comparison::ARCHIVE_KIND) {
+        return Some(Kind::GroupHealthWatchComparison);
+    }
     if marker.kind.as_deref() == Some(CHECK_KIND) {
         return (size <= CHECK_MAX_BYTES).then_some(Kind::GroupHealthCheck);
     }

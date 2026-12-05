@@ -2561,6 +2561,18 @@ w11term-cli --pid 12345 open-diagnostic --window 1 --kind group-health-watch --f
 
 The comparison matches SSH endpoints by account, host, and port. It counts passed, exceeded, inconclusive, and absent host results across each watch's completed rounds. An absent round has no check row for that endpoint. A zero-round watch records no observations. Each side includes the first breach's round number, completion time, and original checks if a breach was observed. JSON keeps the recorded timestamp offset. Diagnostics and Markdown display the client machine's local time. The comparison reports whether the baseline SHA-256 and policy limits match, and shows each watch's results under its own limits. A valid comparison exits 0 even when a watch recorded a breach.
 
+Choose **Save watch comparison…** to keep both original watches in one archive. Saving checks that the original files still match the comparison you opened. After saving, **Open saved diagnostic…** reopens the archive independently of the original files. **Export comparison as Markdown…** is available for both the original pair and the reopened archive.
+
+```powershell
+w11term-cli compare-ssh-group-health-watches .\before-watch.json .\after-watch.json --format archive --output-file .\watch-comparison.json
+w11term-cli compare-ssh-group-health-watches .\watch-comparison.json --format markdown
+w11term-cli extract-ssh-group-health-watch .\watch-comparison.json --side after --output-file .\after-watch.json
+w11term --open-group-health-watch-comparison .\watch-comparison.json
+w11term-cli --pid 12345 open-diagnostic --window 1 --kind group-health-watch-comparison --file .\watch-comparison.json
+```
+
+Version 1 archives use kind `w11term-ssh-group-health-watch-comparison-archive`. They keep Before and After in the chosen order, carry the source file names, and preserve the embedded watch documents and exact number tokens. Each watch is still limited to 128 MiB. The archive reader validates both watches, including when extracting a single side.
+
 ### Save and reuse group Health policies
 
 Use `save-ssh-group-health-policy` to write limits to a new JSON file. Both the offline and live checks accept the same file through `--policy`. Each invocation accepts either a policy file or inline limits.

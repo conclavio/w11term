@@ -726,6 +726,130 @@ fn compares_watch_breaches_and_counts_unobserved_rounds_separately() {
 }
 
 #[test]
+fn a_watch_comparison_archive_reopens_and_extracts_both_original_watches() {
+    use w11term::{
+        diagnostic_history::Kind,
+        ssh::health::{group::watch::evidence::comparison::Comparison, saved::artifact_kind},
+        transcript,
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let report = |used| {
+        let mut host = group_host("ops@edge:22", "Edge", used, 0.2);
+        host["reading"]["memory_total_bytes"] = json!(u64::MAX);
+        GroupReport::from_document(group_report(&[host])).unwrap()
+    };
+    let baseline = report(0);
+    let passed = GroupComparison::new(&baseline, &baseline).unwrap();
+    let exceeded = GroupComparison::new(&baseline, &report(u64::MAX)).unwrap();
+    let write_watch = |name, status, rounds: &[(&GroupComparison, Outcome)]| {
+        evidence::write(
+            evidence::Plan {
+                group: "Fleet",
+                policy: "RAM policy",
+                baseline: &baseline,
+                limits: GroupLimits {
+                    memory_used_increase_bytes: Some(1),
+                    ..GroupLimits::default()
+                },
+                schedule: Schedule::new(4, 5).unwrap(),
+                timeout_seconds: 30,
+                captured_at: Local::now().fixed_offset(),
+            },
+            status,
+            None,
+            rounds,
+            fs::File::create(dir.join(name)).unwrap(),
+        )
+        .unwrap();
+    };
+    let before_name = "before watch.json";
+    let after_name = "after watch.json";
+    write_watch(
+        before_name,
+        evidence::Status::Canceled,
+        &[(&passed, Outcome::Passed)],
+    );
+    write_watch(
+        after_name,
+        evidence::Status::Finished,
+        &[(&passed, Outcome::Passed), (&exceeded, Outcome::Exceeded)],
+    );
+    let before = dir.join(before_name);
+    let after = dir.join(after_name);
+    let saved_after = fs::read(&after).unwrap();
+    let comparison = Comparison::open(&before, &after).unwrap();
+    fs::write(&after, [&saved_after[..], b"\n"].concat()).unwrap();
+    let uncommitted = dir.join("changed-input.json");
+    let error = transcript::save_with(&uncommitted, false, |file| {
+        comparison
+            .write_archive(file)
+            .map_err(std::io::Error::other)
+    })
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("After watch changed"));
+    assert!(!uncommitted.exists());
+    fs::write(&after, &saved_after).unwrap();
+    let combine = |args: &[&str]| run(dir, "compare-ssh-group-health-watches", args);
+    let original = combine(&[before_name, after_name]);
+    assert!(original.status.success(), "{original:?}");
+    let archive = "archive.json";
+    let bundle_args = [
+        before_name,
+        after_name,
+        "--format",
+        "archive",
+        "--output-file",
+        archive,
+    ];
+    let output = combine(&bundle_args);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        artifact_kind(&dir.join(archive)),
+        Some(Kind::GroupHealthWatchComparison)
+    );
+    let original_bundle = fs::read_to_string(dir.join(archive)).unwrap();
+    let output = combine(&bundle_args);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(dir.join(archive)).unwrap(),
+        original_bundle
+    );
+
+    let saved_before = fs::read(&before).unwrap();
+    fs::remove_file(&before).unwrap();
+    fs::remove_file(&after).unwrap();
+    let reopened = combine(&[archive]);
+    assert!(reopened.status.success(), "{reopened:?}");
+    assert_eq!(reopened.stdout, original.stdout);
+    let markdown = combine(&[archive, "--format", "markdown"]);
+    assert!(markdown.status.success(), "{markdown:?}");
+    assert!(String::from_utf8_lossy(&markdown.stdout).contains("First breach in round 2"));
+
+    let extract = |file, side| {
+        run(
+            dir,
+            "extract-ssh-group-health-watch",
+            &[file, "--side", side],
+        )
+    };
+    for (side, original) in [("before", saved_before), ("after", saved_after)] {
+        let extracted = extract(archive, side);
+        assert!(extracted.status.success(), "{extracted:?}");
+        assert_eq!(extracted.stdout, original);
+    }
+    assert!(original_bundle.contains("18446744073709551615"));
+    let mut tampered = original_bundle;
+    let digest = "\"baseline_sha256\": \"";
+    let index = tampered.rfind(digest).unwrap() + digest.len();
+    tampered.insert(index, '1');
+    fs::write(dir.join("tampered.json"), tampered).unwrap();
+    assert!(!combine(&["tampered.json"]).status.success());
+    assert!(!extract("tampered.json", "before").status.success());
+}
+
+#[test]
 fn offline_group_health_check_uses_inclusive_limits_and_ignores_decreases() {
     let directory = tempfile::tempdir().unwrap();
     let dir = directory.path();
