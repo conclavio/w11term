@@ -11,6 +11,7 @@ use tokio::{
 
 pub mod comparison;
 pub mod report;
+pub mod rollout_setup;
 pub mod watch;
 
 const MAX_CONCURRENT_HOSTS: usize = 4;

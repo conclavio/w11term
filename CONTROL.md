@@ -2524,6 +2524,8 @@ Use **Save Health report…** to keep the readings for scripts or a later app se
 
 **Choose rollout policy…** keeps the selected file's validated limits with the current baseline. Each fresh check against that baseline applies the retained limits automatically. **Watch Health…** uses the comparison's applied policy. **Change rollout policy…** and **Clear rollout policy** control what future checks use. A replacement baseline starts with its own policy choice.
 
+With a policy selected, choose **Rollout baseline → Save rollout setup…** to save both inputs in one JSON file. **Restore rollout baseline…** accepts this file and applies its limits to the first fresh comparison. The `w11term-ssh-group-health-rollout-setup` version 1 document contains the ordinary group Health report in `baseline` and the display `name` and exact `limits` in `policy`. It embeds the readings and limits so reopening it does not require either source file.
+
 In a live group's Health comparison, apply a policy and choose **Watch Health…**. Set the sample count and interval and choose **Start watch**. The watch uses the loaded baseline and policy, and each round has a 30-second deadline. Switching tabs leaves it running. Choose a completed round to inspect and save its report. **Cancel watch** or **Back to Health comparison** stops collection. Completed rounds remain available when you reopen the watch from the same comparison.
 
 A native watch posts one **Attention inbox** entry if it exceeds a limit or ends inconclusively. Open it to review the breached round, the first incomplete round, or the error that stopped collection. The inbox keeps the alert summary when its watch is replaced or closed.

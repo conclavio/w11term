@@ -28,6 +28,8 @@ $reportPath = Join-Path $State 'ssh-group-health.json'
 $compareReport = "Compare with baseline$ellipsis"
 $rolloutCheck = "Check against rollout baseline$ellipsis"
 $restoreRollout = "Restore rollout baseline$ellipsis"
+$restoreRolloutTitle = 'Restore SSH group Health rollout baseline'
+$saveRolloutTitle = 'Save SSH group Health rollout setup'
 $baselineTitle = 'Choose baseline SSH group Health report'
 $policyTitle = 'Open SSH group Health policy'
 $savePolicyCheck = "Save check report$ellipsis"
@@ -289,6 +291,20 @@ try {
     $null = Wait-Until 'retain the chosen policy with the rollout baseline' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'show the retained rollout policy' { Find-Element $rolloutPolicyLabel $text }
     [IO.File]::Move($rolloutPolicy, (Join-Path $State 'moved-rollout-policy.json'))
+    $setupPath = Join-Path $State 'ssh-group-health-rollout-setup.json'
+    Invoke-NativeMenuAction 'Rollout baseline actions' "Save rollout setup$ellipsis"
+    $dialog = Wait-OwnedDialog $saveRolloutTitle
+    $null = Wait-Until 'save the retained rollout readings and policy' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-HealthSave 'SSH group Health rollout setup' $setupPath
+    $setupText = [IO.File]::ReadAllText($setupPath)
+    $setup = $setupText | ConvertFrom-Json
+    if ($setup.kind -cne 'w11term-ssh-group-health-rollout-setup' -or $setup.schema_version -ne 1 -or
+        $setup.baseline.completed_at -cne $report.completed_at -or
+        ($setup.baseline.hosts.endpoint -join ',') -cne ($report.hosts.endpoint -join ',') -or
+        $setup.policy.name -cne 'retained-rollout-policy.json' -or
+        $setup.policy.limits.load_increase_thousandths -ne 100) {
+        throw "The saved setup lost the retained report or policy. $setupText"
+    }
     $invalidRolloutPolicy = Join-Path $State 'invalid-rollout-policy.json'
     [IO.File]::WriteAllText($invalidRolloutPolicy, '{}')
     Invoke-NativeMenuAction 'Rollout baseline actions' "Change rollout policy$ellipsis"
@@ -636,38 +652,64 @@ try {
     $westBeforeRestore = [IO.File]::ReadAllText($trace)
     $southBeforeRestore = [IO.File]::ReadAllText($southTrace)
     Invoke-NativeMenuAction 'Roster actions' $restoreRollout
-    $dialog = Wait-OwnedDialog $baselineTitle
+    $dialog = Wait-OwnedDialog $restoreRolloutTitle
     Enter-OpenDialogPath $dialog $savedRolloutPath
     $null = Wait-Until 'open the previous rollout baseline' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'show the restored baseline on the roster' { Find-Element $restoredLabel $text }
     [IO.File]::Delete($savedRolloutPath)
 
     Invoke-NativeMenuAction 'Roster actions' $restoreRollout
-    $dialog = Wait-OwnedDialog $baselineTitle
+    $dialog = Wait-OwnedDialog $restoreRolloutTitle
     $null = Wait-Until 'cancel switching to a different rollout baseline' { [FixtureDialog]::ClickButton($dialog, 2) }
     $null = Wait-Until 'cancel keeps the restored baseline' {
-        !(Find-OwnedDialog $baselineTitle) -and
+        !(Find-OwnedDialog $restoreRolloutTitle) -and
             !(Find-Element "Opening rollout baseline$ellipsis" $text) -and
             (Find-Element $restoredLabel $text)
     }
     Invoke-NativeMenuAction 'Roster actions' $restoreRollout
-    $dialog = Wait-OwnedDialog $baselineTitle
+    $dialog = Wait-OwnedDialog $restoreRolloutTitle
     Enter-OpenDialogPath $dialog $baselinePath
     $null = Wait-Until 'try a baseline with a different SSH address' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'reject the mismatched baseline and keep the restored one' {
         (Find-Element $restoredLabel $text) -and
             (Find-Element 'Could not restore rollout baseline. The saved baseline and the checked, shown hosts must have the same SSH addresses' $text)
     }
+    $badSetup = $setupText | ConvertFrom-Json
+    $badSetup.policy.limits = @{}
+    $badSetupPath = Join-Path $State 'invalid-rollout-setup.json'
+    [IO.File]::WriteAllText($badSetupPath, ($badSetup | ConvertTo-Json -Depth 12))
+    Invoke-NativeMenuAction 'Roster actions' $restoreRollout
+    $dialog = Wait-OwnedDialog $restoreRolloutTitle
+    Enter-OpenDialogPath $dialog $badSetupPath
+    $null = Wait-Until 'try a setup with invalid limits' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'reject invalid setup limits without replacing the earlier report' {
+        (Find-Element $restoredLabel $text) -and !(Find-Element $rolloutPolicyLabel $text) -and
+            (@(Get-NativeTextLabels) -like 'Could not restore rollout baseline.*Specify at least one SSH group Health limit*')
+    }
+
+    # A setup carried from an earlier app session has different pane IDs and labels.
+    $setup.baseline = $savedRollout
+    [IO.File]::WriteAllText($setupPath, ($setup | ConvertTo-Json -Depth 12))
+    Invoke-NativeMenuAction 'Roster actions' $restoreRollout
+    $dialog = Wait-OwnedDialog $restoreRolloutTitle
+    Enter-OpenDialogPath $dialog $setupPath
+    $null = Wait-Until 'open the portable rollout setup' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'show the setup readings and policy before collecting fresh data' {
+        (Find-Element $restoredLabel $text) -and (Find-Element $rolloutPolicyLabel $text)
+    }
+    [IO.File]::Delete($setupPath)
     if ([IO.File]::ReadAllText($trace) -cne $westBeforeRestore -or
         [IO.File]::ReadAllText($southTrace) -cne $southBeforeRestore) {
         throw 'Restoring a rollout baseline started an SSH Health probe'
     }
 
     Invoke-NativeMenuAction 'Roster actions' $rolloutCheck
-    $null = Wait-Until 'compare fresh readings with the restored report from different pane IDs' {
+    $null = Wait-Until 'the first restored check applies the setup policy to readings from new pane IDs' {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains "Baseline $dot Saved before rollout $dot $baselineTime") -and
-            ($labels -contains "CPU unavailable $dot RAM 0 B used $dot 1 min load +0.75")
+            ($labels -contains "CPU unavailable $dot RAM 0 B used $dot 1 min load +0.75") -and
+            ($labels -contains "retained-rollout-policy.json $dot Exceeded") -and
+            ($labels -like '*1 min load 0.750, limit 0.100 (Exceeded)*')
     }
     Click 'Back to Health report'
     Invoke-NativeMenuAction 'Rollout baseline actions' 'Clear rollout baseline'

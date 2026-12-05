@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::health::group_comparison::{self as comparison, PolicyDefinition};
+use crate::app::health::group_comparison as comparison;
 use anyhow::{Context, Result};
 use chrono::{DateTime, FixedOffset, Local};
 use std::sync::Arc;
@@ -10,6 +10,7 @@ use w11term::{
         group::{
             self,
             report::{self, Sort as Order},
+            rollout_setup::{self, NamedPolicy},
         },
     },
 };
@@ -83,7 +84,8 @@ pub enum Action {
     CheckRollout(u64, RolloutOrigin),
     ChooseRolloutPolicy(u64, u64),
     ClearRolloutPolicy(u64, u64),
-    RolloutPolicyLoaded(u64, Arc<()>, Result<Option<PolicyDefinition>, String>),
+    RolloutPolicyLoaded(u64, Arc<()>, Result<Option<NamedPolicy>, String>),
+    SaveRolloutSetup(u64, u64),
     BaselineLoaded(u64, Result<Option<Box<comparison::Page>>, String>),
     Finished(u64, Result<group::Results, String>),
 }
@@ -266,6 +268,10 @@ impl State {
 
     pub(super) fn roster_rollout_status(&self) -> View {
         let caption = self.rollout_baseline.as_ref().map(RolloutBaseline::caption);
+        let policy = self
+            .rollout_baseline
+            .as_ref()
+            .and_then(RolloutBaseline::policy_caption);
         let restore_status = if self.rollout_restore_pending() {
             Some("Opening rollout baseline…")
         } else {
@@ -282,9 +288,11 @@ impl State {
                     .into()
             })
         };
-        StackPanel::new()
-            .spacing(3.0)
-            .children((status_text(caption.as_deref()), status_text(restore_status)))
+        StackPanel::new().spacing(3.0).children((
+            status_text(caption.as_deref()),
+            status_text(policy.as_deref()),
+            status_text(restore_status),
+        ))
     }
 
     pub(super) fn rollout_check_revision(&self) -> Option<u64> {
@@ -453,6 +461,7 @@ impl State {
                             revision,
                             check.idle(),
                             can_use_report,
+                            export_busy,
                             self.rollout_baseline.as_ref(),
                             ctx,
                         ),
@@ -548,6 +557,9 @@ impl TerminalApp {
             }
             Action::ChooseRolloutPolicy(revision, baseline) => {
                 self.choose_rollout_policy(id, revision, baseline, ctx)
+            }
+            Action::SaveRolloutSetup(revision, baseline) => {
+                self.save_rollout_setup(id, revision, baseline, ctx)
             }
             Action::ClearRolloutPolicy(revision, baseline) => {
                 if let Some(baseline) = self.rollout_baseline_from_report(id, revision, baseline) {
@@ -760,16 +772,18 @@ impl TerminalApp {
                     if scope.is_cancelled() {
                         return Ok(None);
                     }
-                    let Some(selected) =
-                        file_picker::pick(owner, file_picker::Purpose::OpenSshGroupHealth)?
+                    let Some(selected) = file_picker::pick(
+                        owner,
+                        file_picker::Purpose::RestoreSshGroupHealthRollout,
+                    )?
                     else {
                         return Ok(None);
                     };
                     if scope.is_cancelled() {
                         return Ok(None);
                     }
-                    let report = report::Report::load(&selected.path)?;
-                    let baseline = RolloutBaseline::restore(revision, report, roster)?;
+                    let (report, policy) = rollout_setup::load(&selected.path)?;
+                    let baseline = RolloutBaseline::restore(revision, report, roster, policy)?;
                     Ok(Some(Box::new(baseline)))
                 };
                 message(
@@ -888,7 +902,7 @@ impl TerminalApp {
                     if scope.is_cancelled() {
                         return Ok(None);
                     }
-                    Ok(Some(PolicyDefinition::load(&selected.path)?))
+                    Ok(Some(NamedPolicy::load(&selected.path)?))
                 };
                 message(
                     id,
@@ -900,6 +914,29 @@ impl TerminalApp {
                 )
             },
             rejected,
+        );
+    }
+
+    fn save_rollout_setup(
+        &mut self,
+        id: TabId,
+        revision: u64,
+        baseline: u64,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(rollout::ComparisonInput {
+            report,
+            policy: Some(policy),
+        }) = self
+            .rollout_baseline_from_report(id, revision, baseline)
+            .and_then(|baseline| baseline.comparison_input())
+        else {
+            return;
+        };
+        self.begin_text_export(
+            text_export::Subject::SshGroupHealthRolloutSetup,
+            move |file| rollout_setup::write(&report, policy, file),
+            ctx,
         );
     }
 

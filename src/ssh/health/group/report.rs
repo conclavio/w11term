@@ -110,16 +110,7 @@ impl Report {
         &self,
         addresses: impl IntoIterator<Item = &'a str>,
     ) -> Result<usize> {
-        let mut saved = BTreeSet::new();
-        for host in &self.hosts {
-            let endpoint = host
-                .key()
-                .context("The saved baseline has an invalid SSH address")?;
-            ensure!(
-                saved.insert(endpoint),
-                "The saved baseline lists the same SSH address more than once"
-            );
-        }
+        let saved = self.rollout_endpoints()?;
         let mut selected = BTreeSet::new();
         for address in addresses {
             let endpoint = Endpoint::from_display(address)
@@ -140,6 +131,20 @@ impl Report {
             .count())
     }
 
+    pub(super) fn rollout_endpoints(&self) -> Result<BTreeSet<Endpoint>> {
+        let mut endpoints = BTreeSet::new();
+        for host in &self.hosts {
+            let endpoint = host
+                .key()
+                .context("The saved baseline has an invalid SSH address")?;
+            ensure!(
+                endpoints.insert(endpoint),
+                "The saved baseline lists the same SSH address more than once"
+            );
+        }
+        Ok(endpoints)
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         Self::parse(&read_bounded(
             path,
@@ -151,16 +156,18 @@ impl Report {
     pub(super) fn parse(bytes: &[u8]) -> Result<Self> {
         let report: Self =
             serde_json::from_slice(bytes).context("Invalid SSH group Health report")?;
-        report.validate()
+        report.validate()?;
+        Ok(report)
     }
 
     pub fn from_document(document: serde_json::Value) -> Result<Self> {
         let report: Self =
             serde_json::from_value(document).context("Invalid SSH group Health report")?;
-        report.validate()
+        report.validate()?;
+        Ok(report)
     }
 
-    fn validate(self) -> Result<Self> {
+    pub(super) fn validate(&self) -> Result<()> {
         ensure!(
             self.kind == KIND && self.schema_version == VERSION && !self.hosts.is_empty(),
             "Expected a version 1 SSH group Health report with at least one host"
@@ -172,7 +179,7 @@ impl Report {
             host.validate()
                 .with_context(|| format!("Invalid host {}", host.endpoint))?;
         }
-        Ok(self)
+        Ok(())
     }
 }
 
