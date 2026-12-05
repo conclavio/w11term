@@ -281,6 +281,7 @@ try {
     Invoke-NativeMenuAction 'Rollout baseline actions' "Choose rollout policy$ellipsis"
     $dialog = Wait-OwnedDialog $policyTitle
     $null = Wait-Until 'cancel choosing a rollout policy' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'the canceled rollout policy picker closes' { !(Find-OwnedDialog $policyTitle) }
     Invoke-NativeMenuAction 'Rollout baseline actions' "Choose rollout policy$ellipsis"
     $dialog = Wait-OwnedDialog $policyTitle
     Enter-OpenDialogPath $dialog $rolloutPolicy

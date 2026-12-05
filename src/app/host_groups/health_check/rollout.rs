@@ -123,14 +123,16 @@ pub(super) fn toolbar(
     if baseline.is_none() && !can_use_report {
         return View::empty();
     }
+    let policy_loading = baseline.is_some_and(Baseline::policy_loading);
     let scope = Scope {
         id,
         revision,
         baseline: baseline.map(|baseline| baseline.revision),
-        idle: idle && baseline.is_none_or(|baseline| !baseline.policy_loading()),
+        idle: idle && !policy_loading,
+        policy_loading,
         has_policy: baseline.is_some_and(|baseline| baseline.policy.is_some()),
         can_capture: can_use_report
-            && baseline.is_none_or(|baseline| !baseline.policy_loading())
+            && !policy_loading
             && baseline.is_none_or(|baseline| baseline.revision != revision),
     };
     Grid::new()
@@ -172,6 +174,7 @@ struct Scope {
     revision: u64,
     baseline: Option<u64>,
     idle: bool,
+    policy_loading: bool,
     can_capture: bool,
     has_policy: bool,
 }
@@ -247,6 +250,7 @@ impl Component for RolloutMenu {
         }
         Button::new()
             .automation_name("Rollout baseline actions")
+            .is_enabled(!scope.policy_loading)
             .content("Rollout baseline")
             .menu(Menu::new(
                 items,
