@@ -2532,7 +2532,7 @@ w11term-cli --pid 12345 open-diagnostic --window 1 --kind group-health-watch --f
 Version 1 evidence uses kind `w11term-ssh-group-health-watch`. The `watch` object records the captured state, and `rounds` contains the individual check reports in sampling order. Diagnostics checks that the rounds agree with the archived baseline digest, limits, and aggregate verdict. The evidence file is limited to 128 MiB.
 
 ```powershell
-w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --baseline .\before.json --policy .\rollout-policy.json --samples 12 --interval 5 --output-directory .\rollout-health
+w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --baseline .\before.json --policy .\rollout-policy.json --samples 12 --interval 5 --output-directory .\rollout-health --evidence-file .\rollout-health\watch.json
 ```
 
 The watch starts immediately and takes 2 to 60 snapshots against the same baseline and limits. `--interval` waits 1 to 60 seconds after each completed round and defaults to 5. `--timeout` sets the deadline for each round. The watch ends if the next snapshot would target different checked, shown panes or SSH endpoints. It leaves terminal focus where it is.
@@ -2540,6 +2540,15 @@ The watch starts immediately and takes 2 to 60 snapshots against the same baseli
 Standard output is JSON Lines. Each `sample` record includes its one-based `index` and the complete check `report`. The final `finished` record includes `samples_completed`, `samples_requested`, `outcome`, and `reason` (`all_samples`, `limit_exceeded`, or `snapshot_failed`). A snapshot failure also includes an `error`. Use Ctrl+C to stop collecting.
 
 Exit 0 requires every requested round to pass. A breach stops collection with exit 2. A missing reading is retained as inconclusive and subsequent rounds still run. A watch with an inconclusive round or a snapshot failure exits 1 unless a breach has already settled the result. With `--output-directory`, the command creates a new directory and writes each completed verdict as `sample-01.json`, `sample-02.json`, and so on. These files remain available for Diagnostics or `compare-ssh-group-health-checks` after the watch stops.
+
+Add `--evidence-file` to publish a new evidence file at settlement. It can sit beside the per-round files. A snapshot failure saves the completed rounds and the error. Ctrl+C saves the completed rounds with status `canceled`, emits a final record with reason `canceled`, and exits 130. The final JSON Lines record includes `evidence_path` once the file has been published.
+
+```powershell
+w11term-cli summarize-ssh-group-health-watch .\rollout-health\watch.json
+w11term-cli extract-ssh-group-health-watch-round .\rollout-health\watch.json --round 2 --output-file .\round-02.json
+```
+
+Both commands validate the complete evidence file offline. The summary lists the saved state, schedule, limits, and each round's completion time and host verdict counts. Extraction uses one-based round numbers and emits a standalone Health check report on standard output or writes it to a new file.
 
 ### Save and reuse group Health policies
 

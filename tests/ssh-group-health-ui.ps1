@@ -115,11 +115,14 @@ function Set-WatchRoster([string]$HostName) {
 }
 
 function Invoke-HealthWatch([string]$Directory, [int]$Samples, [int]$Interval,
-                            [int]$ExpectedExit, [string[]]$Limits, [scriptblock]$OnFirst) {
+                            [int]$ExpectedExit, [string[]]$Limits, [scriptblock]$OnFirst,
+                            [string]$EvidenceFile) {
     $start = [Diagnostics.ProcessStartInfo]::new($Cli)
-    $start.Arguments = (@('--pid', $app.Id, 'watch-live-ssh-group-health') + $scope +
+    $arguments = @('--pid', $app.Id, 'watch-live-ssh-group-health') + $scope +
         @('--baseline', ('"' + $watchBaseline + '"'), '--output-directory', ('"' + $Directory + '"'),
-          '--timeout', '8', '--samples', $Samples, '--interval', $Interval) + $Limits) -join ' '
+          '--timeout', '8', '--samples', $Samples, '--interval', $Interval) + $Limits
+    if ($EvidenceFile) { $arguments += @('--evidence-file', ('"' + $EvidenceFile + '"')) }
+    $start.Arguments = $arguments -join ' '
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $true
@@ -564,14 +567,16 @@ try {
     }
 
     $regressed = Join-Path $State 'watch regression'
+    $cliEvidence = Join-Path $regressed 'watch evidence.json'
     $regressionEvents = @(Invoke-HealthWatch $regressed 4 4 2 $watchLimits {
         [IO.File]::WriteAllText($southPath, $higherLoad)
-    })
+    } -EvidenceFile $cliEvidence)
     $firstVerdict = Join-Path $regressed 'sample-01.json'
     $secondVerdict = Join-Path $regressed 'sample-02.json'
     if (($regressionEvents.type -join ',') -cne 'sample,sample,finished' -or
         $regressionEvents[-1].samples_requested -ne 4 -or $regressionEvents[-1].samples_completed -ne 2 -or
         $regressionEvents[-1].reason -cne 'limit_exceeded' -or $regressionEvents[-1].outcome -cne 'exceeded' -or
+        ![FixtureDialog]::SameFile($cliEvidence, $regressionEvents[-1].evidence_path) -or
         ![FixtureDialog]::SameFile($secondVerdict, $regressionEvents[1].path) -or
         [IO.File]::Exists((Join-Path $regressed 'sample-03.json'))) {
         throw 'The watch kept collecting after a breach or lost the second verdict'
@@ -580,19 +585,42 @@ try {
     if ($LASTEXITCODE -ne 0 -or $regression.hosts[0].change -cne 'regressed') {
         throw 'The watch reports could not be compared with the existing offline command'
     }
+    $summary = & $Cli summarize-ssh-group-health-watch $cliEvidence | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$summary.ok -or $summary.result.watch.status -cne 'finished' -or
+        $summary.result.watch.policy -cne 'health-policy.json' -or $summary.result.watch.group -cne $roster.label -or
+        $summary.result.samples_completed -ne 2 -or ($summary.result.rounds.outcome -join ',') -cne 'passed,exceeded') {
+        throw 'The CLI evidence summary lost live watch results or their provenance'
+    }
+    $extracted = Join-Path $State 'extracted watch round.json'
+    $extractReply = & $Cli extract-ssh-group-health-watch-round $cliEvidence --round 2 --output-file $extracted | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$extractReply.ok -or ![FixtureDialog]::SameFile($extracted, $extractReply.result.path)) {
+        throw 'The CLI could not extract the second round from its evidence file'
+    }
+    $extractedRegression = & $Cli compare-ssh-group-health-checks $firstVerdict $extracted | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $extractedRegression.hosts[0].change -cne 'regressed') {
+        throw 'The extracted round is not equivalent to the live verdict'
+    }
     $activePane = (Control @('list')).sessions | Where-Object active
     if ($activePane.id -ne $witnessPane) { throw 'Watching SSH group Health changed the active pane' }
 
     [IO.File]::WriteAllText($southPath, $lowLoad)
     Run-Palette 'SSH host group'
     $changed = Join-Path $State 'watch changed roster'
+    $changedEvidence = Join-Path $State 'partial failure evidence.json'
     $changedEvents = @(Invoke-HealthWatch $changed 3 10 1 $watchLimits {
         Set-WatchRoster 'Fleet West'
-    })
+    } -EvidenceFile $changedEvidence)
     if (($changedEvents.type -join ',') -cne 'sample,finished' -or
         $changedEvents[-1].samples_completed -ne 1 -or $changedEvents[-1].reason -cne 'snapshot_failed' -or
+        ![FixtureDialog]::SameFile($changedEvidence, $changedEvents[-1].evidence_path) -or
         $changedEvents[-1].outcome -cne 'inconclusive' -or $changedEvents[-1].error -notlike '*roster changed*') {
         throw 'The watch accepted a changed roster or lost its previously completed sample'
+    }
+    $partial = & $Cli summarize-ssh-group-health-watch $changedEvidence | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$partial.ok -or $partial.result.watch.status -cne 'failed' -or
+        $partial.result.watch.error -notlike '*roster changed*' -or $partial.result.samples_completed -ne 1 -or
+        $partial.result.rounds[0].outcome -cne 'passed') {
+        throw 'A failed CLI watch did not preserve the successful round and terminal error'
     }
 
     Set-WatchRoster 'Fleet South'

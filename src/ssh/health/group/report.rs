@@ -89,6 +89,10 @@ impl Report {
         file.flush()
     }
 
+    pub fn group_name(&self) -> &str {
+        &self.group
+    }
+
     pub fn caption(&self) -> String {
         format!(
             "{} · {}",

@@ -16,6 +16,7 @@ use serde::{
 use serde_json::value::RawValue;
 use std::{
     io::{self, BufWriter, Write},
+    num::NonZeroUsize,
     path::Path,
     sync::Arc,
 };
@@ -94,11 +95,27 @@ impl Evidence {
     }
 
     fn parse(data: &[u8]) -> Result<Self> {
+        Ok(Self::validated_document(data)?.0)
+    }
+
+    pub fn read_round(path: &Path, round: NonZeroUsize) -> Result<Box<RawValue>> {
+        let data = read_bounded(path, MAX_BYTES, TOO_LARGE)?;
+        let (_, raw_rounds) = Self::validated_document(&data)?;
+        let value = raw_rounds.get(round.get() - 1).with_context(|| {
+            format!(
+                "Round {round} is unavailable. This watch has {} completed rounds",
+                raw_rounds.len()
+            )
+        })?;
+        Ok((*value).to_owned())
+    }
+
+    fn validated_document(data: &[u8]) -> Result<(Self, Vec<&RawValue>)> {
         let Document {
             kind,
             schema_version,
             mut watch,
-            rounds,
+            rounds: raw_rounds,
         } = serde_json::from_slice::<Document<Vec<&RawValue>>>(data)
             .context("Invalid SSH group Health watch evidence")?;
         ensure!(
@@ -122,11 +139,11 @@ impl Evidence {
         watch.baseline_sha256.make_ascii_lowercase();
         watch.baseline = watch.baseline.localize()?;
         ensure!(
-            rounds.len() as u64 <= schedule.samples(),
+            raw_rounds.len() as u64 <= schedule.samples(),
             "The archive contains more rounds than the watch requested"
         );
-        let rounds = rounds
-            .into_iter()
+        let rounds = raw_rounds
+            .iter()
             .enumerate()
             .map(|(index, round)| {
                 let report = SavedCheck::parse(round.get().as_bytes())
@@ -148,10 +165,13 @@ impl Evidence {
             outcome == watch.outcome,
             "The watch outcome does not agree with its rounds"
         );
-        Ok(Self {
-            summary: watch,
-            rounds,
-        })
+        Ok((
+            Self {
+                summary: watch,
+                rounds,
+            },
+            raw_rounds,
+        ))
     }
 }
 

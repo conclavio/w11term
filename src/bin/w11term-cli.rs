@@ -527,6 +527,8 @@ async fn main() -> ExitCode {
         println!("{}", health::SAVE_GROUP_POLICY_HELP);
         println!("{}", health::live_group::HELP);
         println!("{}", health::live_group::WATCH_HELP);
+        println!("{}", health::watch_evidence::SUMMARY_HELP);
+        println!("{}", health::watch_evidence::EXTRACT_HELP);
         println!("{}", health::CHECK_HISTORY_HELP);
         println!("{}", health::process_memory::CHECK_HELP);
         println!("{}", health::process_memory::HISTORY_CHECK_HELP);

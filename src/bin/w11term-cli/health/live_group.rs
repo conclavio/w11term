@@ -60,6 +60,7 @@ struct LiveCheck<'a> {
     tab_id: NonZeroU64,
     timeout_seconds: u64,
     limits: GroupLimits,
+    policy_name: &'a str,
     output: Output<'a>,
 }
 
@@ -80,6 +81,7 @@ impl<'a> LiveCheck<'a> {
         let mut timeout = None;
         let mut output_file = None;
         let mut output_directory = None;
+        let mut evidence_file = None;
         let mut samples = None;
         let mut interval = None;
         let mut limits = GroupLimitInput::default();
@@ -126,10 +128,15 @@ impl<'a> LiveCheck<'a> {
                         "specify --output-file only once"
                     );
                 }
-                "--output-directory" if mode == Mode::Watch => {
+                "--output-directory" | "--evidence-file" if mode == Mode::Watch => {
+                    let target = if flag == "--output-directory" {
+                        &mut output_directory
+                    } else {
+                        &mut evidence_file
+                    };
                     ensure!(
-                        output_directory.replace(Path::new(value)).is_none(),
-                        "specify --output-directory only once"
+                        target.replace(Path::new(value)).is_none(),
+                        "specify {flag} only once"
                     );
                 }
                 "--samples" | "--interval" if mode == Mode::Watch => {
@@ -157,7 +164,15 @@ impl<'a> LiveCheck<'a> {
                 samples.context("--samples is required")?,
                 interval,
                 output_directory,
+                evidence_file,
             )?),
+        };
+        let policy_name = match &limits {
+            GroupLimitInput::Inline(_) => "Inline limits",
+            GroupLimitInput::Policy(file) => file
+                .file_name()
+                .and_then(std::ffi::OsStr::to_str)
+                .unwrap_or("Saved policy"),
         };
         Ok(Self {
             pid: pid.map(NonZeroU32::get),
@@ -166,6 +181,7 @@ impl<'a> LiveCheck<'a> {
             tab_id: tab_id.context("--tab is required (from list-ssh-groups)")?,
             timeout_seconds,
             limits: limits.resolve()?,
+            policy_name,
             output,
         })
     }

@@ -155,6 +155,10 @@ impl SavedCheck {
         self.current.caption("Current")
     }
 
+    pub fn current_completed_at(&self) -> &str {
+        &self.current.completed_at
+    }
+
     pub fn limits_caption(&self) -> String {
         self.limits.caption()
     }
