@@ -9,11 +9,13 @@ use w11term::ssh::health::{
     group::{
         comparison::{Comparison as GroupComparison, Limits as GroupLimits},
         report::Report as GroupReport,
-        rollout_setup::{self, NamedPolicy},
         watch::{Schedule, evidence},
     },
     saved::{Document, Outcome},
 };
+
+const SAVE_ROLLOUT_SETUP: &str = "save-ssh-group-health-rollout-setup";
+const INSPECT_ROLLOUT_SETUP: &str = "inspect-ssh-group-health-rollout-setup";
 
 fn run(directory: &Path, verb: &str, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
@@ -83,19 +85,19 @@ fn saved_rollout_setup_uses_exact_limits_and_requires_the_same_report_scope() {
         group_report(std::slice::from_ref(&current_host)).to_string(),
     )
     .unwrap();
-    let baseline = GroupReport::from_document(before).unwrap();
-    rollout_setup::write(
-        &baseline,
-        NamedPolicy {
-            name: "canary.json".into(),
-            limits: GroupLimits {
-                load_increase_thousandths: Some(100),
-                ..Default::default()
-            },
-        },
-        fs::File::create(dir.join("setup.json")).unwrap(),
-    )
-    .unwrap();
+    let saved = run(
+        dir,
+        SAVE_ROLLOUT_SETUP,
+        &[
+            "--baseline",
+            "before.json",
+            "--max-load-increase",
+            "0.100",
+            "--output-file",
+            "setup.json",
+        ],
+    );
+    assert!(saved.status.success(), "{saved:?}");
     let result = run(
         dir,
         "check-ssh-group-health",
@@ -153,6 +155,109 @@ fn saved_rollout_setup_uses_exact_limits_and_requires_the_same_report_scope() {
     );
     assert_eq!(mismatch.status.code(), Some(1), "{mismatch:?}");
     assert!(String::from_utf8_lossy(&mismatch.stderr).contains("must have the same SSH addresses"));
+}
+
+#[test]
+fn cli_saves_and_inspects_portable_setups_with_validated_scope_and_exact_limits() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let mut unread = gate_host("ops@east.example:22", None, 0, 0.0);
+    unread["status"] = json!("error");
+    unread["reading"] = Value::Null;
+    unread["error"] = json!("Connection unavailable");
+    let west = "ops@west.example:22";
+    let baseline = group_report(&[gate_host(west, Some(20), 3, 0.15), unread.clone()]);
+    fs::write(
+        dir.join("before.json"),
+        serde_json::to_vec_pretty(&baseline).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("after.json"),
+        group_report(&[gate_host(west, Some(20), 3, 0.7), unread]).to_string(),
+    )
+    .unwrap();
+    let limits = json!({
+        "cpu_increase_hundredths_pp": 250,
+        "memory_used_increase_bytes": u64::MAX,
+        "load_increase_thousandths": 125,
+    });
+    let policy = json!({
+        "kind": "w11term-ssh-group-health-policy",
+        "schema_version": 1,
+        "limits": limits,
+    });
+    fs::write(dir.join("policy input.json"), policy.to_string()).unwrap();
+    let args = [
+        "--baseline",
+        "before.json",
+        "--policy",
+        "policy input.json",
+        "--output-file",
+        "saved setup.json",
+    ];
+    let save = run(dir, SAVE_ROLLOUT_SETUP, &args);
+    assert!(save.status.success(), "{save:?}");
+    let reply: Value = serde_json::from_slice(&save.stdout).unwrap();
+    assert_eq!(reply["ok"], true);
+    assert!(Path::new(reply["result"]["path"].as_str().unwrap()).ends_with("saved setup.json"));
+    let setup_file = dir.join("saved setup.json");
+    let original = fs::read(&setup_file).unwrap();
+    let overwrite = run(dir, SAVE_ROLLOUT_SETUP, &args);
+    assert_eq!(overwrite.status.code(), Some(1), "{overwrite:?}");
+    assert_eq!(fs::read(&setup_file).unwrap(), original);
+    fs::rename(dir.join("before.json"), dir.join("moved-report.json")).unwrap();
+    fs::rename(dir.join("policy input.json"), dir.join("moved-policy.json")).unwrap();
+
+    let inspect = run(dir, INSPECT_ROLLOUT_SETUP, &["saved setup.json"]);
+    assert!(inspect.status.success(), "{inspect:?}");
+    let reply: Value = serde_json::from_slice(&inspect.stdout).unwrap();
+    let summary = &reply["result"];
+    assert_eq!(summary["baseline"]["group"], baseline["group"]);
+    assert_eq!(
+        summary["baseline"]["completed_at"],
+        baseline["completed_at"]
+    );
+    assert_eq!(summary["policy"]["name"], "policy input.json");
+    assert_eq!(summary["policy"]["limits"], limits);
+    assert_eq!(summary["sampled_hosts"], 1);
+    assert_eq!(summary["hosts"][0]["endpoint"], west);
+    assert_eq!(summary["hosts"][1]["sampled"], false);
+    assert_eq!(summary["roster_sha256"].as_str().unwrap().len(), 64);
+    let check = run(
+        dir,
+        "check-ssh-group-health",
+        &["--setup", "saved setup.json", "after.json"],
+    );
+    assert_eq!(check.status.code(), Some(2), "{check:?}");
+    let verdict: Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(summary["baseline_sha256"], verdict["baseline_sha256"]);
+
+    let mut bad: Value = serde_json::from_slice(&original).unwrap();
+    bad["baseline"]["hosts"][1]["endpoint"] = json!("ops@WEST.example:22");
+    fs::write(dir.join("duplicate.json"), bad.to_string()).unwrap();
+    let rejected = run(dir, INSPECT_ROLLOUT_SETUP, &["duplicate.json"]);
+    assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("same SSH address more than once"));
+    fs::write(
+        dir.join("duplicate-report.json"),
+        bad["baseline"].to_string(),
+    )
+    .unwrap();
+    let rejected = run(
+        dir,
+        SAVE_ROLLOUT_SETUP,
+        &[
+            "--baseline",
+            "duplicate-report.json",
+            "--max-load-increase",
+            "0.125",
+            "--output-file",
+            "rejected.json",
+        ],
+    );
+    assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+    assert!(!dir.join("rejected.json").exists());
 }
 
 #[test]

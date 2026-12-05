@@ -2528,6 +2528,14 @@ Use **Save Health report…** to keep the readings for scripts or a later app se
 
 With a policy selected, choose **Rollout baseline → Save rollout setup…** to save both inputs in one JSON file. **Restore rollout baseline…** accepts this file and applies its limits to the first fresh comparison. The `w11term-ssh-group-health-rollout-setup` version 1 document contains the ordinary group Health report in `baseline` and the display `name` and exact `limits` in `policy`. It embeds the readings and limits so reopening it does not require either source file.
 
+Create the same setup offline from a saved report and either a policy file or inline limits. The output path must be new. Inspection verifies the setup and reports the exact limits, every baseline address and its sample status, the baseline SHA-256 used in later check reports, and the address roster SHA-256 used for live checks.
+
+```powershell
+w11term-cli save-ssh-group-health-rollout-setup --baseline .\before.json --policy .\rollout-policy.json --output-file .\rollout.json
+w11term-cli save-ssh-group-health-rollout-setup --baseline .\before.json --max-load-increase 0.250 --output-file .\rollout-inline.json
+w11term-cli inspect-ssh-group-health-rollout-setup .\rollout.json
+```
+
 Use `--setup` to reuse the same file in scripts. The setup supplies both the baseline and the limits. For a live check or watch, use the GUI and CLI from the same build. The checked, shown roster must match the setup's SSH usernames, hosts, and ports before any probes run. For an offline check the current report must contain the same addresses. Each address must occur once. A setup cannot be combined with a separate baseline, a policy file, or inline limits. The watch records the setup's policy name in its evidence.
 
 ```powershell

@@ -1,4 +1,7 @@
-use super::{comparison::Limits, report};
+use super::{
+    comparison::{self, Limits},
+    report,
+};
 use crate::{diagnostic_text::safe_text, ssh::health::saved::read_bounded};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -53,6 +56,47 @@ struct Setup<B> {
     schema_version: u32,
     baseline: B,
     policy: NamedPolicy,
+}
+
+#[derive(Serialize)]
+pub struct Summary<'a> {
+    kind: &'static str,
+    schema_version: u32,
+    baseline: comparison::Check,
+    baseline_sha256: String,
+    roster_sha256: String,
+    policy: &'a NamedPolicy,
+    sampled_hosts: usize,
+    hosts: Vec<HostSummary<'a>>,
+}
+
+#[derive(Serialize)]
+struct HostSummary<'a> {
+    name: &'a str,
+    endpoint: &'a str,
+    sampled: bool,
+}
+
+pub fn summarize<'a>(baseline: &'a report::Report, policy: &'a NamedPolicy) -> Result<Summary<'a>> {
+    let hosts: Vec<_> = baseline
+        .hosts()
+        .iter()
+        .map(|host| HostSummary {
+            name: &host.name,
+            endpoint: &host.endpoint,
+            sampled: host.reading.is_some(),
+        })
+        .collect();
+    Ok(Summary {
+        kind: KIND,
+        schema_version: VERSION,
+        baseline: comparison::Check::new(baseline)?,
+        baseline_sha256: comparison::baseline_digest(baseline)?,
+        roster_sha256: baseline.rollout_roster_digest()?,
+        policy,
+        sampled_hosts: hosts.iter().filter(|host| host.sampled).count(),
+        hosts,
+    })
 }
 
 /// Open a portable setup or an ordinary saved baseline report.

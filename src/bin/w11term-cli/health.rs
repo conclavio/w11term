@@ -6,7 +6,7 @@ use w11term::ssh::health::{
     group::{
         comparison::{Comparison as GroupComparison, Limits as GroupLimits, VerdictComparison},
         report::Report as GroupReport,
-        rollout_setup,
+        rollout_setup::NamedPolicy,
         watch::evidence::comparison::Comparison as WatchComparison,
     },
     memory_activity::Metric as MemoryMetric,
@@ -25,6 +25,8 @@ pub(super) mod oom_bundle;
 pub(super) mod process_memory;
 #[path = "health/process_storage_history.rs"]
 pub(super) mod process_storage_history;
+#[path = "health/rollout.rs"]
+pub(super) mod rollout;
 #[path = "health/watch_evidence.rs"]
 pub(super) mod watch_evidence;
 
@@ -353,28 +355,18 @@ impl<'a> GroupCheckSource<'a> {
     fn resolve(self) -> Result<GroupCheckInputs> {
         match self {
             Self::Report(path, source) => {
-                let limits = source.resolve()?;
+                let NamedPolicy { name, limits } = source.resolve_policy()?;
                 let baseline =
                     GroupReport::load(path).context("Loading the baseline group Health report")?;
-                let policy_name = match source {
-                    GroupLimitInput::Inline(_) => "Inline limits",
-                    GroupLimitInput::Policy(file) => file
-                        .file_name()
-                        .and_then(std::ffi::OsStr::to_str)
-                        .unwrap_or("Saved policy"),
-                };
                 Ok(GroupCheckInputs {
                     baseline,
                     limits,
-                    policy_name: policy_name.into(),
+                    policy_name: name,
                     rollout_roster: None,
                 })
             }
             Self::Setup(path) => {
-                let (baseline, policy) = rollout_setup::load(path)
-                    .context("Loading the SSH group Health rollout setup")?;
-                let policy = policy
-                    .context("--setup requires a saved rollout setup with an embedded policy")?;
+                let (baseline, policy) = rollout::load(path)?;
                 let rollout_roster = Some(baseline.rollout_roster_digest()?);
                 Ok(GroupCheckInputs {
                     baseline,
@@ -420,14 +412,17 @@ impl<'a> GroupLimitInput<'a> {
         }
     }
 
-    fn resolve(self) -> Result<GroupLimits> {
+    fn resolve_policy(self) -> Result<NamedPolicy> {
         match self {
             Self::Inline(limits) => {
                 limits.validate()?;
-                Ok(limits)
+                Ok(NamedPolicy {
+                    name: "Inline limits".into(),
+                    limits,
+                })
             }
             Self::Policy(path) => {
-                GroupLimits::load_policy(path).context("Loading the SSH group Health policy")
+                NamedPolicy::load(path).context("Loading the SSH group Health policy")
             }
         }
     }

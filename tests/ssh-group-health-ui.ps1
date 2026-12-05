@@ -305,6 +305,13 @@ try {
         $setup.policy.limits.load_increase_thousandths -ne 100) {
         throw "The saved setup lost the retained report or policy. $setupText"
     }
+    $setupSummary = & $Cli inspect-ssh-group-health-rollout-setup $setupPath | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$setupSummary.ok -or $setupSummary.result.sampled_hosts -ne 2 -or
+        $setupSummary.result.hosts.Count -ne 3 -or
+        $setupSummary.result.policy.name -cne 'retained-rollout-policy.json' -or
+        $setupSummary.result.policy.limits.load_increase_thousandths -ne 100) {
+        throw 'The CLI could not inspect the rollout setup saved from the native menu'
+    }
     $invalidRolloutPolicy = Join-Path $State 'invalid-rollout-policy.json'
     [IO.File]::WriteAllText($invalidRolloutPolicy, '{}')
     Invoke-NativeMenuAction 'Rollout baseline actions' "Change rollout policy$ellipsis"
