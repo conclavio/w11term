@@ -177,10 +177,10 @@ fn load(
     side: ArchiveSide,
     target: Option<HostRound>,
 ) -> anyhow::Result<Watch> {
-    let evidence = comparison.inspect_watch(side)?;
+    let document = comparison.inspect_document(side)?;
     match target {
-        Some(location) => Watch::at_host_round(evidence, location),
-        None => Ok(Watch::new(evidence)),
+        Some(location) => Watch::at_host_round(document, location),
+        None => Ok(Watch::new(document)),
     }
 }
 

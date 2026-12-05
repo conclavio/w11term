@@ -57,7 +57,7 @@ pub use sftp_folder_comparison::{
     SftpRosterMember, SftpRosterSelection, SftpRosterSnapshot,
 };
 pub use sftp_transfers::{SftpCancelState, SftpTransferStatus};
-pub use ssh_groups::SshGroupRolloutLaunch;
+pub use ssh_groups::{SshGroupHealthLaunch, SshGroupHealthLaunchSource};
 pub use triage::RetainedGroupRollout;
 
 pub const VERSION: u32 = 1;
@@ -94,6 +94,8 @@ pub enum Request {
         expected_roster: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_rollout_roster: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait_connected_seconds: Option<u64>,
     },
     GetRetainedSshGroupHealthRolloutSetup {
         window_id: NonZeroU64,
@@ -612,6 +614,15 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
     },
+    OpenSshGroupHealthWatchRoster {
+        window_id: WindowId,
+        name: String,
+        addresses: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        profiles: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+    },
     GetSshGroupRoster {
         window_id: WindowId,
         tab_id: u64,
@@ -880,8 +891,8 @@ pub enum UiRequest {
         name: String,
         reply: oneshot::Sender<Result<Value, String>>,
     },
-    OpenSshGroupHealthRolloutSetup {
-        launch: Box<SshGroupRolloutLaunch>,
+    OpenSshGroupHealthProfiles {
+        launch: Box<SshGroupHealthLaunch>,
         reply: oneshot::Sender<Result<Value, String>>,
     },
     SaveWorkspace {
@@ -1073,7 +1084,7 @@ impl UiRequest {
             | Self::ListProfiles { reply }
             | Self::OpenProfileWindow { reply, .. }
             | Self::OpenSshGroup { reply, .. }
-            | Self::OpenSshGroupHealthRolloutSetup { reply, .. }
+            | Self::OpenSshGroupHealthProfiles { reply, .. }
             | Self::SaveWorkspace { reply, .. }
             | Self::RepairWorkspace { reply, .. }
             | Self::TabOrder { reply, .. }
@@ -1859,14 +1870,18 @@ impl Registry {
                 output_file,
                 expected_roster,
                 expected_rollout_roster,
+                wait_connected_seconds,
             } => {
                 self.ssh_group_health_snapshot(
                     window_id.get(),
                     tab_id.get(),
                     timeout_seconds,
                     output_file,
-                    expected_roster.as_deref(),
-                    expected_rollout_roster.as_deref(),
+                    triage::GroupHealthScope {
+                        expected_roster: expected_roster.as_deref(),
+                        expected_rollout_roster: expected_rollout_roster.as_deref(),
+                        wait_connected_seconds,
+                    },
                 )
                 .await
             }
@@ -2387,6 +2402,16 @@ impl Registry {
                 dry_run,
             } => {
                 self.open_ssh_group_rollout(window_id, setup, profiles, dry_run)
+                    .await
+            }
+            Request::OpenSshGroupHealthWatchRoster {
+                window_id,
+                name,
+                addresses,
+                profiles,
+                dry_run,
+            } => {
+                self.open_ssh_group_watch_roster(window_id, name, addresses, profiles, dry_run)
                     .await
             }
             Request::GetSshGroupRoster { window_id, tab_id } => {
@@ -3685,9 +3710,14 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
             | Request::SshHealthHistory { .. }
             | Request::SshHealthServiceRuns { .. } => TIMEOUT.as_secs() + 20,
             Request::SshGroupHealthSnapshot {
-                timeout_seconds, ..
+                timeout_seconds,
+                wait_connected_seconds,
+                ..
             } => {
                 (*timeout_seconds).clamp(1, crate::ssh::health::group::SNAPSHOT_TIMEOUT_MAX_SECONDS)
+                    + wait_connected_seconds
+                        .unwrap_or(0)
+                        .min(crate::ssh::health::group::watch::MAX_CONNECTION_WAIT_SECONDS)
                     + TIMEOUT.as_secs()
                     + 10
             }

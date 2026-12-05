@@ -6,8 +6,18 @@ pub mod evidence;
 
 pub const DEFAULT_SAMPLES: u64 = 12;
 pub const DEFAULT_INTERVAL_SECONDS: u64 = 5;
+pub const DEFAULT_CONNECTION_WAIT_SECONDS: u64 = 120;
+pub const MAX_CONNECTION_WAIT_SECONDS: u64 = 3600;
 const MAX_SAMPLES: u64 = 60;
 const MAX_INTERVAL_SECONDS: u64 = 60;
+
+pub fn validate_connection_wait(seconds: u64) -> Result<Duration> {
+    ensure!(
+        (1..=MAX_CONNECTION_WAIT_SECONDS).contains(&seconds),
+        "SSH Health connection wait must be from 1 to {MAX_CONNECTION_WAIT_SECONDS} seconds"
+    );
+    Ok(Duration::from_secs(seconds))
+}
 
 #[derive(Clone, Copy)]
 pub struct Schedule {

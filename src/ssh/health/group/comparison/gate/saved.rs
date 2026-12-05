@@ -4,10 +4,7 @@ use crate::{
     diagnostic_text::{bytes, safe_text},
     ssh::{
         Endpoint,
-        health::{
-            group::report::{rollout_roster_digest, selected_rollout_endpoints},
-            saved::read_bounded,
-        },
+        health::{group::report::RolloutRoster, saved::read_bounded},
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -187,7 +184,7 @@ impl SavedCheck {
         &self.hosts
     }
 
-    pub(in crate::ssh::health::group) fn current_roster_digest(&self) -> Result<String> {
+    pub(in crate::ssh::health::group) fn current_roster(&self) -> Result<RolloutRoster> {
         let mut current = Vec::with_capacity(self.hosts.len());
         for row in &self.hosts {
             match row.host.outcome {
@@ -210,7 +207,7 @@ impl SavedCheck {
             !current.is_empty(),
             "The completed watch round is missing its SSH roster"
         );
-        rollout_roster_digest(&selected_rollout_endpoints(current)?)
+        RolloutRoster::from_addresses(current)
     }
 }
 

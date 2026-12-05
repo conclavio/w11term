@@ -22,6 +22,13 @@ function Invoke-RolloutButton([string]$Name) {
     Invoke-Button $target
 }
 
+function Open-WatchProfileReview([string]$WindowId, [string]$Archive) {
+    $null = Control @('open-diagnostic','--window',$WindowId,'--kind','group-health-watch','--file',$Archive)
+    $ellipsis = [char]0x2026
+    Invoke-RolloutButton "Repeat watch$ellipsis"
+    Invoke-RolloutButton "Open new watch group$ellipsis"
+}
+
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
@@ -173,7 +180,37 @@ try {
         throw 'A fresh retained check accepted a roster that differs from its loaded baseline'
     }
 
+    $singleWatch = Join-Path $State 'east-only-watch.json'
+    $singleArgs = @('watch-live-ssh-group-health') + $scope + @(
+        '--baseline', (Join-Path $State 'rollout-baseline.json'), '--max-load-increase','0.125',
+        '--samples','2','--interval','1','--timeout','8','--evidence-file',$singleWatch)
+    $single = @(& $Cli --pid $app.Id @singleArgs | ForEach-Object { ConvertFrom-Json $_ })
+    $westAddress,$eastAddress = $opened.members.endpoint
+    if ($LASTEXITCODE -ne 1 -or $single[-1].samples_completed -ne 2 -or
+        $single[-1].outcome -cne 'inconclusive' -or
+        ($single[0].report.hosts | Where-Object endpoint -eq $westAddress).status -cne 'only_in_baseline' -or
+        ($single[0].report.hosts | Where-Object endpoint -eq $eastAddress).status -cne 'compared') {
+        throw 'The scoped watch fixture must measure only East against the two-host baseline'
+    }
+
+    $ellipsis = [char]0x2026
+    $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch','--file',$singleWatch)
+    Invoke-RolloutButton "Repeat watch$ellipsis"
+    $null = Wait-Until 'the single scoped host already matches the archived watch' {
+        $start = Find-Element 'Start repeated watch' ([System.Windows.Automation.ControlType]::Button) -Visible
+        $start -and $start.Current.IsEnabled -and
+            (@(Get-NativeTextLabels) -contains '1 checked SSH address matches the archived watch.')
+    }
+
     $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch','--file',$evidence)
+    Invoke-RolloutButton "Repeat watch$ellipsis"
+    $null = Wait-Until 'the repeat review previews clearing the filter' {
+        @(Get-NativeTextLabels) -contains "Select 2 watch hosts $dot Clear roster filters."
+    }
+    if ((Control (@('get-ssh-group-roster') + $scope)).roster.counts.checked_shown -ne 1) {
+        throw 'Reviewing a repeat changed the filter before approval'
+    }
+    Invoke-RolloutButton 'Close watch review'
     $save = Wait-Until 'the saved watch offers rollout setup export' {
         Find-Element ("Save rollout setup" + [char]0x2026) ([System.Windows.Automation.ControlType]::Button) -Visible
     }
@@ -194,7 +231,6 @@ try {
     [IO.File]::Move($restored, (Join-Path $State 'moved-exported-setup.json'))
     $movedWatch = Join-Path $State 'moved-retained-watch.json'
     [IO.File]::Move($evidence, $movedWatch)
-    $ellipsis = [char]0x2026
     Invoke-RolloutButton "Review rollout setup$ellipsis"
     $null = Wait-Until 'the loaded watch provides its baseline and policy without rereading a file' {
         $labels = @(Get-NativeTextLabels)
@@ -244,9 +280,252 @@ try {
         $settings.policy -cne 'Fixture load policy' -or $settings.limits.load_increase_thousandths -ne 125) {
         throw 'The repeated evidence did not retain the archived interval, timeout or policy'
     }
+
+    $filter = Wait-Until 'the current roster filter after the setup review' {
+        Find-Element 'Host filter' ([System.Windows.Automation.ControlType]::Edit) -Visible
+    }
+    $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('East')
+    $null = Wait-Until 'the restored group is filtered again' {
+        (Control (@('get-ssh-group-roster') + $scope)).roster.counts.checked_shown -eq 1
+    }
+    $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch','--file',$movedWatch)
+    Invoke-RolloutButton "Repeat watch$ellipsis"
+    $null = Wait-Until 'the repeat preview offers to restore both archived hosts' {
+        @(Get-NativeTextLabels) -contains "Select 2 watch hosts $dot Clear roster filters."
+    }
+    Invoke-RolloutButton 'Match roster and repeat'
+    $null = Wait-Until 'the new watch completes both originally scheduled rounds' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'SSH group Health watch') -and
+            ($labels -contains "Watch finished $dot 2 of 2 rounds $dot Passed") -and
+            ($labels -contains "Policy $dot Fixture load policy")
+    } 30
+    $heldOriginal = Join-Path $State 'original-held-during-compare.json'
+    [IO.File]::Move($movedWatch, $heldOriginal)
+    Invoke-RolloutButton "Compare with original$ellipsis"
+    $null = Wait-Until 'the comparison shows the retained original and the new watch' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'SSH group Health watch comparison') -and
+            ($labels -contains "Matching baseline SHA-256 $dot Matching limits") -and
+            (@($labels -like "Before $dot *1 of 2 rounds $dot moved-retained-watch.json").Count -eq 1) -and
+            (@($labels -like "After $dot *2 of 2 rounds $dot Repeated watch").Count -eq 1)
+    }
+    Invoke-RolloutButton 'Inspect Before watch'
+    $null = Wait-Until 'inspect the original round without its source file' {
+        (Find-Element 'Saved Health watch round' ([System.Windows.Automation.ControlType]::ComboBox)) -and
+            (@(Get-NativeTextLabels) -contains "Before watch $dot moved-retained-watch.json")
+    }
+    Invoke-RolloutButton 'Back to watch comparison'
+    $comparisonArchive = Join-Path $State 'ssh-group-health-watch-comparison.json'
+    Invoke-RolloutButton "Save watch comparison$ellipsis"
+    $dialog = Wait-OwnedDialog 'Save SSH group Health watch comparison'
+    $null = Wait-Until 'save the comparison archive' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the comparison archive is written' { [IO.File]::Exists($comparisonArchive) }
+    $comparison = [IO.File]::ReadAllText($comparisonArchive) | ConvertFrom-Json
+    if ($comparison.before.rounds.Count -ne 1 -or $comparison.after.rounds.Count -ne 2 -or
+        $comparison.before.watch.baseline_sha256 -cne $comparison.after.watch.baseline_sha256 -or
+        $comparison.after.watch.timeout_seconds -ne 8) {
+        throw 'The comparison archive did not contain both watches with their expected inputs'
+    }
+    $extracted = Join-Path $State 'extracted-original-watch.json'
+    $null = & $Cli extract-ssh-group-health-watch $comparisonArchive --side before --output-file $extracted
+    if ($LASTEXITCODE -ne 0 -or [IO.File]::ReadAllText($extracted).Trim() -cne $originalWatchBytes.Trim()) {
+        throw 'The comparison archive did not preserve the original watch JSON'
+    }
+    Invoke-RolloutButton 'Back to repeated watch'
+    [IO.File]::Move($heldOriginal, $movedWatch)
+    Invoke-RolloutButton "Save watch$ellipsis"
+    $dialog = Wait-OwnedDialog 'Save SSH group Health watch'
+    $nativeArchive = Join-Path $State 'ssh-group-health-watch.json'
+    $null = Wait-Until 'save the repeated Windows watch' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the Windows repeat evidence is written' { [IO.File]::Exists($nativeArchive) }
+    $native = [IO.File]::ReadAllText($nativeArchive) | ConvertFrom-Json
+    if ($native.rounds.Count -ne 2 -or $native.watch.outcome -cne 'passed' -or
+        $native.watch.samples_requested -ne 2 -or $native.watch.baseline_sha256 -cne $check.baseline_sha256 -or
+        $native.watch.interval_seconds -ne 12 -or $native.watch.timeout_seconds -ne 8 -or
+        $native.watch.policy -cne 'Fixture load policy' -or $native.watch.limits.load_increase_thousandths -ne 125 -or
+        [IO.File]::ReadAllText($movedWatch) -cne $originalWatchBytes) {
+        throw 'The Windows repeat did not preserve the archived schedule, inputs or original evidence'
+    }
+    Invoke-RolloutButton 'Back to host group'
+    $null = Wait-Until 'return to the matched roster with its retained rollout policy' {
+        $after = (Control (@('get-ssh-group-roster') + $scope)).roster
+        $after.counts.checked_shown -eq 2 -and !$after.filter.query -and
+            ($after.hosts.pane_id -join ',') -ceq ($opened.members.pane_id -join ',') -and
+            (@(Get-NativeTextLabels) -contains "Rollout policy $dot Fixture load policy")
+    }
+
+    $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch','--file',$singleWatch)
+    Invoke-RolloutButton "Repeat watch$ellipsis"
+    $null = Wait-Until 'the repeat preview uses the observed roster and proposes unchecking West' {
+        @(Get-NativeTextLabels) -contains "Select 1 watch host $dot Uncheck 1."
+    }
+    if ((Control (@('get-ssh-group-roster') + $scope)).roster.counts.checked_shown -ne 2) {
+        throw 'Reviewing a scoped repeat unchecked a host before approval'
+    }
+    Invoke-RolloutButton 'Match roster and repeat'
+    $null = Wait-Until 'the observed one-host watch completes against the original two-host baseline' {
+        @(Get-NativeTextLabels) -contains "Watch finished $dot 2 of 2 rounds $dot Inconclusive"
+    }
+    Invoke-RolloutButton 'Back to host group'
+    $null = Wait-Until 'West remains a member and only East is checked' {
+        $after = (Control (@('get-ssh-group-roster') + $scope)).roster
+        $checked = @($after.hosts | Where-Object checked)
+        $after.hosts.Count -eq 2 -and $checked.Count -eq 1 -and $checked[0].address -ceq $eastAddress -and
+            !$after.filter.query -and (@(Get-NativeTextLabels) -contains "Rollout policy $dot Fixture load policy")
+    }
+
+    Close-FixtureApp $app
+    $app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -PassThru `
+        -RedirectStandardError (Join-Path $State 'reopened-gui.log')
+    $window = Wait-InputWindow
+    $null = Wait-Until 'the restarted control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $demo = (Control @('list')).sessions | Where-Object active
+    $owner = "$($demo.window_id)"
+    $gate = [IO.File]::ReadAllText((Join-Path $State 'East-gate'))
+    $eastTrace = [IO.File]::ReadAllText((Join-Path $State 'East-trace'))
+    $beforeLaunch = [IO.File]::ReadAllText($eastTrace)
+    Open-WatchProfileReview $owner $singleWatch
+    $null = Wait-Until 'only the East profile is offered for the archived roster' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'Review local SSH profiles for 1 watch host.') -and
+            ($labels -contains "$eastAddress $dot East")
+    }
+
+    $changed = $originalCatalog | ConvertFrom-Json
+    $changed.profiles.East | Add-Member -NotePropertyName host_key_alias -NotePropertyValue 'changed-after-review' -Force
+    [IO.File]::WriteAllText($profiles, ($changed | ConvertTo-Json -Depth 20))
+    Invoke-RolloutButton 'Open group and repeat'
+    $null = Wait-Until 'the changed profile invalidates the watch launch' {
+        @(Get-NativeTextLabels) -like '*Matching SSH profiles changed*'
+    }
+    if (((Control @('list-ssh-groups')).windows | Where-Object window_id -eq $owner).groups.Count -ne 0 -or
+        @((Control @('list')).sessions).Count -ne 1) {
+        throw 'A stale profile review opened a group or an SSH session'
+    }
+    [IO.File]::WriteAllText($profiles, $originalCatalog)
+    Invoke-RolloutButton 'Refresh local profiles'
+
+    [IO.File]::WriteAllBytes($gate, @())
+    Invoke-RolloutButton 'Open group and repeat'
+    $null = Wait-Until 'the queued watch waits on the SSH shell' {
+        @(Get-NativeTextLabels) -contains 'Waiting for SSH connections before starting the archived Health watch.'
+    }
+    $canceled = ((Control @('list-ssh-groups')).windows | Where-Object window_id -eq $owner).groups
+    $cancelScope = @('--window',$owner,'--tab',"$($canceled.tab_id)")
+    $canceledRoster = (Control (@('get-ssh-group-roster') + $cancelScope)).roster
+    if ($canceledRoster.hosts.Count -ne 1 -or $canceledRoster.hosts[0].address -cne $eastAddress) {
+        throw 'Opening the archived watch group included a host that the watch did not sample'
+    }
+    Invoke-RolloutButton 'Cancel queued watch'
+    [IO.File]::Delete($gate)
+    $null = Control @('wait-ssh-connected','--pane',"$($canceledRoster.hosts[0].pane_id)",'--timeout','15')
+    if ([IO.File]::ReadAllText($eastTrace) -cne $beforeLaunch) {
+        throw 'The canceled queued watch sent probes'
+    }
+
+    [IO.File]::WriteAllBytes($gate, @())
+    Open-WatchProfileReview $owner $singleWatch
+    Invoke-RolloutButton 'Open group and repeat'
+    $null = Wait-Until 'the fresh group waits before opening Health channels' {
+        @(Get-NativeTextLabels) -contains 'Waiting for SSH connections before starting the archived Health watch.'
+    }
+    $running = ((Control @('list-ssh-groups')).windows | Where-Object window_id -eq $owner).groups |
+        Where-Object tab_id -ne $canceled.tab_id
+    if (!$running -or [IO.File]::ReadAllText($eastTrace) -cne $beforeLaunch) {
+        throw 'The archived watch sampled before its SSH connection was ready'
+    }
+    $null = Control @('focus-pane','--pane',"$($demo.id)")
+    [IO.File]::Delete($gate)
+    $initialProbes = [regex]::Matches($beforeLaunch, '(?m)^probe ').Count
+    $null = Wait-Until 'both rounds run while the demo pane remains active' {
+        [regex]::Matches([IO.File]::ReadAllText($eastTrace), '(?m)^probe ').Count -eq ($initialProbes + 4)
+    }
+    if (((Control @('list')).sessions | Where-Object active).id -ne $demo.id) {
+        throw 'The queued watch stole the active tab when the SSH connection became ready'
+    }
+    $groupTab = Wait-Until 'the restarted watch group tab' {
+        Find-Element $running.label ([System.Windows.Automation.ControlType]::TabItem)
+    }
+    $groupTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $null = Wait-Until 'the restarted watch finishes against the archived baseline' {
+        @(Get-NativeTextLabels) -contains "Watch finished $dot 2 of 2 rounds $dot Inconclusive"
+    }
+
+    $null = Control @('focus-pane','--pane',"$($demo.id)")
+    $freshArgs = @('watch-live-ssh-group-health','--window',$owner,'--repeat-watch',$singleWatch,'--open-group')
+    $groupsBeforeCli = ((Control @('list-ssh-groups')).windows | Where-Object window_id -eq $owner).groups.Count
+    $plan = & $Cli --pid $app.Id @freshArgs --dry-run | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $plan.type -cne 'group_plan' -or !$plan.launchable -or
+        $plan.hosts.Count -ne 1 -or $plan.hosts[0].endpoint -cne $eastAddress -or $plan.hosts[0].profile -cne 'East') {
+        throw 'The CLI preview did not match the sampled East host to its local profile'
+    }
+    $rejectedError = Join-Path $State 'rejected-open-watch.stderr'
+    $rejectedArgs = @('--pid',"$($app.Id)") + $freshArgs + @('--evidence-file',$singleWatch)
+    $rejected = Start-Process -FilePath $Cli -ArgumentList ($rejectedArgs | ForEach-Object { '"' + $_ + '"' }) `
+        -WindowStyle Hidden -PassThru -Wait -RedirectStandardError $rejectedError
+    if ($rejected.ExitCode -ne 1 -or
+        ([IO.File]::ReadAllText($rejectedError) | ConvertFrom-Json).error -notlike '*evidence destination already exists*' -or
+        ((Control @('list-ssh-groups')).windows | Where-Object window_id -eq $owner).groups.Count -ne $groupsBeforeCli) {
+        throw 'A CLI preview or a rejected evidence path opened an SSH group'
+    }
+
+    [IO.File]::WriteAllBytes($gate, @())
+    $beforeCli = [IO.File]::ReadAllText($eastTrace)
+    $connectFailure = Join-Path $State 'cli-connection-timeout.json'
+    $timedOut = @(& $Cli --pid $app.Id @freshArgs --connect-timeout 1 --evidence-file $connectFailure |
+        ForEach-Object { ConvertFrom-Json $_ })
+    if ($LASTEXITCODE -ne 1 -or ($timedOut.type -join ',') -cne 'group_opened,finished' -or
+        $timedOut[-1].samples_completed -ne 0 -or $timedOut[-1].reason -cne 'snapshot_failed' -or
+        $timedOut[-1].error -notlike '*Timed out waiting for all SSH Health connections*' -or
+        [IO.File]::ReadAllText($eastTrace) -cne $beforeCli) {
+        throw "The CLI connection timeout sent probes or lost its group details: $($timedOut | ConvertTo-Json -Depth 8 -Compress)"
+    }
+    $timeoutArchive = [IO.File]::ReadAllText($connectFailure) | ConvertFrom-Json
+    if ($timeoutArchive.watch.status -cne 'failed' -or $timeoutArchive.rounds.Count -ne 0 -or
+        $timeoutArchive.watch.timeout_seconds -ne 8) {
+        throw 'The connection timeout did not save zero-round evidence with the archived sampling deadline'
+    }
+    [IO.File]::Delete($gate)
+    $null = Control @('wait-ssh-connected','--pane',"$($timedOut[0].members[0].pane_id)",'--timeout','15')
+
+    [IO.File]::WriteAllBytes($gate, @())
+    $cliEvidence = Join-Path $State 'cli-fresh-watch.json'
+    $cliStart = [Diagnostics.ProcessStartInfo]::new($Cli)
+    $cliArgs = @('--pid',"$($app.Id)") + $freshArgs + @('--profile','East','--connect-timeout','8','--evidence-file',$cliEvidence)
+    $cliStart.Arguments = ($cliArgs | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    $cliStart.UseShellExecute = $false
+    $cliStart.CreateNoWindow = $true
+    $cliStart.RedirectStandardOutput = $true
+    $cliStart.RedirectStandardError = $true
+    $cliRepeat = [Diagnostics.Process]::Start($cliStart)
+    $cliError = $cliRepeat.StandardError.ReadToEndAsync()
+    $firstLine = $cliRepeat.StandardOutput.ReadLineAsync()
+    $null = Wait-Until 'the CLI announces its new group while the shell is held' { $firstLine.IsCompleted }
+    if (!$firstLine.Result) { throw "The CLI did not announce the new group: $($cliError.Result)" }
+    $fresh = $firstLine.Result | ConvertFrom-Json
+    if ($fresh.type -cne 'group_opened' -or !$fresh.tab_id -or $fresh.members.Count -ne 1 -or
+        $fresh.members[0].profile -cne 'East' -or $fresh.members[0].endpoint -cne $eastAddress -or
+        [IO.File]::ReadAllText($eastTrace) -cne $beforeCli) {
+        throw 'The CLI opened unexpected SSH panes or probed before the connection was ready'
+    }
+    $remaining = $cliRepeat.StandardOutput.ReadToEndAsync()
+    [IO.File]::Delete($gate)
+    if (!$cliRepeat.WaitForExit(25000)) { throw 'The fresh CLI watch did not complete' }
+    $results = @($remaining.Result -split '\r?\n' | Where-Object { $_ } | ForEach-Object { ConvertFrom-Json $_ })
+    $freshArchive = [IO.File]::ReadAllText($cliEvidence) | ConvertFrom-Json
+    if ($cliRepeat.ExitCode -ne 1 -or ($results.type -join ',') -cne 'sample,sample,finished' -or
+        $results[-1].reason -cne 'all_samples' -or $results[-1].outcome -cne 'inconclusive' -or
+        $freshArchive.watch.baseline_sha256 -cne $check.baseline_sha256 -or
+        $freshArchive.watch.timeout_seconds -ne 8 -or $freshArchive.watch.interval_seconds -ne 1 -or
+        ((Control @('list')).sessions | Where-Object active).id -ne $demo.id) {
+        throw "The fresh CLI repeat lost its archived inputs, completion, or focus: $($cliError.Result)"
+    }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally {
+    if ($gate -and [IO.File]::Exists($gate)) { [IO.File]::Delete($gate) }
+    if ($cliRepeat) { Close-FixtureApp $cliRepeat }
     if ($watch) { Close-FixtureApp $watch }
     Close-FixtureApp $app
 }

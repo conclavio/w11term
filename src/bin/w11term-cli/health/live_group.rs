@@ -11,7 +11,12 @@ use std::{
 };
 use w11term::{
     control::{self, Reply, Request},
-    ssh::health::group::{default_snapshot_timeout, report::Report, validate_snapshot_timeout},
+    ssh::health::group::{
+        default_snapshot_timeout,
+        report::Report,
+        validate_snapshot_timeout,
+        watch::{DEFAULT_CONNECTION_WAIT_SECONDS, validate_connection_wait},
+    },
 };
 
 #[path = "live_group/watch.rs"]
@@ -62,10 +67,13 @@ enum Source<'a> {
     Archived(GroupCheckInputs),
 }
 
-struct LiveCheck<'a> {
-    source: Source<'a>,
-    target: GroupTarget,
-    output: Output<'a>,
+enum LiveCheck<'a> {
+    Existing {
+        source: Source<'a>,
+        target: GroupTarget,
+        output: Output<'a>,
+    },
+    NewGroup(watch::NewGroup<'a>),
 }
 
 struct GroupTarget {
@@ -73,6 +81,7 @@ struct GroupTarget {
     window_id: NonZeroU64,
     tab_id: NonZeroU64,
     timeout_seconds: u64,
+    connect_timeout_seconds: Option<u64>,
 }
 
 struct Snapshot {
@@ -97,6 +106,10 @@ impl<'a> LiveCheck<'a> {
         let mut setup = None;
         let mut retained = false;
         let mut repeat_watch = None;
+        let mut open_group = false;
+        let mut dry_run = false;
+        let mut profiles = Vec::new();
+        let mut connect_timeout = None;
         let mut window_id = None;
         let mut tab_id = None;
         let mut timeout = None;
@@ -111,6 +124,18 @@ impl<'a> LiveCheck<'a> {
             if flag == "--retained-setup" {
                 ensure!(!retained, "specify --retained-setup only once");
                 retained = true;
+                continue;
+            }
+            if mode == Mode::Watch && matches!(flag.as_str(), "--open-group" | "--dry-run") {
+                let offered = if flag == "--open-group" {
+                    &mut open_group
+                } else {
+                    &mut dry_run
+                };
+                ensure!(
+                    !std::mem::replace(offered, true),
+                    "specify {flag} only once"
+                );
                 continue;
             }
             let value = flags
@@ -150,6 +175,18 @@ impl<'a> LiveCheck<'a> {
                         repeat_watch.replace(Path::new(value)).is_none(),
                         "specify --repeat-watch only once"
                     );
+                }
+                "--profile" if mode == Mode::Watch => profiles.push(value.clone()),
+                "--connect-timeout" if mode == Mode::Watch => {
+                    ensure!(
+                        connect_timeout.is_none(),
+                        "specify --connect-timeout only once"
+                    );
+                    let seconds = value
+                        .parse()
+                        .context("--connect-timeout requires an integer number of seconds")?;
+                    validate_connection_wait(seconds)?;
+                    connect_timeout = Some(seconds);
                 }
                 "--timeout" => {
                     ensure!(timeout.is_none(), "specify --timeout only once");
@@ -192,6 +229,16 @@ impl<'a> LiveCheck<'a> {
                 _ => limits.apply(flag, value, mode.verb())?,
             }
         }
+        ensure!(
+            !open_group || (repeat_watch.is_some() && tab_id.is_none()),
+            "--open-group requires --repeat-watch and cannot be combined with --tab"
+        );
+        ensure!(
+            open_group || (profiles.is_empty() && connect_timeout.is_none() && !dry_run),
+            "--profile, --connect-timeout, and --dry-run require --open-group"
+        );
+        let pid = pid.map(NonZeroU32::get);
+        let window_id = window_id.context("--window is required (from list-ssh-groups)")?;
         let (source, output, timeout_seconds) = if let Some(archive) = repeat_watch {
             ensure!(
                 !retained
@@ -200,9 +247,19 @@ impl<'a> LiveCheck<'a> {
                     && samples.is_none()
                     && interval.is_none()
                     && matches!(limits, GroupLimitInput::Inline(limits) if limits.is_empty()),
-                "--repeat-watch uses the archived policy and schedule. Specify only an optional original baseline and new output destinations"
+                "--repeat-watch uses the archived policy and schedule. Choose an existing tab or --open-group and supply the original baseline if needed"
             );
             let repeat = watch::Repeat::load(archive, baseline, output_directory, evidence_file)?;
+            if open_group {
+                return Ok(Self::NewGroup(watch::NewGroup {
+                    pid,
+                    window_id,
+                    profiles,
+                    dry_run,
+                    connect_timeout: connect_timeout.unwrap_or(DEFAULT_CONNECTION_WAIT_SECONDS),
+                    repeat,
+                }));
+            }
             (
                 Source::Archived(repeat.inputs),
                 Output::Watch(repeat.options),
@@ -240,24 +297,28 @@ impl<'a> LiveCheck<'a> {
             };
             (source, output, timeout_seconds)
         };
-        Ok(Self {
+        Ok(Self::Existing {
             source,
             target: GroupTarget {
-                pid: pid.map(NonZeroU32::get),
-                window_id: window_id.context("--window is required (from list-ssh-groups)")?,
+                pid,
+                window_id,
                 tab_id: tab_id.context("--tab is required (from list-ssh-groups)")?,
                 timeout_seconds,
+                connect_timeout_seconds: None,
             },
             output,
         })
     }
 
     async fn run(self) -> Result<ExitCode> {
-        let Self {
-            source,
-            target,
-            output,
-        } = self;
+        let (source, target, output) = match self {
+            Self::Existing {
+                source,
+                target,
+                output,
+            } => (source, target, output),
+            Self::NewGroup(launch) => return launch.run().await,
+        };
         let (inputs, pid) = match source {
             Source::File(source) => (source.resolve()?, target.pid),
             Source::Retained => {
@@ -282,7 +343,12 @@ impl<'a> LiveCheck<'a> {
             );
         }
         let current = target
-            .snapshot(pid, inputs.pinned_roster, inputs.rollout_roster.as_deref())
+            .snapshot(
+                pid,
+                inputs.pinned_roster,
+                inputs.rollout_roster.as_deref(),
+                None,
+            )
             .await?
             .report;
         let comparison = GroupComparison::new(&inputs.baseline, &current)?;
@@ -335,6 +401,7 @@ impl GroupTarget {
         pid: Option<u32>,
         expected_roster: Option<String>,
         expected_rollout_roster: Option<&str>,
+        wait_connected_seconds: Option<u64>,
     ) -> Result<Snapshot> {
         let request = Request::SshGroupHealthSnapshot {
             window_id: self.window_id,
@@ -343,6 +410,7 @@ impl GroupTarget {
             output_file: None,
             expected_roster,
             expected_rollout_roster: expected_rollout_roster.map(str::to_owned),
+            wait_connected_seconds,
         };
         let reply = control::call(pid, &request).await?;
         ensure!(
@@ -401,6 +469,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fresh_watch_launch_flags_require_a_repeat_and_a_new_group() {
+        for (flags, expected) in [
+            (
+                &["--open-group"][..],
+                "--open-group requires --repeat-watch",
+            ),
+            (
+                &["--repeat-watch", "watch.json", "--open-group", "--tab", "2"][..],
+                "cannot be combined with --tab",
+            ),
+            (
+                &["--repeat-watch", "watch.json", "--dry-run"][..],
+                "require --open-group",
+            ),
+            (
+                &["--repeat-watch", "watch.json", "--profile", "East"][..],
+                "require --open-group",
+            ),
+            (
+                &[
+                    "--repeat-watch",
+                    "watch.json",
+                    "--open-group",
+                    "--connect-timeout",
+                    "0",
+                ][..],
+                "SSH Health connection wait must be",
+            ),
+        ] {
+            let args = ["--window", "1"]
+                .into_iter()
+                .chain(flags.iter().copied())
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let error = LiveCheck::parse(Mode::Watch, None, &args).err().unwrap();
+            assert!(error.to_string().contains(expected), "{error:#}");
+        }
+    }
+
+    #[test]
     fn parses_retained_setup_for_live_check_and_watch() {
         for (mode, suffix) in [
             (Mode::Check, &[][..]),
@@ -416,12 +524,12 @@ mod tests {
             };
             let args = parse(&[]);
             let check = LiveCheck::parse(mode, Some("12"), &args).unwrap();
-            assert!(matches!(check.source, Source::Retained));
-            assert_eq!(check.target.pid, Some(12));
-            assert_eq!(
-                (check.target.window_id.get(), check.target.tab_id.get()),
-                (2, 9)
-            );
+            let LiveCheck::Existing { source, target, .. } = check else {
+                panic!("expected an existing group")
+            };
+            assert!(matches!(source, Source::Retained));
+            assert_eq!(target.pid, Some(12));
+            assert_eq!((target.window_id.get(), target.tab_id.get()), (2, 9));
             for extra in [
                 &["--retained-setup"][..],
                 &["--setup", "setup.json"][..],

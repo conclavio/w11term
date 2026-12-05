@@ -2,7 +2,7 @@ use super::{Progress, Schedule};
 use crate::ssh::health::{
     group::{
         comparison::{Check, Comparison, Limits, SavedCheck, baseline_digest},
-        report::{Report, local_time, stamp},
+        report::{Report, RolloutRoster, local_time, stamp},
         rollout_setup::NamedPolicy,
         validate_snapshot_timeout,
     },
@@ -60,7 +60,7 @@ impl Status {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Summary {
     pub group: String,
     pub policy: String,
@@ -101,10 +101,63 @@ impl Summary {
     }
 }
 
+#[derive(Clone)]
 pub struct Evidence {
     pub summary: Summary,
     pub rounds: Vec<Arc<SavedCheck>>,
     baseline_report: Option<Arc<Report>>,
+}
+
+/// A validated watch and the original JSON needed to archive it without rereading a file.
+pub struct WatchDocument {
+    label: String,
+    bytes: Vec<u8>,
+    evidence: Evidence,
+}
+
+impl WatchDocument {
+    pub fn load(path: &Path) -> Result<Self> {
+        let label = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        Self::from_data(label, read_bounded(path, MAX_BYTES, TOO_LARGE)?)
+    }
+
+    pub fn capture(
+        label: String,
+        plan: Plan<'_>,
+        status: Status,
+        error: Option<&str>,
+        rounds: &[(&Comparison, Outcome)],
+    ) -> Result<Self> {
+        let mut bytes = Vec::new();
+        write(plan, status, error, rounds, &mut bytes)?;
+        Self::from_data(label, bytes)
+    }
+
+    fn from_data(label: String, bytes: Vec<u8>) -> Result<Self> {
+        let evidence = Evidence::parse(&bytes)?;
+        Ok(Self {
+            label,
+            bytes,
+            evidence,
+        })
+    }
+
+    pub fn evidence(&self) -> &Evidence {
+        &self.evidence
+    }
+}
+
+#[derive(Clone)]
+pub struct RepeatPlan {
+    pub baseline: Arc<Report>,
+    pub policy: NamedPolicy,
+    pub schedule: Schedule,
+    pub timeout_seconds: u64,
+    pub roster: Arc<RolloutRoster>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -137,24 +190,46 @@ impl Evidence {
         }
     }
 
-    pub fn repeat_roster_digest(&self, baseline: &Report) -> Result<String> {
+    /// Recover the original policy and schedule for the addresses measured by this watch.
+    pub fn repeat_plan(&self, baseline: Arc<Report>) -> Result<RepeatPlan> {
+        if !self
+            .baseline_report
+            .as_ref()
+            .is_some_and(|embedded| Arc::ptr_eq(embedded, &baseline))
+        {
+            self.verify_baseline_report(&baseline)?;
+        }
+        validate_snapshot_timeout(self.summary.timeout_seconds)?;
+        Ok(RepeatPlan {
+            policy: self.rollout_policy().validate()?,
+            schedule: Schedule::new(
+                self.summary.samples_requested,
+                self.summary.interval_seconds,
+            )?,
+            timeout_seconds: self.summary.timeout_seconds,
+            roster: Arc::new(self.repeat_roster(&baseline)?),
+            baseline,
+        })
+    }
+
+    fn repeat_roster(&self, baseline: &Report) -> Result<RolloutRoster> {
         let Some((first, later)) = self.rounds.split_first() else {
-            return baseline.rollout_roster_digest();
+            return baseline.rollout_roster();
         };
-        let digest = first
-            .current_roster_digest()
+        let roster = first
+            .current_roster()
             .context("Reading the roster from watch round 1")?;
         for (index, round) in later.iter().enumerate() {
             let number = index + 2;
             let actual = round
-                .current_roster_digest()
+                .current_roster()
                 .with_context(|| format!("Reading the roster from watch round {number}"))?;
             ensure!(
-                actual == digest,
+                actual == roster,
                 "Watch round {number} used a different SSH roster"
             );
         }
-        Ok(digest)
+        Ok(roster)
     }
 
     fn parse(data: &[u8]) -> Result<Self> {
@@ -544,13 +619,21 @@ mod tests {
         };
 
         let west_evidence = evidence(&[(&west_round, Outcome::Inconclusive)]);
+        let repeat = west_evidence
+            .repeat_plan(west_evidence.baseline_report().unwrap().clone())
+            .unwrap();
         assert_eq!(
-            west_evidence.repeat_roster_digest(&baseline).unwrap(),
+            repeat.roster.digest().unwrap(),
             current.rollout_roster_digest().unwrap()
         );
+        assert_eq!(repeat.policy.name, "Memory limit");
+        assert_eq!(repeat.policy.limits.memory_used_increase_bytes, Some(1));
+        assert_eq!(repeat.schedule.samples(), 4);
+        assert_eq!(repeat.schedule.interval().as_secs(), 5);
+        assert_eq!(repeat.timeout_seconds, 30);
         let empty = evidence(&[]);
         assert_eq!(
-            empty.repeat_roster_digest(&baseline).unwrap(),
+            empty.repeat_roster(&baseline).unwrap().digest().unwrap(),
             baseline.rollout_roster_digest().unwrap()
         );
         let changed = evidence(&[
@@ -559,8 +642,9 @@ mod tests {
         ]);
         assert!(
             changed
-                .repeat_roster_digest(&baseline)
-                .unwrap_err()
+                .repeat_roster(&baseline)
+                .err()
+                .unwrap()
                 .to_string()
                 .contains("round 2")
         );
@@ -577,8 +661,9 @@ mod tests {
         );
         let ambiguous = Comparison::new(&baseline, &duplicate).unwrap();
         let error = evidence(&[(&ambiguous, Outcome::Inconclusive)])
-            .repeat_roster_digest(&baseline)
-            .unwrap_err();
+            .repeat_roster(&baseline)
+            .err()
+            .unwrap();
         assert!(format!("{error:#}").contains("more than one pane for ops@west:22"));
     }
 

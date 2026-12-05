@@ -32,7 +32,7 @@ pub struct Comparison {
     hosts: Vec<HostChange>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Check {
     group: String,
     completed_at: String,
