@@ -51,7 +51,7 @@ pub(super) fn view(
             download: transfer::Direction::Download.available(selected),
             export_variables: environment::available(page, selected),
             recipient_sets: page.saved.origin().is_some(),
-            rollout_baseline: page.health_check.rollout_baseline_revision(),
+            rollout_baseline: page.health_check.rollout_check_revision(),
         },
     });
     let display = View::component::<RosterDisplay>(DisplayInput {

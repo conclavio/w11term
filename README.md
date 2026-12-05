@@ -1040,6 +1040,8 @@ Use **Compare with baseline…** after a check finishes to compare it with a sav
 
 Before a rollout, choose **Rollout baseline → Capture current readings** from the finished Health check. After the rollout, choose **Check against rollout baseline…** from the roster or Health report. This takes fresh readings and opens the comparison and its watch controls. The baseline stays available while the group tab is open. Use the same checked, shown SSH panes and endpoints for the follow-up check.
 
+Use **Choose rollout policy…** under **Rollout baseline** to keep the verified limits with that baseline. Follow-up checks apply those limits automatically, even after the policy file moves. Change or clear the policy in the same menu.
+
 Use **Open saved diagnostic…** in Diagnostics to review a saved group Health report, or **Compare saved diagnostics…** to choose a baseline and current report. The offline comparison can apply policies and save a check report. Recent diagnostics remembers the two files in order. [Open reports from the command line](CONTROL.md#compare-saved-ssh-group-health-reports)
 
 Choose **Open policy…** in that comparison to apply the same saved thresholds as the CLI. Each host shows the observed increase, limit, and result for every configured metric. **Change policy…** reevaluates the same readings, and **Clear policy** returns to the deltas alone. [Create a group Health policy](CONTROL.md#save-and-reuse-group-health-policies)

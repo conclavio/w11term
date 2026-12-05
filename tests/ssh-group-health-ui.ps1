@@ -273,6 +273,30 @@ try {
     $null = Wait-Until 'capture a rollout baseline from the completed report' {
         Find-Element $pinnedLabel $text
     }
+    $rolloutPolicy = Join-Path $State 'retained-rollout-policy.json'
+    $rolloutPolicyLabel = "Rollout policy $dot retained-rollout-policy.json"
+    $createdRolloutPolicy = & $Cli save-ssh-group-health-policy --max-load-increase 0.100 --output-file $rolloutPolicy |
+        ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$createdRolloutPolicy.ok) { throw 'Could not create the rollout policy fixture' }
+    Invoke-NativeMenuAction 'Rollout baseline actions' "Choose rollout policy$ellipsis"
+    $dialog = Wait-OwnedDialog $policyTitle
+    $null = Wait-Until 'cancel choosing a rollout policy' { [FixtureDialog]::ClickButton($dialog, 2) }
+    Invoke-NativeMenuAction 'Rollout baseline actions' "Choose rollout policy$ellipsis"
+    $dialog = Wait-OwnedDialog $policyTitle
+    Enter-OpenDialogPath $dialog $rolloutPolicy
+    $null = Wait-Until 'retain the chosen policy with the rollout baseline' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'show the retained rollout policy' { Find-Element $rolloutPolicyLabel $text }
+    [IO.File]::Move($rolloutPolicy, (Join-Path $State 'moved-rollout-policy.json'))
+    $invalidRolloutPolicy = Join-Path $State 'invalid-rollout-policy.json'
+    [IO.File]::WriteAllText($invalidRolloutPolicy, '{}')
+    Invoke-NativeMenuAction 'Rollout baseline actions' "Change rollout policy$ellipsis"
+    $dialog = Wait-OwnedDialog $policyTitle
+    Enter-OpenDialogPath $dialog $invalidRolloutPolicy
+    $null = Wait-Until 'test an invalid replacement rollout policy' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the invalid file leaves the previous rollout policy available' {
+        (Find-Element $rolloutPolicyLabel $text) -and
+            (@(Get-NativeTextLabels) -like 'Could not open rollout policy.*Invalid SSH group Health policy*')
+    }
 
     $baseline = $reportText | ConvertFrom-Json
     $baseline.group = 'Earlier check'
@@ -571,16 +595,21 @@ try {
             ($labels -contains "Baseline $dot $($report.group) $dot $baselineTime") -and
             ($labels -contains "CPU unavailable $dot RAM 0 B used $dot 1 min load +0.75")
     }
-    Pick-HealthPolicy "Open policy$ellipsis" $policyPath
-    $null = Wait-Until 'apply a watch policy to the retained baseline comparison' {
-        Find-Element "health-policy.json $dot Exceeded" $text
+    $null = Wait-Until 'apply the retained policy from memory to the new comparison' {
+        (Find-Element "retained-rollout-policy.json $dot Exceeded" $text) -and
+            (@(Get-NativeTextLabels) -like '*1 min load 0.750, limit 0.100 (Exceeded)*')
     }
     Click "Watch Health$ellipsis"
     $null = Wait-Until 'the retained baseline comparison can start a watch' {
-        Find-Element 'Start watch' $button -Visible
+        (Find-Element 'Start watch' $button -Visible) -and
+            (Find-Element "Policy $dot retained-rollout-policy.json" $text)
     }
     Click 'Back to Health comparison'
     Click 'Back to Health report'
+    Invoke-NativeMenuAction 'Rollout baseline actions' 'Clear rollout policy'
+    $null = Wait-Until 'clear the policy while retaining the captured baseline' {
+        (Find-Element $pinnedLabel $text) -and !(Find-Element $rolloutPolicyLabel $text)
+    }
     Invoke-NativeMenuAction 'Rollout baseline actions' 'Replace with current readings'
     $null = Wait-Until 'replace the rollout baseline with the new report' {
         $labels = @(Get-NativeTextLabels)

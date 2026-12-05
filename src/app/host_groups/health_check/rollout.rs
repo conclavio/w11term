@@ -1,14 +1,27 @@
-use super::{Action, ROLLOUT_CHECK_LABEL, RolloutOrigin, Row, message, report, *};
+use super::{
+    Action, PolicyDefinition, ROLLOUT_CHECK_LABEL, RolloutOrigin, Row, message, report, *,
+};
 
 const CAPTURE: &str = "Capture current readings";
 const REPLACE: &str = "Replace with current readings";
 const CLEAR: &str = "Clear rollout baseline";
+const CHOOSE_POLICY: &str = "Choose rollout policy…";
+const CHANGE_POLICY: &str = "Change rollout policy…";
+const CLEAR_POLICY: &str = "Clear rollout policy";
 
 pub(super) struct Baseline {
     pub(super) revision: u64,
-    pub(super) report: Arc<report::Report>,
+    report: Arc<report::Report>,
     roster: BTreeMap<u64, String>,
     sampled: usize,
+    policy: Option<PolicyDefinition>,
+    policy_request: Option<Arc<()>>,
+    policy_error: Option<String>,
+}
+
+pub(super) struct ComparisonInput {
+    pub(super) report: Arc<report::Report>,
+    pub(super) policy: Option<PolicyDefinition>,
 }
 
 impl Baseline {
@@ -24,6 +37,9 @@ impl Baseline {
                 .iter()
                 .filter(|row| row.reading.as_ref().is_some_and(Result::is_ok))
                 .count(),
+            policy: None,
+            policy_request: None,
+            policy_error: None,
         }
     }
 
@@ -34,6 +50,56 @@ impl Baseline {
                     .get(&target.pane)
                     .is_some_and(|endpoint| endpoint == target.names.address())
             })
+    }
+
+    pub(super) fn policy_loading(&self) -> bool {
+        self.policy_request.is_some()
+    }
+
+    pub(super) fn begin_policy(&mut self) -> Option<Arc<()>> {
+        if self.policy_loading() {
+            return None;
+        }
+        let ticket = Arc::new(());
+        self.policy_request = Some(ticket.clone());
+        self.policy_error = None;
+        Some(ticket)
+    }
+
+    pub(super) fn finish_policy(
+        &mut self,
+        ticket: &Arc<()>,
+        result: Result<Option<PolicyDefinition>, String>,
+    ) {
+        if !self
+            .policy_request
+            .as_ref()
+            .is_some_and(|pending| Arc::ptr_eq(pending, ticket))
+        {
+            return;
+        }
+        self.policy_request = None;
+        match result {
+            Ok(Some(policy)) => self.policy = Some(policy),
+            Ok(None) => {}
+            Err(error) => {
+                self.policy_error = Some(format!("Could not open rollout policy. {error}"))
+            }
+        }
+    }
+
+    pub(super) fn clear_policy(&mut self) {
+        if !self.policy_loading() {
+            self.policy = None;
+            self.policy_error = None;
+        }
+    }
+
+    pub(super) fn comparison_input(&self) -> Option<ComparisonInput> {
+        (!self.policy_loading()).then(|| ComparisonInput {
+            report: Arc::clone(&self.report),
+            policy: self.policy.clone(),
+        })
     }
 
     fn caption(&self) -> String {
@@ -61,8 +127,10 @@ pub(super) fn toolbar(
         id,
         revision,
         baseline: baseline.map(|baseline| baseline.revision),
-        idle,
+        idle: idle && baseline.is_none_or(|baseline| !baseline.policy_loading()),
+        has_policy: baseline.is_some_and(|baseline| baseline.policy.is_some()),
         can_capture: can_use_report
+            && baseline.is_none_or(|baseline| !baseline.policy_loading())
             && baseline.is_none_or(|baseline| baseline.revision != revision),
     };
     Grid::new()
@@ -74,14 +142,28 @@ pub(super) fn toolbar(
                 scope,
             }),
             baseline.map_or_else(View::empty, |baseline| {
-                TextBlock::new()
+                StackPanel::new()
                     .grid_column(1)
                     .vertical_alignment(VerticalAlignment::Center)
-                    .text(baseline.caption())
-                    .text_wrapping(TextWrapping::Wrap)
-                    .into()
+                    .spacing(3.0)
+                    .children((
+                        rollout_text(baseline.caption()),
+                        baseline.policy.as_ref().map_or_else(View::empty, |policy| {
+                            rollout_text(format!("Rollout policy · {}", policy.name)).into()
+                        }),
+                        baseline
+                            .policy_error
+                            .as_ref()
+                            .map_or_else(View::empty, |error| rollout_text(error.clone()).into()),
+                    ))
             }),
         ))
+}
+
+fn rollout_text(text: String) -> TextBlock {
+    TextBlock::new()
+        .text(text)
+        .text_wrapping(TextWrapping::Wrap)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -91,6 +173,7 @@ struct Scope {
     baseline: Option<u64>,
     idle: bool,
     can_capture: bool,
+    has_policy: bool,
 }
 
 impl Scope {
@@ -103,6 +186,12 @@ impl Scope {
             CLEAR if self.idle => self
                 .baseline
                 .map(|baseline| Action::ClearRollout(self.revision, baseline)),
+            CHOOSE_POLICY | CHANGE_POLICY if self.idle => self
+                .baseline
+                .map(|baseline| Action::ChooseRolloutPolicy(self.revision, baseline)),
+            CLEAR_POLICY if self.idle && self.has_policy => self
+                .baseline
+                .map(|baseline| Action::ClearRolloutPolicy(self.revision, baseline)),
             _ => None,
         };
         action.map_or(Message::ControlIdle, |action| message(self.id, action))
@@ -139,15 +228,28 @@ impl Component for RolloutMenu {
             CAPTURE
         };
         let available = scope.idle && scope.baseline.is_some();
+        let policy = if scope.has_policy {
+            CHANGE_POLICY
+        } else {
+            CHOOSE_POLICY
+        };
+        let mut items = vec![
+            command_menu_item("capture", capture, scope.can_capture),
+            command_menu_item("compare", ROLLOUT_CHECK_LABEL, available),
+            command_menu_item("clear", CLEAR, available),
+        ];
+        if scope.baseline.is_some() {
+            items.extend([
+                MenuItem::separator("policy"),
+                command_menu_item("choose-policy", policy, available),
+                command_menu_item("clear-policy", CLEAR_POLICY, available && scope.has_policy),
+            ]);
+        }
         Button::new()
             .automation_name("Rollout baseline actions")
             .content("Rollout baseline")
             .menu(Menu::new(
-                [
-                    command_menu_item("capture", capture, scope.can_capture),
-                    command_menu_item("compare", ROLLOUT_CHECK_LABEL, available),
-                    command_menu_item("clear", CLEAR, available),
-                ],
+                items,
                 self.0.callback(move |label: String| scope.activate(&label)),
             ))
     }

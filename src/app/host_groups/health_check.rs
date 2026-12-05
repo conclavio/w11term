@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::health::group_comparison as comparison;
+use crate::app::health::group_comparison::{self as comparison, PolicyDefinition};
 use anyhow::{Context, Result};
 use chrono::{DateTime, FixedOffset, Local};
 use std::sync::Arc;
@@ -54,7 +54,7 @@ struct Check {
     status: Option<String>,
     baseline_loading: bool,
     comparison: Option<comparison::Page>,
-    compare_rollout: Option<Arc<report::Report>>,
+    compare_rollout: Option<rollout::ComparisonInput>,
 }
 
 struct Row {
@@ -76,6 +76,9 @@ pub enum Action {
     PinRollout(u64),
     ClearRollout(u64, u64),
     CheckRollout(u64, RolloutOrigin),
+    ChooseRolloutPolicy(u64, u64),
+    ClearRolloutPolicy(u64, u64),
+    RolloutPolicyLoaded(u64, Arc<()>, Result<Option<PolicyDefinition>, String>),
     BaselineLoaded(u64, Result<Option<Box<comparison::Page>>, String>),
     Finished(u64, Result<group::Results, String>),
 }
@@ -190,7 +193,14 @@ impl Check {
         if let Some(baseline) = self.compare_rollout.take()
             && let Some(current) = self.document(label, order)
         {
-            match comparison::Page::live(baseline, &current) {
+            let comparison =
+                comparison::Page::live(baseline.report, &current).and_then(|mut page| {
+                    if let Some(policy) = baseline.policy {
+                        page.apply_policy(policy)?;
+                    }
+                    Ok(page)
+                });
+            match comparison {
                 Ok(comparison) => self.comparison = Some(comparison),
                 Err(error) => {
                     self.status = Some(format!("Could not compare Health reports. {error:#}"))
@@ -245,9 +255,10 @@ impl Row {
 }
 
 impl State {
-    pub(super) fn rollout_baseline_revision(&self) -> Option<u64> {
+    pub(super) fn rollout_check_revision(&self) -> Option<u64> {
         self.rollout_baseline
             .as_ref()
+            .filter(|baseline| !baseline.policy_loading())
             .map(|baseline| baseline.revision)
     }
 
@@ -487,13 +498,29 @@ impl TerminalApp {
                 if let Some(page) = self.host_group_mut(id)
                     && page.health_check.revision == revision
                     && page.health_check.check.as_ref().is_some_and(Check::idle)
-                    && page.health_check.rollout_baseline_revision() == Some(baseline)
+                    && page.health_check.rollout_check_revision() == Some(baseline)
                 {
                     page.health_check.rollout_baseline = None;
                 }
             }
             Action::CheckRollout(baseline, origin) => {
                 self.check_rollout_baseline(id, baseline, origin, ctx)
+            }
+            Action::ChooseRolloutPolicy(revision, baseline) => {
+                self.choose_rollout_policy(id, revision, baseline, ctx)
+            }
+            Action::ClearRolloutPolicy(revision, baseline) => {
+                if let Some(baseline) = self.rollout_baseline_from_report(id, revision, baseline) {
+                    baseline.clear_policy();
+                }
+            }
+            Action::RolloutPolicyLoaded(revision, ticket, result) => {
+                if let Some(page) = self.host_group_by_id_mut(id)
+                    && let Some(baseline) = &mut page.health_check.rollout_baseline
+                    && baseline.revision == revision
+                {
+                    baseline.finish_policy(&ticket, result);
+                }
             }
             Action::BaselineLoaded(revision, result) => {
                 if let Some(page) = self.host_group_by_id_mut(id)
@@ -603,7 +630,10 @@ impl TerminalApp {
             return;
         };
         let state = &mut page.health_check;
-        if state.rollout_baseline_revision() != Some(revision)
+        if state
+            .rollout_baseline
+            .as_ref()
+            .is_none_or(|baseline| baseline.revision != revision && !baseline.policy_loading())
             && let Some(check) = &mut state.check
         {
             state.rollout_baseline = Some(RolloutBaseline::capture(revision, report, &check.rows));
@@ -622,7 +652,7 @@ impl TerminalApp {
             return;
         };
         let state = &page.health_check;
-        if state.rollout_baseline_revision() != Some(baseline) {
+        if state.rollout_check_revision() != Some(baseline) {
             return;
         }
         let selected = match origin {
@@ -635,6 +665,80 @@ impl TerminalApp {
             _ => return,
         };
         self.start_host_group_health(id, selected, Some(baseline), ctx);
+    }
+
+    fn rollout_baseline_from_report(
+        &mut self,
+        id: TabId,
+        revision: u64,
+        baseline: u64,
+    ) -> Option<&mut RolloutBaseline> {
+        let state = &mut self.host_group_mut(id)?.health_check;
+        if state.revision != revision || !state.check.as_ref().is_some_and(Check::idle) {
+            return None;
+        }
+        state
+            .rollout_baseline
+            .as_mut()
+            .filter(|candidate| candidate.revision == baseline)
+    }
+
+    fn choose_rollout_policy(
+        &mut self,
+        id: TabId,
+        revision: u64,
+        baseline: u64,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(owner) = self
+            .keyboard
+            .hwnd()
+            .filter(|_| self.export.pending.is_none())
+        else {
+            return;
+        };
+        let Some(ticket) = self
+            .rollout_baseline_from_report(id, revision, baseline)
+            .and_then(RolloutBaseline::begin_policy)
+        else {
+            return;
+        };
+        let owner = owner.0 as usize;
+        let rejected = message(
+            id,
+            Action::RolloutPolicyLoaded(
+                baseline,
+                ticket.clone(),
+                Err("The policy picker is unavailable".into()),
+            ),
+        );
+        ctx.spawn_background_with_rejection(
+            move |scope| {
+                let load = || -> Result<_> {
+                    if scope.is_cancelled() {
+                        return Ok(None);
+                    }
+                    let Some(selected) =
+                        file_picker::pick(owner, file_picker::Purpose::OpenSshGroupHealthPolicy)?
+                    else {
+                        return Ok(None);
+                    };
+                    if scope.is_cancelled() {
+                        return Ok(None);
+                    }
+                    Ok(Some(PolicyDefinition::load(&selected.path)?))
+                };
+                message(
+                    id,
+                    Action::RolloutPolicyLoaded(
+                        baseline,
+                        ticket,
+                        load().map_err(|error| format!("{error:#}")),
+                    ),
+                )
+            },
+            rejected,
+        );
     }
 
     fn compare_group_health(&mut self, id: TabId, revision: u64, ctx: &ComponentContext<Self>) {
@@ -760,7 +864,10 @@ impl TerminalApp {
                     "The checked, shown SSH hosts differ from the rollout baseline. Restore that selection or capture a new baseline.");
                 return;
             }
-            Some(Arc::clone(&baseline.report))
+            let Some(input) = baseline.comparison_input() else {
+                return;
+            };
+            Some(input)
         } else {
             None
         };

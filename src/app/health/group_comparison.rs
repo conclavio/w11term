@@ -1,6 +1,11 @@
 use crate::app::{Message, TabId, TerminalApp, diagnostics, file_picker, text_export};
 use anyhow::{Context, Result};
-use std::{io, path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Instant,
+};
 use w11term::ssh::health::{
     group::{
         comparison::{Comparison, Limits},
@@ -35,7 +40,7 @@ pub enum Action {
     EditPolicy(Edit),
     SavePolicyDraft,
     SavePolicyCheck,
-    PolicyLoaded(Result<Option<(String, Limits)>, String>),
+    PolicyLoaded(Result<Option<PolicyDefinition>, String>),
     Watch(watch::Action),
 }
 
@@ -65,6 +70,26 @@ struct AppliedPolicy {
     limits: Limits,
     outcome: Outcome,
     hosts: Arc<[(Outcome, String)]>,
+}
+
+#[derive(Clone)]
+pub(crate) struct PolicyDefinition {
+    pub name: String,
+    limits: Limits,
+}
+
+impl PolicyDefinition {
+    pub(in crate::app) fn load(path: &Path) -> Result<Self> {
+        Self::named(path, Limits::load_policy(path)?)
+    }
+
+    fn named(path: &Path, limits: Limits) -> Result<Self> {
+        let name = path.file_name().context("The policy needs a file name")?;
+        Ok(Self {
+            name: w11term::diagnostic_text::safe_text(&name.to_string_lossy()),
+            limits,
+        })
+    }
 }
 
 impl Page {
@@ -139,39 +164,36 @@ impl Page {
         Some(file)
     }
 
-    fn finish_policy(&mut self, result: Result<Option<(String, Limits)>, String>) {
+    pub(in crate::app) fn apply_policy(&mut self, definition: PolicyDefinition) -> Result<()> {
+        let PolicyDefinition { name, limits } = definition;
+        let report = self.comparison.check(&limits)?;
+        self.policy = Some(AppliedPolicy {
+            name,
+            limits,
+            outcome: report.outcome,
+            hosts: report.host_results().collect(),
+        });
+        self.draft = None;
+        self.policy_error = None;
+        Ok(())
+    }
+
+    fn finish_policy(&mut self, result: Result<Option<PolicyDefinition>, String>) {
         let Some(file) = self.policy_file.take() else {
             return;
         };
-        let result = result.and_then(|selected| {
-            selected
-                .map(|(name, limits)| {
-                    let report = self
-                        .comparison
-                        .check(&limits)
-                        .map_err(|error| format!("{error:#}"))?;
-                    Ok(AppliedPolicy {
-                        name,
-                        limits,
-                        outcome: report.outcome,
-                        hosts: report.host_results().collect(),
-                    })
-                })
-                .transpose()
-        });
-        match result {
-            Ok(Some(policy)) => {
-                self.policy = Some(policy);
-                self.draft = None;
+        if let Err(error) = result.and_then(|selected| {
+            if let Some(policy) = selected {
+                self.apply_policy(policy)
+                    .map_err(|error| format!("{error:#}"))?;
             }
-            Ok(None) => {}
-            Err(error) => {
-                let verb = match file {
-                    PolicyFile::Open => "open",
-                    PolicyFile::Save(_) => "save",
-                };
-                self.policy_error = Some(format!("Could not {verb} Health policy. {error}"));
-            }
+            Ok(())
+        }) {
+            let verb = match file {
+                PolicyFile::Open => "open",
+                PolicyFile::Save(_) => "save",
+            };
+            self.policy_error = Some(format!("Could not {verb} Health policy. {error}"));
         }
     }
 
@@ -468,23 +490,19 @@ impl TerminalApp {
                     if scope.is_cancelled() {
                         return Ok(None);
                     }
-                    let name = selected
-                        .path
-                        .file_name()
-                        .context("The policy needs a file name")?;
-                    let name = w11term::diagnostic_text::safe_text(&name.to_string_lossy());
-                    let limits = match file {
-                        PolicyFile::Open => Limits::load_policy(&selected.path)?,
+                    let policy = match file {
+                        PolicyFile::Open => PolicyDefinition::load(&selected.path)?,
                         PolicyFile::Save(limits) => {
+                            let policy = PolicyDefinition::named(&selected.path, limits)?;
                             w11term::transcript::save_with(
                                 &selected.path,
                                 selected.overwrite,
                                 |file| limits.write_policy(file),
                             )?;
-                            limits
+                            policy
                         }
                     };
-                    Ok(Some((name, limits)))
+                    Ok(Some(policy))
                 };
                 target.message(Action::PolicyLoaded(
                     pick().map_err(|error| format!("{error:#}")),
