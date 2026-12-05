@@ -174,6 +174,14 @@ try {
     }
 
     $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch','--file',$evidence)
+    $ellipsis = [char]0x2026
+    Invoke-RolloutButton "Repeat watch$ellipsis"
+    $null = Wait-Until 'the repeat review rejects the filtered roster' {
+        $start = Find-Element 'Start repeated watch' ([System.Windows.Automation.ControlType]::Button)
+        $start -and !$start.Current.IsEnabled -and
+            (@(Get-NativeTextLabels) -contains 'The archived watch and the checked, shown hosts must have the same SSH addresses.')
+    }
+    Invoke-RolloutButton 'Close watch review'
     $save = Wait-Until 'the saved watch offers rollout setup export' {
         Find-Element ("Save rollout setup" + [char]0x2026) ([System.Windows.Automation.ControlType]::Button) -Visible
     }
@@ -194,7 +202,6 @@ try {
     [IO.File]::Move($restored, (Join-Path $State 'moved-exported-setup.json'))
     $movedWatch = Join-Path $State 'moved-retained-watch.json'
     [IO.File]::Move($evidence, $movedWatch)
-    $ellipsis = [char]0x2026
     Invoke-RolloutButton "Review rollout setup$ellipsis"
     $null = Wait-Until 'the loaded watch provides its baseline and policy without rereading a file' {
         $labels = @(Get-NativeTextLabels)
@@ -243,6 +250,39 @@ try {
         $settings.interval_seconds -ne 12 -or $settings.timeout_seconds -ne 8 -or
         $settings.policy -cne 'Fixture load policy' -or $settings.limits.load_increase_thousandths -ne 125) {
         throw 'The repeated evidence did not retain the archived interval, timeout or policy'
+    }
+
+    $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch','--file',$movedWatch)
+    Invoke-RolloutButton "Repeat watch$ellipsis"
+    $null = Wait-Until 'the repeat review accepts both archived hosts' {
+        @(Get-NativeTextLabels) -contains '2 checked SSH addresses match the archived watch.'
+    }
+    Invoke-RolloutButton 'Start repeated watch'
+    $null = Wait-Until 'the new watch completes both originally scheduled rounds' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'SSH group Health watch') -and
+            ($labels -contains "Watch finished $dot 2 of 2 rounds $dot Passed") -and
+            ($labels -contains "Policy $dot Fixture load policy")
+    } 30
+    Invoke-RolloutButton "Save watch$ellipsis"
+    $dialog = Wait-OwnedDialog 'Save SSH group Health watch'
+    $nativeArchive = Join-Path $State 'ssh-group-health-watch.json'
+    $null = Wait-Until 'save the repeated Windows watch' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the Windows repeat evidence is written' { [IO.File]::Exists($nativeArchive) }
+    $native = [IO.File]::ReadAllText($nativeArchive) | ConvertFrom-Json
+    if ($native.rounds.Count -ne 2 -or $native.watch.outcome -cne 'passed' -or
+        $native.watch.samples_requested -ne 2 -or $native.watch.baseline_sha256 -cne $check.baseline_sha256 -or
+        $native.watch.interval_seconds -ne 12 -or $native.watch.timeout_seconds -ne 8 -or
+        $native.watch.policy -cne 'Fixture load policy' -or $native.watch.limits.load_increase_thousandths -ne 125 -or
+        [IO.File]::ReadAllText($movedWatch) -cne $originalWatchBytes) {
+        throw 'The Windows repeat did not preserve the archived schedule, inputs or original evidence'
+    }
+    Invoke-RolloutButton 'Back to host group'
+    $null = Wait-Until 'return to the unchanged rollout roster' {
+        $after = (Control (@('get-ssh-group-roster') + $scope)).roster
+        $after.counts.checked_shown -eq 2 -and !$after.filter.query -and
+            ($after.hosts.pane_id -join ',') -ceq ($opened.members.pane_id -join ',') -and
+            (@(Get-NativeTextLabels) -contains "Rollout policy $dot Fixture load policy")
     }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"

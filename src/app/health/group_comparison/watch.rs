@@ -17,7 +17,11 @@ use w11term::ssh::health::{
         comparison::{Comparison, Limits},
         default_snapshot_timeout,
         report::Report,
-        watch::{DEFAULT_INTERVAL_SECONDS, DEFAULT_SAMPLES, Progress, Schedule, evidence},
+        rollout_setup::NamedPolicy,
+        watch::{
+            DEFAULT_INTERVAL_SECONDS, DEFAULT_SAMPLES, Progress, Schedule,
+            evidence::{self, RepeatPlan},
+        },
     },
     saved::Outcome,
 };
@@ -59,6 +63,7 @@ struct Run {
     policy_name: String,
     limits: Limits,
     progress: Progress,
+    timeout_seconds: u64,
     phase: Phase,
     rounds: Vec<Arc<Round>>,
     selected: Option<usize>,
@@ -87,6 +92,7 @@ struct Job {
     plan: SnapshotPlan,
     baseline: Arc<Report>,
     limits: Limits,
+    timeout: Duration,
 }
 
 struct WatchNotice {
@@ -96,10 +102,7 @@ struct WatchNotice {
 
 impl Job {
     fn collect(self) -> Result<Arc<Round>> {
-        let current = self.plan.collect_blocking(
-            Duration::from_secs(default_snapshot_timeout()),
-            self.canceled,
-        )?;
+        let current = self.plan.collect_blocking(self.timeout, self.canceled)?;
         let comparison = Arc::new(Comparison::new(&self.baseline, &current)?);
         let report = comparison.check(&self.limits)?;
         Ok(Arc::new(Round {
@@ -111,6 +114,28 @@ impl Job {
 }
 
 impl Run {
+    fn new(
+        group: String,
+        roster: String,
+        policy: NamedPolicy,
+        schedule: Schedule,
+        timeout_seconds: u64,
+    ) -> Self {
+        static NEXT_WATCH: AtomicU64 = AtomicU64::new(1);
+        Self {
+            id: NEXT_WATCH.fetch_add(1, Ordering::Relaxed),
+            group,
+            roster,
+            policy_name: policy.name,
+            limits: policy.limits,
+            progress: Progress::new(schedule),
+            timeout_seconds,
+            phase: Phase::Waiting(Instant::now()),
+            rounds: Vec::new(),
+            selected: None,
+        }
+    }
+
     fn active(&self) -> bool {
         matches!(self.phase, Phase::Waiting(_) | Phase::Sampling { .. })
     }
@@ -223,6 +248,27 @@ impl Run {
 }
 
 impl Page {
+    pub(in crate::app) fn repeat_watch(plan: RepeatPlan, group: String, roster: String) -> Self {
+        let mut watch = ViewState::new(plan.baseline);
+        watch.open = true;
+        watch.run = Some(Run::new(
+            group,
+            roster,
+            plan.policy,
+            plan.schedule,
+            plan.timeout_seconds,
+        ));
+        Self {
+            comparison: None,
+            sources: None,
+            policy: None,
+            draft: None,
+            policy_file: None,
+            policy_error: None,
+            watch: Some(watch),
+        }
+    }
+
     pub(in crate::app) fn retains_watch_alert(&self, watch: u64) -> bool {
         self.watch
             .as_ref()
@@ -307,6 +353,7 @@ impl ViewState {
             plan,
             baseline: Arc::clone(&self.baseline),
             limits: run.limits,
+            timeout: Duration::from_secs(run.timeout_seconds),
         }))
     }
 
@@ -314,6 +361,7 @@ impl ViewState {
         &self,
         target: &Target,
         policy_name: Option<&str>,
+        watch_only: bool,
         export_busy: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<View> {
@@ -325,7 +373,11 @@ impl ViewState {
         let action = |action| target.click(PageAction::Watch(action), ctx);
         let back = Button::new()
             .on_click(action(Action::Back))
-            .content("Back to Health comparison");
+            .content(if watch_only {
+                "Back to host group"
+            } else {
+                "Back to Health comparison"
+            });
         let (controls, rows) = match &self.run {
             None => (View::empty(), self.setup(target, back, ctx)),
             Some(run) => {
@@ -369,11 +421,13 @@ impl ViewState {
                                 Button::new()
                                     .on_click(action(Action::Cancel))
                                     .content("Cancel watch")
-                            } else {
+                            } else if !watch_only {
                                 Button::new()
                                     .is_enabled(policy_name.is_some())
                                     .on_click(action(Action::Reset))
                                     .content("New watch…")
+                            } else {
+                                View::empty()
                             },
                             Button::new()
                                 .is_enabled(selection.is_some() && !export_busy)
@@ -473,6 +527,13 @@ impl TerminalApp {
         let Some(page) = self.group_comparison_mut(&target, !background) else {
             return;
         };
+        if page.watch_only() && matches!(action, Action::Back) {
+            if let Target::Live(id, revision) = target {
+                self.close_live_group_health_comparison(id, revision);
+                self.update_host_group_timer(ctx);
+            }
+            return;
+        }
         let Some(watch) = &mut page.watch else { return };
         if matches!(action, Action::Open)
             && page.policy.is_some()
@@ -538,6 +599,7 @@ impl TerminalApp {
                     let policy = run.policy_name.clone();
                     let limits = run.limits;
                     let schedule = run.progress.schedule;
+                    let timeout_seconds = run.timeout_seconds;
                     let captured_at = Local::now().fixed_offset();
                     let rounds = run.rounds.clone();
                     let (status, error) = match &run.phase {
@@ -557,7 +619,7 @@ impl TerminalApp {
                                 baseline: &baseline,
                                 limits,
                                 schedule,
-                                timeout_seconds: default_snapshot_timeout(),
+                                timeout_seconds,
                                 captured_at,
                             };
                             let checks: Vec<_> = rounds
@@ -617,8 +679,10 @@ impl TerminalApp {
                 return;
             }
         };
-        let limits = policy.limits;
-        let policy_name = policy.name.clone();
+        let policy = NamedPolicy {
+            name: policy.name.clone(),
+            limits: policy.limits,
+        };
         let prepared = self
             .control_group_health_plan(id)
             .map_err(anyhow::Error::msg)
@@ -637,18 +701,13 @@ impl TerminalApp {
             }
         };
         watch.error = None;
-        static NEXT_WATCH: AtomicU64 = AtomicU64::new(1);
-        watch.run = Some(Run {
-            id: NEXT_WATCH.fetch_add(1, Ordering::Relaxed),
-            group: plan.label.clone(),
+        watch.run = Some(Run::new(
+            plan.label.clone(),
             roster,
-            policy_name,
-            limits,
-            progress: Progress::new(schedule),
-            phase: Phase::Waiting(Instant::now()),
-            rounds: Vec::new(),
-            selected: None,
-        });
+            policy,
+            schedule,
+            default_snapshot_timeout(),
+        ));
         self.collect_group_health_watch_round(id, revision, Ok(plan), ctx);
         self.update_host_group_timer(ctx);
     }

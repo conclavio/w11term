@@ -15,10 +15,9 @@ use w11term::{
         group::{
             comparison::CheckReport,
             report::Report,
-            validate_snapshot_timeout,
             watch::{
                 DEFAULT_INTERVAL_SECONDS, Progress, Schedule,
-                evidence::{self, Evidence},
+                evidence::{self, Evidence, RepeatPlan},
             },
         },
         saved::Outcome,
@@ -62,19 +61,20 @@ impl<'a> Repeat<'a> {
         let evidence =
             Evidence::load(archive).context("Loading the archived SSH group Health watch")?;
         let baseline = super::super::watch_evidence::load_baseline(&evidence, original_baseline)?;
-        let roster = evidence.repeat_roster_digest(&baseline)?;
-        let policy = evidence.rollout_policy().validate()?;
-        let options = Options::new(
-            evidence.summary.samples_requested,
-            Some(evidence.summary.interval_seconds),
-            directory,
-            evidence_file,
-        )?;
-        let timeout_seconds = evidence.summary.timeout_seconds;
-        validate_snapshot_timeout(timeout_seconds)?;
+        let RepeatPlan {
+            baseline,
+            policy,
+            schedule,
+            timeout_seconds,
+            roster_digest,
+        } = evidence.repeat_plan(baseline)?;
         Ok(Self {
-            inputs: GroupCheckInputs::with_policy(baseline, policy, Some(roster)),
-            options,
+            inputs: GroupCheckInputs::with_policy(baseline, policy, Some(roster_digest)),
+            options: Options {
+                schedule,
+                directory,
+                evidence_file,
+            },
             timeout_seconds,
         })
     }

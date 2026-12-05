@@ -2,10 +2,14 @@ use super::{Action, Evidence, Verdict, *};
 use anyhow::{Context, ensure};
 use w11term::ssh::health::group::watch::evidence::comparison::HostRound;
 
+mod repeat;
+pub use repeat::Action as RepeatAction;
+
 pub struct Watch {
     evidence: Evidence,
     selected: Option<(usize, Verdict)>,
     setup_issue: Option<String>,
+    repeat_review: Option<Result<repeat::Review, String>>,
 }
 
 impl Watch {
@@ -20,6 +24,7 @@ impl Watch {
             evidence,
             selected,
             setup_issue: None,
+            repeat_review: None,
         }
     }
 
@@ -38,6 +43,7 @@ impl Watch {
             evidence,
             selected: Some((target.round_index, verdict)),
             setup_issue: None,
+            repeat_review: None,
         })
     }
 
@@ -92,28 +98,47 @@ impl Watch {
         let review = visit.clone();
         let export = visit.clone();
         let label = source.to_owned();
-        StackPanel::new()
-            .orientation(Orientation::Horizontal)
-            .spacing(6.0)
-            .children((
-                Button::new()
-                    .is_enabled(export_idle)
-                    .on_click(ctx.callback(move |_| {
-                        Message::Health(super::super::Action::GroupSaved(Action::WatchSetupReview(
-                            review.clone(),
-                            label.clone(),
-                        )))
-                    }))
-                    .content("Review rollout setup…"),
-                Button::new()
-                    .is_enabled(export_idle)
-                    .on_click(ctx.callback(move |_| {
-                        Message::Health(super::super::Action::GroupSaved(Action::WatchSetupExport(
-                            export.clone(),
-                        )))
-                    }))
-                    .content("Save rollout setup…"),
-            ))
+        let repeat = visit.clone();
+        StackPanel::new().spacing(6.0).children((
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .children((
+                    Button::new()
+                        .is_enabled(export_idle)
+                        .on_click(ctx.callback(move |_| {
+                            Message::Health(super::super::Action::GroupSaved(
+                                Action::WatchSetupReview(review.clone(), label.clone()),
+                            ))
+                        }))
+                        .content("Review rollout setup…"),
+                    Button::new()
+                        .is_enabled(export_idle)
+                        .on_click(ctx.callback(move |_| {
+                            Message::Health(super::super::Action::GroupSaved(
+                                Action::WatchSetupExport(export.clone()),
+                            ))
+                        }))
+                        .content("Save rollout setup…"),
+                )),
+            if let Some(Ok(review)) = &self.repeat_review {
+                review.view(visit, export_idle, ctx)
+            } else {
+                StackPanel::new().spacing(6.0).children((
+                    Button::new()
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .is_enabled(export_idle)
+                        .on_click(
+                            ctx.callback(move |_| repeat::message(&repeat, RepeatAction::Open)),
+                        )
+                        .content("Repeat watch…"),
+                    self.repeat_review
+                        .as_ref()
+                        .and_then(|review| review.as_ref().err())
+                        .map_or_else(View::empty, |error| caption(&safe_text(error)).into()),
+                ))
+            },
+        ))
     }
 
     pub(super) fn view(

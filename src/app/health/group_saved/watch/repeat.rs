@@ -1,0 +1,177 @@
+use super::{Action as SavedAction, *};
+use w11term::ssh::health::group::watch::evidence::RepeatPlan;
+
+#[derive(Clone)]
+pub enum Action {
+    Open,
+    Select(Option<TabId>),
+    Refresh,
+    Start(Arc<()>),
+    Close,
+}
+
+pub(super) struct Review {
+    plan: RepeatPlan,
+    groups: Vec<(TabId, String)>,
+    group: Option<TabId>,
+    roster: Option<Result<(String, usize), String>>,
+    revision: Arc<()>,
+}
+
+impl Review {
+    fn new(plan: RepeatPlan, app: &TerminalApp) -> Self {
+        let groups = app.saved_rollout_groups();
+        let group = app
+            .tabs
+            .active_id()
+            .filter(|id| groups.iter().any(|(group, _)| group == id))
+            .or_else(|| groups.first().map(|(id, _)| *id));
+        let mut review = Self {
+            plan,
+            groups,
+            group,
+            roster: None,
+            revision: Arc::new(()),
+        };
+        review.select(group, app);
+        review
+    }
+
+    fn select(&mut self, group: Option<TabId>, app: &TerminalApp) {
+        self.group = group;
+        self.revision = Arc::new(());
+        self.roster = group.map(|id| {
+            app.review_health_watch_roster(id, &self.plan.roster_digest)
+                .and_then(|plan| Ok((plan.roster_token()?, plan.hosts.len())))
+                .map_err(|error| format!("{error:#}"))
+        });
+    }
+
+    pub(super) fn view(
+        &self,
+        visit: &Arc<()>,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let selected = self
+            .groups
+            .iter()
+            .position(|(id, _)| Some(*id) == self.group);
+        let status = match &self.roster {
+            Some(Ok((_, 1))) => "1 checked SSH address matches the archived watch.".into(),
+            Some(Ok((_, count))) => {
+                format!("{count} checked SSH addresses match the archived watch.")
+            }
+            Some(Err(error)) => error.clone(),
+            None if self.groups.is_empty() => {
+                "Open an SSH group before repeating this watch.".into()
+            }
+            None => "Choose an open SSH group.".into(),
+        };
+        let groups = self.groups.clone();
+        let selection = visit.clone();
+        let click = |action: Action| {
+            let visit = visit.clone();
+            ctx.callback(move |_| message(&visit, action.clone()))
+        };
+        StackPanel::new().spacing(6.0).children((
+            ComboBox::new()
+                .automation_name("SSH group for repeated watch")
+                .items_source(self.groups.iter().map(|(_, title)| safe_text(title)))
+                .selected_index(selected)
+                .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                    message(
+                        &selection,
+                        Action::Select(
+                            index.and_then(|index| groups.get(index).map(|(id, _)| *id)),
+                        ),
+                    )
+                })),
+            caption(&status),
+            Button::new()
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .is_enabled(export_idle && self.roster.as_ref().is_some_and(Result::is_ok))
+                .on_click(click(Action::Start(self.revision.clone())))
+                .content("Start repeated watch"),
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .children((
+                    Button::new()
+                        .on_click(click(Action::Refresh))
+                        .content("Refresh watch review"),
+                    Button::new()
+                        .on_click(click(Action::Close))
+                        .content("Close watch review"),
+                )),
+        ))
+    }
+}
+
+pub(super) fn message(visit: &Arc<()>, action: Action) -> Message {
+    Message::Health(super::super::super::Action::GroupSaved(
+        SavedAction::WatchRepeat(visit.clone(), action),
+    ))
+}
+
+impl TerminalApp {
+    pub(in crate::app::health::group_saved) fn review_archived_watch(
+        &mut self,
+        visit: &Arc<()>,
+        action: Action,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(watch) = self.saved_watch_mut(visit) else {
+            return;
+        };
+        let next = match action {
+            Action::Open if !matches!(watch.repeat_review, Some(Ok(_))) => {
+                let Some(baseline) = watch.evidence.baseline_report().cloned() else {
+                    return;
+                };
+                Some(
+                    watch
+                        .evidence
+                        .repeat_plan(baseline)
+                        .map(|plan| Review::new(plan, self))
+                        .map_err(|error| format!("{error:#}")),
+                )
+            }
+            Action::Close => None,
+            action => {
+                let Some(Ok(mut review)) = watch.repeat_review.take() else {
+                    return;
+                };
+                match action {
+                    Action::Select(group) if review.group != group => review.select(group, self),
+                    Action::Refresh => {
+                        review.groups = self.saved_rollout_groups();
+                        let group = review
+                            .group
+                            .filter(|id| review.groups.iter().any(|(group, _)| group == id));
+                        review.select(group, self);
+                    }
+                    Action::Start(revision) if Arc::ptr_eq(&review.revision, &revision) => {
+                        if let (Some(group), Some(Ok((roster, _)))) = (review.group, &review.roster)
+                        {
+                            match self.repeat_group_health_watch(
+                                group,
+                                review.plan.clone(),
+                                roster.clone(),
+                                ctx,
+                            ) {
+                                Ok(()) => return,
+                                Err(error) => review.roster = Some(Err(format!("{error:#}"))),
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                Some(Ok(review))
+            }
+        };
+        if let Some(watch) = self.saved_watch_mut(visit) {
+            watch.repeat_review = next;
+        }
+    }
+}
