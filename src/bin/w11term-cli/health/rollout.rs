@@ -13,11 +13,7 @@ pub(crate) const INSPECT_VERB: &str = "inspect-ssh-group-health-rollout-setup";
 pub(crate) const INSPECT_HELP: &str = "w11term-cli inspect-ssh-group-health-rollout-setup FILE";
 
 pub(super) fn load(path: &Path) -> Result<(GroupReport, NamedPolicy)> {
-    let (baseline, policy) =
-        rollout_setup::load(path).context("Loading the SSH group Health rollout setup")?;
-    let policy =
-        policy.context("This command requires a saved rollout setup with an embedded policy")?;
-    Ok((baseline, policy))
+    rollout_setup::load_setup(path).context("Loading the SSH group Health rollout setup")
 }
 
 pub(crate) fn save(args: &[String], stdout: &mut dyn Write) -> Result<()> {

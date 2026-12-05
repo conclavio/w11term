@@ -278,6 +278,7 @@ pub const HISTORY_KIND: &str = "w11term-ssh-health-history";
 
 pub fn artifact_kind(path: &Path) -> Option<Kind> {
     use super::group::comparison::{CHECK_KIND, CHECK_MAX_BYTES};
+    use super::group::rollout_setup;
     use super::group::watch::evidence;
     let data = read_bounded(
         path,
@@ -303,6 +304,9 @@ pub fn artifact_kind(path: &Path) -> Option<Kind> {
         Some(KIND) if size <= ARCHIVE_BYTES => Some(Kind::HealthSnapshot),
         Some(super::group::report::KIND) if size <= super::group::report::MAX_BYTES => {
             Some(Kind::GroupHealthReport)
+        }
+        Some(rollout_setup::KIND) if size <= rollout_setup::MAX_BYTES => {
+            Some(Kind::GroupHealthRolloutSetup)
         }
         Some(archive::KIND) if size <= ARCHIVE_BYTES => Some(Kind::HealthComparison),
         Some(HISTORY_KIND) if size <= HISTORY_BYTES => Some(Kind::HealthHistory),

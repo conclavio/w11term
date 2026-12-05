@@ -590,6 +590,7 @@ impl TerminalApp {
                 let artifact = match subject {
                     Subject::SshHealthSnapshot => Some(Kind::HealthSnapshot),
                     Subject::SshGroupHealth => Some(Kind::GroupHealthReport),
+                    Subject::SshGroupHealthRolloutSetup => Some(Kind::GroupHealthRolloutSetup),
                     Subject::SshGroupHealthCheck => Some(Kind::GroupHealthCheck),
                     Subject::SshGroupHealthWatch => Some(Kind::GroupHealthWatch),
                     Subject::SshGroupHealthWatchComparisonArchive => {

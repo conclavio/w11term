@@ -482,6 +482,7 @@ fn artifact_kind(artifact: &Artifact) -> &'static str {
         Kind::DeploymentSettingsPackage => "Deployment settings package",
         Kind::HealthSnapshot => "SSH Health snapshot",
         Kind::GroupHealthReport => "SSH group Health report",
+        Kind::GroupHealthRolloutSetup => "SSH group Health rollout setup",
         Kind::GroupHealthCheck => "SSH group Health check report",
         Kind::GroupHealthWatch => "SSH group Health watch",
         Kind::GroupHealthWatchComparison => "SSH group Health watch comparison archive",
@@ -690,6 +691,7 @@ impl TerminalApp {
             Kind::DeploymentSettingsPackage => self.diagnostics_recent.deployment_package.ticket(),
             Kind::HealthSnapshot
             | Kind::GroupHealthReport
+            | Kind::GroupHealthRolloutSetup
             | Kind::GroupHealthCheck
             | Kind::GroupHealthWatch
             | Kind::GroupHealthWatchComparison
@@ -970,6 +972,7 @@ impl TerminalApp {
             }
             Kind::DeploymentComparisonBundle
             | Kind::TriageComparisonBundle
+            | Kind::GroupHealthRolloutSetup
             | Kind::GroupHealthWatchComparison
             | Kind::HealthComparison
             | Kind::HealthHistoryComparison
@@ -1073,6 +1076,9 @@ impl TerminalApp {
             (Kind::HealthSnapshot, [path]) => self.open_saved_health_snapshot(path.clone(), ctx),
             (Kind::GroupHealthReport, [path]) => {
                 self.open_saved_group_health_report(path.clone(), ctx)
+            }
+            (Kind::GroupHealthRolloutSetup, [path]) => {
+                self.open_saved_group_health_rollout_setup(path.clone(), ctx)
             }
             (Kind::GroupHealthCheck, [path]) => {
                 self.open_saved_group_health_check(path.clone(), ctx)
@@ -1469,6 +1475,7 @@ impl TerminalApp {
                 Kind::DeploymentSettingsPackage => "Deployment settings packages",
                 Kind::HealthSnapshot => "SSH Health snapshots",
                 Kind::GroupHealthReport => "SSH group Health reports",
+                Kind::GroupHealthRolloutSetup => "SSH group Health rollout setups",
                 Kind::GroupHealthCheck => "SSH group Health check reports",
                 Kind::GroupHealthWatch => "SSH group Health watches",
                 Kind::GroupHealthWatchComparison => "SSH group Health watch comparison archives",

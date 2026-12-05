@@ -1044,6 +1044,8 @@ Use **Choose rollout policy…** under **Rollout baseline** to keep the verified
 
 Use **Rollout baseline → Save rollout setup…** to save the baseline readings and selected policy together. To resume in a new tab or after restarting w11term, check and show the same SSH addresses, with one pane per address. Open the setup with **Roster actions → Restore rollout baseline…**. The roster shows the saved timestamp, sampled host count, and policy. Choose **Check against rollout baseline…** to take fresh readings and apply the saved limits. The restore action also accepts plain group Health reports.
 
+To review a setup's readings and policy before connecting, choose **Diagnostics → Open saved diagnostic…**.
+
 Use **Open saved diagnostic…** in Diagnostics to review a saved group Health report, or **Compare saved diagnostics…** to choose a baseline and current report. The offline comparison can apply policies and save a check report. Recent diagnostics remembers the two files in order. [Open reports from the command line](CONTROL.md#compare-saved-ssh-group-health-reports)
 
 Choose **Open policy…** in that comparison to apply the same saved thresholds as the CLI. Each host shows the observed increase, limit, and result for every configured metric. **Change policy…** reevaluates the same readings, and **Clear policy** returns to the deltas alone. [Create a group Health policy](CONTROL.md#save-and-reuse-group-health-policies)

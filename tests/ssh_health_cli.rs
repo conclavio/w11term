@@ -202,6 +202,12 @@ fn cli_saves_and_inspects_portable_setups_with_validated_scope_and_exact_limits(
     assert_eq!(reply["ok"], true);
     assert!(Path::new(reply["result"]["path"].as_str().unwrap()).ends_with("saved setup.json"));
     let setup_file = dir.join("saved setup.json");
+    use w11term::diagnostic_history::Kind;
+    assert_eq!(
+        w11term::ssh::health::saved::artifact_kind(&setup_file),
+        Some(Kind::GroupHealthRolloutSetup)
+    );
+    assert!(!Kind::GroupHealthRolloutSetup.supports_comparison());
     let original = fs::read(&setup_file).unwrap();
     let overwrite = run(dir, SAVE_ROLLOUT_SETUP, &args);
     assert_eq!(overwrite.status.code(), Some(1), "{overwrite:?}");

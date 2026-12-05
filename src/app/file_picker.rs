@@ -600,6 +600,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                                 pszSpec: w!("*.json"),
                             }),
                         ),
+                        Kind::GroupHealthRolloutSetup => (
+                            w!("Open SSH group Health rollout setup"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("SSH group Health rollout setups"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
                         Kind::GroupHealthCheck => (
                             w!("Choose after SSH group Health check report"),
                             Some(COMDLG_FILTERSPEC {

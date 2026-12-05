@@ -5,6 +5,7 @@ use w11term::{
     ssh::health::group::{
         comparison::{Comparison, SavedCheck, VerdictComparison},
         report::Report,
+        rollout_setup::{self, NamedPolicy},
         watch::evidence::{Evidence, comparison::Comparison as WatchComparison},
     },
 };
@@ -21,6 +22,7 @@ use watch_pair::{
 };
 
 const REPORT_TITLE: &str = "Saved SSH group Health report";
+const ROLLOUT_TITLE: &str = "Saved SSH group Health rollout setup";
 const COMPARISON_TITLE: &str = "SSH group Health comparison";
 const CHECK_TITLE: &str = "Saved SSH group Health check report";
 const CHECK_PAIR_TITLE: &str = "SSH group Health verdict comparison";
@@ -29,6 +31,7 @@ const WATCH_PAIR_TITLE: &str = "SSH group Health watch comparison";
 
 enum Input {
     Report(PathBuf),
+    RolloutSetup(PathBuf),
     Pair([PathBuf; 2]),
     Check(PathBuf),
     CheckPair([PathBuf; 2]),
@@ -39,6 +42,7 @@ enum Input {
 #[derive(Clone, Copy)]
 pub(super) enum Screen {
     Report,
+    RolloutSetup,
     Pair,
     Check,
     CheckPair,
@@ -50,6 +54,11 @@ pub enum Loaded {
     Report {
         path: PathBuf,
         report: Arc<Report>,
+    },
+    RolloutSetup {
+        path: PathBuf,
+        baseline: Arc<Report>,
+        policy: NamedPolicy,
     },
     Comparison {
         paths: [PathBuf; 2],
@@ -94,6 +103,7 @@ impl Input {
     fn screen(&self) -> Screen {
         match self {
             Self::Report(_) => Screen::Report,
+            Self::RolloutSetup(_) => Screen::RolloutSetup,
             Self::Pair(_) => Screen::Pair,
             Self::Check(_) => Screen::Check,
             Self::CheckPair(_) => Screen::CheckPair,
@@ -107,6 +117,14 @@ impl Input {
             Self::Report(path) => {
                 let report = Arc::new(Report::load(&path)?);
                 Ok(Loaded::Report { path, report })
+            }
+            Self::RolloutSetup(path) => {
+                let (baseline, policy) = rollout_setup::load_setup(&path)?;
+                Ok(Loaded::RolloutSetup {
+                    path,
+                    baseline: Arc::new(baseline),
+                    policy,
+                })
             }
             Self::Pair(paths) => {
                 let comparison = Arc::new(Comparison::open(&paths[0], &paths[1])?);
@@ -146,6 +164,7 @@ impl State {
             Self::Loading { screen, .. } | Self::Failed { screen, .. } => *screen,
             Self::Ready { loaded, .. } => match loaded {
                 Loaded::Report { .. } => Screen::Report,
+                Loaded::RolloutSetup { .. } => Screen::RolloutSetup,
                 Loaded::Comparison { .. } => Screen::Pair,
                 Loaded::Check { .. } => Screen::Check,
                 Loaded::CheckPair { .. } => Screen::CheckPair,
@@ -155,6 +174,7 @@ impl State {
         };
         match screen {
             Screen::Report => REPORT_TITLE,
+            Screen::RolloutSetup => ROLLOUT_TITLE,
             Screen::Pair => COMPARISON_TITLE,
             Screen::Check => CHECK_TITLE,
             Screen::CheckPair => CHECK_PAIR_TITLE,
@@ -178,27 +198,27 @@ impl State {
                         ctx,
                     );
                 }
-                Loaded::Report { path, report } => {
-                    let heading = report.caption();
-                    let report = Arc::clone(report);
-                    let rows = report.hosts().len();
-                    StackPanel::new().spacing(12.0).children((
-                        caption(&safe_text(&path.to_string_lossy())),
-                        caption(&heading),
-                        ItemsRepeater::new().virtual_source(VirtualSource::new(
-                            rows as u64,
-                            rows,
-                            |i| i,
-                            move |i| {
-                                let host = &report.hosts()[i];
-                                StackPanel::new()
-                                    .margin(Thickness::new(0.0, 0.0, 0.0, 12.0))
-                                    .spacing(4.0)
-                                    .children((caption(&host.title()), caption(&host.detail())))
-                            },
-                        )),
-                    ))
-                }
+                Loaded::Report { path, report } => StackPanel::new().spacing(12.0).children((
+                    caption(&safe_text(&path.to_string_lossy())),
+                    caption(&report.caption()),
+                    report_rows(report),
+                )),
+                Loaded::RolloutSetup {
+                    path,
+                    baseline,
+                    policy,
+                } => StackPanel::new().spacing(12.0).children((
+                    caption(&safe_text(&path.to_string_lossy())),
+                    caption(&format!(
+                        "Baseline · {} · {} of {} hosts sampled",
+                        baseline.caption(),
+                        baseline.sampled_hosts(),
+                        baseline.hosts().len()
+                    )),
+                    caption(&format!("Policy · {}", policy.name)),
+                    caption(&format!("Limits · {}", policy.limits_caption())),
+                    report_rows(baseline),
+                )),
                 Loaded::Check { path, verdict } => StackPanel::new().spacing(12.0).children((
                     caption(&safe_text(&path.to_string_lossy())),
                     verdict.view(visit, ctx),
@@ -238,6 +258,23 @@ impl State {
     }
 }
 
+fn report_rows(report: &Arc<Report>) -> ItemsRepeater {
+    let report = Arc::clone(report);
+    let count = report.hosts().len();
+    ItemsRepeater::new().virtual_source(VirtualSource::new(
+        count as u64,
+        count,
+        |index| index,
+        move |index| {
+            let host = &report.hosts()[index];
+            StackPanel::new()
+                .margin(Thickness::new(0.0, 0.0, 0.0, 12.0))
+                .spacing(4.0)
+                .children((caption(&host.title()), caption(&host.detail())))
+        },
+    ))
+}
+
 impl TerminalApp {
     pub(in crate::app) fn open_saved_group_health_report(
         &mut self,
@@ -245,6 +282,14 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         self.begin_saved_group_health(Input::Report(path), ctx);
+    }
+
+    pub(in crate::app) fn open_saved_group_health_rollout_setup(
+        &mut self,
+        path: PathBuf,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.begin_saved_group_health(Input::RolloutSetup(path), ctx);
     }
 
     pub(in crate::app) fn compare_saved_group_health_reports(
@@ -434,6 +479,13 @@ impl TerminalApp {
                     Loaded::Report { path, .. } => {
                         self.remember_diagnostic(kind, [path.clone()], ctx)
                     }
+                    Loaded::RolloutSetup { path, .. } => {
+                        self.remember_diagnostic(
+                            Kind::GroupHealthRolloutSetup,
+                            [path.clone()],
+                            ctx,
+                        );
+                    }
                     Loaded::Comparison { paths, .. } => {
                         self.remember_group_health_pair(kind, paths, ctx)
                     }
@@ -510,6 +562,7 @@ impl TerminalApp {
         match loaded {
             Loaded::Comparison { page, .. } => Some(page.as_mut()),
             Loaded::Report { .. }
+            | Loaded::RolloutSetup { .. }
             | Loaded::Check { .. }
             | Loaded::CheckPair { .. }
             | Loaded::Watch { .. }

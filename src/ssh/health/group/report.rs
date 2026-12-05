@@ -107,6 +107,13 @@ impl Report {
         &self.hosts
     }
 
+    pub fn sampled_hosts(&self) -> usize {
+        self.hosts
+            .iter()
+            .filter(|host| host.reading.is_some())
+            .count()
+    }
+
     pub fn match_rollout_roster<'a>(
         &self,
         addresses: impl IntoIterator<Item = &'a str>,
@@ -117,11 +124,7 @@ impl Report {
             saved == selected,
             "The saved baseline and the checked, shown hosts must have the same SSH addresses"
         );
-        Ok(self
-            .hosts
-            .iter()
-            .filter(|host| host.reading.is_some())
-            .count())
+        Ok(self.sampled_hosts())
     }
 
     pub fn rollout_roster_digest(&self) -> Result<String> {

@@ -1172,6 +1172,39 @@ try {
         !$markdownText.Contains("After peak $dot 1 min load")) {
         throw 'Markdown from the archived pair did not retain the breach, peaks, and baseline provenance'
     }
+
+    $tracesBeforePreview = @($trace, $eastTrace, $southTrace) |
+        ForEach-Object { [IO.File]::ReadAllText($_) }
+    Click 'Return to diagnostics overview'
+    Click "Open saved diagnostic$ellipsis"
+    $dialog = Wait-OwnedDialog 'Open saved diagnostic'
+    Enter-OpenDialogPath $dialog $cliSetupPath
+    $null = Wait-Until 'open the rollout setup through the generic Diagnostics picker' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'show the setup baseline, captured rows, and embedded policy' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'Saved SSH group Health rollout setup') -and
+            ($labels -contains "Baseline $dot Saved before rollout $dot $baselineTime $dot 2 of 3 hosts sampled") -and
+            ($labels -contains "Policy $dot retained-rollout-policy.json") -and
+            ($labels -contains "Limits $dot 1 min load 0.100") -and
+            (@($labels -like "Former Fleet East $dot test@*").Count -eq 1) -and
+            (@($labels -like '*The server rejected the SSH exec request for SSH Health*').Count -ge 1)
+    }
+    $openSetup = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)",
+        '--kind', 'group-health-rollout-setup', '--file', $cliSetupPath)
+    if ($openSetup.kind -cne 'group-health-rollout-setup' -or $openSetup.comparison) {
+        throw 'The control pipe did not open the setup as an individual diagnostic'
+    }
+    $null = Wait-Until 'the opened setup is listed in saved diagnostics' {
+        $list = & $Cli list-saved-diagnostics --kind group-health-rollout-setup --path-contains 'CLI rollout setup.json' |
+            ConvertFrom-Json
+        $list.ok -and $list.result.entries.Count -eq 1 -and
+            [FixtureDialog]::SameFile($cliSetupPath, $list.result.entries[0].paths[0])
+    }
+    $tracesAfterPreview = @($trace, $eastTrace, $southTrace) |
+        ForEach-Object { [IO.File]::ReadAllText($_) }
+    if (Compare-Object $tracesBeforePreview $tracesAfterPreview -SyncWindow 0) {
+        throw 'Opening the rollout setup in Diagnostics changed the SSH probe traces'
+    }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)`nWest Health trace: $((Get-Content -LiteralPath $trace) -join ' | ')`nSouth Health trace: $((Get-Content -LiteralPath $southTrace) -join ' | ')`nUI: $((Get-NativeTextLabels) -join ' | ')"
 } finally {

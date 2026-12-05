@@ -2528,6 +2528,13 @@ Use **Save Health report…** to keep the readings for scripts or a later app se
 
 With a policy selected, choose **Rollout baseline → Save rollout setup…** to save both inputs in one JSON file. **Restore rollout baseline…** accepts this file and applies its limits to the first fresh comparison. The `w11term-ssh-group-health-rollout-setup` version 1 document contains the ordinary group Health report in `baseline` and the display `name` and exact `limits` in `policy`. It embeds the readings and limits so reopening it does not require either source file.
 
+Use **Diagnostics → Open saved diagnostic…** to review the setup's baseline readings, sampled host count, and policy limits before connecting. Setups opened or saved in Windows appear in Recent Diagnostics and can be pinned there.
+
+```powershell
+w11term --open-group-health-rollout-setup .\rollout.json
+w11term-cli --pid 12345 open-diagnostic --window 1 --kind group-health-rollout-setup --file .\rollout.json
+```
+
 Create the same setup offline from a saved report and either a policy file or inline limits. The output path must be new. Inspection verifies the setup and reports the exact limits, every baseline address and its sample status, the baseline SHA-256 used in later check reports, and the address roster SHA-256 used for live checks.
 
 ```powershell

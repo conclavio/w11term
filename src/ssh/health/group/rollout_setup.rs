@@ -7,9 +7,9 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{io, io::Write, path::Path};
 
-const KIND: &str = "w11term-ssh-group-health-rollout-setup";
+pub(in crate::ssh::health) const KIND: &str = "w11term-ssh-group-health-rollout-setup";
 const VERSION: u32 = 1;
-const MAX_BYTES: u64 = report::MAX_BYTES + 64 * 1024;
+pub(in crate::ssh::health) const MAX_BYTES: u64 = report::MAX_BYTES + 64 * 1024;
 const TOO_LARGE: &str = "SSH group Health rollout setup exceeds 8 MiB plus 64 KiB";
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -31,6 +31,10 @@ impl NamedPolicy {
             limits,
         }
         .validate()
+    }
+
+    pub fn limits_caption(&self) -> String {
+        self.limits.caption()
     }
 
     fn validate(mut self) -> Result<Self> {
@@ -102,6 +106,14 @@ pub fn summarize<'a>(baseline: &'a report::Report, policy: &'a NamedPolicy) -> R
 /// Open a portable setup or an ordinary saved baseline report.
 pub fn load(path: &Path) -> Result<(report::Report, Option<NamedPolicy>)> {
     parse(&read_bounded(path, MAX_BYTES, TOO_LARGE)?)
+}
+
+pub fn load_setup(path: &Path) -> Result<(report::Report, NamedPolicy)> {
+    let (baseline, policy) = load(path)?;
+    let policy =
+        policy.context("This operation requires a saved rollout setup with an embedded policy")?;
+    baseline.rollout_endpoints()?;
+    Ok((baseline, policy))
 }
 
 fn parse(bytes: &[u8]) -> Result<(report::Report, Option<NamedPolicy>)> {
