@@ -153,6 +153,14 @@ try {
         throw 'The retained baseline or policy is missing from saved watch evidence'
     }
 
+    $retryArgs = @('watch-live-ssh-group-health') + $scope + @('--repeat-watch')
+    $rejectedRepeat = @(& $Cli --pid $app.Id @retryArgs $evidence | ForEach-Object { ConvertFrom-Json $_ })
+    if ($LASTEXITCODE -ne 1 -or $rejectedRepeat.Count -ne 1 -or $rejectedRepeat[0].samples_completed -ne 0 -or
+        $rejectedRepeat[0].reason -cne 'snapshot_failed' -or
+        $rejectedRepeat[0].error -notlike '*checked, shown hosts must have the same SSH addresses*') {
+        throw 'Repeating a watch against the wrong roster did not stop before sampling'
+    }
+
     $blocked = Join-Path $State 'blocked-check.json'
     $blockedError = Join-Path $State 'blocked-check.stderr'
     $blockedArgs = @('--pid',"$($app.Id)") + $checkArgs + @('--output-file', ('"' + $blocked + '"'))
@@ -184,7 +192,8 @@ try {
         throw 'The saved watch exported different baseline readings or policy inputs'
     }
     [IO.File]::Move($restored, (Join-Path $State 'moved-exported-setup.json'))
-    [IO.File]::Move($evidence, (Join-Path $State 'moved-retained-watch.json'))
+    $movedWatch = Join-Path $State 'moved-retained-watch.json'
+    [IO.File]::Move($evidence, $movedWatch)
     $ellipsis = [char]0x2026
     Invoke-RolloutButton "Review rollout setup$ellipsis"
     $null = Wait-Until 'the loaded watch provides its baseline and policy without rereading a file' {
@@ -216,6 +225,24 @@ try {
         $applied.counts.checked_shown -eq 2 -and !$applied.filter.query -and
             ($applied.hosts.pane_id -join ',') -ceq ($opened.members.pane_id -join ',') -and
             ($labels -contains "Rollout policy $dot Fixture load policy")
+    }
+    $repeatArchive = Join-Path $State 'repeated watch evidence.json'
+    $originalWatchBytes = [IO.File]::ReadAllText($movedWatch)
+    $repeated = @(& $Cli --pid $app.Id @retryArgs $movedWatch --evidence-file $repeatArchive |
+        ForEach-Object { ConvertFrom-Json $_ })
+    if ($LASTEXITCODE -ne 0 -or ($repeated.type -join ',') -cne 'sample,sample,finished' -or
+        $repeated[-1].samples_requested -ne 2 -or $repeated[-1].samples_completed -ne 2 -or
+        $repeated[-1].outcome -cne 'passed' -or
+        ($repeated[0..1].report.baseline_sha256 -join ',') -cne "$($check.baseline_sha256),$($check.baseline_sha256)" -or
+        [IO.File]::ReadAllText($movedWatch) -cne $originalWatchBytes) {
+        throw "The repeated watch lost its baseline, used the completed count instead of the original schedule, or changed its archive: $($repeated | ConvertTo-Json -Depth 8 -Compress)"
+    }
+    $newEvidence = & $Cli summarize-ssh-group-health-watch $repeatArchive | ConvertFrom-Json
+    $settings = $newEvidence.result.watch
+    if ($LASTEXITCODE -ne 0 -or !$newEvidence.ok -or
+        $settings.interval_seconds -ne 12 -or $settings.timeout_seconds -ne 8 -or
+        $settings.policy -cne 'Fixture load policy' -or $settings.limits.load_increase_thousandths -ne 125) {
+        throw 'The repeated evidence did not retain the archived interval, timeout or policy'
     }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"

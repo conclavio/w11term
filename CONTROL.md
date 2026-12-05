@@ -2618,6 +2618,12 @@ w11term-cli extract-ssh-group-health-watch-setup .\watch.json --output-file .\ro
 w11term-cli extract-ssh-group-health-watch-setup .\older-watch.json --baseline .\before.json --output-file .\rollout.json
 ```
 
+Use `--repeat-watch` to run the archived baseline, limits, sample count, interval, and timeout again. The checked, shown hosts must match the addresses sampled in the saved watch. For evidence without completed rounds, use the baseline's addresses. A repeat needs one pane per address and a consistent archived roster across completed rounds. Use `--baseline` with the digest-matching original report for version 1 evidence.
+
+```powershell
+w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --repeat-watch .\watch.json --evidence-file .\repeat.json
+```
+
 The CLI compares two completed or partial watch archives offline and writes JSON or Markdown.
 
 ```powershell

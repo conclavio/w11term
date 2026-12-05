@@ -1,7 +1,7 @@
 use super::{GroupReport, Outcome, offline};
 use crate::diagnostics::read_capture_flags;
 use anyhow::{Context, Result, bail, ensure};
-use std::{io::Write, num::NonZeroUsize, path::Path};
+use std::{io::Write, num::NonZeroUsize, path::Path, sync::Arc};
 use w11term::ssh::health::group::{
     rollout_setup,
     watch::evidence::{
@@ -73,24 +73,30 @@ pub(crate) fn extract_setup(args: &[String], output: &mut dyn Write) -> Result<(
         "--output-file requires a path"
     );
     let evidence = Evidence::load(Path::new(file))?;
-    let supplied = options
-        .remove("--baseline")
-        .map(|path| {
-            ensure!(path_argument(&path), "--baseline requires a path");
-            let report = GroupReport::load(Path::new(&path))?;
-            evidence.verify_baseline_report(&report)?;
-            Ok(report)
-        })
-        .transpose()?;
-    let baseline = supplied
-        .as_ref()
-        .or_else(|| evidence.baseline_report().map(AsRef::as_ref))
-        .context(
-            "This watch stores a baseline digest. Supply its original report with --baseline",
-        )?;
+    let original = options.remove("--baseline");
+    ensure!(
+        original.as_deref().is_none_or(path_argument),
+        "--baseline requires a path"
+    );
+    let baseline = load_baseline(&evidence, original.as_deref().map(Path::new))?;
     offline::write_report(output, destination.as_deref(), |output| {
-        rollout_setup::write(baseline, evidence.rollout_policy(), output)
+        rollout_setup::write(&baseline, evidence.rollout_policy(), output)
     })
+}
+
+pub(super) fn load_baseline(
+    evidence: &Evidence,
+    original: Option<&Path>,
+) -> Result<Arc<GroupReport>> {
+    if let Some(original) = original {
+        let report = GroupReport::load(original)?;
+        evidence.verify_baseline_report(&report)?;
+        return Ok(Arc::new(report));
+    }
+    evidence
+        .baseline_report()
+        .cloned()
+        .context("This watch stores a baseline digest. Supply its original report with --baseline")
 }
 
 pub(crate) fn extract(args: &[String], output: &mut dyn Write) -> Result<()> {

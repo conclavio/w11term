@@ -137,6 +137,26 @@ impl Evidence {
         }
     }
 
+    pub fn repeat_roster_digest(&self, baseline: &Report) -> Result<String> {
+        let Some((first, later)) = self.rounds.split_first() else {
+            return baseline.rollout_roster_digest();
+        };
+        let digest = first
+            .current_roster_digest()
+            .context("Reading the roster from watch round 1")?;
+        for (index, round) in later.iter().enumerate() {
+            let number = index + 2;
+            let actual = round
+                .current_roster_digest()
+                .with_context(|| format!("Reading the roster from watch round {number}"))?;
+            ensure!(
+                actual == digest,
+                "Watch round {number} used a different SSH roster"
+            );
+        }
+        Ok(digest)
+    }
+
     fn parse(data: &[u8]) -> Result<Self> {
         Ok(Self::validated_document(data)?.0)
     }
@@ -502,6 +522,64 @@ mod tests {
                 .verify_baseline_report(&report("Baseline fleet", 5))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn repeats_the_observed_roster_and_checks_all_completed_rounds() {
+        let baseline = report("Baseline fleet", 0);
+        let west = || Host::new(2, "West", None, "ops@west:22", Err("no reading"));
+        let current = Report::new(
+            "Rollout",
+            timestamp(),
+            timestamp(),
+            Sort::Roster,
+            vec![west()],
+        );
+        let west_round = Comparison::new(&baseline, &current).unwrap();
+        let east_round = Comparison::new(&baseline, &baseline).unwrap();
+        let evidence = |rounds: &[(&Comparison, Outcome)]| {
+            let mut bytes = Vec::new();
+            write(plan(&baseline), Status::Canceled, None, rounds, &mut bytes).unwrap();
+            Evidence::parse(&bytes).unwrap()
+        };
+
+        let west_evidence = evidence(&[(&west_round, Outcome::Inconclusive)]);
+        assert_eq!(
+            west_evidence.repeat_roster_digest(&baseline).unwrap(),
+            current.rollout_roster_digest().unwrap()
+        );
+        let empty = evidence(&[]);
+        assert_eq!(
+            empty.repeat_roster_digest(&baseline).unwrap(),
+            baseline.rollout_roster_digest().unwrap()
+        );
+        let changed = evidence(&[
+            (&west_round, Outcome::Inconclusive),
+            (&east_round, Outcome::Passed),
+        ]);
+        assert!(
+            changed
+                .repeat_roster_digest(&baseline)
+                .unwrap_err()
+                .to_string()
+                .contains("round 2")
+        );
+
+        let duplicate = Report::new(
+            "Rollout",
+            timestamp(),
+            timestamp(),
+            Sort::Roster,
+            vec![
+                west(),
+                Host::new(3, "West again", None, "ops@west:22", Err("no reading")),
+            ],
+        );
+        let ambiguous = Comparison::new(&baseline, &duplicate).unwrap();
+        let error = evidence(&[(&ambiguous, Outcome::Inconclusive)])
+            .repeat_roster_digest(&baseline)
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("more than one pane for ops@west:22"));
     }
 
     #[test]

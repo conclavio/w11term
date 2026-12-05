@@ -597,7 +597,7 @@ impl Registry {
         if let Some(expected) = expected_rollout_roster {
             ensure!(
                 plan.rollout_roster_digest()? == expected,
-                "The saved rollout setup and the checked, shown hosts must have the same SSH addresses"
+                "The recorded rollout roster and the checked, shown hosts must have the same SSH addresses"
             );
         }
         let report = plan.collect(timeout).await?;

@@ -1,6 +1,15 @@
 use super::{CHECK_KIND, CHECK_VERSION, Check, Checks, Evaluation, HostChange, HostReview, Limits};
 use super::{Change, Outcome, combine};
-use crate::{diagnostic_text::bytes, ssh::Endpoint, ssh::health::saved::read_bounded};
+use crate::{
+    diagnostic_text::{bytes, safe_text},
+    ssh::{
+        Endpoint,
+        health::{
+            group::report::{rollout_roster_digest, selected_rollout_endpoints},
+            saved::read_bounded,
+        },
+    },
+};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Deserializer, de};
 use serde_json::value::RawValue;
@@ -176,6 +185,32 @@ impl SavedCheck {
 
     pub fn hosts(&self) -> &[SavedHostReview] {
         &self.hosts
+    }
+
+    pub(in crate::ssh::health::group) fn current_roster_digest(&self) -> Result<String> {
+        let mut current = Vec::with_capacity(self.hosts.len());
+        for row in &self.hosts {
+            match row.host.outcome {
+                Change::OnlyInBaseline { .. }
+                | Change::AmbiguousEndpoint {
+                    current_entries: 0, ..
+                } => continue,
+                Change::AmbiguousEndpoint {
+                    current_entries, ..
+                } => ensure!(
+                    current_entries == 1,
+                    "The archived watch used more than one pane for {}",
+                    safe_text(&row.host.endpoint)
+                ),
+                _ => {}
+            }
+            current.push(row.host.endpoint.as_str());
+        }
+        ensure!(
+            !current.is_empty(),
+            "The completed watch round is missing its SSH roster"
+        );
+        rollout_roster_digest(&selected_rollout_endpoints(current)?)
     }
 }
 

@@ -859,6 +859,61 @@ fn extracts_portable_setup_from_an_embedded_or_verified_legacy_watch_baseline() 
     let recovered = run(dir, verb, &["legacy.json", "--baseline", "original.json"]);
     assert!(recovered.status.success(), "{recovered:?}");
     assert_eq!(recovered.stdout, setup);
+
+    let repeat = |flags: &[&str]| {
+        let mut args = vec!["--window", "1", "--tab", "2", "--repeat-watch"];
+        args.extend_from_slice(flags);
+        run(dir, "watch-live-ssh-group-health", &args)
+    };
+    let foreign_file = repeat(&["legacy.json", "--baseline", "wrong.json"]);
+    assert_eq!(foreign_file.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&foreign_file.stderr)
+            .contains("does not match the watch baseline SHA-256")
+    );
+    let legacy_missing = repeat(&["legacy.json"]);
+    assert_eq!(legacy_missing.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&legacy_missing.stderr).contains("original report with --baseline")
+    );
+
+    for flags in [
+        &["--samples", "3"][..],
+        &["--interval", "2"][..],
+        &["--timeout", "1"][..],
+        &["--setup", "restored.json"][..],
+        &["--retained-setup"][..],
+        &["--max-load-increase", "2.0"][..],
+    ] {
+        let mut args = vec!["watch.json"];
+        args.extend_from_slice(flags);
+        let conflict = repeat(&args);
+        assert_eq!(conflict.status.code(), Some(1));
+        assert!(
+            String::from_utf8_lossy(&conflict.stderr)
+                .contains("--repeat-watch uses the archived policy and schedule")
+        );
+    }
+
+    for args in [
+        &["watch.json", "--evidence-file", "watch.json"][..],
+        &[
+            "legacy.json",
+            "--baseline",
+            "original.json",
+            "--evidence-file",
+            "watch.json",
+        ][..],
+    ] {
+        let collision = repeat(args);
+        assert_eq!(collision.status.code(), Some(1));
+        assert!(
+            String::from_utf8_lossy(&collision.stderr)
+                .contains("watch evidence destination already exists"),
+            "{collision:?}"
+        );
+    }
+    assert_eq!(fs::read(dir.join("watch.json")).unwrap(), archive);
 }
 
 #[test]

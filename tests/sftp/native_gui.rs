@@ -3654,8 +3654,8 @@ async fn native_control_opens_and_checks_retained_ssh_rollout_setup() {
                 .lines()
                 .filter(|line| line.starts_with("probe "))
                 .count(),
-            4,
-            "the check and first watch round each take two readings; rejected samples take none"
+            8,
+            "the check and three completed watch rounds take two readings each. Rejected samples take none."
         );
         server.abort();
     }
