@@ -1003,6 +1003,7 @@ impl TerminalApp {
             || self.tabs.entries().iter().any(|entry| {
                 matches!(&entry.value.page, Page::HostGroup(page)
                 if page.connection_notice.is_armed() || !page.ready_waiters.is_empty()
+                    || page.health_check.watch_active()
                     || page.submissions.iter().any(|run| {
                         run.has_queue() || !run.control_waiters.is_empty()
                     }))
@@ -1428,6 +1429,7 @@ impl TerminalApp {
             Action::Environment(id, action) => self.handle_host_group_environment(id, action),
             Action::RecordedSend(id, action) => self.handle_recorded_send(id, action, ctx),
             Action::Tick => {
+                self.poll_group_health_watches(ctx);
                 self.poll_connection_notices();
                 self.poll_command_queues();
                 self.poll_ssh_group_waiters();

@@ -6,12 +6,15 @@ use std::{
     io::{self, Write},
     path::{self, Path},
     process::ExitCode,
-    time::Duration,
 };
 use w11term::{
     control,
     ssh::health::{
-        group::{comparison::CheckReport, report::Report},
+        group::{
+            comparison::CheckReport,
+            report::Report,
+            watch::{DEFAULT_INTERVAL_SECONDS, Progress, Schedule},
+        },
         saved::Outcome,
     },
     transcript,
@@ -26,14 +29,9 @@ pub(crate) const HELP: &str = concat!(
     "LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N.\n",
     "Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
 );
-const MAX_SAMPLES: u64 = 60;
-const MAX_INTERVAL: u64 = 60;
-const DEFAULT_INTERVAL: u64 = 5;
-
 #[derive(Clone, Copy)]
 pub(super) struct Options<'a> {
-    samples: u64,
-    interval: Duration,
+    schedule: Schedule,
     directory: Option<&'a Path>,
 }
 
@@ -70,18 +68,12 @@ impl<'a> Options<'a> {
         interval_seconds: Option<u64>,
         directory: Option<&'a Path>,
     ) -> Result<Self> {
-        ensure!(
-            (2..=MAX_SAMPLES).contains(&samples),
-            "--samples must be from 2 to {MAX_SAMPLES}"
-        );
-        let interval = interval_seconds.unwrap_or(DEFAULT_INTERVAL);
-        ensure!(
-            (1..=MAX_INTERVAL).contains(&interval),
-            "--interval must be from 1 to {MAX_INTERVAL} seconds"
-        );
-        Ok(Self {
+        let schedule = Schedule::new(
             samples,
-            interval: Duration::from_secs(interval),
+            interval_seconds.unwrap_or(DEFAULT_INTERVAL_SECONDS),
+        )?;
+        Ok(Self {
+            schedule,
             directory,
         })
     }
@@ -105,8 +97,8 @@ impl<'a> Options<'a> {
         }
 
         let mut roster = None;
-        let mut aggregate = Outcome::Passed;
-        for index in 1..=self.samples {
+        let mut progress = Progress::new(self.schedule);
+        for index in 1..=self.schedule.samples() {
             let snapshot = check
                 .snapshot(Some(pid), roster.clone())
                 .await
@@ -135,17 +127,17 @@ impl<'a> Options<'a> {
                 report: &report,
                 path: path.as_deref(),
             })?;
-            if report.outcome == Outcome::Exceeded {
-                return self.finish(index, Outcome::Exceeded, Reason::LimitExceeded, None);
+            if progress.record(report.outcome) {
+                break;
             }
-            if report.outcome == Outcome::Inconclusive {
-                aggregate = Outcome::Inconclusive;
-            }
-            if index != self.samples {
-                tokio::time::sleep(self.interval).await;
-            }
+            tokio::time::sleep(self.schedule.interval()).await;
         }
-        self.finish(self.samples, aggregate, Reason::AllSamples, None)
+        let reason = if progress.outcome == Outcome::Exceeded {
+            Reason::LimitExceeded
+        } else {
+            Reason::AllSamples
+        };
+        self.finish(progress.completed, progress.outcome, reason, None)
     }
 
     fn finish(
@@ -157,7 +149,7 @@ impl<'a> Options<'a> {
     ) -> Result<ExitCode> {
         emit(&Event::Finished {
             samples_completed,
-            samples_requested: self.samples,
+            samples_requested: self.schedule.samples(),
             outcome,
             reason,
             error,

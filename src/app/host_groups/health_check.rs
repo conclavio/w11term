@@ -2,14 +2,12 @@ use super::*;
 use crate::app::health::group_comparison as comparison;
 use anyhow::{Context, Result};
 use chrono::{DateTime, FixedOffset, Local};
-use std::sync::Arc;
 use w11term::{
     diagnostic_text::bytes,
     ssh::health::{
         self,
         group::{
             self,
-            comparison::Comparison,
             report::{self, Sort as Order},
         },
     },
@@ -68,7 +66,7 @@ pub enum Action {
     Inspect(u64, u64),
     Save(u64),
     Compare(u64),
-    BaselineLoaded(u64, Result<Option<Arc<Comparison>>, String>),
+    BaselineLoaded(u64, Result<Option<Box<comparison::Page>>, String>),
     Finished(u64, Result<group::Results, String>),
 }
 
@@ -201,6 +199,22 @@ impl Row {
 }
 
 impl State {
+    pub(super) fn watch_active(&self) -> bool {
+        self.check
+            .as_ref()
+            .and_then(|check| check.comparison.as_ref())
+            .is_some_and(comparison::Page::watch_active)
+    }
+
+    pub(super) fn watch_due(&self, now: std::time::Instant) -> Option<u64> {
+        self.check
+            .as_ref()?
+            .comparison
+            .as_ref()?
+            .watch_due(now)
+            .then_some(self.revision)
+    }
+
     fn comparison_mut(&mut self, revision: u64) -> Option<&mut comparison::Page> {
         if self.revision != revision {
             return None;
@@ -338,6 +352,25 @@ impl State {
 }
 
 impl TerminalApp {
+    pub(super) fn poll_group_health_watches(&mut self, ctx: &ComponentContext<Self>) {
+        let now = std::time::Instant::now();
+        let due: Vec<_> = self
+            .tabs
+            .entries()
+            .iter()
+            .filter_map(|entry| {
+                let Page::HostGroup(page) = &entry.value.page else {
+                    return None;
+                };
+                Some((entry.id, page.health_check.watch_due(now)?))
+            })
+            .collect();
+        for (id, revision) in due {
+            let plan = self.control_group_health_plan(id);
+            self.collect_group_health_watch_round(id, revision, plan, ctx);
+        }
+    }
+
     pub(super) fn handle_host_group_health(
         &mut self,
         id: TabId,
@@ -365,10 +398,7 @@ impl TerminalApp {
                     && std::mem::take(&mut check.baseline_loading)
                 {
                     match result {
-                        Ok(comparison) => {
-                            check.comparison =
-                                comparison.map(|value| comparison::Page::new(value, None));
-                        }
+                        Ok(comparison) => check.comparison = comparison.map(|value| *value),
                         Err(error) => {
                             check.status =
                                 Some(format!("Could not compare Health reports. {error}"));
@@ -489,7 +519,7 @@ impl TerminalApp {
                         return Ok(None);
                     }
                     let baseline = report::Report::load(&selected.path)?;
-                    Ok(Some(Arc::new(Comparison::new(&baseline, &current)?)))
+                    Ok(Some(Box::new(comparison::Page::live(baseline, &current)?)))
                 };
                 message(
                     id,

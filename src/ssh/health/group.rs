@@ -11,6 +11,7 @@ use tokio::{
 
 pub mod comparison;
 pub mod report;
+pub mod watch;
 
 const MAX_CONCURRENT_HOSTS: usize = 4;
 const TIMEOUT_ERROR: &str =
@@ -57,7 +58,7 @@ pub struct SnapshotHost {
 
 impl SnapshotPlan {
     /// Bind later snapshots to the same process, panes and destinations, independent of display order.
-    pub(crate) fn roster_token(&self) -> Result<String> {
+    pub fn roster_token(&self) -> Result<String> {
         static INSTANCE: OnceLock<[u8; 16]> = OnceLock::new();
         let mut hosts: Vec<_> = self
             .hosts
@@ -69,6 +70,20 @@ impl SnapshotPlan {
         digest.update(INSTANCE.get_or_init(rand::random));
         digest.update(serde_json::to_vec(&hosts)?);
         Ok(crate::sftp::digest_hex(digest))
+    }
+
+    pub fn collect_blocking(
+        self,
+        timeout: Duration,
+        mut cancel: oneshot::Receiver<()>,
+    ) -> Result<report::Report> {
+        crate::ssh::NETWORK.block_on(async move {
+            tokio::select! {
+                biased;
+                _ = &mut cancel => bail!("SSH group Health collection canceled"),
+                result = self.collect(timeout) => result,
+            }
+        })
     }
 
     pub async fn collect(self, timeout: Duration) -> Result<report::Report> {

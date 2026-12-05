@@ -1060,6 +1060,8 @@ Use `w11term-cli check-live-ssh-group-health` to collect a fresh reading from a 
 
 Use `w11term-cli watch-live-ssh-group-health` to repeat a baseline check after a rollout. It stops when a limit is exceeded, reports gaps in sampling, and can save each round as a verdict for Diagnostics. [Watch a live group](CONTROL.md#watch-a-live-ssh-group-after-a-rollout)
 
+In a live group's comparison, apply a policy and choose **Watch Health…** to run the same check from Windows. Set the sample count and interval, then start the watch. It keeps collecting when you switch to another tab. Choose a completed round to see its host verdicts or select **Save round report…** to reopen it in Diagnostics. **Cancel watch** leaves completed rounds available in the watch.
+
 Use `w11term-cli save-ssh-group-health-policy` to reuse the same limits across live and offline group checks. [Group Health policies](CONTROL.md#save-and-reuse-group-health-policies)
 
 Expand **Memory** to see RAM used and swap used over the same window. RAM used is total RAM minus Linux's estimate of available memory. Each chart uses the capacity reported with that sample. Swap history appears when the host reports configured swap during the window.

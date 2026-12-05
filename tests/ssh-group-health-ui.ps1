@@ -584,8 +584,74 @@ try {
         $changedEvents[-1].outcome -cne 'inconclusive' -or $changedEvents[-1].error -notlike '*roster changed*') {
         throw 'The watch accepted a changed roster or lost its previously completed sample'
     }
+
+    Set-WatchRoster 'Fleet South'
+    Invoke-NativeMenuAction 'Roster actions' "Check SSH Health$ellipsis"
+    $null = Wait-Until 'the South-only Health report has a sample' { Find-Element '1 of 1 hosts sampled' $text }
+    Click $compareReport
+    $dialog = Wait-OwnedDialog $baselineTitle
+    Enter-OpenDialogPath $dialog $watchBaseline
+    $null = Wait-Until 'open the watch baseline' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Pick-HealthPolicy "Open policy$ellipsis" $policyPath
+    Click "Watch Health$ellipsis"
+    (Get-PolicyField 'Watch samples').SetValue('1')
+    Click 'Start watch'
+    $null = Wait-Until 'the native watch validates sample count' {
+        Find-Element 'Sample count must be from 2 to 60' $text
+    }
+    (Get-PolicyField 'Watch samples').SetValue('4')
+    (Get-PolicyField 'Watch interval (seconds)').SetValue('6')
+    Click 'Start watch'
+    $null = Wait-Until 'the first native watch round passed' {
+        (Find-Element "Watch running $dot 1 of 4 rounds" $text) -and
+            (Find-Element "Policy result $dot Passed" $text)
+    }
+    $southProbes = @(Get-Content -LiteralPath $southTrace | Where-Object { $_ -like 'probe *' }).Count
+    [IO.File]::WriteAllText($southPath, $higherLoad)
+    $null = Control @('focus-pane', '--pane', "$witnessPane")
+    $null = Wait-Until 'the native watch probes South while the Witness pane is active' {
+        @(Get-Content -LiteralPath $southTrace | Where-Object { $_ -like 'probe *' }).Count -ge ($southProbes + 2)
+    }
+    $activePane = (Control @('list')).sessions | Where-Object active
+    if ($activePane.id -ne $witnessPane) { throw 'The native watch stole focus from the Witness pane' }
+    Run-Palette 'SSH host group'
+    $null = Wait-Until 'the native watch stops after the background breach' {
+        (Find-Element "Watch finished $dot 2 of 4 rounds $dot Exceeded" $text) -and
+            (Find-Element "Policy result $dot Exceeded" $text)
+    }
+    Select-NativeComboItem 'Health watch round' "Round 1 $dot Passed" -Close
+    $null = Wait-Until 'the earlier passing verdict is still inspectable' {
+        Find-Element "Policy result $dot Passed" $text
+    }
+    $nativeVerdict = Join-Path $State 'native-watch-round-1.json'
+    Click "Save round report$ellipsis"
+    $dialog = Wait-OwnedDialog $policyCheckTitle
+    $null = Wait-Until 'name the native watch verdict' {
+        [FixtureDialog]::SetFilename($dialog, $nativeVerdict, 'ssh-group-health-check.json')
+    }
+    $null = Wait-Until 'save the native watch verdict' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-HealthSave 'SSH group Health check report' $nativeVerdict
+    $nativeComparison = & $Cli compare-ssh-group-health-checks $nativeVerdict $secondVerdict | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $nativeComparison.hosts[0].change -cne 'regressed') {
+        throw 'The selected native watch verdict is not a compatible passing report'
+    }
+
+    Click "New watch$ellipsis"
+    [IO.File]::WriteAllText((Join-Path $south 'health-mode'), 'hold')
+    Click 'Start watch'
+    $null = Wait-Until 'the native watch has a probe in flight' {
+        Test-Path -LiteralPath (Join-Path $south 'health-ready')
+    }
+    $held = Get-Content -LiteralPath $southTrace | Where-Object { $_ -like 'probe *' } | Select-Object -Last 1
+    Click 'Cancel watch'
+    $null = Wait-Until 'canceling the native watch closes its SSH probe' {
+        (Get-Content -LiteralPath $southTrace) -contains ($held -replace '^probe ', 'close ')
+    }
+    $null = Wait-Until 'the canceled watch shows no fabricated verdict' {
+        Find-Element "Watch canceled $dot 0 of 4 rounds" $text
+    }
 } catch {
-    throw "$_ at $($_.ScriptStackTrace)`nHealth trace: $((Get-Content -LiteralPath $trace) -join ' | ')`nUI: $((Get-NativeTextLabels) -join ' | ')"
+    throw "$_ at $($_.ScriptStackTrace)`nWest Health trace: $((Get-Content -LiteralPath $trace) -join ' | ')`nSouth Health trace: $((Get-Content -LiteralPath $southTrace) -join ' | ')`nUI: $((Get-NativeTextLabels) -join ' | ')"
 } finally {
     [IO.File]::WriteAllText($release, '')
     Close-FixtureApp $app

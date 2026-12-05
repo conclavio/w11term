@@ -379,11 +379,14 @@ fn group_health_watch_rejects_bad_bounds_and_existing_report_directories() {
     ];
     for (flags, message) in [
         (&[][..], "--samples is required"),
-        (&["--samples", "1"][..], "--samples must be from 2 to 60"),
-        (&["--samples", "61"][..], "--samples must be from 2 to 60"),
+        (&["--samples", "1"][..], "Sample count must be from 2 to 60"),
+        (
+            &["--samples", "61"][..],
+            "Sample count must be from 2 to 60",
+        ),
         (
             &["--samples", "2", "--interval", "0"][..],
-            "--interval must be from 1 to 60",
+            "Interval must be from 1 to 60",
         ),
         (
             &["--samples", "2", "--output-directory", "reports"][..],
