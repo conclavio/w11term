@@ -105,6 +105,7 @@ pub enum Action {
     WatchSetupReview(Arc<()>, String),
     WatchSetupBack(Arc<()>),
     WatchSetupExport(Arc<()>),
+    WatchRepeat(Arc<()>, watch::RepeatAction),
     WatchExport(Arc<()>, WatchExport),
     WatchInspect(WatchInspect),
 }
@@ -530,6 +531,10 @@ impl TerminalApp {
             }
             Action::WatchSetupBack(expected) => {
                 self.back_to_setup_watch(&expected);
+                return;
+            }
+            Action::WatchRepeat(expected, action) => {
+                self.review_archived_watch(&expected, action, ctx);
                 return;
             }
             Action::WatchExport(expected, format) => {

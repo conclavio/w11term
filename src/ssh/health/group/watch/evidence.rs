@@ -107,6 +107,15 @@ pub struct Evidence {
     baseline_report: Option<Arc<Report>>,
 }
 
+#[derive(Clone)]
+pub struct RepeatPlan {
+    pub baseline: Arc<Report>,
+    pub policy: NamedPolicy,
+    pub schedule: Schedule,
+    pub timeout_seconds: u64,
+    pub roster_digest: String,
+}
+
 #[derive(Deserialize, Serialize)]
 struct Document<B, R> {
     kind: String,
@@ -137,7 +146,29 @@ impl Evidence {
         }
     }
 
-    pub fn repeat_roster_digest(&self, baseline: &Report) -> Result<String> {
+    /// Recover the original policy and schedule for the addresses measured by this watch.
+    pub fn repeat_plan(&self, baseline: Arc<Report>) -> Result<RepeatPlan> {
+        if !self
+            .baseline_report
+            .as_ref()
+            .is_some_and(|embedded| Arc::ptr_eq(embedded, &baseline))
+        {
+            self.verify_baseline_report(&baseline)?;
+        }
+        validate_snapshot_timeout(self.summary.timeout_seconds)?;
+        Ok(RepeatPlan {
+            policy: self.rollout_policy().validate()?,
+            schedule: Schedule::new(
+                self.summary.samples_requested,
+                self.summary.interval_seconds,
+            )?,
+            timeout_seconds: self.summary.timeout_seconds,
+            roster_digest: self.repeat_roster_digest(&baseline)?,
+            baseline,
+        })
+    }
+
+    fn repeat_roster_digest(&self, baseline: &Report) -> Result<String> {
         let Some((first, later)) = self.rounds.split_first() else {
             return baseline.rollout_roster_digest();
         };
@@ -544,10 +575,18 @@ mod tests {
         };
 
         let west_evidence = evidence(&[(&west_round, Outcome::Inconclusive)]);
+        let repeat = west_evidence
+            .repeat_plan(west_evidence.baseline_report().unwrap().clone())
+            .unwrap();
         assert_eq!(
-            west_evidence.repeat_roster_digest(&baseline).unwrap(),
+            repeat.roster_digest,
             current.rollout_roster_digest().unwrap()
         );
+        assert_eq!(repeat.policy.name, "Memory limit");
+        assert_eq!(repeat.policy.limits.memory_used_increase_bytes, Some(1));
+        assert_eq!(repeat.schedule.samples(), 4);
+        assert_eq!(repeat.schedule.interval().as_secs(), 5);
+        assert_eq!(repeat.timeout_seconds, 30);
         let empty = evidence(&[]);
         assert_eq!(
             empty.repeat_roster_digest(&baseline).unwrap(),

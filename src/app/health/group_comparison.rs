@@ -52,7 +52,7 @@ impl Target {
 }
 
 pub struct Page {
-    comparison: Arc<Comparison>,
+    comparison: Option<Arc<Comparison>>,
     sources: Option<[PathBuf; 2]>,
     policy: Option<AppliedPolicy>,
     draft: Option<Draft>,
@@ -71,7 +71,7 @@ struct AppliedPolicy {
 impl Page {
     pub(in crate::app) fn new(comparison: Arc<Comparison>, sources: Option<[PathBuf; 2]>) -> Self {
         Self {
-            comparison,
+            comparison: Some(comparison),
             sources,
             policy: None,
             draft: None,
@@ -94,6 +94,10 @@ impl Page {
 
     pub(in crate::app) fn watch_due(&self, now: Instant) -> bool {
         self.watch.as_ref().is_some_and(|watch| watch.due(now))
+    }
+
+    pub(in crate::app) fn watch_only(&self) -> bool {
+        self.comparison.is_none()
     }
 
     fn edit_policy(&mut self, edit: Edit) {
@@ -142,7 +146,11 @@ impl Page {
 
     pub(in crate::app) fn apply_policy(&mut self, policy: NamedPolicy) -> Result<()> {
         let NamedPolicy { name, limits } = policy;
-        let report = self.comparison.check(&limits)?;
+        let report = self
+            .comparison
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("No Health comparison is open"))?
+            .check(&limits)?;
         self.policy = Some(AppliedPolicy {
             name,
             limits,
@@ -185,10 +193,11 @@ impl Page {
     }
 
     fn policy_for_export(&self) -> Option<(Arc<Comparison>, Limits)> {
+        let comparison = self.comparison.as_ref()?;
         self.policy
             .as_ref()
             .filter(|_| !self.policy_loading() && self.draft.is_none())
-            .map(|policy| (Arc::clone(&self.comparison), policy.limits))
+            .map(|policy| (Arc::clone(comparison), policy.limits))
     }
 
     pub(in crate::app) fn view(
@@ -203,12 +212,16 @@ impl Page {
             && let Some(view) = watch.view(
                 target,
                 policy.map(|policy| policy.name.as_str()),
+                self.watch_only(),
                 export_busy,
                 ctx,
             )
         {
             return view;
         }
+        let Some(comparison) = &self.comparison else {
+            return View::empty();
+        };
         let can_open_picker = !self.policy_loading() && !export_busy;
         if let Some(draft) = &self.draft {
             return draft.view(
@@ -220,10 +233,7 @@ impl Page {
             );
         }
         let saved = matches!(target, Target::Saved(_));
-        let mut labels = [
-            self.comparison.baseline_caption(),
-            self.comparison.current_caption(),
-        ];
+        let mut labels = [comparison.baseline_caption(), comparison.current_caption()];
         if let Some(sources) = &self.sources {
             for (caption, path) in labels.iter_mut().zip(sources) {
                 if let Some(name) = path.file_name() {
@@ -281,9 +291,9 @@ impl Page {
                 }),
             ));
         let rows = comparison_rows(
-            Arc::clone(&self.comparison),
+            Arc::clone(comparison),
             policy.map(|policy| Arc::clone(&policy.hosts)),
-            self.comparison.hosts().len() as u64,
+            comparison.hosts().len() as u64,
         );
         Grid::new()
             .margin(16.0)

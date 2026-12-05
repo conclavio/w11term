@@ -11,6 +11,7 @@ use w11term::{
             self,
             report::{self, Sort as Order},
             rollout_setup::{self, NamedPolicy},
+            watch::evidence::RepeatPlan,
         },
     },
 };
@@ -192,11 +193,18 @@ impl Check {
 
     fn start_error(started_at: DateTime<FixedOffset>, error: &str) -> Self {
         Self {
+            status: Some(error.into()),
+            ..Self::empty(started_at)
+        }
+    }
+
+    fn empty(started_at: DateTime<FixedOffset>) -> Self {
+        Self {
             started_at,
             completed_at: None,
             rows: Vec::new(),
             running: None,
-            status: Some(error.into()),
+            status: None,
             baseline_loading: false,
             comparison: None,
             compare_rollout: None,
@@ -713,7 +721,15 @@ impl TerminalApp {
             && group.health_check.revision == revision
             && let Some(check) = &mut group.health_check.check
         {
-            check.comparison = None;
+            if check
+                .comparison
+                .as_ref()
+                .is_some_and(comparison::Page::watch_only)
+            {
+                group.health_check.check = None;
+            } else {
+                check.comparison = None;
+            }
         }
     }
 
@@ -922,6 +938,62 @@ impl TerminalApp {
             .filter(|entry| matches!(entry.value.page, Page::HostGroup(_)))
             .map(|entry| (entry.id, entry.value.label.clone()))
             .collect()
+    }
+
+    pub(in crate::app) fn review_health_watch_roster(
+        &self,
+        id: TabId,
+        expected_digest: &str,
+    ) -> Result<group::SnapshotPlan> {
+        let Some(Page::HostGroup(group)) = self.tabs.get(id).map(|tab| &tab.page) else {
+            anyhow::bail!("This SSH group is no longer open.");
+        };
+        let state = &group.health_check;
+        anyhow::ensure!(
+            state.check.is_none() && !state.rollout_restore_pending(),
+            "Return to this group's roster and let any pending restore finish before repeating a watch."
+        );
+        let plan = self
+            .control_group_health_plan(id)
+            .map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(
+            plan.rollout_roster_digest()? == expected_digest,
+            "The archived watch and the checked, shown hosts must have the same SSH addresses."
+        );
+        Ok(plan)
+    }
+
+    pub(in crate::app) fn repeat_group_health_watch(
+        &mut self,
+        id: TabId,
+        archive: RepeatPlan,
+        reviewed_roster: String,
+        ctx: &ComponentContext<Self>,
+    ) -> Result<()> {
+        let changed = "The checked, shown SSH group changed. Refresh the watch review.";
+        let snapshot = self
+            .review_health_watch_roster(id, &archive.roster_digest)
+            .context(changed)?;
+        anyhow::ensure!(snapshot.roster_token()? == reviewed_roster, "{changed}");
+        let group = self.host_group_by_id_mut(id).context(changed)?;
+        let state = &mut group.health_check;
+        state.revision += 1;
+        let revision = state.revision;
+        state.check = Some(Check {
+            comparison: Some(comparison::Page::repeat_watch(
+                archive,
+                snapshot.label.clone(),
+                reviewed_roster,
+            )),
+            ..Check::empty(Local::now().fixed_offset())
+        });
+        self.tabs.select(id);
+        self.close_health();
+        self.sync_selection(ctx);
+        self.activate(ctx);
+        self.collect_group_health_watch_round(id, revision, Ok(snapshot), ctx);
+        self.update_host_group_timer(ctx);
+        Ok(())
     }
 
     pub(in crate::app) fn open_rollout_profile_group(
