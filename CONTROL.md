@@ -2674,6 +2674,8 @@ w11term-cli compare-ssh-group-health-watches .\comparison.json --require-passing
 
 Pass `--policy PATH` or inline Health limits to recheck both sides under the same policy. The comparison shows the recorded verdicts alongside the rechecked verdicts. Host counts, peaks, and the repeat gate use the shared policy. The gate still requires a matching baseline, SSH roster, schedule, and round timeout, and it still treats missing rounds as missing evidence. A portable archive keeps its original watches. Supply the shared policy again to reproduce the rechecked comparison.
 
+In Windows Diagnostics, use **Choose shared policy…** in the watch comparison toolbar to open a saved Health policy. Breach and peak links open the matching round and host under that policy. **Use recorded policies** restores the original comparison. Markdown export includes the active policy and its verdicts.
+
 ```powershell
 w11term-cli compare-ssh-group-health-watches .\comparison.json --policy .\revised-policy.json --format markdown
 ```

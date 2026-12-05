@@ -178,10 +178,14 @@ fn load(
     target: Option<HostRound>,
 ) -> anyhow::Result<Watch> {
     let document = comparison.inspect_document(side)?;
-    match target {
-        Some(location) => Watch::at_host_round(document, location),
-        None => Ok(Watch::new(document)),
+    let mut watch = match target {
+        Some(location) => Watch::at_host_round(document, location)?,
+        None => Watch::new(document),
+    };
+    if let Some(policy) = comparison.shared_policy() {
+        watch.apply_comparison_policy(policy.clone(), target)?;
     }
+    Ok(watch)
 }
 
 pub(super) fn message(action: Action) -> Message {

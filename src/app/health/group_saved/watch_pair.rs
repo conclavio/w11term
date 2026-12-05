@@ -3,8 +3,10 @@ use std::io;
 use w11term::ssh::health::group::watch::evidence::comparison::ArchiveSide;
 
 mod inspect;
+mod policy;
 pub use inspect::Action as InspectAction;
 use inspect::Inspection;
+pub use policy::Action as PolicyAction;
 
 pub enum Source {
     Pair([PathBuf; 2]),
@@ -34,6 +36,7 @@ pub struct WatchPair {
     breaches_only: bool,
     show_peaks: bool,
     inspection: Inspection,
+    policy: policy::State,
 }
 
 impl WatchPair {
@@ -45,6 +48,7 @@ impl WatchPair {
             breaches_only: false,
             show_peaks: false,
             inspection: Inspection::default(),
+            policy: policy::State::default(),
         }
     }
 
@@ -53,12 +57,16 @@ impl WatchPair {
             return;
         }
         self.breaches_only = enabled;
+        self.refresh_rows();
+    }
+
+    fn refresh_rows(&mut self) {
         self.rows = self
-            .comparison
+            .active_comparison()
             .hosts()
             .iter()
             .enumerate()
-            .filter_map(|(index, host)| (!enabled || host.breached()).then_some(index))
+            .filter_map(|(index, host)| (!self.breaches_only || host.breached()).then_some(index))
             .collect();
     }
 
@@ -67,7 +75,11 @@ impl WatchPair {
     }
 
     pub(super) fn comparison(&self) -> Arc<WatchComparison> {
-        self.comparison.clone()
+        Arc::clone(self.active_comparison())
+    }
+
+    fn active_comparison(&self) -> &Arc<WatchComparison> {
+        self.policy.checked.as_ref().unwrap_or(&self.comparison)
     }
 
     pub(super) fn inspected_watch(&mut self, visit: &Arc<()>) -> Option<&mut Watch> {
@@ -80,7 +92,11 @@ impl WatchPair {
         visit: &Arc<()>,
         ctx: &ComponentContext<TerminalApp>,
     ) {
-        self.inspection.update(action, visit, &self.comparison, ctx);
+        if self.policy.waiting.is_some() && matches!(action, InspectAction::Open(..)) {
+            return;
+        }
+        let comparison = self.comparison();
+        self.inspection.update(action, visit, &comparison, ctx);
     }
 
     pub(super) fn inspection_view(
@@ -88,7 +104,8 @@ impl WatchPair {
         export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<(View, Callback<()>)> {
-        self.inspection.view(&self.comparison, export_idle, ctx)
+        self.inspection
+            .view(self.active_comparison(), export_idle, ctx)
     }
 
     pub(super) fn actions(
@@ -99,9 +116,11 @@ impl WatchPair {
     ) -> View {
         let archive = visit.clone();
         let markdown = visit.clone();
+        let export_idle = export_idle && self.policy.waiting.is_none();
         StackPanel::new()
             .orientation(Orientation::Horizontal)
             .children((
+                self.policy.buttons(visit, export_idle, ctx),
                 super::super::saved::comparison_button(
                     "Export comparison as Markdown…",
                     "\u{e72d}",
@@ -113,7 +132,7 @@ impl WatchPair {
                         )))
                     }),
                 ),
-                if self.comparison.can_save_archive() {
+                if self.active_comparison().can_save_archive() {
                     super::super::saved::comparison_button(
                         "Save watch comparison…",
                         "\u{e74e}",
@@ -136,20 +155,20 @@ impl WatchPair {
         visit: &Arc<()>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        let [before, after] = self.comparison.captions();
-        let [before_time, after_time] = self.comparison.timing_captions();
-        let [before_file, after_file] = self.comparison.source_labels().map(safe_text);
+        let comparison = self.comparison();
+        let [before, after] = comparison.captions();
+        let [before_time, after_time] = comparison.timing_captions();
+        let [before_file, after_file] = comparison.source_labels().map(safe_text);
         let archive = match source {
             Source::Pair(_) | Source::Documents(_) => View::empty(),
             Source::Archive(path) => caption(&safe_text(&path.to_string_lossy())).into(),
         };
-        let policy = self
-            .comparison
+        let policy = comparison
             .policy_captions()
             .into_iter()
             .enumerate()
             .map(|(index, line)| KeyedView::new(index, caption(&line)));
-        let enabled = self.inspection.can_open();
+        let enabled = self.inspection.can_open() && self.policy.waiting.is_none();
         let sender = ctx.sender();
         let sides = [ArchiveSide::Before, ArchiveSide::After];
         let watch_buttons = sides.map(|side| inspect::button(side, None, visit, enabled, &sender));
@@ -157,7 +176,6 @@ impl WatchPair {
         let inspect_visit = visit.clone();
         let peaks_visit = visit.clone();
         let show_peaks = self.show_peaks;
-        let comparison = Arc::clone(&self.comparison);
         let rows = Arc::clone(&self.rows);
         let keys = Arc::clone(&self.rows);
         StackPanel::new().spacing(8.0).children((
@@ -171,6 +189,7 @@ impl WatchPair {
                 .spacing(6.0)
                 .children(watch_buttons),
             StackPanel::new().spacing(4.0).keyed_children(policy),
+            self.policy.status(),
             caption(&comparison.repeat_gate().caption()),
             Grid::new()
                 .columns([GridLength::Star(1.0), GridLength::Star(1.0)])
@@ -201,10 +220,12 @@ impl WatchPair {
             caption(&format!(
                 "Showing {} of {} hosts",
                 self.rows.len(),
-                self.comparison.hosts().len()
+                comparison.hosts().len()
             )),
             ItemsRepeater::new().virtual_source(VirtualSource::new(
-                u64::from(self.breaches_only) | (u64::from(show_peaks) << 1),
+                (self.policy.revision << 2)
+                    | u64::from(self.breaches_only)
+                    | (u64::from(show_peaks) << 1),
                 rows.len(),
                 move |index| keys[index],
                 move |index| {

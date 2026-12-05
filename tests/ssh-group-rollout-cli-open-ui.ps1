@@ -321,6 +321,57 @@ try {
             (@($labels -like "Before $dot *1 of 2 rounds $dot moved-retained-watch.json").Count -eq 1) -and
             (@($labels -like "After $dot *2 of 2 rounds $dot Repeated watch").Count -eq 1)
     }
+    $sharedPolicyPath = Join-Path $State 'comparison-policy.json'
+    $null = & $Cli save-ssh-group-health-policy --max-load-increase 0.010 --output-file $sharedPolicyPath
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create the shared comparison policy' }
+    $filterType = [System.Windows.Automation.ControlType]::CheckBox
+    $filterPattern = [System.Windows.Automation.TogglePattern]::Pattern
+    $filter = Wait-Until 'the watch comparison breach filter is visible' {
+        Find-Element 'Hosts with breaches only' $filterType -Visible
+    }
+    $filter.GetCurrentPattern($filterPattern).Toggle()
+    $null = Wait-Until 'the recorded policies find no breaches' {
+        @(Get-NativeTextLabels) -contains 'Showing 0 of 2 hosts'
+    }
+    Invoke-RolloutButton "Choose shared policy$ellipsis"
+    $sharedDialog = Wait-OwnedDialog 'Open SSH group Health policy'
+    Enter-OpenDialogPath $sharedDialog $sharedPolicyPath
+    $null = Wait-Until 'apply the same policy to both watches' { [FixtureDialog]::ClickButton($sharedDialog, 1) }
+    $null = Wait-Until 'the same filter shows breaches under the shared policy' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "Shared policy $dot comparison-policy.json $dot 1 min load 0.010") -and
+            ($labels -contains "Repeat gate $dot Exceeded") -and ($labels -contains 'Showing 2 of 2 hosts')
+    }
+    $originalArchive = $originalWatchBytes | ConvertFrom-Json
+    $originalHost = $originalArchive.rounds[0].hosts | Where-Object endpoint -eq $eastAddress
+    $targetTitle = "$($originalHost.name) $dot $eastAddress"
+    Invoke-RolloutButton "Inspect After breach in round 1 for $targetTitle" -Scroll
+    $null = Wait-Until 'the breach selects its rechecked round and host' {
+        $labels = @(Get-NativeTextLabels)
+        $combo = Find-Element 'Rechecked Health watch round' ([System.Windows.Automation.ControlType]::ComboBox)
+        if ($combo) {
+            $selection = $combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+            $selection.Count -eq 1 -and $selection[0].Current.Name -ceq "Round 1 $dot Exceeded" -and
+                ($labels -contains "Checked policy $dot comparison-policy.json") -and
+                ($labels -contains "Policy result $dot Exceeded") -and ($labels -contains $targetTitle)
+        }
+    }
+    Invoke-RolloutButton 'Back to saved watch'
+    $null = Wait-Until 'the recorded watch still passes at the same round' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "Policy $dot Fixture load policy") -and
+            ($labels -contains "Overall result $dot Passed")
+    }
+    Invoke-RolloutButton 'Back to watch comparison'
+    Invoke-RolloutButton 'Use recorded policies'
+    $null = Wait-Until 'restore both recorded policies and the current filter' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "Repeat gate $dot Passed") -and ($labels -contains 'Showing 0 of 2 hosts')
+    }
+    $filter = Wait-Until 'the recorded comparison breach filter is visible' {
+        Find-Element 'Hosts with breaches only' $filterType -Visible
+    }
+    $filter.GetCurrentPattern($filterPattern).Toggle()
     Invoke-RolloutButton 'Inspect Before watch'
     $null = Wait-Until 'inspect the original round without its source file' {
         (Find-Element 'Saved Health watch round' ([System.Windows.Automation.ControlType]::ComboBox)) -and

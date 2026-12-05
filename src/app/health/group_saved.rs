@@ -20,7 +20,8 @@ mod watch;
 use watch::Watch;
 mod watch_pair;
 use watch_pair::{
-    Export as WatchExport, InspectAction as WatchInspect, Source as WatchSource, WatchPair,
+    Export as WatchExport, InspectAction as WatchInspect, PolicyAction as WatchPolicyChange,
+    Source as WatchSource, WatchPair,
 };
 
 const REPORT_TITLE: &str = "Saved SSH group Health report";
@@ -112,6 +113,7 @@ pub enum Action {
     WatchSetupExport(Arc<()>),
     WatchRepeat(Arc<()>, watch::RepeatAction),
     WatchPolicy(Arc<()>, watch::PolicyAction),
+    WatchSharedPolicy(Arc<()>, WatchPolicyChange),
     WatchExport(Arc<()>, WatchExport),
     WatchInspect(WatchInspect),
 }
@@ -569,6 +571,19 @@ impl TerminalApp {
             }
             Action::WatchPolicy(expected, action) => {
                 self.review_saved_watch_policy(&expected, action, ctx);
+                return;
+            }
+            Action::WatchSharedPolicy(expected, action) => {
+                let owner = self.keyboard.hwnd().map(|hwnd| hwnd.0 as usize);
+                let export_idle = self.export.pending.is_none();
+                if let Some(ViewState::GroupHealth(State::Ready {
+                    visit,
+                    loaded: Loaded::WatchPair { pair, .. },
+                })) = &mut self.health.saved
+                    && Arc::ptr_eq(visit, &expected)
+                {
+                    pair.change_policy(action, visit, owner, export_idle, ctx);
+                }
                 return;
             }
             Action::WatchExport(expected, format) => {

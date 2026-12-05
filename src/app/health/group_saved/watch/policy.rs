@@ -62,27 +62,44 @@ impl Work {
                 };
                 Ok(Some(WorkResult::Loaded(NamedPolicy::load(&selected.path)?)))
             }
-            Self::Check(document, policy) => {
-                let review = document.evidence().check_policy(policy.clone())?;
-                let first_breach = review.first_breach_round().map(|round| round - 1);
-                let caption = review.caption();
-                let rounds: Vec<_> = review.into_rounds().map(Arc::new).collect();
-                let mut results = Results {
-                    policy,
-                    caption,
-                    rounds,
-                    selected: None,
-                };
-                if let Some(index) = first_breach.or_else(|| results.rounds.len().checked_sub(1)) {
-                    results.select(index);
-                }
-                Ok(Some(WorkResult::Checked(results)))
-            }
+            Self::Check(document, policy) => Ok(Some(WorkResult::Checked(Results::check(
+                &document, policy, None,
+            )?))),
         }
     }
 }
 
 impl Results {
+    fn check(
+        document: &WatchDocument,
+        policy: NamedPolicy,
+        target: Option<HostRound>,
+    ) -> anyhow::Result<Self> {
+        let review = document.evidence().check_policy(policy.clone())?;
+        let first_breach = review.first_breach_round().map(|round| round - 1);
+        let caption = review.caption();
+        let rounds: Vec<_> = review.into_rounds().map(Arc::new).collect();
+        let mut results = Self {
+            policy,
+            caption,
+            rounds,
+            selected: None,
+        };
+        if let Some(index) = target
+            .map(|location| location.round_index)
+            .or(first_breach)
+            .or_else(|| results.rounds.len().checked_sub(1))
+        {
+            results.select(index);
+        }
+        if let Some(location) = target
+            && let Some((_, verdict)) = &mut results.selected
+        {
+            verdict.show_host_first(location.host_index);
+        }
+        Ok(results)
+    }
+
     fn select(&mut self, index: usize) {
         if self.selected.as_ref().is_none_or(|(old, _)| *old != index)
             && let Some(report) = self.rounds.get(index)
@@ -102,6 +119,17 @@ impl Review {
             error: None,
             result: None,
         }
+    }
+
+    pub(super) fn for_comparison(
+        document: &WatchDocument,
+        policy: NamedPolicy,
+        target: Option<HostRound>,
+    ) -> anyhow::Result<Self> {
+        let mut state = Self::new(policy.clone());
+        state.recorded_label = document.evidence().summary.policy.clone();
+        state.result = Some(Results::check(document, policy, target)?);
+        Ok(state)
     }
 
     pub(super) fn filter(&mut self, index: usize) {

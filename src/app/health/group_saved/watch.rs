@@ -57,6 +57,19 @@ impl Watch {
         })
     }
 
+    pub(super) fn apply_comparison_policy(
+        &mut self,
+        policy: NamedPolicy,
+        target: Option<HostRound>,
+    ) -> anyhow::Result<()> {
+        self.policy_review = Some(policy::Review::for_comparison(
+            &self.document,
+            policy,
+            target,
+        )?);
+        Ok(())
+    }
+
     pub(super) fn select(&mut self, index: usize) {
         if self.policy_review.is_none()
             && self

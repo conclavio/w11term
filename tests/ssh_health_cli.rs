@@ -1797,6 +1797,13 @@ fn a_watch_comparison_archive_reopens_and_extracts_both_original_watches() {
     let after = dir.join(after_name);
     let saved_after = fs::read(&after).unwrap();
     let comparison = Comparison::open(&before, &after).unwrap();
+    let shared_policy = || w11term::ssh::health::group::rollout_setup::NamedPolicy {
+        name: "Recheck memory".into(),
+        limits: GroupLimits {
+            memory_used_increase_bytes: Some(u64::MAX),
+            ..GroupLimits::default()
+        },
+    };
     let verify_breach = |comparison: &Comparison| {
         let before = comparison.inspect_watch(ArchiveSide::Before).unwrap();
         assert_eq!(before.rounds.len(), 1);
@@ -1826,6 +1833,8 @@ fn a_watch_comparison_archive_reopens_and_extracts_both_original_watches() {
             .to_string()
             .contains("After watch changed")
     );
+    let error = comparison.recheck(shared_policy()).err().unwrap();
+    assert!(format!("{error:#}").contains("After watch changed"));
     let uncommitted = dir.join("changed-input.json");
     let error = transcript::save_with(&uncommitted, false, |file| {
         comparison
@@ -1870,6 +1879,9 @@ fn a_watch_comparison_archive_reopens_and_extracts_both_original_watches() {
     assert_eq!(reopened.stdout, original.stdout);
     let portable = Comparison::open_archive(&dir.join(archive)).unwrap();
     verify_breach(&portable);
+    let checked = portable.recheck(shared_policy()).unwrap();
+    assert_eq!(checked.shared_policy().unwrap().name, "Recheck memory");
+    assert!(checked.repeat_gate().outcome == Outcome::Inconclusive);
     fs::write(dir.join(archive), format!("{original_bundle}\n")).unwrap();
     assert!(
         portable
@@ -1879,6 +1891,8 @@ fn a_watch_comparison_archive_reopens_and_extracts_both_original_watches() {
             .to_string()
             .contains("comparison archive changed")
     );
+    let error = portable.recheck(shared_policy()).err().unwrap();
+    assert!(format!("{error:#}").contains("comparison archive changed"));
     fs::write(dir.join(archive), &original_bundle).unwrap();
     let markdown = combine(&[archive, "--format", "markdown"]);
     assert!(markdown.status.success(), "{markdown:?}");

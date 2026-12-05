@@ -41,12 +41,14 @@ impl ArchiveSide {
     }
 }
 
+#[derive(Clone)]
 pub(super) enum Originals {
     Pair([Source; 2]),
     Archive(Source),
     Documents([Arc<WatchDocument>; 2]),
 }
 
+#[derive(Clone)]
 pub(super) struct Source {
     path: PathBuf,
     sha256: [u8; 32],
@@ -191,12 +193,34 @@ impl Comparison {
         shared_policy: Option<NamedPolicy>,
     ) -> Result<Self> {
         let (data, source) = Source::capture(path, ARCHIVE_MAX_BYTES, ARCHIVE_TOO_LARGE)?;
-        let archive = Archive::read(&data)?;
+        Self::build_archive(&data, source, shared_policy)
+    }
+
+    fn build_archive(
+        data: &[u8],
+        source: Source,
+        shared_policy: Option<NamedPolicy>,
+    ) -> Result<Self> {
+        let archive = Archive::read(data)?;
         Self::build(
             archive.labels.clone(),
             shared_policy,
             |side| Ok((archive.load_watch(side)?, ())),
             |_| Originals::Archive(source),
+        )
+    }
+
+    pub fn recheck(&self, policy: NamedPolicy) -> Result<Self> {
+        if let Originals::Archive(source) = &self.originals {
+            let data =
+                source.verified(ARCHIVE_MAX_BYTES, ARCHIVE_TOO_LARGE, "comparison archive")?;
+            return Self::build_archive(&data, source.clone(), Some(policy));
+        }
+        Self::build(
+            self.labels.clone(),
+            Some(policy),
+            |side| Ok((self.inspect_watch(side)?, ())),
+            |_| self.originals.clone(),
         )
     }
 

@@ -193,6 +193,10 @@ impl Comparison {
         self.labels.each_ref().map(String::as_str)
     }
 
+    pub fn shared_policy(&self) -> Option<&NamedPolicy> {
+        self.shared_policy.as_ref()
+    }
+
     pub fn can_save_archive(&self) -> bool {
         !matches!(self.originals, Originals::Archive(_))
     }
