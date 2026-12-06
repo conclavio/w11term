@@ -17,6 +17,7 @@ use w11term::{
     },
 };
 
+mod assistance;
 mod report;
 
 pub(super) const TITLE: &str = "SSH log comparison";
@@ -29,6 +30,7 @@ pub enum Action {
     PageReady(Arc<()>, Arc<()>, Result<PageUpdate, String>),
     Export(Arc<()>, report::Export),
     SaveArchive(Arc<()>),
+    ReviewWithOpenRouter(Arc<()>),
     InspectEntry(Arc<()>, usize, usize),
     ReturnToJournals(JournalOrigin),
 }
@@ -151,6 +153,17 @@ impl State {
                                 &browser.visit,
                                 export_idle && browser.pending.is_none(),
                                 ctx,
+                            ),
+                            saved::comparison_button(
+                                "Review comparison with OpenRouter…",
+                                "\u{e8f2}",
+                                browser.can_review(),
+                                {
+                                    let visit = Arc::clone(&browser.visit);
+                                    ctx.callback(move |_| {
+                                        message(Action::ReviewWithOpenRouter(visit.clone()))
+                                    })
+                                },
                             ),
                         )),
                 ),
@@ -1049,6 +1062,16 @@ impl TerminalApp {
             }
             Action::Export(visit, scope) => self.export_log_comparison(&visit, scope, ctx),
             Action::SaveArchive(visit) => self.save_log_comparison_archive(&visit, ctx),
+            Action::ReviewWithOpenRouter(visit) => {
+                if self.health.open
+                    && let Some(saved::ViewState::LogComparison(State::Ready(browser))) =
+                        &self.health.saved
+                    && Arc::ptr_eq(&browser.visit, &visit)
+                    && browser.can_review()
+                {
+                    self.review_log_comparison_with_openrouter(browser.review_evidence(), ctx);
+                }
+            }
             Action::InspectEntry(visit, row, side) => {
                 let Some(saved::ViewState::LogComparison(State::Ready(browser))) =
                     &self.health.saved

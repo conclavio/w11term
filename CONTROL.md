@@ -3459,6 +3459,8 @@ The same action works in **Compare by symbol** and **Compare caller paths**. The
 
 In a packet capture comparison, choose **Review comparison with OpenRouter…** to draft a summary of the whole captures or the elapsed interval currently being compared. The draft includes packet counts, rates, coverage, and the largest recorded protocol changes. Selecting a conversation adds directional counts and, for TCP or UDP, the two port numbers. IP addresses, filenames, and packet contents stay in the local files and viewer. The original comparison remains beside the editable draft.
 
+In an SSH log comparison, choose **Review comparison with OpenRouter…** to draft evidence from up to eight messages on the current results page. The expanded message appears first. The draft follows the applied filter and Before/After order and includes counts, first matching line numbers, and capture coverage. In the timing view it also includes the first-entry timing changes. Snapshot names, SSH endpoint headers, and the text of filter or grouping rules stay in the comparison. Review the message excerpts for sensitive values before sending. The filtered comparison stays open beside the draft.
+
 Edit the preview to remove any details you want to keep local. The preview accepts up to 16 KiB of text. **Review OpenRouter request** shows the destination, model, and privacy policy. **Send reviewed request** submits the displayed text.
 
 The response appears as selectable text. **Copy response** puts it on the Windows clipboard for manual use. Token usage appears when OpenRouter returns it. **Stop waiting** discards the eventual response in w11term. A request already sent can still finish at OpenRouter.

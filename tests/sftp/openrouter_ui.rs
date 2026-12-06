@@ -89,7 +89,7 @@ fn write_packet_capture(path: &Path, timestamps: &[u32]) {
 fn serve(listener: TcpListener, directory: &Path) {
     listener.set_nonblocking(true).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(90);
-    for index in 0..9 {
+    for index in 0..10 {
         let mut client = loop {
             match listener.accept() {
                 Ok((client, _)) => break client,
@@ -188,6 +188,28 @@ fn serve(listener: TcpListener, directory: &Path) {
                 let prompt = request["messages"][0]["content"].as_str().unwrap();
                 assert!(prompt.contains("quoted diagnostic evidence"));
                 assert!(prompt.contains("unequal durations, truncation, and incomplete coverage"));
+            } else if index == 9 {
+                let expected =
+                    fs::read_to_string(directory.join("approved-log-comparison")).unwrap();
+                assert_eq!(text, expected);
+                assert!(text.contains("review-zeta [redacted]"));
+                assert!(text.contains("Before 2 · After 1 · First lines Before 3, After 2"));
+                for excluded in [
+                    "redact-log-secret",
+                    "private before journal.txt",
+                    "private after journal.txt",
+                    "private-host",
+                    "private-user",
+                    "private-service.service",
+                    "private-unmatched-message",
+                    "private-unapplied-query",
+                ] {
+                    assert!(!text.contains(excluded), "{excluded}");
+                }
+                let prompt = request["messages"][0]["content"].as_str().unwrap();
+                assert!(prompt.contains("quoted diagnostic evidence"));
+                assert!(prompt.contains("first matching line number"));
+                assert!(request.get("tools").is_none());
             } else {
                 assert_eq!(
                     text,
@@ -246,9 +268,13 @@ fn serve(listener: TcpListener, directory: &Path) {
                 "200 OK",
                 json!({"choices": [{"message": {"content": "reviewed the CPU caller paths"}}]}),
             ),
-            _ => (
+            8 => (
                 "200 OK",
                 json!({"choices": [{"message": {"content": "reviewed the packet capture changes"}}]}),
+            ),
+            _ => (
+                "200 OK",
+                json!({"choices": [{"message": {"content": "reviewed the SSH log comparison"}}]}),
             ),
         };
         let body = serde_json::to_string(&reply).unwrap();

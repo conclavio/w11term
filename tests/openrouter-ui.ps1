@@ -323,6 +323,63 @@ function Review-PacketComparison {
     }
 }
 
+function Review-LogComparison {
+    $before = Join-Path $State 'private before journal.txt'
+    $after = Join-Path $State 'private after journal.txt'
+    $header = "w11term SSH log snapshot`nSSH private-user@private-host:2233`nSystemd journal for private-service.service`nRecent entries`nOriginal log timestamps`n`n"
+    $expanded = 'review-zeta redact-log-secret'
+    [IO.File]::WriteAllText($before, $header + "review-alpha`n$expanded`nprivate-unmatched-message`n")
+    [IO.File]::WriteAllText($after, $header + "review-alpha`nreview-alpha`n$expanded`n$expanded`nprivate-unmatched-message`nprivate-unmatched-message`n")
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$before,'--compare-with',$after)
+    Select-NativeComboItem 'Log change category' 'All changes' -Close
+    Click 'Swap Before and After logs'
+    Set-Field 'Filter log messages' 'review-'
+    Click 'Apply message filter'
+    $dot = ' ' + [char]0xb7 + ' '
+    $dash = [char]0x2013
+    $minus = [char]0x2212
+    $page = "Messages 1${dash}2 of 2"
+    $null = Wait-Until 'the swapped log comparison applies the message filter' {
+        (Find-Element $page) -and (Find-Element "Frequency changed${dot}Before 2${dot}After 1${dot}Change ${minus}1")
+    }
+    Set-NativeExpansion $expanded $true
+    $firstLines = "First entry${dot}Before line 3${dot}After line 2"
+    $null = Wait-Until 'the expanded message brings its source lines into the comparison' {
+        Find-Element $firstLines
+    }
+    Set-Field 'Filter log messages' 'private-unapplied-query'
+    Click ('Review comparison with OpenRouter' + [char]0x2026)
+    $seed = Wait-Until 'the review has the filtered page and expanded evidence in swapped order' {
+        $field = Find-Element $preview $edit
+        if ($field -and $field.Current.IsEnabled -and (Find-Element $firstLines)) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            if ($text.Contains('SSH log comparison') -and
+                $text.Contains("Rows 1${dash}2 of 2 matching rows") -and
+                $text.Contains("Before 2${dot}After 1${dot}First lines Before 3, After 2") -and
+                $text.Contains('An applied message filter limits these results.') -and
+                $text.IndexOf($expanded, [StringComparison]::Ordinal) -ge 0 -and
+                $text.IndexOf($expanded, [StringComparison]::Ordinal) -lt
+                    $text.IndexOf('review-alpha', [StringComparison]::Ordinal)) { $text }
+        }
+    }
+    foreach ($excluded in @('private before journal.txt','private after journal.txt','private-host',
+            'private-user','private-service.service','private-unmatched-message','private-unapplied-query')) {
+        if ($seed.Contains($excluded)) { throw "Log review unexpectedly included '$excluded'" }
+    }
+    Confirm-NoRequest 9
+    $edited = $seed.Replace("`r`n", "`r").Replace("`n", "`r").Replace('redact-log-secret', '[redacted]')
+    Set-Field $preview $edited
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'the edited log evidence is ready to send' { Find-Element 'Send reviewed request' $button }
+    Confirm-NoRequest 9
+    [IO.File]::WriteAllText((Join-Path $State 'approved-log-comparison'), $edited.Replace("`r", "`n"))
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the reply leaves the filtered comparison and expanded row visible' {
+        (Find-Element 'reviewed the SSH log comparison') -and (Find-Element $firstLines) -and (Find-Element $page)
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile', '"Palette PowerShell"', '--cols', '120', '--rows', '24') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -388,6 +445,7 @@ try {
     Review-CpuComparison
     Review-CpuCallerComparison
     Review-PacketComparison
+    Review-LogComparison
     Click 'Remove OpenRouter key'
     $null = Wait-Until 'saved key is removed' { Find-Element 'Saved OpenRouter API key removed' }
     if ((Find-Element 'late fixture reply') -or (Test-Path -LiteralPath $credential)) {
