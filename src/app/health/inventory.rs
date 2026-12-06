@@ -503,8 +503,13 @@ impl LogDestination {
         }
     }
 
-    pub(super) fn interval_browser(self, range: LogRange, boot: Option<JournalBootId>) -> Browser {
-        let mut browser = self.browser(range, "Back to interval", boot);
+    pub(super) fn interval_browser(
+        self,
+        range: LogRange,
+        return_label: &'static str,
+        boot: Option<JournalBootId>,
+    ) -> Browser {
+        let mut browser = self.browser(range, return_label, boot);
         if matches!(self, Self::Service) {
             browser.interval_services = Some(IntervalServices::Journal(None));
         }

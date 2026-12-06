@@ -168,7 +168,7 @@ impl TerminalApp {
             request.source,
             loaded.doc.endpoint.label(),
             destination
-                .interval_browser(range, boot)
+                .interval_browser(range, "Back to interval", boot)
                 .with_oom_evidence(evidence),
         );
     }

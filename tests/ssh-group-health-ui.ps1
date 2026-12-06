@@ -1319,7 +1319,9 @@ try {
     }
     $systemJournal = "System journal around this round for Fleet South $dot $southEndpoint"
     $kernelJournal = "Kernel journal around this round for Fleet South $dot $southEndpoint"
-    if ((Find-Element $systemJournal $button) -or (Find-Element $kernelJournal $button)) {
+    $serviceJournal = "Service journal around this round for Fleet South $dot $southEndpoint"
+    if ((Find-Element $systemJournal $button) -or (Find-Element $kernelJournal $button) -or
+        (Find-Element $serviceJournal $button)) {
         throw 'An unrelated active SSH pane can open the saved round journal'
     }
 
@@ -1359,8 +1361,65 @@ try {
     $null = Control @('focus-pane', '--pane', "$witnessPane")
     $null = Wait-Until 'switching away returns to the watch without a journal action for Witness' {
         (Find-Element "After watch $dot full-roster-watch.json" $text) -and
-            !(Find-Element $systemJournal $button) -and !(Find-Element $kernelJournal $button)
+            !(Find-Element $systemJournal $button) -and !(Find-Element $kernelJournal $button) -and
+            !(Find-Element $serviceJournal $button)
     }
+
+    $roundUnit = 'retired@watch.service'
+    $roundServiceWindow = $journalWindow -replace ' --system$', " --unit='$roundUnit'"
+    $roundWarningWindow = "$roundServiceWindow --priority=warning"
+    [IO.File]::AppendAllText((Join-Path $south 'log-history-journal-windows'), "$roundServiceWindow`n$roundWarningWindow`n")
+    [IO.File]::WriteAllText((Join-Path $south 'log-history-journal-window-2'), "saved service info`n")
+    [IO.File]::WriteAllText((Join-Path $south 'log-history-journal-window-3'), "saved service warning`n")
+    $scanPrefix = 'LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --system --no-pager --quiet --reverse --output=json --output-fields=_SYSTEMD_UNIT,UNIT,OBJECT_SYSTEMD_UNIT,COREDUMP_UNIT,_PID,_UID,MESSAGE_ID --lines=2049'
+    $scanTrace = Join-Path $south 'journal-services-trace'
+    $roundScanCommand = "$scanPrefix $($journalWindow -replace ' --system$')"
+    [IO.File]::WriteAllText($scanTrace, '')
+    [IO.File]::WriteAllLines((Join-Path $south 'journal-services-command'), [string[]]@($roundScanCommand))
+    [IO.File]::WriteAllLines((Join-Path $south 'journal-services-output-0'),
+        [string[]]@('{"_SYSTEMD_UNIT":"retired@watch.service"}', '{"_SYSTEMD_UNIT":"other-watch.service"}'))
+
+    $null = Control @('focus-pane', '--pane', "$($southSession.id)")
+    Click $serviceJournal -Scroll
+    $null = Wait-Until 'the round lists services that appeared in its journal' {
+        (Find-Element "Journal for $roundUnit" $button) -and
+            (Find-Element 'Journal for other-watch.service' $button)
+    }
+    $serviceFilter = Wait-Until 'the historical services are searchable' { Find-Element 'Filter systemd services' $edit }
+    $serviceFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('retired')
+    $null = Wait-Until 'filtering keeps the selected historical unit' {
+        (Find-Element "Journal for $roundUnit" $button) -and !(Find-Element 'Journal for other-watch.service' $button)
+    }
+    if (@(Get-Content -LiteralPath $journalTrace).Count -ne 2) {
+        throw 'Opening the service list unexpectedly started a journal capture'
+    }
+    Click "Journal for $roundUnit" -Scroll
+    $null = Wait-Until 'the historical service journal reads the same round window' {
+        (Read-DisplayedHealthLog $window) -like '*saved service info*'
+    }
+    Select-NativeComboItem 'Journal severity' 'Warnings and above' -Close
+    $null = Wait-Until 'severity filters the historical service journal in place' {
+        (Read-DisplayedHealthLog $window) -like '*saved service warning*'
+    }
+    $requests = @(Get-Content -LiteralPath $journalTrace)
+    $roundScans = @(Get-Content -LiteralPath $scanTrace)
+    if ($roundScans.Count -ne 1 -or !$roundScans[0].EndsWith(" $roundScanCommand") -or
+        $requests.Count -ne 4 -or !$requests[2].EndsWith(" $roundServiceWindow") -or
+        !$requests[3].EndsWith(" $roundWarningWindow")) {
+        throw "Expected one bounded discovery and the two exact service journal queries: $roundScans / $requests"
+    }
+    Click 'Back to services'
+    $null = Wait-Until 'Back keeps the historical services filter' {
+        (Find-Element "Journal for $roundUnit" $button) -and !(Find-Element 'Journal for other-watch.service' $button)
+    }
+    Click 'Back to watch round'
+    $null = Wait-Until 'Back restores the inspected round and host' {
+        (Find-Element "After watch $dot full-roster-watch.json" $text) -and
+            (Find-Element "Fleet South $dot $southEndpoint" $text) -and
+            (Find-Element "Policy result $dot Exceeded" $text) -and
+            (Find-Element $serviceJournal $button)
+    }
+    $null = Control @('focus-pane', '--pane', "$witnessPane")
     Click 'Back to watch comparison'
     Click "Compare watch history for Fleet South $dot $southEndpoint" -Scroll
     $null = Wait-Until 'the paired host history opens from the independent archive' {
@@ -1437,9 +1496,7 @@ try {
     if (@(Get-Content -LiteralPath $journalTrace).Count -ne 4) {
         throw 'Editing the service and severity unexpectedly started a journal query'
     }
-    $scanPrefix = 'LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --system --no-pager --quiet --reverse --output=json --output-fields=_SYSTEMD_UNIT,UNIT,OBJECT_SYSTEMD_UNIT,COREDUMP_UNIT,_PID,_UID,MESSAGE_ID --lines=2049'
     $scanCommands = @("$scanPrefix $($beforeJournal -replace ' --system$')", "$scanPrefix $($journalWindow -replace ' --system$')")
-    $scanTrace = Join-Path $south 'journal-services-trace'
     [IO.File]::WriteAllText($scanTrace, '')
     [IO.File]::WriteAllLines((Join-Path $south 'journal-services-command'), [string[]]$scanCommands)
     $beforeRecords = @('{"_SYSTEMD_UNIT":"watch-before.service"}', '{"_SYSTEMD_UNIT":"worker@demo.service"}') +

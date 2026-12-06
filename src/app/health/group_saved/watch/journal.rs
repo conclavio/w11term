@@ -6,7 +6,7 @@ pub struct Request {
     report: Arc<SavedCheck>,
     host: usize,
     source: Connection,
-    scope: HostJournal,
+    destination: LogDestination,
 }
 
 impl Watch {
@@ -47,12 +47,23 @@ impl Watch {
             return View::empty();
         }
         let title = report.hosts()[host].title();
-        let buttons = HostJournal::OPTIONS.map(|scope| {
+        let destinations = [
+            (
+                HostJournal::System.label(),
+                LogDestination::Host(HostJournal::System),
+            ),
+            (
+                HostJournal::Kernel.label(),
+                LogDestination::Host(HostJournal::Kernel),
+            ),
+            ("Service journal", LogDestination::Service),
+        ];
+        let buttons = destinations.map(|(label, destination)| {
             let expected = Arc::clone(visit);
             let report = Arc::clone(report);
             Button::new()
                 .style(ButtonStyle::Subtle)
-                .automation_name(format!("{} around this round for {title}", scope.label()))
+                .automation_name(format!("{label} around this round for {title}"))
                 .is_enabled(enabled)
                 .on_click(ctx.callback(move |_| {
                     Message::Health(super::super::super::Action::GroupSaved(
@@ -62,12 +73,12 @@ impl Watch {
                                 report: Arc::clone(&report),
                                 host,
                                 source,
-                                scope,
+                                destination,
                             },
                         ),
                     ))
                 }))
-                .content(scope.label())
+                .content(label)
         });
         StackPanel::new().spacing(2.0).children((
             caption(&format!("Journal around this round · {title}")),
@@ -113,7 +124,9 @@ impl TerminalApp {
         self.open_saved_health_logs(
             source,
             safe_text(&endpoint),
-            LogDestination::Host(request.scope).browser(range, "Back to watch round", None),
+            request
+                .destination
+                .interval_browser(range, "Back to watch round", None),
         );
     }
 }
