@@ -13,6 +13,24 @@ const MAX_OUTPUT: usize = 512 * 1024;
 const MAX_TIMERS: usize = 4096;
 const MAX_ACTIVATIONS: usize = 64;
 
+#[derive(Clone)]
+pub struct TimerUnit(String);
+
+impl TimerUnit {
+    pub fn parse_instance(name: &str) -> Result<Self> {
+        validate_timer_name(name)?;
+        ensure!(
+            !name.ends_with("@.timer"),
+            "Select a specific systemd timer instance"
+        );
+        Ok(Self(name.to_owned()))
+    }
+
+    pub fn name(&self) -> &str {
+        &self.0
+    }
+}
+
 pub struct SystemdTimer {
     pub name: String,
     pub next: Option<DateTime<Utc>>,

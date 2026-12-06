@@ -139,6 +139,26 @@ try {
             $configuration -and $configuration.Contains("/etc/systemd/system/cache-refresh.timer.d/10 schedule.conf")
     }
     Assert-LiveShell 'shell-during-timer-details/'
+    Click-Service 'Timer journal'
+    $null = Wait-Until 'the timer journal opens without switching the terminal feed' {
+        (Find-Element 'Find in timer journal') -and
+            (Has-JournalText 'Cache refresh timer waiting' 'Timer journal')
+    }
+    Assert-LiveShell 'shell-during-timer-unit-journal/'
+    Select-NativeComboItem 'Journal severity' 'Warnings and above' -Close
+    $null = Wait-Until 'timer journal uses its own unit and severity filter' {
+        (Has-JournalText 'Cache refresh timer warning' 'Timer journal') -and
+            !(Has-JournalText 'Cache refresh timer waiting' 'Timer journal')
+    }
+    Load-FixtureJournalRange
+    $null = Wait-Until 'custom range stays on the same timer at the same severity' {
+        Has-JournalText 'Cache refresh timer historical warning' 'Timer journal'
+    }
+    Save-FixtureJournal (Join-Path $State 'filtered timer journal.txt')
+    Click-Service 'Back to timer details'
+    $null = Wait-Until 'Back restores the inspected schedule after reading the timer journal' {
+        Get-ServiceDetails 'schedule' 'timer'
+    }
     $timerTrigger = [DateTimeOffset]::Parse('2026-01-01T00:05:00Z')
     $triggerFrom = $timerTrigger.AddSeconds(-150).ToLocalTime().ToString(
         'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
@@ -159,6 +179,7 @@ try {
     $null = Wait-Until 'the inspector retains its timer details after refresh denial' {
         (Find-Element "Previous result${dot}The server rejected the SSH exec request for SSH systemd timer details") -and
             (Get-ServiceDetails 'schedule' 'timer') -and !(Find-Element 'Open unit file in Files' $button) -and
+            !(Find-Element 'Timer journal' $button) -and
             !(Find-Element 'Journal around last trigger for cache.service' $button)
     }
     Click-Service 'Journal for timer service cache.service'
