@@ -23,6 +23,10 @@ pub struct CaptureRequest {
 
 pub enum CaptureSource {
     PeakJournal(Options),
+    WatchRoundJournal {
+        options: Options,
+        round: usize,
+    },
     ServiceRun {
         unit: ServiceUnit,
         invocation: InvocationId,
@@ -35,7 +39,17 @@ impl CaptureSource {
     fn name(&self) -> &'static str {
         match self {
             Self::PeakJournal(_) => "peak journal",
+            Self::WatchRoundJournal { .. } => "watch round journal",
             Self::ServiceRun { .. } => "service run journal",
+        }
+    }
+
+    fn snapshot_name(&self, side: &str) -> String {
+        match self {
+            Self::WatchRoundJournal { round, .. } => {
+                format!("{side} watch round {round} journal.txt")
+            }
+            _ => format!("{side} {}.txt", self.name()),
         }
     }
 }
@@ -81,11 +95,9 @@ fn capture_journal_files(
     let directory = tempfile::tempdir()?;
     let sides = ["Before", "After"];
     let paths = std::array::from_fn(|index| {
-        directory.path().join(format!(
-            "{} {}.txt",
-            sides[index],
-            requests[index].source.name()
-        ))
+        directory
+            .path()
+            .join(requests[index].source.snapshot_name(sides[index]))
     });
     for ((request, path), side) in requests.into_iter().zip(&paths).zip(sides) {
         ensure!(
@@ -94,7 +106,8 @@ fn capture_journal_files(
         );
         let label = request.source.name();
         let mut capture = match request.source {
-            CaptureSource::PeakJournal(options) => {
+            CaptureSource::PeakJournal(options)
+            | CaptureSource::WatchRoundJournal { options, .. } => {
                 Snapshot::collect(request.target, options, request.canceled)
             }
             CaptureSource::ServiceRun {

@@ -8,6 +8,7 @@ mod policy;
 mod repeat;
 pub use history::Action as HistoryAction;
 pub use journal::Request as JournalRequest;
+pub(super) use journal::live_source as round_journal_connection;
 pub use policy::Action as PolicyAction;
 pub use repeat::Action as RepeatAction;
 

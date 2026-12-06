@@ -118,7 +118,9 @@ impl TerminalApp {
     }
 }
 
-fn live_source(session: &Session) -> Option<(Connection, String)> {
+pub(in crate::app::health::group_saved) fn live_source(
+    session: &Session,
+) -> Option<(Connection, String)> {
     let generation = session.health_connection_generation()?;
     let link = session.ssh_connection_at(generation)?;
     let (host, user, port, _) = link.verified_endpoint();

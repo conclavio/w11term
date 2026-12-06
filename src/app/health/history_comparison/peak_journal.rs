@@ -1,7 +1,11 @@
 use super::*;
+use crate::app::health::log_comparison::JournalOrigin;
 use w11term::ssh::health::{
     JournalBootId, LogRange,
-    log_snapshot::capture::{Options, Source},
+    log_snapshot::{
+        capture::{Options, Source},
+        comparison::CaptureSource,
+    },
     saved::history::Side,
 };
 
@@ -288,7 +292,12 @@ impl TerminalApp {
         }
         let targets = self.peak_journal_targets(request.connections);
         self.cancel_peak_service_discovery();
-        self.compare_peak_health_logs(targets, windows, ctx);
+        self.compare_saved_health_journals(
+            JournalOrigin::HealthPeaks,
+            targets,
+            windows.map(CaptureSource::PeakJournal),
+            ctx,
+        );
     }
 
     pub(super) fn open_comparison_peak_journal(&mut self, request: Request, scope: HostJournal) {

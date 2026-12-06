@@ -9,7 +9,6 @@ use w11term::{
         Target,
         log_snapshot::{
             Scope,
-            capture::Options,
             comparison::{
                 Capture, CaptureRequest, CaptureSource, Category, Comparison, FirstTiming, Group,
                 JsonRows, Row, Sort, Table,
@@ -65,6 +64,7 @@ enum Source {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum JournalOrigin {
     HealthPeaks,
+    WatchRounds,
     ServiceRuns,
 }
 
@@ -72,6 +72,7 @@ impl JournalOrigin {
     fn back_label(self) -> &'static str {
         match self {
             Self::HealthPeaks => "Back to history comparison",
+            Self::WatchRounds => "Back to watch host history",
             Self::ServiceRuns => "Back to service runs",
         }
     }
@@ -79,6 +80,7 @@ impl JournalOrigin {
     fn loading(self) -> &'static str {
         match self {
             Self::HealthPeaks => "Capturing journals around SSH Health peaks…",
+            Self::WatchRounds => "Capturing journals around the selected watch rounds…",
             Self::ServiceRuns => "Capturing the selected service run journals…",
         }
     }
@@ -895,19 +897,15 @@ impl TerminalApp {
         true
     }
 
-    pub(super) fn compare_peak_health_logs(
+    pub(super) fn compare_saved_health_journals(
         &mut self,
+        origin: JournalOrigin,
         targets: anyhow::Result<[Target; 2]>,
-        windows: [Options; 2],
+        sources: [CaptureSource; 2],
         ctx: &ComponentContext<Self>,
     ) {
         self.health.log_inspection = self.health.saved.take();
-        self.compare_health_journals(
-            JournalOrigin::HealthPeaks,
-            targets,
-            windows.map(CaptureSource::PeakJournal),
-            ctx,
-        );
+        self.compare_health_journals(origin, targets, sources, ctx);
     }
 
     pub(super) fn compare_health_journals(
@@ -1070,7 +1068,7 @@ impl TerminalApp {
                 {
                     self.health.journal_comparison = None;
                     match origin {
-                        JournalOrigin::HealthPeaks => {
+                        JournalOrigin::HealthPeaks | JournalOrigin::WatchRounds => {
                             self.return_from_saved_health_logs();
                         }
                         JournalOrigin::ServiceRuns => self.health.saved = None,

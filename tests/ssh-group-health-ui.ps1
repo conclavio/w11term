@@ -1329,6 +1329,83 @@ try {
             !(Find-Element $systemJournal $button) -and !(Find-Element $kernelJournal $button)
     }
     Click 'Back to watch comparison'
+    Click "Compare watch history for Fleet South $dot $southEndpoint" -Scroll
+    $null = Wait-Until 'the paired host history opens from the independent archive' {
+        Find-Element 'Watch host history comparison' $text
+    }
+    if (Find-Element 'Compare system journals' $button) {
+        throw 'An unrelated active SSH pane can start a paired watch journal comparison'
+    }
+    $null = Control @('focus-pane', '--pane', "$($southSession.id)")
+    $null = Wait-Until 'the matching SSH pane offers a comparison of the paired rounds' {
+        Find-Element 'Compare system journals' $button
+    }
+    Select-NativeComboItem 'Compared watch history round' 'Round 2' -Close
+    $null = Wait-Until 'an unpaired selection has no journal comparison action' {
+        (Find-Element "After $dot Round 2 was not recorded" $text) -and
+            !(Find-Element 'Compare system journals' $button)
+    }
+    Select-NativeComboItem 'Watch history alignment' 'Elapsed time' -Close
+    Select-NativeComboItem 'Compared watch history time' '0 s' -Close
+
+    $originalBefore = [IO.File]::ReadAllText((Join-Path $State 'moved-watch.json')) | ConvertFrom-Json
+    $beforeSecond = ([DateTimeOffset]::Parse($originalBefore.rounds[0].current.completed_at)).ToUnixTimeSeconds()
+    $beforeJournal = "--since=@$($beforeSecond - 150) --until=@$($beforeSecond + 149).999999 --system"
+    $pairedWindows = @($beforeJournal, $journalWindow, "$beforeJournal -- _TRANSPORT=kernel", $kernelWindow)
+    [IO.File]::WriteAllLines((Join-Path $south 'log-history-journal-windows'), [string[]]$pairedWindows)
+    [IO.File]::WriteAllText($journalTrace, '')
+    $scopeResults = @('Before watch system event', 'After watch system event', 'Before watch kernel event', 'After watch kernel event')
+    for ($i = 0; $i -lt $scopeResults.Length; $i++) {
+        [IO.File]::WriteAllText((Join-Path $south "log-history-journal-window-$i"), "$($scopeResults[$i])`n")
+    }
+    $logSummary = "1 new $dot 1 missing $dot 0 frequency changes $dot 0 unchanged"
+    Click 'Compare system journals' -Scroll
+    Select-NativeComboItem 'Log change category' 'All changes' -Close
+    $null = Wait-Until 'the paired system journals open both dated snapshots' {
+        (Find-Element $logSummary $text) -and
+            (Find-Element $scopeResults[0] $text) -and (Find-Element $scopeResults[1] $text)
+    }
+    $journalArchive = Join-Path $State 'watch-round-journals.w11log'
+    Invoke-NativeMenuAction 'Export log comparison' "Save reopenable log comparison$ellipsis"
+    $dialog = Wait-OwnedDialog 'Save SSH log comparison'
+    $null = Wait-Until 'name the paired journal archive' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $journalArchive) -or
+            [FixtureDialog]::SetFilename($dialog, $journalArchive, 'ssh-log-comparison.w11log')
+    }
+    $null = Wait-Until 'save the paired journal archive' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the paired journal archive was written' { [IO.File]::Exists($journalArchive) }
+    Click 'Back to watch host history'
+    $null = Wait-Until 'Back restores the elapsed-time selection and both rounds' {
+        (Find-Element 'Compared watch history time') -and
+            (Find-Element "Journal windows $dot Before round 1 $dot After round 1" $text)
+    }
+    Click 'Compare kernel journals' -Scroll
+    Select-NativeComboItem 'Log change category' 'All changes' -Close
+    $null = Wait-Until 'the same selection compares both kernel journals' {
+        (Find-Element $logSummary $text) -and
+            (Find-Element $scopeResults[2] $text) -and (Find-Element $scopeResults[3] $text)
+    }
+    if (((Control @('list')).sessions | Where-Object active).id -ne $southSession.id) {
+        throw 'Comparing the watch journals changed the active pane'
+    }
+    $requests = @(Get-Content -LiteralPath $journalTrace)
+    if ($requests.Count -ne $pairedWindows.Length) {
+        throw "Expected exactly four watch comparison journal queries: $requests"
+    }
+    for ($i = 0; $i -lt $requests.Length; $i++) {
+        if (!$requests[$i].EndsWith(" $($pairedWindows[$i])")) {
+            throw "Watch journal query $i used the wrong side, time, or scope: $($requests[$i])"
+        }
+    }
+    $archivedComparison = & $Cli compare-ssh-logs $journalArchive --category all | Out-String
+    if ($LASTEXITCODE -ne 0 -or !$archivedComparison.Contains('Before watch round 1 journal.txt') -or
+        !$archivedComparison.Contains('After watch round 1 journal.txt') -or
+        !$archivedComparison.Contains($scopeResults[0]) -or !$archivedComparison.Contains($scopeResults[1])) {
+        throw "The portable journal comparison lost its source rounds or messages: $archivedComparison"
+    }
+    Click 'Back to watch host history'
+    Click 'Back to watch comparison'
+    $null = Control @('focus-pane', '--pane', "$witnessPane")
     Select-NativeComboItem $evidenceFilter 'Gaps in Before' -Close
     Select-NativeComboItem 'Sort watch comparison hosts' 'Most After gaps' -Close
     $hostSearch = Wait-Until 'the archived comparison host search is available' {

@@ -118,11 +118,15 @@ impl Inspection {
         &self,
         expected: &Arc<()>,
     ) -> Option<Arc<HostHistoryComparison>> {
+        self.history(expected).map(history::Pair::report)
+    }
+
+    pub(super) fn history(&self, expected: &Arc<()>) -> Option<&history::Pair> {
         match &self.state {
             State::Ready {
                 ticket,
                 loaded: Loaded::HostHistory(history),
-            } if Arc::ptr_eq(ticket, expected) => Some(history.report()),
+            } if Arc::ptr_eq(ticket, expected) => Some(history),
             _ => None,
         }
     }
@@ -164,7 +168,7 @@ impl Inspection {
                         session,
                         ctx,
                     ),
-                    Loaded::HostHistory(history) => history.view(ticket, export_idle, ctx),
+                    Loaded::HostHistory(history) => history.view(ticket, export_idle, session, ctx),
                 },
             ),
         };

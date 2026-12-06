@@ -9,6 +9,7 @@ mod history;
 mod inspect;
 mod policy;
 pub use export::Export;
+pub use history::journal::Request as JournalRequest;
 pub use inspect::Action as InspectAction;
 use inspect::Inspection;
 pub use policy::Action as ComparisonAction;

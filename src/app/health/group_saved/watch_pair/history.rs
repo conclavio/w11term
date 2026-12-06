@@ -10,6 +10,7 @@ use w11term::ssh::health::group::{
 };
 
 mod elapsed;
+pub(super) mod journal;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Alignment {
@@ -149,6 +150,7 @@ impl Pair {
         &self,
         visit: &Arc<()>,
         export_idle: bool,
+        session: Option<&Session>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let metric = visit.clone();
@@ -249,6 +251,7 @@ impl Pair {
                     View::empty()
                 },
             )),
+            journal::actions(self, visit, session, export_idle, ctx),
             Grid::new()
                 .columns([GridLength::Star(1.0), GridLength::Star(1.0)])
                 .rows([GridLength::Auto, GridLength::Auto, GridLength::Auto])
