@@ -570,7 +570,23 @@ try {
         [IO.File]::ReadAllText($cliHostHistoryJson) -cne [IO.File]::ReadAllText($hostHistoryJson)) {
         throw 'Windows and CLI exported different histories for the same comparison and host'
     }
+    Invoke-RolloutButton 'Swap Before and After watches'
+    $null = Wait-Until 'swapping reassesses the repeat gate and keeps the shared policy and host filter' {
+        $labels = @(Get-NativeTextLabels)
+        (@($labels -like "Before $dot *2 of 2 rounds $dot Repeated watch").Count -eq 1) -and
+            (@($labels -like "After $dot *1 of 2 rounds $dot moved-retained-watch.json").Count -eq 1) -and
+            ($labels -like "Repeat gate $dot Inconclusive*After contains rounds at or before the end of Before*") -and
+            ($labels -contains "Shared policy $dot comparison-policy.json $dot 1 min load 0.010") -and
+            ($labels -contains 'Showing 1 of 2 hosts')
+    }
     Invoke-RolloutButton 'Use recorded policies'
+    $null = Wait-Until 'restoring recorded policies keeps the swapped order' {
+        $labels = @(Get-NativeTextLabels)
+        (@($labels -like "Before $dot *2 of 2 rounds $dot Repeated watch").Count -eq 1) -and
+            ($labels -contains 'Showing 0 of 2 hosts') -and
+            !(Find-Element 'Use recorded policies' ([System.Windows.Automation.ControlType]::Button))
+    }
+    Invoke-RolloutButton 'Swap Before and After watches'
     $null = Wait-Until 'restore both recorded policies and the current filter' {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains "Repeat gate $dot Passed") -and ($labels -contains 'Showing 0 of 2 hosts')

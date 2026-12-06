@@ -2106,6 +2106,21 @@ fn watch_repeat_gate_requires_a_later_complete_watch_with_the_same_inputs() {
 
     let ordinary = gate(&["before.json", "breach.json"]);
     assert!(ordinary.status.success(), "{ordinary:?}");
+    let reversed_gate = gate(&[
+        "before.json",
+        "after.json",
+        "--swap",
+        "--require-passing-repeat",
+    ]);
+    assert_eq!(reversed_gate.status.code(), Some(1), "{reversed_gate:?}");
+    let reversed_gate: Value = serde_json::from_slice(&reversed_gate.stdout).unwrap();
+    assert_eq!(reversed_gate["repeat_gate"]["outcome"], "inconclusive");
+    assert!(
+        reversed_gate["repeat_gate"]["issues"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("after_not_later"))
+    );
     let archive = gate(&[
         "before.json",
         "breach.json",
@@ -2254,6 +2269,13 @@ fn a_watch_comparison_archive_reopens_and_extracts_both_original_watches() {
     let combine = |args: &[&str]| run(dir, "compare-ssh-group-health-watches", args);
     let original = combine(&[before_name, after_name]);
     assert!(original.status.success(), "{original:?}");
+    let reverse_pair = combine(&[before_name, after_name, "--swap"]);
+    assert!(reverse_pair.status.success(), "{reverse_pair:?}");
+    let reversed_files = comparison.swapped().unwrap();
+    assert_eq!(reversed_files.source_labels(), [after_name, before_name]);
+    let mut reversed_file_json = Vec::new();
+    reversed_files.write_json(&mut reversed_file_json).unwrap();
+    assert_eq!(reversed_file_json, reverse_pair.stdout);
     let archive = "archive.json";
     let bundle_args = [
         before_name,
@@ -2285,9 +2307,61 @@ fn a_watch_comparison_archive_reopens_and_extracts_both_original_watches() {
     assert_eq!(reopened.stdout, original.stdout);
     let portable = Comparison::open_archive(&dir.join(archive)).unwrap();
     verify_breach(&portable);
+    let reverse_archived = combine(&[archive, "--swap"]);
+    assert!(reverse_archived.status.success(), "{reverse_archived:?}");
+    assert_eq!(reverse_archived.stdout, reverse_pair.stdout);
+    let reversed = portable.swapped().unwrap();
+    assert!(reversed.can_save_archive());
+    assert_eq!(reversed.source_labels(), [after_name, before_name]);
+    let restored = reversed.swapped().unwrap();
+    assert!(!restored.can_save_archive());
+    assert_eq!(restored.source_labels(), [before_name, after_name]);
+    verify_breach(&restored);
+    let ordered_rounds = reversed
+        .inspect_watches(|side, evidence| Ok((side.label(), evidence.rounds.len())))
+        .unwrap();
+    assert_eq!(ordered_rounds, [("Before", 2), ("After", 1)]);
+    assert_eq!(
+        reversed
+            .inspect_document(ArchiveSide::Before)
+            .unwrap()
+            .evidence()
+            .rounds
+            .len(),
+        2
+    );
+    let history = combine(&[archive, "--swap", "--host", "ops@edge:22"]);
+    assert!(history.status.success(), "{history:?}");
+    let history: Value = serde_json::from_slice(&history.stdout).unwrap();
+    assert_eq!(
+        history["before"]["rounds"][1]["host"]["outcome"],
+        "exceeded"
+    );
+    assert_eq!(history["after"]["rounds"].as_array().unwrap().len(), 1);
+    let reversed_archive = "reversed.json";
+    let output = combine(&[
+        archive,
+        "--swap",
+        "--format",
+        "archive",
+        "--output-file",
+        reversed_archive,
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let reopened_reversed = combine(&[reversed_archive]);
+    assert_eq!(reopened_reversed.stdout, reverse_pair.stdout);
+
     let checked = portable.recheck(shared_policy()).unwrap();
     assert_eq!(checked.shared_policy().unwrap().name, "Recheck memory");
     assert!(checked.repeat_gate().outcome == Outcome::Inconclusive);
+    let reversed_checked = reversed.recheck(shared_policy()).unwrap();
+    assert_eq!(
+        reversed_checked.shared_policy().unwrap().name,
+        "Recheck memory"
+    );
+    let reversed_recorded = reversed_checked.use_recorded_policies().unwrap();
+    assert!(reversed_recorded.shared_policy().is_none());
+    assert_eq!(reversed_recorded.source_labels(), [after_name, before_name]);
     fs::write(dir.join(archive), format!("{original_bundle}\n")).unwrap();
     assert!(
         portable
@@ -2299,6 +2373,7 @@ fn a_watch_comparison_archive_reopens_and_extracts_both_original_watches() {
     );
     let error = portable.recheck(shared_policy()).err().unwrap();
     assert!(format!("{error:#}").contains("comparison archive changed"));
+    assert!(reversed.swapped().is_err());
     fs::write(dir.join(archive), &original_bundle).unwrap();
     let markdown = combine(&[archive, "--format", "markdown"]);
     assert!(markdown.status.success(), "{markdown:?}");
@@ -2311,6 +2386,11 @@ fn a_watch_comparison_archive_reopens_and_extracts_both_original_watches() {
             &[file, "--side", side],
         )
     };
+    for (side, original) in [("before", &saved_after), ("after", &saved_before)] {
+        let extracted = extract(reversed_archive, side);
+        assert!(extracted.status.success(), "{extracted:?}");
+        assert_eq!(&extracted.stdout, original);
+    }
     for (side, original) in [("before", saved_before), ("after", saved_after)] {
         let extracted = extract(archive, side);
         assert!(extracted.status.success(), "{extracted:?}");

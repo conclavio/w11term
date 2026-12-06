@@ -40,11 +40,12 @@ pub(super) const COMPARE_GROUP_WATCHES_VERB: &str = "compare-ssh-group-health-wa
 pub(super) const COMPARE_GROUP_WATCHES_HELP: &str = concat!(
     "w11term-cli compare-ssh-group-health-watches (BEFORE_WATCH AFTER_WATCH | COMPARISON_ARCHIVE) ",
     "[--policy PATH | LIMITS | --recorded-policies] [--host USER@HOST:PORT | --require-passing-repeat] ",
-    "[--host-query TEXT] [--host-evidence FILTER] ",
+    "[--swap] [--host-query TEXT] [--host-evidence FILTER] ",
     "[--format json|markdown|archive] [--output-file PATH]\n",
     "Apply the same policy to both watches. LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N.\n",
     "--host exports both histories for one endpoint as JSON. ",
     "--host-query matches names and SSH addresses. Host evidence filters: all, any-breach, after-only, before-only, both-breached, no-breach, either-gap, after-gap, before-gap.\n",
+    "--swap exchanges Before and After for the report, repeat gate, and any archive export.\n",
     "An archive restores its saved shared policy. Use --recorded-policies to compare the recorded verdicts. With --require-passing-repeat, ",
     "the full comparison determines the exit code. Exit 0 passes, exit 2 records a comparable breach, and exit 1 is inconclusive or an error."
 );
@@ -176,6 +177,7 @@ struct GroupComparisonFlags<'a> {
     host: Option<&'a str>,
     host_query: Option<&'a str>,
     host_evidence: Option<HostEvidenceFilter>,
+    swap: bool,
     changes_only: bool,
     require_passing_repeat: bool,
     shared_policy: GroupLimitInput<'a>,
@@ -189,6 +191,7 @@ fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupCo
     let mut host = None;
     let mut host_query = None;
     let mut host_evidence = None;
+    let mut swap = false;
     let mut changes_only = false;
     let mut require_passing_repeat = false;
     let mut shared_policy = GroupLimitInput::default();
@@ -206,6 +209,11 @@ fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupCo
             "--host" if verb == COMPARE_GROUP_WATCHES_VERB => &mut host,
             "--host-query" if verb == COMPARE_GROUP_WATCHES_VERB => &mut host_query,
             "--host-evidence" if verb == COMPARE_GROUP_WATCHES_VERB => &mut host_evidence,
+            "--swap" if verb == COMPARE_GROUP_WATCHES_VERB => {
+                ensure!(!swap, "specify {flag} only once");
+                swap = true;
+                continue;
+            }
             "--changes-only" if verb == COMPARE_GROUP_CHECKS_VERB => {
                 ensure!(!changes_only, "specify {flag} only once");
                 changes_only = true;
@@ -251,6 +259,7 @@ fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupCo
         host,
         host_query,
         host_evidence: host_evidence.map(str::parse).transpose()?,
+        swap,
         changes_only,
         require_passing_repeat,
         shared_policy,
@@ -304,11 +313,23 @@ pub(super) fn compare_group_watches(args: &[String], stdout: &mut dyn Write) -> 
     );
     let policy = options.shared_policy.resolve_override()?;
     let comparison = if let Some(after) = after {
+        let (before, after) = if options.swap {
+            (after, before)
+        } else {
+            (before, after)
+        };
         WatchComparison::open_with_policy(before, after, policy)?
-    } else if options.recorded_policies {
-        WatchComparison::open_archive_with_recorded_policies(before)?
     } else {
-        WatchComparison::open_archive_with_policy(before, policy)?
+        let archived = if options.recorded_policies {
+            WatchComparison::open_archive_with_recorded_policies(before)?
+        } else {
+            WatchComparison::open_archive_with_policy(before, policy)?
+        };
+        if options.swap {
+            archived.swapped()?
+        } else {
+            archived
+        }
     };
     if let Some(host) = options.host {
         let report = comparison.host_history_comparison(host)?;
@@ -317,7 +338,7 @@ pub(super) fn compare_group_watches(args: &[String], stdout: &mut dyn Write) -> 
     }
     ensure!(
         !options.archive || comparison.can_save_archive(),
-        "--format archive requires two watch files or a change to the saved policy"
+        "--format archive requires two watch files, a swapped order, or a change to the saved policy"
     );
     let query = options.host_query.unwrap_or_default();
     let evidence = options.host_evidence.unwrap_or_default();

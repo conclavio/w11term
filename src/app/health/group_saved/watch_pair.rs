@@ -9,7 +9,7 @@ mod policy;
 pub use export::Export;
 pub use inspect::Action as InspectAction;
 use inspect::Inspection;
-pub use policy::Action as PolicyAction;
+pub use policy::Action as ComparisonAction;
 
 pub enum Source {
     Pair([PathBuf; 2]),

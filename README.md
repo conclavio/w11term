@@ -1078,7 +1078,7 @@ Choose **Save watch…** to keep the policy, watch state, and every completed ro
 
 Scripts can write the same file with `watch-live-ssh-group-health --evidence-file PATH`, summarize it offline, and extract an individual round as a check report. [CLI evidence options](CONTROL.md#watch-a-live-ssh-group-after-a-rollout)
 
-Use **Compare saved diagnostics…** to compare two watch archives. Diagnostics shows when each host first breached a limit, how many completed rounds included it, and whether both watches used the same baseline and limits. Search by host name or SSH address and filter by observed breaches or gaps in host evidence. The CLI can export the full comparison as JSON or Markdown. [Watch comparison commands](CONTROL.md#watch-a-live-ssh-group-after-a-rollout)
+Use **Compare saved diagnostics…** to compare two watch archives. Diagnostics shows when each host first breached a limit, how many completed rounds included it, and whether both watches used the same baseline and limits. Search by host name or SSH address and filter by observed breaches or gaps in host evidence. **Swap Before and After watches** changes the order and recalculates the repeat gate. The CLI can export the full comparison as JSON or Markdown. [Watch comparison commands](CONTROL.md#watch-a-live-ssh-group-after-a-rollout)
 
 Use **Export watch comparison** to save the full comparison or the shown hosts as Markdown. Choose **Save watch comparison…** in the same menu to keep both watches in one file that reopens after the source files move. The CLI can extract either original watch from that archive. [Portable watch comparisons](CONTROL.md#watch-a-live-ssh-group-after-a-rollout)
 

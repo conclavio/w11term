@@ -4,12 +4,22 @@ use crate::app::file_picker;
 pub enum Action {
     Choose,
     Clear,
-    Loaded(Arc<()>, Result<Option<Arc<WatchComparison>>, String>),
+    Swap,
+    Loaded(Arc<()>, Result<Option<Update>, String>),
+}
+
+pub enum Update {
+    Policy(Arc<WatchComparison>),
+    Swapped {
+        original: Arc<WatchComparison>,
+        policy_override: Option<Arc<WatchComparison>>,
+    },
 }
 
 enum Work {
     Choose(usize),
     UseRecordedPolicies,
+    Swap(Option<Arc<WatchComparison>>),
 }
 
 #[derive(Default)]
@@ -29,9 +39,16 @@ impl State {
     ) -> View {
         let choose = visit.clone();
         let clear = visit.clone();
+        let swap = visit.clone();
         StackPanel::new()
             .orientation(Orientation::Horizontal)
             .children((
+                super::super::super::saved::comparison_button(
+                    "Swap Before and After watches",
+                    "\u{e8ab}",
+                    enabled,
+                    ctx.callback(move |_| message(&swap, Action::Swap)),
+                ),
                 super::super::super::saved::comparison_button(
                     "Choose shared policy…",
                     "\u{e713}",
@@ -63,7 +80,7 @@ impl State {
 }
 
 impl WatchPair {
-    pub(in crate::app::health::group_saved) fn change_policy(
+    pub(in crate::app::health::group_saved) fn update_comparison(
         &mut self,
         action: Action,
         visit: &Arc<()>,
@@ -75,16 +92,24 @@ impl WatchPair {
         let updated = match action {
             Action::Choose if idle => {
                 let Some(owner) = owner else { return };
-                self.begin_policy_change(Work::Choose(owner), visit, ctx);
+                self.begin_update(Work::Choose(owner), visit, ctx);
                 return;
             }
             Action::Clear if idle && self.active_comparison().shared_policy().is_some() => {
                 if self.comparison.shared_policy().is_some() {
-                    self.begin_policy_change(Work::UseRecordedPolicies, visit, ctx);
+                    self.begin_update(Work::UseRecordedPolicies, visit, ctx);
                     return;
                 }
                 self.policy.error = None;
                 None
+            }
+            Action::Swap if idle => {
+                self.begin_update(
+                    Work::Swap(self.policy.override_comparison.clone()),
+                    visit,
+                    ctx,
+                );
+                return;
             }
             Action::Loaded(ticket, result)
                 if self
@@ -95,7 +120,14 @@ impl WatchPair {
             {
                 self.policy.waiting = None;
                 match result {
-                    Ok(Some(updated)) => Some(updated),
+                    Ok(Some(Update::Policy(updated))) => Some(updated),
+                    Ok(Some(Update::Swapped {
+                        original,
+                        policy_override,
+                    })) => {
+                        self.comparison = original;
+                        policy_override
+                    }
                     Ok(None) => return,
                     Err(error) => {
                         self.policy.error = Some(error);
@@ -109,12 +141,7 @@ impl WatchPair {
         self.refresh_rows();
     }
 
-    fn begin_policy_change(
-        &mut self,
-        work: Work,
-        visit: &Arc<()>,
-        ctx: &ComponentContext<TerminalApp>,
-    ) {
+    fn begin_update(&mut self, work: Work, visit: &Arc<()>, ctx: &ComponentContext<TerminalApp>) {
         let ticket = Arc::new(());
         self.policy.waiting = Some(ticket.clone());
         self.policy.error = None;
@@ -124,7 +151,7 @@ impl WatchPair {
             &visit,
             Action::Loaded(
                 ticket.clone(),
-                Err("The shared policy worker is unavailable".into()),
+                Err("The watch comparison worker is unavailable".into()),
             ),
         );
         ctx.spawn_background_with_rejection(
@@ -133,7 +160,7 @@ impl WatchPair {
                     if scope.is_cancelled() {
                         return Ok(None);
                     }
-                    let comparison = match work {
+                    let updated = match work {
                         Work::Choose(owner) => {
                             let Some(selected) = file_picker::pick(
                                 owner,
@@ -145,11 +172,24 @@ impl WatchPair {
                             if scope.is_cancelled() {
                                 return Ok(None);
                             }
-                            source.recheck(NamedPolicy::load(&selected.path)?)?
+                            let comparison = source.recheck(NamedPolicy::load(&selected.path)?)?;
+                            Update::Policy(Arc::new(comparison))
                         }
-                        Work::UseRecordedPolicies => source.use_recorded_policies()?,
+                        Work::UseRecordedPolicies => {
+                            Update::Policy(Arc::new(source.use_recorded_policies()?))
+                        }
+                        Work::Swap(policy_override) => {
+                            let original = Arc::new(source.swapped()?);
+                            let policy_override = policy_override
+                                .map(|comparison| comparison.swapped().map(Arc::new))
+                                .transpose()?;
+                            Update::Swapped {
+                                original,
+                                policy_override,
+                            }
+                        }
                     };
-                    Ok(Some(Arc::new(comparison)))
+                    Ok(Some(updated))
                 };
                 let result =
                     load().map_err(|error| format!("Could not update the comparison. {error:#}"));
@@ -162,6 +202,6 @@ impl WatchPair {
 
 fn message(visit: &Arc<()>, action: Action) -> Message {
     Message::Health(super::super::super::Action::GroupSaved(
-        GroupAction::WatchSharedPolicy(visit.clone(), action),
+        GroupAction::WatchComparisonUpdate(visit.clone(), action),
     ))
 }

@@ -40,6 +40,14 @@ impl ArchiveSide {
             Self::After => after,
         }
     }
+
+    fn reordered(self, swapped: bool) -> Self {
+        if swapped {
+            self.pick([Self::After, Self::Before])
+        } else {
+            self
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -48,8 +56,21 @@ pub(super) enum Originals {
     Archive {
         file: Source,
         shared_policy: Option<NamedPolicy>,
+        swapped: bool,
     },
     Documents([Arc<WatchDocument>; 2]),
+}
+
+impl Originals {
+    fn reorder(&mut self, reverse: bool) {
+        if reverse {
+            match self {
+                Self::Pair(files) => files.swap(0, 1),
+                Self::Archive { swapped, .. } => *swapped = !*swapped,
+                Self::Documents(documents) => documents.swap(0, 1),
+            }
+        }
+    }
 }
 
 enum PolicySelection {
@@ -208,11 +229,14 @@ impl Comparison {
         ] {
             write!(output, ",\"{key}\":")?;
             match (&self.originals, &archive) {
-                (_, Some(archive)) => output.write_all(archive.document(side).get().as_bytes())?,
-                (Originals::Pair(files), None) => {
+                (Originals::Archive { swapped, .. }, Some(archive)) => {
+                    let source = side.reordered(*swapped);
+                    output.write_all(archive.document(source).get().as_bytes())?;
+                }
+                (Originals::Pair(files), _) => {
                     output.write_all(&side.pick(files.each_ref()).watch_bytes(side)?)?
                 }
-                (Originals::Documents(documents), None) => {
+                (Originals::Documents(documents), _) => {
                     output.write_all(&side.pick(documents.each_ref()).bytes)?
                 }
                 (Originals::Archive { .. }, None) => {
@@ -238,49 +262,69 @@ impl Comparison {
         let selection = shared_policy.map_or(PolicySelection::Embedded, |policy| {
             PolicySelection::Override(Some(policy))
         });
-        Self::build_archive(&data, source, selection)
+        Self::build_archive(&data, source, selection, false)
     }
 
     pub fn open_archive_with_recorded_policies(path: &Path) -> Result<Self> {
         let (data, source) = Source::capture(path, ARCHIVE_MAX_BYTES, ARCHIVE_TOO_LARGE)?;
-        Self::build_archive(&data, source, PolicySelection::Override(None))
+        Self::build_archive(&data, source, PolicySelection::Override(None), false)
     }
 
-    fn build_archive(data: &[u8], source: Source, selection: PolicySelection) -> Result<Self> {
+    fn build_archive(
+        data: &[u8],
+        source: Source,
+        selection: PolicySelection,
+        swapped: bool,
+    ) -> Result<Self> {
         let archive = Archive::read(data)?;
         let shared_policy = match selection {
             PolicySelection::Embedded => archive.shared_policy.clone(),
             PolicySelection::Override(policy) => policy,
         };
+        let mut labels = archive.labels.clone();
+        if swapped {
+            labels.swap(0, 1);
+        }
         Self::build(
-            archive.labels.clone(),
+            labels,
             shared_policy,
-            |side| Ok((archive.load_watch(side)?, ())),
+            |side| Ok((archive.load_watch(side.reordered(swapped))?, ())),
             |_| Originals::Archive {
                 file: source,
                 shared_policy: archive.shared_policy.clone(),
+                swapped,
             },
         )
     }
 
     pub fn recheck(&self, policy: NamedPolicy) -> Result<Self> {
-        self.with_policy(Some(policy))
+        self.rebuild(Some(policy), false)
     }
 
     pub fn use_recorded_policies(&self) -> Result<Self> {
-        self.with_policy(None)
+        self.rebuild(None, false)
     }
 
-    fn with_policy(&self, policy: Option<NamedPolicy>) -> Result<Self> {
-        if let Originals::Archive { file, .. } = &self.originals {
+    pub fn swapped(&self) -> Result<Self> {
+        self.rebuild(self.shared_policy.clone(), true)
+    }
+
+    fn rebuild(&self, policy: Option<NamedPolicy>, reverse: bool) -> Result<Self> {
+        let mut originals = self.originals.clone();
+        originals.reorder(reverse);
+        if let Originals::Archive { file, swapped, .. } = originals {
             let data = file.archive_bytes()?;
-            return Self::build_archive(&data, file.clone(), PolicySelection::Override(policy));
+            return Self::build_archive(&data, file, PolicySelection::Override(policy), swapped);
+        }
+        let mut labels = self.labels.clone();
+        if reverse {
+            labels.swap(0, 1);
         }
         Self::build(
-            self.labels.clone(),
+            labels,
             policy,
-            |side| Ok((self.inspect_watch(side)?, ())),
-            |_| self.originals.clone(),
+            |side| Ok((self.inspect_watch(side.reordered(reverse))?, ())),
+            |_| originals,
         )
     }
 
@@ -291,9 +335,9 @@ impl Comparison {
                 let data = source.watch_bytes(side)?;
                 Evidence::parse(&data)
             }
-            Originals::Archive { file, .. } => {
+            Originals::Archive { file, swapped, .. } => {
                 let data = file.archive_bytes()?;
-                Archive::read(&data)?.load_watch(side)
+                Archive::read(&data)?.load_watch(side.reordered(*swapped))
             }
             Originals::Documents(documents) => Ok(side.pick(documents.each_ref()).evidence.clone()),
         }
@@ -304,12 +348,12 @@ impl Comparison {
         mut inspect: impl FnMut(ArchiveSide, Evidence) -> Result<T>,
     ) -> Result<[T; 2]> {
         let [before, after] = [ArchiveSide::Before, ArchiveSide::After];
-        if let Originals::Archive { file, .. } = &self.originals {
+        if let Originals::Archive { file, swapped, .. } = &self.originals {
             let data = file.archive_bytes()?;
             let archive = Archive::read(&data)?;
             return Ok([
-                inspect(before, archive.load_watch(before)?)?,
-                inspect(after, archive.load_watch(after)?)?,
+                inspect(before, archive.load_watch(before.reordered(*swapped))?)?,
+                inspect(after, archive.load_watch(after.reordered(*swapped))?)?,
             ]);
         }
         Ok([
@@ -321,10 +365,10 @@ impl Comparison {
     pub fn inspect_document(&self, side: ArchiveSide) -> Result<Arc<WatchDocument>> {
         let bytes = match &self.originals {
             Originals::Pair(files) => side.pick(files.each_ref()).watch_bytes(side)?,
-            Originals::Archive { file, .. } => {
+            Originals::Archive { file, swapped, .. } => {
                 let data = file.archive_bytes()?;
                 Archive::read(&data)?
-                    .document(side)
+                    .document(side.reordered(*swapped))
                     .get()
                     .as_bytes()
                     .to_vec()
