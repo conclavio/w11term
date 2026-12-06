@@ -84,7 +84,7 @@ function Has-BothStreams {
 }
 
 function Get-UsageRequests {
-    Get-Content -LiteralPath $trace | Where-Object { $_ -like '*docker container stats *' }
+    Read-LiveLogTrace $trace | Where-Object { $_ -like '*docker container stats *' }
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -96,7 +96,7 @@ try {
     Invoke-Button (Get-NativeMenuAction 'Tab menu' 'SSH Health')
     Click-Docker 'Docker containers'
     $null = Wait-Until 'Docker inventory is waiting for the peer' {
-        Get-Content -LiteralPath $trace | Where-Object { $_ -like '*docker container ls *' } | Select-Object -First 1
+        Read-LiveLogTrace $trace | Where-Object { $_ -like '*docker container ls *' } | Select-Object -First 1
     }
     Assert-LiveShell 'shell-before-docker-list/'
     [IO.File]::WriteAllText($mode, 'ok')
@@ -108,7 +108,7 @@ try {
     $field = Wait-Until 'Docker filter' { Find-Element 'Filter Docker containers' }
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('nginx restarting')
     $null = Wait-Until 'container filter combines image and state' { Find-Element '1 of 4 containers' }
-    $requestsBeforeProjects = [IO.File]::ReadAllLines($trace).Count
+    $requestsBeforeProjects = @(Read-LiveLogTrace $trace).Count
     Click-Docker 'Compose projects'
     $null = Wait-Until 'Compose groups show running and attention counts from the inventory' {
         (Find-Element '2 of 2 projects') -and (Find-Element 'Open Compose project edge-prod' $button) -and
@@ -221,7 +221,7 @@ try {
         (Find-Element '1 of 2 containers') -and (Find-Element 'Inspect container web' $button) -and
             !(Find-Element 'Logs for web-shadow' $button)
     }
-    if ([IO.File]::ReadAllLines($trace).Count -ne $requestsBeforeProjects) {
+    if (@(Read-LiveLogTrace $trace).Count -ne $requestsBeforeProjects) {
         throw 'Browsing Compose projects issued a remote request before inspection'
     }
     Click-Docker 'Project logs'
@@ -253,10 +253,10 @@ try {
     }
     Assert-LiveShell 'shell-during-docker-inspection/'
     $healthTrace = Join-Path $fixture 'docker-health-trace'
-    if ([IO.File]::ReadAllText($healthTrace)) { throw 'Ordinary Docker details read probe output' }
+    if (Read-LiveLogTrace $healthTrace) { throw 'Ordinary Docker details read probe output' }
     Click-Docker 'Health checks'
     $null = Wait-Until 'the separate health check snapshot is waiting for Docker' {
-        (Find-Element "Reading Docker health checks$([char]0x2026)") -and [IO.File]::ReadAllText($healthTrace)
+        (Find-Element "Reading Docker health checks$([char]0x2026)") -and (Read-LiveLogTrace $healthTrace)
     }
     Assert-LiveShell 'shell-during-docker-health-checks/'
     [IO.File]::WriteAllText((Join-Path $fixture 'docker-health-release'), '')
@@ -276,7 +276,7 @@ try {
     $null = Wait-Until 'a previous health check can be read without a new SSH request' {
         (Get-SelectedHealthRun) -ceq $olderRun -and (Get-DockerHealthOutput) -like '*earlier probe passed*'
     }
-    if ([IO.File]::ReadAllLines($healthTrace).Count -ne 1) { throw 'Selecting a cached run contacted Docker' }
+    if (@(Read-LiveLogTrace $healthTrace).Count -ne 1) { throw 'Selecting a cached run contacted Docker' }
 
     $healthMode = Join-Path $fixture 'docker-health-mode'
     [IO.File]::WriteAllText($healthMode, 'replaced')
@@ -299,10 +299,10 @@ try {
     Click-Docker 'Back to container details'
 
     $eventTrace = Join-Path $fixture 'docker-events-trace'
-    if ([IO.File]::ReadAllText($eventTrace)) { throw 'Ordinary Docker details read container events' }
+    if (Read-LiveLogTrace $eventTrace) { throw 'Ordinary Docker details read container events' }
     Click-Docker 'Container events'
     $null = Wait-Until 'the on-demand event query is waiting for Docker' {
-        (Find-Element "Reading Docker events$([char]0x2026)") -and [IO.File]::ReadAllText($eventTrace)
+        (Find-Element "Reading Docker events$([char]0x2026)") -and (Read-LiveLogTrace $eventTrace)
     }
     Assert-LiveShell 'shell-during-docker-events/'
     [IO.File]::WriteAllText((Join-Path $fixture 'docker-events-release'), '')
@@ -337,10 +337,10 @@ try {
     Click-Docker 'Back to container details'
 
     $processTrace = Join-Path $fixture 'docker-processes-trace'
-    if ([IO.File]::ReadAllText($processTrace)) { throw 'Ordinary Docker details read the process table' }
+    if (Read-LiveLogTrace $processTrace) { throw 'Ordinary Docker details read the process table' }
     Click-Docker 'Container processes'
     $null = Wait-Until 'the process snapshot is using its own Docker tooling channel' {
-        (Find-Element "Reading Docker processes$([char]0x2026)") -and [IO.File]::ReadAllText($processTrace)
+        (Find-Element "Reading Docker processes$([char]0x2026)") -and (Read-LiveLogTrace $processTrace)
     }
     Assert-LiveShell 'shell-during-docker-processes/'
     [IO.File]::WriteAllText((Join-Path $fixture 'docker-processes-release'), '')
@@ -368,7 +368,7 @@ try {
         (Find-Element '2 of 23 processes') -and (Find-Element 'worker pool') -and (Find-Element 'cache') -and
             !(Find-Element 'supervisor')
     }
-    if ([IO.File]::ReadAllLines($processTrace).Count -ne 1) { throw 'Process sorting or filtering contacted Docker again' }
+    if (@(Read-LiveLogTrace $processTrace).Count -ne 1) { throw 'Process sorting or filtering contacted Docker again' }
 
     $processMode = Join-Path $fixture 'docker-processes-mode'
     [IO.File]::WriteAllText($processMode, 'changed')
@@ -385,10 +385,10 @@ try {
     }
     Click-Docker 'Back to container details'
     $networkTrace = Join-Path $fixture 'docker-network-trace'
-    if ([IO.File]::ReadAllText($networkTrace)) { throw 'Ordinary Docker details read the attached network' }
+    if (Read-LiveLogTrace $networkTrace) { throw 'Ordinary Docker details read the attached network' }
     Click-Docker 'Inspect network'
     $null = Wait-Until 'network inspection has a dedicated SSH channel' {
-        (Find-Element "Reading Docker network$([char]0x2026)") -and [IO.File]::ReadAllText($networkTrace)
+        (Find-Element "Reading Docker network$([char]0x2026)") -and (Read-LiveLogTrace $networkTrace)
     }
     Assert-LiveShell 'shell-during-docker-network/'
     [IO.File]::WriteAllText((Join-Path $fixture 'docker-network-release'), '')
@@ -523,7 +523,7 @@ try {
     $null = Wait-Until 'pause closes the running stats request and keeps the last reading' {
         $usage = Get-DockerDetails 'usage'
         $usage -and $usage.Contains("Paused${dot}") -and $usage.Contains('23.75%') -and
-            (Get-Content -LiteralPath (Join-Path $fixture 'health-trace') | Where-Object { $_ -ceq "close $held" })
+            (Read-LiveLogTrace (Join-Path $fixture 'health-trace') | Where-Object { $_ -ceq "close $held" })
     }
     [IO.File]::WriteAllText($usageMode, 'replaced')
     Click-Docker 'Resume live usage'
