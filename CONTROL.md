@@ -2637,6 +2637,15 @@ In **Compare host history…**, select a pair by round number or elapsed time. W
 
 For a service journal, choose **Find services in watch windows** to scan the newest 2,048 journal entries on each side. The picker labels every service as seen in Before, After, or both and shows unavailable or capped windows. Type in the service field to narrow the results or enter an exact unit yourself. Choosing a suggestion fills that field. Select **Compare watch journals** to capture the filtered logs.
 
+To capture a comparison from a script, pass a saved watch comparison archive and one recorded round number from each side. The selected pane's authenticated SSH account, host, and port must appear uniquely in both rounds. Each capture covers the five-minute window centered on that round's completion. The system journal is the default. Use `--kernel` or `--service UNIT` for a different source, and `--severity all|notice|warning|error|critical` to filter both sides. The command uses separate channels on the same connection, preserves the current pane and Diagnostics view, and saves a new `.w11log` bundle only after both reads succeed.
+
+```powershell
+w11term-cli compare-ssh-watch-journals --pane 4 --watch-comparison .\watch-comparison.json --before-round 2 --after-round 1 --service worker.service --severity warning --output-file .\watch-logs.w11log
+w11term-cli compare-ssh-logs .\watch-logs.w11log --category all
+```
+
+The control verb is `compare-ssh-watch-journals`. It accepts `pane`, optional `connection_generation`, absolute `watch_comparison` and `output_file` paths, positive `before_round` and `after_round` numbers, and a `source` with `kind` set to `system`, `kernel`, or `service`. A service source also requires `unit`. The optional `severity` defaults to `all`. The receipt identifies the pane, connection generation, endpoint, source, severity, both round numbers, both resolved ranges in Unix seconds, and the bundle path.
+
 With an embedded baseline, choose **Repeat with this policy…** from the recheck result to preview a fresh watch under the checked limits. Review the archived roster in an existing group or choose profiles for a new group. The repeat keeps the original baseline, sample count, interval, and round timeout. Closing the roster review returns to the recheck result.
 
 Choose **Review rollout setup…** in a saved watch with an embedded baseline to reuse its baseline and policy directly. The review can apply the setup to an open SSH group or start a new group from local SSH profiles. Connections and roster changes require approval. **Back to saved watch** restores the selected round, including when you opened the watch from a comparison archive.

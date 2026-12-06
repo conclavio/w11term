@@ -1,43 +1,7 @@
 use super::*;
 use chrono::{DateTime, FixedOffset};
-use w11term::ssh::health::{
-    HostJournal, JournalBootId, LogRange,
-    log_snapshot::capture::{Options, Source},
-};
-
-const HALF_WINDOW_SECONDS: i64 = 150;
-
-#[derive(Clone)]
-pub enum JournalChoice {
-    Host(HostJournal),
-    Service(String),
-}
-
-impl JournalChoice {
-    pub(super) fn options(
-        &self,
-        severity: JournalSeverity,
-        boot: Option<JournalBootId>,
-        range: Option<LogRange>,
-    ) -> Options {
-        let boot = boot.map(|boot| boot.as_str().into());
-        let source = match self {
-            Self::Host(HostJournal::System) => Source::Journal { severity, boot },
-            Self::Host(HostJournal::Kernel) => Source::Kernel { severity, boot },
-            Self::Service(unit) => Source::Service {
-                unit: unit.clone(),
-                invocation: None,
-                severity,
-                boot,
-            },
-        };
-        Options {
-            source,
-            range: range.map(Into::into),
-            original_timestamps: false,
-        }
-    }
-}
+pub use w11term::ssh::health::log_snapshot::capture::JournalChoice;
+use w11term::ssh::health::{HostJournal, LogRange};
 
 pub enum JournalEdit {
     Source(Option<usize>),
@@ -103,8 +67,10 @@ impl JournalDraft {
 
     pub(super) fn choice(&self) -> JournalChoice {
         match self.source {
-            JournalSourceKind::Host(scope) => JournalChoice::Host(scope),
-            JournalSourceKind::Service => JournalChoice::Service(self.unit.trim().into()),
+            JournalSourceKind::Host(scope) => scope.into(),
+            JournalSourceKind::Service => JournalChoice::Service {
+                unit: self.unit.trim().into(),
+            },
         }
     }
 }
@@ -124,13 +90,7 @@ fn same_endpoint((host, user, port): (&str, &str, u16), other: (&str, &str, u16)
 }
 
 pub(super) fn range_around(time: DateTime<FixedOffset>) -> Option<LogRange> {
-    let second = time.timestamp();
-    if second < 0 {
-        return None;
-    }
-    let from = DateTime::from_timestamp((second - HALF_WINDOW_SECONDS).max(0), 0)?;
-    let before = DateTime::from_timestamp(second + HALF_WINDOW_SECONDS, 0)?;
-    LogRange::new(from, before).ok()
+    LogRange::around_sample(time)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

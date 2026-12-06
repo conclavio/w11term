@@ -2,12 +2,15 @@ use super::{
     super::{Evidence, MAX_BYTES, TOO_LARGE, WatchDocument, read_bounded},
     Comparison, NamedPolicy,
 };
+use crate::ssh::health::LogRange;
 use anyhow::{Context, Result, ensure};
+use chrono::DateTime;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use std::{
     io::{BufWriter, Write},
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -393,6 +396,42 @@ impl Comparison {
     pub fn read_archive_evidence(path: &Path, side: ArchiveSide) -> Result<Evidence> {
         let data = read_bounded(path, ARCHIVE_MAX_BYTES, ARCHIVE_TOO_LARGE)?;
         Archive::read(&data)?.load_checked_watch(side)
+    }
+
+    pub(crate) fn archive_journal_windows(
+        path: &Path,
+        [before, after]: [NonZeroUsize; 2],
+        endpoint: &str,
+    ) -> Result<[LogRange; 2]> {
+        let data = read_bounded(path, ARCHIVE_MAX_BYTES, ARCHIVE_TOO_LARGE)?;
+        let archive = Archive::read(&data)?;
+        let window = |side: ArchiveSide, number: NonZeroUsize| {
+            let label = side.label();
+            let evidence = archive
+                .load_watch(side)
+                .with_context(|| format!("Loading the {label} Health watch"))?;
+            let round = evidence
+                .rounds
+                .get(number.get() - 1)
+                .with_context(|| format!("{label} round {number} was not recorded"))?;
+            let matches = round
+                .hosts()
+                .iter()
+                .filter(|host| host.matches_current_endpoint(endpoint))
+                .count();
+            ensure!(
+                matches == 1,
+                "{label} round {number} does not identify the selected SSH endpoint uniquely"
+            );
+            let completed = DateTime::parse_from_rfc3339(round.current_completed_at())
+                .with_context(|| format!("Invalid completion time for {label} round {number}"))?;
+            LogRange::around_sample(completed)
+                .with_context(|| format!("Invalid journal window for {label} round {number}"))
+        };
+        Ok([
+            window(ArchiveSide::Before, before)?,
+            window(ArchiveSide::After, after)?,
+        ])
     }
 
     pub fn read_archive_document(

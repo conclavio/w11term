@@ -2,10 +2,10 @@ use anyhow::{Context, Result, bail, ensure};
 use chrono::{Local, TimeDelta, Utc};
 use std::{collections::HashSet, num::NonZeroU64, path};
 use w11term::{
-    control::Request,
+    control::{Request, WatchJournalComparison},
     ssh::health::{
         InvocationId, JournalSeverity, LogRange, ServiceUnit,
-        log_snapshot::capture::{Bounds, Options, Source},
+        log_snapshot::capture::{Bounds, JournalChoice, Options, Source},
     },
 };
 
@@ -19,6 +19,14 @@ pub(super) const OOM_HELP: &str = concat!(
 pub(super) const SERVICE_RUNS_VERB: &str = "ssh-health-service-runs";
 pub(super) const SERVICE_RUNS_HELP: &str = "w11term-cli [--pid PID] ssh-health-service-runs --pane ID --service UNIT [--connection-generation N]";
 pub(super) const COMPARE_SERVICE_RUNS_VERB: &str = "compare-ssh-service-runs";
+pub(super) const COMPARE_WATCH_JOURNALS_VERB: &str = "compare-ssh-watch-journals";
+pub(super) const COMPARE_WATCH_JOURNALS_HELP: &str = concat!(
+    "w11term-cli [--pid PID] compare-ssh-watch-journals --pane ID --watch-comparison PATH ",
+    "--before-round N --after-round N --output-file PATH ",
+    "[--connection-generation N] [--journal | --kernel | --service UNIT] ",
+    "[--severity all|notice|warning|error|critical]\n",
+    "Save the journals around two recorded watch rounds on the selected SSH connection."
+);
 pub(super) const COMPARE_SERVICE_RUNS_HELP: &str = concat!(
     "w11term-cli [--pid PID] compare-ssh-service-runs --pane ID --service UNIT ",
     "--before ID --after ID --output-file PATH ",
@@ -169,6 +177,69 @@ pub(super) fn parse_service_runs(
 fn parse_severity(value: String) -> Result<JournalSeverity> {
     serde_json::from_value(value.into())
         .context("--severity requires all, notice, warning, error, or critical")
+}
+
+pub(super) fn parse_watch_journals(
+    args: impl Iterator<Item = String>,
+    mut pane: Option<u64>,
+) -> Result<Request> {
+    let mut args = args.peekable();
+    let mut seen = HashSet::new();
+    let mut generation = None;
+    let mut comparison = None;
+    let mut before_round = None;
+    let mut after_round = None;
+    let mut output_file = None;
+    let mut source = None;
+    let mut severity = JournalSeverity::All;
+    while let Some(flag) = args.next() {
+        ensure!(seen.insert(flag.clone()), "Specify {flag} only once");
+        let mut value = || {
+            args.next_if(|value| !value.starts_with("--") && !value.is_empty())
+                .with_context(|| format!("{flag} requires a value"))
+        };
+        match flag.as_str() {
+            "--pane" => {
+                ensure!(pane.is_none(), "Specify --pane only once");
+                pane = Some(value()?.parse().context("Invalid --pane ID")?);
+            }
+            "--connection-generation" => {
+                generation = Some(value()?.parse().context("Invalid connection generation")?);
+            }
+            "--watch-comparison" => comparison = Some(path::absolute(value()?)?),
+            "--output-file" => output_file = Some(path::absolute(value()?)?),
+            "--before-round" => {
+                before_round = Some(value()?.parse().context("Invalid Before round number")?);
+            }
+            "--after-round" => {
+                after_round = Some(value()?.parse().context("Invalid After round number")?);
+            }
+            "--journal" | "--kernel" | "--service" => {
+                ensure!(source.is_none(), "Choose one SSH journal source");
+                source = Some(match flag.as_str() {
+                    "--journal" => JournalChoice::System,
+                    "--kernel" => JournalChoice::Kernel,
+                    _ => JournalChoice::Service { unit: value()? },
+                });
+            }
+            "--severity" => severity = parse_severity(value()?)?,
+            _ => bail!("Unknown option {flag} for {COMPARE_WATCH_JOURNALS_VERB}"),
+        }
+    }
+    let source = source.unwrap_or(JournalChoice::System);
+    source.options(severity, None, None).validate()?;
+    Ok(Request::CompareSshWatchJournals(WatchJournalComparison {
+        pane: pane
+            .filter(|&pane| pane > 0)
+            .context("Provide a positive --pane ID")?,
+        connection_generation: generation,
+        watch_comparison: comparison.context("Specify --watch-comparison PATH")?,
+        before_round: before_round.context("Specify --before-round N")?,
+        after_round: after_round.context("Specify --after-round N")?,
+        source,
+        severity,
+        output_file: output_file.context("Specify --output-file PATH")?,
+    }))
 }
 
 pub(super) fn parse_oom(
@@ -405,6 +476,56 @@ mod tests {
         ] {
             assert!(duration(input, "--last").is_err(), "{input:?}");
         }
+    }
+
+    #[test]
+    fn watch_journals_pin_round_numbers_connection_and_source_on_the_wire() -> Result<()> {
+        let base = [
+            "--watch-comparison",
+            "watch.json",
+            "--before-round",
+            "2",
+            "--after-round",
+            "1",
+            "--output-file",
+            "logs.w11log",
+        ];
+        let parse = |extra: &[&str]| {
+            parse_watch_journals(
+                base.into_iter()
+                    .chain(extra.iter().copied())
+                    .map(str::to_owned),
+                Some(7),
+            )
+        };
+        let request = parse(&[
+            "--connection-generation",
+            "5",
+            "--service",
+            "worker@demo.service",
+            "--severity",
+            "warning",
+        ])?;
+        let wire = serde_json::to_value(request)?;
+        assert_eq!(wire["verb"], COMPARE_WATCH_JOURNALS_VERB);
+        assert_eq!(wire["pane"], 7);
+        assert_eq!(wire["before_round"], 2);
+        assert_eq!(wire["after_round"], 1);
+        assert_eq!(wire["connection_generation"], 5);
+        assert_eq!(wire["source"]["kind"], "service");
+        assert_eq!(wire["source"]["unit"], "worker@demo.service");
+        assert_eq!(wire["severity"], "warning");
+        let Request::CompareSshWatchJournals(decoded) = serde_json::from_value(wire)? else {
+            panic!("Expected a watch journal comparison request");
+        };
+        assert!(decoded.watch_comparison.is_absolute());
+        assert!(decoded.output_file.is_absolute());
+        assert!(parse(&["--kernel", "--journal"]).is_err());
+        assert!(parse(&["--service", "worker*.service"]).is_err());
+        assert!(parse(&["--before-round", "0"]).is_err());
+        let invalid = base.map(|part| if part == "2" { "0" } else { part });
+        assert!(parse_watch_journals(invalid.into_iter().map(str::to_owned), Some(7)).is_err());
+        Ok(())
     }
 
     #[test]

@@ -264,6 +264,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
             | log_capture::OOM_VERB
             | log_capture::SERVICE_RUNS_VERB
             | log_capture::COMPARE_SERVICE_RUNS_VERB
+            | log_capture::COMPARE_WATCH_JOURNALS_VERB
                 if verb.is_none() =>
             {
                 ensure!(
@@ -276,6 +277,9 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 let request = match arg.as_str() {
                     log_capture::VERB => log_capture::parse(args, pane)?,
                     log_capture::OOM_VERB => log_capture::parse_oom(args, pane)?,
+                    log_capture::COMPARE_WATCH_JOURNALS_VERB => {
+                        log_capture::parse_watch_journals(args, pane)?
+                    }
                     _ => log_capture::parse_service_runs(&arg, args, pane)?,
                 };
                 return Ok(Invocation::new(pid, request));
@@ -533,6 +537,7 @@ async fn main() -> ExitCode {
         println!("{}", logs::timeline_bundle::UNPACK_HELP);
         println!("{}", log_capture::SERVICE_RUNS_HELP);
         println!("{}", log_capture::COMPARE_SERVICE_RUNS_HELP);
+        println!("{}", log_capture::COMPARE_WATCH_JOURNALS_HELP);
         println!("{}", log_capture::HELP);
         println!("{}", log_capture::OOM_HELP);
         println!("{}", health::CHECK_HELP);

@@ -12,6 +12,7 @@ use tokio::{
 
 pub const LOG_RANGE_MAX_BYTES: usize = 128 * 1024 * 1024;
 const DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+const SAMPLE_HALF_WINDOW_SECONDS: i64 = 150;
 
 /// The start is inclusive and the end is exclusive, at whole-second resolution.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -35,6 +36,17 @@ impl LogRange {
 
     pub fn bounds(self) -> (DateTime<Utc>, DateTime<Utc>) {
         (self.from, self.until)
+    }
+
+    /// Center a five-minute journal window on the recorded sample's whole second.
+    pub fn around_sample(time: DateTime<impl TimeZone>) -> Option<Self> {
+        let second = time.timestamp();
+        if second < 0 {
+            return None;
+        }
+        let from = DateTime::from_timestamp((second - SAMPLE_HALF_WINDOW_SECONDS).max(0), 0)?;
+        let before = DateTime::from_timestamp(second + SAMPLE_HALF_WINDOW_SECONDS, 0)?;
+        Self::new(from, before).ok()
     }
 
     /// Start at the whole second containing the supplied journal entry.

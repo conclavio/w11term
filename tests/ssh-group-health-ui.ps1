@@ -1586,6 +1586,53 @@ try {
     }
     Click 'Back to watch comparison'
     $null = Control @('focus-pane', '--pane', "$witnessPane")
+    $beforeTwoSecond = ([DateTimeOffset]::Parse($originalBefore.rounds[1].current.completed_at)).ToUnixTimeSeconds()
+    $beforeTwoService = "--since=@$($beforeTwoSecond - 150) --until=@$($beforeTwoSecond + 149).999999$serviceRestriction"
+    $afterOneService = $pairedWindows[5]
+    $cliWatchLogs = Join-Path $State 'cli-watch-round-journals.w11log'
+    $watchArgs = @('--pid', "$($app.Id)", 'compare-ssh-watch-journals', '--watch-comparison', $comparisonArchive,
+        '--before-round', '2', '--service', $unitName, '--severity', 'warning', '--output-file', $cliWatchLogs)
+    $southArgs = @('--pane', "$($southSession.id)", '--connection-generation', "$($southSession.connection_generation)")
+    [IO.File]::WriteAllText($journalTrace, '')
+    $wrongHost = & $Cli @watchArgs --pane "$witnessPane" --after-round 1 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $wrongHost.ok -or $wrongHost.error -notlike '*selected SSH endpoint uniquely*') {
+        throw "The CLI did not refuse an endpoint missing from the watch rounds: $($wrongHost.error)"
+    }
+    $missingRound = & $Cli @watchArgs @southArgs --after-round 99 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $missingRound.ok -or $missingRound.error -notlike '*After round 99 was not recorded*' -or
+        (Test-Path -LiteralPath $cliWatchLogs) -or @(Get-Content -LiteralPath $journalTrace).Count -ne 0) {
+        throw "The CLI did not refuse an unrecorded round before running journal commands: $($missingRound.error)"
+    }
+    [IO.File]::WriteAllLines((Join-Path $south 'log-history-journal-windows'), [string[]]@($beforeTwoService))
+    [IO.File]::WriteAllText((Join-Path $south 'log-history-journal-window-0'), "Before round 2 warning`n")
+    $refusedAfter = & $Cli @watchArgs @southArgs --after-round 1 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $refusedAfter.ok -or $refusedAfter.error -notlike '*Capturing the After watch round journal*' -or
+        (Test-Path -LiteralPath $cliWatchLogs)) {
+        throw "The CLI left a bundle after the second journal failed: $($refusedAfter.error)"
+    }
+
+    [IO.File]::WriteAllText($journalTrace, '')
+    [IO.File]::WriteAllLines((Join-Path $south 'log-history-journal-windows'), [string[]]@($beforeTwoService, $afterOneService))
+    [IO.File]::WriteAllText((Join-Path $south 'log-history-journal-window-1'), "After round 1 warning`n")
+    $cliCapture = & $Cli @watchArgs @southArgs --after-round 1 | ConvertFrom-Json
+    $requests = @(Get-Content -LiteralPath $journalTrace)
+    if ($LASTEXITCODE -ne 0 -or !$cliCapture.ok -or $cliCapture.result.pane -ne $southSession.id -or
+        $cliCapture.result.connection_generation -ne $southSession.connection_generation -or
+        $cliCapture.result.endpoint -cne $southEndpoint -or $cliCapture.result.before_round -ne 2 -or
+        $cliCapture.result.after_round -ne 1 -or $cliCapture.result.before_range.from -ne ($beforeTwoSecond - 150) -or
+        $cliCapture.result.after_range.before -ne ($completeSecond + 150) -or $cliCapture.result.severity -cne 'warning' -or
+        ![FixtureDialog]::SameFile($cliCapture.result.path, $cliWatchLogs) -or
+        $requests.Count -ne 2 -or !$requests[0].EndsWith(" $beforeTwoService") -or !$requests[1].EndsWith(" $afterOneService")) {
+        throw "The CLI did not capture the two exact watch rounds: $($cliCapture | ConvertTo-Json -Compress -Depth 5) / $requests"
+    }
+    $offline = & $Cli compare-ssh-logs $cliWatchLogs --category all | Out-String
+    if ($LASTEXITCODE -ne 0 -or !$offline.Contains('Before watch round 2 journal.txt') -or
+        !$offline.Contains('After watch round 1 journal.txt') -or !$offline.Contains('Before round 2 warning') -or
+        !$offline.Contains('After round 1 warning') -or
+        ((Control @('list')).sessions | Where-Object active).id -ne $witnessPane -or
+        !(Find-Element 'SSH group Health watch comparison' $text)) {
+        throw 'The CLI bundle lost its contents or changed the active pane or Diagnostics view'
+    }
     Select-NativeComboItem $evidenceFilter 'Gaps in Before' -Close
     Select-NativeComboItem 'Sort watch comparison hosts' 'Most After gaps' -Close
     $hostSearch = Wait-Until 'the archived comparison host search is available' {
