@@ -1,3 +1,4 @@
+use super::super::HostDeltas;
 use super::{
     CHECK_KIND, CHECK_VERSION, Check, CheckReport, Checks, Evaluation, HostChange, HostReview,
     Limits,
@@ -11,7 +12,7 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Deserializer, de};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::value::RawValue;
 use std::{collections::BTreeSet, path::Path};
 
@@ -31,7 +32,9 @@ pub struct SavedCheck {
     hosts: Vec<SavedHostReview>,
 }
 
+#[derive(Clone, Serialize)]
 pub struct SavedHostReview {
+    #[serde(flatten)]
     host: HostChange,
     pub outcome: Outcome,
     checks: Checks,
@@ -172,6 +175,10 @@ impl SavedCheck {
         self.limits.caption()
     }
 
+    pub(in crate::ssh::health::group) fn limits(&self) -> Limits {
+        self.limits
+    }
+
     pub(in crate::ssh::health::group) fn matches_watch(
         &self,
         baseline: &Check,
@@ -263,6 +270,35 @@ impl Limits {
 }
 
 impl SavedHostReview {
+    pub fn endpoint(&self) -> &str {
+        &self.host.endpoint
+    }
+
+    pub(in crate::ssh::health::group) fn recheck(&self, limits: &Limits) -> Self {
+        let review = HostReview::new(&self.host, limits);
+        Self {
+            host: self.host.clone(),
+            outcome: review.outcome,
+            checks: review.checks,
+        }
+    }
+
+    pub fn deltas(&self) -> Option<HostDeltas> {
+        let Change::Compared {
+            cpu_delta_percent_points,
+            memory_used_delta_bytes,
+            load_one_minute_delta,
+        } = self.host.outcome
+        else {
+            return None;
+        };
+        Some(HostDeltas {
+            cpu_percent_points: cpu_delta_percent_points,
+            memory_used_bytes: memory_used_delta_bytes,
+            load_one_minute: load_one_minute_delta,
+        })
+    }
+
     pub(in crate::ssh::health::group) fn identity(&self) -> (&str, &str) {
         (&self.host.name, &self.host.endpoint)
     }

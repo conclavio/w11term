@@ -64,7 +64,17 @@ impl Verdict {
     }
 
     pub(super) fn view(&self, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
+        self.view_rows(visit, false, ctx)
+    }
+
+    pub(super) fn watch_view(&self, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
+        self.view_rows(visit, true, ctx)
+    }
+
+    fn view_rows(&self, visit: &Arc<()>, in_watch: bool, ctx: &ViewContext<TerminalApp>) -> View {
         let visit = visit.clone();
+        let history_visit = visit.clone();
+        let sender = ctx.sender();
         let report = Arc::clone(&self.report);
         let rows = Arc::clone(&self.rows);
         let keys = Arc::clone(&self.rows);
@@ -86,6 +96,25 @@ impl Verdict {
                         caption(&host.detail()),
                         caption(&format!("Policy result · {}", host.outcome.label())),
                         caption(&host.checks_caption()),
+                        if in_watch {
+                            let visit = history_visit.clone();
+                            let endpoint = host.endpoint().to_owned();
+                            Button::new()
+                                .style(ButtonStyle::Subtle)
+                                .horizontal_alignment(HorizontalAlignment::Left)
+                                .automation_name(format!("Show watch history for {}", host.title()))
+                                .on_click(sender.callback(move |_| {
+                                    Message::Health(super::super::Action::GroupSaved(
+                                        Action::WatchHostHistory(
+                                            visit.clone(),
+                                            super::watch::HistoryAction::Open(endpoint.clone()),
+                                        ),
+                                    ))
+                                }))
+                                .content("Host history…")
+                        } else {
+                            View::empty()
+                        },
                     ))
             },
         ));

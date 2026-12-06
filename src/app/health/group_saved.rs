@@ -43,6 +43,7 @@ enum Input {
     RepeatedWatch {
         original: Arc<WatchDocument>,
         repeat: Box<group_comparison::WatchCapture>,
+        shared_policy: Option<NamedPolicy>,
     },
 }
 
@@ -106,6 +107,8 @@ pub enum Action {
     Filter(Arc<()>, usize),
     ChangesOnly(Arc<()>, bool),
     WatchRound(Arc<()>, usize),
+    WatchHostHistory(Arc<()>, watch::HistoryAction),
+    WatchHostHistoryExport(Arc<()>),
     WatchBreachesOnly(Arc<()>, bool),
     WatchShowPeaks(Arc<()>, bool),
     WatchSetupReview(Arc<()>, String),
@@ -173,9 +176,15 @@ impl Input {
                 let pair = WatchPair::new(source.open()?);
                 Ok(Loaded::WatchPair { source, pair })
             }
-            Self::RepeatedWatch { original, repeat } => {
-                Self::WatchPair(WatchSource::Documents([original, repeat.document()?])).load()
-            }
+            Self::RepeatedWatch {
+                original,
+                repeat,
+                shared_policy,
+            } => Self::WatchPair(WatchSource::Documents(
+                [original, repeat.document()?],
+                shared_policy,
+            ))
+            .load(),
         }
     }
 }
@@ -313,14 +322,14 @@ impl State {
                         back = Some(("Back to watch comparison", go_back));
                         inspection
                     } else {
-                        if matches!(source, WatchSource::Documents(_)) {
+                        if matches!(source, WatchSource::Documents(..)) {
                             back = Some((
                                 "Back to repeated watch",
                                 ctx.callback(|_| Message::Health(super::Action::Close)),
                             ));
                         }
                         actions = Some(pair.actions(visit, !export_busy, ctx));
-                        pair.view(source, visit, ctx)
+                        pair.view(source, visit, !export_busy, ctx)
                     }
                 }
             },
@@ -436,12 +445,14 @@ impl TerminalApp {
         &mut self,
         original: Arc<WatchDocument>,
         repeat: group_comparison::WatchCapture,
+        shared_policy: Option<NamedPolicy>,
         ctx: &ComponentContext<Self>,
     ) {
         self.begin_saved_group_health(
             Input::RepeatedWatch {
                 original,
                 repeat: Box::new(repeat),
+                shared_policy,
             },
             ctx,
         );
@@ -522,6 +533,12 @@ impl TerminalApp {
                 }
                 return;
             }
+            Action::WatchHostHistory(expected, action) => {
+                if let Some(watch) = self.saved_watch_mut(&expected) {
+                    watch.update_history(action);
+                }
+                return;
+            }
             Action::WatchBreachesOnly(expected, enabled) => {
                 if let Some(ViewState::GroupHealth(State::Ready {
                     visit,
@@ -598,13 +615,37 @@ impl TerminalApp {
                 }
                 return;
             }
-            Action::WatchInspect(action) => {
+            Action::WatchHostHistoryExport(expected) => {
                 if let Some(ViewState::GroupHealth(State::Ready {
+                    loaded: Loaded::WatchPair { pair, .. },
+                    ..
+                })) = &self.health.saved
+                    && let Some(report) = pair.host_history_report(&expected)
+                {
+                    self.begin_text_export(
+                        text_export::Subject::SshGroupHealthWatchHostHistoryComparison,
+                        move |file| report.write(file),
+                        ctx,
+                    );
+                }
+                return;
+            }
+            Action::WatchInspect(action) => {
+                let review = if let Some(ViewState::GroupHealth(State::Ready {
                     visit,
                     loaded: Loaded::WatchPair { pair, .. },
                 })) = &mut self.health.saved
                 {
-                    pair.inspect(action, visit, ctx);
+                    pair.inspect(action, visit, self.export.pending.is_none(), ctx)
+                } else {
+                    None
+                };
+                if let Some(review) = review {
+                    self.review_archived_watch(
+                        &review,
+                        watch::RepeatAction::OpenFromComparison,
+                        ctx,
+                    );
                 }
                 return;
             }
@@ -667,7 +708,7 @@ impl TerminalApp {
                         ..
                     } => self.remember_group_health_pair(Kind::GroupHealthWatch, paths, ctx),
                     Loaded::WatchPair {
-                        source: WatchSource::Documents(_),
+                        source: WatchSource::Documents(..),
                         ..
                     } => {}
                 }

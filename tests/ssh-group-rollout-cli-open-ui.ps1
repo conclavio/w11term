@@ -31,6 +31,12 @@ function Open-WatchProfileReview([string]$WindowId, [string]$Archive) {
     Invoke-RolloutButton "Open new watch group$ellipsis"
 }
 
+function Read-RolloutTrace([string]$Path) {
+    $reader = Open-PeerTraceReader $Path
+    try { [Text.Encoding]::UTF8.GetString((Read-PeerTrace $reader)) }
+    finally { $reader.Dispose() }
+}
+
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
@@ -89,7 +95,7 @@ try {
     }
     foreach ($name in 'West','East') {
         $trace = [IO.File]::ReadAllText((Join-Path $State "$name-trace"))
-        if ([IO.File]::ReadAllText($trace) -match '(?m)^probe ') {
+        if ((Read-RolloutTrace $trace) -match '(?m)^probe ') {
             throw 'Opening or previewing the rollout sent a Health probe'
         }
     }
@@ -345,6 +351,65 @@ try {
     $originalArchive = $originalWatchBytes | ConvertFrom-Json
     $originalHost = $originalArchive.rounds[0].hosts | Where-Object endpoint -eq $eastAddress
     $targetTitle = "$($originalHost.name) $dot $eastAddress"
+    Invoke-RolloutButton "Compare watch history for $targetTitle" -Scroll
+    $null = Wait-Until 'both host histories are plotted against the active shared limits' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'Watch host history comparison') -and
+            ($labels -contains $targetTitle) -and
+            ($labels -contains "Before policy $dot comparison-policy.json") -and
+            ($labels -contains "After policy $dot comparison-policy.json") -and
+            (@($labels -eq "Policy limit $dot +0.010").Count -eq 2) -and
+            (Find-Element 'Before 1 min load change by watch round') -and
+            (Find-Element 'After 1 min load change by watch round')
+    }
+    Select-NativeComboItem 'Compared watch history round' 'Round 2' -Close
+    $null = Wait-Until 'selecting a round distinguishes a missing Before round from a measured After breach' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "Before $dot Round 2 was not recorded") -and
+            (@($labels -like "After $dot Round 2 $dot * $dot Exceeded").Count -eq 1)
+    }
+    Select-NativeComboItem 'Watch history alignment' 'Elapsed time' -Close
+    $null = Wait-Until 'elapsed alignment retains the selected After round without inventing a Before round' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "Before $dot No round at this elapsed time") -and
+            (@($labels -like "After $dot Round 2 $dot * $dot Exceeded").Count -eq 1) -and
+            (Find-Element 'Before 1 min load change by elapsed time') -and
+            (Find-Element 'After 1 min load change by elapsed time')
+    }
+    Select-NativeComboItem 'Compared watch history time' '0 s' -Close
+    $null = Wait-Until 'time zero selects the first recorded round on both sides' {
+        $labels = @(Get-NativeTextLabels)
+        (@($labels -like "Before $dot Round 1 $dot *").Count -eq 1) -and
+            (@($labels -like "After $dot Round 1 $dot * $dot Exceeded").Count -eq 1)
+    }
+    Select-NativeComboItem 'Watch history alignment' 'Round number' -Close
+    Select-NativeComboItem 'Compared watch history metric' 'RAM used' -Close
+    $null = Wait-Until 'the same metric selector updates both plots' {
+        (Find-Element 'Before RAM used change by watch round') -and
+            (Find-Element 'After RAM used change by watch round') -and
+            (@(@(Get-NativeTextLabels) -eq 'No policy limit for this metric').Count -eq 2)
+    }
+    Invoke-RolloutButton "Save host comparison as JSON$ellipsis"
+    $dialog = Wait-OwnedDialog 'Save SSH group Health watch host comparison'
+    $null = Wait-Until 'save the host history comparison JSON' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $hostHistoryJson = Join-Path $State 'ssh-group-health-watch-host-comparison.json'
+    $null = Wait-Until 'the host history report is written' { [IO.File]::Exists($hostHistoryJson) }
+    $rendered = [IO.File]::ReadAllText($hostHistoryJson) | ConvertFrom-Json
+    if ($rendered.endpoint -cne $eastAddress -or $rendered.shared_policy.name -cne 'comparison-policy.json' -or
+        $rendered.before.rounds.Count -ne 1 -or $rendered.after.rounds.Count -ne 2 -or
+        $rendered.after.rounds[1].host.outcome -cne 'exceeded' -or
+        $rendered.after.rounds[1].recorded_outcome -cne 'passed') {
+        throw 'The Windows export lost a watch, its active policy, or its recorded verdict'
+    }
+    Invoke-RolloutButton 'Back to watch comparison'
+    $null = Wait-Until 'the host filter and shared verdicts survive the history review' {
+        $labels = @(Get-NativeTextLabels)
+        $filter = Find-Element 'Hosts with breaches only' $filterType
+        ($labels -contains "Shared policy $dot comparison-policy.json $dot 1 min load 0.010") -and
+            ($labels -contains 'Showing 2 of 2 hosts') -and
+            $filter -and ($filter.GetCurrentPattern($filterPattern).Current.ToggleState -eq
+                [System.Windows.Automation.ToggleState]::On)
+    }
     Invoke-RolloutButton "Inspect After breach in round 1 for $targetTitle" -Scroll
     $null = Wait-Until 'the breach selects its rechecked round and host' {
         $labels = @(Get-NativeTextLabels)
@@ -356,12 +421,58 @@ try {
                 ($labels -contains "Policy result $dot Exceeded") -and ($labels -contains $targetTitle)
         }
     }
+    Invoke-RolloutButton "Show watch history for $targetTitle" -Scroll
+    $null = Wait-Until 'the host history retains both verdicts under the shared policy' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'SSH Health watch host history') -and
+            ($labels -contains $targetTitle) -and
+            ($labels -contains "Policy $dot comparison-policy.json") -and
+            ($labels -contains '2 of 2 rounds recorded') -and
+            ($labels -contains "Policy limit $dot +0.010") -and
+            (Find-Element '1 min load change by watch round') -and
+            (@($labels -like "Round 1 $dot * $dot Exceeded").Count -eq 1) -and
+            (@($labels -like "Round 2 $dot * $dot Exceeded").Count -eq 1) -and
+            (@($labels -like "CPU * $dot RAM * used $dot 1 min load *").Count -ge 2)
+    }
+    Select-NativeComboItem 'SSH Health history metric' 'RAM used' -Close
+    $null = Wait-Until 'the chart switches to RAM and drops the load policy limit' {
+        (Find-Element 'RAM used change by watch round') -and
+            (@(Get-NativeTextLabels) -contains 'No policy limit for this metric')
+    }
+    Invoke-RolloutButton 'Back to watch round'
+    $null = Wait-Until 'leaving the host history keeps the current rechecked round' {
+        $combo = Find-Element 'Rechecked Health watch round' ([System.Windows.Automation.ControlType]::ComboBox)
+        if ($combo) {
+            $selection = $combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+            $selection.Count -eq 1 -and $selection[0].Current.Name -ceq "Round 1 $dot Exceeded"
+        }
+    }
+    Invoke-RolloutButton "Show watch history for $targetTitle" -Scroll
+    Invoke-RolloutButton 'Inspect watch round 2' -Scroll
+    $null = Wait-Until 'selecting a history row opens its host in the matching rechecked round' {
+        $combo = Find-Element 'Rechecked Health watch round' ([System.Windows.Automation.ControlType]::ComboBox)
+        if ($combo) {
+            $selection = $combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+            $selection.Count -eq 1 -and $selection[0].Current.Name -ceq "Round 2 $dot Exceeded" -and
+                (@(Get-NativeTextLabels) -contains $targetTitle)
+        }
+    }
     Invoke-RolloutButton 'Back to saved watch'
     $null = Wait-Until 'the recorded watch still passes at the same round' {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains "Policy $dot Fixture load policy") -and
             ($labels -contains "Overall result $dot Passed")
     }
+    Invoke-RolloutButton "Show watch history for $targetTitle" -Scroll
+    $null = Wait-Until 'the same history shows the recorded verdicts after leaving the recheck' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "Policy $dot Fixture load policy") -and
+            ($labels -contains "Policy limit $dot +0.125") -and
+            (Find-Element '1 min load change by watch round') -and
+            (@($labels -like "Round 1 $dot * $dot Passed").Count -eq 1) -and
+            (@($labels -like "Round 2 $dot * $dot Passed").Count -eq 1)
+    }
+    Invoke-RolloutButton 'Back to watch round'
     Invoke-RolloutButton 'Back to watch comparison'
     $comparisonArchive = Join-Path $State 'ssh-group-health-watch-comparison.json'
     $sharedArchive = Join-Path $State 'shared-policy-comparison.json'
@@ -376,6 +487,12 @@ try {
         $sharedBundle.before.watch.policy -cne 'Fixture load policy' -or
         $sharedBundle.after.watch.policy -cne 'Fixture load policy') {
         throw 'Saving the shared policy comparison did not preserve the selected and recorded policies'
+    }
+    $cliHostHistoryJson = Join-Path $State 'cli-host-history-comparison.json'
+    $null = & $Cli compare-ssh-group-health-watches $sharedArchive --host $eastAddress --output-file $cliHostHistoryJson
+    if ($LASTEXITCODE -ne 0 -or
+        [IO.File]::ReadAllText($cliHostHistoryJson) -cne [IO.File]::ReadAllText($hostHistoryJson)) {
+        throw 'Windows and CLI exported different histories for the same comparison and host'
     }
     Invoke-RolloutButton 'Use recorded policies'
     $null = Wait-Until 'restore both recorded policies and the current filter' {
@@ -503,20 +620,44 @@ try {
     $strictPolicyPath = Join-Path $State 'revised-watch-policy.json'
     $null = & $Cli save-ssh-group-health-policy --max-load-increase 0.010 --output-file $strictPolicyPath
     if ($LASTEXITCODE -ne 0) { throw 'Could not save a revised Health watch policy' }
+    $archivePreviewArgs = @('watch-live-ssh-group-health','--window',$owner,'--repeat-watch',$sharedArchive,
+        '--side','after','--open-group','--dry-run','--profile','West backup')
+    $recordedPreview = & $Cli --pid $app.Id @archivePreviewArgs | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$recordedPreview.launchable -or
+        $recordedPreview.policy.name -cne 'Fixture load policy' -or
+        $recordedPreview.policy.limits.load_increase_thousandths -ne 125) {
+        throw 'Repeating a comparison side did not default to its recorded limits'
+    }
+    $overridePreview = & $Cli --pid $app.Id @archivePreviewArgs --repeat-policy $strictPolicyPath | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$overridePreview.launchable -or
+        $overridePreview.policy.name -cne 'revised-watch-policy.json' -or
+        $overridePreview.policy.limits.load_increase_thousandths -ne 10) {
+        throw 'A repeat policy file did not override the selected watch policy'
+    }
     $revisedArchive = Join-Path $State 'revised-watch-comparison.json'
-    $revised = @(& $Cli --pid $app.Id @retryArgs $nativeArchive --repeat-policy $strictPolicyPath --comparison-file $revisedArchive |
+    $revised = @(& $Cli --pid $app.Id @retryArgs $sharedArchive --side after --use-shared-policy --comparison-file $revisedArchive |
         ForEach-Object { ConvertFrom-Json $_ })
     if ($LASTEXITCODE -ne 2 -or ($revised.type -join ',') -cne 'sample,finished' -or
         $revised[-1].samples_completed -ne 1 -or $revised[-1].samples_requested -ne 2) {
-        throw 'The revised CLI repeat did not breach on its first round or keep the archived schedule'
+        throw 'Repeating the archived After watch did not breach on its first round or keep the archived schedule'
     }
     $revisedEvidence = [IO.File]::ReadAllText($revisedArchive) | ConvertFrom-Json
-    if ($revisedEvidence.before.watch.limits.load_increase_thousandths -ne 125 -or
-        $revisedEvidence.after.watch.policy -cne 'revised-watch-policy.json' -or
+    if ($revisedEvidence.schema_version -ne 2 -or $revisedEvidence.shared_policy.name -cne 'comparison-policy.json' -or
+        $revisedEvidence.shared_policy.limits.load_increase_thousandths -ne 10 -or
+        $revisedEvidence.before.watch.limits.load_increase_thousandths -ne 125 -or
+        $revisedEvidence.after.watch.policy -cne 'comparison-policy.json' -or
         $revisedEvidence.after.watch.limits.load_increase_thousandths -ne 10 -or
         $revisedEvidence.after.watch.baseline_sha256 -cne $check.baseline_sha256 -or
         $revisedEvidence.after.watch.interval_seconds -ne 12 -or $revisedEvidence.after.watch.timeout_seconds -ne 8) {
         throw 'The revised CLI repeat changed inputs other than its policy'
+    }
+    $selectedOriginal = Join-Path $State 'selected-after-watch.json'
+    $retainedOriginal = Join-Path $State 'repeated-comparison-before.json'
+    $null = & $Cli extract-ssh-group-health-watch $sharedArchive --side after --output-file $selectedOriginal
+    if ($LASTEXITCODE -ne 0) { throw 'Could not extract the selected After watch' }
+    $null = & $Cli extract-ssh-group-health-watch $revisedArchive --side before --output-file $retainedOriginal
+    if ($LASTEXITCODE -ne 0 -or [IO.File]::ReadAllText($selectedOriginal) -cne [IO.File]::ReadAllText($retainedOriginal)) {
+        throw 'The revised comparison did not preserve the exact After watch as its Before evidence'
     }
     $common = & $Cli compare-ssh-group-health-watches $revisedArchive --max-load-increase 0.125 --require-passing-repeat |
         ConvertFrom-Json
@@ -527,6 +668,22 @@ try {
         ($common.repeat_gate.issues -join ',') -cne 'after_incomplete') {
         throw 'The shared policy did not distinguish the recorded breach from the incomplete recheck'
     }
+
+    $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch-comparison','--file',$revisedArchive)
+    Invoke-RolloutButton 'Use recorded policies'
+    $null = Wait-Until 'the reopened archive switches to both recorded policies' {
+        (Find-Element "Compare watch history for $targetTitle" ([System.Windows.Automation.ControlType]::Button)).Current.IsEnabled -and
+            !(Find-Element 'Use recorded policies' ([System.Windows.Automation.ControlType]::Button))
+    }
+    Invoke-RolloutButton "Compare watch history for $targetTitle" -Scroll
+    $null = Wait-Until 'history from the archive preserves a different recorded limit for each side' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "Before policy $dot Fixture load policy") -and
+            ($labels -contains "After policy $dot comparison-policy.json") -and
+            ($labels -contains "Policy limit $dot +0.125") -and
+            ($labels -contains "Policy limit $dot +0.010")
+    }
+    Invoke-RolloutButton 'Back to watch comparison'
 
     $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch-comparison','--file',$sharedArchive)
     $null = Wait-Until 'restore the shared policy from the comparison archive' {
@@ -540,6 +697,64 @@ try {
         ($labels -contains "Repeat gate $dot Passed") -and
             ($labels -notcontains "Shared policy $dot comparison-policy.json $dot 1 min load 0.010")
     }
+    Invoke-NativeMenuAction 'Repeat watch' "Repeat Before watch$ellipsis"
+    $null = Wait-Until 'the Before repeat review uses its recorded policy' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'Review repeated watch') -and
+            ($labels -contains "Before watch $dot moved-retained-watch.json") -and
+            ($labels -contains "Policy $dot Fixture load policy") -and
+            ($labels -contains "Limits $dot 1 min load 0.125")
+    }
+    Invoke-RolloutButton "Open new watch group$ellipsis"
+    $null = Wait-Until 'the Before repeat can review profiles for its archived roster' {
+        @(Get-NativeTextLabels) -contains 'Review local SSH profiles for 2 watch hosts.'
+    }
+    Invoke-RolloutButton 'Back to repeat review' -Scroll
+    Invoke-RolloutButton 'Close watch review'
+    $null = Wait-Until 'closing the repeat review preserves the recorded comparison' {
+        @(Get-NativeTextLabels) -contains "Repeat gate $dot Passed"
+    }
+    $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch-comparison','--file',$sharedArchive)
+    $null = Wait-Until 'reopen the shared comparison for a repeat' {
+        @(Get-NativeTextLabels) -contains "Shared policy $dot comparison-policy.json $dot 1 min load 0.010"
+    }
+    Invoke-NativeMenuAction 'Repeat watch' "Repeat After watch$ellipsis"
+    $null = Wait-Until 'the After repeat review uses the active shared policy' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "After watch $dot Repeated watch") -and
+            ($labels -contains "Policy $dot comparison-policy.json") -and
+            ($labels -contains "Limits $dot 1 min load 0.010") -and
+            ($labels -contains "2 rounds $dot 12 s between rounds $dot 8 s round timeout")
+    }
+    [IO.File]::Move($sharedArchive, (Join-Path $State 'moved-shared-policy-comparison.json'))
+    Invoke-RolloutButton 'Start repeated watch'
+    $null = Wait-Until 'the comparison repeat runs under the shared limits' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "Watch finished $dot 1 of 2 rounds $dot Exceeded") -and
+            ($labels -contains "Policy $dot comparison-policy.json")
+    }
+    Invoke-RolloutButton "Compare with original$ellipsis"
+    $null = Wait-Until 'the new comparison keeps the shared policy and the selected source' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "Shared policy $dot comparison-policy.json $dot 1 min load 0.010") -and
+            ($labels -contains "Repeat gate $dot Exceeded") -and
+            (@($labels -like "Before $dot *2 of 2 rounds $dot Repeated watch").Count -eq 1)
+    }
+    [IO.File]::Move($comparisonArchive, (Join-Path $State 'recorded-policy-comparison.json'))
+    Invoke-RolloutButton "Save watch comparison$ellipsis"
+    $dialog = Wait-OwnedDialog 'Save SSH group Health watch comparison'
+    $null = Wait-Until 'save the new shared policy comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the new shared policy comparison is written' { [IO.File]::Exists($comparisonArchive) }
+    $savedDirect = [IO.File]::ReadAllText($comparisonArchive) | ConvertFrom-Json
+    $directBefore = Join-Path $State 'direct-comparison-before.json'
+    $null = & $Cli extract-ssh-group-health-watch $comparisonArchive --side before --output-file $directBefore
+    if ($LASTEXITCODE -ne 0 -or $savedDirect.schema_version -ne 2 -or
+        $savedDirect.shared_policy.name -cne 'comparison-policy.json' -or
+        [IO.File]::ReadAllText($directBefore) -cne [IO.File]::ReadAllText($selectedOriginal)) {
+        throw 'The saved comparison lost the shared policy or changed the selected After evidence'
+    }
+    Invoke-RolloutButton 'Back to repeated watch'
+    Invoke-RolloutButton 'Back to host group'
 
     $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch','--file',$nativeArchive)
     Invoke-RolloutButton "Check with another policy$ellipsis"
@@ -592,7 +807,7 @@ try {
     $owner = "$($demo.window_id)"
     $gate = [IO.File]::ReadAllText((Join-Path $State 'East-gate'))
     $eastTrace = [IO.File]::ReadAllText((Join-Path $State 'East-trace'))
-    $beforeLaunch = [IO.File]::ReadAllText($eastTrace)
+    $beforeLaunch = Read-RolloutTrace $eastTrace
     Open-WatchProfileReview $owner $singleWatch
     $null = Wait-Until 'only the East profile is offered for the archived roster' {
         $labels = @(Get-NativeTextLabels)
@@ -628,7 +843,7 @@ try {
     Invoke-RolloutButton 'Cancel queued watch'
     [IO.File]::Delete($gate)
     $null = Control @('wait-ssh-connected','--pane',"$($canceledRoster.hosts[0].pane_id)",'--timeout','15')
-    if ([IO.File]::ReadAllText($eastTrace) -cne $beforeLaunch) {
+    if ((Read-RolloutTrace $eastTrace) -cne $beforeLaunch) {
         throw 'The canceled queued watch sent probes'
     }
 
@@ -640,14 +855,14 @@ try {
     }
     $running = ((Control @('list-ssh-groups')).windows | Where-Object window_id -eq $owner).groups |
         Where-Object tab_id -ne $canceled.tab_id
-    if (!$running -or [IO.File]::ReadAllText($eastTrace) -cne $beforeLaunch) {
+    if (!$running -or (Read-RolloutTrace $eastTrace) -cne $beforeLaunch) {
         throw 'The archived watch sampled before its SSH connection was ready'
     }
     $null = Control @('focus-pane','--pane',"$($demo.id)")
     [IO.File]::Delete($gate)
     $initialProbes = [regex]::Matches($beforeLaunch, '(?m)^probe ').Count
     $null = Wait-Until 'both rounds run while the demo pane remains active' {
-        [regex]::Matches([IO.File]::ReadAllText($eastTrace), '(?m)^probe ').Count -eq ($initialProbes + 4)
+        [regex]::Matches((Read-RolloutTrace $eastTrace), '(?m)^probe ').Count -eq ($initialProbes + 4)
     }
     if (((Control @('list')).sessions | Where-Object active).id -ne $demo.id) {
         throw 'The queued watch stole the active tab when the SSH connection became ready'
@@ -682,7 +897,7 @@ try {
     }
 
     [IO.File]::WriteAllBytes($gate, @())
-    $beforeCli = [IO.File]::ReadAllText($eastTrace)
+    $beforeCli = Read-RolloutTrace $eastTrace
     $connectFailure = Join-Path $State 'cli-connection-timeout.json'
     $timedOut = @(& $Cli --pid $app.Id @freshArgs --connect-timeout 1 --comparison-file $connectFailure |
         ForEach-Object { ConvertFrom-Json $_ })
@@ -690,7 +905,7 @@ try {
         $timedOut[-1].samples_completed -ne 0 -or $timedOut[-1].reason -cne 'snapshot_failed' -or
         $timedOut[-1].comparison_path -cne $connectFailure -or $timedOut[-1].evidence_path -or
         $timedOut[-1].error -notlike '*Timed out waiting for all SSH Health connections*' -or
-        [IO.File]::ReadAllText($eastTrace) -cne $beforeCli) {
+        (Read-RolloutTrace $eastTrace) -cne $beforeCli) {
         throw "The CLI connection timeout sent probes or lost its group details: $($timedOut | ConvertTo-Json -Depth 8 -Compress)"
     }
     $timeoutComparison = [IO.File]::ReadAllText($connectFailure) | ConvertFrom-Json
@@ -706,8 +921,9 @@ try {
     $cliEvidence = Join-Path $State 'cli-fresh-watch.json'
     $cliComparison = Join-Path $State 'cli-fresh-watch-comparison.json'
     $cliStart = [Diagnostics.ProcessStartInfo]::new($Cli)
-    $cliArgs = @('--pid',"$($app.Id)") + $freshArgs + @('--profile','East','--connect-timeout','8','--evidence-file',$cliEvidence,
-        '--comparison-file',$cliComparison)
+    $cliArgs = @('--pid',"$($app.Id)",'watch-live-ssh-group-health','--window',$owner,
+        '--repeat-watch',$connectFailure,'--side','before','--open-group','--profile','East',
+        '--connect-timeout','8','--evidence-file',$cliEvidence,'--comparison-file',$cliComparison)
     $cliStart.Arguments = ($cliArgs | ForEach-Object { '"' + $_ + '"' }) -join ' '
     $cliStart.UseShellExecute = $false
     $cliStart.CreateNoWindow = $true
@@ -721,12 +937,12 @@ try {
     $fresh = $firstLine.Result | ConvertFrom-Json
     if ($fresh.type -cne 'group_opened' -or !$fresh.tab_id -or $fresh.members.Count -ne 1 -or
         $fresh.members[0].profile -cne 'East' -or $fresh.members[0].endpoint -cne $eastAddress -or
-        [IO.File]::ReadAllText($eastTrace) -cne $beforeCli) {
+        (Read-RolloutTrace $eastTrace) -cne $beforeCli) {
         throw 'The CLI opened unexpected SSH panes or probed before the connection was ready'
     }
     $remaining = $cliRepeat.StandardOutput.ReadToEndAsync()
-    $relocated = Join-Path $State 'relocated-fresh-watch-original.json'
-    [IO.File]::Move($singleWatch, $relocated)
+    $relocated = Join-Path $State 'relocated-fresh-watch-comparison.json'
+    [IO.File]::Move($connectFailure, $relocated)
     [IO.File]::Delete($gate)
     if (!$cliRepeat.WaitForExit(25000)) { throw 'The fresh CLI watch did not complete' }
     $results = @($remaining.Result -split '\r?\n' | Where-Object { $_ } | ForEach-Object { ConvertFrom-Json $_ })
@@ -742,11 +958,13 @@ try {
     $freshBefore = Join-Path $State 'fresh-group-comparison-before.json'
     $null = & $Cli extract-ssh-group-health-watch $cliComparison --side before --output-file $freshBefore
     if ($LASTEXITCODE -ne 0 -or
-        [IO.File]::ReadAllText($freshBefore).Trim() -cne [IO.File]::ReadAllText($relocated).Trim()) {
-        throw 'The fresh-group comparison did not preserve the original JSON when its file moved during the repeat'
+        [IO.File]::ReadAllText($freshBefore).Trim() -cne [IO.File]::ReadAllText($singleWatch).Trim()) {
+        throw 'The fresh-group comparison did not preserve the selected Before watch when the archive moved'
     }
 } catch {
-    throw "$_ at $($_.ScriptStackTrace)"
+    $problem = $_
+    $labels = try { (@(Get-NativeTextLabels) | Select-Object -First 40) -join ' | ' } catch { '' }
+    throw "$problem at $($problem.ScriptStackTrace). Visible labels: $labels"
 } finally {
     if ($gate -and [IO.File]::Exists($gate)) { [IO.File]::Delete($gate) }
     if ($cliRepeat) { Close-FixtureApp $cliRepeat }

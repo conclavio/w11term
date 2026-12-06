@@ -12,6 +12,12 @@ use w11term::ssh::health::group::{
 
 pub(crate) const SUMMARY_VERB: &str = "summarize-ssh-group-health-watch";
 pub(crate) const SUMMARY_HELP: &str = "w11term-cli summarize-ssh-group-health-watch EVIDENCE";
+pub(crate) const HISTORY_VERB: &str = "ssh-group-health-watch-host-history";
+pub(crate) const HISTORY_HELP: &str = concat!(
+    "w11term-cli ssh-group-health-watch-host-history (EVIDENCE | COMPARISON_ARCHIVE --side before|after) ",
+    "--host USER@HOST:PORT [--output-file PATH]\n",
+    "Read one host across the saved rounds under its recorded policy. Missing host entries are null."
+);
 pub(crate) const CHECK_VERB: &str = "check-ssh-group-health-watch";
 pub(crate) const CHECK_HELP: &str = concat!(
     "w11term-cli check-ssh-group-health-watch (EVIDENCE | COMPARISON_ARCHIVE --side before|after) ",
@@ -63,6 +69,37 @@ pub(crate) fn summarize(args: &[String], output: &mut dyn Write) -> Result<()> {
             "rounds": rounds,
         }),
     )
+}
+
+pub(crate) fn history(args: &[String], output: &mut dyn Write) -> Result<()> {
+    let [file, flags @ ..] = args else {
+        bail!("{HISTORY_HELP}");
+    };
+    ensure!(path_argument(file), "{HISTORY_HELP}");
+    let options = read_capture_flags(HISTORY_VERB, flags.iter().cloned(), |flag| {
+        matches!(flag, "--side" | "--host" | "--output-file")
+    })?
+    .flags;
+    let endpoint = options
+        .get("--host")
+        .filter(|host| path_argument(host))
+        .context("--host requires an SSH endpoint")?;
+    let path = Path::new(file);
+    let evidence = if let Some(side) = options.get("--side") {
+        Comparison::read_archive_evidence(path, archive_side(side)?)?
+    } else {
+        Evidence::load(path)?
+    };
+    let history = evidence.host_history(endpoint)?;
+    let destination = options.get("--output-file").map(String::as_str);
+    ensure!(
+        destination.is_none_or(path_argument),
+        "--output-file requires a path"
+    );
+    offline::write_report(output, destination, |file| {
+        serde_json::to_writer(&mut *file, &history)?;
+        writeln!(file)
+    })
 }
 
 pub(crate) fn check(args: &[String], output: &mut dyn Write) -> Result<ExitCode> {
@@ -193,7 +230,7 @@ pub(crate) fn extract_archive(args: &[String], output: &mut dyn Write) -> Result
     })
 }
 
-fn archive_side(value: &str) -> Result<ArchiveSide> {
+pub(super) fn archive_side(value: &str) -> Result<ArchiveSide> {
     match value {
         "before" => Ok(ArchiveSide::Before),
         "after" => Ok(ArchiveSide::After),

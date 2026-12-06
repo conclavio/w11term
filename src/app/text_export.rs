@@ -136,6 +136,7 @@ pub enum Subject {
     SshGroupHealthWatchPolicyCheck,
     SshGroupHealthWatchComparisonArchive,
     SshGroupHealthWatchComparisonMarkdown,
+    SshGroupHealthWatchHostHistoryComparison,
     SshProcessMemory(u32),
     SshProcessMemoryHistory(u32),
     SshProcessMemoryHistoryComparison,
@@ -233,6 +234,9 @@ impl Subject {
             }
             Self::SshGroupHealthWatchComparisonMarkdown => {
                 "SSH group Health watch comparison Markdown".into()
+            }
+            Self::SshGroupHealthWatchHostHistoryComparison => {
+                "SSH group Health watch host history comparison".into()
             }
             Self::SshProcessMemory(_) => "SSH process memory report".into(),
             Self::SshProcessMemoryHistory(_) => "SSH process memory history".into(),
@@ -379,6 +383,9 @@ impl Subject {
             }
             Self::SshGroupHealthWatchComparisonMarkdown => {
                 file_picker::Purpose::SshGroupHealthWatchComparisonMarkdown
+            }
+            Self::SshGroupHealthWatchHostHistoryComparison => {
+                file_picker::Purpose::SshGroupHealthWatchHostHistoryComparison
             }
             Self::SshProcessMemory(pid) => {
                 file_picker::Purpose::SshProcessMemory(format!("ssh-process-memory-{pid}.json"))

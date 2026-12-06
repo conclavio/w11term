@@ -3657,7 +3657,7 @@ async fn native_control_opens_and_checks_retained_ssh_rollout_setup() {
     )
     .unwrap();
     drive_gui("ssh-group-rollout-cli-open-ui.ps1", state.path());
-    for ((root, accepted, server, connections), expected_probes) in peers.into_iter().zip([16, 32])
+    for ((root, accepted, server, connections), expected_probes) in peers.into_iter().zip([18, 34])
     {
         assert_eq!(accepted.load(Ordering::Relaxed), connections);
         assert_eq!(

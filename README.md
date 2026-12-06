@@ -1086,6 +1086,8 @@ Choose **Inspect Before watch** or **Inspect After watch** to browse the origina
 
 Turn on **Show peak increases** to see the largest CPU, RAM, and load increases that each watch measured under its configured limits. Each peak shows its measurement coverage and opens the original round, including peaks from passing rounds.
 
+Choose **Compare host history…** to see both watches' readings and policy limits for a host. **Round number** lines up rounds by their saved order. **Elapsed time** spaces the readings by their recorded completion times, with each watch's first recorded round at zero. Select a time to see which rounds were recorded at that exact offset.
+
 Use `w11term-cli save-ssh-group-health-policy` to reuse the same limits across live and offline group checks. [Group Health policies](CONTROL.md#save-and-reuse-group-health-policies)
 
 Expand **Memory** to see RAM used and swap used over the same window. RAM used is total RAM minus Linux's estimate of available memory. Each chart uses the capacity reported with that sample. Swap history appears when the host reports configured swap during the window.

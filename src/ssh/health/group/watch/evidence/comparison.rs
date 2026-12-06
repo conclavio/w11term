@@ -54,6 +54,8 @@ pub struct Comparison {
 struct Scope {
     watch: Summary,
     samples_completed: usize,
+    #[serde(skip)]
+    has_baseline: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     policy_recheck: Option<PolicyVerdict>,
 }
@@ -118,11 +120,18 @@ impl Comparison {
     }
 
     pub fn from_documents(documents: [Arc<WatchDocument>; 2]) -> Result<Self> {
+        Self::from_documents_with_policy(documents, None)
+    }
+
+    pub fn from_documents_with_policy(
+        documents: [Arc<WatchDocument>; 2],
+        shared_policy: Option<NamedPolicy>,
+    ) -> Result<Self> {
         let labels = documents.each_ref().map(|watch| watch.label.clone());
         let originals = documents.clone();
         Self::build(
             labels,
-            None,
+            shared_policy,
             |side| Ok((side.pick(documents.each_ref()).evidence().clone(), ())),
             |_| Originals::Documents(originals),
         )
@@ -195,6 +204,14 @@ impl Comparison {
 
     pub fn shared_policy(&self) -> Option<&NamedPolicy> {
         self.shared_policy.as_ref()
+    }
+
+    pub fn has_embedded_baseline(&self, side: ArchiveSide) -> bool {
+        side.pick([&self.before, &self.after]).has_baseline
+    }
+
+    pub fn baselines_match(&self) -> bool {
+        self.baseline_match
     }
 
     pub fn can_save_archive(&self) -> bool {
@@ -378,6 +395,7 @@ fn collect(
     let policy_recheck = review.map(|review| review.verdict());
     Ok((
         Scope {
+            has_baseline: evidence.baseline_report().is_some(),
             watch: evidence.summary,
             samples_completed,
             policy_recheck,
@@ -389,6 +407,14 @@ fn collect(
 impl Host {
     pub fn title(&self) -> String {
         format!("{} · {}", safe_text(&self.name), safe_text(&self.endpoint))
+    }
+
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    pub(super) fn name(&self) -> &str {
+        &self.name
     }
 
     pub fn breached(&self) -> bool {

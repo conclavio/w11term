@@ -2,8 +2,10 @@ use super::{Action, Verdict, WatchDocument, *};
 use anyhow::{Context, ensure};
 use w11term::ssh::health::group::watch::evidence::comparison::HostRound;
 
+pub(super) mod history;
 mod policy;
 mod repeat;
+pub use history::Action as HistoryAction;
 pub use policy::Action as PolicyAction;
 pub use repeat::Action as RepeatAction;
 
@@ -11,8 +13,10 @@ pub struct Watch {
     document: Arc<WatchDocument>,
     selected: Option<(usize, Verdict)>,
     setup_issue: Option<String>,
+    history: Option<history::Selection>,
     repeat_review: Option<Result<repeat::Review, String>>,
     policy_review: Option<policy::Review>,
+    comparison_repeat: Option<repeat::ComparisonPolicy>,
 }
 
 impl Watch {
@@ -28,9 +32,27 @@ impl Watch {
             document,
             selected,
             setup_issue: None,
+            history: None,
             repeat_review: None,
             policy_review: None,
+            comparison_repeat: None,
         }
+    }
+
+    pub(super) fn for_comparison_repeat(
+        document: Arc<WatchDocument>,
+        shared_policy: Option<NamedPolicy>,
+    ) -> Self {
+        let mut watch = Self::new(document);
+        watch.comparison_repeat = Some(shared_policy.map_or(
+            repeat::ComparisonPolicy::Recorded,
+            repeat::ComparisonPolicy::Shared,
+        ));
+        watch
+    }
+
+    pub(super) fn opens_repeat_review(&self) -> bool {
+        self.comparison_repeat.is_some()
     }
 
     pub(super) fn at_host_round(
@@ -52,8 +74,10 @@ impl Watch {
             document,
             selected: Some((target.round_index, verdict)),
             setup_issue: None,
+            history: None,
             repeat_review: None,
             policy_review: None,
+            comparison_repeat: None,
         })
     }
 
@@ -187,6 +211,33 @@ impl Watch {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let evidence = self.document.evidence();
+        if let Some(history) = self.history_view(visit, ctx) {
+            return history;
+        }
+        if self.opens_repeat_review() {
+            let review = match &self.repeat_review {
+                Some(Ok(review)) => StackPanel::new().spacing(6.0).children((
+                    caption(&format!("Policy · {}", safe_text(&review.policy().name))),
+                    caption(&format!("Limits · {}", review.policy().limits_caption())),
+                    caption(&format!(
+                        "{} rounds · {} s between rounds · {} s round timeout",
+                        evidence.summary.samples_requested,
+                        evidence.summary.interval_seconds,
+                        evidence.summary.timeout_seconds
+                    )),
+                    review.view(visit, export_idle, ctx),
+                )),
+                Some(Err(error)) => caption(&safe_text(error)).into(),
+                None => View::empty(),
+            };
+            return StackPanel::new().spacing(8.0).children((
+                TextBlock::new()
+                    .text("Review repeated watch")
+                    .font_size(24.0),
+                caption(&safe_text(source)),
+                review,
+            ));
+        }
         if let Some(recheck) = &self.policy_review {
             if let Some(Ok(repeat)) = &self.repeat_review {
                 return StackPanel::new().spacing(8.0).children((
@@ -232,7 +283,7 @@ impl Watch {
                                 ))
                             })
                         })),
-                    verdict.view(visit, ctx),
+                    verdict.watch_view(visit, ctx),
                 ))
             }
         };
