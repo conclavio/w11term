@@ -1,17 +1,16 @@
 use super::*;
-use crate::app::health::log_comparison::JournalOrigin;
+pub use crate::app::health::saved_logs::JournalChoice as CaptureChoice;
+pub(super) use crate::app::health::saved_logs::JournalDraft as Draft;
+use crate::app::health::{
+    log_comparison::JournalOrigin,
+    saved_logs::{JournalEdit as Edit, JournalSourceKind as SourceKind},
+};
 use w11term::ssh::health::{
-    JournalBootId, LogRange,
-    log_snapshot::{
-        capture::{Options, Source},
-        comparison::CaptureSource,
-    },
-    saved::history::Side,
+    JournalBootId, LogRange, log_snapshot::comparison::CaptureSource, saved::history::Side,
 };
 
 mod controls;
 mod discovery;
-pub(super) use controls::Draft;
 pub(super) use discovery::Discovery as ServiceDiscovery;
 pub use discovery::Scan as ServiceScan;
 
@@ -106,38 +105,6 @@ pub(super) fn compare_controls(
     };
     let suggestions = browser.service_discovery.view(&request);
     controls::view(request, &browser.journal_draft, suggestions, enabled, ctx)
-}
-
-#[derive(Clone)]
-pub enum CaptureChoice {
-    Host(HostJournal),
-    Service(String),
-}
-
-impl CaptureChoice {
-    fn options(
-        &self,
-        severity: JournalSeverity,
-        boot: Option<JournalBootId>,
-        range: Option<LogRange>,
-    ) -> Options {
-        let boot = boot.map(|boot| boot.as_str().into());
-        let source = match self {
-            Self::Host(HostJournal::System) => Source::Journal { severity, boot },
-            Self::Host(HostJournal::Kernel) => Source::Kernel { severity, boot },
-            Self::Service(unit) => Source::Service {
-                unit: unit.clone(),
-                invocation: None,
-                severity,
-                boot,
-            },
-        };
-        Options {
-            source,
-            range: range.map(Into::into),
-            original_timestamps: false,
-        }
-    }
 }
 
 pub(super) fn button(

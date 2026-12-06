@@ -1,5 +1,6 @@
 use super::{GroupAction, Watch, WatchComparison, *};
 use crate::app::health::group_saved::watch::{RoundFocus, history::plot::Metric};
+use crate::app::health::saved_logs::JournalEdit;
 use w11term::ssh::health::group::watch::evidence::comparison::{ArchiveSide, HostRound, PeakLine};
 
 pub enum Action {
@@ -8,6 +9,7 @@ pub enum Action {
     HistoryMetric(Arc<()>, Metric),
     HistoryAlignment(Arc<()>, history::Alignment),
     HistoryRound(Arc<()>, history::Alignment, usize),
+    HistoryJournal(Arc<()>, JournalEdit),
     InspectHistoryRound(Arc<()>, ArchiveSide, usize),
     Back(Arc<()>),
 }
@@ -295,6 +297,11 @@ impl Inspection {
             Action::HistoryRound(expected, alignment, round) => {
                 if let Some(history) = self.history_mut(&expected) {
                     history.select_round(alignment, round);
+                }
+            }
+            Action::HistoryJournal(expected, edit) => {
+                if let Some(history) = self.history_mut(&expected) {
+                    history.edit_journal(edit);
                 }
             }
             Action::InspectHistoryRound(expected, side, round) => {

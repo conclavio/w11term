@@ -86,6 +86,17 @@ function Set-WatchComparisonOption([string]$Name, [bool]$Enabled) {
     }
 }
 
+function Save-WatchJournalComparison([string]$File) {
+    Invoke-NativeMenuAction 'Export log comparison' "Save reopenable log comparison$ellipsis"
+    $dialog = Wait-OwnedDialog 'Save SSH log comparison'
+    $null = Wait-Until 'name the paired journal archive' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $File) -or
+            [FixtureDialog]::SetFilename($dialog, $File, 'ssh-log-comparison.w11log')
+    }
+    $null = Wait-Until 'save the paired journal archive' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the paired journal archive was written' { [IO.File]::Exists($File) }
+}
+
 function Pick-HealthPolicy([string]$Action, [string]$File) {
     Click $Action
     $dialog = Wait-OwnedDialog $policyTitle
@@ -1146,14 +1157,25 @@ try {
         Enter-OpenDialogPath $dialog $source.Path
         $null = Wait-Until "choose $($source.Title)" { [FixtureDialog]::ClickButton($dialog, 1) }
     }
+    $coverageScroll = @{ panel = $null }
     $null = Wait-Until 'the watch pair shows coverage and the first breach' {
         $labels = @(Get-NativeTextLabels)
-        ($labels -contains 'SSH group Health watch comparison') -and
+        $pairReady = ($labels -contains 'SSH group Health watch comparison') -and
             ($labels -contains "Matching baseline SHA-256 $dot Matching limits") -and
-            ($labels -contains 'Showing 1 of 1 hosts') -and
-            ($labels -contains "Before $dot No recorded rounds") -and
-            (@($labels -like "*First breach in round 2*").Count -eq 1)
+            ($labels -contains 'Showing 1 of 1 hosts')
+        if (!$pairReady) { return }
+        if (($labels -contains "Before $dot No recorded rounds") -and
+            (@($labels -like "*First breach in round 2*").Count -eq 1)) { return $true }
+        if (!$coverageScroll.panel) {
+            $count = Find-Element 'Showing 1 of 1 hosts' $text
+            if ($count) { $coverageScroll.panel = Find-NativeVerticalScroll $count }
+        }
+        if ($coverageScroll.panel -and $coverageScroll.panel.Current.VerticalScrollPercent -lt 100) {
+            $coverageScroll.panel.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount,
+                [System.Windows.Automation.ScrollAmount]::SmallIncrement)
+        }
     }
+    if ($coverageScroll.panel) { $coverageScroll.panel.SetScrollPercent(-1, 0) }
     $evidenceFilter = 'Filter watch host evidence'
     Select-NativeComboItem $evidenceFilter 'Gaps in After' -Close
     $null = Wait-Until 'a passing round followed by a breach supplies both After verdicts' {
@@ -1333,17 +1355,20 @@ try {
     $null = Wait-Until 'the paired host history opens from the independent archive' {
         Find-Element 'Watch host history comparison' $text
     }
-    if (Find-Element 'Compare system journals' $button) {
+    $compareJournals = 'Compare watch journals'
+    $journalSource = 'Watch journal source'
+    $journalSeverity = 'Watch journal severity'
+    if (Find-Element $compareJournals $button) {
         throw 'An unrelated active SSH pane can start a paired watch journal comparison'
     }
     $null = Control @('focus-pane', '--pane', "$($southSession.id)")
     $null = Wait-Until 'the matching SSH pane offers a comparison of the paired rounds' {
-        Find-Element 'Compare system journals' $button
+        Find-Element $compareJournals $button
     }
     Select-NativeComboItem 'Compared watch history round' 'Round 2' -Close
     $null = Wait-Until 'an unpaired selection has no journal comparison action' {
         (Find-Element "After $dot Round 2 was not recorded" $text) -and
-            !(Find-Element 'Compare system journals' $button)
+            !(Find-Element $compareJournals $button)
     }
     Select-NativeComboItem 'Watch history alignment' 'Elapsed time' -Close
     Select-NativeComboItem 'Compared watch history time' '0 s' -Close
@@ -1351,46 +1376,82 @@ try {
     $originalBefore = [IO.File]::ReadAllText((Join-Path $State 'moved-watch.json')) | ConvertFrom-Json
     $beforeSecond = ([DateTimeOffset]::Parse($originalBefore.rounds[0].current.completed_at)).ToUnixTimeSeconds()
     $beforeJournal = "--since=@$($beforeSecond - 150) --until=@$($beforeSecond + 149).999999 --system"
-    $pairedWindows = @($beforeJournal, $journalWindow, "$beforeJournal -- _TRANSPORT=kernel", $kernelWindow)
+    $unitName = 'worker@demo.service'
+    $serviceRestriction = " --unit='$unitName' --priority=warning"
+    $pairedWindows = @(
+        $beforeJournal, $journalWindow, "$beforeJournal -- _TRANSPORT=kernel", $kernelWindow,
+        ($beforeJournal -replace ' --system$', $serviceRestriction),
+        ($journalWindow -replace ' --system$', $serviceRestriction)
+    )
     [IO.File]::WriteAllLines((Join-Path $south 'log-history-journal-windows'), [string[]]$pairedWindows)
     [IO.File]::WriteAllText($journalTrace, '')
-    $scopeResults = @('Before watch system event', 'After watch system event', 'Before watch kernel event', 'After watch kernel event')
+    $scopeResults = @(
+        'Before watch system event', 'After watch system event', 'Before watch kernel event', 'After watch kernel event',
+        'Before watch service warning', 'After watch service warning'
+    )
     for ($i = 0; $i -lt $scopeResults.Length; $i++) {
         [IO.File]::WriteAllText((Join-Path $south "log-history-journal-window-$i"), "$($scopeResults[$i])`n")
     }
     $logSummary = "1 new $dot 1 missing $dot 0 frequency changes $dot 0 unchanged"
-    Click 'Compare system journals' -Scroll
+    Click $compareJournals -Scroll
     Select-NativeComboItem 'Log change category' 'All changes' -Close
     $null = Wait-Until 'the paired system journals open both dated snapshots' {
         (Find-Element $logSummary $text) -and
             (Find-Element $scopeResults[0] $text) -and (Find-Element $scopeResults[1] $text)
     }
     $journalArchive = Join-Path $State 'watch-round-journals.w11log'
-    Invoke-NativeMenuAction 'Export log comparison' "Save reopenable log comparison$ellipsis"
-    $dialog = Wait-OwnedDialog 'Save SSH log comparison'
-    $null = Wait-Until 'name the paired journal archive' {
-        [FixtureDialog]::SetCommonDialogFilename($dialog, $journalArchive) -or
-            [FixtureDialog]::SetFilename($dialog, $journalArchive, 'ssh-log-comparison.w11log')
-    }
-    $null = Wait-Until 'save the paired journal archive' { [FixtureDialog]::ClickButton($dialog, 1) }
-    $null = Wait-Until 'the paired journal archive was written' { [IO.File]::Exists($journalArchive) }
+    Save-WatchJournalComparison $journalArchive
     Click 'Back to watch host history'
     $null = Wait-Until 'Back restores the elapsed-time selection and both rounds' {
         (Find-Element 'Compared watch history time') -and
             (Find-Element "Journal windows $dot Before round 1 $dot After round 1" $text)
     }
-    Click 'Compare kernel journals' -Scroll
+    Select-NativeComboItem $journalSource 'Kernel journal' -Close
+    Click $compareJournals -Scroll
     Select-NativeComboItem 'Log change category' 'All changes' -Close
     $null = Wait-Until 'the same selection compares both kernel journals' {
         (Find-Element $logSummary $text) -and
             (Find-Element $scopeResults[2] $text) -and (Find-Element $scopeResults[3] $text)
+    }
+    Click 'Back to watch host history'
+    Select-NativeComboItem $journalSource 'Service journal' -Close
+    Select-NativeComboItem $journalSeverity 'Warnings and above' -Close
+    $unitField = Wait-Until 'choose an exact systemd service' { Find-Element 'Watch journal service unit' $edit }
+    $unitField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('worker*.service')
+    $null = Wait-Until 'a service wildcard cannot start a watch journal comparison' {
+        $compare = Find-Element $compareJournals $button
+        $compare -and !$compare.Current.IsEnabled -and
+            (Find-Element 'Enter an exact systemd service instance.' $text)
+    }
+    if (@(Get-Content -LiteralPath $journalTrace).Count -ne 4) {
+        throw 'Editing the service and severity unexpectedly started a journal query'
+    }
+    $unitField = Wait-Until 'the service unit is editable' { Find-Element 'Watch journal service unit' $edit }
+    $unitField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($unitName)
+    Click $compareJournals -Scroll
+    Select-NativeComboItem 'Log change category' 'All changes' -Close
+    $null = Wait-Until 'the paired service journals include only the selected warning windows' {
+        (Find-Element $logSummary $text) -and
+            (Find-Element $scopeResults[4] $text) -and (Find-Element $scopeResults[5] $text) -and
+            @(Get-NativeTextLabels | Where-Object { $_ -ceq "Journal severity $dot Warnings and above" }).Count -eq 2
+    }
+    $serviceArchive = Join-Path $State 'watch-round-service-journals.w11log'
+    Save-WatchJournalComparison $serviceArchive
+    $serviceReport = & $Cli compare-ssh-logs $serviceArchive --category all | ConvertFrom-Json
+    $scopeBefore = $serviceReport.metadata.before
+    $scopeAfter = $serviceReport.metadata.after
+    if ($LASTEXITCODE -ne 0 -or $scopeBefore.journal_minimum_severity -cne 'warning' -or
+        $scopeAfter.journal_minimum_severity -cne 'warning' -or
+        $scopeBefore.source -cne "Systemd journal for $unitName" -or
+        $scopeAfter.source -cne "Systemd journal for $unitName") {
+        throw "The service archive lost the exact service or warning cutoff: $($serviceReport.metadata | ConvertTo-Json -Compress -Depth 5)"
     }
     if (((Control @('list')).sessions | Where-Object active).id -ne $southSession.id) {
         throw 'Comparing the watch journals changed the active pane'
     }
     $requests = @(Get-Content -LiteralPath $journalTrace)
     if ($requests.Count -ne $pairedWindows.Length) {
-        throw "Expected exactly four watch comparison journal queries: $requests"
+        throw "Expected exactly six watch comparison journal queries: $requests"
     }
     for ($i = 0; $i -lt $requests.Length; $i++) {
         if (!$requests[$i].EndsWith(" $($pairedWindows[$i])")) {
@@ -1404,6 +1465,17 @@ try {
         throw "The portable journal comparison lost its source rounds or messages: $archivedComparison"
     }
     Click 'Back to watch host history'
+    $null = Wait-Until 'Back retains the source, severity, and exact unit in host history' {
+        $source = Find-Element $journalSource ([System.Windows.Automation.ControlType]::ComboBox)
+        $severity = Find-Element $journalSeverity ([System.Windows.Automation.ControlType]::ComboBox)
+        $unit = Find-Element 'Watch journal service unit' $edit
+        $selection = [System.Windows.Automation.SelectionPattern]::Pattern
+        $value = [System.Windows.Automation.ValuePattern]::Pattern
+        $source -and $severity -and $unit -and
+            $source.GetCurrentPattern($selection).Current.GetSelection()[0].Current.Name -ceq 'Service journal' -and
+            $severity.GetCurrentPattern($selection).Current.GetSelection()[0].Current.Name -ceq 'Warnings and above' -and
+            $unit.GetCurrentPattern($value).Current.Value -ceq $unitName
+    }
     Click 'Back to watch comparison'
     $null = Control @('focus-pane', '--pane', "$witnessPane")
     Select-NativeComboItem $evidenceFilter 'Gaps in Before' -Close

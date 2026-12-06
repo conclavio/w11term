@@ -39,49 +39,6 @@ impl PartialEq for Input {
     }
 }
 
-enum Edit {
-    Source(Option<usize>),
-    Unit(String),
-    Severity(Option<usize>),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SourceKind {
-    Host(HostJournal),
-    Service,
-}
-
-impl SourceKind {
-    const OPTIONS: [Self; 3] = [
-        Self::Host(HostJournal::System),
-        Self::Host(HostJournal::Kernel),
-        Self::Service,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Host(scope) => scope.label(),
-            Self::Service => "Service journal",
-        }
-    }
-}
-
-pub(in crate::app::health::history_comparison) struct Draft {
-    source: SourceKind,
-    unit: String,
-    severity: JournalSeverity,
-}
-
-impl Default for Draft {
-    fn default() -> Self {
-        Self {
-            source: SourceKind::Host(HostJournal::System),
-            unit: String::new(),
-            severity: JournalSeverity::default(),
-        }
-    }
-}
-
 struct PairControls(Arc<Mutex<Draft>>);
 
 impl Component for PairControls {
@@ -97,29 +54,13 @@ impl Component for PairControls {
     }
 
     fn update(&mut self, message: Edit, _: &ComponentContext<Self>) {
-        let mut draft = self.0.lock().expect("peak journal settings");
-        match message {
-            Edit::Source(index) => {
-                if let Some(source) = index.and_then(|index| SourceKind::OPTIONS.get(index)) {
-                    draft.source = *source;
-                }
-            }
-            Edit::Unit(unit) => draft.unit = unit,
-            Edit::Severity(index) => {
-                if let Some(value) = index.and_then(|index| JournalSeverity::OPTIONS.get(index)) {
-                    draft.severity = *value;
-                }
-            }
-        }
+        self.0.lock().expect("peak journal settings").edit(message);
     }
 
     fn view(&self, input: &Input, ctx: &mut ViewContext<Self>) -> View {
         let draft = self.0.lock().expect("peak journal settings");
         let severity = draft.severity;
-        let selection = match draft.source {
-            SourceKind::Host(scope) => CaptureChoice::Host(scope),
-            SourceKind::Service => CaptureChoice::Service(draft.unit.trim().into()),
-        };
+        let selection = draft.choice();
         let valid = selection.options(severity, None, None).validate().is_ok();
         let fields = if draft.source == SourceKind::Service {
             StackPanel::new().spacing(3.0).children((

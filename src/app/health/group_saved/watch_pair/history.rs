@@ -3,6 +3,7 @@ use crate::app::health::group_saved::watch::{
     RoundFocus,
     history::plot::{self, Metric, TimeAxis},
 };
+use crate::app::health::saved_logs::{JournalDraft, JournalEdit};
 use anyhow::{Context, Result};
 use w11term::ssh::health::group::{
     comparison::{HostDeltas, Limits},
@@ -43,6 +44,7 @@ pub struct Pair {
     metric: Metric,
     alignment: Alignment,
     selected: usize,
+    journal: JournalDraft,
 }
 
 impl Pair {
@@ -66,6 +68,7 @@ impl Pair {
             metric: Metric::Cpu,
             alignment: Alignment::Round,
             selected: 0,
+            journal: JournalDraft::default(),
         };
         pair.metric = Metric::initial_pair(pair.series());
         Ok(pair)
@@ -84,6 +87,10 @@ impl Pair {
 
     pub(super) fn select_metric(&mut self, metric: Metric) {
         self.metric = metric;
+    }
+
+    pub(super) fn edit_journal(&mut self, edit: JournalEdit) {
+        self.journal.edit(edit);
     }
 
     pub(super) fn select_alignment(&mut self, alignment: Alignment) {

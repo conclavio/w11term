@@ -1,22 +1,15 @@
-use super::{GroupAction, Pair, *};
+use super::{GroupAction, Pair, inspect, *};
 use crate::app::health::{
     group_saved::{Loaded, State, watch::round_journal_connection},
     log_comparison::JournalOrigin,
     saved::ViewState,
-    saved_logs,
+    saved_logs::{self, JournalEdit, JournalSourceKind},
 };
-use w11term::ssh::health::{
-    HostJournal, LogRange,
-    log_snapshot::{
-        capture::{Options, Source},
-        comparison::CaptureSource,
-    },
-};
+use w11term::ssh::health::{LogRange, log_snapshot::comparison::CaptureSource};
 
 pub struct Request {
     rounds: [usize; 2],
     connection: Connection,
-    scope: HostJournal,
 }
 
 struct Round {
@@ -58,39 +51,88 @@ pub(super) fn actions(
     let Some([before, after]) = selected(pair, &endpoint) else {
         return View::empty();
     };
-    let buttons = HostJournal::OPTIONS.map(|scope| {
-        let expected = Arc::clone(visit);
-        let rounds = [before.index, after.index];
-        let label = match scope {
-            HostJournal::System => "Compare system journals",
-            HostJournal::Kernel => "Compare kernel journals",
-        };
-        Button::new()
-            .style(ButtonStyle::Subtle)
-            .is_enabled(enabled)
-            .on_click(ctx.callback(move |_| {
-                Message::Health(crate::app::health::Action::GroupSaved(
-                    GroupAction::WatchHistoryJournals(
-                        Arc::clone(&expected),
-                        Request {
-                            rounds,
-                            connection,
-                            scope,
-                        },
-                    ),
-                ))
-            }))
-            .content(label)
-    });
-    StackPanel::new().spacing(2.0).children((
+    let source_visit = Arc::clone(visit);
+    let severity_visit = Arc::clone(visit);
+    let unit_visit = Arc::clone(visit);
+    let expected = Arc::clone(visit);
+    let rounds = [before.index, after.index];
+    let draft = &pair.journal;
+    let valid = draft
+        .choice()
+        .options(draft.severity, None, None)
+        .validate()
+        .is_ok();
+    let service = if draft.source == JournalSourceKind::Service {
+        StackPanel::new().spacing(2.0).children((
+            TextBox::new()
+                .automation_name("Watch journal service unit")
+                .placeholder_text("Service unit, e.g. worker.service")
+                .text(&draft.unit)
+                .is_enabled(enabled)
+                .on_text_changed(ctx.callback(move |unit| {
+                    inspect::message(inspect::Action::HistoryJournal(
+                        Arc::clone(&unit_visit),
+                        JournalEdit::Unit(unit),
+                    ))
+                })),
+            if !valid && !draft.unit.trim().is_empty() {
+                caption("Enter an exact systemd service instance.").into()
+            } else {
+                View::empty()
+            },
+        ))
+    } else {
+        View::empty()
+    };
+    StackPanel::new().spacing(4.0).children((
         caption(&format!(
             "Journal windows · Before round {} · After round {}",
             before.number, after.number,
         )),
-        StackPanel::new()
-            .orientation(Orientation::Horizontal)
-            .spacing(4.0)
-            .children(buttons),
+        Grid::new()
+            .columns([GridLength::Star(1.0), GridLength::Star(1.0)])
+            .column_spacing(8.0)
+            .children((
+                ComboBox::new()
+                    .automation_name("Watch journal source")
+                    .items_source(JournalSourceKind::OPTIONS.map(JournalSourceKind::label))
+                    .selected_index(
+                        JournalSourceKind::OPTIONS
+                            .iter()
+                            .position(|source| *source == draft.source),
+                    )
+                    .is_enabled(enabled)
+                    .on_selection_changed(ctx.callback(move |index| {
+                        inspect::message(inspect::Action::HistoryJournal(
+                            Arc::clone(&source_visit),
+                            JournalEdit::Source(index),
+                        ))
+                    })),
+                journal_severity_combo(draft.severity)
+                    .grid_column(1)
+                    .automation_name("Watch journal severity")
+                    .is_enabled(enabled)
+                    .on_selection_changed(ctx.callback(move |index| {
+                        inspect::message(inspect::Action::HistoryJournal(
+                            Arc::clone(&severity_visit),
+                            JournalEdit::Severity(index),
+                        ))
+                    })),
+            )),
+        service,
+        Button::new()
+            .style(ButtonStyle::Subtle)
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .is_enabled(enabled && valid)
+            .on_click(ctx.callback(move |_| {
+                Message::Health(crate::app::health::Action::GroupSaved(
+                    GroupAction::WatchHistoryJournals(
+                        Arc::clone(&expected),
+                        Request { rounds, connection },
+                    ),
+                ))
+            }))
+            .content("Compare watch journals"),
     ))
 }
 
@@ -117,14 +159,18 @@ impl TerminalApp {
         let Some((connection, endpoint)) = round_journal_connection(session) else {
             return;
         };
-        let Some([before, after]) = pair
-            .inspection
-            .history(visit)
-            .and_then(|history| selected(history, &endpoint))
-        else {
+        let Some(history) = pair.inspection.history(visit) else {
+            return;
+        };
+        let Some([before, after]) = selected(history, &endpoint) else {
             return;
         };
         if connection != request.connection || [before.index, after.index] != request.rounds {
+            return;
+        }
+        let severity = history.journal.severity;
+        let choice = history.journal.choice();
+        if choice.options(severity, None, None).validate().is_err() {
             return;
         }
         let targets = (|| {
@@ -134,20 +180,7 @@ impl TerminalApp {
             ])
         })();
         let sources = [before, after].map(|round| CaptureSource::WatchRoundJournal {
-            options: Options {
-                source: match request.scope {
-                    HostJournal::System => Source::Journal {
-                        severity: JournalSeverity::All,
-                        boot: None,
-                    },
-                    HostJournal::Kernel => Source::Kernel {
-                        severity: JournalSeverity::All,
-                        boot: None,
-                    },
-                },
-                range: Some(round.range.into()),
-                original_timestamps: false,
-            },
+            options: choice.options(severity, None, Some(round.range)),
             round: round.number,
         });
         self.compare_saved_health_journals(JournalOrigin::WatchRounds, targets, sources, ctx);
