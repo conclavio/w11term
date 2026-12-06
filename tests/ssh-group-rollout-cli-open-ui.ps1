@@ -31,6 +31,12 @@ function Open-WatchProfileReview([string]$WindowId, [string]$Archive) {
     Invoke-RolloutButton "Open new watch group$ellipsis"
 }
 
+function Read-RolloutTrace([string]$Path) {
+    $reader = Open-PeerTraceReader $Path
+    try { [Text.Encoding]::UTF8.GetString((Read-PeerTrace $reader)) }
+    finally { $reader.Dispose() }
+}
+
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
@@ -89,7 +95,7 @@ try {
     }
     foreach ($name in 'West','East') {
         $trace = [IO.File]::ReadAllText((Join-Path $State "$name-trace"))
-        if ([IO.File]::ReadAllText($trace) -match '(?m)^probe ') {
+        if ((Read-RolloutTrace $trace) -match '(?m)^probe ') {
             throw 'Opening or previewing the rollout sent a Health probe'
         }
     }
@@ -801,7 +807,7 @@ try {
     $owner = "$($demo.window_id)"
     $gate = [IO.File]::ReadAllText((Join-Path $State 'East-gate'))
     $eastTrace = [IO.File]::ReadAllText((Join-Path $State 'East-trace'))
-    $beforeLaunch = [IO.File]::ReadAllText($eastTrace)
+    $beforeLaunch = Read-RolloutTrace $eastTrace
     Open-WatchProfileReview $owner $singleWatch
     $null = Wait-Until 'only the East profile is offered for the archived roster' {
         $labels = @(Get-NativeTextLabels)
@@ -837,7 +843,7 @@ try {
     Invoke-RolloutButton 'Cancel queued watch'
     [IO.File]::Delete($gate)
     $null = Control @('wait-ssh-connected','--pane',"$($canceledRoster.hosts[0].pane_id)",'--timeout','15')
-    if ([IO.File]::ReadAllText($eastTrace) -cne $beforeLaunch) {
+    if ((Read-RolloutTrace $eastTrace) -cne $beforeLaunch) {
         throw 'The canceled queued watch sent probes'
     }
 
@@ -849,14 +855,14 @@ try {
     }
     $running = ((Control @('list-ssh-groups')).windows | Where-Object window_id -eq $owner).groups |
         Where-Object tab_id -ne $canceled.tab_id
-    if (!$running -or [IO.File]::ReadAllText($eastTrace) -cne $beforeLaunch) {
+    if (!$running -or (Read-RolloutTrace $eastTrace) -cne $beforeLaunch) {
         throw 'The archived watch sampled before its SSH connection was ready'
     }
     $null = Control @('focus-pane','--pane',"$($demo.id)")
     [IO.File]::Delete($gate)
     $initialProbes = [regex]::Matches($beforeLaunch, '(?m)^probe ').Count
     $null = Wait-Until 'both rounds run while the demo pane remains active' {
-        [regex]::Matches([IO.File]::ReadAllText($eastTrace), '(?m)^probe ').Count -eq ($initialProbes + 4)
+        [regex]::Matches((Read-RolloutTrace $eastTrace), '(?m)^probe ').Count -eq ($initialProbes + 4)
     }
     if (((Control @('list')).sessions | Where-Object active).id -ne $demo.id) {
         throw 'The queued watch stole the active tab when the SSH connection became ready'
@@ -891,7 +897,7 @@ try {
     }
 
     [IO.File]::WriteAllBytes($gate, @())
-    $beforeCli = [IO.File]::ReadAllText($eastTrace)
+    $beforeCli = Read-RolloutTrace $eastTrace
     $connectFailure = Join-Path $State 'cli-connection-timeout.json'
     $timedOut = @(& $Cli --pid $app.Id @freshArgs --connect-timeout 1 --comparison-file $connectFailure |
         ForEach-Object { ConvertFrom-Json $_ })
@@ -899,7 +905,7 @@ try {
         $timedOut[-1].samples_completed -ne 0 -or $timedOut[-1].reason -cne 'snapshot_failed' -or
         $timedOut[-1].comparison_path -cne $connectFailure -or $timedOut[-1].evidence_path -or
         $timedOut[-1].error -notlike '*Timed out waiting for all SSH Health connections*' -or
-        [IO.File]::ReadAllText($eastTrace) -cne $beforeCli) {
+        (Read-RolloutTrace $eastTrace) -cne $beforeCli) {
         throw "The CLI connection timeout sent probes or lost its group details: $($timedOut | ConvertTo-Json -Depth 8 -Compress)"
     }
     $timeoutComparison = [IO.File]::ReadAllText($connectFailure) | ConvertFrom-Json
@@ -931,7 +937,7 @@ try {
     $fresh = $firstLine.Result | ConvertFrom-Json
     if ($fresh.type -cne 'group_opened' -or !$fresh.tab_id -or $fresh.members.Count -ne 1 -or
         $fresh.members[0].profile -cne 'East' -or $fresh.members[0].endpoint -cne $eastAddress -or
-        [IO.File]::ReadAllText($eastTrace) -cne $beforeCli) {
+        (Read-RolloutTrace $eastTrace) -cne $beforeCli) {
         throw 'The CLI opened unexpected SSH panes or probed before the connection was ready'
     }
     $remaining = $cliRepeat.StandardOutput.ReadToEndAsync()
