@@ -154,7 +154,7 @@ def check_compose_inventory(directory, tag, standalone):
                 "image": tag, "command": ["/fixture"],
                 "labels": {"private-fixture": "w11term-unrequested-compose-label"},
             },
-            "worker": {"image": tag, "command": ["/fixture"]},
+            "worker": {"image": tag, "command": ["/fixture", "emit"]},
         },
     }), encoding="utf-8")
     project = f"w11term-compose-{uuid.uuid4().hex}"
@@ -172,6 +172,16 @@ def check_compose_inventory(directory, tag, standalone):
         separate = next(row for row in rows if row["ID"] == standalone)
         assert not separate["ComposeProject"] and not separate["ComposeService"], separate
         assert "w11term-unrequested-compose-label" not in output
+        worker = next(row["ID"] for row in members if row["ComposeService"] == "worker")
+        docker(*compose, "start", "worker")
+        assert docker("container", "wait", worker) == "1"
+        logs = subprocess.run(
+            ["docker", "container", "logs", "--timestamps", "--tail=100", "--", worker],
+            capture_output=True, text=True, check=True, timeout=30,
+        )
+        for stream, expected in ((logs.stdout, "probe stdout"), (logs.stderr, "probe stderr")):
+            timestamp, message = stream.strip().split(" ", 1)
+            assert "T" in timestamp and timestamp.endswith("Z") and message == expected, stream
     finally:
         docker(*compose, "down", "--timeout", "0")
 

@@ -1,7 +1,8 @@
 use super::*;
 use std::num::NonZeroU32;
 use w11term::ssh::health::{
-    CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerEvent, ContainerEventsWindow,
+    COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, CONTAINER_LOG_LINES, ComposeLogFailure,
+    ComposeLogSource, Container, ContainerDetails, ContainerEvent, ContainerEventsWindow,
     ContainerHealthCheck, ContainerHealthChecks, ContainerId, ContainerProcess, ContainerProcesses,
     ContainerRestartChange, ContainerRestartPolicy, ContainerUsage, DockerNetworkDetails,
     DockerNetworkId, HostJournal, InvocationId, JOURNAL_LINES, Journal, JournalBoot, JournalBootId,
@@ -91,6 +92,14 @@ const INVOCATION_LOG_LABELS: LogLabels = LogLabels {
     lines: JOURNAL_LINES,
 };
 
+const COMPOSE_LOG_LABELS: LogLabels = LogLabels {
+    name: "Compose project logs",
+    refresh: "Refresh Compose logs",
+    loading: "Reading Compose project logs…",
+    empty: "No logs reported by the selected project containers",
+    lines: COMPOSE_LOG_LINES,
+};
+
 impl Kind {
     fn labels(self) -> &'static Labels {
         match self {
@@ -170,6 +179,7 @@ enum LogSource {
     Target(InventoryTarget, JournalFilter),
     Timer(TimerUnit, JournalFilter),
     Invocation(ServiceUnit, InvocationId, JournalFilter),
+    Compose(Arc<[ComposeLogSource]>),
 }
 
 impl LogSource {
@@ -179,7 +189,7 @@ impl LogSource {
             | Self::Target(InventoryTarget::Service(_), filter)
             | Self::Timer(_, filter)
             | Self::Invocation(_, _, filter) => Some(filter),
-            Self::Target(InventoryTarget::Container(_), _) => None,
+            Self::Target(InventoryTarget::Container(_), _) | Self::Compose(_) => None,
         }
     }
 
@@ -196,6 +206,7 @@ impl LogSource {
             Self::Target(InventoryTarget::Container(id), _) => {
                 Ok(target.follow_container_logs(id.clone()))
             }
+            Self::Compose(_) => anyhow::bail!("Open an individual container to follow its logs"),
         }
     }
 
@@ -204,7 +215,14 @@ impl LogSource {
         target: Target,
         range: Option<LogRange>,
         mut cancel: oneshot::Receiver<()>,
-    ) -> anyhow::Result<log::Snapshot> {
+    ) -> anyhow::Result<(log::Snapshot, Vec<ComposeLogFailure>)> {
+        if let Self::Compose(sources) = self {
+            let batch = target.compose_logs_blocking(&sources, range, cancel)?;
+            return Ok((
+                log::Snapshot::from_compose(&batch.text, batch.shortened),
+                batch.failures,
+            ));
+        }
         if let Some(range) = range {
             let file = match self {
                 Self::Host(scope, filter) => {
@@ -225,8 +243,9 @@ impl LogSource {
                 Self::Target(InventoryTarget::Container(id), _) => {
                     target.container_log_range_blocking(id, range, &mut cancel)
                 }
+                Self::Compose(_) => unreachable!("Compose sources have their own bounded reader"),
             }?;
-            log::Snapshot::from_file(file, &mut cancel)
+            Ok((log::Snapshot::from_file(file, &mut cancel)?, Vec::new()))
         } else {
             let text = match self {
                 Self::Host(scope, filter) => {
@@ -244,8 +263,9 @@ impl LogSource {
                 Self::Target(InventoryTarget::Container(id), _) => {
                     target.container_logs_blocking(id, cancel)
                 }
+                Self::Compose(_) => unreachable!("Compose sources have their own bounded reader"),
             }?;
-            Ok(log::Snapshot::new(&text))
+            Ok((log::Snapshot::new(&text), Vec::new()))
         }
     }
 }
@@ -257,6 +277,7 @@ pub enum Action {
     Filter(String),
     Page(usize),
     ComposeProjects(Arc<()>, compose_projects::Action),
+    OpenComposeLogs(Arc<()>, String),
     Log(Arc<()>, InventoryTarget),
     Inspect(Arc<()>, InventoryTarget),
     OpenUnitFile(Arc<()>, String),
@@ -303,7 +324,12 @@ pub enum Action {
 pub enum Data {
     List(Vec<Row>),
     JournalServices(JournalServices),
-    Log(log::Snapshot, Option<LogRange>, JournalFilter),
+    Log(
+        log::Snapshot,
+        Option<LogRange>,
+        JournalFilter,
+        Vec<ComposeLogFailure>,
+    ),
     JournalBoots(Vec<JournalBoot>),
     Timers(SystemdTimerList),
     TimerDetails(Box<SystemdTimerDetails>),
@@ -380,8 +406,8 @@ impl Request {
         match self {
             Self::Log(source, range) => {
                 let filter = source.journal_filter().cloned().unwrap_or_default();
-                let snapshot = source.log_snapshot(target, range, canceled)?;
-                Ok(Data::Log(snapshot, range, filter))
+                let (snapshot, failures) = source.log_snapshot(target, range, canceled)?;
+                Ok(Data::Log(snapshot, range, filter, failures))
             }
             Self::Inventory(Kind::Systemd) | Self::PeerServices(_) => target
                 .services_blocking(canceled)
@@ -517,6 +543,7 @@ pub(super) struct Browser {
     page: usize,
     rows: Vec<Row>,
     compose_projects: Option<compose_projects::Projects>,
+    compose_log_failures: Vec<ComposeLogFailure>,
     matches: Vec<usize>,
     selected: Option<(LogSource, String)>,
     log: Option<log::Document>,
@@ -644,6 +671,7 @@ impl Browser {
             page: 0,
             rows: Vec::new(),
             compose_projects: None,
+            compose_log_failures: Vec::new(),
             matches: Vec::new(),
             selected: None,
             log: None,
@@ -692,6 +720,7 @@ impl Browser {
     fn select_log(&mut self, source: LogSource, name: String) {
         self.pending = None;
         self.selected = Some((source, name));
+        self.compose_log_failures.clear();
         self.history.requested = self.start_range;
         self.started = false;
         self.error = None;
@@ -857,10 +886,41 @@ impl Browser {
         }
     }
 
+    fn open_compose_logs(&mut self, project: String) {
+        if self.compose_project() != Some(project.as_str())
+            || !(1..=COMPOSE_LOG_CONTAINERS).contains(&self.matches.len())
+        {
+            return;
+        }
+        let sources = self
+            .matches
+            .iter()
+            .filter_map(|&index| {
+                let row = &self.rows[index];
+                match &row.target {
+                    InventoryTarget::Container(id) if self.includes_row(row) => {
+                        Some(ComposeLogSource::new(id.clone(), &row.name))
+                    }
+                    _ => None,
+                }
+            })
+            .collect::<Vec<_>>();
+        if !sources.is_empty() {
+            self.select_log(LogSource::Compose(sources.into()), project);
+        }
+    }
+
+    fn showing_compose_logs(&self) -> bool {
+        matches!(self.selected, Some((LogSource::Compose(_), _)))
+    }
+
     pub(super) fn title(&self) -> &'static str {
         if matches!(
             self.selected,
-            Some((LogSource::Invocation(..) | LogSource::Timer(..), _))
+            Some((
+                LogSource::Invocation(..) | LogSource::Timer(..) | LogSource::Compose(_),
+                _
+            ))
         ) {
             self.log_labels().name
         } else if let Some(inspection) = &self.inspection {
@@ -932,6 +992,7 @@ impl Browser {
 
     fn log_labels(&self) -> &LogLabels {
         match &self.selected {
+            Some((LogSource::Compose(_), _)) => &COMPOSE_LOG_LABELS,
             Some((LogSource::Invocation(..), _)) => &INVOCATION_LOG_LABELS,
             Some((LogSource::Timer(..), _)) => &TIMER_LOG_LABELS,
             Some((LogSource::Host(HostJournal::System, _), _)) => &SYSTEM_LOG_LABELS,
@@ -951,7 +1012,7 @@ impl Browser {
     }
 
     pub(super) fn follow_button(&self, ctx: &ViewContext<TerminalApp>) -> View {
-        if self.inspection.is_some() {
+        if self.inspection.is_some() || self.showing_compose_logs() {
             return View::empty();
         }
         self.log.as_ref().map_or_else(View::empty, |log| {
@@ -961,6 +1022,7 @@ impl Browser {
 
     fn permits_follow(&self) -> bool {
         self.inspection.is_none()
+            && !self.showing_compose_logs()
             && !self.pending()
             && self.action_review.is_none()
             && self.history.permits_follow()
@@ -1263,7 +1325,13 @@ impl Browser {
         }
         if let Some((source, name)) = &self.selected {
             let name = diagnostics::safe_text(name);
-            let scope = if self.history.loaded.is_some()
+            let scope = if let LogSource::Compose(sources) = source {
+                format!(
+                    "{} containers · Up to {} entries each",
+                    sources.len(),
+                    log_labels.lines
+                )
+            } else if self.history.loaded.is_some()
                 || (self.log.is_none() && self.history.requested.is_some())
             {
                 "historical range".to_owned()
@@ -1312,6 +1380,9 @@ impl Browser {
             }
             match source {
                 LogSource::Host(..) | LogSource::Timer(..) => {}
+                LogSource::Compose(sources) => {
+                    body.extend(self.compose_log_source_fields(sources));
+                }
                 LogSource::Target(target, _) => {
                     self.selected_target_view(&mut body, target, change_allowed, ctx);
                     if target.available()
@@ -1410,6 +1481,53 @@ impl Browser {
         body
     }
 
+    fn compose_log_source_fields(&self, sources: &[ComposeLogSource]) -> Vec<KeyedView> {
+        let mut fields = Vec::new();
+        if self.log.is_some() && !self.compose_log_failures.is_empty() {
+            fields.push(KeyedView::new(
+                "compose-log-coverage",
+                caption(&format!(
+                    "Received logs from {} of {} containers",
+                    sources.len() - self.compose_log_failures.len(),
+                    sources.len(),
+                )),
+            ));
+            fields.extend(self.compose_log_failures.iter().filter_map(|failure| {
+                let source = sources.iter().find(|source| source.id == failure.id)?;
+                Some(KeyedView::new(
+                    format!("compose-log-failed:{}", source.id.full()),
+                    caption(&format!(
+                        "{} · {}",
+                        source.name(),
+                        triage::display_output(&failure.diagnostic)
+                    )),
+                ))
+            }));
+        }
+        fields.push(KeyedView::new(
+            "compose-log-sources",
+            Expander::new()
+                .automation_name("Project log sources")
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .slots([
+                    SlotView::new(ExpanderSlot::Header, caption("Project log sources")),
+                    SlotView::new(
+                        ExpanderSlot::Content,
+                        StackPanel::new()
+                            .spacing(4.0)
+                            .keyed_children(sources.iter().map(|source| {
+                                KeyedView::new(
+                                    source.id.full(),
+                                    caption(&format!("{} · {}", source.name(), source.id.full()))
+                                        .is_text_selection_enabled(true),
+                                )
+                            })),
+                    ),
+                ]),
+        ));
+        fields
+    }
+
     fn severity_control(&self, severity: JournalSeverity, ctx: &ViewContext<TerminalApp>) -> View {
         let visit = self.visit.clone();
         journal_severity_combo(severity)
@@ -1481,6 +1599,31 @@ impl Browser {
                 "project-name",
                 detail(project, "Compose project"),
             ));
+            let count = self.matches.len();
+            let title = if count == 1 {
+                "Project logs (1 container)".to_owned()
+            } else {
+                format!("Project logs ({count} containers)")
+            };
+            let project = project.to_owned();
+            let visit = self.visit.clone();
+            body.push(KeyedView::new(
+                "project-logs",
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .automation_name("Project logs")
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .is_enabled(!self.pending() && (1..=COMPOSE_LOG_CONTAINERS).contains(&count))
+                    .on_click(ctx.callback(move |_| {
+                        message(Action::OpenComposeLogs(visit.clone(), project.clone()))
+                    }))
+                    .content(title),
+            ));
+            if count > COMPOSE_LOG_CONTAINERS {
+                body.push(KeyedView::new("project-logs-limit", caption(&format!(
+                    "Filter to {COMPOSE_LOG_CONTAINERS} or fewer containers to open project logs."
+                ))));
+            }
         } else if self.kind == Kind::Docker && self.list_loaded {
             let visit = self.visit.clone();
             body.push(KeyedView::new(
@@ -1888,6 +2031,7 @@ impl TerminalApp {
                 browser.selected = None;
                 browser.visit = Arc::new(());
                 browser.log = None;
+                browser.compose_log_failures.clear();
                 browser.loaded_filter = JournalFilter::default();
                 browser.boots = boots::Picker::default();
                 browser.resume_follow_on_load = false;
@@ -1948,6 +2092,16 @@ impl TerminalApp {
                     && browser.action_review.is_none() =>
             {
                 browser.edit_compose_projects(action);
+            }
+            Action::OpenComposeLogs(visit, project)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && browser.kind == Kind::Docker
+                    && browser.listing()
+                    && browser.inspection.is_none()
+                    && browser.action_review.is_none()
+                    && !browser.pending() =>
+            {
+                browser.open_compose_logs(project);
             }
             Action::Log(visit, target)
                 if Arc::ptr_eq(&visit, &browser.visit)
@@ -2194,9 +2348,10 @@ impl TerminalApp {
                                 capped: services.capped,
                             })));
                     }
-                    Ok(Data::Log(snapshot, range, filter)) => {
+                    Ok(Data::Log(snapshot, range, filter, failures)) => {
                         browser.history.loaded = range;
                         browser.loaded_filter = filter;
+                        browser.compose_log_failures = failures;
                         if let Some(log) = &mut browser.log {
                             log.replace(snapshot);
                         } else {

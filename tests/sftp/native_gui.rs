@@ -8498,6 +8498,8 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-network-mode"), "hold").unwrap();
     fs::write(root.join("docker-network-trace"), []).unwrap();
     fs::write(root.join("docker-peer-id"), &sibling).unwrap();
+    fs::write(root.join("docker-compose-logs-mode"), "hold").unwrap();
+    fs::write(root.join("docker-compose-logs-trace"), []).unwrap();
     fs::write(root.join("docker-peer-trace"), []).unwrap();
     fs::write(root.join("docker-peer-inspect"), json!({
         "id": sibling, "name": "/canonical-peer", "status": "running", "mounts": [], "networks": [],
@@ -8624,6 +8626,29 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         assert_ne!(channel, shell);
         assert_eq!(id, network_id);
     }
+    let compose_trace = fs::read_to_string(root.join("docker-compose-logs-trace")).unwrap();
+    let mut queries: Vec<_> = compose_trace
+        .lines()
+        .map(|line| {
+            let (channel, query) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            query
+        })
+        .collect();
+    queries.sort_unstable();
+    let mut expected = [
+        format!("{selected} recent"),
+        format!("{selected} recent"),
+        format!("{sibling} recent"),
+        format!("{selected} ranged"),
+        format!("{selected} ranged"),
+        format!("{selected} ranged"),
+        format!("{sibling} ranged"),
+        format!("{sibling} ranged"),
+        format!("{sibling} ranged"),
+    ];
+    expected.sort_unstable();
+    assert_eq!(queries, expected);
     let peer = fs::read_to_string(root.join("docker-peer-trace")).unwrap();
     assert_eq!(peer.lines().count(), 1);
     let (channel, command) = peer.lines().next().unwrap().split_once(' ').unwrap();

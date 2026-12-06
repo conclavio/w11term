@@ -125,6 +125,53 @@ try {
         (Find-Element '2 of 2 containers') -and (Find-Element 'Logs for web-shadow' $button) -and
             !(Find-Element 'Logs for staging-gateway' $button) -and !(Find-Element 'Logs for plain' $button)
     }
+    $composeTrace = Join-Path $fixture 'docker-compose-logs-trace'
+    $composeMode = Join-Path $fixture 'docker-compose-logs-mode'
+    Click-Docker 'Project logs'
+    $null = Wait-Until 'both project logs start while the shell stays connected' {
+        [IO.File]::ReadAllLines($composeTrace).Count -eq 2
+    }
+    Assert-LiveShell 'shell-during-compose-project-logs/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-compose-logs-release'), '')
+    $null = Wait-Until 'project entries are labeled and interleaved by nanosecond timestamp' {
+        $text = Get-ContainerLog
+        if (!$text) { return $false }
+        $first = $text.IndexOf('[web] gateway begin')
+        $second = $text.IndexOf('[web-shadow] worker saved')
+        $third = $text.IndexOf('[web] gateway error')
+        $first -ge 0 -and $second -gt $first -and $third -gt $second
+    }
+    $composeSearch = Wait-Until 'the combined log is searchable' { Find-Element 'Find in compose project logs' }
+    $composeSearch.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('web-shadow')
+    Click-Docker 'Find'
+    $null = Wait-Until 'search finds the source container label' { Find-Element "Match 1 of 1${dot}line 2" }
+    [IO.File]::WriteAllText($composeMode, 'ok')
+    Click-Docker "Time range$([char]0x2026)"
+    $from = Wait-Until 'Compose logs range lower bound' { Find-Element 'Log range from' }
+    $until = Wait-Until 'Compose logs range upper bound' { Find-Element 'Log range before' }
+    $from.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('2026-07-01T00:01:00Z')
+    $until.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('2026-07-01T00:03:00Z')
+    Click-Docker 'Load range'
+    $null = Wait-Until 'historical Compose logs use both exact range requests' {
+        [IO.File]::ReadAllLines($composeTrace).Count -eq 4 -and
+            (Find-Element 'Recent logs' $button) -and (Get-ContainerLog).Contains('[web-shadow] worker saved')
+    }
+    [IO.File]::WriteAllText($composeMode, 'partial')
+    Click-Docker 'Refresh Compose logs'
+    $null = Wait-Until 'successful containers remain visible with per-container failure coverage' {
+        $text = Get-ContainerLog
+        $text -and $text.Contains('[web] gateway error') -and !$text.Contains('[web-shadow] worker saved') -and
+            (Find-Element 'Received logs from 1 of 2 containers') -and
+            ((Get-NativeTextLabels) -like "web-shadow${dot}*project log access denied")
+    }
+    [IO.File]::WriteAllText($composeMode, 'denied')
+    Click-Docker 'Refresh Compose logs'
+    $null = Wait-Until 'a totally failed refresh retains the last partial result' {
+        (Find-Element 'Received logs from 1 of 2 containers') -and (Get-ContainerLog).Contains('[web] gateway error') -and
+            ((Get-NativeTextLabels) -like "Previous result${dot}Could not read logs from any of the 2 project containers*")
+    }
+    Click-Docker 'Back to project containers'
+    [IO.File]::WriteAllText($composeMode, 'ok')
     $projectFilter = Wait-Until 'the project container filter is available' { Find-Element 'Filter project containers' }
     $projectFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('gateway')
     $null = Wait-Until 'filtering the project by service keeps the matching container' {
@@ -134,6 +181,12 @@ try {
     if ([IO.File]::ReadAllLines($trace).Count -ne $requestsBeforeProjects) {
         throw 'Browsing Compose projects issued a remote request before inspection'
     }
+    Click-Docker 'Project logs'
+    $null = Wait-Until 'the project log request uses the current filtered roster' {
+        $text = Get-ContainerLog
+        $text -and $text.Contains('[web] gateway error') -and !$text.Contains('[web-shadow]')
+    }
+    Click-Docker 'Back to project containers'
     Click-Docker 'Inspect container web'
     $created = [DateTimeOffset]::Parse('2026-01-01T00:05:00Z').ToLocalTime().ToString(
         'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)

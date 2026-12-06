@@ -48,6 +48,13 @@ impl Snapshot {
         }
     }
 
+    pub(super) fn from_compose(output: &str, shortened: bool) -> Self {
+        Self {
+            shortened,
+            ..Self::new(output)
+        }
+    }
+
     pub(super) fn from_file(
         file: std::fs::File,
         cancel: &mut oneshot::Receiver<()>,

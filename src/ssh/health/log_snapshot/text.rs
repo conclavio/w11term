@@ -61,7 +61,7 @@ pub fn leading_timestamp(bytes: &[u8]) -> Option<DateTime<FixedOffset>> {
     timestamp_prefix(&prefix).map(|(_, instant)| instant)
 }
 
-pub(super) fn split_timestamp(line: &str) -> (&str, Option<DateTime<FixedOffset>>) {
+pub(in crate::ssh::health) fn split_timestamp(line: &str) -> (&str, Option<DateTime<FixedOffset>>) {
     let Some((parts, instant)) = timestamp_prefix(line) else {
         return (line, None);
     };

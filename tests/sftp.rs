@@ -1403,6 +1403,91 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("docker-compose-logs-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command
+                .starts_with("actual=$(LC_ALL=C docker container inspect --format '{{.Id}}' -- ")
+            && let Some((guard, logs)) =
+                command.rsplit_once("exec env LC_ALL=C docker container logs --timestamps ")
+        {
+            let selected = fs::read_to_string(self.root.join("docker-id"))?;
+            let sibling = fs::read_to_string(self.root.join("docker-peer-id"))?;
+            let source = [selected.as_str(), sibling.as_str()]
+                .into_iter()
+                .find(|id| {
+                    guard.starts_with(&format!(
+                        "actual=$(LC_ALL=C docker container inspect --format '{{{{.Id}}}}' -- {id})"
+                    )) && guard.contains(&format!("if [ \"$actual\" != '{id}' ]"))
+                });
+            let Some(id) = source else {
+                s.channel_failure(c)?;
+                return Ok(());
+            };
+            let recent = logs == format!("--tail=100 -- {id}");
+            let ranged = logs
+                == format!(
+                    "--since=2026-07-01T00:01:00Z --until=2026-07-01T00:02:59.999999999Z -- {id}"
+                );
+            if !recent && !ranged {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-compose-logs-trace"))?,
+                "{c} {id} {}",
+                if recent { "recent" } else { "ranged" }
+            )?;
+            s.channel_success(c)?;
+            if mode == "denied" || (mode == "partial" && id == sibling) {
+                s.extended_data(c, 1, b"project log access denied\n".to_vec())?;
+                s.exit_status_request(c, 1)?;
+                s.eof(c)?;
+                s.close(c)?;
+                return Ok(());
+            }
+            let gateway = id == selected;
+            let release = self.root.join("docker-compose-logs-release");
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(7), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                if gateway {
+                    let _ = handle
+                        .data(
+                            c,
+                            b"2026-07-01T00:02:00.000000001Z gateway begin\n".to_vec(),
+                        )
+                        .await;
+                    let _ = handle
+                        .extended_data(
+                            c,
+                            1,
+                            b"2026-07-01T00:02:00.000000003Z gateway error\n".to_vec(),
+                        )
+                        .await;
+                } else {
+                    let _ = handle
+                        .data(c, b"2026-07-01T00:02:00.000000002Z worker saved\n".to_vec())
+                        .await;
+                }
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(mode) = fs::read_to_string(self.root.join("docker-network-mode"))
             && let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("LC_ALL=C docker network inspect --format ")
