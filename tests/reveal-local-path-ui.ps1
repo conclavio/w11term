@@ -207,6 +207,9 @@ try {
         [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, "$summary`n")
     }
     Write-Output "Verified local reveal ($evidence). $diagnostics"
+    # Retire the selection trace before polling for the folder handoff.
+    # Replacing that file can fail while Windows still has it open for reading.
+    [IO.File]::Delete($env:W11TERM_TEST_EXPLORER_TRACE)
     # The new folder has never been opened, so an observable view proves
     # that the folder command opens the reported directory itself.
     if (Find-HintText '^(Type a hint label|Enter copy|Reveal failed)') { Press-Key 27 }
