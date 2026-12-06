@@ -2168,6 +2168,24 @@ For a reopenable SSH log comparison saved as one `.w11log` file, use `open-diagn
 
 For a Linux triage comparison bundle, use `open-diagnostic --window ID --kind triage-comparison-bundle --file PATH` or launch `w11term --open-triage-comparison PATH`. The control reply reports `comparison: true`.
 
+#### List and inspect systemd timers
+
+Use `w11term-cli ssh-health-timers --pane ID` to read the loaded schedule and installed timer files on a connected Linux pane. Add `--loaded-only` for just the schedule. The reply includes the pane, verified SSH `endpoint`, `connection_generation`, and `timers`. Each timer provides its `unit`, `listed_in_schedule`, `inspectable`, `unit_file_state`, `next`, `last`, and configured `activates` when reported by the manager. `installed_complete` is true for a complete installed listing, false if only the loaded list could be retrieved, and null when you requested just the loaded list.
+
+Run `w11term-cli ssh-health-timer --pane ID --timer UNIT` for the exact unit's runtime state, rules, settings, and configuration paths. The reply includes `calendar_rules` in selection order. Add `--calendar-rule NUMBER` for up to five upcoming matches of one rule, numbered from 1. The timer host evaluates the rule and the reply reports its `expression` and `occurrences` in `calendar_preview`. All timestamps use RFC 3339 with the Windows client's offset at each instant. A missing schedule timestamp is null.
+
+Both commands accept `--connection-generation N` to pin the authenticated connection. They use separate SSH channels and leave terminal focus and the sidebar alone.
+
+```powershell
+$reply = w11term-cli ssh-health-timers --pane 4 | ConvertFrom-Json
+if ($reply.ok) {
+    w11term-cli ssh-health-timer --pane 4 --connection-generation $reply.result.connection_generation `
+        --timer apt-daily.timer --calendar-rule 1
+}
+```
+
+Direct requests use `verb: "ssh-health-timers"`, `pane`, and optional `connection_generation` and `loaded_only`. The `ssh-health-timer` request takes `pane`, `unit`, and optional `connection_generation` and `calendar_rule`.
+
 #### List systemd service runs
 
 Run `w11term-cli ssh-health-service-runs --pane ID --service UNIT` to discover invocation IDs on a connected Linux SSH pane. Use a literal `.service` name or a specific instance such as `worker@blue.service`. An optional `--connection-generation N` pins the query to the authenticated connection returned by `wait-ssh-connected`. The query uses a separate SSH channel and leaves the terminal and sidebar alone.

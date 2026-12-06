@@ -147,7 +147,7 @@ function Read-NativeDocumentText([System.Windows.Automation.AutomationElement]$E
 function Wait-Until([string]$Description, [scriptblock]$Probe, [int]$TimeoutSeconds = 15) {
     $until = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     do {
-        if ($app.HasExited) { throw "w11term exited while waiting for $Description" }
+        if ($app.HasExited) { throw "w11term exited with code $($app.ExitCode) while waiting for $Description" }
         $answer = & $Probe
         if ($answer) { return $answer }
         Start-Sleep -Milliseconds 80

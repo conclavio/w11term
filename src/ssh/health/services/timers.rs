@@ -1,26 +1,97 @@
-use super::{QUERY_DEADLINE, ServiceUnit, Target, triage, unit_name_syntax};
+use super::{
+    ChangeOutcome, ControlAction, QUERY_DEADLINE, ServiceUnit, Target, triage, unit_name_syntax,
+};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::{
+    collections::{BTreeMap, HashSet},
+    future::Future,
+};
 use tokio::sync::oneshot;
 
+mod calendar;
 mod details;
 pub use details::SystemdTimerDetails;
 
 const PROBE: &str = include_str!("../../health-systemd-timers.sh");
+const CONTROL_PROBE: &str = include_str!("../../health-systemd-timer-control.sh");
 const MAX_OUTPUT: usize = 512 * 1024;
 const MAX_TIMERS: usize = 4096;
 const MAX_ACTIVATIONS: usize = 64;
+const INSTALLED_MARKER: &str = "\n--w11term-installed-timers--\n";
+const INSTALLED_END: &str = "\n--w11term-installed-timers-end--\n";
+const INSTALLED_UNAVAILABLE: &str = "\n--w11term-installed-timers-unavailable--\n";
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TimerUnit(String);
+
+impl TimerUnit {
+    pub fn parse_instance(name: &str) -> Result<Self> {
+        validate_timer_name(name)?;
+        ensure!(
+            !name.ends_with("@.timer"),
+            "Select a specific systemd timer instance"
+        );
+        Ok(Self(name.to_owned()))
+    }
+
+    pub fn name(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TimerControlTarget {
+    unit: TimerUnit,
+    activates: Vec<String>,
+}
+
+impl TimerControlTarget {
+    pub fn name(&self) -> &str {
+        self.unit.name()
+    }
+
+    pub fn activates(&self) -> &[String] {
+        &self.activates
+    }
+
+    fn command(&self, action: ControlAction) -> String {
+        format!(
+            "/bin/sh -c {} w11term-health-systemd-timer-control {} {} {}",
+            triage::quote(CONTROL_PROBE),
+            triage::quote(self.name()),
+            action.verb(),
+            triage::quote(&self.activates.join("\n")),
+        )
+    }
+}
 
 pub struct SystemdTimer {
     pub name: String,
+    pub listed_by_manager: bool,
+    pub installed: Option<String>,
     pub next: Option<DateTime<Utc>>,
     pub last: Option<DateTime<Utc>>,
     pub activates: Vec<TimerActivation>,
 }
 
 impl SystemdTimer {
+    fn outside_schedule(name: String) -> Self {
+        Self {
+            name,
+            listed_by_manager: false,
+            installed: None,
+            next: None,
+            last: None,
+            activates: Vec::new(),
+        }
+    }
+
+    pub fn can_inspect(&self) -> bool {
+        !self.name.ends_with("@.timer") && self.installed.as_deref() != Some("alias")
+    }
+
     pub fn activates_service(&self, service: &ServiceUnit) -> bool {
         self.activates
             .iter()
@@ -33,23 +104,117 @@ pub struct TimerActivation {
     pub service: Option<ServiceUnit>,
 }
 
+pub struct SystemdTimerList {
+    pub rows: Vec<SystemdTimer>,
+    pub installed_complete: bool,
+}
+
 impl Target {
+    pub fn change_timer_blocking(
+        self,
+        timer: &TimerControlTarget,
+        action: ControlAction,
+    ) -> ChangeOutcome {
+        self.change_blocking(timer.command(action))
+    }
+
     pub fn systemd_timers_blocking(
         self,
+        include_installed: bool,
         cancel: oneshot::Receiver<()>,
-    ) -> Result<Vec<SystemdTimer>> {
-        let output = self.read_blocking(
-            "SSH systemd timers",
-            format!(
-                "/bin/sh -c {} w11term-health-systemd-timers",
-                triage::quote(PROBE)
-            ),
-            QUERY_DEADLINE,
-            MAX_OUTPUT,
-            cancel,
-        )?;
-        parse(&output)
+    ) -> Result<SystemdTimerList> {
+        inspector_query(self.systemd_timers(include_installed), cancel)
     }
+
+    pub(crate) async fn systemd_timers(&self, include_installed: bool) -> Result<SystemdTimerList> {
+        let mode = if include_installed { " installed" } else { "" };
+        let output = self
+            .read_on_connection(
+                "SSH systemd timers",
+                format!(
+                    "/bin/sh -c {} w11term-health-systemd-timers{mode}",
+                    triage::quote(PROBE)
+                ),
+                QUERY_DEADLINE,
+                MAX_OUTPUT,
+                false,
+            )
+            .await?;
+        if include_installed {
+            parse_inventory(&output)
+        } else {
+            Ok(SystemdTimerList {
+                rows: parse(&output)?,
+                installed_complete: false,
+            })
+        }
+    }
+}
+
+fn inspector_query<T>(
+    query: impl Future<Output = Result<T>>,
+    mut cancel: oneshot::Receiver<()>,
+) -> Result<T> {
+    crate::ssh::NETWORK.block_on(async {
+        tokio::select! {
+            biased;
+            _ = &mut cancel => anyhow::bail!("SSH systemd timer query was canceled"),
+            response = query => response,
+        }
+    })
+}
+
+fn parse_inventory(output: &[u8]) -> Result<SystemdTimerList> {
+    let text = std::str::from_utf8(output).context("Systemd timer inventory is not UTF-8")?;
+    let (schedule, files) = text
+        .split_once(INSTALLED_MARKER)
+        .context("Missing the installed timer inventory")?;
+    let mut rows = parse(schedule.as_bytes())?;
+    if files.ends_with(INSTALLED_UNAVAILABLE) {
+        return Ok(SystemdTimerList {
+            rows,
+            installed_complete: false,
+        });
+    }
+    let files = files
+        .strip_suffix(INSTALLED_END)
+        .context("Incomplete installed timer inventory")?;
+    let mut installed = BTreeMap::new();
+    for line in files.lines().filter(|line| !line.trim().is_empty()) {
+        let mut fields = line.split_ascii_whitespace();
+        let (Some(name), Some(state)) = (fields.next(), fields.next()) else {
+            anyhow::bail!("Malformed installed timer row");
+        };
+        validate_timer_name(name)?;
+        ensure!(
+            fields.count() <= 1
+                && state.len() <= 32
+                && state
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte == b'-'),
+            "Invalid installed timer state"
+        );
+        ensure!(
+            installed.insert(name, state).is_none(),
+            "Duplicate installed timer file"
+        );
+        ensure!(installed.len() <= MAX_TIMERS, "Too many installed timers");
+    }
+    for timer in &mut rows {
+        timer.installed = installed.remove(timer.name.as_str()).map(str::to_owned);
+    }
+    ensure!(
+        rows.len() + installed.len() <= MAX_TIMERS,
+        "Too many systemd timers"
+    );
+    rows.extend(installed.into_iter().map(|(name, state)| SystemdTimer {
+        installed: Some(state.to_owned()),
+        ..SystemdTimer::outside_schedule(name.to_owned())
+    }));
+    Ok(SystemdTimerList {
+        rows,
+        installed_complete: true,
+    })
 }
 
 #[derive(Deserialize)]
@@ -79,6 +244,8 @@ fn parse(output: &[u8]) -> Result<Vec<SystemdTimer>> {
         ensure!(seen.insert(row.unit.clone()), "Duplicate systemd timer");
         timers.push(SystemdTimer {
             name: row.unit,
+            listed_by_manager: true,
+            installed: None,
             next: timestamp(row.next)?,
             last: timestamp(row.last)?,
             activates: activations(row.activates)?,
@@ -140,6 +307,75 @@ fn activations(value: Option<Activations>) -> Result<Vec<TimerActivation>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timer_actions_pin_the_exact_unit_and_reviewed_activations() -> Result<()> {
+        let timer = TimerControlTarget {
+            unit: TimerUnit::parse_instance(r"worker@mount\x2dapp.timer")?,
+            activates: vec!["cache.service".into(), "other.target".into()],
+        };
+        for action in ControlAction::ALL {
+            let command = timer.command(action);
+            assert!(command.starts_with("/bin/sh -c '# w11term-health-systemd-timer-control-v1"));
+            assert!(command.ends_with(&format!(
+                " w11term-health-systemd-timer-control 'worker@mount\\x2dapp.timer' {} 'cache.service\nother.target'",
+                action.verb(),
+            )));
+        }
+        assert!(TimerUnit::parse_instance("worker*.timer").is_err());
+        assert!(TimerUnit::parse_instance("worker@.timer").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn joins_installed_enablement_to_the_schedule_and_keeps_unloaded_files() -> Result<()> {
+        let schedule =
+            r#"[{"unit":"loaded.timer","next":1782864300000000,"activates":["cache.service"]}]"#;
+        let files = concat!(
+            "z-disabled.timer disabled enabled\n",
+            "loaded.timer disabled enabled\n",
+            "only-alias.timer alias -\n",
+            "worker@.timer disabled enabled\n",
+        );
+        let output = format!("{schedule}{INSTALLED_MARKER}{files}{INSTALLED_END}");
+        let result = parse_inventory(output.as_bytes())?;
+        assert!(result.installed_complete);
+        assert_eq!(
+            result
+                .rows
+                .iter()
+                .map(|row| row.name.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "loaded.timer",
+                "only-alias.timer",
+                "worker@.timer",
+                "z-disabled.timer"
+            ]
+        );
+        let loaded = &result.rows[0];
+        assert!(loaded.listed_by_manager && loaded.next.is_some());
+        assert_eq!(loaded.installed.as_deref(), Some("disabled"));
+        assert!(!result.rows[1].can_inspect() && !result.rows[2].can_inspect());
+        let disabled = &result.rows[3];
+        assert!(!disabled.listed_by_manager && disabled.can_inspect());
+        assert!(
+            disabled.next.is_none() && disabled.last.is_none() && disabled.activates.is_empty()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn explicitly_reports_an_unavailable_installed_list_without_using_partial_rows() -> Result<()> {
+        let partial = format!("[]{INSTALLED_MARKER}inactive.timer disabled enabled");
+        assert!(parse_inventory(partial.as_bytes()).is_err());
+        let result = parse_inventory(format!("{partial}{INSTALLED_UNAVAILABLE}").as_bytes())?;
+        assert!(!result.installed_complete);
+        assert!(result.rows.is_empty());
+        let duplicate = format!("{partial}\ninactive.timer enabled -{INSTALLED_END}");
+        assert!(parse_inventory(duplicate.as_bytes()).is_err());
+        Ok(())
+    }
 
     #[test]
     fn reads_calendar_and_elapsed_timer_dates_and_sorts_unscheduled_last() -> Result<()> {
