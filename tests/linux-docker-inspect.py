@@ -188,6 +188,31 @@ def check_disk_usage():
         assert row["Size"] and row["Reclaimable"], row
 
 
+def check_container_disk_usage(directory, tag):
+    template = Path(__file__).resolve().parents[1] / "src/ssh/health/docker/container_disk_usage.gotmpl"
+    projection = "".join(line.strip() for line in template.read_text().splitlines())
+    payload = Path(directory) / "layer-payload"
+    payload.write_bytes(b"fixture writable layer\n" * 16384)
+    with ExitStack() as cleanup:
+        running = docker("container", "create", tag, "/fixture")
+        cleanup.callback(docker, "container", "rm", "--force", running)
+        stopped = docker("container", "create", tag, "/fixture")
+        cleanup.callback(docker, "container", "rm", "--force", stopped)
+        docker("container", "start", running, stopped)
+        docker("container", "stop", "--timeout=0", stopped)
+        docker("cp", str(payload), f"{stopped}:/layer-payload")
+        output = docker("system", "df", "--verbose", "--format", projection)
+        header, *lines = output.splitlines()
+        assert header == "w11term-docker-container-disk-v1", output
+        rows = {row["id"]: row for row in map(json.loads, lines)}
+        assert rows[running]["state"] == "running", rows[running]
+        written = rows[stopped]
+        assert written["state"] == "exited" and written["status"].startswith("Exited"), written
+        assert written["size"].endswith("kB") and "virtual" not in written["size"], written
+        assert abs(float(written["size"][:-2]) * 1000 - payload.stat().st_size) < 5000, written
+        assert set(written) == {"id", "name", "image", "state", "status", "size"}, written
+
+
 def check_image_consumers(tag, container):
     templates = Path(__file__).resolve().parents[1] / "src/ssh/health/docker"
 
@@ -385,6 +410,7 @@ def main():
                 assert details["ports"] is None or isinstance(details["ports"], dict), details
                 assert secret not in output and "W11TERM_INSPECT_SECRET" not in output
                 check_disk_usage()
+                check_container_disk_usage(directory, tag)
                 check_image_consumers(tag, container)
                 check_compose_inventory(directory, tag, container)
                 check_usage(container)

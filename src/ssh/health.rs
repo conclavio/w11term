@@ -24,12 +24,13 @@ pub use change::{ChangeOutcome, ControlAction, ControlAction as ServiceAction};
 pub use disk::{RemotePath, Usage as DiskUsage};
 pub use docker::{
     COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, CONTAINER_LOG_LINES, ComposeLogFailure,
-    ComposeLogSnapshot, ComposeLogSource, Container, ContainerDetails, ContainerEvent,
-    ContainerEventsWindow, ContainerHealthCheck, ContainerHealthChecks, ContainerId,
-    ContainerProcess, ContainerProcesses, ContainerRestartChange, ContainerRestartPolicy,
-    ContainerUsage, DockerDiskUsage, DockerImageConsumers, DockerImageDetails, DockerImageId,
-    DockerNetworkDetails, DockerNetworkEndpoint, DockerNetworkId, DockerVolumeDetails,
-    DockerVolumeName, DockerVolumeTarget,
+    ComposeLogSnapshot, ComposeLogSource, Container, ContainerDetails, ContainerDiskRow,
+    ContainerEvent, ContainerEventsWindow, ContainerHealthCheck, ContainerHealthChecks,
+    ContainerId, ContainerProcess, ContainerProcesses, ContainerRestartChange,
+    ContainerRestartPolicy, ContainerUsage, DockerContainerDiskUsage, DockerDiskUsage,
+    DockerImageConsumers, DockerImageDetails, DockerImageId, DockerNetworkDetails,
+    DockerNetworkEndpoint, DockerNetworkId, DockerVolumeDetails, DockerVolumeName,
+    DockerVolumeTarget,
 };
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};
 pub use journal_boots::{JournalBoot, JournalBootId};

@@ -8501,6 +8501,18 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-volume-trace"), []).unwrap();
     fs::write(root.join("docker-disk-usage-mode"), "hold").unwrap();
     fs::write(root.join("docker-disk-usage-trace"), []).unwrap();
+    fs::write(root.join("docker-container-disk-mode"), "hold").unwrap();
+    fs::write(root.join("docker-container-disk-trace"), []).unwrap();
+    let layer_rows = [
+        json!({"id":selected,"name":"web","image":"nginx:latest","state":"restarting","status":"Restarting (1)","size":"900MB"}),
+        json!({"id":sibling,"name":"web-shadow","image":"alpine:latest","state":"exited","status":"Exited (0)","size":"1.25GB"}),
+        json!({"id":"c".repeat(64),"name":"plain","image":"alpine:latest","state":"running","status":"Up 2 minutes","size":"-1 B"}),
+    ].map(|row| row.to_string()).join("\n");
+    fs::write(
+        root.join("docker-container-disk"),
+        format!("w11term-docker-container-disk-v1\n{layer_rows}\n"),
+    )
+    .unwrap();
     fs::write(root.join("docker-disk-usage"), [
         json!({"Type":"Images","TotalCount":"12","Active":"3","Size":"9.1GB","Reclaimable":"6.2GB (68%)"}),
         json!({"Type":"Containers","TotalCount":"4","Active":"1","Size":"150MB","Reclaimable":"140MB (93%)"}),
@@ -8657,6 +8669,16 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         })
         .collect();
     assert_eq!(disk_calls, ["hold", "incomplete", "cancel"]);
+    let layer_trace = fs::read_to_string(root.join("docker-container-disk-trace")).unwrap();
+    let layer_calls: Vec<_> = layer_trace
+        .lines()
+        .map(|line| {
+            let (channel, mode) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            mode
+        })
+        .collect();
+    assert_eq!(layer_calls, ["hold", "invalid"]);
     let health_trace = fs::read_to_string(root.join("docker-health-trace")).unwrap();
     assert_eq!(health_trace.lines().count(), 4);
     for entry in health_trace.lines() {
@@ -8735,7 +8757,7 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         ]
     );
     let peer = fs::read_to_string(root.join("docker-peer-trace")).unwrap();
-    assert_eq!(peer.lines().count(), 3);
+    assert_eq!(peer.lines().count(), 4);
     for line in peer.lines() {
         let (channel, command) = line.split_once(' ').unwrap();
         assert_ne!(channel, shell);

@@ -125,6 +125,43 @@ try {
             ($labels -like "*12 total${dot}3 active*9.1GB used${dot}6.2GB (68%) reclaimable") -and
             ($labels -like "Sampled${dot}* $([DateTimeOffset]::Now.ToString('zzz'))")
     }
+    $layerTrace = Join-Path $fixture 'docker-container-disk-trace'
+    $layerMode = Join-Path $fixture 'docker-container-disk-mode'
+    if (Read-LiveLogTrace $layerTrace) { throw 'The Docker summary fetched writable layers before they were opened' }
+    Click-Docker 'Container writable layers'
+    $null = Wait-Until 'container writable layers start on demand' {
+        (Find-Element "Reading container writable layers$([char]0x2026)") -and (Read-LiveLogTrace $layerTrace)
+    }
+    Assert-LiveShell 'shell-during-container-disk-usage/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-container-disk-release'), '')
+    $null = Wait-Until 'the stopped container with the largest layer ranks first' {
+        $labels = @(Get-NativeTextLabels)
+        $largest = [Array]::IndexOf($labels, 'web-shadow')
+        $middle = [Array]::IndexOf($labels, 'web')
+        $unknown = [Array]::IndexOf($labels, 'plain')
+        $largest -ge 0 -and $middle -gt $largest -and $unknown -gt $middle -and
+            ($labels -like "Writable layer${dot}1.25GB*Exited (0)${dot}alpine:latest") -and
+            ($labels -like "Writable layer${dot}Unavailable*")
+    }
+    $layerFilter = Wait-Until 'the container disk usage filter is available' { Find-Element 'Filter container disk usage' }
+    $layerFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('exited alpine')
+    $null = Wait-Until 'filtering by state and image keeps the stopped container' {
+        (Find-Element "1 of 3 containers${dot}Largest writable layers first") -and (Find-Element 'Inspect container web-shadow' $button)
+    }
+    Click-Docker 'Inspect container web-shadow'
+    $null = Wait-Until 'disk usage opens the stopped container by its full ID' { Find-Element 'canonical-peer' }
+    Click-Docker 'Back to container disk usage'
+    $null = Wait-Until 'returning from inspection keeps the writable layer filter' {
+        Find-Element "1 of 3 containers${dot}Largest writable layers first"
+    }
+    [IO.File]::WriteAllText($layerMode, 'invalid')
+    Click-Docker 'Refresh container disk usage'
+    $null = Wait-Until 'a failed refresh keeps the filtered writable layer rows' {
+        ((Get-NativeTextLabels) -like "Previous result${dot}*container disk usage list") -and
+            (Find-Element "1 of 3 containers${dot}Largest writable layers first")
+    }
+    Click-Docker 'Back to Docker disk usage'
+    $null = Wait-Until 'going back restores the Docker disk usage summary' { Find-Element 'Build Cache' }
     [IO.File]::WriteAllText($diskMode, 'incomplete')
     Click-Docker 'Refresh Docker disk usage'
     $null = Wait-Until 'an incomplete summary preserves the last reading' {

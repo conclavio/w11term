@@ -2,16 +2,16 @@ use super::*;
 use std::num::NonZeroU32;
 use w11term::ssh::health::{
     COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, CONTAINER_LOG_LINES, ComposeLogFailure,
-    ComposeLogSource, Container, ContainerDetails, ContainerEvent, ContainerEventsWindow,
-    ContainerHealthCheck, ContainerHealthChecks, ContainerId, ContainerProcess, ContainerProcesses,
-    ContainerRestartChange, ContainerRestartPolicy, ContainerUsage, DockerDiskUsage,
-    DockerImageConsumers, DockerImageDetails, DockerImageId, DockerNetworkDetails, DockerNetworkId,
-    DockerVolumeDetails, DockerVolumeName, DockerVolumeTarget, HostJournal, InvocationId,
-    JOURNAL_LINES, Journal, JournalBoot, JournalBootId, JournalFilter, JournalServices,
-    JournalSeverity, LogFollow, LogFollowState, LogRange, ProcessDetails, Service,
-    ServiceDependency, ServiceDetails, ServiceEnablement, ServiceMainProcess, ServiceRunList,
-    ServiceUnit, SystemdTimer, SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget,
-    TimerUnit,
+    ComposeLogSource, Container, ContainerDetails, ContainerDiskRow, ContainerEvent,
+    ContainerEventsWindow, ContainerHealthCheck, ContainerHealthChecks, ContainerId,
+    ContainerProcess, ContainerProcesses, ContainerRestartChange, ContainerRestartPolicy,
+    ContainerUsage, DockerContainerDiskUsage, DockerDiskUsage, DockerImageConsumers,
+    DockerImageDetails, DockerImageId, DockerNetworkDetails, DockerNetworkId, DockerVolumeDetails,
+    DockerVolumeName, DockerVolumeTarget, HostJournal, InvocationId, JOURNAL_LINES, Journal,
+    JournalBoot, JournalBootId, JournalFilter, JournalServices, JournalSeverity, LogFollow,
+    LogFollowState, LogRange, ProcessDetails, Service, ServiceDependency, ServiceDetails,
+    ServiceEnablement, ServiceMainProcess, ServiceRunList, ServiceUnit, SystemdTimer,
+    SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget, TimerUnit,
 };
 
 mod boots;
@@ -284,6 +284,7 @@ pub enum Action {
     Page(usize),
     ComposeProjects(Arc<()>, compose_projects::Action),
     OpenDockerDiskUsage(Arc<()>),
+    DockerDiskUsage(Arc<()>, docker_disk_usage::Edit),
     OpenComposeLogs(Arc<()>, String),
     Log(Arc<()>, InventoryTarget),
     Inspect(Arc<()>, InventoryTarget),
@@ -346,6 +347,7 @@ pub enum Data {
     TimerDetails(Box<SystemdTimerDetails>),
     CalendarOccurrences(Vec<chrono::DateTime<chrono::Utc>>),
     DockerDiskUsage(DockerDiskUsage),
+    DockerContainerDiskUsage(DockerContainerDiskUsage),
     ProcessService(ServiceUnit),
     Details(inspection::Details),
     MainProcess(Box<ProcessDetails>),
@@ -397,6 +399,7 @@ struct Pending {
 enum Request {
     Inventory(Kind),
     DockerDiskUsage,
+    DockerContainerDiskUsage,
     JournalServices(LogRange, Option<JournalBootId>),
     Log(LogSource, Option<LogRange>),
     JournalBoots,
@@ -437,6 +440,9 @@ impl Request {
             Self::DockerDiskUsage => target
                 .docker_disk_usage_blocking(canceled)
                 .map(Data::DockerDiskUsage),
+            Self::DockerContainerDiskUsage => target
+                .docker_container_disk_usage_blocking(canceled)
+                .map(Data::DockerContainerDiskUsage),
             Self::JournalServices(range, boot) => target
                 .journal_services_blocking(range, boot, canceled)
                 .map(Data::JournalServices),
@@ -822,7 +828,7 @@ impl Browser {
             return timers.next_request();
         }
         if let Some(disk_usage) = &mut self.docker_disk_usage {
-            return std::mem::take(&mut disk_usage.requested).then_some(Request::DockerDiskUsage);
+            return disk_usage.next_request();
         }
         if !self.started || self.refresh_state {
             let request = if !self.started
@@ -967,8 +973,12 @@ impl Browser {
             }
         } else if let Some(scope) = self.host_journal() {
             scope.label()
-        } else if self.docker_disk_usage.is_some() {
-            docker_disk_usage::TITLE
+        } else if let Some(disk_usage) = &self.docker_disk_usage {
+            if disk_usage.showing_containers() {
+                docker_disk_usage::CONTAINERS_TITLE
+            } else {
+                docker_disk_usage::TITLE
+            }
         } else if self.is_process_service() {
             "Process service"
         } else if self.listing() && self.shows_compose_index() {
@@ -992,8 +1002,12 @@ impl Browser {
             } else {
                 "Refresh systemd timers"
             }
-        } else if self.docker_disk_usage.is_some() {
-            "Refresh Docker disk usage"
+        } else if let Some(disk_usage) = &self.docker_disk_usage {
+            if disk_usage.showing_containers() {
+                "Refresh container disk usage"
+            } else {
+                "Refresh Docker disk usage"
+            }
         } else if self.listing() {
             if self.lists_journal_services() {
                 "Refresh services in interval"
@@ -1051,6 +1065,8 @@ impl Browser {
             inspection.has_search_field(app)
         } else if let Some(timers) = &self.timers {
             !timers.showing_details()
+        } else if let Some(disk_usage) = &self.docker_disk_usage {
+            disk_usage.has_filter()
         } else {
             self.listing() || self.log.as_ref().is_some_and(log::Document::can_search)
         }
@@ -1307,6 +1323,8 @@ impl Browser {
                 label.into()
             } else if !self.inspection_path.is_empty() {
                 "Back to dependencies".into()
+            } else if self.docker_disk_usage.is_some() {
+                "Back to container disk usage".into()
             } else if self.listing() {
                 if self.compose_project().is_some() {
                     "Back to project containers".into()
@@ -1325,6 +1343,12 @@ impl Browser {
             } else {
                 timers.back_label().into()
             }
+        } else if self
+            .docker_disk_usage
+            .as_ref()
+            .is_some_and(docker_disk_usage::Panel::showing_containers)
+        {
+            "Back to Docker disk usage".into()
         } else if self.docker_disk_usage.is_some() || (self.listing() && self.shows_compose_index())
         {
             "Back to containers".into()
@@ -1378,7 +1402,7 @@ impl Browser {
             return body;
         }
         if let Some(disk_usage) = &self.docker_disk_usage {
-            body.extend(disk_usage.fields(self.pending()));
+            body.extend(disk_usage.fields(self.pending(), ctx));
             return body;
         }
         if let Some((pid, _)) = self.process {
@@ -1512,6 +1536,7 @@ impl Browser {
                 Request::Log(..) => Some(log_labels.loading),
                 Request::JournalBoots
                 | Request::DockerDiskUsage
+                | Request::DockerContainerDiskUsage
                 | Request::Timers { .. }
                 | Request::InspectTimer(_)
                 | Request::CalendarOccurrences(_) => None,
@@ -2180,10 +2205,12 @@ impl TerminalApp {
             Action::Back if browser.return_browser.is_some() => {
                 self.health.inventory = browser.return_browser.take().map(|browser| *browser);
             }
-            Action::Back if browser.docker_disk_usage.is_some() => {
-                browser.docker_disk_usage = None;
+            Action::Back if let Some(disk_usage) = &mut browser.docker_disk_usage => {
+                if !disk_usage.close_containers() {
+                    browser.docker_disk_usage = None;
+                    browser.visit = Arc::new(());
+                }
                 browser.pending = None;
-                browser.visit = Arc::new(());
             }
             Action::Back if !browser.listing() && !browser.direct => {
                 browser.pending = None;
@@ -2219,7 +2246,7 @@ impl TerminalApp {
                     return;
                 }
                 if let Some(disk_usage) = &mut browser.docker_disk_usage {
-                    disk_usage.requested = true;
+                    disk_usage.refresh();
                     return;
                 }
                 if let Some(log) = browser.log.as_mut() {
@@ -2261,6 +2288,17 @@ impl TerminalApp {
             {
                 browser.docker_disk_usage = Some(docker_disk_usage::Panel::new());
                 browser.visit = Arc::new(());
+            }
+            Action::DockerDiskUsage(visit, edit)
+                if browser.inspection.is_none()
+                    && let Some(disk_usage) = &mut browser.docker_disk_usage =>
+            {
+                if let Some((id, name)) = disk_usage.edit(&visit, edit, browser.pending.is_some()) {
+                    browser.inspection = Some(inspection::Inspection::new(
+                        InventoryTarget::Container(id),
+                        name,
+                    ));
+                }
             }
             Action::OpenComposeLogs(visit, project)
                 if Arc::ptr_eq(&visit, &browser.visit)
@@ -2546,6 +2584,7 @@ impl TerminalApp {
                         | Data::TimerDetails(_)
                         | Data::CalendarOccurrences(_)
                         | Data::DockerDiskUsage(_)
+                        | Data::DockerContainerDiskUsage(_)
                         | Data::Details(_)
                         | Data::ContainerUsage(_)
                         | Data::ContainerHealthChecks(_)
@@ -2779,7 +2818,7 @@ impl TerminalApp {
                 } else if let Some(timers) = &mut browser.timers {
                     timers.finish(&request, Err(error.to_string()));
                 } else if let Some(disk_usage) = &mut browser.docker_disk_usage {
-                    disk_usage.error = Some(error.to_string());
+                    disk_usage.finish(Err(error.to_string()));
                 } else if loading_boots {
                     browser.boots.error = Some(error.to_string());
                 } else {
@@ -2799,7 +2838,7 @@ impl TerminalApp {
         if let Some(timers) = &mut browser.timers {
             timers.clear_error();
         } else if let Some(disk_usage) = &mut browser.docker_disk_usage {
-            disk_usage.error = None;
+            disk_usage.clear_error();
         } else if loading_boots {
             browser.boots.error = None;
         } else {

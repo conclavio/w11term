@@ -1542,6 +1542,54 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("docker-container-disk-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && let Some(format) =
+                command.strip_prefix("LC_ALL=C docker system df --verbose --format '")
+            && format.strip_suffix('\'').is_some_and(|format| {
+                format
+                    == include_str!("../src/ssh/health/docker/container_disk_usage.gotmpl")
+                        .lines()
+                        .map(str::trim)
+                        .collect::<String>()
+                    && !format.contains(".Command")
+                    && !format.contains(".Labels")
+            })
+        {
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-container-disk-trace"))?,
+                "{c} {mode}"
+            )?;
+            let bytes = if mode == "invalid" {
+                b"invalid Docker response\n".to_vec()
+            } else {
+                fs::read(self.root.join("docker-container-disk"))?
+            };
+            let release = self.root.join("docker-container-disk-release");
+            s.channel_success(c)?;
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(10), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, bytes).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(mode) = fs::read_to_string(self.root.join("docker-disk-usage-mode"))
             && command == b"LC_ALL=C docker system df --format '{{json .}}'"
         {
