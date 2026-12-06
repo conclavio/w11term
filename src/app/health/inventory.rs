@@ -5,7 +5,7 @@ use w11term::ssh::health::{
     InvocationId, JOURNAL_LINES, Journal, JournalBoot, JournalBootId, JournalFilter,
     JournalServices, JournalSeverity, LogFollow, LogRange, ProcessDetails, Service,
     ServiceDependency, ServiceDetails, ServiceMainProcess, ServiceRunList, ServiceUnit,
-    SystemdTimer, SystemdTimerDetails, Target,
+    SystemdTimer, SystemdTimerDetails, SystemdTimerList, Target, TimerUnit,
 };
 
 mod boots;
@@ -63,6 +63,14 @@ const KERNEL_LOG_LABELS: LogLabels = LogLabels {
     refresh: "Refresh kernel journal",
     loading: "Reading kernel journal…",
     empty: "No kernel journal entries available to this SSH account",
+    lines: JOURNAL_LINES,
+};
+
+const TIMER_LOG_LABELS: LogLabels = LogLabels {
+    name: "Timer journal",
+    refresh: "Refresh timer journal",
+    loading: "Reading timer journal…",
+    empty: "No journal entries available for this timer",
     lines: JOURNAL_LINES,
 };
 
@@ -151,6 +159,7 @@ impl InventoryTarget {
 enum LogSource {
     Host(HostJournal, JournalFilter),
     Target(InventoryTarget, JournalFilter),
+    Timer(TimerUnit, JournalFilter),
     Invocation(ServiceUnit, InvocationId, JournalFilter),
 }
 
@@ -159,6 +168,7 @@ impl LogSource {
         match self {
             Self::Host(_, filter)
             | Self::Target(InventoryTarget::Service(_), filter)
+            | Self::Timer(_, filter)
             | Self::Invocation(_, _, filter) => Some(filter),
             Self::Target(InventoryTarget::Container(_), _) => None,
         }
@@ -167,6 +177,7 @@ impl LogSource {
     fn follow(&self, target: Target) -> anyhow::Result<LogFollow> {
         match self {
             Self::Host(scope, filter) => target.follow_journal(scope.journal(filter)),
+            Self::Timer(unit, filter) => target.follow_journal(Journal::Timer(unit, filter)),
             Self::Invocation(unit, id, filter) => {
                 target.follow_journal(Journal::Invocation(unit, id, filter))
             }
@@ -190,6 +201,11 @@ impl LogSource {
                 Self::Host(scope, filter) => {
                     target.journal_range_blocking(scope.journal(&filter), range, &mut cancel)
                 }
+                Self::Timer(unit, filter) => target.journal_range_blocking(
+                    Journal::Timer(&unit, &filter),
+                    range,
+                    &mut cancel,
+                ),
                 Self::Invocation(unit, id, filter) => target.journal_range_blocking(
                     Journal::Invocation(&unit, &id, &filter),
                     range,
@@ -206,6 +222,9 @@ impl LogSource {
             let text = match self {
                 Self::Host(scope, filter) => {
                     target.journal_blocking(scope.journal(&filter), cancel)
+                }
+                Self::Timer(unit, filter) => {
+                    target.journal_blocking(Journal::Timer(&unit, &filter), cancel)
                 }
                 Self::Invocation(unit, id, filter) => {
                     target.journal_blocking(Journal::Invocation(&unit, &id, &filter), cancel)
@@ -244,6 +263,7 @@ pub enum Action {
     HostJournal(Arc<()>, HostJournal),
     OpenTimers(Arc<()>),
     OpenServiceTimers(Arc<()>),
+    OpenTimerUnitJournal(Arc<()>),
     TimerList(Arc<()>, timers::Action),
     OpenTimerJournal {
         visit: Arc<()>,
@@ -264,7 +284,7 @@ pub enum Data {
     JournalServices(JournalServices),
     Log(log::Snapshot, Option<LogRange>, JournalFilter),
     JournalBoots(Vec<JournalBoot>),
-    Timers(Vec<SystemdTimer>),
+    Timers(SystemdTimerList),
     TimerDetails(Box<SystemdTimerDetails>),
     ProcessService(ServiceUnit),
     Details(inspection::Details),
@@ -309,7 +329,7 @@ enum Request {
     JournalServices(LogRange, Option<JournalBootId>),
     Log(LogSource, Option<LogRange>),
     JournalBoots,
-    Timers,
+    Timers { include_installed: bool },
     InspectTimer(String),
     ProcessService(NonZeroU32, u64),
     Inspect(InventoryTarget),
@@ -341,7 +361,9 @@ impl Request {
             Self::JournalBoots => target
                 .journal_boots_blocking(canceled)
                 .map(Data::JournalBoots),
-            Self::Timers => target.systemd_timers_blocking(canceled).map(Data::Timers),
+            Self::Timers { include_installed } => target
+                .systemd_timers_blocking(include_installed, canceled)
+                .map(Data::Timers),
             Self::InspectTimer(name) => target
                 .systemd_timer_details_blocking(&name, canceled)
                 .map(|details| Data::TimerDetails(Box::new(details))),
@@ -626,6 +648,7 @@ impl Browser {
         let Some((
             LogSource::Host(_, current)
             | LogSource::Target(InventoryTarget::Service(_), current)
+            | LogSource::Timer(_, current)
             | LogSource::Invocation(_, _, current),
             _,
         )) = &mut self.selected
@@ -713,8 +736,11 @@ impl Browser {
     }
 
     pub(super) fn title(&self) -> &'static str {
-        if self.invocation_journal() {
-            INVOCATION_LOG_LABELS.name
+        if matches!(
+            self.selected,
+            Some((LogSource::Invocation(..) | LogSource::Timer(..), _))
+        ) {
+            self.log_labels().name
         } else if let Some(inspection) = &self.inspection {
             inspection.title()
         } else if let Some(timers) = &self.timers {
@@ -771,14 +797,12 @@ impl Browser {
     }
 
     fn log_labels(&self) -> &LogLabels {
-        if self.invocation_journal() {
-            &INVOCATION_LOG_LABELS
-        } else {
-            match self.host_journal() {
-                Some(HostJournal::System) => &SYSTEM_LOG_LABELS,
-                Some(HostJournal::Kernel) => &KERNEL_LOG_LABELS,
-                None => &self.kind.labels().log,
-            }
+        match &self.selected {
+            Some((LogSource::Invocation(..), _)) => &INVOCATION_LOG_LABELS,
+            Some((LogSource::Timer(..), _)) => &TIMER_LOG_LABELS,
+            Some((LogSource::Host(HostJournal::System, _), _)) => &SYSTEM_LOG_LABELS,
+            Some((LogSource::Host(HostJournal::Kernel, _), _)) => &KERNEL_LOG_LABELS,
+            _ => &self.kind.labels().log,
         }
     }
 
@@ -1016,7 +1040,7 @@ impl Browser {
                 }
             }
             match source {
-                LogSource::Host(..) => {}
+                LogSource::Host(..) | LogSource::Timer(..) => {}
                 LogSource::Target(target, _) => {
                     self.selected_target_view(&mut body, target, change_allowed, ctx);
                     if target.available()
@@ -1080,7 +1104,7 @@ impl Browser {
                 Request::Inventory(_) => Some(labels.loading_list),
                 Request::JournalServices(..) => Some("Finding services in the journal…"),
                 Request::Log(..) => Some(log_labels.loading),
-                Request::JournalBoots | Request::Timers | Request::InspectTimer(_) => None,
+                Request::JournalBoots | Request::Timers { .. } | Request::InspectTimer(_) => None,
                 Request::ProcessService(..) => Some("Finding the systemd service…"),
                 Request::Inspect(_)
                 | Request::ContainerUsage(_)
@@ -1442,6 +1466,9 @@ impl TerminalApp {
         }
         if let Action::OpenServiceTimers(visit) = &action {
             return self.open_service_timers(visit);
+        }
+        if let Action::OpenTimerUnitJournal(visit) = &action {
+            return self.open_timer_unit_journal(visit);
         }
         if let Action::BrowseMainProcessDirectory(visit) = &action {
             return self.open_main_process_directory(visit, ctx);

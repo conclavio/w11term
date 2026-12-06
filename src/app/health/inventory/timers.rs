@@ -14,6 +14,7 @@ pub(super) struct Picker {
     requested: bool,
     error: Option<String>,
     rows: Option<Vec<SystemdTimer>>,
+    installed_complete: bool,
     query: String,
     page: usize,
     service: Option<ServiceUnit>,
@@ -27,6 +28,7 @@ impl Picker {
             requested: true,
             error: None,
             rows: None,
+            installed_complete: false,
             query: String::new(),
             page: 0,
             service: None,
@@ -41,11 +43,18 @@ impl Picker {
         }
     }
 
-    fn loaded(&mut self, mut rows: Vec<SystemdTimer>) {
+    fn loaded(
+        &mut self,
+        SystemdTimerList {
+            mut rows,
+            installed_complete,
+        }: SystemdTimerList,
+    ) {
         if let Some(service) = &self.service {
             rows.retain(|timer| timer.activates_service(service));
         }
         self.rows = Some(rows);
+        self.installed_complete = installed_complete;
         self.error = None;
         self.set_page(self.page);
     }
@@ -63,7 +72,11 @@ impl Picker {
             Action::Inspect(name)
                 if !pending
                     && !self.requested
-                    && self.rows.iter().flatten().any(|timer| timer.name == name) =>
+                    && self
+                        .rows
+                        .iter()
+                        .flatten()
+                        .any(|timer| timer.name == name && timer.can_inspect()) =>
             {
                 self.details = Some(details::Inspector::new(name));
             }
@@ -106,7 +119,9 @@ impl Picker {
             return std::mem::take(&mut details.requested)
                 .then(|| Request::InspectTimer(details.name.clone()));
         }
-        std::mem::take(&mut self.requested).then_some(Request::Timers)
+        std::mem::take(&mut self.requested).then_some(Request::Timers {
+            include_installed: self.service.is_none(),
+        })
     }
 
     pub fn clear_error(&mut self) {
@@ -119,24 +134,28 @@ impl Picker {
 
     pub fn finish(&mut self, request: &Request, result: Result<Data, String>) {
         match (request, &mut self.details) {
-            (Request::InspectTimer(name), Some(details)) if name == &details.name => match result {
-                Ok(Data::TimerDetails(data)) => {
-                    if let Some(service) = &self.service
-                        && !data.timer.activates_service(service)
-                    {
-                        details.error = Some(format!(
-                            "This timer no longer activates {}. Refresh the timer list.",
-                            service.name()
-                        ));
-                    } else {
-                        details.reading = Some(data);
-                        details.error = None;
+            (Request::InspectTimer(name), Some(details)) if name == &details.name => {
+                match result {
+                    Ok(Data::TimerDetails(data)) => {
+                        if self.service.is_some() && !data.timer.listed_by_manager {
+                            details.error = Some("The timer is no longer in the loaded list. Refresh the timer list.".into());
+                        } else if let Some(service) = &self.service
+                            && !data.timer.activates_service(service)
+                        {
+                            details.error = Some(format!(
+                                "This timer no longer activates {}. Refresh the timer list.",
+                                service.name()
+                            ));
+                        } else {
+                            details.reading = Some(data);
+                            details.error = None;
+                        }
                     }
+                    Err(error) => details.error = Some(error),
+                    _ => {}
                 }
-                Err(error) => details.error = Some(error),
-                _ => {}
-            },
-            (Request::Timers, None) => match result {
+            }
+            (Request::Timers { .. }, None) => match result {
                 Ok(Data::Timers(rows)) => self.loaded(rows),
                 Err(error) => self.error = Some(error),
                 _ => {}
@@ -195,6 +214,10 @@ impl Picker {
                 query.is_empty()
                     || timer.name.to_ascii_lowercase().contains(&query)
                     || timer
+                        .installed
+                        .as_ref()
+                        .is_some_and(|state| state.contains(&query))
+                    || timer
                         .activates
                         .iter()
                         .any(|item| item.name.to_ascii_lowercase().contains(&query))
@@ -232,12 +255,17 @@ impl Picker {
         }
         let loading = self.requested || pending;
         let visit = self.visit.clone();
+        let filter_hint = if self.service.is_some() {
+            "Filter timers or activated units"
+        } else {
+            "Filter timers, activated units, or file state"
+        };
         body.push(KeyedView::new(
             "filter",
             TextBox::new()
                 .automation_name("Filter systemd timers")
                 .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
-                .placeholder_text("Filter timers or activated units")
+                .placeholder_text(filter_hint)
                 .text(&self.query)
                 .on_text_changed(ctx.callback(move |text| {
                     message(super::Action::TimerList(
@@ -262,9 +290,17 @@ impl Picker {
             body.push(KeyedView::new("error", caption(&label)));
         }
         let Some(rows) = &self.rows else { return body };
+        if self.service.is_none() && !self.installed_complete {
+            body.push(KeyedView::new(
+                "installed-incomplete",
+                caption("Installed timer files unavailable · Showing loaded timers"),
+            ));
+        }
         if rows.is_empty() {
             let empty = if self.service.is_some() {
                 "No loaded timers activate this service"
+            } else if self.installed_complete {
+                "No installed or loaded system timers"
             } else {
                 "No loaded system timers"
             };
@@ -322,10 +358,18 @@ impl Picker {
         let [next, last] = timer_times(timer);
         let visit = self.visit.clone();
         let name = timer.name.clone();
-        let times = [
-            KeyedView::new("next", detail(&timer.name, &next)),
-            KeyedView::new("last", caption(&last)),
-            KeyedView::new(
+        let mut fields = vec![KeyedView::new("next", detail(&timer.name, &next))];
+        if timer.listed_by_manager {
+            fields.push(KeyedView::new("last", caption(&last)));
+        }
+        if let Some(state) = &timer.installed {
+            fields.push(KeyedView::new(
+                "unit-file-state",
+                caption(&format!("Unit file state · {state}")),
+            ));
+        }
+        if timer.can_inspect() {
+            fields.push(KeyedView::new(
                 "inspect",
                 Button::new()
                     .style(ButtonStyle::Subtle)
@@ -339,12 +383,12 @@ impl Picker {
                         ))
                     }))
                     .content("Inspect schedule"),
-            ),
-        ];
+            ));
+        }
         StackPanel::new()
             .spacing(3.0)
             .margin(Thickness::xy(0.0, 4.0))
-            .keyed_children(times.into_iter().chain(activations(
+            .keyed_children(fields.into_iter().chain(activations(
                 timer,
                 &self.visit,
                 self.service.is_none(),
@@ -355,6 +399,12 @@ impl Picker {
 }
 
 fn timer_times(timer: &SystemdTimer) -> [String; 2] {
+    if !timer.listed_by_manager {
+        return [
+            "No loaded schedule".into(),
+            "No last trigger reported".into(),
+        ];
+    }
     [
         timer.next.map_or_else(
             || "No next trigger reported".into(),
@@ -375,7 +425,11 @@ fn activations<'a>(
     ctx: &'a ViewContext<TerminalApp>,
 ) -> impl Iterator<Item = KeyedView> + 'a {
     timer.activates.iter().map(move |item| {
-        let label = format!("Activates {}", item.name);
+        let label = if timer.listed_by_manager {
+            format!("Activates {}", item.name)
+        } else {
+            format!("Configured to activate {}", item.name)
+        };
         let row = if let Some(service) = &item.service
             && offer_journal
         {
@@ -441,12 +495,49 @@ impl TerminalApp {
         else {
             return;
         };
+        let name = unit.name().to_owned();
+        self.open_timer_log(
+            LogSource::Target(InventoryTarget::Service(unit), JournalFilter::default()),
+            name,
+            label,
+            range,
+        );
+    }
+
+    pub(super) fn open_timer_unit_journal(&mut self, visit: &Arc<()>) {
+        let Some(unit) = self
+            .health
+            .inventory
+            .as_ref()
+            .filter(|browser| !browser.pending())
+            .and_then(|browser| browser.timers.as_ref())
+            .and_then(|picker| picker.details.as_ref())
+            .filter(|details| !details.requested && Arc::ptr_eq(&details.visit, visit))
+            .and_then(details::Inspector::journal_unit)
+        else {
+            return;
+        };
+        let name = unit.name().to_owned();
+        self.open_timer_log(
+            LogSource::Timer(unit, JournalFilter::default()),
+            name,
+            "Back to timer details",
+            None,
+        );
+    }
+
+    fn open_timer_log(
+        &mut self,
+        source: LogSource,
+        name: String,
+        label: &'static str,
+        range: Option<LogRange>,
+    ) {
         let mut journal = Browser::new(Kind::Systemd);
         journal.direct = true;
         journal.return_label = label;
         journal.start_range = range;
-        let name = unit.name().to_owned();
-        journal.select_target_log(InventoryTarget::Service(unit), name);
+        journal.select_log(source, name);
         journal.return_browser = self.health.inventory.take().map(Box::new);
         self.health.inventory = Some(journal);
     }

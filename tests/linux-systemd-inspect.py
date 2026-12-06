@@ -427,6 +427,43 @@ def check_timers():
         root("systemctl", "stop", "--", calendar + ".timer")
 
 
+def check_installed_timer():
+    name = f"w11term-inactive-{uuid.uuid4().hex}.timer"
+    installed = Path("/run/systemd/system", name)
+    probe = PROBE.with_name("health-systemd-timers.sh")
+    details = probe.with_name("health-systemd-timer-details.sh")
+    with tempfile.TemporaryDirectory() as scratch:
+        fixture = Path(scratch, name)
+        fixture.write_text(
+            "[Unit]\nDescription=Inactive timer fixture\n"
+            "[Timer]\nOnCalendar=2099-07-01 00:05:00 UTC\nUnit=systemd-journald.service\n"
+            "[Install]\nWantedBy=timers.target\n",
+            encoding="utf-8",
+        )
+        root("install", "-m", "0644", "--", str(fixture), str(installed))
+        try:
+            root("systemctl", "daemon-reload")
+            output = subprocess.check_output(["sh", probe, "installed"], text=True, timeout=12)
+            schedule, files = output.split("\n--w11term-installed-timers--\n", 1)
+            assert name not in {row["unit"] for row in json.loads(schedule)}, schedule
+            unit_files, end = files.split("\n--w11term-installed-timers-end--\n", 1)
+            assert not end, files
+            states = dict(row.split()[:2] for row in unit_files.splitlines() if row.strip())
+            assert states[name] == "disabled", files
+
+            output = subprocess.check_output(["sh", details, name], text=True, timeout=12)
+            schedule, lines = output.split("\n--w11term-timer-properties--\n", 1)
+            assert json.loads(schedule) == [], schedule
+            properties = lines.splitlines()
+            assert f"Id={name}" in properties, lines
+            assert "ActiveState=inactive" in properties, lines
+            assert "Triggers=systemd-journald.service" in properties, lines
+            assert any(line.startswith("TimersCalendar={ OnCalendar=") for line in properties), lines
+        finally:
+            root("rm", "-f", "--", str(installed))
+            root("systemctl", "daemon-reload")
+
+
 if __name__ == "__main__":
     if "--journal-and-timers-only" not in sys.argv[1:]:
         check_live_service()
@@ -436,3 +473,4 @@ if __name__ == "__main__":
         check_process_handle_path()
     check_invocation_journal()
     check_timers()
+    check_installed_timer()
