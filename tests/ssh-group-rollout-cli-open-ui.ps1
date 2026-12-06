@@ -349,8 +349,12 @@ try {
     $sharedPolicyPath = Join-Path $State 'comparison-policy.json'
     $null = & $Cli save-ssh-group-health-policy --max-load-increase 0.010 --output-file $sharedPolicyPath
     if ($LASTEXITCODE -ne 0) { throw 'Could not create the shared comparison policy' }
-    $breachFilter = 'Filter observed watch breaches'
-    Select-NativeComboItem $breachFilter 'Any observed breach' -Close
+    $evidenceFilter = 'Filter watch host evidence'
+    Select-NativeComboItem $evidenceFilter 'Gaps in Before' -Close
+    $null = Wait-Until 'the stopped Before watch has a verdict in every recorded round' {
+        @(Get-NativeTextLabels) -contains 'Showing 0 of 2 hosts'
+    }
+    Select-NativeComboItem $evidenceFilter 'Any observed breach' -Close
     $null = Wait-Until 'the recorded policies find no breaches' {
         @(Get-NativeTextLabels) -contains 'Showing 0 of 2 hosts'
     }
@@ -364,11 +368,11 @@ try {
             ($labels -contains "Repeat gate $dot Exceeded") -and ($labels -contains 'Showing 1 of 2 hosts') -and
             (Find-Element "Compare watch history for $targetTitle")
     }
-    Select-NativeComboItem $breachFilter 'Breaches in After only' -Close
+    Select-NativeComboItem $evidenceFilter 'Breaches in After only' -Close
     $null = Wait-Until 'a host breaching in both watches is hidden by the After-only filter' {
         @(Get-NativeTextLabels) -contains 'Showing 0 of 2 hosts'
     }
-    Select-NativeComboItem $breachFilter 'Breaches in both watches' -Close
+    Select-NativeComboItem $evidenceFilter 'Breaches in both watches' -Close
     $null = Wait-Until 'the same host appears under the filter for breaches in both watches' {
         (@(Get-NativeTextLabels) -contains 'Showing 1 of 2 hosts') -and
             (Find-Element "Compare watch history for $targetTitle")
@@ -472,15 +476,15 @@ try {
     Invoke-RolloutButton 'Back to watch comparison'
     $null = Wait-Until 'the host search, breach filter, and shared verdicts survive the history review' {
         $labels = @(Get-NativeTextLabels)
-        $filter = Find-Element $breachFilter $comboType
+        $filter = Find-Element $evidenceFilter $comboType
         $search = Find-Element 'Find watch comparison hosts' ([System.Windows.Automation.ControlType]::Edit)
         if (!$filter) { return }
-        $selectedBreachFilter = $filter.GetCurrentPattern($selectionPattern).Current.GetSelection()
+        $selectedEvidenceFilter = $filter.GetCurrentPattern($selectionPattern).Current.GetSelection()
         ($labels -contains "Shared policy $dot comparison-policy.json $dot 1 min load 0.010") -and
             ($labels -contains 'Showing 1 of 2 hosts') -and
             $search -and ($search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $eastQuery) -and
-            $selectedBreachFilter.Count -eq 1 -and
-            $selectedBreachFilter[0].Current.Name -ceq 'Breaches in both watches'
+            $selectedEvidenceFilter.Count -eq 1 -and
+            $selectedEvidenceFilter[0].Current.Name -ceq 'Breaches in both watches'
     }
     Invoke-RolloutButton "Inspect After breach in round 1 for $targetTitle" -Scroll
     $null = Wait-Until 'the breach selects its rechecked round and host' {
@@ -571,13 +575,13 @@ try {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains "Repeat gate $dot Passed") -and ($labels -contains 'Showing 0 of 2 hosts')
     }
-    Select-NativeComboItem $breachFilter 'No observed breach' -Close
+    Select-NativeComboItem $evidenceFilter 'No observed breach' -Close
     $null = Wait-Until 'no observed breach can include a host from an incomplete watch' {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains 'Showing 1 of 2 hosts') -and
             (@($labels -like "Before $dot *1 of 2 rounds*").Count -eq 1)
     }
-    Select-NativeComboItem $breachFilter 'All hosts' -Close
+    Select-NativeComboItem $evidenceFilter 'All hosts' -Close
     Invoke-RolloutButton 'Inspect Before watch'
     $null = Wait-Until 'inspect the original round without its source file' {
         (Find-Element 'Saved Health watch round' ([System.Windows.Automation.ControlType]::ComboBox)) -and

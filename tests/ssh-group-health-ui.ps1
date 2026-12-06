@@ -1139,8 +1139,18 @@ try {
         ($labels -contains 'SSH group Health watch comparison') -and
             ($labels -contains "Matching baseline SHA-256 $dot Matching limits") -and
             ($labels -contains 'Showing 1 of 1 hosts') -and
-            ($labels -contains "Before $dot 0 passed $dot 0 exceeded $dot 0 inconclusive $dot 0 absent") -and
+            ($labels -contains "Before $dot No recorded rounds") -and
             (@($labels -like "*First breach in round 2*").Count -eq 1)
+    }
+    $evidenceFilter = 'Filter watch host evidence'
+    Select-NativeComboItem $evidenceFilter 'Gaps in After' -Close
+    $null = Wait-Until 'a passing round followed by a breach supplies both After verdicts' {
+        Find-Element 'Showing 0 of 1 hosts' $text
+    }
+    Select-NativeComboItem $evidenceFilter 'Gaps in Before' -Close
+    $null = Wait-Until 'a watch with zero recorded rounds is a gap for the visible host' {
+        (Find-Element 'Showing 1 of 1 hosts' $text) -and
+            (Find-Element "Before $dot No recorded rounds" $text)
     }
     Click 'Inspect Before watch'
     $null = Wait-Until 'inspect the canceled Before watch' {
@@ -1165,7 +1175,19 @@ try {
             (@($labels -like "Repeat gate $dot Inconclusive*Baseline changed*").Count -eq 1) -and
             (@($labels -like "Before $dot *Finished*ssh-group-health-watch.json").Count -eq 1)
     }
-    Select-NativeComboItem 'Filter observed watch breaches' 'Breaches in both watches' -Close
+    Select-NativeComboItem $evidenceFilter 'Gaps in Before' -Close
+    $null = Wait-Until 'the gap filter finds the hosts missing from the recorded Before rounds' {
+        (Find-Element 'Showing 2 of 3 hosts' $text) -and
+            (Find-Element "Compare watch history for Fleet West $dot $($cliWest.endpoint)" $button) -and
+            (Find-Element "Compare watch history for Fleet East $dot $($cliEast.endpoint)" $button) -and
+            !(Find-Element "Compare watch history for Fleet South $dot $southEndpoint" $button)
+    }
+    Select-NativeComboItem $evidenceFilter 'Gaps in After' -Close
+    $null = Wait-Until 'the After gap filter finds the host with an inconclusive verdict' {
+        (Find-Element 'Showing 1 of 3 hosts' $text) -and
+            (Find-Element "Compare watch history for Fleet East $dot $($cliEast.endpoint)" $button)
+    }
+    Select-NativeComboItem $evidenceFilter 'Breaches in both watches' -Close
     $null = Wait-Until 'the breach filter keeps the host with a breach in each watch' {
         (Find-Element 'Showing 1 of 3 hosts' $text) -and
             (Find-Element "Fleet South $dot $southEndpoint" $text)
@@ -1243,7 +1265,7 @@ try {
     Click 'Back to watch comparison'
     $null = Wait-Until 'Back restores the peak display' { Find-Element $westPeak $button }
     Set-WatchComparisonOption 'Show peak increases' $false
-    Select-NativeComboItem 'Filter observed watch breaches' 'Any observed breach' -Close
+    Select-NativeComboItem $evidenceFilter 'Any observed breach' -Close
     Click "Inspect After breach in round 1 for Fleet South $dot $southEndpoint" -Scroll
     $null = Wait-Until 'inspect the archived original after both watch files move' {
         (Find-Element "After watch $dot full-roster-watch.json" $text) -and

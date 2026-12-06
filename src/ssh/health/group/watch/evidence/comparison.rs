@@ -432,14 +432,20 @@ impl Host {
         })
     }
 
+    pub fn has_outcome_gap(&self, side: ArchiveSide) -> bool {
+        side.pick([&self.before, &self.after]).has_outcome_gap()
+    }
+
     pub fn peak_lines(&self, side: ArchiveSide) -> impl Iterator<Item = PeakLine> + '_ {
         let results = side.pick([&self.before, &self.after]);
-        let rounds = results.passed + results.exceeded + results.inconclusive + results.absent;
-        results.peaks.lines(rounds)
+        results.peaks.lines(results.recorded_rounds())
     }
 
     pub fn captions(&self) -> [String; 2] {
         [("Before", &self.before), ("After", &self.after)].map(|(label, coverage)| {
+            if coverage.recorded_rounds() == 0 {
+                return format!("{label} · No recorded rounds");
+            }
             let breach = coverage
                 .first_breach
                 .as_ref()
@@ -460,6 +466,14 @@ impl Host {
 }
 
 impl Coverage {
+    fn recorded_rounds(&self) -> usize {
+        self.passed + self.exceeded + self.inconclusive + self.absent
+    }
+
+    fn has_outcome_gap(&self) -> bool {
+        self.inconclusive > 0 || self.absent > 0 || self.recorded_rounds() == 0
+    }
+
     fn record(
         &mut self,
         location: HostRound,
@@ -486,5 +500,26 @@ impl Coverage {
     fn finish(&mut self, rounds: usize, limits: Limits) {
         self.absent = rounds - self.passed - self.exceeded - self.inconclusive;
         self.peaks.note_limits(limits);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Coverage;
+
+    #[test]
+    fn outcome_gaps_distinguish_missing_results_from_decisive_breaches() {
+        let coverage = |passed, exceeded, inconclusive, absent| Coverage {
+            passed,
+            exceeded,
+            inconclusive,
+            absent,
+            ..Coverage::default()
+        };
+        assert!(coverage(0, 0, 0, 0).has_outcome_gap());
+        assert!(coverage(1, 0, 0, 1).has_outcome_gap());
+        assert!(coverage(1, 1, 1, 0).has_outcome_gap());
+        assert!(!coverage(0, 1, 0, 0).has_outcome_gap());
+        assert!(!coverage(1, 1, 0, 0).has_outcome_gap());
     }
 }
