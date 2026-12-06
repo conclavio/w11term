@@ -1492,20 +1492,37 @@ impl server::Handler for Peer {
         }
         #[cfg(feature = "ui-smoke")]
         if command.starts_with(b"/bin/sh -c '# w11term-health-systemd-timers-v1")
-            && command.ends_with(b" w11term-health-systemd-timers")
+            && (command.ends_with(b" w11term-health-systemd-timers")
+                || command.ends_with(b" w11term-health-systemd-timers installed"))
             && let Ok(mode) = fs::read_to_string(self.root.join("systemd-timers-mode"))
         {
+            let global = command.ends_with(b" installed");
+            let mut trace = fs::OpenOptions::new()
+                .append(true)
+                .open(self.root.join("services-trace"))?;
+            writeln!(trace, "timers {c}")?;
             writeln!(
-                fs::OpenOptions::new()
-                    .append(true)
-                    .open(self.root.join("services-trace"))?,
-                "timers {c}"
+                trace,
+                "timer-scope {c} {}",
+                if global { "installed" } else { "loaded" }
             )?;
             if mode == "reject" {
                 s.channel_failure(c)?;
             } else {
+                let mut output = fs::read(self.root.join("systemd-timers-output"))?;
+                if global {
+                    output.extend_from_slice(b"\n--w11term-installed-timers--\n");
+                    if mode == "installed-denied" {
+                        output.extend_from_slice(b"\n--w11term-installed-timers-unavailable--\n");
+                    } else {
+                        output.extend_from_slice(&fs::read(
+                            self.root.join("systemd-timer-files-output"),
+                        )?);
+                        output.extend_from_slice(b"\n--w11term-installed-timers-end--\n");
+                    }
+                }
                 s.channel_success(c)?;
-                s.data(c, fs::read(self.root.join("systemd-timers-output"))?)?;
+                s.data(c, output)?;
                 s.exit_status_request(c, 0)?;
                 s.eof(c)?;
             }
@@ -1514,7 +1531,19 @@ impl server::Handler for Peer {
         }
         #[cfg(feature = "ui-smoke")]
         if command.starts_with(b"/bin/sh -c '# w11term-health-systemd-timer-details-v1")
-            && command.ends_with(b" w11term-health-systemd-timer-details 'cache-refresh.timer'")
+            && let Some(output) = [
+                ("cache-refresh.timer", "systemd-timer-details-output"),
+                (
+                    "backup-inactive.timer",
+                    "systemd-inactive-timer-details-output",
+                ),
+            ]
+            .into_iter()
+            .find_map(|(name, output)| {
+                command
+                    .ends_with(format!(" w11term-health-systemd-timer-details '{name}'").as_bytes())
+                    .then_some(output)
+            })
             && let Ok(mode) = fs::read_to_string(self.root.join("systemd-timer-details-mode"))
         {
             writeln!(
@@ -1527,7 +1556,7 @@ impl server::Handler for Peer {
                 s.channel_failure(c)?;
             } else {
                 s.channel_success(c)?;
-                s.data(c, fs::read(self.root.join("systemd-timer-details-output"))?)?;
+                s.data(c, fs::read(self.root.join(output))?)?;
                 s.exit_status_request(c, 0)?;
                 s.eof(c)?;
             }

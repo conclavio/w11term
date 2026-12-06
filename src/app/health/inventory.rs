@@ -5,7 +5,7 @@ use w11term::ssh::health::{
     InvocationId, JOURNAL_LINES, Journal, JournalBoot, JournalBootId, JournalFilter,
     JournalServices, JournalSeverity, LogFollow, LogRange, ProcessDetails, Service,
     ServiceDependency, ServiceDetails, ServiceMainProcess, ServiceRunList, ServiceUnit,
-    SystemdTimer, SystemdTimerDetails, Target, TimerUnit,
+    SystemdTimer, SystemdTimerDetails, SystemdTimerList, Target, TimerUnit,
 };
 
 mod boots;
@@ -284,7 +284,7 @@ pub enum Data {
     JournalServices(JournalServices),
     Log(log::Snapshot, Option<LogRange>, JournalFilter),
     JournalBoots(Vec<JournalBoot>),
-    Timers(Vec<SystemdTimer>),
+    Timers(SystemdTimerList),
     TimerDetails(Box<SystemdTimerDetails>),
     ProcessService(ServiceUnit),
     Details(inspection::Details),
@@ -329,7 +329,7 @@ enum Request {
     JournalServices(LogRange, Option<JournalBootId>),
     Log(LogSource, Option<LogRange>),
     JournalBoots,
-    Timers,
+    Timers { include_installed: bool },
     InspectTimer(String),
     ProcessService(NonZeroU32, u64),
     Inspect(InventoryTarget),
@@ -361,7 +361,9 @@ impl Request {
             Self::JournalBoots => target
                 .journal_boots_blocking(canceled)
                 .map(Data::JournalBoots),
-            Self::Timers => target.systemd_timers_blocking(canceled).map(Data::Timers),
+            Self::Timers { include_installed } => target
+                .systemd_timers_blocking(include_installed, canceled)
+                .map(Data::Timers),
             Self::InspectTimer(name) => target
                 .systemd_timer_details_blocking(&name, canceled)
                 .map(|details| Data::TimerDetails(Box::new(details))),
@@ -1102,7 +1104,7 @@ impl Browser {
                 Request::Inventory(_) => Some(labels.loading_list),
                 Request::JournalServices(..) => Some("Finding services in the journal…"),
                 Request::Log(..) => Some(log_labels.loading),
-                Request::JournalBoots | Request::Timers | Request::InspectTimer(_) => None,
+                Request::JournalBoots | Request::Timers { .. } | Request::InspectTimer(_) => None,
                 Request::ProcessService(..) => Some("Finding the systemd service…"),
                 Request::Inspect(_)
                 | Request::ContainerUsage(_)

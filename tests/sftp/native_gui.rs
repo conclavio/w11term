@@ -7819,6 +7819,28 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     fs::write(root.join("systemd-timers-mode"), "ok").unwrap();
     fs::write(root.join("systemd-timer-details-mode"), "ok").unwrap();
     fs::write(
+        root.join("systemd-timer-files-output"),
+        concat!(
+            "backup-inactive.timer disabled enabled\n",
+            "cache-alias.timer alias -\n",
+            "cache-refresh.timer enabled enabled\n",
+            "maintenance.timer static -\n",
+            "recovery@.timer disabled disabled\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("systemd-inactive-timer-details-output"),
+        concat!(
+            "[]\n--w11term-timer-properties--\n",
+            "Id=backup-inactive.timer\nDescription=Fixture inactive backup\n",
+            "LoadState=loaded\nActiveState=inactive\nSubState=dead\nUnitFileState=disabled\n",
+            "Triggers=backup-inactive.service\n",
+            "TimersCalendar={ OnCalendar=Mon *-*-* 04:00:00 UTC ; next_elapse=n/a }\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
         root.join("systemd-timers-output"),
         json!([
             {"unit":"cache-refresh.timer","next":1782864300000000_u64,"last":1767225900000000_u64,"activates":"cache.service"},
@@ -8008,6 +8030,21 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
             command
         })
         .collect();
+    let scopes: Vec<_> = trace
+        .lines()
+        .filter_map(|line| line.strip_prefix("timer-scope "))
+        .map(|line| {
+            let (channel, scope) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            scope
+        })
+        .collect();
+    assert_eq!(scopes.first(), Some(&"installed"));
+    assert_eq!(
+        scopes.iter().filter(|scope| **scope == "installed").count(),
+        6
+    );
+    assert_eq!(scopes.iter().filter(|scope| **scope == "loaded").count(), 3);
     assert_eq!(timer_queries.len(), 2);
     assert!(timer_queries[0].ends_with("--lines=200 --system --unit='cache-refresh.timer'"));
     assert!(
@@ -8151,8 +8188,8 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     for (kind, expected) in [
         ("dependencies ", 1),
         ("related-details ", 2),
-        ("timers ", 7),
-        ("timer-details ", 6),
+        ("timers ", 9),
+        ("timer-details ", 7),
         ("timer-journal ", 1),
     ] {
         assert_eq!(

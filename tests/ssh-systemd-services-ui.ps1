@@ -112,16 +112,38 @@ try {
     $finished = [DateTimeOffset]::Parse('2026-07-01T00:05:00Z').ToLocalTime().ToString(
         'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
     Click-Service 'Timers'
-    $timerFilter = Wait-Until 'two timers show next and previous Windows-local trigger times' {
-        if ((Find-Element '2 of 2 timers') -and (Find-Element "Next scheduled${dot}$finished") -and
+    $timerFilter = Wait-Until 'loaded and installed timers show their available metadata' {
+        if ((Find-Element '5 of 5 timers') -and (Find-Element "Next scheduled${dot}$finished") -and
             (Find-Element "Last triggered${dot}$started") -and (Find-Element 'No next trigger reported') -and
-            (Find-Element 'Activates maintenance.target')) {
+            (Find-Element 'Activates maintenance.target') -and (Find-Element 'cache-alias.timer') -and
+            (Find-Element "Unit file state${dot}enabled") -and !(Find-Element 'Inspect timer cache-alias.timer' $button)) {
             Find-Element 'Filter systemd timers'
         }
     }
+    $timerFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('disabled')
+    $null = Wait-Until 'the state filter finds the disabled timer and template' {
+        (Find-Element '2 of 5 timers') -and (Find-Element 'backup-inactive.timer') -and
+            (Find-Element 'recovery@.timer') -and (Find-Element 'No loaded schedule') -and
+            !(Find-Element 'Inspect timer recovery@.timer' $button)
+    }
+    Click-Service 'Inspect timer backup-inactive.timer'
+    $null = Wait-Until 'inactive timer details report configuration without a loaded schedule' {
+        $runtime = Get-ServiceDetails 'runtime' 'timer'
+        $schedule = Get-ServiceDetails 'schedule' 'timer'
+        (Find-Element 'Fixture inactive backup') -and (Find-Element 'No loaded schedule') -and
+            (Find-Element 'Journal for timer service backup-inactive.service' $button) -and
+            $runtime -and $runtime.Contains("Active state${dot}inactive") -and
+            $runtime.Contains("Unit file state${dot}disabled") -and
+            $schedule -and $schedule.Contains("OnCalendar${dot}Mon *-*-* 04:00:00 UTC")
+    }
+    Assert-LiveShell 'shell-during-inactive-timer-inspection/'
+    Click-Service 'Back to timers'
+    $timerFilter = Wait-Until 'Back restores the disabled timer file filter' {
+        if (Find-Element '2 of 5 timers') { Find-Element 'Filter systemd timers' }
+    }
     $timerFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('cache.service')
     $null = Wait-Until 'filter by activated service finds its timer' {
-        (Find-Element '1 of 2 timers') -and (Find-Element 'cache-refresh.timer') -and
+        (Find-Element '1 of 5 timers') -and (Find-Element 'cache-refresh.timer') -and
             !(Find-Element 'maintenance.timer')
     }
     Assert-LiveShell 'shell-during-timer-list/'
@@ -224,11 +246,23 @@ try {
     Click-Service 'Back to timer details'
     $null = Wait-Until 'Back restores the timer details' { Get-ServiceDetails 'schedule' 'timer' }
     Click-Service 'Back to timers'
-    $null = Wait-Until 'Back restores the timer filter' { Find-Element '1 of 2 timers' }
+    $null = Wait-Until 'Back restores the timer filter' { Find-Element '1 of 5 timers' }
+    [IO.File]::WriteAllText((Join-Path $fixture 'systemd-timers-mode'), 'installed-denied')
+    Click-Service 'Refresh systemd timers'
+    $null = Wait-Until 'file-list failure shows the loaded timers and a coverage notice' {
+        (Find-Element '1 of 2 timers') -and
+            (Find-Element "Installed timer files unavailable${dot}Showing loaded timers") -and
+            (Find-Element 'cache-refresh.timer')
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'systemd-timers-mode'), 'ok')
+    Click-Service 'Refresh systemd timers'
+    $null = Wait-Until 'refresh restores installed file coverage without clearing the filter' {
+        (Find-Element '1 of 5 timers') -and !(Find-Element "Installed timer files unavailable${dot}Showing loaded timers")
+    }
     [IO.File]::WriteAllText((Join-Path $fixture 'systemd-timers-mode'), 'reject')
     Click-Service 'Refresh systemd timers'
     $null = Wait-Until 'timer refresh denial preserves the filtered list' {
-        (Find-Element '1 of 2 timers') -and
+        (Find-Element '1 of 5 timers') -and
             (Find-Element "Previous result${dot}The server rejected the SSH exec request for SSH systemd timers")
     }
     Click-Service 'Back to services'
