@@ -139,11 +139,27 @@ try {
             $configuration -and $configuration.Contains("/etc/systemd/system/cache-refresh.timer.d/10 schedule.conf")
     }
     Assert-LiveShell 'shell-during-timer-details/'
+    $timerTrigger = [DateTimeOffset]::Parse('2026-01-01T00:05:00Z')
+    $triggerFrom = $timerTrigger.AddSeconds(-150).ToLocalTime().ToString(
+        'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    $triggerBefore = $timerTrigger.AddSeconds(150).ToLocalTime().ToString(
+        'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    $triggerBounds = "From $triggerFrom${dot}Before $triggerBefore"
+    Click-Service 'Journal around last trigger for cache.service'
+    $null = Wait-Until 'the timer action opens its service journal at the exact Windows-local range' {
+        (Find-Element $triggerBounds) -and (Has-JournalText 'cache: around scheduled trigger')
+    }
+    Assert-LiveShell 'shell-during-timer-trigger-journal/'
+    Click-Service 'Back to timer details'
+    $null = Wait-Until 'return to the timer after reading its last trigger journal' {
+        Get-ServiceDetails 'schedule' 'timer'
+    }
     [IO.File]::WriteAllText((Join-Path $fixture 'systemd-timer-details-mode'), 'reject')
     Click-Service 'Refresh timer details'
     $null = Wait-Until 'the inspector retains its timer details after refresh denial' {
         (Find-Element "Previous result${dot}The server rejected the SSH exec request for SSH systemd timer details") -and
-            (Get-ServiceDetails 'schedule' 'timer') -and !(Find-Element 'Open unit file in Files' $button)
+            (Get-ServiceDetails 'schedule' 'timer') -and !(Find-Element 'Open unit file in Files' $button) -and
+            !(Find-Element 'Journal around last trigger for cache.service' $button)
     }
     Click-Service 'Journal for timer service cache.service'
     $null = Wait-Until 'timer opens its service journal' { Has-JournalText 'timer service fixture' }
@@ -157,6 +173,14 @@ try {
     [IO.File]::WriteAllText((Join-Path $fixture 'systemd-timer-details-mode'), 'ok')
     Click-Service 'Inspect timer cache-refresh.timer'
     $null = Wait-Until 'the service timer opens the schedule inspector' { Get-ServiceDetails 'schedule' 'timer' }
+    Click-Service 'Journal around last trigger for cache.service'
+    $null = Wait-Until 'the service-scoped timer links to the same bounded journal' {
+        (Find-Element $triggerBounds) -and (Has-JournalText 'cache: around scheduled trigger')
+    }
+    Click-Service 'Back to timer details'
+    $null = Wait-Until 'Back restores the scoped timer inspector after the trigger journal' {
+        Get-ServiceDetails 'schedule' 'timer'
+    }
     $timerDetailsPath = Join-Path $fixture 'systemd-timer-details-output'
     $originalTimerDetails = [IO.File]::ReadAllText($timerDetailsPath)
     try {
@@ -164,7 +188,8 @@ try {
         Click-Service 'Refresh timer details'
         $null = Wait-Until 'a retargeted timer reports that it no longer activates the service' {
             (Find-Element "Previous result${dot}This timer no longer activates cache.service. Refresh the timer list.") -and
-                !(Find-Element 'Open unit file in Files' $button)
+                !(Find-Element 'Open unit file in Files' $button) -and
+                !(Find-Element 'Journal around last trigger for cache.service' $button)
         }
     } finally {
         [IO.File]::WriteAllText($timerDetailsPath, $originalTimerDetails)
@@ -589,7 +614,7 @@ try {
     $null = Wait-Until 'close the timer configuration folder' { !(Find-Element 'Close files' $button) }
     Open-CacheTimerInspection
     $timerOverride = "/etc/systemd/system/cache-refresh.timer.d/90-operator's schedule.conf"
-    Invoke-Button (Get-NativeMenuAction 'Drop-ins' $timerOverride)
+    Invoke-Button (Get-ScrollableMenuAction 'Drop-ins' $timerOverride -VisibleItem)
     $null = Wait-Until 'the chosen timer drop-in opens with its exact contents' {
         $field = Find-Element 'File contents'
         if (!$field -or $field.Current.AutomationId -ne 'sftp-preview-text') { return }

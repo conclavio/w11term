@@ -30,7 +30,7 @@ impl Inspector {
         &self,
         pending: bool,
         files_allowed: bool,
-        offer_journal: bool,
+        service: Option<&ServiceUnit>,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let description = self
@@ -71,10 +71,41 @@ impl Inspector {
         body.extend(activations(
             &reading.timer,
             &self.visit,
-            offer_journal,
+            service.is_none(),
             !loading,
             ctx,
         ));
+        if self.error.is_none()
+            && let Some(trigger) = reading.timer.last
+            && LogRange::around_sample(trigger).is_some()
+        {
+            body.extend(reading.timer.activates.iter().filter_map(|activation| {
+                let unit = activation
+                    .service
+                    .as_ref()
+                    .filter(|unit| service.is_none_or(|service| *unit == service))?;
+                let visit = self.visit.clone();
+                let timer = self.name.clone();
+                let unit = unit.clone();
+                Some(KeyedView::new(
+                    format!("trigger-journal:{}", unit.name()),
+                    Button::new()
+                        .style(ButtonStyle::Subtle)
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .is_enabled(!loading)
+                        .automation_name(format!("Journal around last trigger for {}", unit.name()))
+                        .on_click(ctx.callback(move |_| {
+                            message(super::super::Action::OpenTimerJournal {
+                                visit: visit.clone(),
+                                timer: timer.clone(),
+                                unit: unit.clone(),
+                                trigger: Some(trigger),
+                            })
+                        }))
+                        .content("Journal around last trigger"),
+                ))
+            }));
+        }
         let runtime = [
             ("Load state", reading.load.as_deref()),
             ("Active state", reading.active.as_deref()),

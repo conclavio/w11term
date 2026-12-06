@@ -245,7 +245,12 @@ pub enum Action {
     OpenTimers(Arc<()>),
     OpenServiceTimers(Arc<()>),
     TimerList(Arc<()>, timers::Action),
-    OpenTimerJournal(Arc<()>, String, ServiceUnit),
+    OpenTimerJournal {
+        visit: Arc<()>,
+        timer: String,
+        unit: ServiceUnit,
+        trigger: Option<chrono::DateTime<chrono::Utc>>,
+    },
     JournalSeverity(Arc<()>, JournalSeverity),
     JournalBoots(Arc<()>, boots::Action),
     History(Arc<()>, history::Action),
@@ -1426,8 +1431,14 @@ impl TerminalApp {
         if let Action::CompareServiceRuns(visit) = action {
             return self.compare_service_runs(&visit, ctx);
         }
-        if let Action::OpenTimerJournal(visit, timer, service) = action {
-            return self.open_timer_journal(&visit, &timer, service);
+        if let Action::OpenTimerJournal {
+            visit,
+            timer,
+            unit,
+            trigger,
+        } = action
+        {
+            return self.open_timer_journal(&visit, &timer, unit, trigger);
         }
         if let Action::OpenServiceTimers(visit) = &action {
             return self.open_service_timers(visit);

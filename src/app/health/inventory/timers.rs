@@ -1,4 +1,5 @@
 use super::*;
+use chrono::{DateTime, Utc};
 
 mod details;
 
@@ -144,29 +145,41 @@ impl Picker {
         }
     }
 
-    fn journal_return_label(
+    fn journal_selection(
         &self,
         visit: &Arc<()>,
         timer: &str,
         unit: &ServiceUnit,
-    ) -> Option<&'static str> {
-        if self.service.is_some() {
-            return None;
-        }
+        trigger: Option<DateTime<Utc>>,
+    ) -> Option<(&'static str, Option<LogRange>)> {
         let activates = |row: &SystemdTimer| row.name == timer && row.activates_service(unit);
         if let Some(details) = &self.details {
-            return (!details.requested
-                && Arc::ptr_eq(visit, &details.visit)
-                && details
-                    .reading
-                    .as_ref()
-                    .is_some_and(|reading| activates(&reading.timer)))
-            .then_some("Back to timer details");
+            if details.requested || !Arc::ptr_eq(visit, &details.visit) {
+                return None;
+            }
+            let reading = details
+                .reading
+                .as_ref()
+                .filter(|reading| activates(&reading.timer))?;
+            let range = match trigger {
+                Some(trigger)
+                    if details.error.is_none()
+                        && reading.timer.last == Some(trigger)
+                        && self.service.as_ref().is_none_or(|service| service == unit) =>
+                {
+                    Some(LogRange::around_sample(trigger)?)
+                }
+                None if self.service.is_none() => None,
+                _ => return None,
+            };
+            return Some(("Back to timer details", range));
         }
-        (!self.requested
+        (self.service.is_none()
+            && trigger.is_none()
+            && !self.requested
             && Arc::ptr_eq(visit, &self.visit)
             && self.rows.iter().flatten().any(activates))
-        .then_some("Back to timers")
+        .then_some(("Back to timers", None))
     }
 
     fn set_page(&mut self, page: usize) {
@@ -208,7 +221,7 @@ impl Picker {
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         if let Some(details) = &self.details {
-            return details.fields(pending, files_allowed, self.service.is_none(), ctx);
+            return details.fields(pending, files_allowed, self.service.as_ref(), ctx);
         }
         let mut body = Vec::new();
         if let Some(service) = &self.service {
@@ -375,11 +388,12 @@ fn activations<'a>(
                 .is_enabled(enabled)
                 .automation_name(format!("Journal for timer service {}", item.name))
                 .on_click(ctx.callback(move |_| {
-                    message(super::Action::OpenTimerJournal(
-                        visit.clone(),
-                        name.clone(),
-                        service.clone(),
-                    ))
+                    message(super::Action::OpenTimerJournal {
+                        visit: visit.clone(),
+                        timer: name.clone(),
+                        unit: service.clone(),
+                        trigger: None,
+                    })
                 }))
                 .content(label)
         } else {
@@ -407,23 +421,30 @@ impl TerminalApp {
         self.health.inventory = Some(browser);
     }
 
-    pub(super) fn open_timer_journal(&mut self, visit: &Arc<()>, timer: &str, unit: ServiceUnit) {
+    pub(super) fn open_timer_journal(
+        &mut self,
+        visit: &Arc<()>,
+        timer: &str,
+        unit: ServiceUnit,
+        trigger: Option<DateTime<Utc>>,
+    ) {
         let Some(browser) = self.health.inventory.as_ref() else {
             return;
         };
         if browser.pending() {
             return;
         }
-        let Some(label) = browser
+        let Some((label, range)) = browser
             .timers
             .as_ref()
-            .and_then(|picker| picker.journal_return_label(visit, timer, &unit))
+            .and_then(|picker| picker.journal_selection(visit, timer, &unit, trigger))
         else {
             return;
         };
         let mut journal = Browser::new(Kind::Systemd);
         journal.direct = true;
         journal.return_label = label;
+        journal.start_range = range;
         let name = unit.name().to_owned();
         journal.select_target_log(InventoryTarget::Service(unit), name);
         journal.return_browser = self.health.inventory.take().map(Box::new);

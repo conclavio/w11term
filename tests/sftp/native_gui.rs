@@ -7899,13 +7899,14 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     )
     .unwrap();
     let service_range = "--since=@1782864300 --until=@1782864599.999999 --unit='worker@demo.service' --priority=err";
+    let timer_range = "--since=@1767225750 --until=@1767226049.999999 --unit='cache.service'";
     let invocation_range = format!(
         "--since=@1782864300 --until=@1782864599.999999{}",
         INVOCATION_JOURNAL_FILTER.replacen(" -- ", " --priority=warning -- ", 1),
     );
     fs::write(
         root.join("log-history-journal-windows"),
-        format!("{service_range}\n{invocation_range}"),
+        format!("{service_range}\n{invocation_range}\n{timer_range}"),
     )
     .unwrap();
     for (name, body) in [
@@ -7938,6 +7939,10 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
         (
             "log-history-journal-window-1",
             "pinned invocation historical warning\n",
+        ),
+        (
+            "log-history-journal-window-2",
+            "2026-01-01T00:05:04+0000 cache: around scheduled trigger\n",
         ),
     ] {
         fs::write(root.join(name), body).unwrap();
@@ -8051,11 +8056,13 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     );
     let history = fs::read_to_string(root.join("log-history-trace")).unwrap();
     let history: Vec<_> = history.lines().collect();
-    assert_eq!(history.len(), 2);
-    for (line, range) in history
-        .into_iter()
-        .zip([invocation_range.as_str(), service_range])
-    {
+    assert_eq!(history.len(), 4);
+    for (line, range) in history.into_iter().zip([
+        timer_range,
+        timer_range,
+        invocation_range.as_str(),
+        service_range,
+    ]) {
         let (channel, command) = line.split_once(' ').unwrap();
         assert_ne!(channel, shell);
         assert!(command.ends_with(range), "{command}");

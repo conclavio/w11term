@@ -1364,6 +1364,8 @@ Choose **Inspect schedule** on a timer to see its calendar and elapsed-time rule
 
 From **Service details**, choose **Activating timers** to see the loaded timers systemd reports for that service’s canonical unit. Inspect a timer from the results, then use **Back to timers** and **Back to service details** to return to the original service. [systemd unit relationships](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html)
 
+In the timer inspector, choose **Journal around last trigger** to open a five-minute window of the selected service’s journal centered on the recorded trigger. Use the journal’s normal search, range, and snapshot controls. **Back to timer details** restores the inspection.
+
 The list and journal run as read-only requests on sibling channels of the pane’s existing SSH connection. Journal access follows the SSH account’s existing permissions. Use the refresh icon to update the current list or journal. **Find in service journal** searches every line of the captured snapshot, including earlier pages. Use **Regex** or **Match case** to refine the search, then **Previous match** and **Next match** to move between matching lines.
 
 Choose **System journal** above the service list to browse host-wide entries from system services and the kernel. Choose **Kernel journal** for kernel records such as driver errors, device resets, and out-of-memory messages. Both views support search, live follow, time ranges, and snapshots. [journalctl filters](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html)
