@@ -259,6 +259,40 @@ try {
             !(Find-Element 'worker pool')
     }
     Click-Docker 'Back to container details'
+    $networkTrace = Join-Path $fixture 'docker-network-trace'
+    if ([IO.File]::ReadAllText($networkTrace)) { throw 'Ordinary Docker details read the attached network' }
+    Click-Docker 'Inspect network'
+    $null = Wait-Until 'network inspection has a dedicated SSH channel' {
+        (Find-Element "Reading Docker network$([char]0x2026)") -and [IO.File]::ReadAllText($networkTrace)
+    }
+    Assert-LiveShell 'shell-during-docker-network/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-network-release'), '')
+    $null = Wait-Until 'network configuration, subnet, and endpoints identify the attached network' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -like "*Driver${dot}bridge*Internal${dot}Yes*") -and
+            ($labels -like "*172.17.0.0/16*Gateway${dot}fd00::1*") -and
+            (Find-Element '3 of 3 reported endpoints') -and (Find-Element 'reported-load-balancer') -and
+            !(Find-Element 'Inspect container reported-load-balancer')
+    }
+    $networkFilter = Wait-Until 'the local endpoints filter is available' { Find-Element 'Filter Docker network endpoints' }
+    $networkFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('fd00::3')
+    $null = Wait-Until 'the endpoint filter matches IPv6 addresses' {
+        (Find-Element '1 of 3 reported endpoints') -and (Find-Element 'web-shadow') -and
+            !(Find-Element 'reported-load-balancer')
+    }
+    Click-Docker 'Inspect container web-shadow'
+    $null = Wait-Until 'the selected endpoint opens that exact container' { Find-Element 'canonical-peer' }
+    Click-Docker 'Back to network details'
+    $null = Wait-Until 'returning from the peer restores the local endpoint filter' {
+        (Find-Element '1 of 3 reported endpoints') -and (Find-Element 'web-shadow')
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-network-mode'), 'replaced')
+    Click-Docker 'Refresh Docker network'
+    $null = Wait-Until 'a different Docker network ID leaves the last verified snapshot available' {
+        ((Get-NativeTextLabels) -like "Previous result${dot}*selected network ID") -and
+            (Find-Element '1 of 3 reported endpoints') -and (Find-Element 'web-shadow')
+    }
+    Click-Docker 'Back to container details'
     $inspectMode = Join-Path $fixture 'docker-inspect-mode'
     [IO.File]::WriteAllText($inspectMode, 'replaced')
     Click-Docker 'Refresh container details'

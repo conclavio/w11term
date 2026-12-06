@@ -25,7 +25,8 @@ pub use disk::{RemotePath, Usage as DiskUsage};
 pub use docker::{
     CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerEvent, ContainerEventsWindow,
     ContainerHealthCheck, ContainerHealthChecks, ContainerId, ContainerProcess, ContainerProcesses,
-    ContainerRestartChange, ContainerRestartPolicy, ContainerUsage,
+    ContainerRestartChange, ContainerRestartPolicy, ContainerUsage, DockerNetworkDetails,
+    DockerNetworkEndpoint, DockerNetworkId,
 };
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};
 pub use journal_boots::{JournalBoot, JournalBootId};

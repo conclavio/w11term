@@ -87,7 +87,10 @@ impl Usage {
     }
 }
 
-pub(super) fn fields(details: &ContainerDetails) -> Vec<KeyedView> {
+pub(super) fn fields(
+    details: &ContainerDetails,
+    network_picker: Option<KeyedView>,
+) -> Vec<KeyedView> {
     let mut runtime = vec![format!("State · {}", details.status)];
     if let Some(health) = reported(details.health.as_deref()) {
         runtime.push(format!("Health · {health}"));
@@ -196,15 +199,18 @@ pub(super) fn fields(details: &ContainerDetails) -> Vec<KeyedView> {
             format!("{} · {target} · {mode}", mount.kind)
         })
         .collect();
+    let group = |label, lines, empty| inspection::group("docker", label, lines, empty);
     [
-        ("Runtime", runtime, "No runtime information reported"),
-        ("Configuration", configuration, "No configuration reported"),
-        ("Networks", networks, "No networks reported"),
-        ("Ports", ports, "No ports reported"),
-        ("Mounts", mounts, "No mounts reported"),
+        group("Runtime", runtime, "No runtime information reported"),
+        group("Configuration", configuration, "No configuration reported"),
+        group("Networks", networks, "No networks reported"),
     ]
     .into_iter()
-    .map(|(label, lines, empty)| inspection::group("docker", label, lines, empty))
+    .chain(network_picker)
+    .chain([
+        group("Ports", ports, "No ports reported"),
+        group("Mounts", mounts, "No mounts reported"),
+    ])
     .collect()
 }
 

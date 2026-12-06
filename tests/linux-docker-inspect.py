@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 import io
 import json
 from pathlib import Path
@@ -118,6 +119,31 @@ def check_container_events(container, tag, projection):
         docker("container", "rm", "--force", shadow)
 
 
+def check_attached_network(container, peer):
+    templates = Path(__file__).resolve().parents[1] / "src/ssh/health/docker"
+    network_format = "".join(line.strip() for line in (templates / "network.gotmpl").read_text().splitlines())
+    container_format = "".join(line.strip() for line in (templates / "inspect.gotmpl").read_text().splitlines())
+    name = f"w11term-network-{uuid.uuid4().hex}"
+    with ExitStack() as cleanup:
+        network = docker("network", "create", "--driver=bridge", "--internal", "--label=private-fixture=hidden", name)
+        cleanup.callback(docker, "network", "rm", network)
+        for endpoint in (container, peer):
+            docker("network", "connect", network, endpoint)
+            cleanup.callback(docker, "network", "disconnect", network, endpoint)
+        output = docker("network", "inspect", "--format", network_format, "--", network)
+        details = json.loads(output)
+        assert details["id"] == network and details["name"] == name, details
+        assert details["driver"] == "bridge" and details["scope"] == "local" and details["internal"], details
+        assert details["subnets"] and details["subnets"][0]["subnet"], details
+        assert details["subnets"][0]["gateway"], details
+        addresses = {row["id"]: row["ipv4"] for row in details["endpoints"]}
+        assert {container, peer} == addresses.keys() and all(addresses.values()), details
+        inspected = json.loads(docker("container", "inspect", "--format", container_format, "--", container))
+        attached = next(row for row in inspected["networks"] if row["name"] == name)
+        assert attached["network_id"] == network and attached["ipv4"] == addresses[container].split("/")[0]
+        assert "private-fixture" not in output
+
+
 def check_container_processes(container, tag, private_argument):
     probe = Path(__file__).resolve().parents[1] / "src/ssh/health-docker-processes.sh"
 
@@ -136,6 +162,7 @@ def check_container_processes(container, tag, private_argument):
         processes = [line.split(None, 5) for line in rows[2:]]
         assert {process[0] for process in processes} == {pid} and other_pid != pid, output
         assert processes[0][5] == "fixture" and private_argument not in output, output
+        check_attached_network(container, shadow)
 
         docker("container", "pause", container)
         try:

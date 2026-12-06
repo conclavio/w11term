@@ -8491,6 +8491,33 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-events-trace"), []).unwrap();
     fs::write(root.join("docker-processes-mode"), "hold").unwrap();
     fs::write(root.join("docker-processes-trace"), []).unwrap();
+    let network_id = "b".repeat(64);
+    fs::write(root.join("docker-network-id"), &network_id).unwrap();
+    fs::write(root.join("docker-network-mode"), "hold").unwrap();
+    fs::write(root.join("docker-network-trace"), []).unwrap();
+    fs::write(root.join("docker-peer-id"), &sibling).unwrap();
+    fs::write(root.join("docker-peer-trace"), []).unwrap();
+    fs::write(root.join("docker-peer-inspect"), json!({
+        "id": sibling, "name": "/canonical-peer", "status": "running", "mounts": [], "networks": [],
+    }).to_string()).unwrap();
+    fs::write(
+        root.join("docker-network"),
+        json!({
+            "id": network_id, "name": "bridge", "driver": "bridge", "scope": "local",
+            "internal": true, "ipv4_enabled": true, "ipv6_enabled": true,
+            "subnets": [
+                {"subnet": "172.17.0.0/16", "gateway": "172.17.0.1"},
+                {"subnet": "fd00::/64", "gateway": "fd00::1"},
+            ],
+            "endpoints": [
+                {"id": selected, "name": "web", "ipv4": "172.17.0.2/16"},
+                {"id": sibling, "name": "web-shadow", "ipv6": "fd00::3/64"},
+                {"id": "lb-test", "name": "reported-load-balancer"},
+            ],
+        })
+        .to_string(),
+    )
+    .unwrap();
     fs::write(root.join("docker-usage-mode"), "ok").unwrap();
     fs::write(root.join("health-trace"), []).unwrap();
     fs::write(
@@ -8502,7 +8529,7 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
             "created": "2026-01-01T00:05:00Z", "started": "2026-07-01T00:05:00Z",
             "finished": "0001-01-01T00:00:00Z",
             "memory": 268435456, "nanocpus": 1500000000, "logging_driver": "json-file",
-            "network_mode": "bridge", "networks": [{"name": "bridge", "ipv4": "172.17.0.2"}],
+            "network_mode": "bridge", "networks": [{"name": "bridge", "ipv4": "172.17.0.2", "network_id": network_id}],
             "ports": {"80/tcp": [{"HostIp": "::1", "HostPort": "8080"}], "443/tcp": null},
             "mounts": [{"kind": "bind", "source": "/srv/site files", "destination": "/usr/share/nginx/html", "read_write": false}]
         }).to_string(),
@@ -8588,6 +8615,18 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         assert_ne!(channel, shell);
         assert_eq!(id, selected);
     }
+    let network_trace = fs::read_to_string(root.join("docker-network-trace")).unwrap();
+    assert_eq!(network_trace.lines().count(), 2);
+    for entry in network_trace.lines() {
+        let (channel, id) = entry.split_once(' ').unwrap();
+        assert_ne!(channel, shell);
+        assert_eq!(id, network_id);
+    }
+    let peer = fs::read_to_string(root.join("docker-peer-trace")).unwrap();
+    assert_eq!(peer.lines().count(), 1);
+    let (channel, command) = peer.lines().next().unwrap().split_once(' ').unwrap();
+    assert_ne!(channel, shell);
+    assert!(command.ends_with(&format!(" -- {sibling}")));
     assert!(
         trace
             .lines()

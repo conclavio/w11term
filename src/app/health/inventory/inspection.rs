@@ -23,6 +23,7 @@ enum Section {
     ContainerHealth(container_health::History),
     ContainerEvents(container_events::History),
     ContainerProcesses(container_processes::Panel),
+    ContainerNetwork(container_network::Panel),
     Process(MainProcess),
     Runs(service_runs::Picker),
     Dependencies(service_dependencies::Picker),
@@ -55,6 +56,7 @@ impl Inspection {
             (Section::ContainerHealth(_), _) => "Docker health checks",
             (Section::ContainerEvents(_), _) => "Docker container events",
             (Section::ContainerProcesses(_), _) => "Docker container processes",
+            (Section::ContainerNetwork(_), _) => "Docker network details",
             (Section::Process(_), _) => "Main process",
             (Section::Runs(_), _) => "Service runs",
             (Section::Dependencies(_), _) => "Service dependencies",
@@ -69,6 +71,7 @@ impl Inspection {
             (Section::ContainerHealth(_), _) => "Refresh health checks",
             (Section::ContainerEvents(_), _) => "Refresh container events",
             (Section::ContainerProcesses(_), _) => "Refresh container processes",
+            (Section::ContainerNetwork(_), _) => "Refresh Docker network",
             (Section::Process(_), _) => "Refresh main process",
             (Section::Runs(_), _) => "Refresh service runs",
             (Section::Dependencies(_), _) => "Refresh service dependencies",
@@ -87,6 +90,7 @@ impl Inspection {
             Section::ContainerHealth(history) => history.requested = true,
             Section::ContainerEvents(history) => history.requested = true,
             Section::ContainerProcesses(panel) => panel.requested = true,
+            Section::ContainerNetwork(panel) => panel.requested = true,
             Section::Process(process) => {
                 process.requested = true;
                 process.result = None;
@@ -110,11 +114,16 @@ impl Inspection {
             Section::ContainerHealth(_)
                 | Section::ContainerEvents(_)
                 | Section::ContainerProcesses(_)
+                | Section::ContainerNetwork(_)
         )
     }
 
     pub fn back_to_details(&mut self) {
         self.view = Section::Details;
+    }
+
+    pub fn showing_container_network(&self) -> bool {
+        matches!(self.view, Section::ContainerNetwork(_))
     }
 
     pub fn showing_service_runs(&self) -> bool {
@@ -173,6 +182,7 @@ impl Inspection {
         matches!(&self.view, Section::Dependencies(picker) if picker.has_filter())
             || matches!(&self.view, Section::Runs(picker) if picker.has_peer_service_filter(app))
             || matches!(&self.view, Section::ContainerProcesses(panel) if panel.has_filter())
+            || matches!(&self.view, Section::ContainerNetwork(panel) if panel.has_filter())
     }
 
     pub fn open_main_process(&mut self, target: ServiceMainProcess) {
@@ -282,6 +292,30 @@ impl Inspection {
             && self.current_container().is_some()
         {
             self.view = Section::ContainerProcesses(container_processes::Panel::new());
+        }
+    }
+
+    pub fn open_container_network(&mut self, visit: &Arc<()>, id: DockerNetworkId) {
+        if Arc::ptr_eq(&self.visit, visit)
+            && self.showing_details()
+            && let Some((container, details)) = self.current_container()
+            && let Some(network) = details
+                .networks
+                .iter()
+                .find(|network| network.id().as_ref() == Some(&id))
+        {
+            self.view = Section::ContainerNetwork(container_network::Panel::new(
+                id,
+                network.name.clone(),
+                container.clone(),
+            ));
+        }
+    }
+
+    pub fn container_network(&mut self, visit: &Arc<()>) -> Option<&mut container_network::Panel> {
+        match &mut self.view {
+            Section::ContainerNetwork(panel) if Arc::ptr_eq(&panel.visit, visit) => Some(panel),
+            _ => None,
         }
     }
 
@@ -415,6 +449,10 @@ impl Inspection {
                 return std::mem::take(&mut history.requested)
                     .then(|| Request::ContainerEvents(id.clone(), history.window));
             }
+            Section::ContainerNetwork(panel) => {
+                return std::mem::take(&mut panel.requested)
+                    .then(|| Request::ContainerNetwork(panel.id.clone()));
+            }
             Section::ContainerProcesses(panel) => {
                 let InventoryTarget::Container(id) = &self.target else {
                     return None;
@@ -489,6 +527,16 @@ impl Inspection {
                     _ => {}
                 }
             }
+            (Request::ContainerNetwork(id), result)
+                if let Section::ContainerNetwork(panel) = &mut self.view
+                    && &panel.id == id =>
+            {
+                match result {
+                    Ok(Data::ContainerNetwork(snapshot)) => panel.finish(Ok(*snapshot)),
+                    Err(error) => panel.finish(Err(error)),
+                    _ => {}
+                }
+            }
             (Request::MainProcess(_), result) if let Section::Process(process) = &mut self.view => {
                 match result {
                     Ok(Data::MainProcess(details)) => process.result = Some(Ok(details)),
@@ -544,6 +592,9 @@ impl Inspection {
             Section::ContainerHealth(history) => Some(history.fields(pending.is_some(), ctx)),
             Section::ContainerEvents(history) => Some(history.fields(pending.is_some(), ctx)),
             Section::ContainerProcesses(panel) => Some(panel.fields(pending.is_some(), ctx)),
+            Section::ContainerNetwork(panel) => {
+                Some(panel.fields(pending.is_some(), can_navigate, ctx))
+            }
             Section::Runs(runs) => Some(runs.fields(&self.visit, pending, app, ctx)),
             Section::Process(process) => Some(process.fields(files_allowed, ctx)),
             Section::Dependencies(dependencies) => {
@@ -629,7 +680,10 @@ impl Inspection {
                     ));
                 }
                 self.usage.fields(&mut fields, &self.visit, ctx);
-                fields.extend(container_details::fields(details));
+                let network_picker = self.current_container().and_then(|_| {
+                    container_network::picker(details, &self.visit, pending.is_none(), ctx)
+                });
+                fields.extend(container_details::fields(details, network_picker));
             }
             Some(Details::Service(details)) => {
                 let can_open_files = files_allowed && pending.is_none();

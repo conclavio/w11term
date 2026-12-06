@@ -36,6 +36,7 @@
       {{if $first}}{{$first = false}}{{else}},{{end}}
       {
         "name":{{json $name}},
+        "network_id":{{json (index $network "NetworkID")}},
         "ipv4":{{json (index $network "IPAddress")}},
         "ipv6":{{json (index $network "GlobalIPv6Address")}}
       }

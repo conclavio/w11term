@@ -3,17 +3,19 @@ use std::num::NonZeroU32;
 use w11term::ssh::health::{
     CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerEvent, ContainerEventsWindow,
     ContainerHealthCheck, ContainerHealthChecks, ContainerId, ContainerProcess, ContainerProcesses,
-    ContainerRestartChange, ContainerRestartPolicy, ContainerUsage, HostJournal, InvocationId,
-    JOURNAL_LINES, Journal, JournalBoot, JournalBootId, JournalFilter, JournalServices,
-    JournalSeverity, LogFollow, LogRange, ProcessDetails, Service, ServiceDependency,
-    ServiceDetails, ServiceEnablement, ServiceMainProcess, ServiceRunList, ServiceUnit,
-    SystemdTimer, SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget, TimerUnit,
+    ContainerRestartChange, ContainerRestartPolicy, ContainerUsage, DockerNetworkDetails,
+    DockerNetworkId, HostJournal, InvocationId, JOURNAL_LINES, Journal, JournalBoot, JournalBootId,
+    JournalFilter, JournalServices, JournalSeverity, LogFollow, LogRange, ProcessDetails, Service,
+    ServiceDependency, ServiceDetails, ServiceEnablement, ServiceMainProcess, ServiceRunList,
+    ServiceUnit, SystemdTimer, SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget,
+    TimerUnit,
 };
 
 mod boots;
 mod container_details;
 mod container_events;
 mod container_health;
+mod container_network;
 mod container_processes;
 mod container_restart;
 mod history;
@@ -30,7 +32,7 @@ use w11term::ssh::health::log_snapshot::{
 };
 
 const PAGE: usize = 20;
-const MAX_DEPENDENCY_DEPTH: usize = 8;
+const MAX_INSPECTION_DEPTH: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -271,6 +273,8 @@ pub enum Action {
     ContainerEventsWindow(Arc<()>, ContainerEventsWindow),
     OpenContainerProcesses(Arc<()>),
     ContainerProcesses(Arc<()>, container_processes::Edit),
+    OpenContainerNetwork(Arc<()>, DockerNetworkId),
+    ContainerNetwork(Arc<()>, container_network::Edit),
     OpenContainerRestartPolicy(Arc<()>),
     EditContainerRestartPolicy(Arc<()>, container_restart::Edit),
     ServiceListing(Arc<()>, bool),
@@ -311,6 +315,7 @@ pub enum Data {
     ContainerHealthChecks(Box<ContainerHealthChecks>),
     ContainerEvents(Vec<ContainerEvent>),
     ContainerProcesses(Box<ContainerProcesses>),
+    ContainerNetwork(Box<DockerNetworkDetails>),
 }
 
 pub struct Row {
@@ -362,6 +367,7 @@ enum Request {
     ContainerHealthChecks(ContainerId),
     ContainerEvents(ContainerId, ContainerEventsWindow),
     ContainerProcesses(ContainerId),
+    ContainerNetwork(DockerNetworkId),
 }
 
 impl Request {
@@ -423,6 +429,9 @@ impl Request {
             Self::ContainerProcesses(id) => target
                 .container_processes_blocking(id, canceled)
                 .map(|snapshot| Data::ContainerProcesses(Box::new(snapshot))),
+            Self::ContainerNetwork(id) => target
+                .docker_network_blocking(id, canceled)
+                .map(|snapshot| Data::ContainerNetwork(Box::new(snapshot))),
         }
     }
 }
@@ -899,7 +908,7 @@ impl Browser {
 
     fn service_dependencies(&mut self, visit: &Arc<()>, action: service_dependencies::Action) {
         use service_dependencies::Action;
-        let can_open = !self.pending() && self.inspection_path.len() < MAX_DEPENDENCY_DEPTH;
+        let can_open = !self.pending() && self.inspection_path.len() < MAX_INSPECTION_DEPTH;
         let Some(picker) = self
             .inspection
             .as_mut()
@@ -918,6 +927,28 @@ impl Browser {
                     .extend(self.inspection.replace(related));
             }
             Action::Inspect(_) => {}
+        }
+    }
+
+    fn container_network(&mut self, visit: &Arc<()>, edit: container_network::Edit) {
+        let can_open = !self.pending() && self.inspection_path.len() < MAX_INSPECTION_DEPTH;
+        let Some(panel) = self
+            .inspection
+            .as_mut()
+            .and_then(|inspection| inspection.container_network(visit))
+        else {
+            return;
+        };
+        match edit {
+            container_network::Edit::Filter(query) => panel.set_filter(query),
+            container_network::Edit::Page(page) => panel.set_page(page),
+            container_network::Edit::Inspect(id) if can_open => {
+                if let Some(name) = panel.peer_name(&id) {
+                    let peer = inspection::Inspection::new(InventoryTarget::Container(id), name);
+                    self.inspection_path.extend(self.inspection.replace(peer));
+                }
+            }
+            container_network::Edit::Inspect(_) => {}
         }
     }
 
@@ -1061,6 +1092,12 @@ impl Browser {
                 "Back to container details".into()
             } else if self.action_review.is_some() || !inspection.showing_details() {
                 "Back to service details".into()
+            } else if self
+                .inspection_path
+                .last()
+                .is_some_and(inspection::Inspection::showing_container_network)
+            {
+                "Back to network details".into()
             } else if !self.inspection_path.is_empty() {
                 "Back to dependencies".into()
             } else if self.listing() {
@@ -1104,7 +1141,7 @@ impl Browser {
                     pending,
                     files_allowed,
                     change_allowed,
-                    self.inspection_path.len() < MAX_DEPENDENCY_DEPTH,
+                    self.inspection_path.len() < MAX_INSPECTION_DEPTH,
                     app,
                     ctx,
                 ));
@@ -1252,6 +1289,7 @@ impl Browser {
                 | Request::ContainerHealthChecks(_)
                 | Request::ContainerEvents(..)
                 | Request::ContainerProcesses(_)
+                | Request::ContainerNetwork(_)
                 | Request::MainProcess(_)
                 | Request::ServiceRuns(_)
                 | Request::PeerServiceRuns(..)
@@ -1685,6 +1723,14 @@ impl TerminalApp {
                     inspection.edit_container_processes(&visit, edit);
                 }
             }
+            Action::OpenContainerNetwork(visit, id)
+                if !browser.pending() && browser.action_review.is_none() =>
+            {
+                if let Some(inspection) = &mut browser.inspection {
+                    inspection.open_container_network(&visit, id);
+                }
+            }
+            Action::ContainerNetwork(visit, edit) => browser.container_network(&visit, edit),
             Action::EditContainerRestartPolicy(visit, edit)
                 if !browser.pending() && browser.action_review.is_none() =>
             {
@@ -2025,6 +2071,7 @@ impl TerminalApp {
                         | Data::ContainerHealthChecks(_)
                         | Data::ContainerEvents(_)
                         | Data::ContainerProcesses(_)
+                        | Data::ContainerNetwork(_)
                         | Data::MainProcess(_)
                         | Data::ServiceRuns(_)
                         | Data::ServiceDependencies(_),

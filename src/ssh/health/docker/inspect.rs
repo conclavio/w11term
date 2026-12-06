@@ -1,4 +1,6 @@
-use super::{ContainerId, ContainerRestartPolicy, DEADLINE, Target, inspect_command};
+use super::{
+    ContainerId, ContainerRestartPolicy, DEADLINE, DockerNetworkId, Target, inspect_command,
+};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -60,6 +62,13 @@ pub struct Network {
     pub name: String,
     pub ipv4: Option<String>,
     pub ipv6: Option<String>,
+    network_id: Option<String>,
+}
+
+impl Network {
+    pub fn id(&self) -> Option<DockerNetworkId> {
+        DockerNetworkId::parse(self.network_id.as_deref()?)
+    }
 }
 
 impl ContainerDetails {

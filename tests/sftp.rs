@@ -1403,24 +1403,79 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
-        if let Ok(mode) = fs::read_to_string(self.root.join("docker-inspect-mode"))
+        if let Ok(mode) = fs::read_to_string(self.root.join("docker-network-mode"))
             && let Ok(command) = std::str::from_utf8(command)
-            && command.starts_with("LC_ALL=C docker container inspect --format ")
+            && command.starts_with("LC_ALL=C docker network inspect --format ")
         {
-            let selected = fs::read_to_string(self.root.join("docker-id"))?;
-            if !command.ends_with(&format!(" -- {selected}")) || command.contains("Env") {
+            let id = fs::read_to_string(self.root.join("docker-network-id"))?;
+            if !command.ends_with(&format!(" -- {id}")) || command.contains("Labels") {
                 s.channel_failure(c)?;
                 return Ok(());
             }
             writeln!(
                 fs::OpenOptions::new()
                     .append(true)
-                    .open(self.root.join("docker-trace"))?,
+                    .open(self.root.join("docker-network-trace"))?,
+                "{c} {id}"
+            )?;
+            let mut reply: serde_json::Value =
+                serde_json::from_slice(&fs::read(self.root.join("docker-network"))?)?;
+            if mode == "replaced" {
+                reply["id"] = "an-unrelated-network".into();
+                reply["driver"] = "unrelated-driver".into();
+            }
+            let bytes = serde_json::to_vec(&reply)?;
+            let release = self.root.join("docker-network-release");
+            s.channel_success(c)?;
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(10), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, bytes).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("docker-inspect-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("LC_ALL=C docker container inspect --format ")
+        {
+            let selected = fs::read_to_string(self.root.join("docker-id"))?;
+            let (fixture, trace) = if command.ends_with(&format!(" -- {selected}")) {
+                ("docker-inspect", "docker-trace")
+            } else if fs::read_to_string(self.root.join("docker-peer-id"))
+                .is_ok_and(|id| command.ends_with(&format!(" -- {id}")))
+            {
+                ("docker-peer-inspect", "docker-peer-trace")
+            } else {
+                s.channel_failure(c)?;
+                return Ok(());
+            };
+            if command.contains("Env") {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join(trace))?,
                 "{c} {command}"
             )?;
             let mut reply: serde_json::Value =
-                serde_json::from_slice(&fs::read(self.root.join("docker-inspect"))?)?;
-            if mode == "replaced" {
+                serde_json::from_slice(&fs::read(self.root.join(fixture))?)?;
+            if fixture == "docker-inspect" && mode == "replaced" {
                 reply["id"] = format!("{}2", "a".repeat(63)).into();
                 reply["restarts"] = 999.into();
             }
