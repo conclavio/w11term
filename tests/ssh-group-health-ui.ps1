@@ -51,11 +51,11 @@ function Write-Sample([bool]$Second) {
     [IO.File]::WriteAllText($sample, ($lines -join "`n") + "`n")
 }
 
-function Click([string]$Name, [switch]$Scroll) {
+function Click([string]$Name, [switch]$Scroll, [switch]$AllowOffscreen) {
     $search = @{ scroll = $null }
     $null = Wait-Until "invoke '$Name'" {
         try {
-            $control = Find-Element $Name $button -Visible
+            $control = Find-Element $Name $button -Visible:(!$AllowOffscreen)
             if ($control -and $control.Current.IsEnabled) {
                 Invoke-Button $control
                 return $true
@@ -1214,7 +1214,8 @@ try {
         (Find-Element 'Showing 1 of 1 hosts' $text) -and
             (Find-Element "Before $dot No recorded rounds" $text)
     }
-    Click 'Inspect Before watch' -Scroll
+    # The evidence filter can leave the inspection button above the viewport.
+    Click 'Inspect Before watch' -AllowOffscreen
     $null = Wait-Until 'inspect the canceled Before watch' {
         (Find-Element "Before watch $dot canceled-watch.json" $text) -and
             (Find-Element 'No completed rounds' $text)
