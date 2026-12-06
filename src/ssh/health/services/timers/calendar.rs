@@ -1,4 +1,4 @@
-use super::{QUERY_DEADLINE, Target, triage};
+use super::{QUERY_DEADLINE, Target, inspector_query, triage};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use tokio::sync::oneshot;
@@ -12,13 +12,19 @@ impl Target {
         expression: &str,
         cancel: oneshot::Receiver<()>,
     ) -> Result<Vec<DateTime<Utc>>> {
-        let output = self.read_blocking(
-            "SSH systemd calendar preview",
-            command(expression)?,
-            QUERY_DEADLINE,
-            MAX_OUTPUT,
-            cancel,
-        )?;
+        inspector_query(self.systemd_calendar(expression), cancel)
+    }
+
+    pub(crate) async fn systemd_calendar(&self, expression: &str) -> Result<Vec<DateTime<Utc>>> {
+        let output = self
+            .read_on_connection(
+                "SSH systemd calendar preview",
+                command(expression)?,
+                QUERY_DEADLINE,
+                MAX_OUTPUT,
+                false,
+            )
+            .await?;
         parse(&output)
     }
 }

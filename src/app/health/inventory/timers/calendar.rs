@@ -11,12 +11,7 @@ pub(super) struct Preview {
 
 impl Preview {
     pub(super) fn new(reading: &SystemdTimerDetails) -> Option<Self> {
-        let mut rules = Vec::new();
-        for expression in reading.calendar_rules() {
-            if !rules.iter().any(|rule| rule == expression) {
-                rules.push(expression.to_owned());
-            }
-        }
+        let rules: Vec<_> = reading.calendar_rules().map(str::to_owned).collect();
         if rules.is_empty() {
             return None;
         }

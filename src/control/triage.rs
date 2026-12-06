@@ -3,7 +3,7 @@ use crate::ssh::{
     CaptureStop, TriageReport, TriageTarget,
     health::{
         InvocationId, JournalBootId, JournalSeverity, LogRange, OomIncrease, ProcessScope,
-        ServiceRunList, ServiceUnit, Target as HealthTarget,
+        ServiceRunList, ServiceUnit, SystemdTimer, Target as HealthTarget, TimerUnit,
         group::{
             SnapshotPlan,
             report::Report as GroupHealthReport,
@@ -29,7 +29,7 @@ use crate::ssh::{
     },
     triage::{cpu_profile::Recording, diagnostic_destination},
 };
-use chrono::{Local, SecondsFormat, TimeDelta};
+use chrono::{DateTime, Local, SecondsFormat, TimeDelta, Utc};
 use std::{
     fs::File,
     io::Write,
@@ -83,6 +83,29 @@ pub(super) struct ServiceRunSelection<'a> {
     pub unit: &'a str,
     pub invocation: &'a str,
     pub range: Option<health_log::Bounds>,
+}
+
+fn timer_endpoint(target: &HealthTarget) -> String {
+    let (host, user, port) = target.endpoint();
+    crate::diagnostic_text::ssh_endpoint(user, host, port)
+}
+
+fn timer_time(instant: DateTime<Utc>) -> String {
+    instant
+        .with_timezone(&Local)
+        .to_rfc3339_opts(SecondsFormat::Micros, false)
+}
+
+fn timer_value(timer: &SystemdTimer, state: Option<&str>) -> Value {
+    json!({
+        "unit": timer.name,
+        "listed_in_schedule": timer.listed_by_manager,
+        "inspectable": timer.can_inspect(),
+        "unit_file_state": state,
+        "next": timer.next.map(timer_time),
+        "last": timer.last.map(timer_time),
+        "activates": timer.activates.iter().map(|unit| unit.name.as_str()).collect::<Vec<_>>(),
+    })
 }
 
 async fn save_ssh_health_log(
@@ -601,6 +624,84 @@ impl Registry {
             "runs": runs,
             "scanned_records": result.scanned_records,
             "limited": result.limited,
+        }))
+    }
+
+    pub(super) async fn ssh_health_timers(
+        &self,
+        pane: u64,
+        generation: Option<NonZeroU64>,
+        loaded_only: bool,
+    ) -> Result<Value> {
+        let target = self.ssh_health_target(pane, generation).await?;
+        let inventory = target.systemd_timers(!loaded_only).await?;
+        let timers: Vec<_> = inventory
+            .rows
+            .iter()
+            .map(|timer| timer_value(timer, timer.installed.as_deref()))
+            .collect();
+        Ok(json!({
+            "pane": pane,
+            "connection_generation": target.connection_generation(),
+            "endpoint": timer_endpoint(&target),
+            "installed_complete": (!loaded_only).then_some(inventory.installed_complete),
+            "timers": timers,
+        }))
+    }
+
+    pub(super) async fn ssh_health_timer(
+        &self,
+        pane: u64,
+        generation: Option<NonZeroU64>,
+        unit: &str,
+        calendar_rule: Option<NonZeroUsize>,
+    ) -> Result<Value> {
+        let unit = TimerUnit::parse_instance(unit)?;
+        let target = self.ssh_health_target(pane, generation).await?;
+        let details = target.systemd_timer_details(unit.name()).await?;
+        let calendar_rules: Vec<_> = details.calendar_rules().collect();
+        let calendar_preview = if let Some(rule) = calendar_rule {
+            let expression = calendar_rules
+                .get(rule.get() - 1)
+                .context("The timer has no calendar rule with that number")?;
+            let occurrences: Vec<_> = target
+                .systemd_calendar(expression)
+                .await?
+                .into_iter()
+                .map(timer_time)
+                .collect();
+            Some(json!({ "rule": rule, "expression": expression, "occurrences": occurrences }))
+        } else {
+            None
+        };
+        let rules: Vec<_> = details.rules.iter().map(|(directive, expression)| {
+            json!({ "directive": directive, "expression": expression })
+        }).collect();
+        Ok(json!({
+            "pane": pane,
+            "connection_generation": target.connection_generation(),
+            "endpoint": timer_endpoint(&target),
+            "timer": timer_value(&details.timer, details.unit_state.as_deref()),
+            "description": details.description,
+            "runtime": {
+                "load_state": details.load,
+                "active_state": details.active,
+                "substate": details.sub,
+                "result": details.result,
+            },
+            "rules": rules,
+            "calendar_rules": calendar_rules,
+            "calendar_preview": calendar_preview,
+            "settings": {
+                "accuracy": details.accuracy,
+                "randomized_delay": details.randomized_delay,
+                "persistent": details.persistent,
+                "wake_system": details.wake_system,
+                "on_clock_change": details.on_clock_change,
+                "on_timezone_change": details.on_timezone_change,
+            },
+            "unit_file": details.unit_file,
+            "drop_ins": details.drop_in_paths,
         }))
     }
 

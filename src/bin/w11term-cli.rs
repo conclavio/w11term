@@ -41,6 +41,8 @@ mod sftp_folder_capture;
 mod sftp_folder_check;
 #[path = "w11term-cli/syscall_capture.rs"]
 mod syscall_capture;
+#[path = "w11term-cli/timers.rs"]
+mod timers;
 #[path = "w11term-cli/tool_bundles.rs"]
 mod tool_bundles;
 #[path = "w11term-cli/triage.rs"]
@@ -259,6 +261,16 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 invocation.deployment_evidence = evidence;
                 invocation.deployment_package = package;
                 return Ok(invocation);
+            }
+            timers::LIST_VERB | timers::INSPECT_VERB if verb.is_none() => {
+                ensure!(
+                    payload.is_none()
+                        && path.is_none()
+                        && !no_paste
+                        && connection_generation.is_none(),
+                    "SSH timer tools accept --pid and --pane before the command"
+                );
+                return Ok(Invocation::new(pid, timers::parse(&arg, args, pane)?));
             }
             log_capture::VERB
             | log_capture::OOM_VERB
@@ -538,6 +550,7 @@ async fn main() -> ExitCode {
         println!("{}", logs::timeline_bundle::PACK_HELP);
         println!("{}", logs::timeline_bundle::UNPACK_HELP);
         println!("{}", log_capture::SERVICE_RUNS_HELP);
+        println!("{}", timers::HELP);
         println!("{}", log_capture::COMPARE_SERVICE_RUNS_HELP);
         println!("{}", log_capture::COMPARE_WATCH_JOURNALS_HELP);
         println!("{}", log_capture::HELP);
@@ -897,6 +910,55 @@ mod tests {
             "ssh-health-service-runs --pane 4 --service api.service --limit 1",
             "ssh-health-service-runs --pane 4",
             "ssh-health-service-runs --service api.service",
+        ] {
+            assert!(parse_line(arguments).is_err(), "{arguments}");
+        }
+    }
+
+    #[test]
+    fn ssh_timer_queries_use_exact_units_and_connection_pins() {
+        let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
+        let (pid, request) = parse_line(
+            "--pid 27 --pane 4 ssh-health-timers --connection-generation 6 --loaded-only",
+        )
+        .unwrap();
+        assert_eq!(pid, Some(27));
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            serde_json::json!({
+                "verb": "ssh-health-timers", "pane": 4, "connection_generation": 6, "loaded_only": true,
+            })
+        );
+        let (_, request) = parse_line("ssh-health-timers --pane 4").unwrap();
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            serde_json::json!({
+                "verb": "ssh-health-timers", "pane": 4,
+            })
+        );
+        let (_, request) = parse_line(
+            r"ssh-health-timer --pane 4 --timer backup@work\x2dwest.timer --calendar-rule 2",
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            serde_json::json!({
+                "verb": "ssh-health-timer", "pane": 4, "unit": r"backup@work\x2dwest.timer", "calendar_rule": 2,
+            })
+        );
+        for arguments in [
+            "ssh-health-timers --pane 0",
+            "--pane 4 ssh-health-timers --pane 5",
+            "ssh-health-timers --pane 4 --connection-generation 0",
+            "ssh-health-timers --pane 4 --loaded-only --loaded-only",
+            "ssh-health-timers --pane 4 --timer backup.timer",
+            "ssh-health-timer --pane 4 --timer *.timer",
+            "ssh-health-timer --pane 4 --timer backup@.timer",
+            "ssh-health-timer --pane 4 --timer backup.service",
+            "ssh-health-timer --pane 4 --timer backup.timer --calendar-rule 0",
+            "ssh-health-timer --pane 4 --timer backup.timer --calendar-rule 1 --calendar-rule 2",
+            "ssh-health-timer --pane 4 --timer backup.timer --loaded-only",
+            "ssh-health-timer --pane 4",
         ] {
             assert!(parse_line(arguments).is_err(), "{arguments}");
         }

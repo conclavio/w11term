@@ -4,7 +4,10 @@ use super::{
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    future::Future,
+};
 use tokio::sync::oneshot;
 
 mod calendar;
@@ -120,17 +123,23 @@ impl Target {
         include_installed: bool,
         cancel: oneshot::Receiver<()>,
     ) -> Result<SystemdTimerList> {
+        inspector_query(self.systemd_timers(include_installed), cancel)
+    }
+
+    pub(crate) async fn systemd_timers(&self, include_installed: bool) -> Result<SystemdTimerList> {
         let mode = if include_installed { " installed" } else { "" };
-        let output = self.read_blocking(
-            "SSH systemd timers",
-            format!(
-                "/bin/sh -c {} w11term-health-systemd-timers{mode}",
-                triage::quote(PROBE)
-            ),
-            QUERY_DEADLINE,
-            MAX_OUTPUT,
-            cancel,
-        )?;
+        let output = self
+            .read_on_connection(
+                "SSH systemd timers",
+                format!(
+                    "/bin/sh -c {} w11term-health-systemd-timers{mode}",
+                    triage::quote(PROBE)
+                ),
+                QUERY_DEADLINE,
+                MAX_OUTPUT,
+                false,
+            )
+            .await?;
         if include_installed {
             parse_inventory(&output)
         } else {
@@ -140,6 +149,19 @@ impl Target {
             })
         }
     }
+}
+
+fn inspector_query<T>(
+    query: impl Future<Output = Result<T>>,
+    mut cancel: oneshot::Receiver<()>,
+) -> Result<T> {
+    crate::ssh::NETWORK.block_on(async {
+        tokio::select! {
+            biased;
+            _ = &mut cancel => anyhow::bail!("SSH systemd timer query was canceled"),
+            response = query => response,
+        }
+    })
 }
 
 fn parse_inventory(output: &[u8]) -> Result<SystemdTimerList> {

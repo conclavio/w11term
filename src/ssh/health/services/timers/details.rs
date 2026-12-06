@@ -1,10 +1,10 @@
 use super::{
     Activations, QUERY_DEADLINE, SystemdTimer, Target, TimerControlTarget, TimerUnit, activations,
-    triage, validate_timer_name,
+    inspector_query, triage, validate_timer_name,
 };
 use crate::ssh::health::services::inspect::parse_drop_ins;
 use anyhow::{Context, Result, ensure};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use tokio::sync::oneshot;
 
 const PROBE: &str = include_str!("../../../health-systemd-timer-details.sh");
@@ -33,9 +33,13 @@ pub struct SystemdTimerDetails {
 
 impl SystemdTimerDetails {
     pub fn calendar_rules(&self) -> impl Iterator<Item = &str> {
-        self.rules.iter().filter_map(|(directive, expression)| {
-            (directive == "OnCalendar").then_some(expression.as_str())
-        })
+        let mut seen = HashSet::new();
+        self.rules
+            .iter()
+            .filter_map(move |(directive, expression)| {
+                (directive == "OnCalendar" && seen.insert(expression.as_str()))
+                    .then_some(expression.as_str())
+            })
     }
 
     pub fn control_target(&self) -> Option<TimerControlTarget> {
@@ -67,13 +71,19 @@ impl Target {
         name: &str,
         cancel: oneshot::Receiver<()>,
     ) -> Result<SystemdTimerDetails> {
-        let output = self.read_blocking(
-            "SSH systemd timer details",
-            command(name)?,
-            QUERY_DEADLINE,
-            MAX_OUTPUT,
-            cancel,
-        )?;
+        inspector_query(self.systemd_timer_details(name), cancel)
+    }
+
+    pub(crate) async fn systemd_timer_details(&self, name: &str) -> Result<SystemdTimerDetails> {
+        let output = self
+            .read_on_connection(
+                "SSH systemd timer details",
+                command(name)?,
+                QUERY_DEADLINE,
+                MAX_OUTPUT,
+                false,
+            )
+            .await?;
         parse(name, &output)
     }
 }

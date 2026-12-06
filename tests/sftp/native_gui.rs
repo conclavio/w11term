@@ -8046,9 +8046,9 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     assert_eq!(scopes.first(), Some(&"installed"));
     assert_eq!(
         scopes.iter().filter(|scope| **scope == "installed").count(),
-        8
+        10
     );
-    assert_eq!(scopes.iter().filter(|scope| **scope == "loaded").count(), 3);
+    assert_eq!(scopes.iter().filter(|scope| **scope == "loaded").count(), 4);
     assert_eq!(timer_queries.len(), 2);
     assert!(timer_queries[0].ends_with("--lines=200 --system --unit='cache-refresh.timer'"));
     assert!(
@@ -8192,8 +8192,8 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     for (kind, expected) in [
         ("dependencies ", 1),
         ("related-details ", 2),
-        ("timers ", 11),
-        ("timer-details ", 11),
+        ("timers ", 14),
+        ("timer-details ", 14),
         ("timer-journal ", 1),
     ] {
         assert_eq!(
@@ -8223,6 +8223,7 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     assert_eq!(
         rules,
         [
+            "'Sat *-*-* 04:00:00'",
             "'Mon *-*-* 02:00:00 America/Los_Angeles'",
             "'Sat *-*-* 04:00:00'",
             "'Sat *-*-* 04:00:00'",

@@ -73,12 +73,76 @@ function Save-FixtureJournal([string]$Path) {
     $null = Wait-Until 'the filtered snapshot was written' { [IO.File]::Exists($Path) }
 }
 
+function Assert-TimerCli([string]$Generation) {
+    $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
+    $source = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'palette-ssh'
+    $endpoint = "$($source.user)@$($source.host):$($source.port)"
+    $connection = @('--pane',"$remote",'--connection-generation',$Generation)
+    $inventory = Control (@('ssh-health-timers') + $connection)
+    $installed = $inventory.timers | Where-Object unit -CEQ 'backup-inactive.timer'
+    $alias = $inventory.timers | Where-Object unit -CEQ 'cache-alias.timer'
+    $loaded = $inventory.timers | Where-Object unit -CEQ 'cache-refresh.timer'
+    if ($inventory.pane -ne $remote -or $inventory.connection_generation -ne $Generation -or
+        $inventory.endpoint -cne $endpoint -or !$inventory.installed_complete -or $inventory.timers.Count -ne 5 -or
+        $installed.unit_file_state -cne 'disabled' -or $installed.listed_in_schedule -or $null -ne $installed.next -or
+        !$alias -or $alias.inspectable -or !$loaded.listed_in_schedule -or $loaded.activates[0] -cne 'cache.service') {
+        throw 'The CLI inventory lost the schedule, installed state, activation, or SSH connection identity'
+    }
+    $running = Control (@('ssh-health-timers','--loaded-only') + $connection)
+    if ($null -ne $running.installed_complete -or $running.timers.Count -ne 2 -or
+        ($running.timers | Where-Object { !$_.listed_in_schedule })) {
+        throw 'The loaded-only CLI inventory included installed-file metadata'
+    }
+    $listMode = Join-Path $fixture 'systemd-timers-mode'
+    try {
+        [IO.File]::WriteAllText($listMode, 'installed-denied')
+        $partial = Control (@('ssh-health-timers') + $connection)
+        if ($null -eq $partial.installed_complete -or $partial.installed_complete -or $partial.timers.Count -ne 2) {
+            throw 'The CLI inventory did not report partial installed-file coverage'
+        }
+    } finally {
+        [IO.File]::WriteAllText($listMode, 'ok')
+    }
+
+    $details = Control (@('ssh-health-timer','--timer','cache-refresh.timer','--calendar-rule','2') + $connection)
+    $calendar = [DateTimeOffset]::Parse($details.calendar_preview.occurrences[0])
+    $expected = [DateTimeOffset]::Parse('2026-03-07T04:00:00Z').ToLocalTime()
+    if ($details.pane -ne $remote -or $details.connection_generation -ne $Generation -or
+        $details.endpoint -cne $endpoint -or $details.timer.unit -cne 'cache-refresh.timer' -or
+        $details.runtime.substate -cne 'waiting' -or $details.timer.unit_file_state -cne 'enabled' -or
+        $details.settings.randomized_delay -cne '5min' -or $details.rules.Count -ne 3 -or
+        $details.calendar_rules.Count -ne 2 -or $details.calendar_preview.rule -ne 2 -or
+        $details.calendar_preview.expression -cne 'Sat *-*-* 04:00:00' -or
+        $details.calendar_preview.occurrences.Count -ne 1 -or $calendar -ne $expected -or $calendar.Offset -ne $expected.Offset) {
+        throw 'The CLI inspection selected the wrong calendar rule or lost schedule metadata'
+    }
+    $inactive = Control (@('ssh-health-timer','--timer','backup-inactive.timer') + $connection)
+    if ($inactive.timer.listed_in_schedule -or $inactive.runtime.active_state -cne 'inactive' -or
+        $inactive.timer.unit_file_state -cne 'disabled' -or $null -ne $inactive.calendar_preview) {
+        throw 'The CLI inspection expected the disabled timer to have a loaded schedule'
+    }
+    $missing = & $Cli --pid $app.Id ssh-health-timer --timer backup-inactive.timer --calendar-rule 2 @connection | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $missing.ok -or $missing.error -notlike '*no calendar rule with that number*') {
+        throw 'The CLI accepted an out-of-range calendar rule'
+    }
+    $stale = & $Cli --pid $app.Id ssh-health-timers --pane $remote --connection-generation ([long]$Generation + 1) | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $stale.ok -or $stale.error -notlike '*no longer has that authenticated SSH connection*') {
+        throw 'The timer CLI accepted a stale connection generation'
+    }
+    if (!(Sessions | Where-Object { $_.id -eq $local -and $_.active }) -or (Find-Element 'SSH Health panel')) {
+        throw 'Timer inspection changed focus or opened the sidebar'
+    }
+    Assert-LiveShell 'shell-after-cli-timer-queries/'
+    $null = Control @('focus-pane','--pane',"$remote")
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $remote = (Control @('list')).sessions[0].id
-    $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    $generation = (Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')).connection_generation
+    Assert-TimerCli "$generation"
     Invoke-Button (Get-NativeMenuAction 'Tab menu' 'SSH Health')
     Click-Service 'Systemd services'
     $null = Wait-Until 'service inventory request reaches the peer' {
