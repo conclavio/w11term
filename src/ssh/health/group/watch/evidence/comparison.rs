@@ -5,7 +5,7 @@ use crate::{
         Endpoint,
         health::{
             group::{
-                comparison::{Checks, Limits},
+                comparison::{Checks, Limits, VerdictChange},
                 rollout_setup::NamedPolicy,
             },
             saved::Outcome,
@@ -103,6 +103,25 @@ pub struct Host {
     endpoint: String,
     before: Coverage,
     after: Coverage,
+    #[serde(flatten)]
+    verdicts: HostVerdicts,
+}
+
+#[derive(Serialize)]
+struct HostVerdicts {
+    before_outcome: Outcome,
+    after_outcome: Outcome,
+    change: VerdictChange,
+}
+
+impl HostVerdicts {
+    fn new(before_outcome: Outcome, after_outcome: Outcome, comparable: bool) -> Self {
+        Self {
+            before_outcome,
+            after_outcome,
+            change: VerdictChange::new(Some(before_outcome), Some(after_outcome), comparable),
+        }
+    }
 }
 
 #[derive(Default, Serialize)]
@@ -196,13 +215,18 @@ impl Comparison {
         let baseline_match = before.watch.baseline_sha256 == after.watch.baseline_sha256
             && before.watch.baseline.same_source(&after.watch.baseline);
         let limits_match = before.watch.limits == after.watch.limits;
+        let effective_limits_match = limits_match || shared_policy.is_some();
+        let comparable = baseline_match
+            && effective_limits_match
+            && before.watch.same_schedule(&after.watch)
+            && before.watch.timeout_seconds == after.watch.timeout_seconds;
         let repeat_gate = RepeatGate::check(
             &before.watch,
             before_inputs,
             &after.watch,
             after_inputs,
             baseline_match,
-            limits_match || shared_policy.is_some(),
+            effective_limits_match,
             after.policy_recheck,
         );
         let limits = |scope: &Scope| {
@@ -217,6 +241,11 @@ impl Comparison {
             .map(|mut host| {
                 host.before.finish(before.samples_completed, before_limits);
                 host.after.finish(after.samples_completed, after_limits);
+                host.verdicts = HostVerdicts::new(
+                    host.before.watch_outcome(before.watch.samples_requested),
+                    host.after.watch_outcome(after.watch.samples_requested),
+                    comparable,
+                );
                 host
             })
             .collect();
@@ -501,6 +530,7 @@ fn collect(
                     endpoint: endpoint.to_owned(),
                     before: Coverage::default(),
                     after: Coverage::default(),
+                    verdicts: HostVerdicts::new(Outcome::Inconclusive, Outcome::Inconclusive, true),
                 }),
             };
             let (outcome, checks) = match &review {
@@ -536,6 +566,7 @@ fn collect(
 impl Host {
     fn write_markdown(&self, output: &mut impl Write) -> io::Result<()> {
         writeln!(output, "\n## {}\n", markdown_literal(&self.title()))?;
+        writeln!(output, "- {}", markdown_literal(&self.verdict_caption()))?;
         for caption in self.captions() {
             writeln!(output, "- {}", markdown_literal(&caption))?;
         }
@@ -558,6 +589,15 @@ impl Host {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub fn verdict_caption(&self) -> String {
+        format!(
+            "{} · Before {} · After {}",
+            self.verdicts.change.label(),
+            self.verdicts.before_outcome.label(),
+            self.verdicts.after_outcome.label(),
+        )
     }
 
     pub fn breached(&self) -> bool {
@@ -609,6 +649,16 @@ impl Host {
 }
 
 impl Coverage {
+    fn watch_outcome(&self, requested: u64) -> Outcome {
+        if self.exceeded > 0 {
+            Outcome::Exceeded
+        } else if self.passed as u64 == requested {
+            Outcome::Passed
+        } else {
+            Outcome::Inconclusive
+        }
+    }
+
     fn recorded_rounds(&self) -> usize {
         self.passed + self.exceeded + self.inconclusive + self.absent
     }

@@ -276,6 +276,7 @@ impl WatchPair {
                         .spacing(4.0)
                         .children((
                             caption(&title),
+                            caption(&host.verdict_caption()),
                             caption(&before),
                             caption(&after),
                             Button::new()

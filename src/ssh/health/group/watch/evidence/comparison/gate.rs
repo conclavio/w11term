@@ -70,9 +70,7 @@ impl RepeatGate {
         if !limits_match {
             issues.push(Issue::LimitsChanged);
         }
-        if before.samples_requested != after.samples_requested
-            || before.interval_seconds != after.interval_seconds
-        {
+        if !before.same_schedule(after) {
             issues.push(Issue::ScheduleChanged);
         }
         if before.timeout_seconds != after.timeout_seconds {

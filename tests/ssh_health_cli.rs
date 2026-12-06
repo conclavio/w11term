@@ -2012,10 +2012,37 @@ fn watch_repeat_gate_requires_a_later_complete_watch_with_the_same_inputs() {
         evidence::Status::Canceled,
         &[(&older, Outcome::Passed)],
     );
+    write(
+        "complete-before.json",
+        before_plan(),
+        evidence::Status::Finished,
+        &[(&older, Outcome::Passed); 2],
+    );
     write("after.json", plan(), evidence::Status::Finished, &passed);
     write(
         "breach.json",
         plan(),
+        evidence::Status::Finished,
+        &[(&breached, Outcome::Exceeded)],
+    );
+    write(
+        "breach-other-limits.json",
+        evidence::Plan {
+            limits: GroupLimits {
+                cpu_increase_hundredths_pp: Some(200),
+                ..limits
+            },
+            ..plan()
+        },
+        evidence::Status::Finished,
+        &[(&breached, Outcome::Exceeded)],
+    );
+    write(
+        "breach-other-interval.json",
+        evidence::Plan {
+            schedule: Schedule::new(2, 6).unwrap(),
+            ..plan()
+        },
         evidence::Status::Finished,
         &[(&breached, Outcome::Exceeded)],
     );
@@ -2148,6 +2175,72 @@ fn watch_repeat_gate_requires_a_later_complete_watch_with_the_same_inputs() {
 
     let ordinary = gate(&["before.json", "breach.json"]);
     assert!(ordinary.status.success(), "{ordinary:?}");
+    let comparison = |args: &[&str]| {
+        let output = gate(args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    for (filter, before_outcome, after_outcome, extra) in [
+        ("regressed", "passed", "exceeded", &[][..]),
+        ("recovered", "exceeded", "passed", &["--swap"][..]),
+    ] {
+        let result = comparison(
+            &[
+                &[
+                    "complete-before.json",
+                    "breach.json",
+                    "--host-evidence",
+                    filter,
+                ][..],
+                extra,
+            ]
+            .concat(),
+        );
+        assert_eq!(result["host_selection"]["evidence"], filter);
+        let hosts = result["hosts"].as_array().unwrap();
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0]["endpoint"], "ops@west:22");
+        assert_eq!(hosts[0]["change"], filter);
+        assert_eq!(hosts[0]["before_outcome"], before_outcome);
+        assert_eq!(hosts[0]["after_outcome"], after_outcome);
+    }
+    for (before, after, filter, other_change) in [
+        ("before.json", "breach.json", "regressed", "now_conclusive"),
+        (
+            "breach.json",
+            "canceled.json",
+            "recovered",
+            "became_inconclusive",
+        ),
+        (
+            "complete-before.json",
+            "breach-other-interval.json",
+            "regressed",
+            "incomparable",
+        ),
+        (
+            "complete-before.json",
+            "breach-other-limits.json",
+            "regressed",
+            "incomparable",
+        ),
+    ] {
+        let result = comparison(&[before, after, "--host-evidence", filter]);
+        assert_eq!(result["host_selection"]["shown_hosts"], 0);
+        let result = comparison(&[before, after]);
+        assert_eq!(result["hosts"][1]["endpoint"], "ops@west:22");
+        assert_eq!(result["hosts"][1]["change"], other_change);
+    }
+    let shared = comparison(&[
+        "complete-before.json",
+        "breach-other-limits.json",
+        "--host-evidence",
+        "regressed",
+        "--max-cpu-increase-pp",
+        "1",
+    ]);
+    assert_eq!(shared["hosts"][0]["change"], "regressed");
+    assert_eq!(shared["host_selection"]["shown_hosts"], 1);
     let ranked = gate(&[
         "before.json",
         "breach.json",

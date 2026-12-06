@@ -864,14 +864,22 @@ try {
         throw 'The watch evidence did not preserve the setup policy name'
     }
 
+    $lowLoad = $higherLoad.Replace("load`t0.95", "load`t0.20")
+    [IO.File]::WriteAllText($southPath, $lowLoad)
+    $recoveredWatch = Join-Path $State 'recovered-roster-watch.json'
+    $recoveryArgs = $wideArgs[0..($wideArgs.Length - 2)] + $recoveredWatch
+    $recoveryEvents = @(& $Cli --pid $app.Id @recoveryArgs | ForEach-Object { ConvertFrom-Json $_ })
+    if ($LASTEXITCODE -ne 1 -or $recoveryEvents[-1].outcome -cne 'inconclusive' -or
+        $recoveryEvents[-1].samples_completed -ne 2) {
+        throw 'The recovery watch did not retain two rounds with East still inconclusive'
+    }
+
     Run-Palette 'SSH host group'
     Set-WatchRoster 'Fleet South'
     $southBaseline = $savedText | ConvertFrom-Json
     $southBaseline.hosts = @($southBaseline.hosts | Where-Object name -eq 'Fleet South')
     $watchBaseline = Join-Path $State 'watch-baseline.json'
     [IO.File]::WriteAllText($watchBaseline, ($southBaseline | ConvertTo-Json -Depth 12))
-    $lowLoad = $higherLoad.Replace("load`t0.95", "load`t0.20")
-    [IO.File]::WriteAllText($southPath, $lowLoad)
     $watchLimits = @('--policy', ('"' + $policyPath + '"'))
     $null = Control @('focus-pane', '--pane', "$witnessPane")
 
@@ -1317,6 +1325,30 @@ try {
         !$markdownText.Contains("After peak $dot 1 min load") -or
         @($markdownText -split '\r?\n' | Where-Object { $_ -like '## *' }).Count -ne 3) {
         throw 'Markdown from the archived pair did not retain the breach, peaks, and baseline provenance'
+    }
+
+    $wideOriginal = Join-Path $State 'moved-full-roster-watch.json'
+    $null = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)",
+        '--kind', 'group-health-watch', '--file', $wideOriginal, '--compare-with', $recoveredWatch)
+    $null = Wait-Until 'the compatible comparison shows both watch sources' {
+        (Find-Element 'Showing 3 of 3 hosts' $text) -and
+            @(Get-NativeTextLabels | Where-Object { $_ -like "After $dot *recovered-roster-watch.json" }).Count -eq 1
+    }
+    Select-NativeComboItem $evidenceFilter 'Recovered' -Close
+    $null = Wait-Until 'only South recovered despite the incomplete verdicts on East' {
+        (Find-Element 'Showing 1 of 3 hosts' $text) -and
+            (Find-Element "Fleet South $dot $southEndpoint" $text) -and
+            (Find-Element "Recovered $dot Before Exceeded $dot After Passed" $text)
+    }
+    Click 'Swap Before and After watches'
+    $null = Wait-Until 'swapping the watches removes South from the recovery filter' {
+        Find-Element 'Showing 0 of 3 hosts' $text
+    }
+    Select-NativeComboItem $evidenceFilter 'Regressed' -Close
+    $null = Wait-Until 'the same host is now a regression in the swapped comparison' {
+        (Find-Element 'Showing 1 of 3 hosts' $text) -and
+            (Find-Element "Fleet South $dot $southEndpoint" $text) -and
+            (Find-Element "Regressed $dot Before Passed $dot After Exceeded" $text)
     }
 
     $tracesBeforePreview = @($trace, $eastTrace, $southTrace) |

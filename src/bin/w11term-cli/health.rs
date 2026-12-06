@@ -46,7 +46,7 @@ pub(super) const COMPARE_GROUP_WATCHES_HELP: &str = concat!(
     "[--format json|markdown|archive] [--output-file PATH]\n",
     "Apply the same policy to both watches. LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N.\n",
     "--host exports both histories for one endpoint as JSON. ",
-    "--host-query matches names and SSH addresses. Host evidence filters: all, any-breach, after-only, before-only, both-breached, no-breach, either-gap, after-gap, before-gap.\n",
+    "--host-query matches names and SSH addresses. Host evidence filters: all, any-breach, after-only, before-only, both-breached, no-breach, regressed, recovered, either-gap, after-gap, before-gap.\n",
     "Host orders: ssh-address, host-name, after-breaches, after-gaps.\n",
     "--swap exchanges Before and After for the report, repeat gate, and any archive export.\n",
     "An archive restores its saved shared policy. Use --recorded-policies to compare the recorded verdicts. With --require-passing-repeat, ",
