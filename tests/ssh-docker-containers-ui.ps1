@@ -55,6 +55,13 @@ function Get-DockerHealthOutput {
     Read-NativeDocumentText $element
 }
 
+function Get-DockerEventHistory {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $id = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'docker-container-events')
+    Read-NativeDocumentText ($root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id))
+}
+
 function Get-SelectedHealthRun {
     $selector = Find-Element 'Health check run' ([System.Windows.Automation.ControlType]::ComboBox)
     if ($selector) {
@@ -163,6 +170,44 @@ try {
     Click-Docker 'Refresh health checks'
     $null = Wait-Until 'a configured health check can have no completed runs yet' {
         (Find-Element 'Docker has not reported any completed health checks.') -and !(Get-DockerHealthOutput)
+    }
+    Click-Docker 'Back to container details'
+
+    $eventTrace = Join-Path $fixture 'docker-events-trace'
+    if ([IO.File]::ReadAllText($eventTrace)) { throw 'Ordinary Docker details read container events' }
+    Click-Docker 'Container events'
+    $null = Wait-Until 'the on-demand event query is waiting for Docker' {
+        (Find-Element "Reading Docker events$([char]0x2026)") -and [IO.File]::ReadAllText($eventTrace)
+    }
+    Assert-LiveShell 'shell-during-docker-events/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-events-release'), '')
+    $fraction = $started.LastIndexOf(' ')
+    $death = $started.Insert($fraction, '.001020301')
+    $oom = $started.Insert($fraction, '.001020300')
+    $null = Wait-Until 'the history shows the selected container events newest first in Windows time' {
+        $events = Get-DockerEventHistory
+        $events -and (Find-Element "3 retained events${dot}Last hour") -and
+            $events.Contains("$death${dot}die${dot}Exit 137") -and
+            $events.Contains("$oom${dot}oom") -and $events.Contains("$created${dot}start") -and
+            $events.IndexOf("$death${dot}die") -lt $events.IndexOf("$oom${dot}oom")
+    }
+
+    $eventMode = Join-Path $fixture 'docker-events-mode'
+    [IO.File]::WriteAllText($eventMode, 'replaced')
+    Select-NativeComboItem 'Container event window' 'Last 15 minutes' -Close
+    $null = Wait-Until 'a mismatched event preserves the last verified window' {
+        (Find-Element "Previous result${dot}Docker returned an event for a different container") -and
+            (Find-Element "3 retained events${dot}Last hour") -and (Get-DockerEventHistory) -like '*Exit 137*'
+    }
+    [IO.File]::WriteAllText($eventMode, 'empty')
+    Click-Docker 'Refresh container events'
+    $null = Wait-Until 'an empty refresh describes the newly selected window' {
+        (Find-Element "No retained events${dot}Last 15 minutes") -and !(Get-DockerEventHistory)
+    }
+    [IO.File]::WriteAllText($eventMode, 'ok')
+    Select-NativeComboItem 'Container event window' 'Last 24 hours' -Close
+    $null = Wait-Until 'the day window loads its own history' {
+        (Find-Element "3 retained events${dot}Last 24 hours") -and (Get-DockerEventHistory) -like '*Exit 137*'
     }
     Click-Docker 'Back to container details'
     $inspectMode = Join-Path $fixture 'docker-inspect-mode'
@@ -295,7 +340,8 @@ try {
     Click-Docker 'Close SSH Health'
 } catch {
     $labels = (Get-NativeTextLabels) -join ' | '
-    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Labels: $labels"
+    $events = Get-DockerEventHistory
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Labels: $labels$([char]10)Events: $events"
 } finally {
     Close-FixtureApp $app
 }

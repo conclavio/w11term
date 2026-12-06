@@ -84,7 +84,39 @@ def check_restart_policy(container, tag, projection):
         docker("container", "rm", "--force", disposable)
 
 
-def check_health_checks(contents, tag, projection, health_projection):
+def container_events(container, projection):
+    output = docker(
+        "events", "--since=1h", "--until=-1s", "--filter=type=container",
+        f"--filter=container={container}", "--format", projection,
+    )
+    events = [json.loads(line) for line in output.splitlines()]
+    assert events and all(event["id"] == container and event["kind"] == "container" for event in events), events
+    assert all(event["time_nano"] > 0 for event in events), events
+    return output, events
+
+
+def check_container_events(container, tag, projection):
+    private_argument = "w11term-private-exec-argument"
+    shadow = docker("container", "create", tag, "/fixture")
+    try:
+        docker("container", "start", container)
+        result = subprocess.run(
+            ["docker", "container", "exec", container, "/fixture", private_argument],
+            capture_output=True, timeout=15,
+        )
+        assert result.returncode == 1, result
+        docker("container", "stop", "--timeout=0", container)
+        output, events = container_events(container, projection)
+        assert shadow not in output and private_argument not in output, output
+        actions = [event["action"] for event in events]
+        assert {"create", "start", "exec_start", "die", "stop"}.issubset(actions), events
+        assert any(event["action"] == "die" and event["exit_code"] == "137" for event in events), events
+        assert any(event["action"] == "kill" and event["signal"] == "9" for event in events), events
+    finally:
+        docker("container", "rm", "--force", shadow)
+
+
+def check_health_checks(contents, tag, projection, health_projection, event_projection):
     probe_argument = "w11term-probe-command-argument"
     docker(
         "image", "import", "--change",
@@ -124,6 +156,8 @@ def check_health_checks(contents, tag, projection, health_projection):
             ordinary = docker("container", "inspect", "--format", projection, "--", container)
             assert "probe stdout" not in ordinary and "probe stderr" not in ordinary, ordinary
             assert probe_argument not in ordinary, ordinary
+            _, events = container_events(container, event_projection)
+            assert any(event["action"] == "health_status: unhealthy" for event in events), events
         finally:
             docker("container", "rm", "--force", container, *([disabled] if disabled else []))
     finally:
@@ -136,6 +170,7 @@ def main():
     )
     projection = "".join(line.strip() for line in template.read_text().splitlines())
     health_projection = "".join(line.strip() for line in template.with_name("health.gotmpl").read_text().splitlines())
+    event_projection = "".join(line.strip() for line in template.with_name("events.gotmpl").read_text().splitlines())
     tag = f"w11term-inspect-test:{uuid.uuid4().hex}"
     secret = "w11term-unrequested-environment-value"
     with tempfile.TemporaryDirectory(prefix="w11term Docker mount ") as directory:
@@ -171,11 +206,12 @@ def main():
                 assert secret not in output and "W11TERM_INSPECT_SECRET" not in output
                 check_usage(container)
                 check_restart_policy(container, tag, projection)
+                check_container_events(container, tag, event_projection)
             finally:
                 docker("container", "rm", "--force", container)
         finally:
             docker("image", "rm", tag)
-        check_health_checks(contents, tag + "-health", projection, health_projection)
+        check_health_checks(contents, tag + "-health", projection, health_projection, event_projection)
 
 
 if __name__ == "__main__":

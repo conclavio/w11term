@@ -4,10 +4,12 @@ use serde::Deserialize;
 use std::{collections::HashSet, time::Duration};
 use tokio::sync::oneshot;
 
+mod events;
 mod health;
 mod inspect;
 mod restart;
 mod usage;
+pub use events::{ContainerEvent, ContainerEventsWindow};
 pub use health::{ContainerHealthCheck, ContainerHealthChecks};
 pub use inspect::ContainerDetails;
 pub use restart::{ContainerRestartChange, ContainerRestartPolicy};

@@ -21,6 +21,7 @@ enum Section {
     Details,
     ContainerRestart(container_restart::Draft),
     ContainerHealth(container_health::History),
+    ContainerEvents(container_events::History),
     Process(MainProcess),
     Runs(service_runs::Picker),
     Dependencies(service_dependencies::Picker),
@@ -51,6 +52,7 @@ impl Inspection {
         match (&self.view, &self.target) {
             (Section::ContainerRestart(_), _) => "Container restart policy",
             (Section::ContainerHealth(_), _) => "Docker health checks",
+            (Section::ContainerEvents(_), _) => "Docker container events",
             (Section::Process(_), _) => "Main process",
             (Section::Runs(_), _) => "Service runs",
             (Section::Dependencies(_), _) => "Service dependencies",
@@ -63,6 +65,7 @@ impl Inspection {
         match (&self.view, &self.target) {
             (Section::ContainerRestart(_), _) => "Refresh container details",
             (Section::ContainerHealth(_), _) => "Refresh health checks",
+            (Section::ContainerEvents(_), _) => "Refresh container events",
             (Section::Process(_), _) => "Refresh main process",
             (Section::Runs(_), _) => "Refresh service runs",
             (Section::Dependencies(_), _) => "Refresh service dependencies",
@@ -79,6 +82,7 @@ impl Inspection {
                 self.requested = true;
             }
             Section::ContainerHealth(history) => history.requested = true,
+            Section::ContainerEvents(history) => history.requested = true,
             Section::Process(process) => {
                 process.requested = true;
                 process.result = None;
@@ -98,6 +102,10 @@ impl Inspection {
 
     pub fn showing_container_health_checks(&self) -> bool {
         matches!(self.view, Section::ContainerHealth(_))
+    }
+
+    pub fn showing_container_events(&self) -> bool {
+        matches!(self.view, Section::ContainerEvents(_))
     }
 
     pub fn back_to_details(&mut self) {
@@ -210,11 +218,13 @@ impl Inspection {
 
     fn can_open_container_health_checks(&self) -> bool {
         self.showing_details()
-            && !self.requested
-            && self.error.is_none()
-            && matches!(&self.details, Some(Details::Container(details))
-                if details.healthcheck_configured
-                    || details.health.as_deref().is_some_and(|state| !state.is_empty() && state != "none"))
+            && self.current_container().is_some_and(|(_, details)| {
+                details.healthcheck_configured
+                    || details
+                        .health
+                        .as_deref()
+                        .is_some_and(|state| !state.is_empty() && state != "none")
+            })
     }
 
     pub fn open_container_health_checks(&mut self, visit: &Arc<()>) {
@@ -226,6 +236,25 @@ impl Inspection {
     pub fn select_container_health_check(&mut self, visit: &Arc<()>, index: usize) {
         if let Section::ContainerHealth(history) = &mut self.view {
             history.select(visit, index);
+        }
+    }
+
+    pub fn open_container_events(&mut self, visit: &Arc<()>) {
+        if Arc::ptr_eq(&self.visit, visit)
+            && self.showing_details()
+            && self.current_container().is_some()
+        {
+            self.view = Section::ContainerEvents(container_events::History::new());
+        }
+    }
+
+    pub fn select_container_events_window(
+        &mut self,
+        visit: &Arc<()>,
+        window: ContainerEventsWindow,
+    ) {
+        if let Section::ContainerEvents(history) = &mut self.view {
+            history.select(visit, window);
         }
     }
 
@@ -260,6 +289,11 @@ impl Inspection {
     fn container_restart_policy(
         &self,
     ) -> Option<(&ContainerId, &ContainerDetails, ContainerRestartPolicy)> {
+        let (id, details) = self.current_container()?;
+        Some((id, details, details.editable_restart_policy()?))
+    }
+
+    fn current_container(&self) -> Option<(&ContainerId, &ContainerDetails)> {
         if self.requested || self.error.is_some() {
             return None;
         }
@@ -268,7 +302,7 @@ impl Inspection {
         else {
             return None;
         };
-        Some((id, details, details.editable_restart_policy()?))
+        Some((id, details))
     }
 
     pub fn refresh_container_after_restart_policy(
@@ -353,6 +387,13 @@ impl Inspection {
                 return std::mem::take(&mut history.requested)
                     .then(|| Request::ContainerHealthChecks(id.clone()));
             }
+            Section::ContainerEvents(history) => {
+                let InventoryTarget::Container(id) = &self.target else {
+                    return None;
+                };
+                return std::mem::take(&mut history.requested)
+                    .then(|| Request::ContainerEvents(id.clone(), history.window));
+            }
             Section::Runs(runs) => return runs.next_request(),
             Section::Process(process) => {
                 return std::mem::take(&mut process.requested)
@@ -399,6 +440,15 @@ impl Inspection {
                 match result {
                     Ok(Data::ContainerHealthChecks(checks)) => history.finish(Ok(*checks)),
                     Err(error) => history.finish(Err(error)),
+                    _ => {}
+                }
+            }
+            (Request::ContainerEvents(_, window), result)
+                if let Section::ContainerEvents(history) = &mut self.view =>
+            {
+                match result {
+                    Ok(Data::ContainerEvents(events)) => history.finish(*window, Ok(events)),
+                    Err(error) => history.finish(*window, Err(error)),
                     _ => {}
                 }
             }
@@ -455,6 +505,7 @@ impl Inspection {
                 .container_restart_policy()
                 .map(|(id, _, _)| draft.fields(id, change_allowed && pending.is_none(), ctx)),
             Section::ContainerHealth(history) => Some(history.fields(pending.is_some(), ctx)),
+            Section::ContainerEvents(history) => Some(history.fields(pending.is_some(), ctx)),
             Section::Runs(runs) => Some(runs.fields(&self.visit, pending, app, ctx)),
             Section::Process(process) => Some(process.fields(files_allowed, ctx)),
             Section::Dependencies(dependencies) => {
@@ -494,6 +545,21 @@ impl Inspection {
                                 message(Action::OpenContainerHealthChecks(visit.clone()))
                             }))
                             .content("Health checks"),
+                    ));
+                }
+                if self.showing_details() && self.current_container().is_some() {
+                    let visit = self.visit.clone();
+                    fields.push(KeyedView::new(
+                        "inspect-container-events",
+                        Button::new()
+                            .style(ButtonStyle::Subtle)
+                            .horizontal_alignment(HorizontalAlignment::Left)
+                            .automation_name("Container events")
+                            .is_enabled(pending.is_none())
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::OpenContainerEvents(visit.clone()))
+                            }))
+                            .content("Events"),
                     ));
                 }
                 if self.showing_details() && self.container_restart_policy().is_some() {

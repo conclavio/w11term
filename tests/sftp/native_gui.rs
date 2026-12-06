@@ -8487,6 +8487,8 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-inspect-mode"), "ok").unwrap();
     fs::write(root.join("docker-health-mode"), "hold").unwrap();
     fs::write(root.join("docker-health-trace"), []).unwrap();
+    fs::write(root.join("docker-events-mode"), "hold").unwrap();
+    fs::write(root.join("docker-events-trace"), []).unwrap();
     fs::write(root.join("docker-usage-mode"), "ok").unwrap();
     fs::write(root.join("health-trace"), []).unwrap();
     fs::write(
@@ -8521,6 +8523,19 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         "exit_code": 0, "output": "latest probe recovered\n",
     }));
     fs::write(root.join("docker-health-newer"), health.to_string()).unwrap();
+    let events = [
+        json!({"id": selected, "kind": "container", "action": "start", "time_nano": 0,
+               "time": 1767225900, "exit_code": "", "signal": ""}),
+        json!({"id": selected, "kind": "container", "action": "oom", "time_nano": 1782864300001020300i64,
+               "time": 1782864300, "exit_code": "", "signal": ""}),
+        json!({"id": selected, "kind": "container", "action": "die", "time_nano": 1782864300001020301i64,
+               "time": 1782864300, "exit_code": "137", "signal": ""}),
+    ];
+    fs::write(
+        root.join("docker-events"),
+        events.map(|event| event.to_string()).join("\n"),
+    )
+    .unwrap();
     fs::write(root.join("docker-trace"), []).unwrap();
     fs::write(root.join("pty-trace"), []).unwrap();
     fs::write(root.join("live-log-trace"), []).unwrap();
@@ -8543,6 +8558,19 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         assert_ne!(channel, shell);
         assert_eq!(id, selected);
     }
+    let events_trace = fs::read_to_string(root.join("docker-events-trace")).unwrap();
+    let queries: Vec<_> = events_trace
+        .lines()
+        .map(|line| {
+            let (channel, query) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            query
+        })
+        .collect();
+    assert_eq!(
+        queries,
+        ["1h", "15m", "15m", "24h"].map(|window| format!("{window} {selected}"))
+    );
     assert!(
         trace
             .lines()

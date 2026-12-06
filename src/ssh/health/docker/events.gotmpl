@@ -1,0 +1,10 @@
+{{ $action := printf "%s" .Action }}
+{
+  "id":{{json .Actor.ID}},
+  "kind":{{json .Type}},
+  "action":{{if or (eq $action "health_status: starting") (eq $action "health_status: healthy") (eq $action "health_status: unhealthy")}}{{json $action}}{{else}}{{json (index (split $action ":") 0)}}{{end}},
+  "time_nano":{{json .TimeNano}},
+  "time":{{json .Time}},
+  "exit_code":{{json (index .Actor.Attributes "exitCode")}},
+  "signal":{{json (index .Actor.Attributes "signal")}}
+}
