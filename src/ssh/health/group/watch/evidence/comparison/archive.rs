@@ -400,12 +400,12 @@ impl Comparison {
     pub(crate) fn archive_journal_windows(
         path: &Path,
         [before, after]: [NonZeroUsize; 2],
-        endpoint: &str,
+        [before_endpoint, after_endpoint]: [&str; 2],
         duration: JournalWindow,
     ) -> Result<[LogRange; 2]> {
         let data = read_bounded(path, ARCHIVE_MAX_BYTES, ARCHIVE_TOO_LARGE)?;
         let archive = Archive::read(&data)?;
-        let window = |side: ArchiveSide, number: NonZeroUsize| {
+        let window = |side: ArchiveSide, number: NonZeroUsize, endpoint: &str| {
             let label = side.label();
             let evidence = archive
                 .load_watch(side)
@@ -413,8 +413,8 @@ impl Comparison {
             evidence.journal_window(side, number.get(), endpoint, duration)
         };
         Ok([
-            window(ArchiveSide::Before, before)?,
-            window(ArchiveSide::After, after)?,
+            window(ArchiveSide::Before, before, before_endpoint)?,
+            window(ArchiveSide::After, after, after_endpoint)?,
         ])
     }
 

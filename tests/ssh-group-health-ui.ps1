@@ -1811,17 +1811,17 @@ try {
     [IO.File]::WriteAllText((Join-Path $south 'log-history-journal-window-1'), "same watch After warning`n")
     Select-NativeComboItem $singleJournalPane $savedSouthPane -Close
     Select-NativeComboItem 'Saved round journal window' '30 seconds' -Close
-    Set-NativeExpansion 'Compare with earlier round' $true
+    Set-NativeExpansion 'Compare journals' $true
     $null = Wait-Until 'the saved watch compares its current round with the previous one' {
-        $earlier = Find-Element 'Earlier watch journal round' ([System.Windows.Automation.ControlType]::ComboBox)
+        $earlier = Find-Element 'Before watch journal' ([System.Windows.Automation.ControlType]::ComboBox)
         $selection = [System.Windows.Automation.SelectionPattern]::Pattern
         (Find-Element "After $dot Round 2" $text) -and $earlier -and
             $earlier.GetCurrentPattern($selection).Current.GetSelection()[0].Current.Name -ceq 'Round 1'
     }
-    Select-NativeComboItem 'Earlier watch journal source' 'Service journal' -Close
-    Select-NativeComboItem 'Earlier watch journal severity' 'Warnings and above' -Close
+    Select-NativeComboItem 'Round comparison journal source' 'Service journal' -Close
+    Select-NativeComboItem 'Round comparison journal severity' 'Warnings and above' -Close
     $sameUnit = Wait-Until 'the same-watch comparison has an exact service field' {
-        Find-Element 'Earlier watch journal service unit' $edit
+        Find-Element 'Round comparison journal service unit' $edit
     }
     $sameUnit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($unitName)
     if (@(Get-Content -LiteralPath $journalTrace).Count -ne 0) { throw 'Editing the single-watch scope started a journal query' }
@@ -1861,10 +1861,85 @@ try {
 
     $null = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)", '--kind', 'group-health-watch',
         '--file', (Join-Path $State 'moved-full-roster-watch.json'))
+    $peerWatch = Join-Path $State 'moved-full-roster-watch.json'
+    $peerRound = @($originalAfter.rounds).Count
+    $peerSecond = ([DateTimeOffset]::Parse($originalAfter.rounds[-1].current.completed_at)).ToUnixTimeSeconds()
+    $peerWindow = "--since=@$($peerSecond - 15) --until=@$($peerSecond + 14).999999 --system --priority=warning"
+    $westSession = (Control @('list')).sessions | Where-Object id -eq $westPane
+    $westRoot = [IO.File]::ReadAllText((Join-Path $State 'Fleet West'))
+    $westEndpoint = $cliWest.endpoint
+    $peerTraces = @((Join-Path $westRoot 'log-history-trace'), $journalTrace)
+    foreach ($side in @(
+        @{ Root = $westRoot; Message = 'healthy West peer warning' },
+        @{ Root = $south; Message = 'changed South host warning' }
+    )) {
+        [IO.File]::WriteAllText((Join-Path $side.Root 'log-history-trace'), '')
+        [IO.File]::WriteAllText((Join-Path $side.Root 'log-history-mode'), 'journal-windows')
+        [IO.File]::WriteAllText((Join-Path $side.Root 'log-history-journal-windows'), "$peerWindow`n")
+        [IO.File]::WriteAllText((Join-Path $side.Root 'log-history-journal-window-0'), "$($side.Message)`n")
+    }
+    Select-NativeComboItem $singleJournalPane $savedSouthPane -Close
+    Select-NativeComboItem 'Saved round journal window' '30 seconds' -Close
+    Set-NativeExpansion 'Compare journals' $true
+    $null = Wait-Until 'the first round requires an explicit Before peer' {
+        $action = Find-Element 'Compare round journals' $button
+        $action -and !$action.Current.IsEnabled
+    }
+    $beforePeer = "Round $peerRound $dot $westEndpoint $dot pane $westPane"
+    Select-NativeComboItem 'Before watch journal' $beforePeer -Close
+    Select-NativeComboItem 'Round comparison journal severity' 'Warnings and above' -Close
+    $peerCli = Join-Path $State 'peer-watch-cli.w11log'
+    $peerFlags = @('--watch', $peerWatch, '--before-round', "$peerRound", '--after-round', "$peerRound",
+        '--window', '30s', '--severity', 'warning', '--output-file', $peerCli, '--pane', "$westPane",
+        '--connection-generation', "$($westSession.connection_generation)")
+    $unmatched = & $Cli --pid $app.Id compare-ssh-watch-journals @peerFlags --after-pane "$witnessPane" | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $unmatched.ok -or $unmatched.error -notlike '*After round*uniquely*' -or
+        (Test-Path -LiteralPath $peerCli) -or @(Get-Content -LiteralPath $peerTraces).Count -ne 0) {
+        throw 'An After pane outside the saved round started a comparison or left an archive'
+    }
+    Click 'Compare round journals' -Scroll
+    Select-NativeComboItem 'Log change category' 'All changes' -Close
+    $null = Wait-Until 'the round comparison keeps both authenticated hosts and terminal focus' {
+        (Find-Element "SSH $westEndpoint" $text) -and (Find-Element "SSH $southEndpoint" $text) -and
+            (Find-Element 'healthy West peer warning' $text) -and (Find-Element 'changed South host warning' $text) -and
+            (((Control @('list')).sessions | Where-Object active).id -eq $witnessPane)
+    }
+    $peerGui = Join-Path $State 'peer-watch-gui.w11log'
+    Save-WatchJournalComparison $peerGui
+    Click 'Back to watch round'
+    $null = Wait-Until 'Back restores the selected peer' {
+        $before = Find-Element 'Before watch journal' ([System.Windows.Automation.ControlType]::ComboBox)
+        $selection = [System.Windows.Automation.SelectionPattern]::Pattern
+        $before -and $before.GetCurrentPattern($selection).Current.GetSelection()[0].Current.Name -ceq $beforePeer
+    }
+    $peer = & $Cli --pid $app.Id compare-ssh-watch-journals @peerFlags --after-pane "$($southSession.id)" `
+        --after-connection-generation "$($southSession.connection_generation)" | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$peer.ok -or $peer.result.endpoint -cne $westEndpoint -or
+        $peer.result.after_endpoint -cne $southEndpoint -or $peer.result.after_pane -ne $southSession.id -or
+        $peer.result.after_connection_generation -ne $southSession.connection_generation -or
+        $peer.result.before_range.from -ne ($peerSecond - 15) -or $peer.result.after_range.before -ne ($peerSecond + 15)) {
+        throw "The CLI did not use the reviewed two-host scope: $($peer.error)"
+    }
+    foreach ($peerTrace in $peerTraces) {
+        $queries = @(Get-Content -LiteralPath $peerTrace)
+        if ($queries.Count -ne 2 -or @($queries | Where-Object { $_.EndsWith(" $peerWindow") }).Count -ne 2) {
+            throw "The GUI and CLI must send one identical journal query to each selected host: $queries"
+        }
+    }
+    foreach ($archive in $peerGui, $peerCli) {
+        $offline = & $Cli compare-ssh-logs $archive --category all | Out-String
+        if ($LASTEXITCODE -ne 0 -or !$offline.Contains("Before watch round $peerRound journal.txt") -or
+            !$offline.Contains("After watch round $peerRound journal.txt") -or !$offline.Contains($westEndpoint) -or
+            !$offline.Contains($southEndpoint) -or !$offline.Contains('healthy West peer warning') -or
+            !$offline.Contains('changed South host warning')) {
+            throw "The bundle lost a host, round or journal message: $archive"
+        }
+    }
     [IO.File]::WriteAllText($journalTrace, '')
     [IO.File]::WriteAllLines((Join-Path $south 'log-history-journal-windows'), [string[]]@($journalWindow))
     [IO.File]::WriteAllText((Join-Path $south 'log-history-journal-window-0'), "bound to Fleet South`n")
     Select-NativeComboItem $singleJournalPane $savedSouthPane -Close
+    Select-NativeComboItem 'Saved round journal window' '5 minutes' -Close
     Click $systemJournal -Scroll
     $null = Wait-Until 'the single-round journal is open on its background source' {
         (Read-DisplayedHealthLog $window) -like '*bound to Fleet South*'

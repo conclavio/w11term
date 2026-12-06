@@ -309,6 +309,8 @@ impl Registry {
         let WatchJournalComparison {
             pane,
             connection_generation,
+            after_pane,
+            after_connection_generation,
             watch_comparison,
             watch,
             before_round,
@@ -320,13 +322,7 @@ impl Registry {
         } = request;
         let (path, single_watch) = match (watch_comparison, watch) {
             (Some(path), None) => (path, false),
-            (None, Some(path)) => {
-                ensure!(
-                    before_round != after_round,
-                    "Choose two distinct rounds from the saved watch"
-                );
-                (path, true)
-            }
+            (None, Some(path)) => (path, true),
             _ => anyhow::bail!("Choose one saved SSH Health watch or watch comparison"),
         };
         ensure!(
@@ -335,12 +331,38 @@ impl Registry {
         );
         source.options(severity, None, None).validate()?;
         diagnostic_destination(&output_file, "SSH log comparison bundle")?;
-        let before = self.ssh_health_target(pane, connection_generation).await?;
+        let before = self
+            .ssh_health_target(pane, connection_generation)
+            .await
+            .context("Selecting the Before SSH pane")?;
         let generation = NonZeroU64::new(before.connection_generation())
             .context("Missing SSH connection generation")?;
-        let (host, user, port) = before.endpoint();
-        let endpoint = crate::diagnostic_text::ssh_endpoint(user, host, port);
-        let after = self.ssh_health_target(pane, Some(generation)).await?;
+        let after_pane = after_pane.map_or(pane, NonZeroU64::get);
+        let after_generation = if after_pane == pane {
+            ensure!(
+                after_connection_generation.is_none_or(|expected| expected == generation),
+                "Before and After must use the same connection when they share a pane"
+            );
+            Some(generation)
+        } else {
+            after_connection_generation
+        };
+        let after = self
+            .ssh_health_target(after_pane, after_generation)
+            .await
+            .context("Selecting the After SSH pane")?;
+        let [endpoint, after_endpoint] = [&before, &after].map(|target| {
+            let (host, user, port) = target.endpoint();
+            crate::diagnostic_text::ssh_endpoint(user, host, port)
+        });
+        ensure!(
+            !single_watch
+                || before_round != after_round
+                || crate::ssh::Endpoint::from_display(&endpoint)
+                    != crate::ssh::Endpoint::from_display(&after_endpoint),
+            "Choose distinct SSH endpoints when comparing the same saved watch round"
+        );
+        let after_generation = after.connection_generation();
         let (_before_cancel, before_canceled) = oneshot::channel();
         let (_after_cancel, after_canceled) = oneshot::channel();
         tokio::task::spawn_blocking(move || {
@@ -356,7 +378,7 @@ impl Registry {
                     watch.journal_window(
                         ArchiveSide::After,
                         after_round.get(),
-                        &endpoint,
+                        &after_endpoint,
                         window_seconds,
                     )?,
                 ]
@@ -364,7 +386,7 @@ impl Registry {
                 WatchComparison::archive_journal_windows(
                     &path,
                     [before_round, after_round],
-                    &endpoint,
+                    [&endpoint, &after_endpoint],
                     window_seconds,
                 )?
             };
@@ -391,6 +413,9 @@ impl Registry {
                 "pane": pane,
                 "connection_generation": generation,
                 "endpoint": endpoint,
+                "after_pane": after_pane,
+                "after_connection_generation": after_generation,
+                "after_endpoint": after_endpoint,
                 "before_round": before_round,
                 "after_round": after_round,
                 "window_seconds": window_seconds,

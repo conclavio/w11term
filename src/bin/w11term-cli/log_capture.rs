@@ -24,7 +24,8 @@ pub(super) const COMPARE_WATCH_JOURNALS_VERB: &str = "compare-ssh-watch-journals
 pub(super) const COMPARE_WATCH_JOURNALS_HELP: &str = concat!(
     "w11term-cli [--pid PID] compare-ssh-watch-journals --pane ID (--watch-comparison PATH | --watch PATH) ",
     "--before-round N --after-round N --output-file PATH ",
-    "[--connection-generation N] [--window DURATION] [--journal | --kernel | --service UNIT] ",
+    "[--connection-generation N] [--after-pane ID] [--after-connection-generation N] ",
+    "[--window DURATION] [--journal | --kernel | --service UNIT] ",
     "[--severity all|notice|warning|error|critical]\n",
     "Center each journal window on its recorded round completion. The default is 5m."
 );
@@ -187,6 +188,8 @@ pub(super) fn parse_watch_journals(
     let mut args = args.peekable();
     let mut seen = HashSet::new();
     let mut generation = None;
+    let mut after_pane = None::<NonZeroU64>;
+    let mut after_generation = None;
     let mut comparison = None;
     let mut watch = None;
     let mut before_round = None;
@@ -208,6 +211,16 @@ pub(super) fn parse_watch_journals(
             }
             "--connection-generation" => {
                 generation = Some(value()?.parse().context("Invalid connection generation")?);
+            }
+            "--after-pane" => {
+                after_pane = Some(value()?.parse().context("Invalid --after-pane ID")?);
+            }
+            "--after-connection-generation" => {
+                after_generation = Some(
+                    value()?
+                        .parse()
+                        .context("Invalid After connection generation")?,
+                );
             }
             "--watch-comparison" => comparison = Some(path::absolute(value()?)?),
             "--watch" => watch = Some(path::absolute(value()?)?),
@@ -242,15 +255,20 @@ pub(super) fn parse_watch_journals(
     );
     let before_round = before_round.context("Specify --before-round N")?;
     let after_round = after_round.context("Specify --after-round N")?;
+    let pane = pane
+        .filter(|&pane| pane > 0)
+        .context("Provide a positive --pane ID")?;
     ensure!(
-        watch.is_none() || before_round != after_round,
-        "Choose two distinct rounds from the saved watch"
+        watch.is_none()
+            || before_round != after_round
+            || after_pane.is_some_and(|other| other.get() != pane),
+        "Choose two distinct rounds or provide a different After SSH pane"
     );
     Ok(Request::CompareSshWatchJournals(WatchJournalComparison {
-        pane: pane
-            .filter(|&pane| pane > 0)
-            .context("Provide a positive --pane ID")?,
+        pane,
         connection_generation: generation,
+        after_pane,
+        after_connection_generation: after_generation,
         watch_comparison: comparison,
         watch,
         before_round,
@@ -569,8 +587,30 @@ mod tests {
         )?)?;
         assert!(wire.get("watch").is_some());
         assert!(wire.get("watch_comparison").is_none());
+        assert!(wire.get("after_pane").is_none());
+        assert!(wire.get("after_connection_generation").is_none());
         let duplicate = single.map(|part| if part == "2" { "1" } else { part });
-        assert!(parse_watch_journals(duplicate.into_iter().map(str::to_owned), Some(7)).is_err());
+        let same_round = |extra: &[&str]| {
+            parse_watch_journals(
+                duplicate
+                    .into_iter()
+                    .chain(extra.iter().copied())
+                    .map(str::to_owned),
+                Some(7),
+            )
+        };
+        assert!(same_round(&[]).is_err());
+        assert!(same_round(&["--after-pane", "7"]).is_err());
+        assert!(same_round(&["--after-pane", "0"]).is_err());
+        let wire = serde_json::to_value(same_round(&[
+            "--after-pane",
+            "8",
+            "--after-connection-generation",
+            "15",
+        ])?)?;
+        assert_eq!(wire["after_pane"], 8);
+        assert_eq!(wire["after_connection_generation"], 15);
+        assert_eq!(wire["before_round"], wire["after_round"]);
         Ok(())
     }
 

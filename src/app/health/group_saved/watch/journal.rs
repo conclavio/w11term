@@ -80,7 +80,7 @@ impl Watch {
                 })
                 .into()
             },
-            |index| self.journal_controls(visit, round + 1, &choices[index].1, enabled, ctx),
+            |index| self.journal_controls(visit, round + 1, &choices[index].1, app, enabled, ctx),
         );
         let expected = Arc::clone(visit);
         StackPanel::new().spacing(2.0).children((
@@ -106,6 +106,7 @@ impl Watch {
         visit: &Arc<()>,
         round: usize,
         pane: &PaneRequest,
+        app: &TerminalApp,
         enabled: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
@@ -160,7 +161,7 @@ impl Watch {
                 .orientation(Orientation::Horizontal)
                 .spacing(4.0)
                 .children(buttons),
-            self.compare_round_controls(visit, round, pane, enabled, ctx),
+            self.compare_round_controls(visit, round, pane, app, enabled, ctx),
         ))
     }
 
