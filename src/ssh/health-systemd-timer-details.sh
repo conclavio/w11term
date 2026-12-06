@@ -4,6 +4,6 @@ systemctl --system --no-pager --no-ask-password --no-legend --full --all \
     --output=json list-timers -- "$1" || exit "$?"
 printf '\n--w11term-timer-properties--\n'
 exec systemctl --system --no-pager --no-ask-password --all \
-    --property=Id,Description,LoadState,ActiveState,SubState,Result,UnitFileState,FragmentPath,DropInPaths \
+    --property=Id,Description,LoadState,ActiveState,SubState,Result,UnitFileState,FragmentPath,DropInPaths,Triggers \
     --property=TimersCalendar,TimersMonotonic,AccuracyUSec,RandomizedDelayUSec,Persistent,WakeSystem,OnClockChange,OnTimezoneChange \
     show -- "$1"

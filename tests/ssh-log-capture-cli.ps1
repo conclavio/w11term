@@ -105,6 +105,28 @@ try {
         throw 'The ranged service snapshot lost its captured boot, severity, range, or log data'
     }
 
+    $timer = 'cache-refresh.timer'
+    $timerSource = "Systemd journal for $timer"
+    $timerPath = Join-Path $State 'recent timer journal.txt'
+    $timerReceipt = Capture $timerPath @('--timer',$timer,'--boot',$boot,'--severity','warning')
+    $timerText = [IO.File]::ReadAllLines($timerPath)
+    if ($timerReceipt.source -cne $timerSource -or $timerText -cnotcontains $timerSource -or
+        $timerText -cnotcontains "Journal boot${dot}$boot" -or
+        $timerText -cnotcontains "Journal severity${dot}Warnings and above" -or
+        $timerText -cnotcontains "$(Local-LogTimestamp '2026-11-01T08:55:00Z') timer entered waiting state") {
+        throw 'The recent timer journal lost its identity, filters, or local timestamp'
+    }
+    $timerRange = Join-Path $State 'ranged timer journal.txt'
+    $null = Capture $timerRange @('--timer',$timer,'--boot',$boot,'--severity','error',
+        '--from','2026-11-01 01:30:00 -07:00','--before','2026-11-01 01:30:00 -08:00','--original-timestamps')
+    $timerRangeText = [IO.File]::ReadAllLines($timerRange)
+    if ($timerRangeText -cnotcontains $timerSource -or $timerRangeText -cnotcontains "Journal boot${dot}$boot" -or
+        $timerRangeText -cnotcontains "Journal severity${dot}Errors and above" -or
+        $timerRangeText -cnotcontains "From $from${dot}Before $before" -or
+        $timerRangeText -cnotcontains '2026-11-01T08:50:00+0000 timer failed to schedule') {
+        throw 'The timer journal range lost its scope, boot, severity, or original timestamp'
+    }
+
     $docker = Join-Path $State 'docker.txt'
     $id = 'a' * 64
     $invariant = [Globalization.CultureInfo]::InvariantCulture

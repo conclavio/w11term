@@ -7818,6 +7818,32 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     fs::write(root.join("live-log-trace"), []).unwrap();
     fs::write(root.join("systemd-timers-mode"), "ok").unwrap();
     fs::write(root.join("systemd-timer-details-mode"), "ok").unwrap();
+    fs::write(root.join("timer-control-mode"), "hold").unwrap();
+    fs::write(root.join("timer-control-trace"), []).unwrap();
+    fs::write(root.join("timer-calendar-mode"), "ok").unwrap();
+    fs::write(root.join("timer-calendar-trace"), []).unwrap();
+    fs::write(
+        root.join("systemd-timer-files-output"),
+        concat!(
+            "backup-inactive.timer disabled enabled\n",
+            "cache-alias.timer alias -\n",
+            "cache-refresh.timer enabled enabled\n",
+            "maintenance.timer static -\n",
+            "recovery@.timer disabled disabled\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("systemd-inactive-timer-details-output"),
+        concat!(
+            "[]\n--w11term-timer-properties--\n",
+            "Id=backup-inactive.timer\nDescription=Fixture inactive backup\n",
+            "LoadState=loaded\nActiveState=inactive\nSubState=dead\nUnitFileState=disabled\n",
+            "Triggers=backup-inactive.service\n",
+            "TimersCalendar={ OnCalendar=Mon *-*-* 04:00:00 UTC ; next_elapse=n/a }\n",
+        ),
+    )
+    .unwrap();
     fs::write(
         root.join("systemd-timers-output"),
         json!([
@@ -7900,13 +7926,14 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     .unwrap();
     let service_range = "--since=@1782864300 --until=@1782864599.999999 --unit='worker@demo.service' --priority=err";
     let timer_range = "--since=@1767225750 --until=@1767226049.999999 --unit='cache.service'";
+    let timer_unit_range = "--since=@1782864300 --until=@1782864599.999999 --system --unit='cache-refresh.timer' --priority=warning";
     let invocation_range = format!(
         "--since=@1782864300 --until=@1782864599.999999{}",
         INVOCATION_JOURNAL_FILTER.replacen(" -- ", " --priority=warning -- ", 1),
     );
     fs::write(
         root.join("log-history-journal-windows"),
-        format!("{service_range}\n{invocation_range}\n{timer_range}"),
+        format!("{service_range}\n{invocation_range}\n{timer_range}\n{timer_unit_range}"),
     )
     .unwrap();
     for (name, body) in [
@@ -7943,6 +7970,10 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
         (
             "log-history-journal-window-2",
             "2026-01-01T00:05:04+0000 cache: around scheduled trigger\n",
+        ),
+        (
+            "log-history-journal-window-3",
+            "2026-07-01T00:05:02+0000 systemd[1]: Cache refresh timer historical warning\n",
         ),
     ] {
         fs::write(root.join(name), body).unwrap();
@@ -7993,6 +8024,36 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
                     | "timer-journal"
             ))
             .all(|(_, channel)| channel != shell)
+    );
+    let timer_queries: Vec<_> = trace
+        .lines()
+        .filter_map(|line| line.strip_prefix("timer-unit-journal "))
+        .map(|line| {
+            let (channel, command) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            command
+        })
+        .collect();
+    let scopes: Vec<_> = trace
+        .lines()
+        .filter_map(|line| line.strip_prefix("timer-scope "))
+        .map(|line| {
+            let (channel, scope) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            scope
+        })
+        .collect();
+    assert_eq!(scopes.first(), Some(&"installed"));
+    assert_eq!(
+        scopes.iter().filter(|scope| **scope == "installed").count(),
+        10
+    );
+    assert_eq!(scopes.iter().filter(|scope| **scope == "loaded").count(), 4);
+    assert_eq!(timer_queries.len(), 2);
+    assert!(timer_queries[0].ends_with("--lines=200 --system --unit='cache-refresh.timer'"));
+    assert!(
+        timer_queries[1]
+            .ends_with("--lines=200 --system --unit='cache-refresh.timer' --priority=warning")
     );
     assert!(
         trace
@@ -8056,8 +8117,9 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     );
     let history = fs::read_to_string(root.join("log-history-trace")).unwrap();
     let history: Vec<_> = history.lines().collect();
-    assert_eq!(history.len(), 4);
+    assert_eq!(history.len(), 5);
     for (line, range) in history.into_iter().zip([
+        timer_unit_range,
         timer_range,
         timer_range,
         invocation_range.as_str(),
@@ -8071,6 +8133,13 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
         JournalSeverity,
         log_snapshot::{Header, Scope},
     };
+    let mut reader = std::io::BufReader::new(
+        fs::File::open(state.path().join("filtered timer journal.txt")).unwrap(),
+    );
+    let saved = Header::read(&mut reader).unwrap();
+    assert_eq!(saved.source, "Systemd journal for cache-refresh.timer");
+    assert_eq!(saved.severity, JournalSeverity::Warning);
+    assert!(matches!(saved.scope, Scope::Range(_)));
     let mut reader = std::io::BufReader::new(
         fs::File::open(state.path().join("filtered service journal.txt")).unwrap(),
     );
@@ -8123,8 +8192,8 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     for (kind, expected) in [
         ("dependencies ", 1),
         ("related-details ", 2),
-        ("timers ", 7),
-        ("timer-details ", 6),
+        ("timers ", 14),
+        ("timer-details ", 14),
         ("timer-journal ", 1),
     ] {
         assert_eq!(
@@ -8132,6 +8201,34 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
             expected
         );
     }
+    let mutations = fs::read_to_string(root.join("timer-control-trace")).unwrap();
+    let verbs: Vec<_> = mutations
+        .lines()
+        .map(|line| {
+            let (channel, verb) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            verb
+        })
+        .collect();
+    assert_eq!(verbs, ["stop", "start", "restart"]);
+    let calendar = fs::read_to_string(root.join("timer-calendar-trace")).unwrap();
+    let rules: Vec<_> = calendar
+        .lines()
+        .map(|line| {
+            let (channel, rule) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            rule
+        })
+        .collect();
+    assert_eq!(
+        rules,
+        [
+            "'Sat *-*-* 04:00:00'",
+            "'Mon *-*-* 02:00:00 America/Los_Angeles'",
+            "'Sat *-*-* 04:00:00'",
+            "'Sat *-*-* 04:00:00'",
+        ]
+    );
     assert_eq!(accepted.load(Ordering::Relaxed), 1);
     server.abort();
 }
@@ -8688,6 +8785,7 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
     for (name, value) in [
         ("log-history-mode", "repeated-hour"),
         ("log-history-trace", ""),
+        ("timer-capture-trace", ""),
         (
             "log-history-journal-window-0",
             "earlier invocation warning\n",
@@ -8796,19 +8894,61 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
     );
     use w11term::ssh::health::JournalSeverity;
     use w11term::ssh::health::log_snapshot::Scope;
-    for (name, is_range, severity) in [
-        ("pinned recent.txt", false, JournalSeverity::All),
-        ("pinned range.txt", true, JournalSeverity::Error),
+    for (name, unit, is_range, severity) in [
+        (
+            "pinned recent.txt",
+            "worker@demo.service",
+            false,
+            JournalSeverity::All,
+        ),
+        (
+            "pinned range.txt",
+            "worker@demo.service",
+            true,
+            JournalSeverity::Error,
+        ),
+        (
+            "recent timer journal.txt",
+            "cache-refresh.timer",
+            false,
+            JournalSeverity::Warning,
+        ),
+        (
+            "ranged timer journal.txt",
+            "cache-refresh.timer",
+            true,
+            JournalSeverity::Error,
+        ),
     ] {
         let header = w11term::ssh::health::log_snapshot::Header::read(
             &mut std::io::BufReader::new(fs::File::open(state.path().join(name)).unwrap()),
         )
         .unwrap();
-        assert_eq!(header.source, "Systemd journal for worker@demo.service");
+        assert_eq!(header.source, format!("Systemd journal for {unit}"));
         assert_eq!(header.boot.unwrap().as_str(), PREVIOUS_JOURNAL_BOOT);
         assert_eq!(header.severity, severity);
         assert_eq!(matches!(header.scope, Scope::Range(_)), is_range);
     }
+    let timers = fs::read_to_string(root.join("timer-capture-trace")).unwrap();
+    let queries: Vec<_> = timers
+        .lines()
+        .map(|line| {
+            let (channel, query) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell.trim());
+            query
+        })
+        .collect();
+    assert_eq!(
+        queries,
+        [
+            format!(
+                "--lines=200 --system --unit='cache-refresh.timer' --priority=warning --boot={PREVIOUS_JOURNAL_BOOT}"
+            ),
+            format!(
+                "--since=@1793521800 --until=@1793525399.999999 --system --unit='cache-refresh.timer' --priority=err --boot={PREVIOUS_JOURNAL_BOOT}"
+            ),
+        ]
+    );
     server.abort();
 }
 

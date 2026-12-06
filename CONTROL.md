@@ -2168,6 +2168,24 @@ For a reopenable SSH log comparison saved as one `.w11log` file, use `open-diagn
 
 For a Linux triage comparison bundle, use `open-diagnostic --window ID --kind triage-comparison-bundle --file PATH` or launch `w11term --open-triage-comparison PATH`. The control reply reports `comparison: true`.
 
+#### List and inspect systemd timers
+
+Use `w11term-cli ssh-health-timers --pane ID` to read the loaded schedule and installed timer files on a connected Linux pane. Add `--loaded-only` for just the schedule. The reply includes the pane, verified SSH `endpoint`, `connection_generation`, and `timers`. Each timer provides its `unit`, `listed_in_schedule`, `inspectable`, `unit_file_state`, `next`, `last`, and configured `activates` when reported by the manager. `installed_complete` is true for a complete installed listing, false if only the loaded list could be retrieved, and null when you requested just the loaded list.
+
+Run `w11term-cli ssh-health-timer --pane ID --timer UNIT` for the exact unit's runtime state, rules, settings, and configuration paths. The reply includes `calendar_rules` in selection order. Add `--calendar-rule NUMBER` for up to five upcoming matches of one rule, numbered from 1. The timer host evaluates the rule and the reply reports its `expression` and `occurrences` in `calendar_preview`. All timestamps use RFC 3339 with the Windows client's offset at each instant. A missing schedule timestamp is null.
+
+Both commands accept `--connection-generation N` to pin the authenticated connection. They use separate SSH channels and leave terminal focus and the sidebar alone.
+
+```powershell
+$reply = w11term-cli ssh-health-timers --pane 4 | ConvertFrom-Json
+if ($reply.ok) {
+    w11term-cli ssh-health-timer --pane 4 --connection-generation $reply.result.connection_generation `
+        --timer apt-daily.timer --calendar-rule 1
+}
+```
+
+Direct requests use `verb: "ssh-health-timers"`, `pane`, and optional `connection_generation` and `loaded_only`. The `ssh-health-timer` request takes `pane`, `unit`, and optional `connection_generation` and `calendar_rule`.
+
 #### List systemd service runs
 
 Run `w11term-cli ssh-health-service-runs --pane ID --service UNIT` to discover invocation IDs on a connected Linux SSH pane. Use a literal `.service` name or a specific instance such as `worker@blue.service`. An optional `--connection-generation N` pins the query to the authenticated connection returned by `wait-ssh-connected`. The query uses a separate SSH channel and leaves the terminal and sidebar alone.
@@ -2232,7 +2250,7 @@ The direct request uses `verb: "compare-ssh-service-runs"`, `pane`, `unit`, `bef
 
 Run `w11term-cli ssh-health-log --pane ID --output-file PATH` against an already connected Linux SSH pane. It reads through a separate SSH channel and leaves focus and the sidebar alone. Use `--connection-generation N` to pin the request to the authenticated connection from `wait-ssh-connected`. The command writes a new UTF-8 snapshot atomically and returns `pane`, `connection_generation`, `endpoint`, `source`, and `snapshot_path`. Existing files are protected.
 
-The default source is the system journal. Use `--kernel` for kernel records, `--service UNIT` for a specific systemd service, or `--container FULL_ID` for Docker. All journal sources accept `--boot BOOT_ID` and `--severity all|notice|warning|error|critical`. Supply the 32-digit hexadecimal ID from the journal or the hyphenated `boot_id` from an SSH Health capture. The snapshot records the ID in hexadecimal without hyphens.
+The default source is the system journal. Use `--kernel` for kernel records, `--service UNIT` for a specific systemd service, `--timer UNIT` for a concrete systemd timer, or `--container FULL_ID` for Docker. All journal sources accept `--boot BOOT_ID` and `--severity all|notice|warning|error|critical`. Supply the 32-digit hexadecimal ID from the journal or the hyphenated `boot_id` from an SSH Health capture. The snapshot records the ID in hexadecimal without hyphens.
 
 Add `--invocation ID` to `--service UNIT` to capture one systemd service run. Use the nonzero 32-digit hexadecimal invocation ID from SSH Health service details. Boot, severity, and time or command ranges also apply to an invocation capture. The saved snapshot and its receipt identify the unit and invocation.
 
@@ -2246,6 +2264,7 @@ For a completed shell command, use `--command-id ID` with the pane and connectio
 w11term-cli ssh-health-log --pane 4 --journal --severity warning --output-file recent.txt
 w11term-cli ssh-health-log --pane 4 --journal --severity warning --last 15m --output-file last-15m.txt
 w11term-cli ssh-health-log --pane 4 --kernel --severity error --last 15m --output-file kernel.txt
+w11term-cli ssh-health-log --pane 4 --timer apt-daily.timer --last 1h --output-file timer.txt
 w11term-cli ssh-health-log --pane 4 --service worker.service --today --output-file today.txt
 w11term-cli ssh-health-log --pane 4 --service worker.service --invocation 0123456789abcdef0123456789abcdef --severity warning --output-file run.txt
 w11term-cli ssh-health-log --pane 4 --service worker.service --boot 9bad41f7-3825-4cc5-b7e9-28eba53a1615 --output-file previous-boot.txt
@@ -2253,7 +2272,7 @@ w11term-cli ssh-health-log --pane 4 --service worker.service --from '2026-11-01 
 w11term-cli ssh-health-log --pane 4 --connection-generation 2 --command-id 37 --service worker.service --output-file deploy-37.txt
 ```
 
-The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connection_generation`, an absolute `output_file`, and `options`. The `options.source` object has a `kind` of `journal`, `kernel`, `service`, or `container`. The `service` source requires `unit` and accepts optional `invocation`. The `container` source requires `id`. All journal sources accept optional `boot` and `severity`. The optional `options.range` object takes absolute Unix seconds in `from` and `before`. The CLI resolves `--last` and `--today` into this same object. To use a command, pass `command_id` and `connection_generation` on the request and omit `options.range`. The optional `options.original_timestamps` defaults to false.
+The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connection_generation`, an absolute `output_file`, and `options`. The `options.source` object has a `kind` of `journal`, `kernel`, `service`, `timer`, or `container`. The `service` and `timer` sources require `unit`. A service also accepts optional `invocation`. The `container` source requires `id`. All journal sources accept optional `boot` and `severity`. The optional `options.range` object takes absolute Unix seconds in `from` and `before`. The CLI resolves `--last` and `--today` into this same object. To use a command, pass `command_id` and `connection_generation` on the request and omit `options.range`. The optional `options.original_timestamps` defaults to false.
 
 #### Search a saved SSH log
 
@@ -2672,7 +2691,7 @@ In **Compare host history…**, select a pair by round number or elapsed time. T
 
 Choose **Window length** to adjust both windows. If they overlap, the comparison view warns that the same entries may appear on both sides. For a service journal, choose **Find services in watch windows** to scan the newest 2,048 journal entries on each side. The picker labels every service as seen in Before, After, or both and shows unavailable or capped windows. Changing the window length clears the scan results. Type in the service field to narrow the suggestions or enter an exact unit yourself. Choosing a suggestion fills that field. Select **Compare watch journals** to capture the filtered logs.
 
-To capture a comparison from a script, pass a saved watch comparison archive and one recorded round number from each side. The authenticated SSH account, host, and port of each pane must appear uniquely in its corresponding round. Both sides use `--pane` by default. Set `--after-pane` and optionally `--after-connection-generation` to use a second connection. Each capture is centered on that round's completion. Use `--window DURATION` to set both window lengths from `1s` through `15m`. The default is `5m`. Use `--kernel` or `--service UNIT` to choose a source other than the system journal, and `--severity all|notice|warning|error|critical` to filter both sides. The command preserves the current pane and Diagnostics view, and saves a new `.w11log` bundle only after both reads succeed.
+To capture a comparison from a script, pass a saved watch comparison archive and one recorded round number from each side. The authenticated SSH account, host, and port of each pane must appear uniquely in its corresponding round. Both sides use `--pane` by default. Set `--after-pane` and optionally `--after-connection-generation` to use a second connection. Each capture is centered on that round's completion. Use `--window DURATION` to set both window lengths from `1s` through `15m`. The default is `5m`. Use `--kernel`, `--service UNIT`, or `--timer UNIT` to select the source, and `--severity all|notice|warning|error|critical` to filter both sides. The command preserves the current pane and Diagnostics view, and saves a new `.w11log` bundle only after both reads succeed.
 
 ```powershell
 w11term-cli compare-ssh-watch-journals --pane 4 --watch-comparison .\watch-comparison.json --before-round 2 --after-round 1 --window 30s --service worker.service --severity warning --output-file .\watch-logs.w11log
@@ -2687,7 +2706,7 @@ Use `--watch PATH` to take both round numbers from one saved watch. Supply disti
 
 Use `--include-source-watches` to embed the exact watch or paired watch archive used to choose the journal windows. Verify the result offline with `verify-ssh-watch-journals` and no separate watch paths. This option creates a version 3 `.w11log`.
 
-The control verb is `compare-ssh-watch-journals`. It accepts `pane`, optional `connection_generation`, `after_pane`, and `after_connection_generation`, an absolute path in either `watch_comparison` or `watch`, an absolute `output_file` path, positive `before_round` and `after_round` numbers, and a `source` with `kind` set to `system`, `kernel`, or `service`. A service source also requires `unit`. The optional `severity` defaults to `all`. The optional `window_seconds` is an integer from 1 to 900 and defaults to 300. The optional boolean `include_source_watches` defaults to `false`. The receipt includes `pane`, `connection_generation`, and `endpoint` for Before, plus `after_pane`, `after_connection_generation`, and `after_endpoint` for After. It also records the source, severity, both round numbers, both resolved ranges in Unix seconds, the window length, whether the time ranges overlap, `source_watches_attached`, and the bundle path.
+The control verb is `compare-ssh-watch-journals`. It accepts `pane`, optional `connection_generation`, `after_pane`, and `after_connection_generation`, an absolute path in either `watch_comparison` or `watch`, an absolute `output_file` path, positive `before_round` and `after_round` numbers, and a `source` with `kind` set to `system`, `kernel`, `service`, or `timer`. Service and timer sources also require `unit`. The optional `severity` defaults to `all`. The optional `window_seconds` is an integer from 1 to 900 and defaults to 300. The optional boolean `include_source_watches` defaults to `false`. The receipt includes `pane`, `connection_generation`, and `endpoint` for Before, plus `after_pane`, `after_connection_generation`, and `after_endpoint` for After. It also records the source, severity, both round numbers, both resolved ranges in Unix seconds, the window length, whether the time ranges overlap, `source_watches_attached`, and the bundle path.
 
 With an embedded baseline, choose **Repeat with this policy…** from the recheck result to preview a fresh watch under the checked limits. Review the archived roster in an existing group or choose profiles for a new group. The repeat keeps the original baseline, sample count, interval, and round timeout. Closing the roster review returns to the recheck result.
 

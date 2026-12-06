@@ -179,7 +179,7 @@ fn describe_source(target: &LogSource, name: &str) -> (String, Option<String>) {
     let name = diagnostics::safe_text(name);
     match target {
         LogSource::Host(scope, _) => (scope.label().into(), None),
-        LogSource::Target(InventoryTarget::Service(_), _) => {
+        LogSource::Target(InventoryTarget::Service(_), _) | LogSource::Timer(..) => {
             (format!("Systemd journal for {name}"), None)
         }
         LogSource::Invocation(unit, id, _) => (invocation_source(unit, id), None),
