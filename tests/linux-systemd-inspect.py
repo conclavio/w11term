@@ -516,15 +516,17 @@ def check_service_enablement():
         )
         root("install", "-m", "0644", "--", str(fixture), str(installed))
         try:
-            root("ln", "-s", "--", unit, str(alias))
             root("systemctl", "daemon-reload")
-            state = properties(alias.name)
+            state = properties(unit)
             assert state["Id"] == unit and state["UnitFileState"] == "disabled", state
-            command = ("sh", probe, alias.name, unit, str(installed))
-            root(*command, "enable")
+            root("sh", probe, unit, unit, str(installed), "enable")
             state = properties(unit)
             assert state["UnitFileState"] == "enabled" and state["ActiveState"] == "inactive", state
 
+            root("ln", "-s", "--", unit, str(alias))
+            root("systemctl", "daemon-reload")
+            state = properties(alias.name)
+            assert state["Id"] == unit and state["UnitFileState"] == "enabled", state
             for selected, canonical, fragment, verb, error in (
                 (alias.name, unit, str(installed), "enable", "file state changed"),
                 (alias.name, alias.name, str(installed), "disable", "identity changed"),
@@ -538,7 +540,7 @@ def check_service_enablement():
             assert properties(unit)["UnitFileState"] == "enabled"
 
             root("systemctl", "start", "--", unit)
-            root(*command, "disable")
+            root("sh", probe, alias.name, unit, str(installed), "disable")
             state = properties(unit)
             assert state["UnitFileState"] == "disabled" and state["ActiveState"] == "active", state
             assert not os.path.lexists(alias), alias
