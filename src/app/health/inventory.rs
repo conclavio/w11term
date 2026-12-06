@@ -1325,9 +1325,8 @@ impl Browser {
             } else {
                 timers.back_label().into()
             }
-        } else if self.docker_disk_usage.is_some() {
-            "Back to containers".into()
-        } else if self.listing() && self.shows_compose_index() {
+        } else if self.docker_disk_usage.is_some() || (self.listing() && self.shows_compose_index())
+        {
             "Back to containers".into()
         } else if self.listing() && self.compose_project().is_some() {
             "Back to Compose projects".into()
