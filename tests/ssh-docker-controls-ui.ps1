@@ -36,6 +36,25 @@ function Assert-ActionCount([int]$Expected) {
     }
 }
 
+function Set-RestartRetries([string]$Value) {
+    $field = Wait-Until 'the maximum retries field is available' {
+        Find-Element 'Maximum retries' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Value)
+}
+
+function Review-RestartPolicy([string]$Current, [string]$Next) {
+    Click-Control 'Review restart policy'
+    $null = Wait-Until 'the restart policy review shows both versions and the exact container' {
+        (Find-Element 'Review restart policy') -and
+            (Find-Element "SSH $endpoint") -and
+            (Find-Element "Container${dot}web") -and
+            (Find-Element "Reviewed ID $id") -and
+            (Find-Element "Current policy${dot}$Current") -and
+            (Find-Element "New policy${dot}$Next")
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -91,6 +110,49 @@ try {
     $null = Wait-Until 'a missing acknowledgement stays visible alongside refreshed state' {
         (Find-Element "Stop web on ${endpoint}${dot}Outcome unconfirmed${dot}The action channel ended without an exit status. Check the container state before trying again.") -and
             (Find-Element "exited${dot}Exited after stop")
+    }
+    Assert-ActionCount 3
+
+    $policyTrace = Join-Path $fixture 'docker-restart-trace'
+    Click-Control 'Inspect container web'
+    Click-Control 'Change restart policy'
+    $null = Wait-Until 'the observed policy cannot be submitted as a change' {
+        $review = Find-Element 'Review restart policy' $button
+        $review -and !$review.Current.IsEnabled -and (Find-Element "Current policy${dot}no")
+    }
+    Select-NativeComboItem 'New restart policy' 'On failure' -Close
+    Set-RestartRetries '4294967296'
+    $null = Wait-Until 'an invalid retry limit disables review' {
+        $review = Find-Element 'Review restart policy' $button
+        $review -and !$review.Current.IsEnabled -and
+            (Find-Element 'Enter a whole number from 0 to 4,294,967,295.')
+    }
+    Set-RestartRetries '3'
+    Review-RestartPolicy 'no' 'on-failure:3'
+    Click-Control 'Back to restart policy'
+    if ([IO.File]::ReadAllText($policyTrace)) { throw 'An unconfirmed restart policy reached SSH' }
+    Review-RestartPolicy 'no' 'on-failure:3'
+    Click-Control 'Apply restart policy'
+    $null = Wait-Until 'a concurrent restart policy change is surfaced and refreshes the inspector' {
+        $edit = Find-Element 'Change restart policy' $button
+        $edit -and $edit.Current.IsEnabled -and
+            (Find-Element "Change restart policy for web on $endpoint${dot}Failed (exit 1)${dot}The container or its restart policy changed. Refresh container details.")
+    }
+
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-restart-mode'), 'ok')
+    Click-Control 'Change restart policy'
+    Select-NativeComboItem 'New restart policy' 'On failure' -Close
+    Set-RestartRetries '3'
+    Review-RestartPolicy 'unless-stopped' 'on-failure:3'
+    Click-Control 'Apply restart policy'
+    $null = Wait-Until 'the new policy is confirmed' {
+        Find-Element "Change restart policy for web on $endpoint${dot}Completed"
+    }
+    Click-Control 'Change restart policy'
+    $null = Wait-Until 'the editor shows the persisted retry limit' {
+        $limit = Find-Element 'Maximum retries' ([System.Windows.Automation.ControlType]::Edit)
+        (Find-Element "Current policy${dot}on-failure:3") -and $limit -and
+            $limit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq '3'
     }
     Assert-ActionCount 3
 } catch {

@@ -17,6 +17,8 @@
   "cpu_period":{{json (index .HostConfig "CpuPeriod")}},
   "cpuset":{{json (index .HostConfig "CpusetCpus")}},
   "restart_policy":{{with index .HostConfig "RestartPolicy"}}{{json (index . "Name")}}{{else}}null{{end}},
+  "restart_max_retries":{{with index .HostConfig "RestartPolicy"}}{{json (index . "MaximumRetryCount")}}{{else}}null{{end}},
+  "auto_remove":{{json (index .HostConfig "AutoRemove")}},
   "logging_driver":{{with index .HostConfig "LogConfig"}}{{json (index . "Type")}}{{else}}null{{end}},
   "network_mode":{{json (index .HostConfig "NetworkMode")}},
   "ports":{{json (index .NetworkSettings "Ports")}},

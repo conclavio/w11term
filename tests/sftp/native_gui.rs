@@ -9506,9 +9506,22 @@ async fn native_ssh_docker_controls_require_review_and_report_remote_outcomes() 
         ("pty-trace", ""),
         ("docker-control-mode", "hold"),
         ("docker-control-trace", ""),
+        ("docker-inspect-mode", "ok"),
+        ("docker-restart-mode", "stale"),
+        ("docker-restart-trace", ""),
     ] {
         fs::write(root.join(name), value).unwrap();
     }
+    fs::write(
+        root.join("docker-inspect"),
+        json!({
+            "id": selected, "name": "/web", "status": "exited", "image": "nginx:latest",
+            "restart_policy": "no", "restart_max_retries": 0, "auto_remove": false,
+            "mounts": [], "networks": [],
+        })
+        .to_string(),
+    )
+    .unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     drive_mixed_gui("ssh-docker-controls-ui.ps1", &ssh, state.path());
@@ -9527,6 +9540,19 @@ async fn native_ssh_docker_controls_require_review_and_report_remote_outcomes() 
     assert_eq!(
         actions,
         ["restart", "start", "stop"].map(|verb| format!("{verb} {selected}"))
+    );
+    let policy_trace = fs::read_to_string(root.join("docker-restart-trace")).unwrap();
+    let policy_actions: Vec<_> = policy_trace
+        .lines()
+        .map(|line| {
+            let (channel, command) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell.trim());
+            command
+        })
+        .collect();
+    assert_eq!(
+        policy_actions,
+        ["no", "unless-stopped"].map(|previous| format!("{selected} {previous} 0 on-failure:3")),
     );
     let inventory = fs::read_to_string(root.join("docker-list")).unwrap();
     let first: serde_json::Value = serde_json::from_str(inventory.lines().next().unwrap()).unwrap();

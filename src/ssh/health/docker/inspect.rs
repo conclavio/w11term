@@ -1,4 +1,4 @@
-use super::{ContainerId, DEADLINE, Target, triage};
+use super::{ContainerId, ContainerRestartPolicy, DEADLINE, Target, triage};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -27,7 +27,9 @@ pub struct ContainerDetails {
     cpu_quota: Option<i64>,
     cpu_period: Option<u64>,
     pub cpuset: Option<String>,
-    pub restart_policy: Option<String>,
+    restart_policy: Option<String>,
+    restart_max_retries: Option<i64>,
+    pub auto_remove: Option<bool>,
     pub logging_driver: Option<String>,
     pub network_mode: Option<String>,
     pub ports: Option<BTreeMap<String, Option<Vec<PortBinding>>>>,
@@ -59,6 +61,21 @@ pub struct Network {
 }
 
 impl ContainerDetails {
+    pub fn restart_policy(&self) -> Option<ContainerRestartPolicy> {
+        ContainerRestartPolicy::reported(self.restart_policy.as_deref()?, self.restart_max_retries?)
+    }
+
+    pub fn restart_policy_name(&self) -> Option<&str> {
+        self.restart_policy.as_deref()
+    }
+
+    pub fn editable_restart_policy(&self) -> Option<ContainerRestartPolicy> {
+        if self.auto_remove != Some(false) {
+            return None;
+        }
+        self.restart_policy()
+    }
+
     pub fn reports_cpu_limit(&self) -> bool {
         self.nanocpus.is_some() || self.cpu_quota.is_some()
     }
@@ -127,6 +144,31 @@ mod tests {
         for field in ["Env", "Labels", "Health.Log", "DriverOpts"] {
             assert!(!command.contains(field));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn enables_edits_only_with_a_known_restart_policy_and_auto_remove_state() -> Result<()> {
+        let id = ContainerId::parse("a".repeat(64))?;
+        let mut output = json!({
+            "id": id.full(), "name": "/web", "status": "running", "mounts": [], "networks": [],
+            "restart_policy": "on-failure", "restart_max_retries": 4,
+        });
+        let details = |output: &serde_json::Value| parse(&id, &serde_json::to_vec(output)?);
+        assert_eq!(
+            details(&output)?.restart_policy(),
+            Some(ContainerRestartPolicy::OnFailure(4))
+        );
+        assert_eq!(details(&output)?.editable_restart_policy(), None);
+        output["auto_remove"] = json!(true);
+        assert_eq!(details(&output)?.editable_restart_policy(), None);
+        output["auto_remove"] = json!(false);
+        assert_eq!(
+            details(&output)?.editable_restart_policy(),
+            Some(ContainerRestartPolicy::OnFailure(4))
+        );
+        output["restart_max_retries"] = json!(null);
+        assert_eq!(details(&output)?.editable_restart_policy(), None);
         Ok(())
     }
 

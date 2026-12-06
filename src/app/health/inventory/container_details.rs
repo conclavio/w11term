@@ -133,13 +133,20 @@ pub(super) fn fields(details: &ContainerDetails) -> Vec<KeyedView> {
     for (label, value) in [
         ("Image", details.image.as_deref()),
         ("Image ID", details.image_id.as_deref()),
-        ("Restart policy", details.restart_policy.as_deref()),
         ("Logging driver", details.logging_driver.as_deref()),
         ("CPU set", details.cpuset.as_deref()),
     ] {
         if let Some(value) = reported(value) {
             configuration.push(format!("{label} · {value}"));
         }
+    }
+    if let Some(policy) = details.restart_policy() {
+        configuration.push(format!("Restart policy · {policy}"));
+    } else if let Some(name) = reported(details.restart_policy_name()) {
+        configuration.push(format!("Restart policy · {name}"));
+    }
+    if details.auto_remove == Some(true) {
+        configuration.push("Auto-removal · Enabled".into());
     }
     let mut networks = details
         .networks

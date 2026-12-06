@@ -5,8 +5,10 @@ use std::{collections::HashSet, time::Duration};
 use tokio::sync::oneshot;
 
 mod inspect;
+mod restart;
 mod usage;
 pub use inspect::ContainerDetails;
+pub use restart::{ContainerRestartChange, ContainerRestartPolicy};
 pub use usage::ContainerUsage;
 
 const DEADLINE: Duration = Duration::from_secs(7);

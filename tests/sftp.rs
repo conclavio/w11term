@@ -1072,6 +1072,51 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-health-docker-restart-policy-v1")
+            && let Ok(mode) = fs::read_to_string(self.root.join("docker-restart-mode"))
+        {
+            let id = fs::read_to_string(self.root.join("docker-id"))?;
+            let scope = "w11term-health-docker-restart-policy";
+            let expected = if mode == "stale" {
+                "no"
+            } else {
+                "unless-stopped"
+            };
+            let suffix = format!(" {scope} {id} '{id} false {expected} 0' on-failure:3");
+            if !command.ends_with(suffix.as_bytes()) {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-restart-trace"))?,
+                "{c} {id} {expected} 0 on-failure:3"
+            )?;
+            let path = self.root.join("docker-inspect");
+            let mut details: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+            s.channel_success(c)?;
+            if mode == "stale" {
+                details["restart_policy"] = "unless-stopped".into();
+                fs::write(path, serde_json::to_vec(&details)?)?;
+                s.extended_data(
+                    c,
+                    1,
+                    b"The container or its restart policy changed. Refresh container details.\n"
+                        .to_vec(),
+                )?;
+                s.exit_status_request(c, 1)?;
+            } else {
+                details["restart_policy"] = "on-failure".into();
+                details["restart_max_retries"] = 3.into();
+                fs::write(path, serde_json::to_vec(&details)?)?;
+                s.exit_status_request(c, 0)?;
+            }
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(mode) = fs::read_to_string(self.root.join("docker-control-mode"))
             && let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("actual=$(LC_ALL=C docker container inspect ")

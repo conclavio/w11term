@@ -19,6 +19,7 @@ pub(super) struct Inspection {
 
 enum Section {
     Details,
+    ContainerRestart(container_restart::Draft),
     Process(MainProcess),
     Runs(service_runs::Picker),
     Dependencies(service_dependencies::Picker),
@@ -47,6 +48,7 @@ impl Inspection {
 
     pub fn title(&self) -> &'static str {
         match (&self.view, &self.target) {
+            (Section::ContainerRestart(_), _) => "Container restart policy",
             (Section::Process(_), _) => "Main process",
             (Section::Runs(_), _) => "Service runs",
             (Section::Dependencies(_), _) => "Service dependencies",
@@ -57,6 +59,7 @@ impl Inspection {
 
     pub fn refresh_label(&self) -> &'static str {
         match (&self.view, &self.target) {
+            (Section::ContainerRestart(_), _) => "Refresh container details",
             (Section::Process(_), _) => "Refresh main process",
             (Section::Runs(_), _) => "Refresh service runs",
             (Section::Dependencies(_), _) => "Refresh service dependencies",
@@ -68,6 +71,10 @@ impl Inspection {
     pub fn refresh(&mut self) {
         match &mut self.view {
             Section::Details => self.requested = true,
+            Section::ContainerRestart(_) => {
+                self.back_to_details();
+                self.requested = true;
+            }
             Section::Process(process) => {
                 process.requested = true;
                 process.result = None;
@@ -79,6 +86,10 @@ impl Inspection {
 
     pub fn showing_details(&self) -> bool {
         matches!(self.view, Section::Details)
+    }
+
+    pub fn editing_container_restart_policy(&self) -> bool {
+        matches!(self.view, Section::ContainerRestart(_))
     }
 
     pub fn back_to_details(&mut self) {
@@ -180,6 +191,73 @@ impl Inspection {
         self.current_service()?.enablement(requested)
     }
 
+    pub fn open_container_restart_policy(&mut self, visit: &Arc<()>) {
+        if Arc::ptr_eq(&self.visit, visit)
+            && self.showing_details()
+            && let Some((_, _, current)) = self.container_restart_policy()
+        {
+            self.view = Section::ContainerRestart(container_restart::Draft::new(current));
+        }
+    }
+
+    pub fn edit_container_restart_policy(
+        &mut self,
+        visit: &Arc<()>,
+        edit: container_restart::Edit,
+    ) {
+        if let Section::ContainerRestart(draft) = &mut self.view
+            && Arc::ptr_eq(&draft.visit, visit)
+        {
+            draft.edit(edit);
+        }
+    }
+
+    pub fn reviewed_container_restart_policy(
+        &self,
+        visit: &Arc<()>,
+    ) -> Option<(ContainerRestartChange, &str)> {
+        let Section::ContainerRestart(draft) = &self.view else {
+            return None;
+        };
+        if !Arc::ptr_eq(&draft.visit, visit) {
+            return None;
+        }
+        let (id, details, current) = self.container_restart_policy()?;
+        let name = details.name.trim_start_matches('/');
+        let name = if name.is_empty() { &self.name } else { name };
+        Some((draft.change(id, current)?, name))
+    }
+
+    fn container_restart_policy(
+        &self,
+    ) -> Option<(&ContainerId, &ContainerDetails, ContainerRestartPolicy)> {
+        if self.requested || self.error.is_some() {
+            return None;
+        }
+        let (InventoryTarget::Container(id), Some(Details::Container(details))) =
+            (&self.target, &self.details)
+        else {
+            return None;
+        };
+        Some((id, details, details.editable_restart_policy()?))
+    }
+
+    pub fn refresh_container_after_restart_policy(
+        &mut self,
+        change: &ContainerRestartChange,
+        visit: &Arc<()>,
+    ) {
+        if !matches!(&self.target, InventoryTarget::Container(id) if id == change.id()) {
+            return;
+        }
+        if let Section::ContainerRestart(draft) = &self.view
+            && Arc::ptr_eq(&draft.visit, visit)
+        {
+            self.back_to_details();
+        }
+        self.requested = true;
+    }
+
     pub fn refresh_service_after_enablement(
         &mut self,
         change: &ServiceEnablement,
@@ -238,6 +316,7 @@ impl Inspection {
     pub fn next_request(&mut self) -> Option<Request> {
         match &mut self.view {
             Section::Details => {}
+            Section::ContainerRestart(_) => return None,
             Section::Runs(runs) => return runs.next_request(),
             Section::Process(process) => {
                 return std::mem::take(&mut process.requested)
@@ -327,6 +406,9 @@ impl Inspection {
         let mut fields = vec![KeyedView::new("identity", self.identity())];
         let section = match &self.view {
             Section::Details => None,
+            Section::ContainerRestart(draft) => self
+                .container_restart_policy()
+                .map(|(id, _, _)| draft.fields(id, change_allowed && pending.is_none(), ctx)),
             Section::Runs(runs) => Some(runs.fields(&self.visit, pending, app, ctx)),
             Section::Process(process) => Some(process.fields(files_allowed, ctx)),
             Section::Dependencies(dependencies) => {
@@ -354,6 +436,21 @@ impl Inspection {
         }
         match &self.details {
             Some(Details::Container(details)) => {
+                if self.showing_details() && self.container_restart_policy().is_some() {
+                    let visit = self.visit.clone();
+                    fields.push(KeyedView::new(
+                        "edit-restart-policy",
+                        Button::new()
+                            .style(ButtonStyle::Subtle)
+                            .horizontal_alignment(HorizontalAlignment::Left)
+                            .automation_name("Change restart policy")
+                            .is_enabled(change_allowed && pending.is_none())
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::OpenContainerRestartPolicy(visit.clone()))
+                            }))
+                            .content("Change restart policy…"),
+                    ));
+                }
                 self.usage.fields(&mut fields, &self.visit, ctx);
                 fields.extend(container_details::fields(details));
             }

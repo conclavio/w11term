@@ -43,6 +43,40 @@ def check_usage(container):
     assert stopped["MemUsage"] == "0B / 0B", stopped
 
 
+def check_restart_policy(container, tag, projection):
+    probe = Path(__file__).resolve().parents[1] / "src/ssh/health-docker-restart-policy.sh"
+    initial = f"{container} false on-failure 0"
+    rejected = subprocess.run(
+        ["sh", probe, container, f"{container} false on-failure 1", "always"],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert rejected.returncode != 0 and "restart policy changed" in rejected.stderr, rejected
+    expected = initial
+    for new, name, retries in (
+        ("on-failure:3", "on-failure", 3),
+        ("always", "always", 0),
+        ("unless-stopped", "unless-stopped", 0),
+        ("no", "no", 0),
+    ):
+        subprocess.run(["sh", probe, container, expected, new], check=True, timeout=15)
+        details = json.loads(docker("container", "inspect", "--format", projection, "--", container))
+        assert details["restart_policy"] == name and details["restart_max_retries"] == retries, details
+        assert details["status"] == "exited" and details["auto_remove"] is False, details
+        expected = f"{container} false {name} {retries}"
+
+    disposable = docker("container", "create", "--rm", tag, "/fixture")
+    try:
+        rejected = subprocess.run(
+            ["sh", probe, disposable, f"{disposable} false no 0", "always"],
+            capture_output=True, text=True, timeout=15,
+        )
+        assert rejected.returncode != 0 and "restart policy changed" in rejected.stderr, rejected
+        details = json.loads(docker("container", "inspect", "--format", projection, "--", disposable))
+        assert details["auto_remove"] is True and details["restart_policy"] in ("no", ""), details
+    finally:
+        docker("container", "rm", "--force", disposable)
+
+
 def main():
     template = (
         Path(__file__).resolve().parents[1] / "src/ssh/health/docker/inspect.gotmpl"
@@ -70,6 +104,7 @@ def main():
                 assert details["memory"] == 64 * 1024 * 1024, details
                 assert details["nanocpus"] == 1_500_000_000, details
                 assert details["restart_policy"] == "on-failure", details
+                assert details["restart_max_retries"] == 0 and details["auto_remove"] is False, details
                 assert details["logging_driver"] == "json-file", details
                 assert details["mounts"] == [{
                     "kind": "bind", "source": directory,
@@ -79,6 +114,7 @@ def main():
                 assert details["ports"] is None or isinstance(details["ports"], dict), details
                 assert secret not in output and "W11TERM_INSPECT_SECRET" not in output
                 check_usage(container)
+                check_restart_policy(container, tag, projection)
             finally:
                 docker("container", "rm", "--force", container)
         finally:
