@@ -7,11 +7,13 @@ use tokio::sync::oneshot;
 mod events;
 mod health;
 mod inspect;
+mod processes;
 mod restart;
 mod usage;
 pub use events::{ContainerEvent, ContainerEventsWindow};
 pub use health::{ContainerHealthCheck, ContainerHealthChecks};
 pub use inspect::ContainerDetails;
+pub use processes::{ContainerProcess, ContainerProcesses};
 pub use restart::{ContainerRestartChange, ContainerRestartPolicy};
 pub use usage::ContainerUsage;
 

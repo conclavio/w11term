@@ -22,6 +22,7 @@ enum Section {
     ContainerRestart(container_restart::Draft),
     ContainerHealth(container_health::History),
     ContainerEvents(container_events::History),
+    ContainerProcesses(container_processes::Panel),
     Process(MainProcess),
     Runs(service_runs::Picker),
     Dependencies(service_dependencies::Picker),
@@ -53,6 +54,7 @@ impl Inspection {
             (Section::ContainerRestart(_), _) => "Container restart policy",
             (Section::ContainerHealth(_), _) => "Docker health checks",
             (Section::ContainerEvents(_), _) => "Docker container events",
+            (Section::ContainerProcesses(_), _) => "Docker container processes",
             (Section::Process(_), _) => "Main process",
             (Section::Runs(_), _) => "Service runs",
             (Section::Dependencies(_), _) => "Service dependencies",
@@ -66,6 +68,7 @@ impl Inspection {
             (Section::ContainerRestart(_), _) => "Refresh container details",
             (Section::ContainerHealth(_), _) => "Refresh health checks",
             (Section::ContainerEvents(_), _) => "Refresh container events",
+            (Section::ContainerProcesses(_), _) => "Refresh container processes",
             (Section::Process(_), _) => "Refresh main process",
             (Section::Runs(_), _) => "Refresh service runs",
             (Section::Dependencies(_), _) => "Refresh service dependencies",
@@ -83,6 +86,7 @@ impl Inspection {
             }
             Section::ContainerHealth(history) => history.requested = true,
             Section::ContainerEvents(history) => history.requested = true,
+            Section::ContainerProcesses(panel) => panel.requested = true,
             Section::Process(process) => {
                 process.requested = true;
                 process.result = None;
@@ -100,12 +104,13 @@ impl Inspection {
         matches!(self.view, Section::ContainerRestart(_))
     }
 
-    pub fn showing_container_health_checks(&self) -> bool {
-        matches!(self.view, Section::ContainerHealth(_))
-    }
-
-    pub fn showing_container_events(&self) -> bool {
-        matches!(self.view, Section::ContainerEvents(_))
+    pub fn showing_container_diagnostics(&self) -> bool {
+        matches!(
+            self.view,
+            Section::ContainerHealth(_)
+                | Section::ContainerEvents(_)
+                | Section::ContainerProcesses(_)
+        )
     }
 
     pub fn back_to_details(&mut self) {
@@ -167,6 +172,7 @@ impl Inspection {
     pub fn has_search_field(&self, app: &TerminalApp) -> bool {
         matches!(&self.view, Section::Dependencies(picker) if picker.has_filter())
             || matches!(&self.view, Section::Runs(picker) if picker.has_peer_service_filter(app))
+            || matches!(&self.view, Section::ContainerProcesses(panel) if panel.has_filter())
     }
 
     pub fn open_main_process(&mut self, target: ServiceMainProcess) {
@@ -267,6 +273,21 @@ impl Inspection {
             && Arc::ptr_eq(&draft.visit, visit)
         {
             draft.edit(edit);
+        }
+    }
+
+    pub fn open_container_processes(&mut self, visit: &Arc<()>) {
+        if Arc::ptr_eq(&self.visit, visit)
+            && self.showing_details()
+            && self.current_container().is_some()
+        {
+            self.view = Section::ContainerProcesses(container_processes::Panel::new());
+        }
+    }
+
+    pub fn edit_container_processes(&mut self, visit: &Arc<()>, edit: container_processes::Edit) {
+        if let Section::ContainerProcesses(panel) = &mut self.view {
+            panel.edit(visit, edit);
         }
     }
 
@@ -394,6 +415,13 @@ impl Inspection {
                 return std::mem::take(&mut history.requested)
                     .then(|| Request::ContainerEvents(id.clone(), history.window));
             }
+            Section::ContainerProcesses(panel) => {
+                let InventoryTarget::Container(id) = &self.target else {
+                    return None;
+                };
+                return std::mem::take(&mut panel.requested)
+                    .then(|| Request::ContainerProcesses(id.clone()));
+            }
             Section::Runs(runs) => return runs.next_request(),
             Section::Process(process) => {
                 return std::mem::take(&mut process.requested)
@@ -452,6 +480,15 @@ impl Inspection {
                     _ => {}
                 }
             }
+            (Request::ContainerProcesses(_), result)
+                if let Section::ContainerProcesses(panel) = &mut self.view =>
+            {
+                match result {
+                    Ok(Data::ContainerProcesses(snapshot)) => panel.finish(Ok(*snapshot)),
+                    Err(error) => panel.finish(Err(error)),
+                    _ => {}
+                }
+            }
             (Request::MainProcess(_), result) if let Section::Process(process) = &mut self.view => {
                 match result {
                     Ok(Data::MainProcess(details)) => process.result = Some(Ok(details)),
@@ -506,6 +543,7 @@ impl Inspection {
                 .map(|(id, _, _)| draft.fields(id, change_allowed && pending.is_none(), ctx)),
             Section::ContainerHealth(history) => Some(history.fields(pending.is_some(), ctx)),
             Section::ContainerEvents(history) => Some(history.fields(pending.is_some(), ctx)),
+            Section::ContainerProcesses(panel) => Some(panel.fields(pending.is_some(), ctx)),
             Section::Runs(runs) => Some(runs.fields(&self.visit, pending, app, ctx)),
             Section::Process(process) => Some(process.fields(files_allowed, ctx)),
             Section::Dependencies(dependencies) => {
@@ -548,18 +586,31 @@ impl Inspection {
                     ));
                 }
                 if self.showing_details() && self.current_container().is_some() {
-                    let visit = self.visit.clone();
+                    let events = self.visit.clone();
+                    let processes = self.visit.clone();
                     fields.push(KeyedView::new(
-                        "inspect-container-events",
-                        Button::new()
-                            .style(ButtonStyle::Subtle)
-                            .horizontal_alignment(HorizontalAlignment::Left)
-                            .automation_name("Container events")
-                            .is_enabled(pending.is_none())
-                            .on_click(ctx.callback(move |_| {
-                                message(Action::OpenContainerEvents(visit.clone()))
-                            }))
-                            .content("Events"),
+                        "container-diagnostics",
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(6.0)
+                            .children((
+                                Button::new()
+                                    .style(ButtonStyle::Subtle)
+                                    .automation_name("Container events")
+                                    .is_enabled(pending.is_none())
+                                    .on_click(ctx.callback(move |_| {
+                                        message(Action::OpenContainerEvents(events.clone()))
+                                    }))
+                                    .content("Events"),
+                                Button::new()
+                                    .style(ButtonStyle::Subtle)
+                                    .automation_name("Container processes")
+                                    .is_enabled(pending.is_none())
+                                    .on_click(ctx.callback(move |_| {
+                                        message(Action::OpenContainerProcesses(processes.clone()))
+                                    }))
+                                    .content("Processes"),
+                            )),
                     ));
                 }
                 if self.showing_details() && self.container_restart_policy().is_some() {

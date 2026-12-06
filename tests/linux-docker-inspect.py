@@ -19,9 +19,11 @@ def fixture_image(directory):
     subprocess.run(
         ["cc", "-static", "-x", "c", "-", "-o", str(binary)],
         input=(
-            b"#include <stdio.h>\n#include <unistd.h>\n"
+            b"#include <stdio.h>\n#include <string.h>\n#include <unistd.h>\n"
             b"int main(int argc, char **argv) {\n"
-            b"  if (argc > 1) { puts(\"probe stdout\"); fputs(\"probe stderr\\n\", stderr); return 1; }\n"
+            b"  if (argc > 1 && strcmp(argv[1], \"--wait\") != 0) {\n"
+            b"    puts(\"probe stdout\"); fputs(\"probe stderr\\n\", stderr); return 1;\n"
+            b"  }\n"
             b"  for (;;) pause();\n"
             b"}\n"
         ),
@@ -116,6 +118,38 @@ def check_container_events(container, tag, projection):
         docker("container", "rm", "--force", shadow)
 
 
+def check_container_processes(container, tag, private_argument):
+    probe = Path(__file__).resolve().parents[1] / "src/ssh/health-docker-processes.sh"
+
+    def snapshot():
+        return subprocess.check_output(["sh", probe, container], text=True, timeout=15)
+
+    shadow = docker("container", "create", tag, "/fixture")
+    try:
+        docker("container", "start", container, shadow)
+        pid = docker("container", "inspect", "--format", "{{.State.Pid}}", "--", container)
+        other_pid = docker("container", "inspect", "--format", "{{.State.Pid}}", "--", shadow)
+        output = snapshot()
+        rows = output.splitlines()
+        assert rows[0] == f"w11term-docker-processes-v1 {container} running", output
+        assert rows[1].split() == ["PID", "PPID", "CPU", "RSS", "STATE", "COMMAND"], output
+        processes = [line.split(None, 5) for line in rows[2:]]
+        assert {process[0] for process in processes} == {pid} and other_pid != pid, output
+        assert processes[0][5] == "fixture" and private_argument not in output, output
+
+        docker("container", "pause", container)
+        try:
+            paused = snapshot().splitlines()
+            assert paused[0] == f"w11term-docker-processes-v1 {container} paused", paused
+            assert paused[2].split()[0] == pid, paused
+        finally:
+            docker("container", "unpause", container)
+        docker("container", "stop", "--timeout=0", container)
+        assert snapshot().splitlines() == [f"w11term-docker-processes-v1 {container} exited"]
+    finally:
+        docker("container", "rm", "--force", shadow)
+
+
 def check_health_checks(contents, tag, projection, health_projection, event_projection):
     probe_argument = "w11term-probe-command-argument"
     docker(
@@ -173,6 +207,7 @@ def main():
     event_projection = "".join(line.strip() for line in template.with_name("events.gotmpl").read_text().splitlines())
     tag = f"w11term-inspect-test:{uuid.uuid4().hex}"
     secret = "w11term-unrequested-environment-value"
+    private_argument = "w11term-private-process-argument"
     with tempfile.TemporaryDirectory(prefix="w11term Docker mount ") as directory:
         contents = fixture_image(directory)
         docker("image", "import", "-", tag, data=contents)
@@ -182,7 +217,7 @@ def main():
                 "--restart=on-failure", "--log-driver=json-file",
                 "--env", f"W11TERM_INSPECT_SECRET={secret}",
                 "--mount", f"type=bind,source={directory},target=/fixture-mount,readonly",
-                "--expose=8080/tcp", tag, "/fixture",
+                "--expose=8080/tcp", tag, "/fixture", "--wait", private_argument,
             )
             try:
                 output = docker("container", "inspect", "--format", projection, "--", container)
@@ -207,6 +242,7 @@ def main():
                 check_usage(container)
                 check_restart_policy(container, tag, projection)
                 check_container_events(container, tag, event_projection)
+                check_container_processes(container, tag, private_argument)
             finally:
                 docker("container", "rm", "--force", container)
         finally:

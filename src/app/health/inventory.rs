@@ -2,18 +2,19 @@ use super::*;
 use std::num::NonZeroU32;
 use w11term::ssh::health::{
     CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerEvent, ContainerEventsWindow,
-    ContainerHealthCheck, ContainerHealthChecks, ContainerId, ContainerRestartChange,
-    ContainerRestartPolicy, ContainerUsage, HostJournal, InvocationId, JOURNAL_LINES, Journal,
-    JournalBoot, JournalBootId, JournalFilter, JournalServices, JournalSeverity, LogFollow,
-    LogRange, ProcessDetails, Service, ServiceDependency, ServiceDetails, ServiceEnablement,
-    ServiceMainProcess, ServiceRunList, ServiceUnit, SystemdTimer, SystemdTimerDetails,
-    SystemdTimerList, Target, TimerControlTarget, TimerUnit,
+    ContainerHealthCheck, ContainerHealthChecks, ContainerId, ContainerProcess, ContainerProcesses,
+    ContainerRestartChange, ContainerRestartPolicy, ContainerUsage, HostJournal, InvocationId,
+    JOURNAL_LINES, Journal, JournalBoot, JournalBootId, JournalFilter, JournalServices,
+    JournalSeverity, LogFollow, LogRange, ProcessDetails, Service, ServiceDependency,
+    ServiceDetails, ServiceEnablement, ServiceMainProcess, ServiceRunList, ServiceUnit,
+    SystemdTimer, SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget, TimerUnit,
 };
 
 mod boots;
 mod container_details;
 mod container_events;
 mod container_health;
+mod container_processes;
 mod container_restart;
 mod history;
 mod inspection;
@@ -268,6 +269,8 @@ pub enum Action {
     SelectContainerHealthCheck(Arc<()>, usize),
     OpenContainerEvents(Arc<()>),
     ContainerEventsWindow(Arc<()>, ContainerEventsWindow),
+    OpenContainerProcesses(Arc<()>),
+    ContainerProcesses(Arc<()>, container_processes::Edit),
     OpenContainerRestartPolicy(Arc<()>),
     EditContainerRestartPolicy(Arc<()>, container_restart::Edit),
     ServiceListing(Arc<()>, bool),
@@ -307,6 +310,7 @@ pub enum Data {
     ContainerUsage(Option<Box<ContainerUsage>>),
     ContainerHealthChecks(Box<ContainerHealthChecks>),
     ContainerEvents(Vec<ContainerEvent>),
+    ContainerProcesses(Box<ContainerProcesses>),
 }
 
 pub struct Row {
@@ -357,6 +361,7 @@ enum Request {
     ContainerUsage(ContainerId),
     ContainerHealthChecks(ContainerId),
     ContainerEvents(ContainerId, ContainerEventsWindow),
+    ContainerProcesses(ContainerId),
 }
 
 impl Request {
@@ -415,6 +420,9 @@ impl Request {
             Self::ContainerEvents(id, window) => target
                 .container_events_blocking(id, window, canceled)
                 .map(Data::ContainerEvents),
+            Self::ContainerProcesses(id) => target
+                .container_processes_blocking(id, canceled)
+                .map(|snapshot| Data::ContainerProcesses(Box::new(snapshot))),
         }
     }
 }
@@ -1049,9 +1057,7 @@ impl Browser {
                 } else {
                     "Back to container details".into()
                 }
-            } else if inspection.showing_container_health_checks()
-                || inspection.showing_container_events()
-            {
+            } else if inspection.showing_container_diagnostics() {
                 "Back to container details".into()
             } else if self.action_review.is_some() || !inspection.showing_details() {
                 "Back to service details".into()
@@ -1245,6 +1251,7 @@ impl Browser {
                 | Request::ContainerUsage(_)
                 | Request::ContainerHealthChecks(_)
                 | Request::ContainerEvents(..)
+                | Request::ContainerProcesses(_)
                 | Request::MainProcess(_)
                 | Request::ServiceRuns(_)
                 | Request::PeerServiceRuns(..)
@@ -1666,6 +1673,18 @@ impl TerminalApp {
                     inspection.select_container_events_window(&visit, window);
                 }
             }
+            Action::OpenContainerProcesses(visit)
+                if !browser.pending() && browser.action_review.is_none() =>
+            {
+                if let Some(inspection) = &mut browser.inspection {
+                    inspection.open_container_processes(&visit);
+                }
+            }
+            Action::ContainerProcesses(visit, edit) => {
+                if let Some(inspection) = &mut browser.inspection {
+                    inspection.edit_container_processes(&visit, edit);
+                }
+            }
             Action::EditContainerRestartPolicy(visit, edit)
                 if !browser.pending() && browser.action_review.is_none() =>
             {
@@ -2005,6 +2024,7 @@ impl TerminalApp {
                         | Data::ContainerUsage(_)
                         | Data::ContainerHealthChecks(_)
                         | Data::ContainerEvents(_)
+                        | Data::ContainerProcesses(_)
                         | Data::MainProcess(_)
                         | Data::ServiceRuns(_)
                         | Data::ServiceDependencies(_),

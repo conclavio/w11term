@@ -8489,6 +8489,8 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-health-trace"), []).unwrap();
     fs::write(root.join("docker-events-mode"), "hold").unwrap();
     fs::write(root.join("docker-events-trace"), []).unwrap();
+    fs::write(root.join("docker-processes-mode"), "hold").unwrap();
+    fs::write(root.join("docker-processes-trace"), []).unwrap();
     fs::write(root.join("docker-usage-mode"), "ok").unwrap();
     fs::write(root.join("health-trace"), []).unwrap();
     fs::write(
@@ -8536,6 +8538,14 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         events.map(|event| event.to_string()).join("\n"),
     )
     .unwrap();
+    let mut processes = format!(
+        "w11term-docker-processes-v1 {selected} running\nPID PPID CPU RSS STATE COMMAND\n45 10 37.5 4096 Ss worker pool\n94 45 3.2 12288 Sl cache\n11 1 1.0 1024 S supervisor\n"
+    );
+    for pid in 1000..1020 {
+        use std::fmt::Write as _;
+        writeln!(processes, "{pid} 11 0.0 512 S idle-{pid}").unwrap();
+    }
+    fs::write(root.join("docker-processes"), processes).unwrap();
     fs::write(root.join("docker-trace"), []).unwrap();
     fs::write(root.join("pty-trace"), []).unwrap();
     fs::write(root.join("live-log-trace"), []).unwrap();
@@ -8571,6 +8581,13 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         queries,
         ["1h", "15m", "15m", "24h"].map(|window| format!("{window} {selected}"))
     );
+    let process_trace = fs::read_to_string(root.join("docker-processes-trace")).unwrap();
+    assert_eq!(process_trace.lines().count(), 3);
+    for entry in process_trace.lines() {
+        let (channel, id) = entry.split_once(' ').unwrap();
+        assert_ne!(channel, shell);
+        assert_eq!(id, selected);
+    }
     assert!(
         trace
             .lines()

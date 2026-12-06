@@ -1238,6 +1238,63 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-health-docker-processes-v1")
+            && let Ok(mode) = fs::read_to_string(self.root.join("docker-processes-mode"))
+        {
+            let id = fs::read_to_string(self.root.join("docker-id"))?;
+            if !command.ends_with(format!(" w11term-docker-processes-v1 {id}").as_bytes())
+                || !command
+                    .windows(b"comm=COMMAND".len())
+                    .any(|window| window == b"comm=COMMAND")
+            {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-processes-trace"))?,
+                "{c} {id}"
+            )?;
+            s.channel_success(c)?;
+            if mode == "changed" {
+                s.extended_data(
+                    c,
+                    1,
+                    b"The container changed while reading its processes. Refresh the process list.\n".to_vec(),
+                )?;
+                s.exit_status_request(c, 1)?;
+                s.eof(c)?;
+                s.close(c)?;
+                return Ok(());
+            }
+            let bytes = if mode == "inactive" {
+                format!("w11term-docker-processes-v1 {id} exited\n").into_bytes()
+            } else {
+                fs::read(self.root.join("docker-processes"))?
+            };
+            let release = self.root.join("docker-processes-release");
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(10), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, bytes).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(mode) = fs::read_to_string(self.root.join("docker-events-mode"))
             && let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("LC_ALL=C docker events --since=")

@@ -210,6 +210,55 @@ try {
         (Find-Element "3 retained events${dot}Last 24 hours") -and (Get-DockerEventHistory) -like '*Exit 137*'
     }
     Click-Docker 'Back to container details'
+
+    $processTrace = Join-Path $fixture 'docker-processes-trace'
+    if ([IO.File]::ReadAllText($processTrace)) { throw 'Ordinary Docker details read the process table' }
+    Click-Docker 'Container processes'
+    $null = Wait-Until 'the process snapshot is using its own Docker tooling channel' {
+        (Find-Element "Reading Docker processes$([char]0x2026)") -and [IO.File]::ReadAllText($processTrace)
+    }
+    Assert-LiveShell 'shell-during-docker-processes/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-processes-release'), '')
+    $null = Wait-Until 'the first process page is ranked by lifetime CPU' {
+        $labels = @(Get-NativeTextLabels)
+        $worker = [Array]::IndexOf($labels, 'worker pool')
+        $cache = [Array]::IndexOf($labels, 'cache')
+        (Find-Element '23 of 23 processes') -and $worker -ge 0 -and $cache -gt $worker -and
+            ($labels -like "*CPU 37.5%${dot}RSS 4.0 MiB*")
+    }
+    Click-Docker 'Next'
+    $null = Wait-Until 'the second page has the remaining processes' {
+        (Find-Element '2 / 2') -and (Find-Element 'idle-1019') -and !(Find-Element 'worker pool')
+    }
+    Select-NativeComboItem 'Sort container processes' 'Resident memory' -Close
+    $null = Wait-Until 'sorting by RSS returns to the first page' {
+        $labels = @(Get-NativeTextLabels)
+        $cache = [Array]::IndexOf($labels, 'cache')
+        $worker = [Array]::IndexOf($labels, 'worker pool')
+        (Find-Element '1 / 2') -and $cache -ge 0 -and $worker -gt $cache
+    }
+    $processFilter = Wait-Until 'the local process filter is available' { Find-Element 'Filter container processes' }
+    $processFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('45')
+    $null = Wait-Until 'a numeric filter matches process and parent IDs' {
+        (Find-Element '2 of 23 processes') -and (Find-Element 'worker pool') -and (Find-Element 'cache') -and
+            !(Find-Element 'supervisor')
+    }
+    if ([IO.File]::ReadAllLines($processTrace).Count -ne 1) { throw 'Process sorting or filtering contacted Docker again' }
+
+    $processMode = Join-Path $fixture 'docker-processes-mode'
+    [IO.File]::WriteAllText($processMode, 'changed')
+    Click-Docker 'Refresh container processes'
+    $null = Wait-Until 'a container restart keeps the previous process snapshot and filter' {
+        ((Get-NativeTextLabels) -like "Previous result${dot}*The container changed while reading its processes. Refresh the process list.") -and
+            (Find-Element '2 of 23 processes') -and (Find-Element 'worker pool')
+    }
+    [IO.File]::WriteAllText($processMode, 'inactive')
+    Click-Docker 'Refresh container processes'
+    $null = Wait-Until 'an exited container shows an empty process table' {
+        (Find-Element "Container state${dot}exited") -and (Find-Element 'Docker reports no running processes.') -and
+            !(Find-Element 'worker pool')
+    }
+    Click-Docker 'Back to container details'
     $inspectMode = Join-Path $fixture 'docker-inspect-mode'
     [IO.File]::WriteAllText($inspectMode, 'replaced')
     Click-Docker 'Refresh container details'
