@@ -263,6 +263,7 @@ impl TerminalApp {
             JournalOrigin::HealthPeaks,
             targets,
             windows.map(CaptureSource::PeakJournal),
+            None,
             ctx,
         );
     }

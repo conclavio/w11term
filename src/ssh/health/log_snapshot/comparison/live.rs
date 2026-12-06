@@ -1,8 +1,12 @@
-use super::{Comparison, TemporarySnapshots, archive};
+use super::{Comparison, SourceWatches, TemporarySnapshots, archive};
 use crate::{
     sftp::TransferCancel,
     ssh::health::{
         InvocationId, JournalSeverity, LogRange, ServiceUnit, Target,
+        group::watch::evidence::{
+            WatchDocument,
+            comparison::{ArchiveSide, Comparison as WatchComparison},
+        },
         log_snapshot::{
             WatchRound,
             capture::{Options, Snapshot},
@@ -38,6 +42,48 @@ pub enum CaptureSource {
     },
 }
 
+/// The watch documents used to choose the journal windows.
+pub enum CaptureWatches {
+    Single(Arc<WatchDocument>),
+    Pair(Arc<WatchComparison>),
+}
+
+impl CaptureWatches {
+    fn save(self, directory: &Path, cancel: &TransferCancel) -> Result<[PathBuf; 2]> {
+        let [before, after] =
+            ["before-watch.json", "after-watch.json"].map(|name| directory.join(name));
+        let save = |watch: &WatchDocument, path: &Path| -> Result<()> {
+            ensure!(
+                !cancel.is_cancelled(),
+                "SSH journal comparison was canceled"
+            );
+            let output = BufWriter::new(File::create_new(path)?);
+            let mut output = CaptureWriter { output, cancel };
+            watch.write_json(&mut output)?;
+            output.flush()?;
+            Ok(())
+        };
+        match self {
+            Self::Single(watch) => {
+                save(&watch, &before)?;
+                Ok([before.clone(), before])
+            }
+            Self::Pair(comparison) => {
+                for (side, path) in [(ArchiveSide::Before, &before), (ArchiveSide::After, &after)] {
+                    ensure!(
+                        !cancel.is_cancelled(),
+                        "SSH journal comparison was canceled"
+                    );
+                    let watch = comparison.inspect_document(side)?;
+                    save(&watch, path)
+                        .with_context(|| format!("Saving the {} source watch", side.label()))?;
+                }
+                Ok([before, after])
+            }
+        }
+    }
+}
+
 impl CaptureSource {
     fn name(&self) -> &'static str {
         match self {
@@ -62,7 +108,23 @@ impl Comparison {
         requests: [CaptureRequest; 2],
         cancel: &TransferCancel,
     ) -> Result<Self> {
-        let (directory, paths) = capture_journal_files(requests, cancel)?;
+        Self::capture_journals_with_watches(requests, None, cancel)
+    }
+
+    pub fn capture_journals_with_watches(
+        requests: [CaptureRequest; 2],
+        watches: Option<CaptureWatches>,
+        cancel: &TransferCancel,
+    ) -> Result<Self> {
+        let directory = tempfile::tempdir()?;
+        let watches = watches.map(|source| {
+            SourceWatches::Captured(
+                source
+                    .save(directory.path(), cancel)
+                    .map_err(|error| format!("{error:#}")),
+            )
+        });
+        let paths = capture_journal_files(requests, directory.path(), cancel)?;
         let names = paths.each_ref().map(|path| archive::snapshot_name(path));
         let mut model = Self::open(paths, cancel)?;
         for (capture, name) in model.captures.iter_mut().zip(names) {
@@ -70,7 +132,7 @@ impl Comparison {
         }
         model.temporary = Some(Arc::new(TemporarySnapshots {
             archive: None,
-            watches: None,
+            watches,
             _directory: directory,
         }));
         Ok(model)
@@ -79,7 +141,8 @@ impl Comparison {
 
 pub(crate) fn save_journal_archive(requests: [CaptureRequest; 2], output: &Path) -> Result<()> {
     let cancel = TransferCancel::default();
-    let (_directory, paths) = capture_journal_files(requests, &cancel)?;
+    let directory = tempfile::tempdir()?;
+    let paths = capture_journal_files(requests, directory.path(), &cancel)?;
     crate::transcript::save_with(output, false, |file| {
         archive::pack(
             &mut BufWriter::new(file),
@@ -94,14 +157,12 @@ pub(crate) fn save_journal_archive(requests: [CaptureRequest; 2], output: &Path)
 
 fn capture_journal_files(
     requests: [CaptureRequest; 2],
+    directory: &Path,
     cancel: &TransferCancel,
-) -> Result<(tempfile::TempDir, [PathBuf; 2])> {
-    let directory = tempfile::tempdir()?;
+) -> Result<[PathBuf; 2]> {
     let sides = ["Before", "After"];
     let paths = std::array::from_fn(|index| {
-        directory
-            .path()
-            .join(requests[index].source.snapshot_name(sides[index]))
+        directory.join(requests[index].source.snapshot_name(sides[index]))
     });
     for ((request, path), side) in requests.into_iter().zip(&paths).zip(sides) {
         ensure!(
@@ -137,7 +198,7 @@ fn capture_journal_files(
         let output = BufWriter::new(File::create(path)?);
         capture.write(CaptureWriter { output, cancel })?;
     }
-    Ok((directory, paths))
+    Ok(paths)
 }
 
 struct CaptureWriter<'a> {

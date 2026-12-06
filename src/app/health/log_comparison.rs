@@ -10,8 +10,8 @@ use w11term::{
         log_snapshot::{
             Scope,
             comparison::{
-                Capture, CaptureRequest, CaptureSource, Category, Comparison, FirstTiming, Group,
-                JsonRows, Row, Sort, Table,
+                Capture, CaptureRequest, CaptureSource, CaptureWatches, Category, Comparison,
+                FirstTiming, Group, JsonRows, Row, Sort, Table,
             },
         },
     },
@@ -30,7 +30,10 @@ pub enum Action {
     Navigate(Arc<()>, Change),
     PageReady(Arc<()>, Arc<()>, Result<PageUpdate, String>),
     Export(Arc<()>, report::Export),
-    SaveArchive(Arc<()>),
+    SaveArchive {
+        visit: Arc<()>,
+        include_sources: bool,
+    },
     ReviewWithOpenRouter(Arc<()>),
     InspectEntry(Arc<()>, usize, usize),
     OpenSourceWatch(Arc<()>, usize),
@@ -67,7 +70,10 @@ pub(super) enum State {
 enum Source {
     Snapshots([PathBuf; 2]),
     Archive(PathBuf),
-    Journals(Box<[CaptureRequest; 2]>),
+    Journals {
+        requests: Box<[CaptureRequest; 2]>,
+        watches: Option<CaptureWatches>,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -163,6 +169,7 @@ impl State {
                             report::button(
                                 &browser.visit,
                                 export_idle && browser.pending.is_none(),
+                                browser.model.can_save_with_source_watches(),
                                 ctx,
                             ),
                             saved::comparison_button(
@@ -274,7 +281,9 @@ impl Browser {
         let model = Arc::new(match source {
             Source::Snapshots(paths) => Comparison::open(paths, cancel)?,
             Source::Archive(path) => Comparison::open_archive(path, cancel)?,
-            Source::Journals(requests) => Comparison::capture_journals(*requests, cancel)?,
+            Source::Journals { requests, watches } => {
+                Comparison::capture_journals_with_watches(*requests, watches, cancel)?
+            }
         });
         let category = Category::ALL
             .into_iter()
@@ -569,6 +578,15 @@ impl Browser {
                 0,
                 KeyedView::new("archive", caption(&safe_text(&path.to_string_lossy()))),
             );
+        }
+        if let Some(error) = self.model.source_watch_error() {
+            rows.push(KeyedView::new(
+                "watch-source-error",
+                caption(&format!(
+                    "Source watches unavailable · {}",
+                    safe_text(error)
+                )),
+            ));
         }
         if !idle {
             rows.push(KeyedView::new("busy", caption("Reading log comparison…")));
@@ -960,10 +978,11 @@ impl TerminalApp {
         origin: JournalOrigin,
         targets: anyhow::Result<[Target; 2]>,
         sources: [CaptureSource; 2],
+        watches: Option<CaptureWatches>,
         ctx: &ComponentContext<Self>,
     ) {
         self.health.log_inspection = self.health.saved.take();
-        self.compare_health_journals(origin, targets, sources, ctx);
+        self.compare_health_journals(origin, targets, sources, watches, ctx);
     }
 
     pub(super) fn compare_health_journals(
@@ -971,6 +990,7 @@ impl TerminalApp {
         origin: JournalOrigin,
         targets: anyhow::Result<[Target; 2]>,
         sources: [CaptureSource; 2],
+        watches: Option<CaptureWatches>,
         ctx: &ComponentContext<Self>,
     ) {
         self.health.journal_comparison = Some(origin);
@@ -1000,7 +1020,14 @@ impl TerminalApp {
                 canceled: after_canceled,
             },
         ];
-        self.load_health_log_comparison(Source::Journals(Box::new(requests)), pending, ctx);
+        self.load_health_log_comparison(
+            Source::Journals {
+                requests: Box::new(requests),
+                watches,
+            },
+            pending,
+            ctx,
+        );
     }
 
     fn load_health_log_comparison(
@@ -1106,7 +1133,10 @@ impl TerminalApp {
                 }
             }
             Action::Export(visit, scope) => self.export_log_comparison(&visit, scope, ctx),
-            Action::SaveArchive(visit) => self.save_log_comparison_archive(&visit, ctx),
+            Action::SaveArchive {
+                visit,
+                include_sources,
+            } => self.save_log_comparison_archive(&visit, include_sources, ctx),
             Action::ReviewWithOpenRouter(visit) => {
                 if self.health.open
                     && let Some(saved::ViewState::LogComparison(State::Ready(browser))) =

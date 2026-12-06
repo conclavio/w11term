@@ -86,8 +86,9 @@ function Set-WatchComparisonOption([string]$Name, [bool]$Enabled) {
     }
 }
 
-function Save-WatchJournalComparison([string]$File) {
-    Invoke-NativeMenuAction 'Export log comparison' "Save reopenable log comparison$ellipsis"
+function Save-WatchJournalComparison([string]$File, [switch]$SourceWatches) {
+    $action = if ($SourceWatches) { "Save with source watches$ellipsis" } else { "Save reopenable log comparison$ellipsis" }
+    Invoke-NativeMenuAction 'Export log comparison' $action
     $dialog = Wait-OwnedDialog 'Save SSH log comparison'
     $null = Wait-Until 'name the paired journal archive' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $File) -or
@@ -1615,6 +1616,14 @@ try {
     }
     $serviceArchive = Join-Path $State 'watch-round-service-journals.w11log'
     Save-WatchJournalComparison $serviceArchive
+    $pairedPortable = Join-Path $State 'paired-capture-with-source-watches.w11log'
+    $movedComparison = Join-Path $State 'comparison-moved-after-journal-capture.json'
+    [IO.File]::Move($comparisonArchive, $movedComparison)
+    try {
+        Save-WatchJournalComparison $pairedPortable -SourceWatches
+    } finally {
+        [IO.File]::Move($movedComparison, $comparisonArchive)
+    }
     $serviceReport = & $Cli compare-ssh-logs $serviceArchive --category all | ConvertFrom-Json
     $scopeBefore = $serviceReport.metadata.before
     $scopeAfter = $serviceReport.metadata.after
@@ -1634,6 +1643,13 @@ try {
         ([DateTimeOffset]::Parse($scopeBefore.watch_round.completed_at)).ToUnixTimeSeconds() -ne $beforeSecond -or
         ([DateTimeOffset]::Parse($scopeAfter.watch_round.completed_at)).ToUnixTimeSeconds() -ne $completeSecond) {
         throw 'A journal captured from paired watch evidence lost the provenance of one of its sources'
+    }
+    $portablePair = & $Cli verify-ssh-watch-journals $pairedPortable | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$portablePair.verified -or !$portablePair.before.watch_attached -or
+        !$portablePair.after.watch_attached -or
+        $portablePair.before.watch_round.watch_sha256 -cne $beforeWatchHash -or
+        $portablePair.after.watch_round.watch_sha256 -cne $afterWatchHash) {
+        throw 'Saving with source watches did not use the captured paired evidence'
     }
     if (((Control @('list')).sessions | Where-Object active).id -ne $witnessPane) {
         throw 'Finding services and comparing journals on a background pane moved focus'
@@ -1876,6 +1892,17 @@ try {
     }
     $sameGui = Join-Path $State 'same-watch-gui.w11log'
     Save-WatchJournalComparison $sameGui
+    $singlePortable = Join-Path $State 'single-capture-with-source-watch.w11log'
+    Click 'Swap Before and After logs'
+    $null = Wait-Until 'the captured second round is now Before' {
+        Find-Element "Before $dot After watch round 2 journal.txt" $text
+    }
+    Save-WatchJournalComparison $singlePortable -SourceWatches
+    $portableSingle = & $Cli verify-ssh-watch-journals $singlePortable | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$portableSingle.verified -or
+        $portableSingle.before.watch_round.round -ne 2 -or $portableSingle.after.watch_round.round -ne 1) {
+        throw 'Saving with the shared source watch did not preserve the selected journal order'
+    }
     Click 'Back to watch round'
     $null = Wait-Until 'Back restores the saved round and its same-watch comparison scope' {
         (Find-Element 'Saved SSH group Health watch' $text) -and
@@ -1914,7 +1941,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not swap the portable watch logs' }
     $watchLogFiles = Join-Path $State 'unpacked-watch-journals'
     $unpacked = & $Cli unpack-ssh-logs $swappedWatchLogs --output-dir $watchLogFiles | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0 -or !$unpacked.ok) { throw 'Could not unpack the swapped watch logs' }
+    if ($LASTEXITCODE -ne 0 -or !$unpacked.ok -or
+        $unpacked.result.before.watch_path -or $unpacked.result.after.watch_path) {
+        throw 'The regular archive should unpack without source watch attachments'
+    }
     $reopened = & $Cli compare-ssh-logs $unpacked.result.before.path $unpacked.result.after.path --category all |
         ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or $reopened.metadata.before.watch_round.round -ne 2 -or
@@ -2042,12 +2072,12 @@ try {
             (((Control @('list')).sessions | Where-Object active).id -eq $witnessPane)
     }
     $null = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)", '--kind', 'health-log-comparison',
-        '--file', $sharedEvidence)
+        '--file', $singlePortable)
     $null = Wait-Until 'the portable comparison opened with attached watches' {
-        (Find-Element "Before $dot Before watch round 1 journal.txt" $text) -and
-            (Find-Element 'Open After source watch' $button)
+        (Find-Element "Before $dot After watch round 2 journal.txt" $text) -and
+            (Find-Element 'Open Before source watch' $button)
     }
-    Click 'Open After source watch' -Scroll
+    Click 'Open Before source watch' -Scroll
     $null = Wait-Until 'the attached watch opens at the recorded round without a picker' {
         $round = Find-Element 'Saved Health watch round' $combo
         if ($round) {
@@ -2059,7 +2089,7 @@ try {
     }
     Click 'Back to SSH log comparison'
     $null = Wait-Until 'Back restores the archived journal display with attachments' {
-        Find-Element "Before $dot Before watch round 1 journal.txt" $text
+        Find-Element "Before $dot After watch round 2 journal.txt" $text
     }
     if (@(Get-Content -LiteralPath $journalTrace).Count -ne 4) {
         throw 'Opening the archived journals or source watches started new SSH journal queries'

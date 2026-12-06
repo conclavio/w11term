@@ -2463,6 +2463,8 @@ The versioned `w11term-ssh-watch-journal-verification` JSON report has an overal
 
 #### Share journals with their source watches
 
+After comparing journals from one watch or a pair of saved watches in Windows, choose **Export log comparison → Save with source watches…**. The bundle uses the source watches held when the journals were captured and follows the displayed Before and After order.
+
 ```powershell
 w11term-cli pack-ssh-watch-journals comparison.w11log --watch rollout-comparison.json --output-file incident.w11log
 w11term-cli verify-ssh-watch-journals incident.w11log

@@ -1805,6 +1805,7 @@ impl TerminalApp {
                     severity: selection.severity,
                     range,
                 }),
+            None,
             ctx,
         );
     }
