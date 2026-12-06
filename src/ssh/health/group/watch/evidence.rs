@@ -27,7 +27,7 @@ pub mod comparison;
 mod history;
 mod journal;
 pub(crate) use journal::JournalCapture;
-pub use journal::JournalSource;
+pub use journal::{JournalSource, JournalSourceEvidence};
 mod review;
 pub use history::{ComparedHostHistory, HostHistory, HostHistoryComparison, HostHistoryRound};
 pub use review::PolicyReview;

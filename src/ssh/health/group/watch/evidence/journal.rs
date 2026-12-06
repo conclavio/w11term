@@ -20,6 +20,63 @@ pub struct JournalSource {
     pub from_comparison: bool,
 }
 
+enum JournalEvidenceKind {
+    Watch,
+    Comparison,
+}
+
+fn read_journal_evidence(path: &Path) -> Result<(JournalEvidenceKind, Vec<u8>)> {
+    #[derive(serde::Deserialize)]
+    struct Marker {
+        kind: String,
+    }
+
+    let data = read_bounded(
+        path,
+        comparison::ARCHIVE_MAX_BYTES,
+        "Saved watch evidence is too large",
+    )?;
+    let marker: Marker =
+        serde_json::from_slice(&data).context("Reading the selected watch evidence")?;
+    let kind = match marker.kind.as_str() {
+        KIND => {
+            ensure!(data.len() as u64 <= MAX_BYTES, "{TOO_LARGE}");
+            JournalEvidenceKind::Watch
+        }
+        comparison::ARCHIVE_KIND => JournalEvidenceKind::Comparison,
+        _ => anyhow::bail!("Choose a saved SSH Health watch or watch comparison archive"),
+    };
+    Ok((kind, data))
+}
+
+/// Saved watch evidence loaded once for verifying one or more journal headers.
+pub struct JournalSourceEvidence {
+    watches: Vec<Evidence>,
+}
+
+impl JournalSourceEvidence {
+    pub fn load(path: &Path) -> Result<Self> {
+        let (kind, data) = read_journal_evidence(path)?;
+        let watches = match kind {
+            JournalEvidenceKind::Watch => vec![Evidence::parse(&data)?],
+            JournalEvidenceKind::Comparison => {
+                comparison::Comparison::read_journal_source_evidence(&data)?.into()
+            }
+        };
+        Ok(Self { watches })
+    }
+
+    pub fn verify(&self, provenance: &WatchRound, endpoint: &str) -> Result<()> {
+        let evidence = self
+            .watches
+            .iter()
+            .find(|watch| watch.matches_journal_digest(provenance))
+            .context("The selected file does not match this journal's source watch SHA-256")?;
+        evidence.verify_journal_source(provenance, endpoint)?;
+        Ok(())
+    }
+}
+
 impl Evidence {
     pub fn journal_window(
         &self,
@@ -76,52 +133,23 @@ impl Evidence {
             .with_context(|| format!("Invalid journal window for {label} round {number}"))?;
         Ok((range, completed.to_utc()))
     }
-}
 
-impl WatchDocument {
-    pub fn open_journal_source(
-        path: &Path,
+    fn matches_journal_digest(&self, provenance: &WatchRound) -> bool {
+        self.document_sha256
+            .eq_ignore_ascii_case(&provenance.watch_sha256)
+    }
+
+    fn verify_journal_source(
+        &self,
         provenance: &WatchRound,
         endpoint: &str,
-    ) -> Result<JournalSource> {
-        #[derive(serde::Deserialize)]
-        struct Marker {
-            kind: String,
-        }
-
-        let data = read_bounded(
-            path,
-            comparison::ARCHIVE_MAX_BYTES,
-            "Saved watch evidence is too large",
-        )?;
-        let marker: Marker =
-            serde_json::from_slice(&data).context("Reading the selected watch evidence")?;
-        let (document, from_comparison) = match marker.kind.as_str() {
-            KIND => {
-                ensure!(data.len() as u64 <= MAX_BYTES, "{TOO_LARGE}");
-                let label = path
-                    .file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy()
-                    .into_owned();
-                (Self::from_data(label, data)?, false)
-            }
-            comparison::ARCHIVE_KIND => (
-                comparison::Comparison::load_journal_source_watch(&data, &provenance.watch_sha256)?,
-                true,
-            ),
-            _ => anyhow::bail!("Choose a saved SSH Health watch or watch comparison archive"),
-        };
+    ) -> Result<(usize, usize)> {
         ensure!(
-            document
-                .evidence
-                .document_sha256
-                .eq_ignore_ascii_case(&provenance.watch_sha256),
+            self.matches_journal_digest(provenance),
             "The selected file does not match this journal's source watch SHA-256"
         );
         let round_index = provenance.round.get() - 1;
-        let round = document
-            .evidence
+        let round = self
             .rounds
             .get(round_index)
             .context("The source watch is missing the journal's round")?;
@@ -142,6 +170,34 @@ impl WatchDocument {
             matches.next().is_none(),
             "The source watch round contains an ambiguous SSH endpoint"
         );
+        Ok((round_index, host_index))
+    }
+}
+
+impl WatchDocument {
+    pub fn open_journal_source(
+        path: &Path,
+        provenance: &WatchRound,
+        endpoint: &str,
+    ) -> Result<JournalSource> {
+        let (kind, data) = read_journal_evidence(path)?;
+        let (document, from_comparison) = match kind {
+            JournalEvidenceKind::Watch => {
+                let label = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+                    .into_owned();
+                (Self::from_data(label, data)?, false)
+            }
+            JournalEvidenceKind::Comparison => (
+                comparison::Comparison::load_journal_source_watch(&data, &provenance.watch_sha256)?,
+                true,
+            ),
+        };
+        let (round_index, host_index) = document
+            .evidence
+            .verify_journal_source(provenance, endpoint)?;
         Ok(JournalSource {
             document,
             round_index,

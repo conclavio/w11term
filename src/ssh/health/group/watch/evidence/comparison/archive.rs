@@ -416,6 +416,20 @@ impl Comparison {
         )
     }
 
+    pub(in crate::ssh::health::group::watch::evidence) fn read_journal_source_evidence(
+        data: &[u8],
+    ) -> Result<[Evidence; 2]> {
+        let archive = Archive::read(data)?;
+        Ok([
+            archive
+                .load_watch(ArchiveSide::Before)
+                .context("Loading the Before Health watch")?,
+            archive
+                .load_watch(ArchiveSide::After)
+                .context("Loading the After Health watch")?,
+        ])
+    }
+
     pub(crate) fn archive_journal_captures(
         path: &Path,
         [before, after]: [NonZeroUsize; 2],

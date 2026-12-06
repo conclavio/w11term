@@ -21,6 +21,8 @@ pub(super) mod bookmarks;
 pub(super) mod search;
 #[path = "logs/timeline_bundle.rs"]
 pub(super) mod timeline_bundle;
+#[path = "logs/watch_verification.rs"]
+pub(super) mod watch_verification;
 
 pub(super) const VERB: &str = "compare-ssh-logs";
 pub(super) const HELP: &str = concat!(

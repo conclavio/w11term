@@ -2450,6 +2450,17 @@ Watch provenance is stored in each captured snapshot and follows it when the bun
 
 In a reopened comparison, choose **Open source watch…** on either capture. Select a saved watch or a paired watch comparison archive, including a copy that has moved or been renamed. w11term verifies the stored SHA-256, the round's completion time, and the captured SSH endpoint, then opens that round under its recorded policy with the captured host first. **Back to SSH log comparison** restores the comparison's displayed order and filters. This lookup uses local saved evidence.
 
+#### Verify the source watches from the CLI
+
+```powershell
+w11term-cli verify-ssh-watch-journals comparison.w11log --watch rollout-comparison.json
+w11term-cli verify-ssh-watch-journals before.txt after.txt --before-watch old-watch.json --after-watch new-watch.json --output-file verification.json
+```
+
+Use `--watch` for one saved watch or paired watch archive that supplies both rounds. Use `--before-watch` and `--after-watch` to supply evidence separately. The command runs offline and reads the snapshot headers in their saved order. For each side it checks the source watch SHA-256, the round completion, and whether the recorded round identifies the captured SSH endpoint uniquely.
+
+The versioned `w11term-ssh-watch-journal-verification` JSON report has an overall `verified` field and a `before` and `after` result with the snapshot name, SSH endpoint, evidence path, recorded watch round, and any error. A readable snapshot without watch provenance fails verification. Exit `0` means both sides verified, and exit `1` means verification failed or an input could not be read. With `--output-file`, the report is saved to a new file and stdout contains a JSON receipt.
+
 #### Check SSH log limits
 
 Use `w11term-cli check-ssh-logs BEFORE AFTER` or pass a `.w11log` bundle. Use `--max-new N` for the number of distinct matching messages that first appear in After and `--max-missing N` for those that disappear from After. Use `--max-increase N` or `--max-decrease N` for the largest change in occurrences of any one matching message in that direction. A message that disappears counts toward both the missing-message total and the largest decrease. Specify at least one limit. Each is inclusive and follows the same filter, grouping, swap, and output-file options as `compare-ssh-logs`.

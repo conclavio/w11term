@@ -1923,6 +1923,32 @@ try {
         $reopened.metadata.after.watch_round.watch_sha256 -cne $beforeWatchHash) {
         throw 'Watch provenance must travel with each swapped and unpacked snapshot'
     }
+    $verified = & $Cli verify-ssh-watch-journals $serviceArchive --watch $comparisonArchive | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$verified.verified -or !$verified.before.verified -or !$verified.after.verified -or
+        $verified.before.watch_round.watch_sha256 -cne $beforeWatchHash -or
+        $verified.after.watch_round.watch_sha256 -cne $afterWatchHash -or
+        $verified.before.ssh_endpoint -cne $scopeBefore.ssh_endpoint -or
+        $verified.after.ssh_endpoint -cne $scopeAfter.ssh_endpoint) {
+        throw 'The paired watch evidence did not verify both captured journal sources'
+    }
+    $verifyPaths = @($unpacked.result.before.path, $unpacked.result.after.path, '--watch', $singleWatch)
+    $verifiedSwapped = & $Cli verify-ssh-watch-journals @verifyPaths | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$verifiedSwapped.verified -or
+        $verifiedSwapped.before.watch_round.round -ne 2 -or $verifiedSwapped.after.watch_round.round -ne 1) {
+        throw 'Verification did not follow the saved order of the unpacked snapshots'
+    }
+    $verificationReport = Join-Path $State 'watch-journal-verification.json'
+    $verifyMismatch = @($sameCli, '--before-watch', $singleWatch, '--after-watch',
+        (Join-Path $State 'moved-full-roster-watch.json'), '--output-file', $verificationReport)
+    $verificationReceipt = & $Cli verify-ssh-watch-journals @verifyMismatch | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or !$verificationReceipt.ok -or $verificationReceipt.result.path -ne $verificationReport) {
+        throw 'A mismatched watch did not return exit 1 with a receipt for the report'
+    }
+    $mismatch = Get-Content -LiteralPath $verificationReport -Raw | ConvertFrom-Json
+    if ($mismatch.verified -or !$mismatch.before.verified -or $mismatch.after.verified -or
+        $mismatch.after.error -notlike '*source watch SHA-256*') {
+        throw 'Verification did not distinguish the matching and mismatched sources'
+    }
     $null = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)", '--kind', 'health-log-comparison',
         '--file', $sameGui)
     $null = Wait-Until 'the offline comparison shows each source watch and completion' {
