@@ -176,7 +176,7 @@ def check_compose_inventory(directory, tag, standalone):
         docker(*compose, "start", "worker")
         assert docker("container", "wait", worker) == "1"
         logs = subprocess.run(
-            ["docker", "container", "logs", "--timestamps", "--tail=100", "--", worker],
+            ["docker", "container", "logs", "--timestamps", "--tail=100", "--follow", "--", worker],
             capture_output=True, text=True, check=True, timeout=30,
         )
         for stream, expected in ((logs.stdout, "probe stdout"), (logs.stderr, "probe stderr")):

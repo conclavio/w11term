@@ -6,10 +6,10 @@ use w11term::ssh::health::{
     ContainerHealthCheck, ContainerHealthChecks, ContainerId, ContainerProcess, ContainerProcesses,
     ContainerRestartChange, ContainerRestartPolicy, ContainerUsage, DockerNetworkDetails,
     DockerNetworkId, HostJournal, InvocationId, JOURNAL_LINES, Journal, JournalBoot, JournalBootId,
-    JournalFilter, JournalServices, JournalSeverity, LogFollow, LogRange, ProcessDetails, Service,
-    ServiceDependency, ServiceDetails, ServiceEnablement, ServiceMainProcess, ServiceRunList,
-    ServiceUnit, SystemdTimer, SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget,
-    TimerUnit,
+    JournalFilter, JournalServices, JournalSeverity, LogFollow, LogFollowState, LogRange,
+    ProcessDetails, Service, ServiceDependency, ServiceDetails, ServiceEnablement,
+    ServiceMainProcess, ServiceRunList, ServiceUnit, SystemdTimer, SystemdTimerDetails,
+    SystemdTimerList, Target, TimerControlTarget, TimerUnit,
 };
 
 mod boots;
@@ -206,7 +206,7 @@ impl LogSource {
             Self::Target(InventoryTarget::Container(id), _) => {
                 Ok(target.follow_container_logs(id.clone()))
             }
-            Self::Compose(_) => anyhow::bail!("Open an individual container to follow its logs"),
+            Self::Compose(sources) => target.follow_compose_logs(sources),
         }
     }
 
@@ -910,10 +910,6 @@ impl Browser {
         }
     }
 
-    fn showing_compose_logs(&self) -> bool {
-        matches!(self.selected, Some((LogSource::Compose(_), _)))
-    }
-
     pub(super) fn title(&self) -> &'static str {
         if matches!(
             self.selected,
@@ -1012,7 +1008,7 @@ impl Browser {
     }
 
     pub(super) fn follow_button(&self, ctx: &ViewContext<TerminalApp>) -> View {
-        if self.inspection.is_some() || self.showing_compose_logs() {
+        if self.inspection.is_some() {
             return View::empty();
         }
         self.log.as_ref().map_or_else(View::empty, |log| {
@@ -1022,7 +1018,6 @@ impl Browser {
 
     fn permits_follow(&self) -> bool {
         self.inspection.is_none()
-            && !self.showing_compose_logs()
             && !self.pending()
             && self.action_review.is_none()
             && self.history.permits_follow()
@@ -1483,7 +1478,34 @@ impl Browser {
 
     fn compose_log_source_fields(&self, sources: &[ComposeLogSource]) -> Vec<KeyedView> {
         let mut fields = Vec::new();
-        if self.log.is_some() && !self.compose_log_failures.is_empty() {
+        let follow = self.log.as_ref().and_then(log::Document::follow_sources);
+        if let Some((states, active)) = follow {
+            if active {
+                let following = states
+                    .iter()
+                    .filter(|state| **state == LogFollowState::Following)
+                    .count();
+                fields.push(KeyedView::new(
+                    "compose-follow-coverage",
+                    caption(&format!(
+                        "Following {following} of {} containers",
+                        sources.len()
+                    )),
+                ));
+            }
+            for (source, state) in sources.iter().zip(states) {
+                if let LogFollowState::Failed(error) = state {
+                    fields.push(KeyedView::new(
+                        format!("compose-follow-failed:{}", source.id.full()),
+                        caption(&format!(
+                            "{} · {}",
+                            source.name(),
+                            triage::display_output(error)
+                        )),
+                    ));
+                }
+            }
+        } else if self.log.is_some() && !self.compose_log_failures.is_empty() {
             fields.push(KeyedView::new(
                 "compose-log-coverage",
                 caption(&format!(
@@ -1513,15 +1535,30 @@ impl Browser {
                     SlotView::new(ExpanderSlot::Header, caption("Project log sources")),
                     SlotView::new(
                         ExpanderSlot::Content,
-                        StackPanel::new()
-                            .spacing(4.0)
-                            .keyed_children(sources.iter().map(|source| {
+                        StackPanel::new().spacing(4.0).keyed_children(
+                            sources.iter().enumerate().map(|(index, source)| {
+                                let status = follow
+                                    .and_then(|(states, active)| {
+                                        Some(match states.get(index)? {
+                                            LogFollowState::Starting => " · Starting",
+                                            LogFollowState::Following if active => " · Following",
+                                            LogFollowState::Following => " · Paused",
+                                            LogFollowState::Ended => " · Ended",
+                                            LogFollowState::Failed(_) => " · Failed",
+                                        })
+                                    })
+                                    .unwrap_or_default();
                                 KeyedView::new(
                                     source.id.full(),
-                                    caption(&format!("{} · {}", source.name(), source.id.full()))
-                                        .is_text_selection_enabled(true),
+                                    caption(&format!(
+                                        "{} · {}{status}",
+                                        source.name(),
+                                        source.id.full()
+                                    ))
+                                    .is_text_selection_enabled(true),
                                 )
-                            })),
+                            }),
+                        ),
                     ),
                 ]),
         ));

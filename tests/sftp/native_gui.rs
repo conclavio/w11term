@@ -8500,6 +8500,8 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-peer-id"), &sibling).unwrap();
     fs::write(root.join("docker-compose-logs-mode"), "hold").unwrap();
     fs::write(root.join("docker-compose-logs-trace"), []).unwrap();
+    fs::write(root.join("docker-compose-follow-mode"), "ok").unwrap();
+    fs::write(root.join("docker-compose-follow-output"), []).unwrap();
     fs::write(root.join("docker-peer-trace"), []).unwrap();
     fs::write(root.join("docker-peer-inspect"), json!({
         "id": sibling, "name": "/canonical-peer", "status": "running", "mounts": [], "networks": [],
@@ -8649,6 +8651,26 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     ];
     expected.sort_unstable();
     assert_eq!(queries, expected);
+    let live = fs::read_to_string(root.join("live-log-trace")).unwrap();
+    let mut followed = Vec::new();
+    for entry in live
+        .lines()
+        .filter_map(|line| line.strip_prefix("project-follow "))
+    {
+        let (channel, id) = entry.split_once(' ').unwrap();
+        assert_ne!(channel, shell);
+        followed.push(id);
+    }
+    followed.sort_unstable();
+    assert_eq!(
+        followed,
+        [
+            selected.as_str(),
+            selected.as_str(),
+            sibling.as_str(),
+            sibling.as_str()
+        ]
+    );
     let peer = fs::read_to_string(root.join("docker-peer-trace")).unwrap();
     assert_eq!(peer.lines().count(), 1);
     let (channel, command) = peer.lines().next().unwrap().split_once(' ').unwrap();

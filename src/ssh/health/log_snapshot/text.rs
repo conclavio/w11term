@@ -9,7 +9,7 @@ pub const LINE_LIMIT: usize = 64 * 1024;
 pub(super) const TIMESTAMP_PREFIX_BYTES: usize = 64;
 pub(super) const QUERY_LIMIT: usize = 4096;
 
-use chrono::{DateTime, FixedOffset, Local, TimeZone};
+use chrono::{DateTime, FixedOffset, Local, TimeZone, Utc};
 use std::{borrow::Cow, fmt::Display, sync::LazyLock};
 
 #[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -61,7 +61,7 @@ pub fn leading_timestamp(bytes: &[u8]) -> Option<DateTime<FixedOffset>> {
     timestamp_prefix(&prefix).map(|(_, instant)| instant)
 }
 
-pub(in crate::ssh::health) fn split_timestamp(line: &str) -> (&str, Option<DateTime<FixedOffset>>) {
+pub(super) fn split_timestamp(line: &str) -> (&str, Option<DateTime<FixedOffset>>) {
     let Some((parts, instant)) = timestamp_prefix(line) else {
         return (line, None);
     };
@@ -75,6 +75,20 @@ pub(in crate::ssh::health) fn split_timestamp(line: &str) -> (&str, Option<DateT
         message.strip_prefix([' ', '\t']).unwrap_or(message),
         Some(instant),
     )
+}
+
+pub(in crate::ssh::health) fn label_container_line(
+    source: &str,
+    line: &str,
+) -> (Option<DateTime<Utc>>, String) {
+    let (message, instant) = split_timestamp(line);
+    let stamp = line[..line.len() - message.len()].trim_end();
+    let labeled = if stamp.is_empty() {
+        format!("[{source}] {message}")
+    } else {
+        format!("{stamp} [{source}] {message}")
+    };
+    (instant.map(|instant| instant.to_utc()), labeled)
 }
 
 fn timestamp_prefix(line: &str) -> Option<(regex::Captures<'_>, DateTime<FixedOffset>)> {

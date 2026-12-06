@@ -1424,6 +1424,60 @@ impl server::Handler for Peer {
                 return Ok(());
             };
             let recent = logs == format!("--tail=100 -- {id}");
+            if logs == format!("--tail=100 --follow -- {id}") {
+                trace_live_log(&self.root, &format!("project-follow {c} {id}"))?;
+                s.channel_success(c)?;
+                let mode = fs::read_to_string(self.root.join("docker-compose-follow-mode"))?;
+                if mode == "partial" && id == sibling {
+                    s.extended_data(c, 1, b"project live access denied\n".to_vec())?;
+                    s.exit_status_request(c, 1)?;
+                    s.eof(c)?;
+                    s.close(c)?;
+                    return Ok(());
+                }
+                if id == selected {
+                    s.data(
+                        c,
+                        b"2026-07-01T00:04:00.000000001Z follow gateway\n".to_vec(),
+                    )?;
+                } else {
+                    s.extended_data(
+                        c,
+                        1,
+                        b"2026-07-01T00:04:00.000000002Z follow worker stderr\n".to_vec(),
+                    )?;
+                }
+                let root = self.root.clone();
+                let updates = root.join("docker-compose-follow-output");
+                let mut sent = fs::metadata(&updates)?.len() as usize;
+                let handle = s.handle();
+                if id == selected {
+                    tokio::spawn(async move {
+                        let closed = format!("close {c}");
+                        let _ = tokio::time::timeout(Duration::from_secs(30), async {
+                            loop {
+                                if fs::read_to_string(root.join("live-log-trace"))
+                                    .is_ok_and(|trace| trace.lines().any(|line| line == closed))
+                                {
+                                    break;
+                                }
+                                if let Ok(bytes) = fs::read(&updates)
+                                    && let Some(extra) =
+                                        bytes.get(sent..).filter(|extra| !extra.is_empty())
+                                {
+                                    if handle.data(c, extra.to_vec()).await.is_err() {
+                                        break;
+                                    }
+                                    sent = bytes.len();
+                                }
+                                tokio::time::sleep(Duration::from_millis(25)).await;
+                            }
+                        })
+                        .await;
+                    });
+                }
+                return Ok(());
+            }
             let ranged = logs
                 == format!(
                     "--since=2026-07-01T00:01:00Z --until=2026-07-01T00:02:59.999999999Z -- {id}"

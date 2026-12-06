@@ -129,7 +129,7 @@ try {
     $composeMode = Join-Path $fixture 'docker-compose-logs-mode'
     Click-Docker 'Project logs'
     $null = Wait-Until 'both project logs start while the shell stays connected' {
-        [IO.File]::ReadAllLines($composeTrace).Count -eq 2
+        @(Read-LiveLogTrace $composeTrace).Count -eq 2
     }
     Assert-LiveShell 'shell-during-compose-project-logs/'
     [IO.File]::WriteAllText((Join-Path $fixture 'docker-compose-logs-release'), '')
@@ -145,15 +145,56 @@ try {
     $composeSearch.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('web-shadow')
     Click-Docker 'Find'
     $null = Wait-Until 'search finds the source container label' { Find-Element "Match 1 of 1${dot}line 2" }
+
+    $projectLiveMode = Join-Path $fixture 'docker-compose-follow-mode'
+    $projectLiveOutput = Join-Path $fixture 'docker-compose-follow-output'
+    Click-Docker 'Follow log'
+    $projectChannels = @(Wait-Until 'both exact project follow streams start' {
+        $entries = @((Read-LiveLogTrace $followTrace) | Where-Object { $_ -like 'project-follow *' })
+        if ($entries.Count -eq 2) { $entries | ForEach-Object { $_.Split(' ')[1] } }
+    })
+    Assert-LiveShell 'shell-during-compose-project-follow/'
+    $null = Wait-Until 'both container streams contribute to the live log' {
+        $text = Get-ContainerLog
+        (Find-Element 'Following 2 of 2 containers') -and $text -and
+            $text.Contains('[web] follow gateway') -and $text.Contains('[web-shadow] follow worker stderr')
+    }
+    [IO.File]::AppendAllText($projectLiveOutput, "2026-07-01T00:04:00.000000003Z live marker before pause`n")
+    $null = Wait-Until 'later project entries appear with their source' {
+        $text = Get-ContainerLog
+        $text -and $text.Contains('[web] live marker before pause')
+    }
+    Click-Docker 'Pause follow'
+    foreach ($channel in $projectChannels) { Wait-LiveLogClose $followTrace $channel }
+    $null = Wait-Until 'pausing keeps the displayed project output' {
+        (Find-Element 'Live follow paused') -and (Get-ContainerLog).Contains('[web] live marker before pause')
+    }
+
+    [IO.File]::WriteAllText($projectLiveMode, 'partial')
+    Click-Docker 'Follow log'
+    $null = Wait-Until 'a failed source is identified while the other still follows' {
+        $text = Get-ContainerLog
+        (Find-Element 'Following 1 of 2 containers') -and
+            ((Get-NativeTextLabels) -like "web-shadow${dot}*project live access denied") -and
+            $text -and $text.Contains('[web] follow gateway') -and !$text.Contains('project live access denied')
+    }
+    $runningProjectChannel = @(Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'project-follow *' -and $_ -like "* $([IO.File]::ReadAllText((Join-Path $fixture 'docker-id')))" })[-1].Split(' ')[1]
+    [IO.File]::AppendAllText($projectLiveOutput, "2026-07-01T00:04:00.000000004Z live marker after failure`n")
+    $null = Wait-Until 'remaining container stays live after the other fails' {
+        $text = Get-ContainerLog
+        $text -and $text.Contains('[web] live marker after failure')
+    }
     [IO.File]::WriteAllText($composeMode, 'ok')
     Click-Docker "Time range$([char]0x2026)"
+    Wait-LiveLogClose $followTrace $runningProjectChannel
+    Assert-LiveShell 'shell-after-compose-project-follow/'
     $from = Wait-Until 'Compose logs range lower bound' { Find-Element 'Log range from' }
     $until = Wait-Until 'Compose logs range upper bound' { Find-Element 'Log range before' }
     $from.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('2026-07-01T00:01:00Z')
     $until.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('2026-07-01T00:03:00Z')
     Click-Docker 'Load range'
     $null = Wait-Until 'historical Compose logs use both exact range requests' {
-        [IO.File]::ReadAllLines($composeTrace).Count -eq 4 -and
+        @(Read-LiveLogTrace $composeTrace).Count -eq 4 -and
             (Find-Element 'Recent logs' $button) -and (Get-ContainerLog).Contains('[web-shadow] worker saved')
     }
     [IO.File]::WriteAllText($composeMode, 'partial')

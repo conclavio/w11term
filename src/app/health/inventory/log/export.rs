@@ -145,7 +145,9 @@ impl Capture {
         let (target, name) = browser.selected.as_ref()?;
         let content = browser.log.as_ref()?.capture(visit, kind)?;
         let (mut source, container_id) = describe_source(target, name);
-        if let LogSource::Compose(sources) = target {
+        if let LogSource::Compose(sources) = target
+            && !content.snapshot.from_follow
+        {
             source.push_str(&format!(
                 " ({} of {} containers read)",
                 sources.len() - browser.compose_log_failures.len(),
