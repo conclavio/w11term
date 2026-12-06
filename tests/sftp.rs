@@ -1542,6 +1542,71 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if let Ok(id) = fs::read_to_string(self.root.join("docker-image-id"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && let Some((name, arguments)) = if command
+                .starts_with("LC_ALL=C docker image inspect --format ")
+                && command.ends_with(&format!(" -- {id}"))
+            {
+                Some(("docker-image", id.clone()))
+            } else if command.starts_with(&format!(
+                "LC_ALL=C docker container ls --all --no-trunc --filter 'ancestor={id}' --format "
+            )) {
+                Some(("docker-image-candidates", id.clone()))
+            } else if let Some((projection, ids)) = command.split_once(" -- ")
+                && projection
+                    == r#"LC_ALL=C docker container inspect --format '{"id":{{json .Id}},"image":{{json (index . "Image")}}}'"#
+            {
+                Some(("docker-image-identities", ids.to_owned()))
+            } else {
+                None
+            }
+        {
+            if [".Config", ".Env", ".Labels", ".GraphDriver"]
+                .iter()
+                .any(|key| command.contains(key))
+            {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-image-trace"))?,
+                "{c} {name} {arguments}"
+            )?;
+            let mode = fs::read_to_string(self.root.join("docker-image-mode"))?;
+            let mut bytes = fs::read(self.root.join(name))?;
+            if name == "docker-image" && mode == "replaced" {
+                let mut image: serde_json::Value = serde_json::from_slice(&bytes)?;
+                image["id"] = format!("sha256:{}", "f".repeat(64)).into();
+                image["tags"] = serde_json::json!(["other:latest"]);
+                bytes = serde_json::to_vec(&image)?;
+            }
+            let release = self.root.join("docker-image-release");
+            s.channel_success(c)?;
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if name == "docker-image"
+                    && mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(10), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, bytes).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(mode) = fs::read_to_string(self.root.join("docker-volume-mode"))
             && let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("LC_ALL=C docker volume inspect --format ")

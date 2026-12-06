@@ -1,6 +1,6 @@
 use super::{
-    ContainerId, ContainerRestartPolicy, DEADLINE, DockerNetworkId, DockerVolumeName, Target,
-    inspect_command,
+    ContainerId, ContainerRestartPolicy, DEADLINE, DockerImageId, DockerNetworkId,
+    DockerVolumeName, Target, inspect_command,
 };
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -84,6 +84,10 @@ impl Network {
 }
 
 impl ContainerDetails {
+    pub fn pinned_image(&self) -> Option<DockerImageId> {
+        DockerImageId::parse(self.image_id.as_deref()?)
+    }
+
     pub fn restart_policy(&self) -> Option<ContainerRestartPolicy> {
         ContainerRestartPolicy::reported(self.restart_policy.as_deref()?, self.restart_max_retries?)
     }

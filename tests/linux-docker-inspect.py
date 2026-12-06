@@ -178,6 +178,38 @@ def check_volume_consumers(tag):
         }], consumer
 
 
+def check_image_consumers(tag, container):
+    templates = Path(__file__).resolve().parents[1] / "src/ssh/health/docker"
+
+    def projection(name):
+        return "".join(line.strip() for line in (templates / name).read_text().splitlines())
+
+    identity = '{"id":{{json .Id}},"image":{{json (index . "Image")}}}'
+    pinned = json.loads(docker("container", "inspect", "--format", identity, "--", container))["image"]
+    output = docker("image", "inspect", "--format", projection("image.gotmpl"), "--", pinned)
+    image = json.loads(output)
+    assert image["id"] == pinned and tag in image["tags"], image
+    assert image["os"] == "linux" and image["architecture"], image
+    assert image["size"] > 0 and image["created"] and len(image["layers"]) == 1, image
+    assert image["layers"][0].startswith("sha256:"), image
+    assert set(image) == {"id", "tags", "digests", "os", "architecture", "variant", "size", "created", "layers"}
+    peer = docker("container", "create", pinned, "/fixture")
+    try:
+        docker("container", "start", peer)
+        docker("container", "stop", "--timeout=0", peer)
+        output = docker("container", "ls", "--all", "--no-trunc",
+                        "--filter", f"ancestor={pinned}", "--format", projection("list.gotmpl"))
+        rows = [json.loads(line) for line in output.splitlines()]
+        assert {row["ID"]: row["State"] for row in rows} == {container: "created", peer: "exited"}, rows
+        output = docker("container", "inspect", "--format", identity, "--", container, peer)
+        assert {row["id"]: row["image"] for row in map(json.loads, output.splitlines())} == {
+            container: pinned,
+            peer: pinned,
+        }, output
+    finally:
+        docker("container", "rm", "--force", peer)
+
+
 def check_compose_inventory(directory, tag, standalone):
     template = Path(__file__).resolve().parents[1] / "src/ssh/health/docker/list.gotmpl"
     projection = "".join(line.strip() for line in template.read_text().splitlines())
@@ -342,6 +374,7 @@ def main():
                 assert isinstance(details["networks"], list), details
                 assert details["ports"] is None or isinstance(details["ports"], dict), details
                 assert secret not in output and "W11TERM_INSPECT_SECRET" not in output
+                check_image_consumers(tag, container)
                 check_compose_inventory(directory, tag, container)
                 check_usage(container)
                 check_restart_policy(container, tag, projection)

@@ -89,6 +89,7 @@ impl Usage {
 
 pub(super) fn fields(
     details: &ContainerDetails,
+    image_picker: Option<KeyedView>,
     network_picker: Option<KeyedView>,
     volume_picker: Option<KeyedView>,
 ) -> Vec<KeyedView> {
@@ -204,9 +205,10 @@ pub(super) fn fields(
     [
         group("Runtime", runtime, "No runtime information reported"),
         group("Configuration", configuration, "No configuration reported"),
-        group("Networks", networks, "No networks reported"),
     ]
     .into_iter()
+    .chain(image_picker)
+    .chain([group("Networks", networks, "No networks reported")])
     .chain(network_picker)
     .chain([
         group("Ports", ports, "No ports reported"),

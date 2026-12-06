@@ -25,6 +25,7 @@ enum Section {
     ContainerProcesses(container_processes::Panel),
     ContainerNetwork(container_network::Panel),
     ContainerVolume(container_volume::Panel),
+    ContainerImage(container_image::Panel),
     Process(MainProcess),
     Runs(service_runs::Picker),
     Dependencies(service_dependencies::Picker),
@@ -59,6 +60,7 @@ impl Inspection {
             (Section::ContainerProcesses(_), _) => "Docker container processes",
             (Section::ContainerNetwork(_), _) => "Docker network details",
             (Section::ContainerVolume(_), _) => "Docker volume details",
+            (Section::ContainerImage(panel), _) => panel.title(),
             (Section::Process(_), _) => "Main process",
             (Section::Runs(_), _) => "Service runs",
             (Section::Dependencies(_), _) => "Service dependencies",
@@ -75,6 +77,7 @@ impl Inspection {
             (Section::ContainerProcesses(_), _) => "Refresh container processes",
             (Section::ContainerNetwork(_), _) => "Refresh Docker network",
             (Section::ContainerVolume(_), _) => "Refresh Docker volume",
+            (Section::ContainerImage(panel), _) => panel.refresh_label(),
             (Section::Process(_), _) => "Refresh main process",
             (Section::Runs(_), _) => "Refresh service runs",
             (Section::Dependencies(_), _) => "Refresh service dependencies",
@@ -95,6 +98,7 @@ impl Inspection {
             Section::ContainerProcesses(panel) => panel.requested = true,
             Section::ContainerNetwork(panel) => panel.requested = true,
             Section::ContainerVolume(panel) => panel.requested = true,
+            Section::ContainerImage(panel) => panel.refresh(),
             Section::Process(process) => {
                 process.requested = true;
                 process.result = None;
@@ -120,6 +124,7 @@ impl Inspection {
                 | Section::ContainerProcesses(_)
                 | Section::ContainerNetwork(_)
                 | Section::ContainerVolume(_)
+                | Section::ContainerImage(_)
         )
     }
 
@@ -131,7 +136,22 @@ impl Inspection {
         match self.view {
             Section::ContainerNetwork(_) => Some("Back to network details"),
             Section::ContainerVolume(_) => Some("Back to volume details"),
+            Section::ContainerImage(_) if self.showing_image_consumers() => {
+                Some("Back to image containers")
+            }
             _ => None,
+        }
+    }
+
+    pub fn showing_image_consumers(&self) -> bool {
+        matches!(&self.view, Section::ContainerImage(panel) if panel.showing_consumers())
+    }
+
+    pub fn close_image_consumers(&mut self) -> bool {
+        if let Section::ContainerImage(panel) = &mut self.view {
+            panel.close_consumers()
+        } else {
+            false
         }
     }
 
@@ -193,6 +213,7 @@ impl Inspection {
             || matches!(&self.view, Section::ContainerProcesses(panel) if panel.has_filter())
             || matches!(&self.view, Section::ContainerNetwork(panel) if panel.has_filter())
             || matches!(&self.view, Section::ContainerVolume(panel) if panel.has_filter())
+            || matches!(&self.view, Section::ContainerImage(panel) if panel.has_filter())
     }
 
     pub fn open_main_process(&mut self, target: ServiceMainProcess) {
@@ -339,11 +360,55 @@ impl Inspection {
         }
     }
 
-    pub fn container_volume(&mut self, visit: &Arc<()>) -> Option<&mut container_volume::Panel> {
-        match &mut self.view {
-            Section::ContainerVolume(panel) if Arc::ptr_eq(&panel.visit, visit) => Some(panel),
-            _ => None,
+    pub fn open_container_image(&mut self, visit: &Arc<()>, image: DockerImageId) {
+        if Arc::ptr_eq(&self.visit, visit)
+            && self.showing_details()
+            && let Some((id, details)) = self.current_container()
+            && details.pinned_image().as_ref() == Some(&image)
+        {
+            self.view = Section::ContainerImage(container_image::Panel::new(
+                image,
+                id.clone(),
+                details.image.as_deref(),
+            ));
         }
+    }
+
+    pub fn open_image_consumers(&mut self, visit: &Arc<()>) {
+        if let Section::ContainerImage(panel) = &mut self.view
+            && Arc::ptr_eq(&panel.visit, visit)
+        {
+            panel.open_consumers();
+        }
+    }
+
+    pub fn edit_container_consumers(
+        &mut self,
+        visit: &Arc<()>,
+        edit: container_consumers::Edit,
+        can_open: bool,
+    ) -> Option<(ContainerId, String)> {
+        use container_consumers::Edit;
+        match &mut self.view {
+            Section::ContainerVolume(panel) if Arc::ptr_eq(&panel.visit, visit) => match edit {
+                Edit::Filter(query) => panel.set_filter(query),
+                Edit::Page(page) => panel.set_page(page),
+                Edit::Inspect(id) if can_open => {
+                    return panel.peer_name(&id).map(|name| (id, name));
+                }
+                Edit::Inspect(_) => {}
+            },
+            Section::ContainerImage(panel) if Arc::ptr_eq(&panel.visit, visit) => match edit {
+                Edit::Filter(query) => panel.set_filter(query),
+                Edit::Page(page) => panel.set_page(page),
+                Edit::Inspect(id) if can_open => {
+                    return panel.peer_name(&id).map(|name| (id, name));
+                }
+                Edit::Inspect(_) => {}
+            },
+            _ => {}
+        }
+        None
     }
 
     pub fn edit_container_processes(&mut self, visit: &Arc<()>, edit: container_processes::Edit) {
@@ -484,6 +549,7 @@ impl Inspection {
                 return std::mem::take(&mut panel.requested)
                     .then(|| Request::ContainerVolume(panel.target.clone()));
             }
+            Section::ContainerImage(panel) => return panel.next_request(),
             Section::ContainerProcesses(panel) => {
                 let InventoryTarget::Container(id) = &self.target else {
                     return None;
@@ -578,6 +644,28 @@ impl Inspection {
                     _ => {}
                 }
             }
+            (Request::ContainerImage(id), result)
+                if let Section::ContainerImage(panel) = &mut self.view
+                    && &panel.id == id
+                    && !panel.showing_consumers() =>
+            {
+                match result {
+                    Ok(Data::ContainerImage(snapshot)) => panel.finish_image(Ok(*snapshot)),
+                    Err(error) => panel.finish_image(Err(error)),
+                    _ => {}
+                }
+            }
+            (Request::ImageConsumers(id), result)
+                if let Section::ContainerImage(panel) = &mut self.view
+                    && &panel.id == id
+                    && panel.showing_consumers() =>
+            {
+                match result {
+                    Ok(Data::ImageConsumers(snapshot)) => panel.finish_consumers(Ok(*snapshot)),
+                    Err(error) => panel.finish_consumers(Err(error)),
+                    _ => {}
+                }
+            }
             (Request::MainProcess(_), result) if let Section::Process(process) = &mut self.view => {
                 match result {
                     Ok(Data::MainProcess(details)) => process.result = Some(Ok(details)),
@@ -637,6 +725,9 @@ impl Inspection {
                 Some(panel.fields(pending.is_some(), can_navigate, ctx))
             }
             Section::ContainerVolume(panel) => {
+                Some(panel.fields(pending.is_some(), can_navigate, ctx))
+            }
+            Section::ContainerImage(panel) => {
                 Some(panel.fields(pending.is_some(), can_navigate, ctx))
             }
             Section::Runs(runs) => Some(runs.fields(&self.visit, pending, app, ctx)),
@@ -724,6 +815,9 @@ impl Inspection {
                     ));
                 }
                 self.usage.fields(&mut fields, &self.visit, ctx);
+                let image_picker = self.current_container().and_then(|_| {
+                    container_image::picker(details, &self.visit, pending.is_none(), ctx)
+                });
                 let network_picker = self.current_container().and_then(|_| {
                     container_network::picker(details, &self.visit, pending.is_none(), ctx)
                 });
@@ -732,6 +826,7 @@ impl Inspection {
                 });
                 fields.extend(container_details::fields(
                     details,
+                    image_picker,
                     network_picker,
                     volume_picker,
                 ));

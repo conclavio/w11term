@@ -8499,6 +8499,37 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-network-trace"), []).unwrap();
     fs::write(root.join("docker-volume-mode"), "hold").unwrap();
     fs::write(root.join("docker-volume-trace"), []).unwrap();
+    let image_id = format!("sha256:{}", "e".repeat(64));
+    let derived_id = "d".repeat(64);
+    fs::write(root.join("docker-image-id"), &image_id).unwrap();
+    fs::write(root.join("docker-image-mode"), "hold").unwrap();
+    fs::write(root.join("docker-image-trace"), []).unwrap();
+    fs::write(
+        root.join("docker-image"),
+        json!({
+            "id": image_id, "tags": ["nginx:current"], "digests": ["nginx@sha256:registry-digest"],
+            "os": "linux", "architecture": "amd64", "size": 1048576,
+            "created": "2026-01-01T00:05:00Z", "layers": ["sha256:fixture-layer"],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(root.join("docker-image-candidates"), [
+        json!({"ID": selected, "Names": "web", "Image": "nginx:latest", "State": "restarting", "Status": "Restarting (1)"}),
+        json!({"ID": sibling, "Names": "web-shadow", "Image": "nginx:latest", "State": "exited", "Status": "Exited (0)"}),
+        json!({"ID": derived_id, "Names": "descendant", "Image": "nginx:latest", "State": "created", "Status": "Created"}),
+    ].map(|row| row.to_string()).join("\n")).unwrap();
+    fs::write(
+        root.join("docker-image-identities"),
+        [
+            json!({"id": selected, "image": image_id}),
+            json!({"id": sibling, "image": image_id}),
+            json!({"id": derived_id, "image": format!("sha256:{}", "f".repeat(64))}),
+        ]
+        .map(|row| row.to_string())
+        .join("\n"),
+    )
+    .unwrap();
     fs::write(root.join("docker-volume"), json!({
         "name": "edge_data", "driver": "local", "scope": "local",
         "mountpoint": "/var/lib/docker/volumes/edge_data/_data", "created": "2026-01-01T00:05:00Z",
@@ -8540,7 +8571,7 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         root.join("docker-inspect"),
         json!({
             "id": selected, "name": "/web", "status": "restarting", "image": "nginx:latest",
-            "image_id": "sha256:fixture-image", "health": "unhealthy", "healthcheck_configured": true, "restarts": 3,
+            "image_id": image_id, "health": "unhealthy", "healthcheck_configured": true, "restarts": 3,
             "exit_code": 137, "oom_killed": true, "restart_policy": "on-failure",
             "created": "2026-01-01T00:05:00Z", "started": "2026-07-01T00:05:00Z",
             "finished": "0001-01-01T00:00:00Z",
@@ -8686,7 +8717,7 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         ]
     );
     let peer = fs::read_to_string(root.join("docker-peer-trace")).unwrap();
-    assert_eq!(peer.lines().count(), 2);
+    assert_eq!(peer.lines().count(), 3);
     for line in peer.lines() {
         let (channel, command) = line.split_once(' ').unwrap();
         assert_ne!(channel, shell);
@@ -8699,6 +8730,24 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         assert_ne!(channel, shell);
         assert_eq!(name, "edge_data");
     }
+    let image_trace = fs::read_to_string(root.join("docker-image-trace")).unwrap();
+    let image_calls: Vec<_> = image_trace
+        .lines()
+        .map(|line| {
+            let (channel, operation) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            operation
+        })
+        .collect();
+    assert_eq!(
+        image_calls,
+        [
+            format!("docker-image {image_id}"),
+            format!("docker-image-candidates {image_id}"),
+            format!("docker-image-identities {selected} {derived_id} {sibling}"),
+            format!("docker-image {image_id}"),
+        ]
+    );
     assert!(
         trace
             .lines()
