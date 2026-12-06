@@ -3,9 +3,11 @@ use anyhow::{Context, ensure};
 use w11term::ssh::health::group::watch::evidence::comparison::HostRound;
 
 pub(super) mod history;
+mod journal;
 mod policy;
 mod repeat;
 pub use history::Action as HistoryAction;
+pub use journal::Request as JournalRequest;
 pub use policy::Action as PolicyAction;
 pub use repeat::Action as RepeatAction;
 
@@ -225,6 +227,7 @@ impl Watch {
         source: &str,
         visit: &Arc<()>,
         export_idle: bool,
+        session: Option<&Session>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let evidence = self.document.evidence();
@@ -272,6 +275,7 @@ impl Watch {
                 visit,
                 export_idle,
                 evidence.baseline_report().is_some(),
+                self.journal_actions(visit, session, export_idle, ctx),
                 ctx,
             );
         }
@@ -300,6 +304,7 @@ impl Watch {
                                 ))
                             })
                         })),
+                    self.journal_actions(visit, session, export_idle, ctx),
                     verdict.watch_view(visit, ctx),
                 ))
             }

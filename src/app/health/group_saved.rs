@@ -107,6 +107,7 @@ pub enum Action {
     Filter(Arc<()>, usize),
     ChangesOnly(Arc<()>, bool),
     WatchRound(Arc<()>, usize),
+    WatchJournal(Arc<()>, watch::JournalRequest),
     WatchHostHistory(Arc<()>, watch::HistoryAction),
     WatchHostHistoryExport(Arc<()>),
     WatchHostFilter(Arc<()>, HostFilterAction),
@@ -312,12 +313,16 @@ impl State {
                     verdict.view(visit, ctx),
                 )),
                 Loaded::CheckPair { paths, pair } => pair.view(paths, visit, ctx),
-                Loaded::Watch { path, watch } => {
-                    watch.view(&path.to_string_lossy(), visit, !export_busy, ctx)
-                }
+                Loaded::Watch { path, watch } => watch.view(
+                    &path.to_string_lossy(),
+                    visit,
+                    !export_busy,
+                    app.triage_session(),
+                    ctx,
+                ),
                 Loaded::WatchPair { source, pair } => {
                     if let Some((inspection, label, go_back)) =
-                        pair.inspection_view(!export_busy, ctx)
+                        pair.inspection_view(!export_busy, app.triage_session(), ctx)
                     {
                         body_key = label;
                         back = Some((label, go_back));
@@ -532,6 +537,10 @@ impl TerminalApp {
                 if let Some(watch) = self.saved_watch_mut(&expected) {
                     watch.select(index);
                 }
+                return;
+            }
+            Action::WatchJournal(expected, request) => {
+                self.open_saved_watch_round_journal(&expected, request);
                 return;
             }
             Action::WatchHostHistory(expected, action) => {

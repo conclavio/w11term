@@ -131,6 +131,7 @@ impl Inspection {
         &self,
         comparison: &WatchComparison,
         export_idle: bool,
+        session: Option<&Session>,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<(View, &'static str, Callback<()>)> {
         let (ticket, content) = match &self.state {
@@ -160,6 +161,7 @@ impl Inspection {
                         ),
                         ticket,
                         export_idle,
+                        session,
                         ctx,
                     ),
                     Loaded::HostHistory(history) => history.view(ticket, export_idle, ctx),

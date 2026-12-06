@@ -274,6 +274,17 @@ impl SavedHostReview {
         &self.host.endpoint
     }
 
+    pub fn matches_current_endpoint(&self, endpoint: &str) -> bool {
+        match self.host.outcome {
+            Change::OnlyInBaseline { .. } => false,
+            Change::AmbiguousEndpoint {
+                current_entries, ..
+            } if current_entries != 1 => false,
+            _ => Endpoint::from_display(endpoint)
+                .is_some_and(|key| Endpoint::from_display(self.endpoint()).as_ref() == Some(&key)),
+        }
+    }
+
     pub(in crate::ssh::health::group) fn recheck(&self, limits: &Limits) -> Self {
         let review = HostReview::new(&self.host, limits);
         Self {
@@ -472,6 +483,25 @@ mod tests {
         assert_eq!(report.hosts()[0].outcome.label(), "Exceeded");
         assert_eq!(report.hosts()[1].outcome.label(), "Passed");
         assert!(report.hosts()[0].checks_caption().contains("limit 0.100"));
+    }
+
+    #[test]
+    fn matches_only_the_current_account_host_and_port() {
+        let mut report = SavedCheck::parse(export().as_bytes()).unwrap();
+        let host = &mut report.hosts[0];
+        host.host.endpoint = "ops@[2001:db8::1]:2222".into();
+        assert!(host.matches_current_endpoint("ops@[2001:0DB8:0:0::1]:2222"));
+        assert!(!host.matches_current_endpoint("Ops@[2001:db8::1]:2222"));
+        assert!(!host.matches_current_endpoint("ops@[2001:db8::1]:22"));
+        host.host.outcome = Change::OnlyInBaseline {
+            baseline_error: None,
+        };
+        assert!(!host.matches_current_endpoint("ops@[2001:db8::1]:2222"));
+        host.host.outcome = Change::AmbiguousEndpoint {
+            baseline_entries: 1,
+            current_entries: 2,
+        };
+        assert!(!host.matches_current_endpoint("ops@[2001:db8::1]:2222"));
     }
 
     #[test]

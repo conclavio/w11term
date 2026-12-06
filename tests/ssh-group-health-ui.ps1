@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+. (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
@@ -1277,10 +1278,55 @@ try {
     $null = Wait-Until 'Back restores the peak display' { Find-Element $westPeak $button }
     Set-WatchComparisonOption 'Show peak increases' $false
     Select-NativeComboItem $evidenceFilter 'Any observed breach' -Close
+    $null = Control @('focus-pane', '--pane', "$witnessPane")
     Click "Inspect After breach in round 1 for Fleet South $dot $southEndpoint" -Scroll
     $null = Wait-Until 'inspect the archived original after both watch files move' {
         (Find-Element "After watch $dot full-roster-watch.json" $text) -and
             (Find-Element "Policy result $dot Exceeded" $text)
+    }
+    $systemJournal = "System journal around this round for Fleet South $dot $southEndpoint"
+    $kernelJournal = "Kernel journal around this round for Fleet South $dot $southEndpoint"
+    if ((Find-Element $systemJournal $button) -or (Find-Element $kernelJournal $button)) {
+        throw 'An unrelated active SSH pane can open the saved round journal'
+    }
+
+    $originalAfter = [IO.File]::ReadAllText((Join-Path $State 'moved-full-roster-watch.json')) | ConvertFrom-Json
+    $completeSecond = ([DateTimeOffset]::Parse($originalAfter.rounds[0].current.completed_at)).ToUnixTimeSeconds()
+    $journalWindow = "--since=@$($completeSecond - 150) --until=@$($completeSecond + 149).999999 --system"
+    $kernelWindow = "$journalWindow -- _TRANSPORT=kernel"
+    $journalTrace = Join-Path $south 'log-history-trace'
+    [IO.File]::WriteAllText($journalTrace, '')
+    [IO.File]::WriteAllText((Join-Path $south 'log-history-journal-windows'), "$journalWindow`n$kernelWindow`n")
+    [IO.File]::WriteAllText((Join-Path $south 'log-history-journal-window-0'), "saved round system event`n")
+    [IO.File]::WriteAllText((Join-Path $south 'log-history-journal-window-1'), "saved round kernel event`n")
+    [IO.File]::WriteAllText((Join-Path $south 'log-history-mode'), 'journal-windows')
+    $null = Control @('focus-pane', '--pane', "$($southSession.id)")
+    Click $systemJournal -Scroll
+    $null = Wait-Until 'the journal reads the selected round window' {
+        (Read-DisplayedHealthLog $window) -like '*saved round system event*'
+    }
+    $null = Control @('send-text', '--pane', "$($southSession.id)", '--no-paste', 'journal-shell-still-active')
+    $null = Control @('wait-for-text', '--pane', "$($southSession.id)", '--timeout', '3', 'journal-shell-still-active')
+    Click 'Back to watch round'
+    $null = Wait-Until 'Back restores the original round and host' {
+        (Find-Element "After watch $dot full-roster-watch.json" $text) -and
+            (Find-Element "Fleet South $dot $southEndpoint" $text) -and
+            (Find-Element "Policy result $dot Exceeded" $text) -and
+            (Find-Element $kernelJournal $button)
+    }
+    Click $kernelJournal -Scroll
+    $null = Wait-Until 'the alternate journal reads kernel records for the same window' {
+        (Read-DisplayedHealthLog $window) -like '*saved round kernel event*'
+    }
+    $requests = @(Get-Content -LiteralPath $journalTrace)
+    if ($requests.Count -ne 2 -or !$requests[0].EndsWith(" $journalWindow") -or
+        !$requests[1].EndsWith(" $kernelWindow")) {
+        throw "Expected exactly the two reviewed historical journal queries: $requests"
+    }
+    $null = Control @('focus-pane', '--pane', "$witnessPane")
+    $null = Wait-Until 'switching away returns to the watch without a journal action for Witness' {
+        (Find-Element "After watch $dot full-roster-watch.json" $text) -and
+            !(Find-Element $systemJournal $button) -and !(Find-Element $kernelJournal $button)
     }
     Click 'Back to watch comparison'
     Select-NativeComboItem $evidenceFilter 'Gaps in Before' -Close
