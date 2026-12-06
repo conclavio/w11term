@@ -150,6 +150,7 @@ pub(super) enum Purpose {
     OpenSshGroupHealth,
     RestoreSshGroupHealthRollout,
     OpenSshGroupHealthPolicy,
+    OpenWatchJournalSource,
     OpenHealthHistoryBaseline,
     OpenProcessMemoryBaseline,
     OpenProcessStorageBaseline,
@@ -433,6 +434,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::OpenSshGroupHealth
                 | Purpose::RestoreSshGroupHealthRollout
                 | Purpose::OpenSshGroupHealthPolicy
+                | Purpose::OpenWatchJournalSource
                 | Purpose::OpenHealthHistoryBaseline
                 | Purpose::OpenProcessMemoryBaseline
                 | Purpose::OpenProcessStorageBaseline
@@ -758,6 +760,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::OpenSshGroupHealth
             | Purpose::RestoreSshGroupHealthRollout
             | Purpose::OpenSshGroupHealthPolicy
+            | Purpose::OpenWatchJournalSource
             | Purpose::OpenHealthHistoryBaseline
             | Purpose::OpenProcessMemoryBaseline
             | Purpose::OpenProcessStorageBaseline => {
@@ -774,6 +777,10 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::OpenSshGroupHealthPolicy => (
                         w!("Open SSH group Health policy"),
                         w!("SSH group Health policies"),
+                    ),
+                    Purpose::OpenWatchJournalSource => (
+                        w!("Open source SSH Health watch"),
+                        w!("Saved SSH Health watches and comparisons"),
                     ),
                     Purpose::OpenHealthHistoryBaseline => (
                         w!("Choose baseline SSH Health history"),

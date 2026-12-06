@@ -107,6 +107,13 @@ function Get-WatchFingerprint([string]$Path) {
     }
 }
 
+function Open-WatchSourceFromLog([string]$Side, [string]$File) {
+    Click "Open $Side source watch" -Scroll
+    $dialog = Wait-OwnedDialog 'Open source SSH Health watch'
+    Enter-OpenDialogPath $dialog $File
+    $null = Wait-Until "choose the $Side source watch" { [FixtureDialog]::ClickButton($dialog, 1) }
+}
+
 function Select-WatchJournalService([string]$Label) {
     $name = 'Services found in watch windows'
     $type = [System.Windows.Automation.ControlType]::ComboBox
@@ -1922,8 +1929,54 @@ try {
         @($labels -like "Watch moved-watch.json $dot Round 1 $dot Completed *").Count -eq 1 -and
             @($labels -like "Watch moved-watch.json $dot Round 2 $dot Completed *").Count -eq 1
     }
+    Select-NativeComboItem 'Log change category' 'All changes' -Close
+    Click 'Swap Before and After logs'
+    $null = Wait-Until 'the second journal is now displayed on the Before side' {
+        Find-Element "Before $dot After watch round 2 journal.txt" $text
+    }
+    Open-WatchSourceFromLog 'Before' (Join-Path $State 'moved-full-roster-watch.json')
+    $null = Wait-Until 'a different watch is rejected without leaving the comparison' {
+        (Find-Element "The selected file does not match this journal's source watch SHA-256" $text) -and
+            (Find-Element "Before $dot After watch round 2 journal.txt" $text)
+    }
+    Open-WatchSourceFromLog 'Before' $singleWatch
+    $selection = [System.Windows.Automation.SelectionPattern]::Pattern
+    $combo = [System.Windows.Automation.ControlType]::ComboBox
+    $null = Wait-Until 'the moved watch opens on the selected log source round and host' {
+        $round = Find-Element 'Saved Health watch round' $combo
+        if ($round) {
+            $selected = @($round.GetCurrentPattern($selection).Current.GetSelection())
+            $selected.Count -eq 1 -and $selected[0].Current.Name -ceq "Round 2 $dot Exceeded" -and
+                (Find-Element "Fleet South $dot $southEndpoint" $text) -and
+                (Find-Element 'Back to SSH log comparison' $button)
+        }
+    }
+    Click 'Back to SSH log comparison'
+    $null = Wait-Until 'Back restores the comparison orientation and selected category' {
+        $categories = Find-Element 'Log change category' $combo
+        if ($categories) {
+            $selected = @($categories.GetCurrentPattern($selection).Current.GetSelection())
+            $selected.Count -eq 1 -and $selected[0].Current.Name -ceq 'All changes' -and
+                (Find-Element "Before $dot After watch round 2 journal.txt" $text)
+        }
+    }
+    Open-WatchSourceFromLog 'After' $comparisonArchive
+    $null = Wait-Until 'the matching embedded watch opens on its own first round' {
+        $round = Find-Element 'Saved Health watch round' $combo
+        if ($round) {
+            $selected = @($round.GetCurrentPattern($selection).Current.GetSelection())
+            $selected.Count -eq 1 -and $selected[0].Current.Name -ceq "Round 1 $dot Passed" -and
+                (Find-Element "Fleet South $dot $southEndpoint" $text) -and
+                (Find-Element 'Back to SSH log comparison' $button)
+        }
+    }
+    Click 'Back to SSH log comparison'
+    $null = Wait-Until 'walking back to the comparison kept terminal focus' {
+        (Find-Element "Before $dot After watch round 2 journal.txt" $text) -and
+            (((Control @('list')).sessions | Where-Object active).id -eq $witnessPane)
+    }
     if (@(Get-Content -LiteralPath $journalTrace).Count -ne 4) {
-        throw 'Reopening the watch comparison should not start new journal queries'
+        throw 'Opening the archived journals or source watches started new SSH journal queries'
     }
 
     $null = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)", '--kind', 'group-health-watch',

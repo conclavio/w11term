@@ -2448,6 +2448,8 @@ Run `w11term-cli unpack-ssh-logs comparison.w11log --output-dir recovered` to re
 
 Watch provenance is stored in each captured snapshot and follows it when the bundle is swapped or unpacked. Open snapshots containing watch provenance with a w11term build that supports this metadata.
 
+In a reopened comparison, choose **Open source watch…** on either capture. Select a saved watch or a paired watch comparison archive, including a copy that has moved or been renamed. w11term verifies the stored SHA-256, the round's completion time, and the captured SSH endpoint, then opens that round under its recorded policy with the captured host first. **Back to SSH log comparison** restores the comparison's displayed order and filters. This lookup uses local saved evidence.
+
 #### Check SSH log limits
 
 Use `w11term-cli check-ssh-logs BEFORE AFTER` or pass a `.w11log` bundle. Use `--max-new N` for the number of distinct matching messages that first appear in After and `--max-missing N` for those that disappear from After. Use `--max-increase N` or `--max-decrease N` for the largest change in occurrences of any one matching message in that direction. A message that disappears counts toward both the missing-message total and the largest decrease. Specify at least one limit. Each is inclusive and follows the same filter, grouping, swap, and output-file options as `compare-ssh-logs`.

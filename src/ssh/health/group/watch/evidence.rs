@@ -27,6 +27,7 @@ pub mod comparison;
 mod history;
 mod journal;
 pub(crate) use journal::JournalCapture;
+pub use journal::JournalSource;
 mod review;
 pub use history::{ComparedHostHistory, HostHistory, HostHistoryComparison, HostHistoryRound};
 pub use review::PolicyReview;
@@ -350,13 +351,15 @@ impl Evidence {
                 rounds,
                 baseline_report: baseline_report.map(Arc::new),
                 // A comparison archive can move the JSON into a nested value.
-                document_sha256: crate::sftp::digest_hex(Sha256::new_with_prefix(
-                    data.trim_ascii(),
-                )),
+                document_sha256: watch_json_sha256(data),
             },
             raw_rounds,
         ))
     }
+}
+
+fn watch_json_sha256(data: &[u8]) -> String {
+    crate::sftp::digest_hex(Sha256::new_with_prefix(data.trim_ascii()))
 }
 
 pub fn write(
@@ -533,6 +536,44 @@ mod tests {
             timeout_seconds: 30,
             captured_at: timestamp(),
         }
+    }
+
+    #[test]
+    fn journal_source_verifies_the_completed_round_and_authenticated_endpoint() -> Result<()> {
+        use crate::ssh::health::log_snapshot::WatchRound;
+
+        let baseline = report("Baseline fleet", 0);
+        let pass = Comparison::new(&baseline, &report("First round", 1))?;
+        let breach = Comparison::new(&baseline, &report("Second round", u64::MAX))?;
+        let document = WatchDocument::capture(
+            "original.json".into(),
+            plan(&baseline),
+            Status::Finished,
+            None,
+            &[(&pass, Outcome::Passed), (&breach, Outcome::Exceeded)],
+        )?;
+        let provenance = document.journal_provenance(2).unwrap();
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("renamed.json");
+        let mut bytes = b" \r\n".to_vec();
+        document.write_json(&mut bytes)?;
+        std::fs::write(&path, bytes)?;
+        let source = WatchDocument::open_journal_source(&path, &provenance, "ops@EAST:22")?;
+        assert_eq!((source.round_index, source.host_index), (1, 0));
+        assert!(!source.from_comparison);
+        assert!(WatchDocument::open_journal_source(&path, &provenance, "root@east:22").is_err());
+
+        let mut missing_round = provenance.clone();
+        missing_round.round = NonZeroUsize::new(3).unwrap();
+        assert!(WatchDocument::open_journal_source(&path, &missing_round, "ops@east:22").is_err());
+        let wrong_time = WatchRound::new(
+            &provenance.watch_name,
+            &provenance.watch_sha256,
+            provenance.round,
+            provenance.completion()? + chrono::TimeDelta::seconds(1),
+        );
+        assert!(WatchDocument::open_journal_source(&path, &wrong_time, "ops@east:22").is_err());
+        Ok(())
     }
 
     #[test]

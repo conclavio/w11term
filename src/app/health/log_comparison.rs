@@ -19,6 +19,7 @@ use w11term::{
 
 mod assistance;
 mod report;
+mod source_watch;
 
 pub(super) const TITLE: &str = "SSH log comparison";
 const PAGE_SIZE: usize = 20;
@@ -32,6 +33,12 @@ pub enum Action {
     SaveArchive(Arc<()>),
     ReviewWithOpenRouter(Arc<()>),
     InspectEntry(Arc<()>, usize, usize),
+    OpenSourceWatch(Arc<()>, usize),
+    SourceWatchReady(
+        Arc<()>,
+        Arc<()>,
+        Result<Option<group_saved::JournalWatch>, String>,
+    ),
     ReturnToJournals(JournalOrigin),
 }
 
@@ -142,7 +149,7 @@ impl State {
             ),
             Self::Failed(error) => (caption(&safe_text(error)).into(), None),
             Self::Ready(browser) => (
-                browser.view(ctx),
+                browser.view(export_idle, origin.is_none(), ctx),
                 Some(
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
@@ -259,6 +266,10 @@ pub struct Browser {
 }
 
 impl Browser {
+    pub(super) fn renew_visit(&mut self) {
+        self.visit = Arc::new(());
+    }
+
     fn open(visit: Arc<()>, source: Source, cancel: &TransferCancel) -> anyhow::Result<Box<Self>> {
         let model = Arc::new(match source {
             Source::Snapshots(paths) => Comparison::open(paths, cancel)?,
@@ -441,7 +452,12 @@ impl Browser {
         ))
     }
 
-    fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
+    fn view(
+        &self,
+        export_idle: bool,
+        source_watch_available: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let page = &self.page;
         let [before, after] = page.selection.sides();
         let counts = Category::ALL.map(|category| {
@@ -457,12 +473,18 @@ impl Browser {
         let category_visit = self.visit.clone();
         let sort_visit = self.visit.clone();
         let groups = Group::choices(self.model.timing_table().is_some());
+        let card = |side, index: usize| {
+            let capture = &self.model.captures[index];
+            let action = if source_watch_available && capture.header.watch_round.is_some() {
+                source_watch::button(side, index, &self.visit, idle && export_idle, ctx)
+            } else {
+                View::empty()
+            };
+            capture_card(side, capture, action)
+        };
         let mut rows = vec![
-            KeyedView::new(
-                "before",
-                capture_card("Before", &self.model.captures[before]),
-            ),
-            KeyedView::new("after", capture_card("After", &self.model.captures[after])),
+            KeyedView::new("before", card("Before", before)),
+            KeyedView::new("after", card("After", after)),
             KeyedView::new(
                 "totals",
                 caption(&format!(
@@ -846,7 +868,7 @@ fn timing_caption(timing: FirstTiming) -> String {
     )
 }
 
-fn capture_card(side: &str, capture: &Capture) -> View {
+fn capture_card(side: &str, capture: &Capture, watch_action: View) -> View {
     let header = &capture.header;
     let scope = match header.scope {
         Scope::Recent => caption("Recent entries"),
@@ -889,6 +911,7 @@ fn capture_card(side: &str, capture: &Capture) -> View {
             View::empty()
         },
         caption(&coverage),
+        watch_action,
     ))
 }
 
@@ -1099,6 +1122,10 @@ impl TerminalApp {
                 {
                     self.inspect_saved_health_log(browser, entry, ctx);
                 }
+            }
+            Action::OpenSourceWatch(visit, index) => self.open_log_source_watch(&visit, index, ctx),
+            Action::SourceWatchReady(visit, ticket, result) => {
+                self.finish_log_source_watch(&visit, &ticket, result, ctx);
             }
             Action::ReturnToJournals(origin) => {
                 if self.health.journal_comparison == Some(origin)

@@ -117,9 +117,7 @@ impl WatchRound {
             bail!("A watch round requires a ranged SSH journal");
         };
         let (from, before) = range.bounds();
-        let completed_at = DateTime::parse_from_rfc3339(&self.completed_at)
-            .context("Invalid SSH Health watch completion time")?
-            .to_utc();
+        let completed_at = self.completion()?;
         ensure!(
             journal && from <= completed_at && completed_at < before,
             "The watch round must complete inside its journal window"
@@ -150,10 +148,16 @@ impl WatchRound {
     }
 
     pub fn local_completion(&self) -> String {
-        DateTime::parse_from_rfc3339(&self.completed_at).map_or_else(
+        self.completion().map_or_else(
             |_| self.completed_at.clone(),
             |time| time.with_timezone(&Local).to_rfc3339(),
         )
+    }
+
+    pub(crate) fn completion(&self) -> Result<DateTime<Utc>> {
+        Ok(DateTime::parse_from_rfc3339(&self.completed_at)
+            .context("Invalid SSH Health watch completion time")?
+            .to_utc())
     }
 }
 

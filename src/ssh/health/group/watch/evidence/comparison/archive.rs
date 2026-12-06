@@ -1,5 +1,8 @@
 use super::{
-    super::{Evidence, JournalCapture, MAX_BYTES, TOO_LARGE, WatchDocument, read_bounded},
+    super::{
+        Evidence, JournalCapture, MAX_BYTES, TOO_LARGE, WatchDocument, read_bounded,
+        watch_json_sha256,
+    },
     Comparison, NamedPolicy,
 };
 use crate::ssh::health::group::watch::JournalWindow;
@@ -395,6 +398,22 @@ impl Comparison {
     pub fn read_archive_evidence(path: &Path, side: ArchiveSide) -> Result<Evidence> {
         let data = read_bounded(path, ARCHIVE_MAX_BYTES, ARCHIVE_TOO_LARGE)?;
         Archive::read(&data)?.load_checked_watch(side)
+    }
+
+    pub(crate) fn load_journal_source_watch(
+        data: &[u8],
+        expected_sha256: &str,
+    ) -> Result<WatchDocument> {
+        let archive = Archive::read(data)?;
+        let side = [ArchiveSide::Before, ArchiveSide::After]
+            .into_iter()
+            .find(|&side| watch_json_sha256(archive.document(side).get().as_bytes()).eq_ignore_ascii_case(expected_sha256))
+            .context("The selected comparison contains no watch matching this journal's source watch SHA-256")?;
+        archive.validate_other_watch(side)?;
+        WatchDocument::from_data(
+            side.pick(archive.labels.each_ref()).clone(),
+            archive.document(side).get().as_bytes().to_vec(),
+        )
     }
 
     pub(crate) fn archive_journal_captures(
