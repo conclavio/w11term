@@ -4,22 +4,26 @@ use w11term::ssh::health::{
     COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, CONTAINER_LOG_LINES, ComposeLogFailure,
     ComposeLogSource, Container, ContainerDetails, ContainerEvent, ContainerEventsWindow,
     ContainerHealthCheck, ContainerHealthChecks, ContainerId, ContainerProcess, ContainerProcesses,
-    ContainerRestartChange, ContainerRestartPolicy, ContainerUsage, DockerNetworkDetails,
-    DockerNetworkId, HostJournal, InvocationId, JOURNAL_LINES, Journal, JournalBoot, JournalBootId,
-    JournalFilter, JournalServices, JournalSeverity, LogFollow, LogRange, ProcessDetails, Service,
-    ServiceDependency, ServiceDetails, ServiceEnablement, ServiceMainProcess, ServiceRunList,
-    ServiceUnit, SystemdTimer, SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget,
-    TimerUnit,
+    ContainerRestartChange, ContainerRestartPolicy, ContainerUsage, DockerImageConsumers,
+    DockerImageDetails, DockerImageId, DockerNetworkDetails, DockerNetworkId, DockerVolumeDetails,
+    DockerVolumeName, DockerVolumeTarget, HostJournal, InvocationId, JOURNAL_LINES, Journal,
+    JournalBoot, JournalBootId, JournalFilter, JournalServices, JournalSeverity, LogFollow,
+    LogFollowState, LogRange, ProcessDetails, Service, ServiceDependency, ServiceDetails,
+    ServiceEnablement, ServiceMainProcess, ServiceRunList, ServiceUnit, SystemdTimer,
+    SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget, TimerUnit,
 };
 
 mod boots;
 mod compose_projects;
+mod container_consumers;
 mod container_details;
 mod container_events;
 mod container_health;
+mod container_image;
 mod container_network;
 mod container_processes;
 mod container_restart;
+mod container_volume;
 mod history;
 mod inspection;
 mod log;
@@ -206,7 +210,7 @@ impl LogSource {
             Self::Target(InventoryTarget::Container(id), _) => {
                 Ok(target.follow_container_logs(id.clone()))
             }
-            Self::Compose(_) => anyhow::bail!("Open an individual container to follow its logs"),
+            Self::Compose(sources) => target.follow_compose_logs(sources),
         }
     }
 
@@ -298,6 +302,10 @@ pub enum Action {
     ContainerProcesses(Arc<()>, container_processes::Edit),
     OpenContainerNetwork(Arc<()>, DockerNetworkId),
     ContainerNetwork(Arc<()>, container_network::Edit),
+    OpenContainerVolume(Arc<()>, DockerVolumeName),
+    OpenContainerImage(Arc<()>, DockerImageId),
+    OpenImageConsumers(Arc<()>),
+    ContainerConsumers(Arc<()>, container_consumers::Edit),
     OpenContainerRestartPolicy(Arc<()>),
     EditContainerRestartPolicy(Arc<()>, container_restart::Edit),
     ServiceListing(Arc<()>, bool),
@@ -344,6 +352,9 @@ pub enum Data {
     ContainerEvents(Vec<ContainerEvent>),
     ContainerProcesses(Box<ContainerProcesses>),
     ContainerNetwork(Box<DockerNetworkDetails>),
+    ContainerVolume(Box<DockerVolumeDetails>),
+    ContainerImage(Box<DockerImageDetails>),
+    ImageConsumers(Box<DockerImageConsumers>),
 }
 
 pub struct Row {
@@ -399,6 +410,9 @@ enum Request {
     ContainerEvents(ContainerId, ContainerEventsWindow),
     ContainerProcesses(ContainerId),
     ContainerNetwork(DockerNetworkId),
+    ContainerVolume(DockerVolumeTarget),
+    ContainerImage(DockerImageId),
+    ImageConsumers(DockerImageId),
 }
 
 impl Request {
@@ -463,6 +477,15 @@ impl Request {
             Self::ContainerNetwork(id) => target
                 .docker_network_blocking(id, canceled)
                 .map(|snapshot| Data::ContainerNetwork(Box::new(snapshot))),
+            Self::ContainerVolume(volume) => target
+                .docker_volume_blocking(volume, canceled)
+                .map(|snapshot| Data::ContainerVolume(Box::new(snapshot))),
+            Self::ContainerImage(id) => target
+                .docker_image_blocking(id, canceled)
+                .map(|snapshot| Data::ContainerImage(Box::new(snapshot))),
+            Self::ImageConsumers(id) => target
+                .docker_image_consumers_blocking(id, canceled)
+                .map(|snapshot| Data::ImageConsumers(Box::new(snapshot))),
         }
     }
 }
@@ -910,10 +933,6 @@ impl Browser {
         }
     }
 
-    fn showing_compose_logs(&self) -> bool {
-        matches!(self.selected, Some((LogSource::Compose(_), _)))
-    }
-
     pub(super) fn title(&self) -> &'static str {
         if matches!(
             self.selected,
@@ -1012,7 +1031,7 @@ impl Browser {
     }
 
     pub(super) fn follow_button(&self, ctx: &ViewContext<TerminalApp>) -> View {
-        if self.inspection.is_some() || self.showing_compose_logs() {
+        if self.inspection.is_some() {
             return View::empty();
         }
         self.log.as_ref().map_or_else(View::empty, |log| {
@@ -1022,7 +1041,6 @@ impl Browser {
 
     fn permits_follow(&self) -> bool {
         self.inspection.is_none()
-            && !self.showing_compose_logs()
             && !self.pending()
             && self.action_review.is_none()
             && self.history.permits_follow()
@@ -1092,12 +1110,25 @@ impl Browser {
             container_network::Edit::Page(page) => panel.set_page(page),
             container_network::Edit::Inspect(id) if can_open => {
                 if let Some(name) = panel.peer_name(&id) {
-                    let peer = inspection::Inspection::new(InventoryTarget::Container(id), name);
-                    self.inspection_path.extend(self.inspection.replace(peer));
+                    self.inspect_peer(id, name);
                 }
             }
             container_network::Edit::Inspect(_) => {}
         }
+    }
+
+    fn container_consumers(&mut self, visit: &Arc<()>, edit: container_consumers::Edit) {
+        let can_open = !self.pending() && self.inspection_path.len() < MAX_INSPECTION_DEPTH;
+        if let Some(inspection) = &mut self.inspection
+            && let Some((id, name)) = inspection.edit_container_consumers(visit, edit, can_open)
+        {
+            self.inspect_peer(id, name);
+        }
+    }
+
+    fn inspect_peer(&mut self, id: ContainerId, name: String) {
+        let peer = inspection::Inspection::new(InventoryTarget::Container(id), name);
+        self.inspection_path.extend(self.inspection.replace(peer));
     }
 
     fn selected_row(&self, target: &InventoryTarget) -> Option<&Row> {
@@ -1236,16 +1267,18 @@ impl Browser {
                 } else {
                     "Back to container details".into()
                 }
+            } else if inspection.showing_image_consumers() {
+                "Back to image details".into()
             } else if inspection.showing_container_diagnostics() {
                 "Back to container details".into()
             } else if self.action_review.is_some() || !inspection.showing_details() {
                 "Back to service details".into()
-            } else if self
+            } else if let Some(label) = self
                 .inspection_path
                 .last()
-                .is_some_and(inspection::Inspection::showing_container_network)
+                .and_then(inspection::Inspection::attachment_back_label)
             {
-                "Back to network details".into()
+                label.into()
             } else if !self.inspection_path.is_empty() {
                 "Back to dependencies".into()
             } else if self.listing() {
@@ -1457,6 +1490,9 @@ impl Browser {
                 | Request::ContainerEvents(..)
                 | Request::ContainerProcesses(_)
                 | Request::ContainerNetwork(_)
+                | Request::ContainerVolume(_)
+                | Request::ContainerImage(_)
+                | Request::ImageConsumers(_)
                 | Request::MainProcess(_)
                 | Request::ServiceRuns(_)
                 | Request::PeerServiceRuns(..)
@@ -1483,7 +1519,34 @@ impl Browser {
 
     fn compose_log_source_fields(&self, sources: &[ComposeLogSource]) -> Vec<KeyedView> {
         let mut fields = Vec::new();
-        if self.log.is_some() && !self.compose_log_failures.is_empty() {
+        let follow = self.log.as_ref().and_then(log::Document::follow_sources);
+        if let Some((states, active)) = follow {
+            if active {
+                let following = states
+                    .iter()
+                    .filter(|state| **state == LogFollowState::Following)
+                    .count();
+                fields.push(KeyedView::new(
+                    "compose-follow-coverage",
+                    caption(&format!(
+                        "Following {following} of {} containers",
+                        sources.len()
+                    )),
+                ));
+            }
+            for (source, state) in sources.iter().zip(states) {
+                if let LogFollowState::Failed(error) = state {
+                    fields.push(KeyedView::new(
+                        format!("compose-follow-failed:{}", source.id.full()),
+                        caption(&format!(
+                            "{} · {}",
+                            source.name(),
+                            triage::display_output(error)
+                        )),
+                    ));
+                }
+            }
+        } else if self.log.is_some() && !self.compose_log_failures.is_empty() {
             fields.push(KeyedView::new(
                 "compose-log-coverage",
                 caption(&format!(
@@ -1513,15 +1576,30 @@ impl Browser {
                     SlotView::new(ExpanderSlot::Header, caption("Project log sources")),
                     SlotView::new(
                         ExpanderSlot::Content,
-                        StackPanel::new()
-                            .spacing(4.0)
-                            .keyed_children(sources.iter().map(|source| {
+                        StackPanel::new().spacing(4.0).keyed_children(
+                            sources.iter().enumerate().map(|(index, source)| {
+                                let status = follow
+                                    .and_then(|(states, active)| {
+                                        Some(match states.get(index)? {
+                                            LogFollowState::Starting => " · Starting",
+                                            LogFollowState::Following if active => " · Following",
+                                            LogFollowState::Following => " · Paused",
+                                            LogFollowState::Ended => " · Ended",
+                                            LogFollowState::Failed(_) => " · Failed",
+                                        })
+                                    })
+                                    .unwrap_or_default();
                                 KeyedView::new(
                                     source.id.full(),
-                                    caption(&format!("{} · {}", source.name(), source.id.full()))
-                                        .is_text_selection_enabled(true),
+                                    caption(&format!(
+                                        "{} · {}{status}",
+                                        source.name(),
+                                        source.id.full()
+                                    ))
+                                    .is_text_selection_enabled(true),
                                 )
-                            })),
+                            }),
+                        ),
                     ),
                 ]),
         ));
@@ -1950,7 +2028,7 @@ impl TerminalApp {
             Action::Back if let Some(inspection) = &mut browser.inspection => {
                 if inspection.showing_details() {
                     browser.inspection = browser.inspection_path.pop();
-                } else {
+                } else if !inspection.close_image_consumers() {
                     inspection.back_to_details();
                 }
                 browser.pending = None;
@@ -2006,6 +2084,30 @@ impl TerminalApp {
                 }
             }
             Action::ContainerNetwork(visit, edit) => browser.container_network(&visit, edit),
+            Action::OpenContainerVolume(visit, name)
+                if !browser.pending() && browser.action_review.is_none() =>
+            {
+                if let Some(inspection) = &mut browser.inspection {
+                    inspection.open_container_volume(&visit, name);
+                }
+            }
+            Action::ContainerConsumers(visit, edit) => {
+                browser.container_consumers(&visit, edit);
+            }
+            Action::OpenContainerImage(visit, id)
+                if !browser.pending() && browser.action_review.is_none() =>
+            {
+                if let Some(inspection) = &mut browser.inspection {
+                    inspection.open_container_image(&visit, id);
+                }
+            }
+            Action::OpenImageConsumers(visit)
+                if !browser.pending() && browser.action_review.is_none() =>
+            {
+                if let Some(inspection) = &mut browser.inspection {
+                    inspection.open_image_consumers(&visit);
+                }
+            }
             Action::EditContainerRestartPolicy(visit, edit)
                 if !browser.pending() && browser.action_review.is_none() =>
             {
@@ -2378,6 +2480,9 @@ impl TerminalApp {
                         | Data::ContainerEvents(_)
                         | Data::ContainerProcesses(_)
                         | Data::ContainerNetwork(_)
+                        | Data::ContainerVolume(_)
+                        | Data::ContainerImage(_)
+                        | Data::ImageConsumers(_)
                         | Data::MainProcess(_)
                         | Data::ServiceRuns(_)
                         | Data::ServiceDependencies(_),

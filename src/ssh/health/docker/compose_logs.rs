@@ -1,5 +1,5 @@
 use super::{ContainerId, LogRange, Target, triage};
-use crate::ssh::{ConnectionShare, NETWORK, health::log_snapshot::text::split_timestamp};
+use crate::ssh::{ConnectionShare, NETWORK, health::log_snapshot::text::label_container_line};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Utc};
 use std::{collections::HashSet, fmt::Write, time::Duration};
@@ -41,13 +41,21 @@ impl ComposeLogSource {
     }
 
     fn command(&self, range: Option<LogRange>) -> String {
-        let id = self.id.full();
         // Docker tails before applying the time bound. Bound a historical read by
         // its time and byte budget, then limit the displayed lines on the client.
         let options = range.map_or_else(
             || format!("--tail={COMPOSE_LOG_LINES}"),
             LogRange::docker_options,
         );
+        self.guarded_command(&options)
+    }
+
+    pub(in crate::ssh::health) fn follow_command(&self) -> String {
+        self.guarded_command(&format!("--tail={COMPOSE_LOG_LINES} --follow"))
+    }
+
+    fn guarded_command(&self, options: &str) -> String {
+        let id = self.id.full();
         format!(
             "actual=$(LC_ALL=C docker container inspect --format '{{{{.Id}}}}' -- {id}) || exit $?\n\
              if [ \"$actual\" != '{id}' ]; then\n\
@@ -181,16 +189,10 @@ impl Timeline {
         self.shortened |= skip != 0;
         let mut last_time = None;
         for (sequence, line) in text.lines().skip(skip).enumerate() {
-            let (message, instant) = split_timestamp(line);
+            let (instant, text) = label_container_line(source.name(), line);
             if let Some(instant) = instant {
-                last_time = Some(instant.to_utc());
+                last_time = Some(instant);
             }
-            let stamp = line[..line.len() - message.len()].trim_end();
-            let text = if stamp.is_empty() {
-                format!("[{}] {message}", source.name)
-            } else {
-                format!("{stamp} [{}] {message}", source.name)
-            };
             let order = (last_time.is_none(), last_time, source_index, sequence);
             self.entries.push((order, text));
         }

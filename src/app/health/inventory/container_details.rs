@@ -89,7 +89,9 @@ impl Usage {
 
 pub(super) fn fields(
     details: &ContainerDetails,
+    image_picker: Option<KeyedView>,
     network_picker: Option<KeyedView>,
+    volume_picker: Option<KeyedView>,
 ) -> Vec<KeyedView> {
     let mut runtime = vec![format!("State · {}", details.status)];
     if let Some(health) = reported(details.health.as_deref()) {
@@ -187,31 +189,83 @@ pub(super) fn fields(
         .mounts
         .iter()
         .map(|mount| {
-            let mode = match mount.read_write {
-                Some(true) => "Read/write",
-                Some(false) => "Read-only",
-                None => "Mode unavailable",
-            };
+            let mode = mount_mode(mount.read_write);
             let target = match reported(mount.source.as_deref()) {
                 Some(source) => format!("{source} → {}", mount.destination),
                 None => mount.destination.clone(),
             };
-            format!("{} · {target} · {mode}", mount.kind)
+            if let Some(name) = mount.volume_name() {
+                format!("{} · {} · {target} · {mode}", mount.kind, name.as_str())
+            } else {
+                format!("{} · {target} · {mode}", mount.kind)
+            }
         })
         .collect();
     let group = |label, lines, empty| inspection::group("docker", label, lines, empty);
     [
         group("Runtime", runtime, "No runtime information reported"),
         group("Configuration", configuration, "No configuration reported"),
-        group("Networks", networks, "No networks reported"),
     ]
     .into_iter()
+    .chain(image_picker)
+    .chain([group("Networks", networks, "No networks reported")])
     .chain(network_picker)
     .chain([
         group("Ports", ports, "No ports reported"),
         group("Mounts", mounts, "No mounts reported"),
     ])
+    .chain(volume_picker)
     .collect()
+}
+
+pub(super) fn mount_mode(read_write: Option<bool>) -> &'static str {
+    match read_write {
+        Some(true) => "Read/write",
+        Some(false) => "Read-only",
+        None => "Mode unavailable",
+    }
+}
+
+pub(super) fn attachment_picker<T>(
+    key: &'static str,
+    label: &'static str,
+    choices: Vec<(String, T)>,
+    enabled: bool,
+    select: impl Fn(T) -> Action + 'static,
+    ctx: &ViewContext<TerminalApp>,
+) -> Option<KeyedView>
+where
+    T: Clone + 'static,
+{
+    let view: View = match choices.as_slice() {
+        [] => return None,
+        [(_, target)] => {
+            let target = target.clone();
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .is_enabled(enabled)
+                .on_click(ctx.callback(move |_| message(select(target.clone()))))
+                .content(label)
+        }
+        _ => {
+            let items: Vec<_> = choices.iter().map(|(name, _)| name.clone()).collect();
+            ComboBox::new()
+                .automation_name(label)
+                .placeholder_text(format!("{label}…"))
+                .is_enabled(enabled)
+                .items_source(items)
+                .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                    index
+                        .and_then(|index| choices.get(index))
+                        .map_or(Message::ControlIdle, |(_, target)| {
+                            message(select(target.clone()))
+                        })
+                }))
+                .into()
+        }
+    };
+    Some(KeyedView::new(key, view))
 }
 
 fn reported(value: Option<&str>) -> Option<&str> {

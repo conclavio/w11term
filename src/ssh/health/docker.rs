@@ -7,22 +7,26 @@ use tokio::sync::oneshot;
 mod compose_logs;
 mod events;
 mod health;
+mod image;
 mod inspect;
 mod network;
 mod processes;
 mod restart;
 mod usage;
+mod volume;
 pub use compose_logs::{
     COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, ComposeLogFailure, ComposeLogSnapshot,
     ComposeLogSource,
 };
 pub use events::{ContainerEvent, ContainerEventsWindow};
 pub use health::{ContainerHealthCheck, ContainerHealthChecks};
+pub use image::{DockerImageConsumers, DockerImageDetails, DockerImageId};
 pub use inspect::ContainerDetails;
 pub use network::{DockerNetworkDetails, DockerNetworkId, Endpoint as DockerNetworkEndpoint};
 pub use processes::{ContainerProcess, ContainerProcesses};
 pub use restart::{ContainerRestartChange, ContainerRestartPolicy};
 pub use usage::ContainerUsage;
+pub use volume::{DockerVolumeDetails, DockerVolumeName, DockerVolumeTarget};
 
 const DEADLINE: Duration = Duration::from_secs(7);
 const MAX_CONTAINERS: usize = 4096;

@@ -1,11 +1,17 @@
 use super::Target;
 use anyhow::{Context, Result, bail, ensure};
 use russh::{Channel, ChannelMsg, Sig, client};
-use std::{collections::VecDeque, sync::Arc, time::Duration};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::{
     sync::{oneshot, watch},
     time::{Instant, MissedTickBehavior},
 };
+
+mod project;
 
 const START_TIMEOUT: Duration = Duration::from_secs(7);
 const STOP_TIMEOUT: Duration = Duration::from_millis(500);
@@ -16,7 +22,7 @@ const MAX_LINES: usize = 2_000;
 const MAX_TEXT: usize = 256 * 1024;
 const MAX_DIAGNOSTIC: usize = 4096;
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LogFollowState {
     Starting,
     Following,
@@ -36,9 +42,11 @@ pub struct LogFollowSnapshot {
 pub struct LogFollowUpdate {
     pub state: LogFollowState,
     pub snapshot: Option<LogFollowSnapshot>,
+    /// Per-container state in the order requested by the project log view.
+    pub sources: Option<Arc<[LogFollowState]>>,
 }
 
-/// Dropping a follow request stops its sibling SSH channel.
+/// Dropping a follow request stops its sibling SSH channels.
 pub struct LogFollow {
     _cancel: oneshot::Sender<()>,
     updates: watch::Receiver<LogFollowUpdate>,
@@ -71,15 +79,20 @@ impl Target {
         command: String,
         combined: bool,
     ) -> LogFollow {
-        let (cancel, canceled) = oneshot::channel();
-        let (sender, updates) = watch::channel(LogFollowUpdate {
-            state: LogFollowState::Starting,
-            snapshot: None,
-        });
+        self.follow_with_rate(operation, command, combined, None)
+    }
+
+    fn follow_with_rate(
+        self,
+        operation: &'static str,
+        command: String,
+        combined: bool,
+        rate: Option<Arc<Mutex<Rate>>>,
+    ) -> LogFollow {
+        let (follow, canceled, mut output) = Output::channel();
         super::super::NETWORK.spawn(async move {
-            let mut output = Output::new(sender);
             let result = self
-                .run_follow(operation, command, combined, canceled, &mut output)
+                .run_follow(operation, command, combined, canceled, &mut output, rate)
                 .await;
             let state = match result {
                 Ok(()) => LogFollowState::Ended,
@@ -87,10 +100,7 @@ impl Target {
             };
             output.publish(Some(state));
         });
-        LogFollow {
-            _cancel: cancel,
-            updates,
-        }
+        follow
     }
 
     async fn run_follow(
@@ -100,6 +110,7 @@ impl Target {
         combined: bool,
         mut cancel: oneshot::Receiver<()>,
         output: &mut Output,
+        rate: Option<Arc<Mutex<Rate>>>,
     ) -> Result<()> {
         let Self {
             link, mut lease, ..
@@ -119,7 +130,7 @@ impl Target {
             biased;
             _ = &mut cancel => (true, Ok(())),
             _ = lease.changed() => (true, Err(anyhow::anyhow!("The selected SSH connection closed or changed"))),
-            result = stream(channel, operation, command, combined, deadline, output) => (false, result),
+            result = stream(channel, operation, command, combined, deadline, output, rate.as_deref()) => (false, result),
         };
         if interrupted || result.is_err() {
             // Stop a quiet server-side process as well as retiring the SSH channel.
@@ -137,6 +148,7 @@ async fn stream(
     combined: bool,
     start_deadline: Instant,
     output: &mut Output,
+    shared_rate: Option<&Mutex<Rate>>,
 ) -> Result<()> {
     tokio::time::timeout_at(start_deadline, channel.exec(true, command))
         .await
@@ -146,10 +158,14 @@ async fn stream(
     let mut started = false;
     let mut exit_status = None;
     let mut eof = false;
-    let mut window = Instant::now();
-    let mut input_bytes = 0;
+    let mut rate = Rate::new();
     let mut stdout = LineBuffer::default();
-    let mut stderr = LineBuffer::default();
+    // Project streams show timestamped Docker stderr as log data. Untimestamped
+    // CLI diagnostics are reported through that container's follow status.
+    let mut stderr = LineBuffer {
+        require_timestamp: shared_rate.is_some(),
+        ..LineBuffer::default()
+    };
     let mut diagnostic = Vec::new();
     loop {
         let message = tokio::select! {
@@ -167,11 +183,11 @@ async fn stream(
                 output.publish(Some(LogFollowState::Following));
             }
             Some(ChannelMsg::Data { data }) => {
-                check_rate(&mut window, &mut input_bytes, data.len())?;
+                rate.consume(shared_rate, data.len())?;
                 stdout.input(&data, &mut output.tail);
             }
             Some(ChannelMsg::ExtendedData { data, .. }) => {
-                check_rate(&mut window, &mut input_bytes, data.len())?;
+                rate.consume(shared_rate, data.len())?;
                 diagnostic
                     .extend_from_slice(&data[..data.len().min(MAX_DIAGNOSTIC - diagnostic.len())]);
                 if combined {
@@ -207,17 +223,37 @@ async fn stream(
     Ok(())
 }
 
-fn check_rate(window: &mut Instant, total: &mut usize, input: usize) -> Result<()> {
-    if window.elapsed() >= Duration::from_secs(1) {
-        *window = Instant::now();
-        *total = 0;
+struct Rate {
+    window: Instant,
+    bytes: usize,
+}
+
+impl Rate {
+    fn new() -> Self {
+        Self {
+            window: Instant::now(),
+            bytes: 0,
+        }
     }
-    *total += input;
-    ensure!(
-        *total <= MAX_INPUT_PER_SECOND,
-        "Log follow stopped after exceeding 1 MiB of SSH output in one second"
-    );
-    Ok(())
+
+    fn consume(&mut self, shared: Option<&Mutex<Self>>, input: usize) -> Result<()> {
+        match shared {
+            Some(shared) => shared.lock().expect("live log rate lock").charge(input),
+            None => self.charge(input),
+        }
+    }
+
+    fn charge(&mut self, input: usize) -> Result<()> {
+        if self.window.elapsed() >= Duration::from_secs(1) {
+            *self = Self::new();
+        }
+        ensure!(
+            input <= MAX_INPUT_PER_SECOND - self.bytes,
+            "Log follow stopped after exceeding 1 MiB of SSH output in one second"
+        );
+        self.bytes += input;
+        Ok(())
+    }
 }
 
 struct Output {
@@ -227,6 +263,23 @@ struct Output {
 }
 
 impl Output {
+    fn channel() -> (LogFollow, oneshot::Receiver<()>, Self) {
+        let (cancel, canceled) = oneshot::channel();
+        let (sender, updates) = watch::channel(LogFollowUpdate {
+            state: LogFollowState::Starting,
+            snapshot: None,
+            sources: None,
+        });
+        (
+            LogFollow {
+                _cancel: cancel,
+                updates,
+            },
+            canceled,
+            Self::new(sender),
+        )
+    }
+
     fn new(sender: watch::Sender<LogFollowUpdate>) -> Self {
         Self {
             sender,
@@ -236,12 +289,23 @@ impl Output {
     }
 
     fn publish(&mut self, state: Option<LogFollowState>) {
-        if state.is_none() && self.last_count == self.tail.count() {
+        self.publish_sources(state, None);
+    }
+
+    fn publish_sources(
+        &mut self,
+        state: Option<LogFollowState>,
+        sources: Option<Arc<[LogFollowState]>>,
+    ) {
+        if state.is_none() && sources.is_none() && self.last_count == self.tail.count() {
             return;
         }
         self.sender.send_modify(|update| {
             if let Some(state) = state {
                 update.state = state;
+            }
+            if let Some(sources) = sources {
+                update.sources = Some(sources);
             }
             if self.last_count != self.tail.count() {
                 update.snapshot = Some(self.tail.snapshot());
@@ -255,6 +319,7 @@ impl Output {
 struct LineBuffer {
     bytes: Vec<u8>,
     shortened: bool,
+    require_timestamp: bool,
 }
 
 impl LineBuffer {
@@ -280,12 +345,14 @@ impl LineBuffer {
 
     fn push(&mut self, tail: &mut Tail) {
         let line = self.bytes.strip_suffix(b"\r").unwrap_or(&self.bytes);
-        let line = String::from_utf8_lossy(line);
-        let mut text = crate::triage_comparison::display_output(&line);
-        if self.shortened {
-            text.push('…');
+        if !self.require_timestamp || super::log_snapshot::text::leading_timestamp(line).is_some() {
+            let line = String::from_utf8_lossy(line);
+            let mut text = crate::triage_comparison::display_output(&line);
+            if self.shortened {
+                text.push('…');
+            }
+            tail.push(text.into(), self.shortened);
         }
-        tail.push(text.into(), self.shortened);
         self.bytes.clear();
         self.shortened = false;
     }
@@ -372,12 +439,11 @@ mod tests {
 
     #[test]
     fn input_rate_limit_allows_a_new_window_but_reports_an_overrun() {
-        let mut window = Instant::now();
-        let mut bytes = 0;
-        assert!(check_rate(&mut window, &mut bytes, MAX_INPUT_PER_SECOND).is_ok());
-        assert!(check_rate(&mut window, &mut bytes, 1).is_err());
-        window -= Duration::from_secs(2);
-        assert!(check_rate(&mut window, &mut bytes, 7).is_ok());
-        assert_eq!(bytes, 7);
+        let mut rate = Rate::new();
+        assert!(rate.charge(MAX_INPUT_PER_SECOND).is_ok());
+        assert!(rate.charge(1).is_err());
+        rate.window -= Duration::from_secs(2);
+        assert!(rate.charge(7).is_ok());
+        assert_eq!(rate.bytes, 7);
     }
 }
