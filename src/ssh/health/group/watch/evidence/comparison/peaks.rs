@@ -69,16 +69,22 @@ impl Peaks {
         }
     }
 
-    pub(super) fn lines(&self, completed_rounds: usize) -> impl Iterator<Item = PeakLine> + '_ {
+    pub(super) fn lines(
+        &self,
+        completed_rounds: usize,
+        include_time: bool,
+    ) -> impl Iterator<Item = PeakLine> + '_ {
         [
             self.cpu_increase_percentage_points.as_ref().map(|metric| {
-                metric.line("CPU", completed_rounds, |value| format!("{value:.2} pp"))
+                metric.line("CPU", completed_rounds, include_time, |value| {
+                    format!("{value:.2} pp")
+                })
             }),
             self.memory_used_increase_bytes
                 .as_ref()
-                .map(|metric| metric.line("RAM", completed_rounds, bytes)),
+                .map(|metric| metric.line("RAM", completed_rounds, include_time, bytes)),
             self.load_one_minute_increase.as_ref().map(|metric| {
-                metric.line("1 min load", completed_rounds, |value| {
+                metric.line("1 min load", completed_rounds, include_time, |value| {
                     format!("{value:.3}")
                 })
             }),
@@ -117,6 +123,7 @@ impl<T: Copy> Measurement<T> {
         &self,
         metric: &'static str,
         completed_rounds: usize,
+        include_time: bool,
         display: impl Fn(T) -> String,
     ) -> PeakLine {
         let coverage = format!(
@@ -124,18 +131,24 @@ impl<T: Copy> Measurement<T> {
             self.measured_rounds
         );
         let (text, location) = match &self.peak {
-            Some(peak) => (
-                format!(
-                    "{metric} {} · round {} · {} · {coverage}",
-                    display(peak.value),
-                    peak.round,
-                    local_time(&peak.completed_at)
-                ),
-                Some(HostRound {
-                    round_index: peak.round - 1,
-                    host_index: peak.host_index,
-                }),
-            ),
+            Some(peak) => {
+                let time = if include_time {
+                    format!(" · {}", local_time(&peak.completed_at))
+                } else {
+                    String::new()
+                };
+                (
+                    format!(
+                        "{metric} {} · round {}{time} · {coverage}",
+                        display(peak.value),
+                        peak.round,
+                    ),
+                    Some(HostRound {
+                        round_index: peak.round - 1,
+                        host_index: peak.host_index,
+                    }),
+                )
+            }
             None => (format!("{metric} · No measurement · {coverage}"), None),
         };
         PeakLine {

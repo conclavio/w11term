@@ -5,7 +5,7 @@ use crate::{
         Endpoint,
         health::{
             group::{
-                comparison::{Checks, Limits},
+                comparison::{Checks, Limits, VerdictChange},
                 rollout_setup::NamedPolicy,
             },
             saved::Outcome,
@@ -22,6 +22,7 @@ use std::{
 };
 
 mod archive;
+mod assistance;
 mod filter;
 mod gate;
 mod peaks;
@@ -29,8 +30,8 @@ pub use archive::ArchiveSide;
 pub(in crate::ssh::health) use archive::{ARCHIVE_KIND, ARCHIVE_MAX_BYTES};
 use archive::{Originals, Source};
 pub use filter::{HostEvidenceFilter, HostSort};
-use gate::RecordedInputs;
-pub use gate::RepeatGate;
+use gate::{ComparedInputs, RecordedInputs};
+pub use gate::{RegressionGate, RepeatGate};
 pub use peaks::PeakLine;
 use peaks::Peaks;
 
@@ -41,6 +42,7 @@ pub struct Comparison {
     limits_match: bool,
     shared_policy: Option<NamedPolicy>,
     repeat_gate: RepeatGate,
+    regression_gate: RegressionGate,
     hosts: Vec<Host>,
     labels: [String; 2],
     originals: Originals,
@@ -57,6 +59,7 @@ struct JsonComparison<'a, Hosts> {
     #[serde(skip_serializing_if = "Option::is_none")]
     shared_policy: Option<&'a NamedPolicy>,
     repeat_gate: &'a RepeatGate,
+    regression_gate: &'a RegressionGate,
     hosts: Hosts,
     #[serde(skip_serializing_if = "Option::is_none")]
     host_selection: Option<JsonHostSelection<'a>>,
@@ -72,6 +75,7 @@ struct JsonHostSelection<'a> {
     before_source: &'a str,
     after_source: &'a str,
     repeat_gate_scope: &'static str,
+    regression_gate_scope: &'static str,
 }
 
 pub struct HostSelection<'a> {
@@ -103,6 +107,25 @@ pub struct Host {
     endpoint: String,
     before: Coverage,
     after: Coverage,
+    #[serde(flatten)]
+    verdicts: HostVerdicts,
+}
+
+#[derive(Serialize)]
+struct HostVerdicts {
+    before_outcome: Outcome,
+    after_outcome: Outcome,
+    change: VerdictChange,
+}
+
+impl HostVerdicts {
+    fn new(before_outcome: Outcome, after_outcome: Outcome, comparable: bool) -> Self {
+        Self {
+            before_outcome,
+            after_outcome,
+            change: VerdictChange::new(Some(before_outcome), Some(after_outcome), comparable),
+        }
+    }
 }
 
 #[derive(Default, Serialize)]
@@ -196,15 +219,15 @@ impl Comparison {
         let baseline_match = before.watch.baseline_sha256 == after.watch.baseline_sha256
             && before.watch.baseline.same_source(&after.watch.baseline);
         let limits_match = before.watch.limits == after.watch.limits;
-        let repeat_gate = RepeatGate::check(
+        let inputs = ComparedInputs::check(
             &before.watch,
             before_inputs,
             &after.watch,
             after_inputs,
             baseline_match,
             limits_match || shared_policy.is_some(),
-            after.policy_recheck,
         );
+        let repeat_gate = RepeatGate::check(&inputs, &after.watch, after.policy_recheck);
         let limits = |scope: &Scope| {
             shared_policy
                 .as_ref()
@@ -212,14 +235,16 @@ impl Comparison {
         };
         let before_limits = limits(&before);
         let after_limits = limits(&after);
-        let hosts = hosts
-            .into_values()
-            .map(|mut host| {
-                host.before.finish(before.samples_completed, before_limits);
-                host.after.finish(after.samples_completed, after_limits);
-                host
-            })
-            .collect();
+        for host in hosts.values_mut() {
+            host.before.finish(before.samples_completed, before_limits);
+            host.after.finish(after.samples_completed, after_limits);
+            host.verdicts = HostVerdicts::new(
+                host.before.watch_outcome(before.watch.samples_requested),
+                host.after.watch_outcome(after.watch.samples_requested),
+                inputs.comparable_readings,
+            );
+        }
+        let regression_gate = RegressionGate::check(inputs, &hosts);
         Ok(Self {
             before,
             after,
@@ -227,7 +252,8 @@ impl Comparison {
             limits_match,
             shared_policy,
             repeat_gate,
-            hosts,
+            regression_gate,
+            hosts: hosts.into_values().collect(),
             labels,
             originals: originals([before_source, after_source]),
         })
@@ -266,6 +292,10 @@ impl Comparison {
 
     pub fn repeat_gate(&self) -> &RepeatGate {
         &self.repeat_gate
+    }
+
+    pub fn regression_gate(&self) -> &RegressionGate {
+        &self.regression_gate
     }
 
     pub fn captions(&self) -> [String; 2] {
@@ -365,6 +395,7 @@ impl Comparison {
             before_source,
             after_source,
             repeat_gate_scope: "full_comparison",
+            regression_gate_scope: "full_comparison",
         };
         write_json(output, &self.json_report(hosts, Some(selection)))
     }
@@ -383,6 +414,7 @@ impl Comparison {
             limits_match: self.limits_match,
             shared_policy: self.shared_policy.as_ref(),
             repeat_gate: &self.repeat_gate,
+            regression_gate: &self.regression_gate,
             hosts,
             host_selection,
         }
@@ -426,6 +458,7 @@ impl Comparison {
             writeln!(output, "- {}", markdown_literal(&provenance))?;
         }
         writeln!(output, "- Repeat gate scope · Full comparison")?;
+        writeln!(output, "- Regression gate scope · Full comparison")?;
         self.write_markdown_summary(&mut output)?;
 
         if hosts.is_empty() {
@@ -457,7 +490,7 @@ impl Comparison {
             .into_iter()
             .chain(self.timing_captions())
             .chain(self.policy_captions())
-            .chain([self.repeat_gate.caption()])
+            .chain([self.repeat_gate.caption(), self.regression_gate.caption()])
         {
             writeln!(output, "- {}", markdown_literal(&caption))?;
         }
@@ -501,6 +534,7 @@ fn collect(
                     endpoint: endpoint.to_owned(),
                     before: Coverage::default(),
                     after: Coverage::default(),
+                    verdicts: HostVerdicts::new(Outcome::Inconclusive, Outcome::Inconclusive, true),
                 }),
             };
             let (outcome, checks) = match &review {
@@ -536,6 +570,7 @@ fn collect(
 impl Host {
     fn write_markdown(&self, output: &mut impl Write) -> io::Result<()> {
         writeln!(output, "\n## {}\n", markdown_literal(&self.title()))?;
+        writeln!(output, "- {}", markdown_literal(&self.verdict_caption()))?;
         for caption in self.captions() {
             writeln!(output, "- {}", markdown_literal(&caption))?;
         }
@@ -560,6 +595,15 @@ impl Host {
         &self.name
     }
 
+    pub fn verdict_caption(&self) -> String {
+        format!(
+            "{} · Before {} · After {}",
+            self.verdicts.change.label(),
+            self.verdicts.before_outcome.label(),
+            self.verdicts.after_outcome.label(),
+        )
+    }
+
     pub fn breached(&self) -> bool {
         self.before.exceeded > 0 || self.after.exceeded > 0
     }
@@ -581,34 +625,51 @@ impl Host {
 
     pub fn peak_lines(&self, side: ArchiveSide) -> impl Iterator<Item = PeakLine> + '_ {
         let results = side.pick([&self.before, &self.after]);
-        results.peaks.lines(results.recorded_rounds())
+        results.peaks.lines(results.recorded_rounds(), true)
     }
 
     pub fn captions(&self) -> [String; 2] {
-        [("Before", &self.before), ("After", &self.after)].map(|(label, coverage)| {
-            if coverage.recorded_rounds() == 0 {
-                return format!("{label} · No recorded rounds");
-            }
-            let breach = coverage
-                .first_breach
-                .as_ref()
-                .map_or_else(String::new, |entry| {
-                    format!(
-                        " · First breach in round {} · {} · {}",
-                        entry.round,
-                        local_time(&entry.completed_at),
-                        entry.checks.caption()
-                    )
-                });
-            format!(
-                "{label} · {} passed · {} exceeded · {} inconclusive · {} absent{breach}",
-                coverage.passed, coverage.exceeded, coverage.inconclusive, coverage.absent
-            )
-        })
+        [("Before", &self.before), ("After", &self.after)]
+            .map(|(label, coverage)| coverage.caption(label, true))
     }
 }
 
 impl Coverage {
+    fn caption(&self, label: &str, include_time: bool) -> String {
+        if self.recorded_rounds() == 0 {
+            return format!("{label} · No recorded rounds");
+        }
+        let breach = self
+            .first_breach
+            .as_ref()
+            .map_or_else(String::new, |entry| {
+                let time = if include_time {
+                    format!(" · {}", local_time(&entry.completed_at))
+                } else {
+                    String::new()
+                };
+                format!(
+                    " · First breach in round {}{time} · {}",
+                    entry.round,
+                    entry.checks.caption()
+                )
+            });
+        format!(
+            "{label} · {} passed · {} exceeded · {} inconclusive · {} absent{breach}",
+            self.passed, self.exceeded, self.inconclusive, self.absent
+        )
+    }
+
+    fn watch_outcome(&self, requested: u64) -> Outcome {
+        if self.exceeded > 0 {
+            Outcome::Exceeded
+        } else if self.passed as u64 == requested {
+            Outcome::Passed
+        } else {
+            Outcome::Inconclusive
+        }
+    }
+
     fn recorded_rounds(&self) -> usize {
         self.passed + self.exceeded + self.inconclusive + self.absent
     }

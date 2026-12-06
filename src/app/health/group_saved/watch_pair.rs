@@ -9,6 +9,7 @@ mod history;
 mod inspect;
 mod policy;
 pub use export::Export;
+pub use history::journal::Request as JournalRequest;
 pub use inspect::Action as InspectAction;
 use inspect::Inspection;
 pub use policy::Action as ComparisonAction;
@@ -144,10 +145,11 @@ impl WatchPair {
     pub(super) fn inspection_view(
         &self,
         export_idle: bool,
+        app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<(View, &'static str, Callback<()>)> {
         self.inspection
-            .view(self.active_comparison(), export_idle, ctx)
+            .view(self.active_comparison(), export_idle, app, ctx)
     }
 
     pub(super) fn actions(
@@ -157,6 +159,8 @@ impl WatchPair {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let export_idle = export_idle && self.policy.waiting.is_none();
+        let expected = Arc::clone(visit);
+        let revision = self.rows_revision;
         StackPanel::new()
             .orientation(Orientation::Horizontal)
             .children((
@@ -172,7 +176,29 @@ impl WatchPair {
                     self.active_comparison().can_save_archive(),
                     ctx,
                 ),
+                saved::comparison_button(
+                    "Review watch comparison with OpenRouter…",
+                    "\u{e8f2}",
+                    export_idle && self.can_review(),
+                    ctx.callback(move |_| {
+                        Message::Health(super::super::Action::GroupSaved(GroupAction::WatchReview(
+                            Arc::clone(&expected),
+                            revision,
+                        )))
+                    }),
+                ),
             ))
+    }
+
+    fn can_review(&self) -> bool {
+        self.inspection.can_open() && self.policy.waiting.is_none() && !self.rows.is_empty()
+    }
+
+    pub(super) fn review_evidence(&self, revision: u64) -> Option<String> {
+        (self.rows_revision == revision && self.can_review()).then(|| {
+            self.active_comparison()
+                .review_evidence(&self.rows, self.show_peaks)
+        })
     }
 
     pub(super) fn view(
@@ -218,6 +244,7 @@ impl WatchPair {
             StackPanel::new().spacing(4.0).keyed_children(policy),
             self.policy.status(),
             caption(&comparison.repeat_gate().caption()),
+            caption(&comparison.regression_gate().caption()),
             self.host_filters(visit, ctx),
             ItemsRepeater::new().virtual_source(VirtualSource::new(
                 self.rows_revision,
@@ -276,6 +303,7 @@ impl WatchPair {
                         .spacing(4.0)
                         .children((
                             caption(&title),
+                            caption(&host.verdict_caption()),
                             caption(&before),
                             caption(&after),
                             Button::new()

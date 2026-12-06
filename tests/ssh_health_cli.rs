@@ -1254,7 +1254,8 @@ fn compares_watch_breaches_and_counts_unobserved_rounds_separately() {
             "total_hosts": 3,
             "before_source": "before.json",
             "after_source": "after.json",
-            "repeat_gate_scope": "full_comparison"
+            "repeat_gate_scope": "full_comparison",
+            "regression_gate_scope": "full_comparison"
         })
     );
 
@@ -2012,10 +2013,37 @@ fn watch_repeat_gate_requires_a_later_complete_watch_with_the_same_inputs() {
         evidence::Status::Canceled,
         &[(&older, Outcome::Passed)],
     );
+    write(
+        "complete-before.json",
+        before_plan(),
+        evidence::Status::Finished,
+        &[(&older, Outcome::Passed); 2],
+    );
     write("after.json", plan(), evidence::Status::Finished, &passed);
     write(
         "breach.json",
         plan(),
+        evidence::Status::Finished,
+        &[(&breached, Outcome::Exceeded)],
+    );
+    write(
+        "breach-other-limits.json",
+        evidence::Plan {
+            limits: GroupLimits {
+                cpu_increase_hundredths_pp: Some(200),
+                ..limits
+            },
+            ..plan()
+        },
+        evidence::Status::Finished,
+        &[(&breached, Outcome::Exceeded)],
+    );
+    write(
+        "breach-other-interval.json",
+        evidence::Plan {
+            schedule: Schedule::new(2, 6).unwrap(),
+            ..plan()
+        },
         evidence::Status::Finished,
         &[(&breached, Outcome::Exceeded)],
     );
@@ -2148,6 +2176,72 @@ fn watch_repeat_gate_requires_a_later_complete_watch_with_the_same_inputs() {
 
     let ordinary = gate(&["before.json", "breach.json"]);
     assert!(ordinary.status.success(), "{ordinary:?}");
+    let comparison = |args: &[&str]| {
+        let output = gate(args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    for (filter, before_outcome, after_outcome, extra) in [
+        ("regressed", "passed", "exceeded", &[][..]),
+        ("recovered", "exceeded", "passed", &["--swap"][..]),
+    ] {
+        let result = comparison(
+            &[
+                &[
+                    "complete-before.json",
+                    "breach.json",
+                    "--host-evidence",
+                    filter,
+                ][..],
+                extra,
+            ]
+            .concat(),
+        );
+        assert_eq!(result["host_selection"]["evidence"], filter);
+        let hosts = result["hosts"].as_array().unwrap();
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0]["endpoint"], "ops@west:22");
+        assert_eq!(hosts[0]["change"], filter);
+        assert_eq!(hosts[0]["before_outcome"], before_outcome);
+        assert_eq!(hosts[0]["after_outcome"], after_outcome);
+    }
+    for (before, after, filter, other_change) in [
+        ("before.json", "breach.json", "regressed", "now_conclusive"),
+        (
+            "breach.json",
+            "canceled.json",
+            "recovered",
+            "became_inconclusive",
+        ),
+        (
+            "complete-before.json",
+            "breach-other-interval.json",
+            "regressed",
+            "incomparable",
+        ),
+        (
+            "complete-before.json",
+            "breach-other-limits.json",
+            "regressed",
+            "incomparable",
+        ),
+    ] {
+        let result = comparison(&[before, after, "--host-evidence", filter]);
+        assert_eq!(result["host_selection"]["shown_hosts"], 0);
+        let result = comparison(&[before, after]);
+        assert_eq!(result["hosts"][1]["endpoint"], "ops@west:22");
+        assert_eq!(result["hosts"][1]["change"], other_change);
+    }
+    let shared = comparison(&[
+        "complete-before.json",
+        "breach-other-limits.json",
+        "--host-evidence",
+        "regressed",
+        "--max-cpu-increase-pp",
+        "1",
+    ]);
+    assert_eq!(shared["hosts"][0]["change"], "regressed");
+    assert_eq!(shared["host_selection"]["shown_hosts"], 1);
     let ranked = gate(&[
         "before.json",
         "breach.json",
@@ -2222,6 +2316,254 @@ fn watch_repeat_gate_requires_a_later_complete_watch_with_the_same_inputs() {
         1
     );
     assert!(markdown.contains("## ` ops@east:22 · ops@east:22 `"));
+}
+
+#[test]
+fn watch_regression_gate_uses_the_full_verified_roster_and_fails_closed() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let report = |second: u8, hosts: &[Value]| {
+        let mut value = group_report(hosts);
+        let time = format!("2026-11-01T09:00:{second:02}Z");
+        value["started_at"] = json!(time);
+        value["completed_at"] = json!(time);
+        GroupReport::from_document(value).unwrap()
+    };
+    let same = [
+        gate_host("ops@east:22", Some(20), 3, 0.2),
+        gate_host("ops@west:22", Some(20), 3, 0.2),
+    ];
+    let mut changed = same.clone();
+    changed[1]["reading"]["cpu_percent"] = json!(25);
+    let baseline = report(0, &same);
+    let older_ok = report(10, &same);
+    let older_breach = report(15, &changed);
+    let older_partial = report(15, &same[1..]);
+    let later_ok = report(30, &same);
+    let later_breach = report(35, &changed);
+    let later_partial = report(35, &same[1..]);
+    let check = |current| GroupComparison::new(&baseline, current).unwrap();
+    let older_ok = check(&older_ok);
+    let older_breach = check(&older_breach);
+    let older_partial = check(&older_partial);
+    let later_ok = check(&later_ok);
+    let later_breach = check(&later_breach);
+    let later_partial = check(&later_partial);
+    let limits = GroupLimits {
+        cpu_increase_hundredths_pp: Some(100),
+        ..GroupLimits::default()
+    };
+    let write = |path, status, rounds: &[(&GroupComparison, Outcome)]| {
+        evidence::write(
+            evidence::Plan {
+                group: "Fleet",
+                policy: "CPU",
+                baseline: &baseline,
+                limits,
+                schedule: Schedule::new(2, 5).unwrap(),
+                timeout_seconds: 8,
+                captured_at: DateTime::parse_from_rfc3339("2026-11-01T09:00:40Z").unwrap(),
+            },
+            status,
+            None,
+            rounds,
+            fs::File::create(dir.join(path)).unwrap(),
+        )
+        .unwrap();
+    };
+    let finished = evidence::Status::Finished;
+    write(
+        "before-pass.json",
+        finished,
+        &[(&older_ok, Outcome::Passed); 2],
+    );
+    write(
+        "before-breach.json",
+        finished,
+        &[
+            (&older_ok, Outcome::Passed),
+            (&older_breach, Outcome::Exceeded),
+        ],
+    );
+    write(
+        "after-pass.json",
+        finished,
+        &[(&later_ok, Outcome::Passed); 2],
+    );
+    write(
+        "after-breach.json",
+        finished,
+        &[
+            (&later_ok, Outcome::Passed),
+            (&later_breach, Outcome::Exceeded),
+        ],
+    );
+    write(
+        "after-stops.json",
+        finished,
+        &[(&later_breach, Outcome::Exceeded)],
+    );
+    write(
+        "after-smaller-roster.json",
+        finished,
+        &[(&later_partial, Outcome::Inconclusive); 2],
+    );
+    write(
+        "before-smaller-roster.json",
+        finished,
+        &[(&older_partial, Outcome::Inconclusive); 2],
+    );
+    write("empty.json", evidence::Status::Canceled, &[]);
+
+    let compare = |args: &[&str]| run(dir, "compare-ssh-group-health-watches", args);
+    for (before, after, code, outcome, verified, regressions, unresolved) in [
+        (
+            "before-smaller-roster.json",
+            "after-smaller-roster.json",
+            0,
+            "passed",
+            1,
+            0,
+            0,
+        ),
+        (
+            "before-breach.json",
+            "after-breach.json",
+            0,
+            "passed",
+            2,
+            0,
+            0,
+        ),
+        (
+            "before-breach.json",
+            "after-pass.json",
+            0,
+            "passed",
+            2,
+            0,
+            0,
+        ),
+        (
+            "before-pass.json",
+            "after-stops.json",
+            2,
+            "exceeded",
+            1,
+            1,
+            1,
+        ),
+        (
+            "before-breach.json",
+            "after-stops.json",
+            1,
+            "inconclusive",
+            1,
+            0,
+            1,
+        ),
+        ("before-pass.json", "empty.json", 1, "inconclusive", 0, 0, 2),
+    ] {
+        let output = compare(&[before, after, "--require-no-regressions"]);
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{before}, {after}: {output:?}"
+        );
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            result["regression_gate"],
+            json!({
+                "outcome": outcome, "verified_pairs": verified, "regressions": regressions,
+                "unresolved_hosts": unresolved, "issues": [],
+            }),
+            "{before}, {after}",
+        );
+        if after == "after-breach.json" {
+            assert_eq!(result["repeat_gate"]["outcome"], "exceeded");
+        }
+    }
+
+    for (after, extra, issue) in [
+        ("after-smaller-roster.json", &[][..], "roster_changed"),
+        ("after-stops.json", &["--swap"][..], "after_not_later"),
+    ] {
+        let output = compare(
+            &[
+                &["before-pass.json", after, "--require-no-regressions"][..],
+                extra,
+            ]
+            .concat(),
+        );
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            result["regression_gate"],
+            json!({
+                "outcome": "inconclusive", "verified_pairs": 0, "regressions": 0, "issues": [issue],
+            })
+        );
+    }
+    let rejected = compare(&[
+        "before-pass.json",
+        "after-stops.json",
+        "--require-no-regressions",
+        "--require-passing-repeat",
+    ]);
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("cannot be combined"));
+    let rejected = compare(&[
+        "before-pass.json",
+        "after-stops.json",
+        "--require-no-regressions",
+        "--host",
+        "ops@east:22",
+    ]);
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("--host requires JSON output"));
+
+    let rechecked = compare(&[
+        "before-pass.json",
+        "after-stops.json",
+        "--require-no-regressions",
+        "--max-cpu-increase-pp",
+        "10",
+    ]);
+    assert_eq!(rechecked.status.code(), Some(1));
+    let rechecked: Value = serde_json::from_slice(&rechecked.stdout).unwrap();
+    assert_eq!(rechecked["regression_gate"]["regressions"], 0);
+    assert_eq!(rechecked["regression_gate"]["unresolved_hosts"], 2);
+
+    let archive = compare(&[
+        "before-pass.json",
+        "after-stops.json",
+        "--require-no-regressions",
+        "--format",
+        "archive",
+        "--output-file",
+        "pair.json",
+    ]);
+    assert_eq!(archive.status.code(), Some(2), "{archive:?}");
+    fs::remove_file(dir.join("before-pass.json")).unwrap();
+    fs::remove_file(dir.join("after-stops.json")).unwrap();
+    let subset = compare(&[
+        "pair.json",
+        "--require-no-regressions",
+        "--host-query",
+        "east",
+        "--format",
+        "markdown",
+    ]);
+    assert_eq!(subset.status.code(), Some(2), "{subset:?}");
+    let markdown = String::from_utf8(subset.stdout).unwrap();
+    assert!(
+        markdown.contains(
+            "Regression gate · Regressed · Verified pairs 1 · Regressions 1 · Unresolved 1"
+        )
+    );
+    assert!(markdown.contains("Regression gate scope · Full comparison"));
+    assert!(markdown.contains("Shown hosts · 1 of 2"));
+    assert!(!markdown.contains("ops@west:22"));
 }
 
 #[test]

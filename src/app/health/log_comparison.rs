@@ -9,7 +9,6 @@ use w11term::{
         Target,
         log_snapshot::{
             Scope,
-            capture::Options,
             comparison::{
                 Capture, CaptureRequest, CaptureSource, Category, Comparison, FirstTiming, Group,
                 JsonRows, Row, Sort, Table,
@@ -18,6 +17,7 @@ use w11term::{
     },
 };
 
+mod assistance;
 mod report;
 
 pub(super) const TITLE: &str = "SSH log comparison";
@@ -30,6 +30,7 @@ pub enum Action {
     PageReady(Arc<()>, Arc<()>, Result<PageUpdate, String>),
     Export(Arc<()>, report::Export),
     SaveArchive(Arc<()>),
+    ReviewWithOpenRouter(Arc<()>),
     InspectEntry(Arc<()>, usize, usize),
     ReturnToJournals(JournalOrigin),
 }
@@ -65,6 +66,8 @@ enum Source {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum JournalOrigin {
     HealthPeaks,
+    WatchRounds,
+    SingleWatch,
     ServiceRuns,
 }
 
@@ -72,6 +75,8 @@ impl JournalOrigin {
     fn back_label(self) -> &'static str {
         match self {
             Self::HealthPeaks => "Back to history comparison",
+            Self::WatchRounds => "Back to watch host history",
+            Self::SingleWatch => "Back to watch round",
             Self::ServiceRuns => "Back to service runs",
         }
     }
@@ -79,6 +84,9 @@ impl JournalOrigin {
     fn loading(self) -> &'static str {
         match self {
             Self::HealthPeaks => "Capturing journals around SSH Health peaks…",
+            Self::WatchRounds | Self::SingleWatch => {
+                "Capturing journals around the selected watch rounds…"
+            }
             Self::ServiceRuns => "Capturing the selected service run journals…",
         }
     }
@@ -149,6 +157,17 @@ impl State {
                                 &browser.visit,
                                 export_idle && browser.pending.is_none(),
                                 ctx,
+                            ),
+                            saved::comparison_button(
+                                "Review comparison with OpenRouter…",
+                                "\u{e8f2}",
+                                browser.can_review(),
+                                {
+                                    let visit = Arc::clone(&browser.visit);
+                                    ctx.callback(move |_| {
+                                        message(Action::ReviewWithOpenRouter(visit.clone()))
+                                    })
+                                },
                             ),
                         )),
                 ),
@@ -895,19 +914,15 @@ impl TerminalApp {
         true
     }
 
-    pub(super) fn compare_peak_health_logs(
+    pub(super) fn compare_saved_health_journals(
         &mut self,
+        origin: JournalOrigin,
         targets: anyhow::Result<[Target; 2]>,
-        windows: [Options; 2],
+        sources: [CaptureSource; 2],
         ctx: &ComponentContext<Self>,
     ) {
         self.health.log_inspection = self.health.saved.take();
-        self.compare_health_journals(
-            JournalOrigin::HealthPeaks,
-            targets,
-            windows.map(CaptureSource::PeakJournal),
-            ctx,
-        );
+        self.compare_health_journals(origin, targets, sources, ctx);
     }
 
     pub(super) fn compare_health_journals(
@@ -1051,6 +1066,16 @@ impl TerminalApp {
             }
             Action::Export(visit, scope) => self.export_log_comparison(&visit, scope, ctx),
             Action::SaveArchive(visit) => self.save_log_comparison_archive(&visit, ctx),
+            Action::ReviewWithOpenRouter(visit) => {
+                if self.health.open
+                    && let Some(saved::ViewState::LogComparison(State::Ready(browser))) =
+                        &self.health.saved
+                    && Arc::ptr_eq(&browser.visit, &visit)
+                    && browser.can_review()
+                {
+                    self.review_log_comparison_with_openrouter(browser.review_evidence(), ctx);
+                }
+            }
             Action::InspectEntry(visit, row, side) => {
                 let Some(saved::ViewState::LogComparison(State::Ready(browser))) =
                     &self.health.saved
@@ -1070,7 +1095,9 @@ impl TerminalApp {
                 {
                     self.health.journal_comparison = None;
                     match origin {
-                        JournalOrigin::HealthPeaks => {
+                        JournalOrigin::HealthPeaks
+                        | JournalOrigin::WatchRounds
+                        | JournalOrigin::SingleWatch => {
                             self.return_from_saved_health_logs();
                         }
                         JournalOrigin::ServiceRuns => self.health.saved = None,

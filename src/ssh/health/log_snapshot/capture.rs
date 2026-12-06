@@ -59,6 +59,49 @@ pub enum Source {
     },
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum JournalChoice {
+    System,
+    Kernel,
+    Service { unit: String },
+}
+
+impl From<HostJournal> for JournalChoice {
+    fn from(scope: HostJournal) -> Self {
+        match scope {
+            HostJournal::System => Self::System,
+            HostJournal::Kernel => Self::Kernel,
+        }
+    }
+}
+
+impl JournalChoice {
+    pub fn options(
+        &self,
+        severity: JournalSeverity,
+        boot: Option<JournalBootId>,
+        range: Option<LogRange>,
+    ) -> Options {
+        let boot = boot.map(|boot| boot.as_str().into());
+        let source = match self {
+            Self::System => Source::Journal { severity, boot },
+            Self::Kernel => Source::Kernel { severity, boot },
+            Self::Service { unit } => Source::Service {
+                unit: unit.clone(),
+                invocation: None,
+                severity,
+                boot,
+            },
+        };
+        Options {
+            source,
+            range: range.map(Into::into),
+            original_timestamps: false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bounds {

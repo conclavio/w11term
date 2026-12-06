@@ -13,14 +13,42 @@ $launch = @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '95','--r
 $app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -PassThru `
     -RedirectStandardError (Join-Path $State 'gui.log')
 $watch = $null
-function Invoke-RolloutButton([string]$Name, [switch]$Scroll) {
+function Wait-RolloutButton([string]$Description, [string]$Name, [switch]$Scroll,
+        [string]$ScrollFrom, [scriptblock]$Ready) {
     $button = [System.Windows.Automation.ControlType]::Button
-    $search = @{ scroll = $null }
-    $target = Wait-Until "the '$Name' button is ready" {
-        $item = Find-Element $Name $button -Visible
-        if ($item -and $item.Current.IsEnabled) { return $item }
-        if ($Scroll) { Move-NativeControlIntoView (Find-Element $Name $button) $search }
+    $search = @{ scroll = $null; next = 0.0; clock = [Diagnostics.Stopwatch]::new() }
+    Wait-Until $Description {
+        try {
+            if ($Ready -and !(& $Ready)) { return }
+            # UI Automation can invoke an enabled row action as soon as WinUI realizes it.
+            $item = Find-Element $Name $button -Visible:(!$ScrollFrom)
+            if ($item -and $item.Current.IsEnabled) { return $item }
+            if ($ScrollFrom) {
+                # A virtualized host row may not have a provider until its viewport moves.
+                if (!$search.scroll) {
+                    $anchor = Find-Element $ScrollFrom
+                    if ($anchor) { $search.scroll = Find-NativeVerticalScroll $anchor }
+                }
+                if ($search.scroll -and $search.next -le 100 -and
+                    (!$search.clock.IsRunning -or $search.clock.ElapsedMilliseconds -ge 200)) {
+                    $search.scroll.SetScrollPercent([System.Windows.Automation.ScrollPattern]::NoScroll, $search.next)
+                    $step = [Math]::Max(1.0, $search.scroll.Current.VerticalViewSize / 2.0)
+                    $search.next = if ($search.next -eq 100) { 101 } else { [Math]::Min(100.0, $search.next + $step) }
+                    $search.clock.Restart()
+                }
+            } elseif ($Scroll) {
+                Move-NativeControlIntoView (Find-Element $Name $button) $search
+            }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+            $search.scroll = $null
+            $search.next = 0.0
+        }
     }
+}
+
+function Invoke-RolloutButton([string]$Name, [switch]$Scroll, [string]$ScrollFrom) {
+    $target = Wait-RolloutButton "the '$Name' button is ready" $Name -Scroll:$Scroll -ScrollFrom $ScrollFrom
     Invoke-Button $target
 }
 
@@ -340,11 +368,13 @@ try {
     $targetTitle = "$($originalHost.name) $dot $eastAddress"
     $westTitle = "$($otherHost.name) $dot $westAddress"
     $eastQuery = "$($originalHost.name.ToUpperInvariant()) $eastAddress"
+    $watchSearch = 'Find watch comparison hosts'
+    $eastHistory = "Compare watch history for $targetTitle"
+    $westHistory = "Compare watch history for $westTitle"
     Set-WatchHostSearch $eastQuery
-    $null = Wait-Until 'search combines the case-insensitive host label with the SSH endpoint' {
+    $null = Wait-RolloutButton 'search combines the case-insensitive host label with the SSH endpoint' $eastHistory -ScrollFrom $watchSearch -Ready {
         (@(Get-NativeTextLabels) -contains 'Showing 1 of 2 hosts') -and
-            (Find-Element "Compare watch history for $targetTitle") -and
-            !(Find-Element "Compare watch history for $westTitle")
+            !(Find-Element $westHistory)
     }
     $sharedPolicyPath = Join-Path $State 'comparison-policy.json'
     $null = & $Cli save-ssh-group-health-policy --max-load-increase 0.010 --output-file $sharedPolicyPath
@@ -362,26 +392,23 @@ try {
     $sharedDialog = Wait-OwnedDialog 'Open SSH group Health policy'
     Enter-OpenDialogPath $sharedDialog $sharedPolicyPath
     $null = Wait-Until 'apply the same policy to both watches' { [FixtureDialog]::ClickButton($sharedDialog, 1) }
-    $null = Wait-Until 'the shared policy keeps the host search and reveals its breach' {
+    $null = Wait-RolloutButton 'the shared policy keeps the host search and reveals its breach' $eastHistory -ScrollFrom $watchSearch -Ready {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains "Shared policy $dot comparison-policy.json $dot 1 min load 0.010") -and
-            ($labels -contains "Repeat gate $dot Exceeded") -and ($labels -contains 'Showing 1 of 2 hosts') -and
-            (Find-Element "Compare watch history for $targetTitle")
+            ($labels -contains "Repeat gate $dot Exceeded") -and ($labels -contains 'Showing 1 of 2 hosts')
     }
     Select-NativeComboItem $evidenceFilter 'Breaches in After only' -Close
     $null = Wait-Until 'a host breaching in both watches is hidden by the After-only filter' {
         @(Get-NativeTextLabels) -contains 'Showing 0 of 2 hosts'
     }
     Select-NativeComboItem $evidenceFilter 'Breaches in both watches' -Close
-    $null = Wait-Until 'the same host appears under the filter for breaches in both watches' {
-        (@(Get-NativeTextLabels) -contains 'Showing 1 of 2 hosts') -and
-            (Find-Element "Compare watch history for $targetTitle")
+    $null = Wait-RolloutButton 'the same host appears under the filter for breaches in both watches' $eastHistory -ScrollFrom $watchSearch -Ready {
+        @(Get-NativeTextLabels) -contains 'Showing 1 of 2 hosts'
     }
     Set-WatchHostSearch $westAddress
-    $null = Wait-Until 'a different one-host search replaces the visible history link' {
+    $null = Wait-RolloutButton 'a different one-host search replaces the visible history link' $westHistory -ScrollFrom $watchSearch -Ready {
         (@(Get-NativeTextLabels) -contains 'Showing 1 of 2 hosts') -and
-            (Find-Element "Compare watch history for $westTitle") -and
-            !(Find-Element "Compare watch history for $targetTitle")
+            !(Find-Element $eastHistory)
     }
     Set-WatchHostSearch 'not-a-fixture-host'
     $null = Wait-Until 'the search reports an empty result' {
@@ -393,7 +420,10 @@ try {
         @(Get-NativeTextLabels) -contains 'Showing 2 of 2 hosts'
     }
     Set-WatchHostSearch $eastQuery
-    Invoke-RolloutButton "Compare watch history for $targetTitle" -Scroll
+    $null = Wait-Until 'the East-only search is restored' {
+        @(Get-NativeTextLabels) -contains 'Showing 1 of 2 hosts'
+    }
+    Invoke-RolloutButton $eastHistory -ScrollFrom $watchSearch
     $null = Wait-Until 'both host histories are plotted against the active shared limits' {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains 'Watch host history comparison') -and
@@ -486,7 +516,7 @@ try {
             $selectedEvidenceFilter.Count -eq 1 -and
             $selectedEvidenceFilter[0].Current.Name -ceq 'Breaches in both watches'
     }
-    Invoke-RolloutButton "Inspect After breach in round 1 for $targetTitle" -Scroll
+    Invoke-RolloutButton "Inspect After breach in round 1 for $targetTitle" -ScrollFrom $watchSearch
     $null = Wait-Until 'the breach selects its rechecked round and host' {
         $labels = @(Get-NativeTextLabels)
         $combo = Find-Element 'Rechecked Health watch round' ([System.Windows.Automation.ControlType]::ComboBox)
@@ -767,10 +797,9 @@ try {
     $null = Control @('open-diagnostic','--window',$owner,'--kind','group-health-watch-comparison','--file',$revisedArchive)
     Invoke-RolloutButton 'Use recorded policies'
     $null = Wait-Until 'the reopened archive switches to both recorded policies' {
-        (Find-Element "Compare watch history for $targetTitle" ([System.Windows.Automation.ControlType]::Button)).Current.IsEnabled -and
-            !(Find-Element 'Use recorded policies' ([System.Windows.Automation.ControlType]::Button))
+        !(Find-Element 'Use recorded policies' ([System.Windows.Automation.ControlType]::Button))
     }
-    Invoke-RolloutButton "Compare watch history for $targetTitle" -Scroll
+    Invoke-RolloutButton $eastHistory -ScrollFrom $watchSearch
     $null = Wait-Until 'history from the archive preserves a different recorded limit for each side' {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains "Before policy $dot Fixture load policy") -and
@@ -792,7 +821,7 @@ try {
         ($labels -contains "Repeat gate $dot Passed") -and
             ($labels -notcontains "Shared policy $dot comparison-policy.json $dot 1 min load 0.010")
     }
-    Invoke-NativeMenuAction 'Repeat watch' "Repeat Before watch$ellipsis"
+    Invoke-Button (Get-ScrollableMenuAction 'Repeat watch' "Repeat Before watch$ellipsis")
     $null = Wait-Until 'the Before repeat review uses its recorded policy' {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains 'Review repeated watch') -and
@@ -813,7 +842,7 @@ try {
     $null = Wait-Until 'reopen the shared comparison for a repeat' {
         @(Get-NativeTextLabels) -contains "Shared policy $dot comparison-policy.json $dot 1 min load 0.010"
     }
-    Invoke-NativeMenuAction 'Repeat watch' "Repeat After watch$ellipsis"
+    Invoke-Button (Get-ScrollableMenuAction 'Repeat watch' "Repeat After watch$ellipsis")
     $null = Wait-Until 'the After repeat review uses the active shared policy' {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains "After watch $dot Repeated watch") -and
@@ -1058,8 +1087,17 @@ try {
     }
 } catch {
     $problem = $_
-    $labels = try { (@(Get-NativeTextLabels) | Select-Object -First 40) -join ' | ' } catch { '' }
-    throw "$problem at $($problem.ScriptStackTrace). Visible labels: $labels"
+    $labels = try { (@(Get-NativeTextLabels) | Select-Object -First 90) -join ' | ' } catch { '' }
+    $historyActions = try {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $buttonType = [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+        @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttonType) | ForEach-Object {
+            $current = $_.Current
+            if ($current.Name -like '*history*') { "$($current.Name) [enabled=$($current.IsEnabled), offscreen=$($current.IsOffscreen)]" }
+        }) -join ' | '
+    } catch { '' }
+    throw "$problem at $($problem.ScriptStackTrace). Labels: $labels. History actions: $historyActions"
 } finally {
     if ($gate -and [IO.File]::Exists($gate)) { [IO.File]::Delete($gate) }
     if ($cliRepeat) { Close-FixtureApp $cliRepeat }

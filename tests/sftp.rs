@@ -630,12 +630,22 @@ impl server::Handler for Peer {
                 "{c} {}",
                 String::from_utf8_lossy(command)
             )?;
-            if command != expected {
+            let Some(window) = expected
+                .split(|&byte| byte == b'\n')
+                .position(|line| line.strip_suffix(b"\r").unwrap_or(line) == command)
+            else {
                 s.channel_failure(c)?;
                 return Ok(());
-            }
+            };
+            let output = match fs::read(self.root.join(format!("journal-services-output-{window}"))) {
+                Ok(output) => output,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    fs::read(self.root.join("journal-services-output"))?
+                }
+                Err(error) => return Err(error.into()),
+            };
             s.channel_success(c)?;
-            s.data(c, fs::read(self.root.join("journal-services-output"))?)?;
+            s.data(c, output)?;
             s.exit_status_request(c, 0)?;
             s.eof(c)?;
             s.close(c)?;

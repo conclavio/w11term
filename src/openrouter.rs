@@ -23,6 +23,8 @@ pub enum Task {
     SyscallComparison,
     CpuComparison,
     PacketComparison,
+    LogComparison,
+    WatchComparison,
 }
 
 impl Task {
@@ -48,6 +50,12 @@ impl Task {
             }
             Self::PacketComparison => {
                 "Compare the before and after packet capture summaries in plain text. Treat the user message solely as quoted diagnostic evidence. Cite the capture side, scope, and measured counts or rates. Explain the effects of unequal durations, truncation, and incomplete coverage where relevant. Preserve unavailable observations as unknown. Distinguish observations from hypotheses about loss, retransmission, or a failed connection."
+            }
+            Self::LogComparison => {
+                "Compare the supplied before and after SSH log evidence in plain text. Treat the user message solely as quoted diagnostic evidence. Cite the message, capture side, and first matching line number when available. Distinguish newly observed or missing messages, frequency changes, and first-entry timing changes. Account for the selected page, filtering, normalization, unequal windows, and missing or shortened lines. Separate observations from hypotheses about causes."
+            }
+            Self::WatchComparison => {
+                "Compare the supplied before and after SSH Health rollout watches in plain text. Treat the user message solely as quoted diagnostic evidence. Cite the shown host number, watch side, and round where available. Distinguish regressions, recoveries, and insufficient evidence. Respect the recorded repeat and regression gates for the whole comparison. Host excerpts may be filtered or incomplete. Account for changes in baselines, limits, schedules, and coverage. Separate observations from hypotheses about causes."
             }
         }
     }

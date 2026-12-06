@@ -5,8 +5,16 @@ use crate::ssh::{
         InvocationId, JournalBootId, JournalSeverity, LogRange, OomIncrease, ProcessScope,
         ServiceRunList, ServiceUnit, Target as HealthTarget,
         group::{
-            SnapshotPlan, report::Report as GroupHealthReport, rollout_setup::NamedPolicy,
-            watch::validate_connection_wait,
+            SnapshotPlan,
+            report::Report as GroupHealthReport,
+            rollout_setup::NamedPolicy,
+            watch::{
+                evidence::{
+                    Evidence as WatchEvidence,
+                    comparison::{ArchiveSide, Comparison as WatchComparison},
+                },
+                validate_connection_wait,
+            },
         },
         log_snapshot::{
             capture as health_log,
@@ -294,6 +302,110 @@ async fn publish_cpu_profile(
 }
 
 impl Registry {
+    pub(super) async fn compare_ssh_watch_journals(
+        &self,
+        request: WatchJournalComparison,
+    ) -> Result<Value> {
+        let WatchJournalComparison {
+            pane,
+            connection_generation,
+            watch_comparison,
+            watch,
+            before_round,
+            after_round,
+            window_seconds,
+            source,
+            severity,
+            output_file,
+        } = request;
+        let (path, single_watch) = match (watch_comparison, watch) {
+            (Some(path), None) => (path, false),
+            (None, Some(path)) => {
+                ensure!(
+                    before_round != after_round,
+                    "Choose two distinct rounds from the saved watch"
+                );
+                (path, true)
+            }
+            _ => anyhow::bail!("Choose one saved SSH Health watch or watch comparison"),
+        };
+        ensure!(
+            path.is_absolute(),
+            "Choose an absolute path to the saved watch evidence"
+        );
+        source.options(severity, None, None).validate()?;
+        diagnostic_destination(&output_file, "SSH log comparison bundle")?;
+        let before = self.ssh_health_target(pane, connection_generation).await?;
+        let generation = NonZeroU64::new(before.connection_generation())
+            .context("Missing SSH connection generation")?;
+        let (host, user, port) = before.endpoint();
+        let endpoint = crate::diagnostic_text::ssh_endpoint(user, host, port);
+        let after = self.ssh_health_target(pane, Some(generation)).await?;
+        let (_before_cancel, before_canceled) = oneshot::channel();
+        let (_after_cancel, after_canceled) = oneshot::channel();
+        tokio::task::spawn_blocking(move || {
+            let [before_range, after_range] = if single_watch {
+                let watch = WatchEvidence::load(&path)?;
+                [
+                    watch.journal_window(
+                        ArchiveSide::Before,
+                        before_round.get(),
+                        &endpoint,
+                        window_seconds,
+                    )?,
+                    watch.journal_window(
+                        ArchiveSide::After,
+                        after_round.get(),
+                        &endpoint,
+                        window_seconds,
+                    )?,
+                ]
+            } else {
+                WatchComparison::archive_journal_windows(
+                    &path,
+                    [before_round, after_round],
+                    &endpoint,
+                    window_seconds,
+                )?
+            };
+            let requests = [
+                CaptureRequest {
+                    target: before,
+                    source: CaptureSource::WatchRoundJournal {
+                        options: source.options(severity, None, Some(before_range)),
+                        round: before_round.get(),
+                    },
+                    canceled: before_canceled,
+                },
+                CaptureRequest {
+                    target: after,
+                    source: CaptureSource::WatchRoundJournal {
+                        options: source.options(severity, None, Some(after_range)),
+                        round: after_round.get(),
+                    },
+                    canceled: after_canceled,
+                },
+            ];
+            save_journal_archive(requests, &output_file)?;
+            Ok(json!({
+                "pane": pane,
+                "connection_generation": generation,
+                "endpoint": endpoint,
+                "before_round": before_round,
+                "after_round": after_round,
+                "window_seconds": window_seconds,
+                "overlapping_windows": before_range.overlaps(after_range),
+                "before_range": health_log::Bounds::from(before_range),
+                "after_range": health_log::Bounds::from(after_range),
+                "source": source,
+                "severity": severity,
+                "path": output_file,
+            }))
+        })
+        .await
+        .context("Saving the SSH watch journal comparison")?
+    }
+
     pub(super) async fn compare_ssh_service_runs(
         &self,
         [before, after]: [ServiceRunSelection<'_>; 2],

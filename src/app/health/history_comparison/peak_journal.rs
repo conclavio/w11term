@@ -1,15 +1,18 @@
 use super::*;
+pub use crate::app::health::saved_logs::JournalChoice as CaptureChoice;
+pub(super) use crate::app::health::saved_logs::JournalDraft as Draft;
+use crate::app::health::{
+    log_comparison::JournalOrigin,
+    saved_logs::{JournalEdit as Edit, JournalSourceKind as SourceKind},
+};
 use w11term::ssh::health::{
-    JournalBootId, LogRange,
-    log_snapshot::capture::{Options, Source},
-    saved::history::Side,
+    JournalBootId, LogRange, log_snapshot::comparison::CaptureSource, saved::history::Side,
 };
 
 mod controls;
 mod discovery;
-pub(super) use controls::Draft;
-pub(super) use discovery::Discovery as ServiceDiscovery;
-pub use discovery::Scan as ServiceScan;
+pub(super) type ServiceDiscovery = crate::app::health::journal_services::Discovery<PairRequest>;
+pub use crate::app::health::journal_services::Scan as ServiceScan;
 
 const LABELS: [&str; 2] = ["Journal around Before peak", "Journal around After peak"];
 
@@ -30,8 +33,8 @@ pub struct PairRequest {
     connections: [Connection; 2],
 }
 
-impl PairRequest {
-    fn same_selection(&self, other: &Self) -> bool {
+impl PartialEq for PairRequest {
+    fn eq(&self, other: &Self) -> bool {
         self.row == other.row && self.order == other.order && self.connections == other.connections
     }
 }
@@ -102,38 +105,6 @@ pub(super) fn compare_controls(
     };
     let suggestions = browser.service_discovery.view(&request);
     controls::view(request, &browser.journal_draft, suggestions, enabled, ctx)
-}
-
-#[derive(Clone)]
-pub enum CaptureChoice {
-    Host(HostJournal),
-    Service(String),
-}
-
-impl CaptureChoice {
-    fn options(
-        &self,
-        severity: JournalSeverity,
-        boot: Option<JournalBootId>,
-        range: Option<LogRange>,
-    ) -> Options {
-        let boot = boot.map(|boot| boot.as_str().into());
-        let source = match self {
-            Self::Host(HostJournal::System) => Source::Journal { severity, boot },
-            Self::Host(HostJournal::Kernel) => Source::Kernel { severity, boot },
-            Self::Service(unit) => Source::Service {
-                unit: unit.clone(),
-                invocation: None,
-                severity,
-                boot,
-            },
-        };
-        Options {
-            source,
-            range: range.map(Into::into),
-            original_timestamps: false,
-        }
-    }
 }
 
 pub(super) fn button(
@@ -288,7 +259,12 @@ impl TerminalApp {
         }
         let targets = self.peak_journal_targets(request.connections);
         self.cancel_peak_service_discovery();
-        self.compare_peak_health_logs(targets, windows, ctx);
+        self.compare_saved_health_journals(
+            JournalOrigin::HealthPeaks,
+            targets,
+            windows.map(CaptureSource::PeakJournal),
+            ctx,
+        );
     }
 
     pub(super) fn open_comparison_peak_journal(&mut self, request: Request, scope: HostJournal) {

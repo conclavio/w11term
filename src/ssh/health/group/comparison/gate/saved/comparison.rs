@@ -44,7 +44,11 @@ pub enum VerdictChange {
 }
 
 impl VerdictChange {
-    fn new(before: Option<Outcome>, after: Option<Outcome>, comparable: bool) -> Self {
+    pub(in crate::ssh::health::group) fn new(
+        before: Option<Outcome>,
+        after: Option<Outcome>,
+        comparable: bool,
+    ) -> Self {
         use Outcome::{Exceeded, Inconclusive, Passed};
         match (before, after) {
             (None, Some(_)) => Self::Added,

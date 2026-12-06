@@ -42,6 +42,17 @@ impl Verdict {
         self.update_rows();
     }
 
+    pub(super) fn report(&self) -> &Arc<SavedCheck> {
+        &self.report
+    }
+
+    pub(super) fn journal_rows(&self) -> impl Iterator<Item = usize> + '_ {
+        self.rows
+            .iter()
+            .copied()
+            .filter(|&index| self.first_host.is_none_or(|focus| focus == index))
+    }
+
     fn update_rows(&mut self) {
         let outcome = FILTERS[self.filter].1;
         let mut rows: Vec<_> = self

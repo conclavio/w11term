@@ -1,8 +1,86 @@
 use super::*;
 use chrono::{DateTime, FixedOffset};
+pub use w11term::ssh::health::log_snapshot::capture::JournalChoice;
 use w11term::ssh::health::{HostJournal, LogRange};
 
-const HALF_WINDOW_SECONDS: i64 = 150;
+pub enum JournalEdit {
+    Source(Option<usize>),
+    Unit(String),
+    Severity(Option<usize>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum JournalSourceKind {
+    Host(HostJournal),
+    Service,
+}
+
+impl JournalSourceKind {
+    pub(super) const OPTIONS: [Self; 3] = [
+        Self::Host(HostJournal::System),
+        Self::Host(HostJournal::Kernel),
+        Self::Service,
+    ];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Host(scope) => scope.label(),
+            Self::Service => "Service journal",
+        }
+    }
+}
+
+pub(super) struct JournalDraft {
+    pub(super) source: JournalSourceKind,
+    pub(super) unit: String,
+    pub(super) severity: JournalSeverity,
+}
+
+impl Default for JournalDraft {
+    fn default() -> Self {
+        Self {
+            source: JournalSourceKind::Host(HostJournal::System),
+            unit: String::new(),
+            severity: JournalSeverity::default(),
+        }
+    }
+}
+
+impl JournalDraft {
+    pub(super) fn valid(&self) -> bool {
+        self.choice()
+            .options(self.severity, None, None)
+            .validate()
+            .is_ok()
+    }
+
+    pub(super) fn edit(&mut self, edit: JournalEdit) {
+        match edit {
+            JournalEdit::Source(index) => {
+                if let Some(source) = index.and_then(|index| JournalSourceKind::OPTIONS.get(index))
+                {
+                    self.source = *source;
+                }
+            }
+            JournalEdit::Unit(unit) => self.unit = unit,
+            JournalEdit::Severity(index) => {
+                if let Some(severity) = index.and_then(|index| JournalSeverity::OPTIONS.get(index))
+                {
+                    self.severity = *severity;
+                }
+            }
+        }
+    }
+
+    pub(super) fn choice(&self) -> JournalChoice {
+        match self.source {
+            JournalSourceKind::Host(scope) => scope.into(),
+            JournalSourceKind::Service => JournalChoice::Service {
+                unit: self.unit.trim().into(),
+            },
+        }
+    }
+}
 
 pub(super) fn connection(session: &Session, endpoint: (&str, &str, u16)) -> Option<Connection> {
     let generation = session.health_connection_generation()?;
@@ -19,13 +97,7 @@ fn same_endpoint((host, user, port): (&str, &str, u16), other: (&str, &str, u16)
 }
 
 pub(super) fn range_around(time: DateTime<FixedOffset>) -> Option<LogRange> {
-    let second = time.timestamp();
-    if second < 0 {
-        return None;
-    }
-    let from = DateTime::from_timestamp((second - HALF_WINDOW_SECONDS).max(0), 0)?;
-    let before = DateTime::from_timestamp(second + HALF_WINDOW_SECONDS, 0)?;
-    LogRange::new(from, before).ok()
+    LogRange::around_sample(time)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -169,6 +241,7 @@ impl TerminalApp {
             self.health.select(Some(source), Some(endpoint));
         }
         self.health.log_inspection = self.health.saved.take();
+        self.health.pinned_saved_log = None;
         self.open_health_inventory(browser);
     }
 
@@ -176,6 +249,7 @@ impl TerminalApp {
         let Some(mut state) = self.health.log_inspection.take() else {
             return false;
         };
+        self.health.pinned_saved_log = None;
         match &mut state {
             saved::ViewState::History(resource_history::saved_view::State::Ready {
                 visit, ..

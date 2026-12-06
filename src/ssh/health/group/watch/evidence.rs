@@ -24,6 +24,7 @@ use std::{
 
 pub mod comparison;
 mod history;
+mod journal;
 mod review;
 pub use history::{ComparedHostHistory, HostHistory, HostHistoryComparison, HostHistoryRound};
 pub use review::PolicyReview;
@@ -82,6 +83,11 @@ pub struct Summary {
 }
 
 impl Summary {
+    fn same_schedule(&self, other: &Self) -> bool {
+        self.samples_requested == other.samples_requested
+            && self.interval_seconds == other.interval_seconds
+    }
+
     pub fn baseline_caption(&self) -> String {
         self.baseline.caption("Baseline")
     }

@@ -1,8 +1,13 @@
 use super::super::{Evidence, Status, Summary, review::PolicyVerdict};
-use crate::ssh::health::{group::report::RolloutRoster, saved::Outcome};
+use super::{Host, VerdictChange};
+use crate::ssh::{
+    Endpoint,
+    health::{group::report::RolloutRoster, saved::Outcome},
+};
 use anyhow::{Context, Result};
 use chrono::{DateTime, FixedOffset};
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 pub(super) struct RecordedInputs {
     roster: Result<Option<RolloutRoster>>,
@@ -32,13 +37,13 @@ impl RecordedInputs {
     }
 }
 
-#[derive(Serialize)]
-pub struct RepeatGate {
-    pub outcome: Outcome,
+pub(super) struct ComparedInputs {
+    pub(super) comparable_readings: bool,
+    roster: Option<RolloutRoster>,
     issues: Vec<Issue>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Issue {
     BaselineChanged,
@@ -53,7 +58,7 @@ enum Issue {
     AfterInconclusive,
 }
 
-impl RepeatGate {
+impl ComparedInputs {
     pub(super) fn check(
         before: &Summary,
         before_inputs: RecordedInputs,
@@ -61,7 +66,6 @@ impl RepeatGate {
         after_inputs: RecordedInputs,
         baseline_match: bool,
         limits_match: bool,
-        after_recheck: Option<PolicyVerdict>,
     ) -> Self {
         let mut issues = Vec::new();
         if !baseline_match {
@@ -70,14 +74,13 @@ impl RepeatGate {
         if !limits_match {
             issues.push(Issue::LimitsChanged);
         }
-        if before.samples_requested != after.samples_requested
-            || before.interval_seconds != after.interval_seconds
-        {
+        if !before.same_schedule(after) {
             issues.push(Issue::ScheduleChanged);
         }
         if before.timeout_seconds != after.timeout_seconds {
             issues.push(Issue::RoundTimeoutChanged);
         }
+        let comparable_readings = issues.is_empty();
 
         let before_roster = match before_inputs.roster {
             Ok(Some(roster)) => Some(roster),
@@ -91,7 +94,11 @@ impl RepeatGate {
             issues.push(Issue::BeforeRosterUnverified);
         }
         match after_inputs.roster {
-            Ok(Some(roster)) if before_roster.is_some_and(|before| before != roster) => {
+            Ok(Some(roster))
+                if before_roster
+                    .as_ref()
+                    .is_some_and(|before| before != &roster) =>
+            {
                 issues.push(Issue::RosterChanged);
             }
             Err(_) => issues.push(Issue::AfterRosterUnverified),
@@ -107,6 +114,27 @@ impl RepeatGate {
             issues.push(Issue::AfterNotLater);
         }
 
+        Self {
+            comparable_readings,
+            roster: before_roster,
+            issues,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct RepeatGate {
+    pub outcome: Outcome,
+    issues: Vec<Issue>,
+}
+
+impl RepeatGate {
+    pub(super) fn check(
+        inputs: &ComparedInputs,
+        after: &Summary,
+        after_recheck: Option<PolicyVerdict>,
+    ) -> Self {
+        let mut issues = inputs.issues.clone();
         let (after_outcome, incomplete) = match after_recheck {
             Some(recheck) => (recheck.outcome, recheck.missing_rounds()),
             None => (after.outcome, after.status != Status::Finished),
@@ -125,17 +153,78 @@ impl RepeatGate {
     }
 
     pub fn caption(&self) -> String {
-        let outcome = self.outcome.label();
-        if self.issues.is_empty() {
-            return format!("Repeat gate · {outcome}");
+        let mut caption = format!("Repeat gate · {}", self.outcome.label());
+        for issue in &self.issues {
+            caption.push_str(" · ");
+            caption.push_str(issue.label());
         }
-        let details = self
-            .issues
-            .iter()
-            .map(Issue::label)
-            .collect::<Vec<_>>()
-            .join(" · ");
-        format!("Repeat gate · {outcome} · {details}")
+        caption
+    }
+}
+
+#[derive(Serialize)]
+pub struct RegressionGate {
+    pub outcome: Outcome,
+    verified_pairs: usize,
+    regressions: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unresolved_hosts: Option<usize>,
+    issues: Vec<Issue>,
+}
+
+impl RegressionGate {
+    pub(super) fn check(inputs: ComparedInputs, hosts: &BTreeMap<Endpoint, Host>) -> Self {
+        let mut verified_pairs = 0;
+        let mut regressions = 0;
+        let unresolved_hosts = inputs
+            .roster
+            .filter(|_| inputs.issues.is_empty())
+            .map(|roster| {
+                let mut unresolved = 0;
+                for endpoint in roster.addresses() {
+                    match hosts.get(endpoint).map(|host| &host.verdicts) {
+                        Some(verdicts)
+                            if verdicts.before_outcome != Outcome::Inconclusive
+                                && verdicts.after_outcome != Outcome::Inconclusive =>
+                        {
+                            verified_pairs += 1;
+                            if verdicts.change == VerdictChange::Regressed {
+                                regressions += 1;
+                            }
+                        }
+                        _ => unresolved += 1,
+                    }
+                }
+                unresolved
+            });
+        let outcome = if regressions > 0 {
+            Outcome::Exceeded
+        } else if verified_pairs > 0 && unresolved_hosts == Some(0) {
+            Outcome::Passed
+        } else {
+            Outcome::Inconclusive
+        };
+        Self {
+            outcome,
+            verified_pairs,
+            regressions,
+            unresolved_hosts,
+            issues: inputs.issues,
+        }
+    }
+
+    pub fn caption(&self) -> String {
+        let outcome = match self.outcome {
+            Outcome::Exceeded => "Regressed",
+            outcome => outcome.label(),
+        };
+        match self.unresolved_hosts {
+            Some(unresolved) => format!(
+                "Regression gate · {outcome} · Verified pairs {} · Regressions {} · Unresolved {unresolved}",
+                self.verified_pairs, self.regressions
+            ),
+            None => format!("Regression gate · {outcome}"),
+        }
     }
 }
 

@@ -110,6 +110,14 @@ impl Results {
 }
 
 impl Review {
+    pub(super) fn selected_verdict(&self) -> Option<(usize, &Verdict)> {
+        self.result
+            .as_ref()?
+            .selected
+            .as_ref()
+            .map(|(round, verdict)| (*round, verdict))
+    }
+
     pub(super) fn history_rounds(&self) -> Option<(&str, &[Arc<SavedCheck>])> {
         let result = self.result.as_ref()?;
         Some((&result.policy.name, &result.rounds))
@@ -199,6 +207,7 @@ impl Review {
         visit: &Arc<()>,
         export_idle: bool,
         can_repeat: bool,
+        journal: View,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let click = |action: fn() -> Action| {
@@ -231,6 +240,7 @@ impl Review {
                                     message(&expected, Action::Round(index))
                                 })
                             })),
+                        journal,
                         verdict.watch_view(visit, ctx),
                     ))
                 });

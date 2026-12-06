@@ -6,7 +6,10 @@ use w11term::{
         comparison::{Comparison, SavedCheck, VerdictComparison},
         report::Report,
         rollout_setup::{self, NamedPolicy},
-        watch::evidence::{WatchDocument, comparison::Comparison as WatchComparison},
+        watch::{
+            JournalWindow,
+            evidence::{WatchDocument, comparison::Comparison as WatchComparison},
+        },
     },
 };
 
@@ -14,6 +17,9 @@ mod verdict;
 use verdict::Verdict;
 mod verdict_pair;
 use verdict_pair::VerdictPair;
+mod journal_fields;
+mod journal_pane;
+mod journal_window;
 mod launch;
 mod rollout;
 mod watch;
@@ -107,8 +113,17 @@ pub enum Action {
     Filter(Arc<()>, usize),
     ChangesOnly(Arc<()>, bool),
     WatchRound(Arc<()>, usize),
+    WatchJournalWindow(Arc<()>, JournalWindow),
+    WatchSelectJournalPane(Arc<()>, watch::JournalPaneRequest),
+    WatchRoundJournalCompare(Arc<()>, watch::JournalComparisonAction),
+    WatchJournal(Arc<()>, watch::JournalRequest),
     WatchHostHistory(Arc<()>, watch::HistoryAction),
     WatchHostHistoryExport(Arc<()>),
+    WatchHistorySelectJournalPane(Arc<()>, watch_pair::JournalRequest),
+    WatchHistoryJournals(Arc<()>, watch_pair::JournalRequest),
+    WatchHistoryFindServices(Arc<()>, watch_pair::JournalRequest),
+    WatchHistoryChooseService(Arc<()>, watch_pair::JournalRequest, String),
+    WatchReview(Arc<()>, u64),
     WatchHostFilter(Arc<()>, HostFilterAction),
     WatchSetupReview(Arc<()>, String),
     WatchSetupBack(Arc<()>),
@@ -313,11 +328,11 @@ impl State {
                 )),
                 Loaded::CheckPair { paths, pair } => pair.view(paths, visit, ctx),
                 Loaded::Watch { path, watch } => {
-                    watch.view(&path.to_string_lossy(), visit, !export_busy, ctx)
+                    watch.view(&path.to_string_lossy(), visit, !export_busy, app, ctx)
                 }
                 Loaded::WatchPair { source, pair } => {
                     if let Some((inspection, label, go_back)) =
-                        pair.inspection_view(!export_busy, ctx)
+                        pair.inspection_view(!export_busy, app, ctx)
                     {
                         body_key = label;
                         back = Some((label, go_back));
@@ -534,6 +549,24 @@ impl TerminalApp {
                 }
                 return;
             }
+            Action::WatchJournal(expected, request) => {
+                self.open_saved_watch_round_journal(&expected, request);
+                return;
+            }
+            Action::WatchSelectJournalPane(expected, request) => {
+                self.select_saved_watch_journal_pane(&expected, request);
+                return;
+            }
+            Action::WatchRoundJournalCompare(expected, action) => {
+                self.saved_watch_journal_comparison(&expected, action, ctx);
+                return;
+            }
+            Action::WatchJournalWindow(expected, window) => {
+                if let Some(watch) = self.saved_watch_mut(&expected) {
+                    watch.journal_window = window;
+                }
+                return;
+            }
             Action::WatchHostHistory(expected, action) => {
                 if let Some(watch) = self.saved_watch_mut(&expected) {
                     watch.update_history(action);
@@ -548,6 +581,20 @@ impl TerminalApp {
                     && Arc::ptr_eq(visit, &expected)
                 {
                     pair.filter_hosts(action);
+                }
+                return;
+            }
+            Action::WatchReview(expected, revision) => {
+                if self.health.open
+                    && self.export.pending.is_none()
+                    && let Some(ViewState::GroupHealth(State::Ready {
+                        visit,
+                        loaded: Loaded::WatchPair { pair, .. },
+                    })) = &self.health.saved
+                    && Arc::ptr_eq(visit, &expected)
+                    && let Some(evidence) = pair.review_evidence(revision)
+                {
+                    self.review_watch_comparison_with_openrouter(evidence, ctx);
                 }
                 return;
             }
@@ -618,6 +665,22 @@ impl TerminalApp {
                         ctx,
                     );
                 }
+                return;
+            }
+            Action::WatchHistorySelectJournalPane(expected, request) => {
+                self.select_watch_journal_pane(&expected, request);
+                return;
+            }
+            Action::WatchHistoryJournals(expected, request) => {
+                self.compare_selected_watch_journals(&expected, request, ctx);
+                return;
+            }
+            Action::WatchHistoryFindServices(expected, request) => {
+                self.find_selected_watch_journal_services(&expected, request, ctx);
+                return;
+            }
+            Action::WatchHistoryChooseService(expected, request, unit) => {
+                self.choose_selected_watch_journal_service(&expected, request, unit);
                 return;
             }
             Action::WatchInspect(action) => {

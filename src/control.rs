@@ -70,6 +70,32 @@ pub type CapturePng =
     Arc<dyn Fn(&Snapshot, TerminalSize, &Path) -> Result<(u32, u32)> + Send + Sync>;
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WatchJournalComparison {
+    pub pane: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_generation: Option<NonZeroU64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_comparison: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<PathBuf>,
+    pub before_round: NonZeroUsize,
+    pub after_round: NonZeroUsize,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::ssh::health::group::watch::JournalWindow::is_default"
+    )]
+    pub window_seconds: crate::ssh::health::group::watch::JournalWindow,
+    pub source: crate::ssh::health::log_snapshot::capture::JournalChoice,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::ssh::health::JournalSeverity::is_all"
+    )]
+    pub severity: crate::ssh::health::JournalSeverity,
+    pub output_file: PathBuf,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "verb", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Request {
     SshHealthSnapshot {
@@ -134,6 +160,7 @@ pub enum Request {
         connection_generation: Option<std::num::NonZeroU64>,
         unit: String,
     },
+    CompareSshWatchJournals(WatchJournalComparison),
     CompareSshServiceRuns {
         pane: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1939,6 +1966,9 @@ impl Registry {
                 self.ssh_health_service_runs(pane, connection_generation, &unit)
                     .await
             }
+            Request::CompareSshWatchJournals(request) => {
+                self.compare_ssh_watch_journals(request).await
+            }
             Request::CompareSshServiceRuns {
                 pane,
                 connection_generation,
@@ -3307,6 +3337,7 @@ async fn serve(
                         | Request::SshHealthLog { .. }
                         | Request::SshHealthOomLog { .. }
                         | Request::SshHealthServiceRuns { .. }
+                        | Request::CompareSshWatchJournals(_)
                         | Request::CompareSshServiceRuns { .. }
                         | Request::CheckSftpDeployment { .. }
                         | Request::CheckSftpDeployments { .. }
@@ -3724,7 +3755,8 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
             Request::SshHealthLog { .. } | Request::SshHealthOomLog { .. } => {
                 TIMEOUT.as_secs() + 55
             }
-            Request::CompareSshServiceRuns {
+            Request::CompareSshWatchJournals(_)
+            | Request::CompareSshServiceRuns {
                 before_range: Some(_),
                 ..
             }

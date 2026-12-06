@@ -1,4 +1,4 @@
-use super::{ArchiveSide, Comparison, Host};
+use super::{ArchiveSide, Comparison, Host, VerdictChange};
 use std::{cmp::Reverse, str::FromStr};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -10,19 +10,23 @@ pub enum HostEvidenceFilter {
     BeforeOnly,
     BothBreached,
     NoBreach,
+    Regressed,
+    Recovered,
     EitherGap,
     AfterGap,
     BeforeGap,
 }
 
 impl HostEvidenceFilter {
-    pub const OPTIONS: [Self; 9] = [
+    pub const OPTIONS: [Self; 11] = [
         Self::All,
         Self::AnyBreach,
         Self::AfterOnly,
         Self::BeforeOnly,
         Self::BothBreached,
         Self::NoBreach,
+        Self::Regressed,
+        Self::Recovered,
         Self::EitherGap,
         Self::AfterGap,
         Self::BeforeGap,
@@ -36,6 +40,8 @@ impl HostEvidenceFilter {
             Self::BeforeOnly => "Breaches in Before only",
             Self::BothBreached => "Breaches in both watches",
             Self::NoBreach => "No observed breach",
+            Self::Regressed => "Regressed",
+            Self::Recovered => "Recovered",
             Self::EitherGap => "Gaps in either watch",
             Self::AfterGap => "Gaps in After",
             Self::BeforeGap => "Gaps in Before",
@@ -50,13 +56,20 @@ impl HostEvidenceFilter {
             Self::BeforeOnly => "before-only",
             Self::BothBreached => "both-breached",
             Self::NoBreach => "no-breach",
+            Self::Regressed => "regressed",
+            Self::Recovered => "recovered",
             Self::EitherGap => "either-gap",
             Self::AfterGap => "after-gap",
             Self::BeforeGap => "before-gap",
         }
     }
 
-    fn includes(self, [before, after]: [bool; 2], [before_gap, after_gap]: [bool; 2]) -> bool {
+    fn includes(
+        self,
+        [before, after]: [bool; 2],
+        [before_gap, after_gap]: [bool; 2],
+        change: VerdictChange,
+    ) -> bool {
         match self {
             Self::All => true,
             Self::AnyBreach => before || after,
@@ -64,6 +77,8 @@ impl HostEvidenceFilter {
             Self::BeforeOnly => before && !after,
             Self::BothBreached => before && after,
             Self::NoBreach => !before && !after,
+            Self::Regressed => change == VerdictChange::Regressed,
+            Self::Recovered => change == VerdictChange::Recovered,
             Self::EitherGap => before_gap || after_gap,
             Self::AfterGap => after_gap,
             Self::BeforeGap => before_gap,
@@ -75,6 +90,7 @@ impl HostEvidenceFilter {
         self.includes(
             sides.map(|side| host.breach_location(side).is_some()),
             sides.map(|side| host.has_outcome_gap(side)),
+            host.verdicts.change,
         )
     }
 }
@@ -195,6 +211,7 @@ mod tests {
         self, AfterGap, AfterOnly, All, AnyBreach, BeforeGap, BeforeOnly, BothBreached, EitherGap,
         NoBreach,
     };
+    use super::VerdictChange;
 
     #[test]
     fn breach_filters_partition_the_two_sides_by_observed_results() {
@@ -206,7 +223,9 @@ mod tests {
         ] {
             let filters: Vec<_> = HostEvidenceFilter::OPTIONS
                 .into_iter()
-                .filter(|filter| filter.includes(observed, [false, false]))
+                .filter(|filter| {
+                    filter.includes(observed, [false, false], VerdictChange::Unchanged)
+                })
                 .collect();
             assert_eq!(filters.as_slice(), expected, "{observed:?}");
         }
@@ -222,7 +241,7 @@ mod tests {
         ] {
             let filters: Vec<_> = [EitherGap, AfterGap, BeforeGap]
                 .into_iter()
-                .filter(|filter| filter.includes([true, true], gaps))
+                .filter(|filter| filter.includes([true, true], gaps, VerdictChange::Unchanged))
                 .collect();
             assert_eq!(filters.as_slice(), expected, "{gaps:?}");
         }

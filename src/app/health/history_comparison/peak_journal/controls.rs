@@ -1,7 +1,6 @@
-use super::discovery::ViewState;
 use super::*;
+use crate::app::health::journal_services::ViewState;
 
-const SUGGESTION_LIMIT: usize = 50;
 const SUGGESTION_SEPARATOR: &str = " · ";
 
 pub(super) fn view(
@@ -33,52 +32,9 @@ impl PartialEq for Input {
     fn eq(&self, other: &Self) -> bool {
         let (left, right) = (&self.request, &other.request);
         Arc::ptr_eq(&left.visit, &right.visit)
-            && left.same_selection(right)
+            && left == right
             && self.enabled == other.enabled
             && self.suggestions == other.suggestions
-    }
-}
-
-enum Edit {
-    Source(Option<usize>),
-    Unit(String),
-    Severity(Option<usize>),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SourceKind {
-    Host(HostJournal),
-    Service,
-}
-
-impl SourceKind {
-    const OPTIONS: [Self; 3] = [
-        Self::Host(HostJournal::System),
-        Self::Host(HostJournal::Kernel),
-        Self::Service,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Host(scope) => scope.label(),
-            Self::Service => "Service journal",
-        }
-    }
-}
-
-pub(in crate::app::health::history_comparison) struct Draft {
-    source: SourceKind,
-    unit: String,
-    severity: JournalSeverity,
-}
-
-impl Default for Draft {
-    fn default() -> Self {
-        Self {
-            source: SourceKind::Host(HostJournal::System),
-            unit: String::new(),
-            severity: JournalSeverity::default(),
-        }
     }
 }
 
@@ -97,29 +53,13 @@ impl Component for PairControls {
     }
 
     fn update(&mut self, message: Edit, _: &ComponentContext<Self>) {
-        let mut draft = self.0.lock().expect("peak journal settings");
-        match message {
-            Edit::Source(index) => {
-                if let Some(source) = index.and_then(|index| SourceKind::OPTIONS.get(index)) {
-                    draft.source = *source;
-                }
-            }
-            Edit::Unit(unit) => draft.unit = unit,
-            Edit::Severity(index) => {
-                if let Some(value) = index.and_then(|index| JournalSeverity::OPTIONS.get(index)) {
-                    draft.severity = *value;
-                }
-            }
-        }
+        self.0.lock().expect("peak journal settings").edit(message);
     }
 
     fn view(&self, input: &Input, ctx: &mut ViewContext<Self>) -> View {
         let draft = self.0.lock().expect("peak journal settings");
         let severity = draft.severity;
-        let selection = match draft.source {
-            SourceKind::Host(scope) => CaptureChoice::Host(scope),
-            SourceKind::Service => CaptureChoice::Service(draft.unit.trim().into()),
-        };
+        let selection = draft.choice();
         let valid = selection.options(severity, None, None).validate().is_ok();
         let fields = if draft.source == SourceKind::Service {
             StackPanel::new().spacing(3.0).children((
@@ -188,15 +128,9 @@ impl PairControls {
             ViewState::Idle => View::empty(),
             ViewState::Loading => caption("Reading services from both peak windows…").into(),
             ViewState::Ready(scan) => {
-                let query = query.to_ascii_lowercase();
-                let mut matches = scan
-                    .units
-                    .iter()
-                    .filter(|(unit, _)| unit.to_ascii_lowercase().contains(&query));
-                let choices: Vec<_> = matches.by_ref().take(SUGGESTION_LIMIT).collect();
-                let more = matches.next().is_some();
+                let (choices, more) = scan.suggestions(query);
                 let picker: View = if choices.is_empty() {
-                    let status = if scan.units.is_empty() {
+                    let status = if scan.is_empty() {
                         "No service names found in the available journal entries."
                     } else {
                         "No discovered services match this text."

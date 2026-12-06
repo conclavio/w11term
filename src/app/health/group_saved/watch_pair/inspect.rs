@@ -1,5 +1,7 @@
 use super::{GroupAction, Watch, WatchComparison, *};
 use crate::app::health::group_saved::watch::{RoundFocus, history::plot::Metric};
+use crate::app::health::journal_services::Scan;
+use crate::app::health::saved_logs::JournalEdit;
 use w11term::ssh::health::group::watch::evidence::comparison::{ArchiveSide, HostRound, PeakLine};
 
 pub enum Action {
@@ -8,6 +10,9 @@ pub enum Action {
     HistoryMetric(Arc<()>, Metric),
     HistoryAlignment(Arc<()>, history::Alignment),
     HistoryRound(Arc<()>, history::Alignment, usize),
+    HistoryJournal(Arc<()>, JournalEdit),
+    HistoryJournalWindow(Arc<()>, JournalWindow),
+    HistoryServicesFinished(Arc<()>, Arc<()>, Scan),
     InspectHistoryRound(Arc<()>, ArchiveSide, usize),
     Back(Arc<()>),
 }
@@ -104,7 +109,7 @@ impl Inspection {
         }
     }
 
-    fn history_mut(&mut self, expected: &Arc<()>) -> Option<&mut history::Pair> {
+    pub(super) fn history_mut(&mut self, expected: &Arc<()>) -> Option<&mut history::Pair> {
         match &mut self.state {
             State::Ready {
                 ticket,
@@ -118,11 +123,15 @@ impl Inspection {
         &self,
         expected: &Arc<()>,
     ) -> Option<Arc<HostHistoryComparison>> {
+        self.history(expected).map(history::Pair::report)
+    }
+
+    pub(super) fn history(&self, expected: &Arc<()>) -> Option<&history::Pair> {
         match &self.state {
             State::Ready {
                 ticket,
                 loaded: Loaded::HostHistory(history),
-            } if Arc::ptr_eq(ticket, expected) => Some(history.report()),
+            } if Arc::ptr_eq(ticket, expected) => Some(history),
             _ => None,
         }
     }
@@ -131,6 +140,7 @@ impl Inspection {
         &self,
         comparison: &WatchComparison,
         export_idle: bool,
+        app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<(View, &'static str, Callback<()>)> {
         let (ticket, content) = match &self.state {
@@ -160,9 +170,10 @@ impl Inspection {
                         ),
                         ticket,
                         export_idle,
+                        app,
                         ctx,
                     ),
-                    Loaded::HostHistory(history) => history.view(ticket, export_idle, ctx),
+                    Loaded::HostHistory(history) => history.view(ticket, export_idle, app, ctx),
                 },
             ),
         };
@@ -291,17 +302,33 @@ impl Inspection {
                     history.select_round(alignment, round);
                 }
             }
+            Action::HistoryJournal(expected, edit) => {
+                if let Some(history) = self.history_mut(&expected) {
+                    history.edit_journal(edit);
+                }
+            }
+            Action::HistoryJournalWindow(expected, window) => {
+                if let Some(history) = self.history_mut(&expected) {
+                    history.select_journal_window(window);
+                }
+            }
+            Action::HistoryServicesFinished(expected, ticket, scan) => {
+                if let Some(history) = self.history_mut(&expected) {
+                    history.journal_services.finish(&ticket, scan);
+                }
+            }
             Action::InspectHistoryRound(expected, side, round) => {
                 let target = self
                     .history_mut(&expected)
                     .and_then(|history| history.round_focus(side, round))?;
                 let State::Ready {
-                    loaded: Loaded::HostHistory(history),
+                    loaded: Loaded::HostHistory(mut history),
                     ..
                 } = std::mem::take(&mut self.state)
                 else {
                     unreachable!("the selected round belongs to the open host history");
                 };
+                history.journal_services.cancel_pending();
                 self.return_history = Some(history);
                 self.start(
                     Request::Watch(side, Target::Inspect(Some(target))),
