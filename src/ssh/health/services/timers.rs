@@ -1,4 +1,6 @@
-use super::{QUERY_DEADLINE, ServiceUnit, Target, triage, unit_name_syntax};
+use super::{
+    ChangeOutcome, ControlAction, QUERY_DEADLINE, ServiceUnit, Target, triage, unit_name_syntax,
+};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -9,6 +11,7 @@ mod details;
 pub use details::SystemdTimerDetails;
 
 const PROBE: &str = include_str!("../../health-systemd-timers.sh");
+const CONTROL_PROBE: &str = include_str!("../../health-systemd-timer-control.sh");
 const MAX_OUTPUT: usize = 512 * 1024;
 const MAX_TIMERS: usize = 4096;
 const MAX_ACTIVATIONS: usize = 64;
@@ -16,7 +19,7 @@ const INSTALLED_MARKER: &str = "\n--w11term-installed-timers--\n";
 const INSTALLED_END: &str = "\n--w11term-installed-timers-end--\n";
 const INSTALLED_UNAVAILABLE: &str = "\n--w11term-installed-timers-unavailable--\n";
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TimerUnit(String);
 
 impl TimerUnit {
@@ -31,6 +34,32 @@ impl TimerUnit {
 
     pub fn name(&self) -> &str {
         &self.0
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TimerControlTarget {
+    unit: TimerUnit,
+    activates: Vec<String>,
+}
+
+impl TimerControlTarget {
+    pub fn name(&self) -> &str {
+        self.unit.name()
+    }
+
+    pub fn activates(&self) -> &[String] {
+        &self.activates
+    }
+
+    fn command(&self, action: ControlAction) -> String {
+        format!(
+            "/bin/sh -c {} w11term-health-systemd-timer-control {} {} {}",
+            triage::quote(CONTROL_PROBE),
+            triage::quote(self.name()),
+            action.verb(),
+            triage::quote(&self.activates.join("\n")),
+        )
     }
 }
 
@@ -77,6 +106,14 @@ pub struct SystemdTimerList {
 }
 
 impl Target {
+    pub fn change_timer_blocking(
+        self,
+        timer: &TimerControlTarget,
+        action: ControlAction,
+    ) -> ChangeOutcome {
+        self.change_blocking(timer.command(action))
+    }
+
     pub fn systemd_timers_blocking(
         self,
         include_installed: bool,
@@ -247,6 +284,25 @@ fn activations(value: Option<Activations>) -> Result<Vec<TimerActivation>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timer_actions_pin_the_exact_unit_and_reviewed_activations() -> Result<()> {
+        let timer = TimerControlTarget {
+            unit: TimerUnit::parse_instance(r"worker@mount\x2dapp.timer")?,
+            activates: vec!["cache.service".into(), "other.target".into()],
+        };
+        for action in ControlAction::ALL {
+            let command = timer.command(action);
+            assert!(command.starts_with("/bin/sh -c '# w11term-health-systemd-timer-control-v1"));
+            assert!(command.ends_with(&format!(
+                " w11term-health-systemd-timer-control 'worker@mount\\x2dapp.timer' {} 'cache.service\nother.target'",
+                action.verb(),
+            )));
+        }
+        assert!(TimerUnit::parse_instance("worker*.timer").is_err());
+        assert!(TimerUnit::parse_instance("worker@.timer").is_err());
+        Ok(())
+    }
 
     #[test]
     fn joins_installed_enablement_to_the_schedule_and_keeps_unloaded_files() -> Result<()> {

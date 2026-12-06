@@ -12,7 +12,9 @@ pub use dependencies::ServiceDependency;
 pub use inspect::{MainExit, ServiceDetails};
 pub use journal_units::JournalServices;
 pub use runs::ServiceRunList;
-pub use timers::{SystemdTimer, SystemdTimerDetails, SystemdTimerList, TimerUnit};
+pub use timers::{
+    SystemdTimer, SystemdTimerDetails, SystemdTimerList, TimerControlTarget, TimerUnit,
+};
 
 const PROBE: &str = include_str!("../health-services.sh");
 const PROCESS_SERVICE_PROBE: &str = concat!(

@@ -5,7 +5,7 @@ use w11term::ssh::health::{
     InvocationId, JOURNAL_LINES, Journal, JournalBoot, JournalBootId, JournalFilter,
     JournalServices, JournalSeverity, LogFollow, LogRange, ProcessDetails, Service,
     ServiceDependency, ServiceDetails, ServiceMainProcess, ServiceRunList, ServiceUnit,
-    SystemdTimer, SystemdTimerDetails, SystemdTimerList, Target, TimerUnit,
+    SystemdTimer, SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget, TimerUnit,
 };
 
 mod boots;
@@ -904,6 +904,13 @@ impl Browser {
         self.selected_row(target).map(|row| row.name.as_str())
     }
 
+    pub(super) fn review_timer(&self, visit: &Arc<()>) -> Option<TimerControlTarget> {
+        if self.pending() || self.action_review.is_some() {
+            return None;
+        }
+        self.timers.as_ref()?.control_target(visit)
+    }
+
     pub(super) fn show_review(&mut self, review: inventory_control::Review) {
         if let Some(log) = &mut self.log {
             log.pause_follow();
@@ -921,6 +928,19 @@ impl Browser {
         if self.kind == kind && !self.direct {
             self.action_review = None;
             self.refresh_state = true;
+        }
+    }
+
+    pub(super) fn refresh_timer_after_change(&mut self, timer: &str) {
+        let mut browser = self;
+        loop {
+            if let Some(timers) = &mut browser.timers {
+                timers.refresh_after_change(timer);
+            }
+            let Some(previous) = browser.return_browser.as_deref_mut() else {
+                return;
+            };
+            browser = previous;
         }
     }
 
@@ -953,7 +973,11 @@ impl Browser {
                 }
             }
         } else if let Some(timers) = &self.timers {
-            timers.back_label().into()
+            if self.action_review.is_some() {
+                "Back to timer details".into()
+            } else {
+                timers.back_label().into()
+            }
         } else if self.listing() || self.direct {
             self.return_label.into()
         } else {
@@ -981,7 +1005,14 @@ impl Browser {
             return body;
         }
         if let Some(timers) = &self.timers {
-            body.extend(timers.fields(self.pending(), files_allowed, ctx));
+            if let Some(review) = &self.action_review {
+                body.push(KeyedView::new(
+                    "timer-control-review",
+                    review.view(change_allowed && !self.pending(), ctx),
+                ));
+            } else {
+                body.extend(timers.fields(self.pending(), files_allowed, change_allowed, ctx));
+            }
             return body;
         }
         if let Some((pid, _)) = self.process {
@@ -1171,7 +1202,14 @@ impl Browser {
             if self.start_range.is_none() {
                 let enabled = change_allowed && !self.pending() && !self.history.editing();
                 let actions = self.action_review.as_ref().map_or_else(
-                    || inventory_control::buttons(&self.visit, target, enabled, ctx),
+                    || {
+                        inventory_control::buttons(
+                            &self.visit,
+                            &inventory_control::ControlTarget::Inventory(target.clone()),
+                            enabled,
+                            ctx,
+                        )
+                    },
                     |review| review.view(enabled, ctx),
                 );
                 body.push(KeyedView::new("inventory-action", actions));
@@ -1477,6 +1515,9 @@ impl TerminalApp {
             return;
         };
         match action {
+            Action::Back if browser.timers.is_some() && browser.action_review.is_some() => {
+                browser.action_review = None;
+            }
             Action::Back if let Some(inspection) = &mut browser.inspection => {
                 if inspection.showing_details() {
                     browser.inspection = browser.inspection_path.pop();
@@ -1525,6 +1566,7 @@ impl TerminalApp {
                     return;
                 }
                 if let Some(timers) = &mut browser.timers {
+                    browser.action_review = None;
                     timers.refresh();
                     return;
                 }
@@ -1926,7 +1968,7 @@ impl TerminalApp {
             .health
             .inventory
             .as_ref()
-            .filter(|browser| !browser.pending())
+            .filter(|browser| !browser.pending() && browser.action_review.is_none())
             .and_then(|browser| {
                 browser
                     .inspection

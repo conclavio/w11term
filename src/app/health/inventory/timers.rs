@@ -114,6 +114,25 @@ impl Picker {
         }
     }
 
+    pub fn refresh_after_change(&mut self, timer: &str) {
+        self.requested = true;
+        if let Some(details) = &mut self.details
+            && details.name == timer
+        {
+            details.requested = true;
+        }
+    }
+
+    fn ready_details(&self, visit: &Arc<()>) -> Option<&details::Inspector> {
+        self.details
+            .as_ref()
+            .filter(|details| !details.requested && Arc::ptr_eq(visit, &details.visit))
+    }
+
+    pub fn control_target(&self, visit: &Arc<()>) -> Option<TimerControlTarget> {
+        self.ready_details(visit)?.control_target()
+    }
+
     pub fn next_request(&mut self) -> Option<Request> {
         if let Some(details) = &mut self.details {
             return std::mem::take(&mut details.requested)
@@ -134,27 +153,23 @@ impl Picker {
 
     pub fn finish(&mut self, request: &Request, result: Result<Data, String>) {
         match (request, &mut self.details) {
-            (Request::InspectTimer(name), Some(details)) if name == &details.name => {
-                match result {
-                    Ok(Data::TimerDetails(data)) => {
-                        if self.service.is_some() && !data.timer.listed_by_manager {
-                            details.error = Some("The timer is no longer in the loaded list. Refresh the timer list.".into());
-                        } else if let Some(service) = &self.service
-                            && !data.timer.activates_service(service)
-                        {
-                            details.error = Some(format!(
-                                "This timer no longer activates {}. Refresh the timer list.",
-                                service.name()
-                            ));
-                        } else {
-                            details.reading = Some(data);
-                            details.error = None;
-                        }
+            (Request::InspectTimer(name), Some(details)) if name == &details.name => match result {
+                Ok(Data::TimerDetails(data)) => {
+                    if let Some(service) = &self.service
+                        && !data.timer.activates_service(service)
+                    {
+                        details.error = Some(format!(
+                            "This timer no longer activates {}. Refresh the timer list.",
+                            service.name()
+                        ));
+                    } else {
+                        details.reading = Some(data);
+                        details.error = None;
                     }
-                    Err(error) => details.error = Some(error),
-                    _ => {}
                 }
-            }
+                Err(error) => details.error = Some(error),
+                _ => {}
+            },
             (Request::Timers { .. }, None) => match result {
                 Ok(Data::Timers(rows)) => self.loaded(rows),
                 Err(error) => self.error = Some(error),
@@ -241,10 +256,17 @@ impl Picker {
         &self,
         pending: bool,
         files_allowed: bool,
+        change_allowed: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         if let Some(details) = &self.details {
-            return details.fields(pending, files_allowed, self.service.as_ref(), ctx);
+            return details.fields(
+                pending,
+                files_allowed,
+                change_allowed,
+                self.service.as_ref(),
+                ctx,
+            );
         }
         let mut body = Vec::new();
         if let Some(service) = &self.service {
@@ -485,7 +507,7 @@ impl TerminalApp {
         let Some(browser) = self.health.inventory.as_ref() else {
             return;
         };
-        if browser.pending() {
+        if browser.pending() || browser.action_review.is_some() {
             return;
         }
         let Some((label, range)) = browser
@@ -509,10 +531,9 @@ impl TerminalApp {
             .health
             .inventory
             .as_ref()
-            .filter(|browser| !browser.pending())
+            .filter(|browser| !browser.pending() && browser.action_review.is_none())
             .and_then(|browser| browser.timers.as_ref())
-            .and_then(|picker| picker.details.as_ref())
-            .filter(|details| !details.requested && Arc::ptr_eq(&details.visit, visit))
+            .and_then(|picker| picker.ready_details(visit))
             .and_then(details::Inspector::journal_unit)
         else {
             return;

@@ -459,9 +459,25 @@ def check_installed_timer():
             assert "ActiveState=inactive" in properties, lines
             assert "Triggers=systemd-journald.service" in properties, lines
             assert any(line.startswith("TimersCalendar={ OnCalendar=") for line in properties), lines
+
+            control = probe.with_name("health-systemd-timer-control.sh")
+            wrong = subprocess.run(
+                ["sudo", "-n", "sh", control, name, "start", "unreviewed.service"],
+                capture_output=True, text=True, timeout=12,
+            )
+            assert wrong.returncode != 0 and "The units activated by this timer changed" in wrong.stderr, wrong
+            current = subprocess.check_output(["sh", details, name], text=True, timeout=12)
+            assert "ActiveState=inactive" in current.splitlines(), current
+            for action, expected in (("start", "active"), ("restart", "active"), ("stop", "inactive")):
+                root("sh", control, name, action, "systemd-journald.service")
+                current = subprocess.check_output(["sh", details, name], text=True, timeout=12)
+                assert f"ActiveState={expected}" in current.splitlines(), current
         finally:
-            root("rm", "-f", "--", str(installed))
-            root("systemctl", "daemon-reload")
+            try:
+                root("systemctl", "stop", "--", name)
+            finally:
+                root("rm", "-f", "--", str(installed))
+                root("systemctl", "daemon-reload")
 
 
 if __name__ == "__main__":

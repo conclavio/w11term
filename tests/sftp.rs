@@ -409,6 +409,80 @@ impl server::Handler for Peer {
         s: &mut server::Session,
     ) -> anyhow::Result<()> {
         #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-health-systemd-timer-control-v1")
+            && let Ok(mode) = fs::read_to_string(self.root.join("timer-control-mode"))
+        {
+            let Some(verb) = ["start", "stop", "restart"].into_iter().find(|verb| {
+                command.ends_with(format!(
+                    " w11term-health-systemd-timer-control 'cache-refresh.timer' {verb} 'cache.service'"
+                ).as_bytes())
+            }) else {
+                s.channel_failure(c)?;
+                return Ok(());
+            };
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("timer-control-trace"))?,
+                "{c} {verb}"
+            )?;
+            s.channel_success(c)?;
+            if mode == "retarget" {
+                s.extended_data(
+                    c,
+                    1,
+                    b"The units activated by this timer changed. Refresh timer details.\n".to_vec(),
+                )?;
+                s.exit_status_request(c, 1)?;
+                s.eof(c)?;
+                s.close(c)?;
+                return Ok(());
+            }
+            let root = self.root.clone();
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(12), async {
+                        while !root.join("timer-control-release").is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                if mode != "no-status" {
+                    let details = root.join("systemd-timer-details-output");
+                    let inventory = root.join("systemd-timers-output");
+                    let marker = "\n--w11term-timer-properties--\n";
+                    let changed = (|| -> anyhow::Result<()> {
+                        let before = fs::read_to_string(&details)?;
+                        let (_, properties) = before.split_once(marker).unwrap();
+                        let after = properties.replace(
+                            "ActiveState=active\nSubState=waiting",
+                            "ActiveState=inactive\nSubState=dead",
+                        );
+                        fs::write(
+                            details,
+                            format!("[]{marker}{after}Triggers=cache.service\n"),
+                        )?;
+                        let mut rows: Vec<serde_json::Value> =
+                            serde_json::from_slice(&fs::read(&inventory)?)?;
+                        rows.retain(|row| row["unit"] != "cache-refresh.timer");
+                        fs::write(inventory, serde_json::to_vec(&rows)?)?;
+                        Ok(())
+                    })();
+                    if changed.is_ok() {
+                        let _ = handle.exit_status_request(c, 0).await;
+                    }
+                }
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(mode) = fs::read_to_string(self.root.join("service-control-mode"))
             && let Some(command) = std::str::from_utf8(command)
                 .ok()

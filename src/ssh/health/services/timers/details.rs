@@ -1,5 +1,6 @@
 use super::{
-    Activations, QUERY_DEADLINE, SystemdTimer, Target, activations, triage, validate_timer_name,
+    Activations, QUERY_DEADLINE, SystemdTimer, Target, TimerControlTarget, TimerUnit, activations,
+    triage, validate_timer_name,
 };
 use crate::ssh::health::services::inspect::parse_drop_ins;
 use anyhow::{Context, Result, ensure};
@@ -31,6 +32,19 @@ pub struct SystemdTimerDetails {
 }
 
 impl SystemdTimerDetails {
+    pub fn control_target(&self) -> Option<TimerControlTarget> {
+        let unit = TimerUnit::parse_instance(&self.timer.name).ok()?;
+        Some(TimerControlTarget {
+            unit,
+            activates: self
+                .timer
+                .activates
+                .iter()
+                .map(|item| item.name.clone())
+                .collect(),
+        })
+    }
+
     pub fn configuration_location<'a>(&self, path: &'a str) -> Option<(&'a str, &'a str)> {
         super::super::configuration_file_location(
             path,

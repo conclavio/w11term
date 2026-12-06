@@ -677,6 +677,71 @@ try {
         $text.Contains('# Exact selected timer drop-in') -and $text.Contains('RandomizedDelaySec=7min')
     }
     Assert-LiveShell 'shell-after-timer-drop-in-preview/'
+    Click-Service 'Close preview'
+    $null = Wait-Until 'close the timer drop-in preview' { !(Find-Element 'Close preview' $button) }
+    Click-Service 'Close files'
+    $null = Wait-Until 'close the timer drop-in folder' { !(Find-Element 'Close files' $button) }
+    Open-CacheTimerInspection
+
+    $ssh = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'palette-ssh'
+    $endpoint = "$($ssh.user)@$($ssh.host):$($ssh.port)"
+    $timerControlTrace = Join-Path $fixture 'timer-control-trace'
+    $timerControlMode = Join-Path $fixture 'timer-control-mode'
+    function Review-Timer([string]$Action) {
+        Click-Service "$Action timer"
+        $null = Wait-Until 'review shows the exact timer, endpoint and configured activation' {
+            (Find-Element "Review $Action timer") -and
+                (Find-Element "SSH $endpoint") -and
+                (Find-Element "$Action cache-refresh.timer") -and
+                (Find-Element 'Configured to activate cache.service') -and
+                (Find-Element "Confirm $Action" $button)
+        }
+    }
+    Review-Timer 'Restart'
+    $null = Wait-Until 'the restart review calls out an immediate trigger' {
+        Find-Element 'An elapsed or missed trigger may activate the configured units immediately.'
+    }
+    Click-Service 'Back to timer details'
+    if ([IO.File]::ReadAllText($timerControlTrace)) { throw 'An unconfirmed timer action reached SSH' }
+
+    Review-Timer 'Stop'
+    if ([IO.File]::ReadAllText($timerControlTrace)) { throw 'Opening a timer review reached SSH' }
+    Click-Service 'Confirm Stop'
+    $null = Wait-Until 'the stop reaches SSH and other controls are disabled while pending' {
+        $start = Find-Element 'Start timer' $button
+        $start -and !$start.Current.IsEnabled -and ([IO.File]::ReadAllText($timerControlTrace) -match ' stop')
+    }
+    Assert-LiveShell 'shell-during-reviewed-timer-stop/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'timer-control-release'), '')
+    $null = Wait-Until 'the acknowledged stop refreshes the exact timer inspector' {
+        $runtime = Get-ServiceDetails 'runtime' 'timer'
+        (Find-Element "Stop cache-refresh.timer on $endpoint${dot}Completed") -and
+            (Find-Element 'No loaded schedule') -and
+            $runtime -and $runtime.Contains("Active state${dot}inactive")
+    }
+
+    [IO.File]::WriteAllText($timerControlMode, 'retarget')
+    Review-Timer 'Start'
+    Click-Service 'Confirm Start'
+    $null = Wait-Until 'a remote timer retarget refuses the reviewed start' {
+        Find-Element "Start cache-refresh.timer on $endpoint${dot}Failed (exit 1)${dot}The units activated by this timer changed. Refresh timer details."
+    }
+
+    [IO.File]::WriteAllText($timerControlMode, 'no-status')
+    Review-Timer 'Restart'
+    Click-Service 'Confirm Restart'
+    $null = Wait-Until 'a missing exit status stays unconfirmed' {
+        $start = Find-Element 'Start timer' $button
+        $start -and $start.Current.IsEnabled -and
+            (Find-Element "Restart cache-refresh.timer on $endpoint${dot}Outcome unconfirmed${dot}The action channel ended without an exit status. Check the timer state before trying again.")
+    }
+    Click-Service 'Back to timers'
+    $timerFilter = Wait-Until 'return to the timer filter after the action' { Find-Element 'Filter systemd timers' }
+    $timerFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('cache-refresh')
+    $null = Wait-Until 'the timer list refreshes the stopped schedule' {
+        (Find-Element '1 of 7 timers') -and (Find-Element 'No loaded schedule') -and
+            !(Find-Element "Next scheduled${dot}$finished")
+    }
 } catch {
     $labels = (Get-NativeTextLabels) -join ' | '
     $preview = Find-Element 'File contents'

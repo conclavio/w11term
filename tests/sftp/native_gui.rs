@@ -7818,6 +7818,8 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     fs::write(root.join("live-log-trace"), []).unwrap();
     fs::write(root.join("systemd-timers-mode"), "ok").unwrap();
     fs::write(root.join("systemd-timer-details-mode"), "ok").unwrap();
+    fs::write(root.join("timer-control-mode"), "hold").unwrap();
+    fs::write(root.join("timer-control-trace"), []).unwrap();
     fs::write(
         root.join("systemd-timer-files-output"),
         concat!(
@@ -8042,7 +8044,7 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     assert_eq!(scopes.first(), Some(&"installed"));
     assert_eq!(
         scopes.iter().filter(|scope| **scope == "installed").count(),
-        6
+        8
     );
     assert_eq!(scopes.iter().filter(|scope| **scope == "loaded").count(), 3);
     assert_eq!(timer_queries.len(), 2);
@@ -8188,8 +8190,8 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     for (kind, expected) in [
         ("dependencies ", 1),
         ("related-details ", 2),
-        ("timers ", 9),
-        ("timer-details ", 7),
+        ("timers ", 11),
+        ("timer-details ", 11),
         ("timer-journal ", 1),
     ] {
         assert_eq!(
@@ -8197,6 +8199,16 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
             expected
         );
     }
+    let mutations = fs::read_to_string(root.join("timer-control-trace")).unwrap();
+    let verbs: Vec<_> = mutations
+        .lines()
+        .map(|line| {
+            let (channel, verb) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            verb
+        })
+        .collect();
+    assert_eq!(verbs, ["stop", "start", "restart"]);
     assert_eq!(accepted.load(Ordering::Relaxed), 1);
     server.abort();
 }

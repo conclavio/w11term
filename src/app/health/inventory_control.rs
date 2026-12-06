@@ -1,11 +1,27 @@
 use super::inventory::InventoryTarget;
 use super::*;
-use w11term::ssh::health::{ChangeOutcome, ControlAction};
+use w11term::ssh::health::{ChangeOutcome, ControlAction, TimerControlTarget};
+
+#[derive(Clone)]
+pub enum ControlTarget {
+    Inventory(InventoryTarget),
+    Timer(TimerControlTarget),
+}
+
+impl ControlTarget {
+    fn noun(&self) -> &'static str {
+        match self {
+            Self::Inventory(target) => target.noun(),
+            Self::Timer(_) => "timer",
+        }
+    }
+}
 
 pub struct Review {
+    visit: Arc<()>,
     connection: Connection,
     endpoint: String,
-    target: InventoryTarget,
+    target: ControlTarget,
     name: String,
     action: ControlAction,
 }
@@ -17,7 +33,7 @@ pub(super) struct Operations {
 }
 
 pub enum Action {
-    Review(Arc<()>, InventoryTarget, ControlAction),
+    Review(Arc<()>, ControlTarget, ControlAction),
     Cancel(Arc<Review>),
     Confirm(Arc<Review>),
     Finished(Arc<Review>, ChangeOutcome),
@@ -76,31 +92,44 @@ impl Review {
         let action = self.action.label();
         let noun = self.target.noun();
         let command = format!("Confirm {action}");
-        let identity = if matches!(&self.target, InventoryTarget::Container(_)) {
-            caption(&format!("Reviewed ID {}", self.target.id()))
-                .is_text_selection_enabled(true)
-                .into()
-        } else {
-            View::empty()
+        let identity = match &self.target {
+            ControlTarget::Inventory(target @ InventoryTarget::Container(_)) => {
+                caption(&format!("Reviewed ID {}", target.id()))
+                    .is_text_selection_enabled(true)
+                    .into()
+            }
+            ControlTarget::Timer(timer) if !timer.activates().is_empty() => caption(&format!(
+                "Configured to activate {}",
+                diagnostics::safe_text(&timer.activates().join(", "))
+            ))
+            .is_text_selection_enabled(true)
+            .into(),
+            _ => View::empty(),
         };
         let impact = match (&self.target, self.action) {
-            (InventoryTarget::Service(_), ControlAction::Start) => {
+            (ControlTarget::Inventory(InventoryTarget::Service(_)), ControlAction::Start) => {
                 "Starting this service may also start its dependencies."
             }
-            (InventoryTarget::Service(_), ControlAction::Stop) => {
+            (ControlTarget::Inventory(InventoryTarget::Service(_)), ControlAction::Stop) => {
                 "Stopping this service may interrupt clients and dependent services."
             }
-            (InventoryTarget::Service(_), ControlAction::Restart) => {
+            (ControlTarget::Inventory(InventoryTarget::Service(_)), ControlAction::Restart) => {
                 "Restarting this service may interrupt clients and dependent services."
             }
-            (InventoryTarget::Container(_), ControlAction::Start) => {
+            (ControlTarget::Inventory(InventoryTarget::Container(_)), ControlAction::Start) => {
                 "This starts the container using its current configuration."
             }
-            (InventoryTarget::Container(_), ControlAction::Stop) => {
+            (ControlTarget::Inventory(InventoryTarget::Container(_)), ControlAction::Stop) => {
                 "Stopping this container may interrupt connected clients."
             }
-            (InventoryTarget::Container(_), ControlAction::Restart) => {
+            (ControlTarget::Inventory(InventoryTarget::Container(_)), ControlAction::Restart) => {
                 "Restarting this container may interrupt connected clients."
+            }
+            (ControlTarget::Timer(_), ControlAction::Start | ControlAction::Restart) => {
+                "An elapsed or missed trigger may activate the configured units immediately."
+            }
+            (ControlTarget::Timer(_), ControlAction::Stop) => {
+                "Stopping this timer stops its future triggers. Custom unit dependencies may also apply."
             }
         };
         StackPanel::new().spacing(6.0).children((
@@ -130,7 +159,7 @@ impl Review {
 
 pub(super) fn buttons(
     visit: &Arc<()>,
-    target: &InventoryTarget,
+    target: &ControlTarget,
     enabled: bool,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
@@ -189,10 +218,18 @@ impl TerminalApp {
                 let Some(browser) = self.health.inventory.as_mut() else {
                     return;
                 };
-                let Some(name) = browser.review_name(&visit, &target) else {
+                let name = match &target {
+                    ControlTarget::Inventory(target) => browser.review_name(&visit, target),
+                    ControlTarget::Timer(timer) => browser
+                        .review_timer(&visit)
+                        .filter(|current| current == timer)
+                        .map(|_| timer.name()),
+                };
+                let Some(name) = name else {
                     return;
                 };
                 browser.show_review(Review {
+                    visit,
                     connection,
                     endpoint,
                     name: diagnostics::safe_text(name),
@@ -206,12 +243,18 @@ impl TerminalApp {
                 }
             }
             Action::Confirm(review) => {
-                if !self
-                    .health
-                    .inventory
-                    .as_mut()
-                    .is_some_and(|browser| browser.take_action_review(&review))
+                let Some(browser) = self.health.inventory.as_mut() else {
+                    return;
+                };
+                if !browser.take_action_review(&review) {
+                    return;
+                }
+                if let ControlTarget::Timer(timer) = &review.target
+                    && browser.review_timer(&review.visit).as_ref() != Some(timer)
                 {
+                    self.health.inventory_control.outcome = Some(review.report(
+                        ChangeOutcome::NotSent("The reviewed timer details changed".into()),
+                    ));
                     return;
                 }
                 self.dispatch_inventory_change(review, ctx);
@@ -232,7 +275,14 @@ impl TerminalApp {
                     && self.health.connection == Some(review.connection)
                     && let Some(browser) = &mut self.health.inventory
                 {
-                    browser.refresh_inventory_state(review.target.kind());
+                    match &review.target {
+                        ControlTarget::Inventory(target) => {
+                            browser.refresh_inventory_state(target.kind())
+                        }
+                        ControlTarget::Timer(timer) => {
+                            browser.refresh_timer_after_change(timer.name())
+                        }
+                    }
                 }
                 if needs_attention
                     && (!self.health.open || self.health.connection != Some(review.connection))
@@ -269,11 +319,14 @@ impl TerminalApp {
         ctx.spawn_background_with_rejection(
             move |_| {
                 let result = match &review.target {
-                    InventoryTarget::Service(unit) => {
+                    ControlTarget::Inventory(InventoryTarget::Service(unit)) => {
                         target.change_service_blocking(unit.clone(), review.action)
                     }
-                    InventoryTarget::Container(id) => {
+                    ControlTarget::Inventory(InventoryTarget::Container(id)) => {
                         target.change_container_blocking(id.clone(), review.action)
+                    }
+                    ControlTarget::Timer(timer) => {
+                        target.change_timer_blocking(timer, review.action)
                     }
                 };
                 message(Action::Finished(review, result))
