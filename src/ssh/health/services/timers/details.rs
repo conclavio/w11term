@@ -1,4 +1,7 @@
-use super::{QUERY_DEADLINE, SystemdTimer, Target, triage, validate_timer_name};
+use super::{
+    Activations, QUERY_DEADLINE, SystemdTimer, Target, TimerControlTarget, TimerUnit, activations,
+    triage, validate_timer_name,
+};
 use crate::ssh::health::services::inspect::parse_drop_ins;
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
@@ -29,6 +32,25 @@ pub struct SystemdTimerDetails {
 }
 
 impl SystemdTimerDetails {
+    pub fn calendar_rules(&self) -> impl Iterator<Item = &str> {
+        self.rules.iter().filter_map(|(directive, expression)| {
+            (directive == "OnCalendar").then_some(expression.as_str())
+        })
+    }
+
+    pub fn control_target(&self) -> Option<TimerControlTarget> {
+        let unit = TimerUnit::parse_instance(&self.timer.name).ok()?;
+        Some(TimerControlTarget {
+            unit,
+            activates: self
+                .timer
+                .activates
+                .iter()
+                .map(|item| item.name.clone())
+                .collect(),
+        })
+    }
+
     pub fn configuration_location<'a>(&self, path: &'a str) -> Option<(&'a str, &'a str)> {
         super::super::configuration_file_location(
             path,
@@ -70,9 +92,7 @@ fn parse(requested: &str, output: &[u8]) -> Result<SystemdTimerDetails> {
     let (listing, details) = text
         .split_once(MARKER)
         .context("Missing systemd timer details")?;
-    let [timer]: [SystemdTimer; 1] = super::parse(listing.as_bytes())?
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("Systemd no longer reports the selected timer"))?;
+    let mut scheduled = super::parse(listing.as_bytes())?.into_iter();
     let mut properties = BTreeMap::new();
     let mut rules = Vec::new();
     for line in details.lines().filter(|line| !line.is_empty()) {
@@ -98,11 +118,20 @@ fn parse(requested: &str, output: &[u8]) -> Result<SystemdTimerDetails> {
             .filter(|value| !value.is_empty())
     };
     ensure!(
-        timer.name == requested
-            && property("Id") == Some(requested)
-            && property("LoadState") != Some("not-found"),
+        property("Id") == Some(requested)
+            && property("LoadState").is_some_and(|state| state != "not-found"),
         "Systemd no longer reports the selected timer"
     );
+    let timer = match (scheduled.next(), scheduled.next()) {
+        (Some(timer), None) if timer.name == requested => timer,
+        (None, None) => SystemdTimer {
+            activates: activations(property("Triggers").map(|names| {
+                Activations::Names(names.split_ascii_whitespace().map(str::to_owned).collect())
+            }))?,
+            ..SystemdTimer::outside_schedule(requested.to_owned())
+        },
+        _ => anyhow::bail!("Systemd no longer reports the selected timer"),
+    };
     let string = |name| property(name).map(str::to_owned);
     let boolean = |name| match property(name)? {
         "yes" => Some(true),
@@ -161,7 +190,7 @@ mod tests {
     const INPUT: &str = concat!(
         "[{\"unit\":\"cache.timer\",\"next\":1782864300000000,\"last\":1767225900000000,\"activates\":[\"cache.service\"]}]\n",
         "\n--w11term-timer-properties--\n",
-        "Id=cache.timer\nActiveState=active\nSubState=waiting\nResult=success\nPersistent=yes\n",
+        "Id=cache.timer\nLoadState=loaded\nActiveState=active\nSubState=waiting\nResult=success\nPersistent=yes\n",
         "TimersCalendar={ OnCalendar=Mon *-*-* 04:00:00 America/Los_Angeles ; next_elapse=n/a }\n",
         "TimersCalendar={ OnCalendar=Sat *-*-* 05:00:00 ; next_elapse=n/a }\n",
         "TimersMonotonic={ OnBootUSec=5min ; next_elapse=1h }\n",
@@ -193,6 +222,25 @@ mod tests {
             details.drop_in_paths.unwrap(),
             ["/etc/systemd/system/cache.timer.d/10 schedule.conf"]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn inspects_an_installed_timer_outside_the_loaded_schedule() -> Result<()> {
+        let input = concat!(
+            "[]\n--w11term-timer-properties--\n",
+            "Id=backup.timer\nLoadState=loaded\nActiveState=inactive\nUnitFileState=disabled\n",
+            "Triggers=backup.service backup.target\n",
+            "TimersCalendar={ OnCalendar=Mon *-*-* 02:00:00 UTC ; next_elapse=n/a }\n",
+        );
+        let details = parse("backup.timer", input.as_bytes())?;
+        assert!(!details.timer.listed_by_manager);
+        assert!(details.timer.next.is_none() && details.timer.last.is_none());
+        assert_eq!(details.timer.activates[0].name, "backup.service");
+        assert_eq!(details.unit_state.as_deref(), Some("disabled"));
+        assert_eq!(details.rules[0].0, "OnCalendar");
+        let removed = input.replace("LoadState=loaded", "LoadState=not-found");
+        assert!(parse("backup.timer", removed.as_bytes()).is_err());
         Ok(())
     }
 

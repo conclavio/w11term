@@ -50,7 +50,8 @@ pub use report::{Report, ReportSample};
 pub use services::{
     HostJournal, InvocationId, JOURNAL_LINES, Journal, JournalFilter, JournalServices,
     JournalSeverity, MainExit, Service, ServiceDependency, ServiceDetails, ServiceRunList,
-    ServiceUnit, SystemdTimer, SystemdTimerDetails,
+    ServiceUnit, SystemdTimer, SystemdTimerDetails, SystemdTimerList, TimerControlTarget,
+    TimerUnit,
 };
 
 const PROBE: &str = include_str!("health-probe.sh");

@@ -5,7 +5,7 @@ use w11term::ssh::health::{
     InvocationId, JOURNAL_LINES, Journal, JournalBoot, JournalBootId, JournalFilter,
     JournalServices, JournalSeverity, LogFollow, LogRange, ProcessDetails, Service,
     ServiceDependency, ServiceDetails, ServiceMainProcess, ServiceRunList, ServiceUnit,
-    SystemdTimer, SystemdTimerDetails, Target,
+    SystemdTimer, SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget, TimerUnit,
 };
 
 mod boots;
@@ -63,6 +63,14 @@ const KERNEL_LOG_LABELS: LogLabels = LogLabels {
     refresh: "Refresh kernel journal",
     loading: "Reading kernel journal…",
     empty: "No kernel journal entries available to this SSH account",
+    lines: JOURNAL_LINES,
+};
+
+const TIMER_LOG_LABELS: LogLabels = LogLabels {
+    name: "Timer journal",
+    refresh: "Refresh timer journal",
+    loading: "Reading timer journal…",
+    empty: "No journal entries available for this timer",
     lines: JOURNAL_LINES,
 };
 
@@ -151,6 +159,7 @@ impl InventoryTarget {
 enum LogSource {
     Host(HostJournal, JournalFilter),
     Target(InventoryTarget, JournalFilter),
+    Timer(TimerUnit, JournalFilter),
     Invocation(ServiceUnit, InvocationId, JournalFilter),
 }
 
@@ -159,6 +168,7 @@ impl LogSource {
         match self {
             Self::Host(_, filter)
             | Self::Target(InventoryTarget::Service(_), filter)
+            | Self::Timer(_, filter)
             | Self::Invocation(_, _, filter) => Some(filter),
             Self::Target(InventoryTarget::Container(_), _) => None,
         }
@@ -167,6 +177,7 @@ impl LogSource {
     fn follow(&self, target: Target) -> anyhow::Result<LogFollow> {
         match self {
             Self::Host(scope, filter) => target.follow_journal(scope.journal(filter)),
+            Self::Timer(unit, filter) => target.follow_journal(Journal::Timer(unit, filter)),
             Self::Invocation(unit, id, filter) => {
                 target.follow_journal(Journal::Invocation(unit, id, filter))
             }
@@ -190,6 +201,11 @@ impl LogSource {
                 Self::Host(scope, filter) => {
                     target.journal_range_blocking(scope.journal(&filter), range, &mut cancel)
                 }
+                Self::Timer(unit, filter) => target.journal_range_blocking(
+                    Journal::Timer(&unit, &filter),
+                    range,
+                    &mut cancel,
+                ),
                 Self::Invocation(unit, id, filter) => target.journal_range_blocking(
                     Journal::Invocation(&unit, &id, &filter),
                     range,
@@ -206,6 +222,9 @@ impl LogSource {
             let text = match self {
                 Self::Host(scope, filter) => {
                     target.journal_blocking(scope.journal(&filter), cancel)
+                }
+                Self::Timer(unit, filter) => {
+                    target.journal_blocking(Journal::Timer(&unit, &filter), cancel)
                 }
                 Self::Invocation(unit, id, filter) => {
                     target.journal_blocking(Journal::Invocation(&unit, &id, &filter), cancel)
@@ -244,7 +263,9 @@ pub enum Action {
     HostJournal(Arc<()>, HostJournal),
     OpenTimers(Arc<()>),
     OpenServiceTimers(Arc<()>),
+    OpenTimerUnitJournal(Arc<()>),
     TimerList(Arc<()>, timers::Action),
+    TimerCalendar(Arc<()>, timers::CalendarAction),
     OpenTimerJournal {
         visit: Arc<()>,
         timer: String,
@@ -264,8 +285,9 @@ pub enum Data {
     JournalServices(JournalServices),
     Log(log::Snapshot, Option<LogRange>, JournalFilter),
     JournalBoots(Vec<JournalBoot>),
-    Timers(Vec<SystemdTimer>),
+    Timers(SystemdTimerList),
     TimerDetails(Box<SystemdTimerDetails>),
+    CalendarOccurrences(Vec<chrono::DateTime<chrono::Utc>>),
     ProcessService(ServiceUnit),
     Details(inspection::Details),
     MainProcess(Box<ProcessDetails>),
@@ -309,8 +331,9 @@ enum Request {
     JournalServices(LogRange, Option<JournalBootId>),
     Log(LogSource, Option<LogRange>),
     JournalBoots,
-    Timers,
+    Timers { include_installed: bool },
     InspectTimer(String),
+    CalendarOccurrences(String),
     ProcessService(NonZeroU32, u64),
     Inspect(InventoryTarget),
     MainProcess(ServiceMainProcess),
@@ -341,10 +364,15 @@ impl Request {
             Self::JournalBoots => target
                 .journal_boots_blocking(canceled)
                 .map(Data::JournalBoots),
-            Self::Timers => target.systemd_timers_blocking(canceled).map(Data::Timers),
+            Self::Timers { include_installed } => target
+                .systemd_timers_blocking(include_installed, canceled)
+                .map(Data::Timers),
             Self::InspectTimer(name) => target
                 .systemd_timer_details_blocking(&name, canceled)
                 .map(|details| Data::TimerDetails(Box::new(details))),
+            Self::CalendarOccurrences(expression) => target
+                .systemd_calendar_blocking(&expression, canceled)
+                .map(Data::CalendarOccurrences),
             Self::ProcessService(pid, started) => target
                 .process_service_blocking(pid, started, canceled)
                 .map(Data::ProcessService),
@@ -626,6 +654,7 @@ impl Browser {
         let Some((
             LogSource::Host(_, current)
             | LogSource::Target(InventoryTarget::Service(_), current)
+            | LogSource::Timer(_, current)
             | LogSource::Invocation(_, _, current),
             _,
         )) = &mut self.selected
@@ -713,12 +742,17 @@ impl Browser {
     }
 
     pub(super) fn title(&self) -> &'static str {
-        if self.invocation_journal() {
-            INVOCATION_LOG_LABELS.name
+        if matches!(
+            self.selected,
+            Some((LogSource::Invocation(..) | LogSource::Timer(..), _))
+        ) {
+            self.log_labels().name
         } else if let Some(inspection) = &self.inspection {
             inspection.title()
         } else if let Some(timers) = &self.timers {
-            if timers.showing_details() {
+            if timers.showing_calendar() {
+                "Timer calendar"
+            } else if timers.showing_details() {
                 "Systemd timer details"
             } else {
                 "Systemd timers"
@@ -737,7 +771,9 @@ impl Browser {
         if let Some(inspection) = &self.inspection {
             inspection.refresh_label()
         } else if let Some(timers) = &self.timers {
-            if timers.showing_details() {
+            if timers.showing_calendar() {
+                "Refresh calendar preview"
+            } else if timers.showing_details() {
                 "Refresh timer details"
             } else {
                 "Refresh systemd timers"
@@ -771,14 +807,12 @@ impl Browser {
     }
 
     fn log_labels(&self) -> &LogLabels {
-        if self.invocation_journal() {
-            &INVOCATION_LOG_LABELS
-        } else {
-            match self.host_journal() {
-                Some(HostJournal::System) => &SYSTEM_LOG_LABELS,
-                Some(HostJournal::Kernel) => &KERNEL_LOG_LABELS,
-                None => &self.kind.labels().log,
-            }
+        match &self.selected {
+            Some((LogSource::Invocation(..), _)) => &INVOCATION_LOG_LABELS,
+            Some((LogSource::Timer(..), _)) => &TIMER_LOG_LABELS,
+            Some((LogSource::Host(HostJournal::System, _), _)) => &SYSTEM_LOG_LABELS,
+            Some((LogSource::Host(HostJournal::Kernel, _), _)) => &KERNEL_LOG_LABELS,
+            _ => &self.kind.labels().log,
         }
     }
 
@@ -880,6 +914,13 @@ impl Browser {
         self.selected_row(target).map(|row| row.name.as_str())
     }
 
+    pub(super) fn review_timer(&self, visit: &Arc<()>) -> Option<TimerControlTarget> {
+        if self.pending() || self.action_review.is_some() {
+            return None;
+        }
+        self.timers.as_ref()?.control_target(visit)
+    }
+
     pub(super) fn show_review(&mut self, review: inventory_control::Review) {
         if let Some(log) = &mut self.log {
             log.pause_follow();
@@ -897,6 +938,19 @@ impl Browser {
         if self.kind == kind && !self.direct {
             self.action_review = None;
             self.refresh_state = true;
+        }
+    }
+
+    pub(super) fn refresh_timer_after_change(&mut self, timer: &str) {
+        let mut browser = self;
+        loop {
+            if let Some(timers) = &mut browser.timers {
+                timers.refresh_after_change(timer);
+            }
+            let Some(previous) = browser.return_browser.as_deref_mut() else {
+                return;
+            };
+            browser = previous;
         }
     }
 
@@ -929,7 +983,11 @@ impl Browser {
                 }
             }
         } else if let Some(timers) = &self.timers {
-            timers.back_label().into()
+            if self.action_review.is_some() {
+                "Back to timer details".into()
+            } else {
+                timers.back_label().into()
+            }
         } else if self.listing() || self.direct {
             self.return_label.into()
         } else {
@@ -957,7 +1015,14 @@ impl Browser {
             return body;
         }
         if let Some(timers) = &self.timers {
-            body.extend(timers.fields(self.pending(), files_allowed, ctx));
+            if let Some(review) = &self.action_review {
+                body.push(KeyedView::new(
+                    "timer-control-review",
+                    review.view(change_allowed && !self.pending(), ctx),
+                ));
+            } else {
+                body.extend(timers.fields(self.pending(), files_allowed, change_allowed, ctx));
+            }
             return body;
         }
         if let Some((pid, _)) = self.process {
@@ -1016,7 +1081,7 @@ impl Browser {
                 }
             }
             match source {
-                LogSource::Host(..) => {}
+                LogSource::Host(..) | LogSource::Timer(..) => {}
                 LogSource::Target(target, _) => {
                     self.selected_target_view(&mut body, target, change_allowed, ctx);
                     if target.available()
@@ -1080,7 +1145,10 @@ impl Browser {
                 Request::Inventory(_) => Some(labels.loading_list),
                 Request::JournalServices(..) => Some("Finding services in the journal…"),
                 Request::Log(..) => Some(log_labels.loading),
-                Request::JournalBoots | Request::Timers | Request::InspectTimer(_) => None,
+                Request::JournalBoots
+                | Request::Timers { .. }
+                | Request::InspectTimer(_)
+                | Request::CalendarOccurrences(_) => None,
                 Request::ProcessService(..) => Some("Finding the systemd service…"),
                 Request::Inspect(_)
                 | Request::ContainerUsage(_)
@@ -1147,7 +1215,14 @@ impl Browser {
             if self.start_range.is_none() {
                 let enabled = change_allowed && !self.pending() && !self.history.editing();
                 let actions = self.action_review.as_ref().map_or_else(
-                    || inventory_control::buttons(&self.visit, target, enabled, ctx),
+                    || {
+                        inventory_control::buttons(
+                            &self.visit,
+                            &inventory_control::ControlTarget::Inventory(target.clone()),
+                            enabled,
+                            ctx,
+                        )
+                    },
                     |review| review.view(enabled, ctx),
                 );
                 body.push(KeyedView::new("inventory-action", actions));
@@ -1443,6 +1518,9 @@ impl TerminalApp {
         if let Action::OpenServiceTimers(visit) = &action {
             return self.open_service_timers(visit);
         }
+        if let Action::OpenTimerUnitJournal(visit) = &action {
+            return self.open_timer_unit_journal(visit);
+        }
         if let Action::BrowseMainProcessDirectory(visit) = &action {
             return self.open_main_process_directory(visit, ctx);
         }
@@ -1450,6 +1528,9 @@ impl TerminalApp {
             return;
         };
         match action {
+            Action::Back if browser.timers.is_some() && browser.action_review.is_some() => {
+                browser.action_review = None;
+            }
             Action::Back if let Some(inspection) = &mut browser.inspection => {
                 if inspection.showing_details() {
                     browser.inspection = browser.inspection_path.pop();
@@ -1498,6 +1579,7 @@ impl TerminalApp {
                     return;
                 }
                 if let Some(timers) = &mut browser.timers {
+                    browser.action_review = None;
                     timers.refresh();
                     return;
                 }
@@ -1631,6 +1713,13 @@ impl TerminalApp {
                     && Arc::ptr_eq(&timers.visit, &visit) =>
             {
                 timers.update(action, browser.pending.is_some());
+            }
+            Action::TimerCalendar(visit, action)
+                if !browser.pending()
+                    && browser.action_review.is_none()
+                    && let Some(timers) = &mut browser.timers =>
+            {
+                timers.update_calendar(&visit, action);
             }
             Action::InspectMainProcess(visit, process)
                 if !browser.pending()
@@ -1777,6 +1866,7 @@ impl TerminalApp {
                         Data::JournalBoots(_)
                         | Data::Timers(_)
                         | Data::TimerDetails(_)
+                        | Data::CalendarOccurrences(_)
                         | Data::Details(_)
                         | Data::ContainerUsage(_)
                         | Data::MainProcess(_)
@@ -1899,7 +1989,7 @@ impl TerminalApp {
             .health
             .inventory
             .as_ref()
-            .filter(|browser| !browser.pending())
+            .filter(|browser| !browser.pending() && browser.action_review.is_none())
             .and_then(|browser| {
                 browser
                     .inspection
