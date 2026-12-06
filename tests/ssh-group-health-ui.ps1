@@ -1197,7 +1197,7 @@ try {
         (Find-Element 'Showing 1 of 1 hosts' $text) -and
             (Find-Element "Before $dot No recorded rounds" $text)
     }
-    Click 'Inspect Before watch'
+    Click 'Inspect Before watch' -Scroll
     $null = Wait-Until 'inspect the canceled Before watch' {
         (Find-Element "Before watch $dot canceled-watch.json" $text) -and
             (Find-Element 'No completed rounds' $text)

@@ -2101,27 +2101,19 @@ function Test-RepairWorkspace {
     }
     Invoke-WorkspaceButton $origin 'Manage workspace broken-copy'
     Invoke-WorkspaceButton $origin ('Repair SSH profiles' + [char]0x2026)
-    $selector = Wait-Until 'replacement is shown for the missing profile' {
-        Find-Here $origin 'Replacement for missing-window-profile'
+    $selector = 'Replacement for missing-window-profile'
+    $null = Wait-Until 'replacement is shown for the missing profile' {
+        Find-Here $origin $selector
     }
     if ((Find-Here $origin 'Save replacements').Current.IsEnabled) {
         throw 'The repair offers to save before a replacement is selected'
     }
-    $selector.SetFocus()
-    $expand = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
-    $selector.GetCurrentPattern($expand).Expand()
     $options = (Get-Content -LiteralPath $profiles -Raw | ConvertFrom-Json).profiles.'window-ssh'
     $option = 'window-ssh ' + [char]0x00b7 + " $($options.user)@$($options.host):$($options.port)"
-    $select = [System.Windows.Automation.SelectionItemPattern]::Pattern
-    $item = Wait-Until 'the saved SSH profile with its reviewed endpoint' {
-        Find-Element $option ([System.Windows.Automation.ControlType]::ListItem) -Visible
-    }
-    $item.GetCurrentPattern($select).Select()
+    Select-NativeComboItem $selector $option -Close
     $null = Wait-Until 'the repair is enabled after selection' {
         (Find-Here $origin 'Save replacements').Current.IsEnabled
     }
-    $popup = (Find-Here $origin 'Replacement for missing-window-profile').GetCurrentPattern($expand)
-    if ($popup.Current.ExpandCollapseState -eq 'Expanded') { $popup.Collapse() }
     Invoke-WorkspaceButton $origin 'Save replacements'
     $null = Wait-Until 'the repaired layout is saved' { Find-Here $origin 'Saved repaired layout broken-copy' }
     $catalog = Join-Path $env:W11TERM_DATA_DIR 'workspaces.json'
@@ -2152,6 +2144,7 @@ function Test-RepairWorkspace {
     Expect-Text $repairedSsh.id 'repaired-ssh/'
     Close-FixtureWindow $child
     Use-Window $origin
+    $select = [System.Windows.Automation.SelectionItemPattern]::Pattern
     (Find-Here $origin 'Cockpit tools').GetCurrentPattern($select).Select()
     Expect-Focus $origin $ssh.id 'The original SSH pane is still usable'
     Type-In $origin 'original-ssh/'
