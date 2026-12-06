@@ -1165,8 +1165,8 @@ try {
             (@($labels -like "Repeat gate $dot Inconclusive*Baseline changed*").Count -eq 1) -and
             (@($labels -like "Before $dot *Finished*ssh-group-health-watch.json").Count -eq 1)
     }
-    Set-WatchComparisonOption 'Hosts with breaches only' $true
-    $null = Wait-Until 'the breach filter keeps the affected host' {
+    Select-NativeComboItem 'Filter observed watch breaches' 'Breaches in both watches' -Close
+    $null = Wait-Until 'the breach filter keeps the host with a breach in each watch' {
         (Find-Element 'Showing 1 of 3 hosts' $text) -and
             (Find-Element "Fleet South $dot $southEndpoint" $text)
     }
@@ -1243,7 +1243,7 @@ try {
     Click 'Back to watch comparison'
     $null = Wait-Until 'Back restores the peak display' { Find-Element $westPeak $button }
     Set-WatchComparisonOption 'Show peak increases' $false
-    Set-WatchComparisonOption 'Hosts with breaches only' $true
+    Select-NativeComboItem 'Filter observed watch breaches' 'Any observed breach' -Close
     Click "Inspect After breach in round 1 for Fleet South $dot $southEndpoint" -Scroll
     $null = Wait-Until 'inspect the archived original after both watch files move' {
         (Find-Element "After watch $dot full-roster-watch.json" $text) -and

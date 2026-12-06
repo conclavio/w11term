@@ -37,8 +37,52 @@ pub enum Export {
 
 pub enum HostFilterAction {
     Search(String),
-    BreachesOnly(bool),
+    Breaches(BreachFilter),
     ShowPeaks(bool),
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum BreachFilter {
+    #[default]
+    All,
+    Any,
+    AfterOnly,
+    BeforeOnly,
+    Both,
+    NoneObserved,
+}
+
+impl BreachFilter {
+    const OPTIONS: [Self; 6] = [
+        Self::All,
+        Self::Any,
+        Self::AfterOnly,
+        Self::BeforeOnly,
+        Self::Both,
+        Self::NoneObserved,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All hosts",
+            Self::Any => "Any observed breach",
+            Self::AfterOnly => "Breaches in After only",
+            Self::BeforeOnly => "Breaches in Before only",
+            Self::Both => "Breaches in both watches",
+            Self::NoneObserved => "No observed breach",
+        }
+    }
+
+    fn includes(self, [before, after]: [bool; 2]) -> bool {
+        match self {
+            Self::All => true,
+            Self::Any => before || after,
+            Self::AfterOnly => !before && after,
+            Self::BeforeOnly => before && !after,
+            Self::Both => before && after,
+            Self::NoneObserved => !before && !after,
+        }
+    }
 }
 
 pub struct WatchPair {
@@ -46,7 +90,7 @@ pub struct WatchPair {
     rows: Arc<[usize]>,
     rows_revision: u64,
     host_query: String,
-    breaches_only: bool,
+    breach_filter: BreachFilter,
     show_peaks: bool,
     inspection: Inspection,
     policy: policy::State,
@@ -60,7 +104,7 @@ impl WatchPair {
             rows,
             rows_revision: 0,
             host_query: String::new(),
-            breaches_only: false,
+            breach_filter: BreachFilter::default(),
             show_peaks: false,
             inspection: Inspection::default(),
             policy: policy::State::default(),
@@ -70,8 +114,8 @@ impl WatchPair {
     pub(super) fn filter_hosts(&mut self, action: HostFilterAction) {
         match action {
             HostFilterAction::Search(query) if query != self.host_query => self.host_query = query,
-            HostFilterAction::BreachesOnly(enabled) if enabled != self.breaches_only => {
-                self.breaches_only = enabled;
+            HostFilterAction::Breaches(filter) if filter != self.breach_filter => {
+                self.breach_filter = filter;
             }
             HostFilterAction::ShowPeaks(enabled) if enabled != self.show_peaks => {
                 self.show_peaks = enabled;
@@ -85,14 +129,17 @@ impl WatchPair {
 
     fn refresh_rows(&mut self) {
         let query = Query::new(&self.host_query);
+        let sides = [ArchiveSide::Before, ArchiveSide::After];
         self.rows = self
             .active_comparison()
             .hosts()
             .iter()
             .enumerate()
             .filter_map(|(index, host)| {
-                ((!self.breaches_only || host.breached())
-                    && query.rank(host.name(), host.endpoint()).is_some())
+                (query.rank(host.name(), host.endpoint()).is_some()
+                    && self
+                        .breach_filter
+                        .includes(sides.map(|side| host.breach_location(side).is_some())))
                 .then_some(index)
             })
             .collect();
@@ -349,17 +396,29 @@ impl WatchPair {
                 .columns([GridLength::Star(1.0), GridLength::Star(1.0)])
                 .column_spacing(8.0)
                 .children((
-                    CheckBox::new()
-                        .horizontal_alignment(HorizontalAlignment::Left)
-                        .automation_name("Hosts with breaches only")
-                        .is_checked(self.breaches_only)
-                        .on_is_checked_changed(ctx.callback(move |enabled| {
-                            breaches(HostFilterAction::BreachesOnly(enabled))
-                        }))
-                        .content(caption("Hosts with breaches only")),
+                    StackPanel::new().spacing(4.0).children((
+                        caption("Observed breaches"),
+                        ComboBox::new()
+                            .horizontal_alignment(HorizontalAlignment::Left)
+                            .automation_name("Filter observed watch breaches")
+                            .items_source(BreachFilter::OPTIONS.map(BreachFilter::label))
+                            .selected_index(
+                                BreachFilter::OPTIONS
+                                    .iter()
+                                    .position(|filter| *filter == self.breach_filter),
+                            )
+                            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                                index
+                                    .and_then(|index| BreachFilter::OPTIONS.get(index))
+                                    .map_or(Message::ControlIdle, |filter| {
+                                        breaches(HostFilterAction::Breaches(*filter))
+                                    })
+                            })),
+                    )),
                     CheckBox::new()
                         .grid_column(1)
                         .horizontal_alignment(HorizontalAlignment::Left)
+                        .vertical_alignment(VerticalAlignment::Bottom)
                         .automation_name("Show peak increases")
                         .is_checked(self.show_peaks)
                         .on_is_checked_changed(
@@ -400,4 +459,25 @@ pub(super) fn export(
         },
         ctx,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BreachFilter::{self, AfterOnly, All, Any, BeforeOnly, Both, NoneObserved};
+
+    #[test]
+    fn breach_filters_partition_the_two_sides_by_observed_results() {
+        for (observed, expected) in [
+            ([false, false], &[All, NoneObserved][..]),
+            ([true, false], &[All, Any, BeforeOnly][..]),
+            ([false, true], &[All, Any, AfterOnly][..]),
+            ([true, true], &[All, Any, Both][..]),
+        ] {
+            let filters: Vec<_> = BreachFilter::OPTIONS
+                .into_iter()
+                .filter(|filter| filter.includes(observed))
+                .collect();
+            assert_eq!(filters.as_slice(), expected, "{observed:?}");
+        }
+    }
 }
