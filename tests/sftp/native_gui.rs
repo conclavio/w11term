@@ -7799,12 +7799,34 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     fs::write(root.join("pty-trace"), []).unwrap();
     fs::write(root.join("live-log-trace"), []).unwrap();
     fs::write(root.join("systemd-timers-mode"), "ok").unwrap();
+    fs::write(root.join("systemd-timer-details-mode"), "ok").unwrap();
     fs::write(
         root.join("systemd-timers-output"),
         json!([
             {"unit":"cache-refresh.timer","next":1782864300000000_u64,"last":1767225900000000_u64,"activates":"cache.service"},
             {"unit":"maintenance.timer","next":null,"last":0,"activates":["maintenance.target"]},
         ]).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("systemd-timer-details-output"),
+        format!(
+            "{}\n--w11term-timer-properties--\n{}",
+            json!([
+                {"unit":"cache-refresh.timer","next":1782864300000000_u64,"last":1767225900000000_u64,"activates":["cache.service"]}
+            ]),
+            concat!(
+                "Id=cache-refresh.timer\nDescription=Refresh cache from the timer\nLoadState=loaded\n",
+                "ActiveState=active\nSubState=waiting\nResult=success\nUnitFileState=enabled\n",
+                "TimersCalendar={ OnCalendar=Mon *-*-* 02:00:00 America/Los_Angeles ; next_elapse=n/a }\n",
+                "TimersCalendar={ OnCalendar=Sat *-*-* 04:00:00 ; next_elapse=n/a }\n",
+                "TimersMonotonic={ OnBootUSec=5min ; next_elapse=1h }\n",
+                "AccuracyUSec=1min\nRandomizedDelayUSec=5min\nPersistent=yes\nWakeSystem=no\n",
+                "OnClockChange=no\nOnTimezoneChange=yes\n",
+                "FragmentPath=/etc/systemd/system/cache-refresh.timer\n",
+                "DropInPaths='/etc/systemd/system/cache-refresh.timer.d/10 schedule.conf'\n",
+            )
+        ),
     )
     .unwrap();
     fs::write(
@@ -7943,6 +7965,7 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
                     | "dependencies"
                     | "related-details"
                     | "timers"
+                    | "timer-details"
                     | "timer-journal"
             ))
             .all(|(_, channel)| channel != shell)
@@ -8075,6 +8098,7 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
         ("dependencies ", 1),
         ("related-details ", 2),
         ("timers ", 2),
+        ("timer-details ", 2),
         ("timer-journal ", 1),
     ] {
         assert_eq!(

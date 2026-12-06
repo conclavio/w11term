@@ -1,0 +1,119 @@
+use super::*;
+
+pub(super) struct Inspector {
+    pub(super) visit: Arc<()>,
+    pub(super) name: String,
+    pub(super) requested: bool,
+    pub(super) reading: Option<Box<SystemdTimerDetails>>,
+    pub(super) error: Option<String>,
+}
+
+impl Inspector {
+    pub(super) fn new(name: String) -> Self {
+        Self {
+            visit: Arc::new(()),
+            name,
+            requested: true,
+            reading: None,
+            error: None,
+        }
+    }
+
+    pub(super) fn fields(&self, pending: bool, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
+        let description = self
+            .reading
+            .as_ref()
+            .and_then(|reading| reading.description.as_deref());
+        let mut body = vec![KeyedView::new(
+            "timer-name",
+            detail(
+                &self.name,
+                &description.map_or_else(String::new, diagnostics::safe_text),
+            ),
+        )];
+        let loading = self.requested || pending;
+        if loading {
+            body.push(KeyedView::new(
+                "loading",
+                caption("Reading systemd timer details…"),
+            ));
+        }
+        if let Some(error) = &self.error {
+            let error = triage::display_output(error);
+            let label = if self.reading.is_some() {
+                format!("Previous result · {error}")
+            } else {
+                error
+            };
+            body.push(KeyedView::new("error", caption(&label)));
+        }
+        let Some(reading) = &self.reading else {
+            return body;
+        };
+        let [next, last] = timer_times(&reading.timer);
+        body.extend([
+            KeyedView::new("next", caption(&next)),
+            KeyedView::new("last", caption(&last)),
+        ]);
+        body.extend(activations(&reading.timer, &self.visit, !loading, ctx));
+        let runtime = [
+            ("Load state", reading.load.as_deref()),
+            ("Active state", reading.active.as_deref()),
+            ("Substate", reading.sub.as_deref()),
+            ("Timer result", reading.result.as_deref()),
+            ("Unit file state", reading.unit_state.as_deref()),
+        ]
+        .into_iter()
+        .filter_map(|(label, value)| Some(format!("{label} · {}", value?)))
+        .collect();
+        body.push(inspection::group(
+            "timer",
+            "Runtime",
+            runtime,
+            "No runtime information reported",
+        ));
+        let yes_no = |value: Option<bool>| value.map(|value| if value { "Yes" } else { "No" });
+        let schedule = reading
+            .rules
+            .iter()
+            .map(|(directive, expression)| format!("{directive} · {expression}"))
+            .chain(
+                [
+                    ("Accuracy window", reading.accuracy.as_deref()),
+                    ("Randomized delay", reading.randomized_delay.as_deref()),
+                    ("Persistent", yes_no(reading.persistent)),
+                    ("Wake system", yes_no(reading.wake_system)),
+                    ("On clock change", yes_no(reading.on_clock_change)),
+                    ("On time zone change", yes_no(reading.on_timezone_change)),
+                ]
+                .into_iter()
+                .filter_map(|(label, value)| Some(format!("{label} · {}", value?))),
+            )
+            .collect();
+        body.push(inspection::group(
+            "timer",
+            "Schedule",
+            schedule,
+            "No scheduling rules reported",
+        ));
+        let files = reading
+            .unit_file
+            .iter()
+            .map(|path| format!("Unit file · {path}"))
+            .chain(
+                reading
+                    .drop_in_paths
+                    .iter()
+                    .flatten()
+                    .map(|path| format!("Drop-in · {path}")),
+            )
+            .collect();
+        body.push(inspection::group(
+            "timer",
+            "Configuration",
+            files,
+            "No configuration files reported",
+        ));
+        body
+    }
+}

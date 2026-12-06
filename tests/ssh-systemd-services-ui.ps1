@@ -38,10 +38,10 @@ function Has-JournalText([string]$Marker, [string]$Scope = 'Service journal') {
         $result.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1).Contains($Marker)
 }
 
-function Get-ServiceDetails([string]$Section) {
+function Get-ServiceDetails([string]$Section, [string]$Scope = 'systemd') {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
     $id = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, "systemd-details-$Section")
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, "$Scope-details-$Section")
     $element = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
     if ($element) { $element.Current.Name }
 }
@@ -125,12 +125,34 @@ try {
             !(Find-Element 'maintenance.timer')
     }
     Assert-LiveShell 'shell-during-timer-list/'
+    Click-Service 'Inspect timer cache-refresh.timer'
+    $null = Wait-Until 'timer details show effective rules, options, local dates and configuration files' {
+        $runtime = Get-ServiceDetails 'runtime' 'timer'
+        $schedule = Get-ServiceDetails 'schedule' 'timer'
+        $configuration = Get-ServiceDetails 'configuration' 'timer'
+        (Find-Element 'Refresh cache from the timer') -and
+            (Find-Element "Next scheduled${dot}$finished") -and (Find-Element "Last triggered${dot}$started") -and
+            $runtime -and $runtime.Contains("Substate${dot}waiting") -and $runtime.Contains("Timer result${dot}success") -and
+            $schedule -and $schedule.Contains("OnCalendar${dot}Mon *-*-* 02:00:00 America/Los_Angeles") -and
+            $schedule.Contains("OnCalendar${dot}Sat *-*-* 04:00:00") -and $schedule.Contains("OnBootSec${dot}5min") -and
+            $schedule.Contains("Persistent${dot}Yes") -and $schedule.Contains("Randomized delay${dot}5min") -and
+            $configuration -and $configuration.Contains("/etc/systemd/system/cache-refresh.timer.d/10 schedule.conf")
+    }
+    Assert-LiveShell 'shell-during-timer-details/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'systemd-timer-details-mode'), 'reject')
+    Click-Service 'Refresh timer details'
+    $null = Wait-Until 'the inspector retains its timer details after refresh denial' {
+        (Find-Element "Previous result${dot}The server rejected the SSH exec request for SSH systemd timer details") -and
+            (Get-ServiceDetails 'schedule' 'timer')
+    }
     Click-Service 'Journal for timer service cache.service'
     $null = Wait-Until 'timer opens its service journal' { Has-JournalText 'timer service fixture' }
     Click-Service 'Inspect service cache.service'
     $null = Wait-Until 'the activated service has a normal service inspector' { Find-Element 'Fixture cache service' }
     Click-Service 'Back to service journal'
     $null = Wait-Until 'Back restores the timer service journal' { Has-JournalText 'timer service fixture' }
+    Click-Service 'Back to timer details'
+    $null = Wait-Until 'Back restores the timer details' { Get-ServiceDetails 'schedule' 'timer' }
     Click-Service 'Back to timers'
     $null = Wait-Until 'Back restores the timer filter' { Find-Element '1 of 2 timers' }
     [IO.File]::WriteAllText((Join-Path $fixture 'systemd-timers-mode'), 'reject')

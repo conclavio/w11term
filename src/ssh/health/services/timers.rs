@@ -5,6 +5,9 @@ use serde::Deserialize;
 use std::collections::HashSet;
 use tokio::sync::oneshot;
 
+mod details;
+pub use details::SystemdTimerDetails;
+
 const PROBE: &str = include_str!("../../health-systemd-timers.sh");
 const MAX_OUTPUT: usize = 512 * 1024;
 const MAX_TIMERS: usize = 4096;
@@ -64,10 +67,7 @@ fn parse(output: &[u8]) -> Result<Vec<SystemdTimer>> {
     let mut seen = HashSet::new();
     let mut timers = Vec::with_capacity(rows.len());
     for row in rows {
-        ensure!(
-            row.unit.ends_with(".timer") && unit_name_syntax(&row.unit),
-            "Invalid systemd timer name"
-        );
+        validate_timer_name(&row.unit)?;
         ensure!(seen.insert(row.unit.clone()), "Duplicate systemd timer");
         timers.push(SystemdTimer {
             name: row.unit,
@@ -84,6 +84,14 @@ fn parse(output: &[u8]) -> Result<Vec<SystemdTimer>> {
         ))
     });
     Ok(timers)
+}
+
+fn validate_timer_name(name: &str) -> Result<()> {
+    ensure!(
+        name.ends_with(".timer") && unit_name_syntax(name),
+        "Invalid systemd timer name"
+    );
+    Ok(())
 }
 
 fn timestamp(micros: Option<u64>) -> Result<Option<DateTime<Utc>>> {

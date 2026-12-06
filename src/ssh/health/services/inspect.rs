@@ -174,7 +174,7 @@ fn parse(requested: &ServiceUnit, output: &[u8]) -> Result<ServiceDetails> {
     })
 }
 
-fn parse_drop_ins(value: &str) -> Option<Vec<String>> {
+pub(super) fn parse_drop_ins(value: &str) -> Option<Vec<String>> {
     // systemctl shell-quotes string arrays. Decode the reported words as text.
     let paths = shlex::split(value)?;
     let mut seen = HashSet::new();

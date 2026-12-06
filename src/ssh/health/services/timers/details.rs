@@ -1,0 +1,208 @@
+use super::{QUERY_DEADLINE, SystemdTimer, Target, triage, validate_timer_name};
+use crate::ssh::health::services::inspect::parse_drop_ins;
+use anyhow::{Context, Result, ensure};
+use std::collections::BTreeMap;
+use tokio::sync::oneshot;
+
+const PROBE: &str = include_str!("../../../health-systemd-timer-details.sh");
+const MAX_OUTPUT: usize = 64 * 1024;
+const MAX_RULES: usize = 256;
+const MARKER: &str = "\n--w11term-timer-properties--\n";
+
+pub struct SystemdTimerDetails {
+    pub timer: SystemdTimer,
+    pub description: Option<String>,
+    pub load: Option<String>,
+    pub active: Option<String>,
+    pub sub: Option<String>,
+    pub result: Option<String>,
+    pub rules: Vec<(String, String)>,
+    pub accuracy: Option<String>,
+    pub randomized_delay: Option<String>,
+    pub persistent: Option<bool>,
+    pub wake_system: Option<bool>,
+    pub on_clock_change: Option<bool>,
+    pub on_timezone_change: Option<bool>,
+    pub unit_state: Option<String>,
+    pub unit_file: Option<String>,
+    pub drop_in_paths: Option<Vec<String>>,
+}
+
+impl Target {
+    pub fn systemd_timer_details_blocking(
+        self,
+        name: &str,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<SystemdTimerDetails> {
+        let output = self.read_blocking(
+            "SSH systemd timer details",
+            command(name)?,
+            QUERY_DEADLINE,
+            MAX_OUTPUT,
+            cancel,
+        )?;
+        parse(name, &output)
+    }
+}
+
+fn command(name: &str) -> Result<String> {
+    validate_timer_name(name)?;
+    Ok(format!(
+        "/bin/sh -c {} w11term-health-systemd-timer-details {}",
+        triage::quote(PROBE),
+        triage::quote(name)
+    ))
+}
+
+fn parse(requested: &str, output: &[u8]) -> Result<SystemdTimerDetails> {
+    let text = std::str::from_utf8(output).context("Systemd timer details are not UTF-8")?;
+    let (listing, details) = text
+        .split_once(MARKER)
+        .context("Missing systemd timer details")?;
+    let [timer]: [SystemdTimer; 1] = super::parse(listing.as_bytes())?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("Systemd no longer reports the selected timer"))?;
+    let mut properties = BTreeMap::new();
+    let mut rules = Vec::new();
+    for line in details.lines().filter(|line| !line.is_empty()) {
+        let (key, value) = line
+            .split_once('=')
+            .context("Invalid systemd timer property")?;
+        if matches!(key, "TimersCalendar" | "TimersMonotonic") {
+            if !value.is_empty() {
+                ensure!(rules.len() < MAX_RULES, "Too many systemd timer rules");
+                rules.push(parse_rule(key, value)?);
+            }
+        } else {
+            ensure!(
+                properties.insert(key, value).is_none(),
+                "Duplicate systemd timer property"
+            );
+        }
+    }
+    let property = |name| {
+        properties
+            .get(name)
+            .copied()
+            .filter(|value| !value.is_empty())
+    };
+    ensure!(
+        timer.name == requested
+            && property("Id") == Some(requested)
+            && property("LoadState") != Some("not-found"),
+        "Systemd no longer reports the selected timer"
+    );
+    let string = |name| property(name).map(str::to_owned);
+    let boolean = |name| match property(name)? {
+        "yes" => Some(true),
+        "no" => Some(false),
+        _ => None,
+    };
+    Ok(SystemdTimerDetails {
+        timer,
+        description: string("Description"),
+        load: string("LoadState"),
+        active: string("ActiveState"),
+        sub: string("SubState"),
+        result: string("Result"),
+        rules,
+        accuracy: string("AccuracyUSec"),
+        randomized_delay: string("RandomizedDelayUSec"),
+        persistent: boolean("Persistent"),
+        wake_system: boolean("WakeSystem"),
+        on_clock_change: boolean("OnClockChange"),
+        on_timezone_change: boolean("OnTimezoneChange"),
+        unit_state: string("UnitFileState"),
+        unit_file: string("FragmentPath"),
+        drop_in_paths: parse_drop_ins(property("DropInPaths").unwrap_or_default()),
+    })
+}
+
+fn parse_rule(property: &str, value: &str) -> Result<(String, String)> {
+    // systemctl prints a separate property line for each scheduling rule.
+    let (directive, expression) = value
+        .strip_prefix("{ ")
+        .and_then(|value| value.strip_suffix(" }"))
+        .and_then(|value| value.split_once(" ; next_elapse="))
+        .and_then(|(rule, _)| rule.split_once('='))
+        .filter(|(_, expression)| !expression.is_empty())
+        .context("Invalid systemd timer rule")?;
+    let directive = match (property, directive) {
+        ("TimersCalendar", "OnCalendar") => "OnCalendar".into(),
+        ("TimersMonotonic", directive) => {
+            let name = directive
+                .strip_suffix("USec")
+                .filter(|name| {
+                    name.starts_with("On") && name.bytes().all(|byte| byte.is_ascii_alphabetic())
+                })
+                .context("Invalid monotonic timer rule")?;
+            format!("{name}Sec")
+        }
+        _ => anyhow::bail!("Invalid systemd calendar rule"),
+    };
+    Ok((directive, expression.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INPUT: &str = concat!(
+        "[{\"unit\":\"cache.timer\",\"next\":1782864300000000,\"last\":1767225900000000,\"activates\":[\"cache.service\"]}]\n",
+        "\n--w11term-timer-properties--\n",
+        "Id=cache.timer\nActiveState=active\nSubState=waiting\nResult=success\nPersistent=yes\n",
+        "TimersCalendar={ OnCalendar=Mon *-*-* 04:00:00 America/Los_Angeles ; next_elapse=n/a }\n",
+        "TimersCalendar={ OnCalendar=Sat *-*-* 05:00:00 ; next_elapse=n/a }\n",
+        "TimersMonotonic={ OnBootUSec=5min ; next_elapse=1h }\n",
+        "DropInPaths='/etc/systemd/system/cache.timer.d/10 schedule.conf'\n",
+    );
+
+    #[test]
+    fn reads_multiple_rules_and_keeps_absolute_times_separate() -> Result<()> {
+        let details = parse("cache.timer", INPUT.as_bytes())?;
+        assert_eq!(details.timer.next.unwrap().timestamp(), 1_782_864_300);
+        assert_eq!(details.timer.last.unwrap().timestamp(), 1_767_225_900);
+        assert_eq!(
+            details.timer.activates[0].service.as_ref().unwrap().name(),
+            "cache.service"
+        );
+        assert_eq!(details.persistent, Some(true));
+        assert_eq!(
+            details.rules,
+            [
+                (
+                    "OnCalendar".into(),
+                    "Mon *-*-* 04:00:00 America/Los_Angeles".into()
+                ),
+                ("OnCalendar".into(), "Sat *-*-* 05:00:00".into()),
+                ("OnBootSec".into(), "5min".into()),
+            ]
+        );
+        assert_eq!(
+            details.drop_in_paths.unwrap(),
+            ["/etc/systemd/system/cache.timer.d/10 schedule.conf"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_ambiguous_and_mismatched_details() {
+        assert!(command("*.timer").is_err());
+        assert!(command("cache.service").is_err());
+        assert!(parse("other.timer", INPUT.as_bytes()).is_err());
+        assert!(
+            parse(
+                "cache.timer",
+                INPUT.replace("Id=cache.timer", "Id=other.timer").as_bytes()
+            )
+            .is_err()
+        );
+        assert!(
+            parse(
+                "cache.timer",
+                format!("{INPUT}\nId=cache.timer\n").as_bytes()
+            )
+            .is_err()
+        );
+    }
+}
