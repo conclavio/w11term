@@ -1078,15 +1078,15 @@ Choose **Save watch…** to keep the policy, watch state, and every completed ro
 
 Scripts can write the same file with `watch-live-ssh-group-health --evidence-file PATH`, summarize it offline, and extract an individual round as a check report. [CLI evidence options](CONTROL.md#watch-a-live-ssh-group-after-a-rollout)
 
-Use **Compare saved diagnostics…** to compare two watch archives. Diagnostics shows when each host first breached a limit, how many completed rounds included it, and whether both watches used the same baseline and limits. **Hosts with breaches only** filters the list. The CLI can export the comparison as JSON or Markdown. [Watch comparison commands](CONTROL.md#watch-a-live-ssh-group-after-a-rollout)
+Use **Compare saved diagnostics…** to compare two watch archives. Diagnostics shows when each host first breached a limit, how many completed rounds included it, and whether both watches used the same baseline and limits. Search by host name or SSH address and filter by observed breaches or gaps in host evidence. **Swap Before and After watches** changes the order and recalculates the repeat gate. The CLI can export the full comparison as JSON or Markdown. [Watch comparison commands](CONTROL.md#watch-a-live-ssh-group-after-a-rollout)
 
-Choose **Save watch comparison…** to keep both watches in one file that reopens after the source files move. Export either view as Markdown, or use the CLI to recover an original watch from the comparison archive. [Portable watch comparisons](CONTROL.md#watch-a-live-ssh-group-after-a-rollout)
+Use **Export watch comparison** to save the full comparison or the shown hosts as Markdown. Choose **Save watch comparison…** in the same menu to keep both watches in one file that reopens after the source files move. The CLI can extract either original watch from that archive. [Portable watch comparisons](CONTROL.md#watch-a-live-ssh-group-after-a-rollout)
 
 Choose **Inspect Before watch** or **Inspect After watch** to browse the original rounds from a comparison. A host’s breach button opens the recorded round with that host first. Back returns to the comparison with its filter restored.
 
 Turn on **Show peak increases** to see the largest CPU, RAM, and load increases that each watch measured under its configured limits. Each peak shows its measurement coverage and opens the original round, including peaks from passing rounds.
 
-Choose **Compare host history…** to see both watches' readings and policy limits for a host. **Round number** lines up rounds by their saved order. **Elapsed time** spaces the readings by their recorded completion times, with each watch's first recorded round at zero. Select a time to see which rounds were recorded at that exact offset.
+Choose **Compare host history…** to see both watches' readings and policy limits for a host. **Round number** lines up rounds by their saved order. **Elapsed time** spaces the readings by their recorded completion times, with each watch's first recorded round at zero. Select a time to see which rounds were recorded at that exact offset. Use **Inspect Before round** or **Inspect After round** to see a recorded round. If the round contains the selected host, its entry appears first. **Back to host history comparison** restores the metric, alignment, and selected reading.
 
 Use `w11term-cli save-ssh-group-health-policy` to reuse the same limits across live and offline group checks. [Group Health policies](CONTROL.md#save-and-reuse-group-health-policies)
 

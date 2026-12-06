@@ -1132,7 +1132,9 @@ fn compares_watch_breaches_and_counts_unobserved_rounds_separately() {
             gate_host("ops@stable:22", Some(20), 3, 0.2),
         ];
         if include_additional {
-            hosts.push(gate_host("other@edge:22", Some(20), 3, 0.2));
+            let mut other = gate_host("other@edge:22", Some(20), 3, 0.2);
+            other["name"] = json!("Extra worker");
+            hosts.push(other);
         }
         GroupReport::from_document(group_report(&hosts)).unwrap()
     };
@@ -1190,6 +1192,7 @@ fn compares_watch_breaches_and_counts_unobserved_rounds_separately() {
     };
     let result = json("after.json");
     assert_eq!(result["kind"], "w11term-ssh-group-health-watch-comparison");
+    assert!(result.get("host_selection").is_none());
     assert_eq!(result["baseline_match"], true);
     assert_eq!(result["limits_match"], true);
     assert_eq!(result["before"]["watch"]["status"], "canceled");
@@ -1227,6 +1230,99 @@ fn compares_watch_breaches_and_counts_unobserved_rounds_separately() {
         additional["after"]["peaks"]["cpu_increase_percentage_points"],
         json!({"measured_rounds": 0, "peak": null})
     );
+
+    let filtered = compare(
+        "after.json",
+        &[
+            "--host-query",
+            " EXTRA :22 ",
+            "--host-evidence",
+            "after-gap",
+        ],
+    );
+    assert!(filtered.status.success(), "{filtered:?}");
+    let filtered: Value = serde_json::from_slice(&filtered.stdout).unwrap();
+    assert_eq!(filtered["hosts"], json!([additional]));
+    assert_eq!(filtered["repeat_gate"], result["repeat_gate"]);
+    assert_eq!(
+        filtered["host_selection"],
+        json!({
+            "query": "EXTRA :22",
+            "evidence": "after-gap",
+            "sort": "ssh-address",
+            "shown_hosts": 1,
+            "total_hosts": 3,
+            "before_source": "before.json",
+            "after_source": "after.json",
+            "repeat_gate_scope": "full_comparison"
+        })
+    );
+
+    let ordered = [additional, edge, find("ops@stable:22")];
+    for sort in ["host-name", "after-gaps"] {
+        let sorted = compare("after.json", &["--sort", sort]);
+        assert!(sorted.status.success(), "{sorted:?}");
+        let sorted: Value = serde_json::from_slice(&sorted.stdout).unwrap();
+        assert_eq!(sorted["hosts"], json!(ordered), "{sort}");
+        assert_eq!(sorted["host_selection"]["sort"], sort);
+        assert_eq!(sorted["repeat_gate"], result["repeat_gate"]);
+    }
+
+    let empty = compare("after.json", &["--host-query", "nonexistent host"]);
+    assert!(empty.status.success(), "{empty:?}");
+    let empty: Value = serde_json::from_slice(&empty.stdout).unwrap();
+    assert_eq!(empty["hosts"], json!([]));
+    assert_eq!(empty["host_selection"]["total_hosts"], 3);
+
+    for (flags, message) in [
+        (
+            &[
+                "--host-evidence",
+                "no-breach",
+                "--format",
+                "archive",
+                "--output-file",
+                "filtered.json",
+            ][..],
+            "--host-query, --host-evidence, and --sort require comparison JSON or Markdown",
+        ),
+        (
+            &["--host-query", "edge", "--host", "ops@edge:22"][..],
+            "--host-query, --host-evidence, and --sort require comparison JSON or Markdown",
+        ),
+        (
+            &["--host-evidence", "passed"][..],
+            "Unknown host evidence filter 'passed'",
+        ),
+        (
+            &["--sort", "unavailable"][..],
+            "Unknown watch host sort 'unavailable'",
+        ),
+        (
+            &[
+                "--sort",
+                "after-gaps",
+                "--format",
+                "archive",
+                "--output-file",
+                "filtered.json",
+            ][..],
+            "--host-query, --host-evidence, and --sort require comparison JSON or Markdown",
+        ),
+        (
+            &["--host-query", "edge", "--host-query", "stable"][..],
+            "specify --host-query only once",
+        ),
+    ] {
+        let failure = compare("after.json", flags);
+        assert_eq!(failure.status.code(), Some(1), "{failure:?}");
+        assert!(failure.stdout.is_empty(), "{failure:?}");
+        assert!(
+            String::from_utf8_lossy(&failure.stderr).contains(message),
+            "{failure:?}"
+        );
+    }
+    assert!(!dir.join("filtered.json").exists());
 
     let changed_baseline = sample(19, false);
     write(
@@ -1272,6 +1368,53 @@ fn compares_watch_breaches_and_counts_unobserved_rounds_separately() {
         fs::read_to_string(dir.join("compare.md")).unwrap(),
         markdown
     );
+
+    let report =
+        evidence::comparison::Comparison::open(&dir.join("before.json"), &dir.join("after.json"))
+            .unwrap();
+    let shown = [2, 0];
+    let mut shortlist = Vec::new();
+    report
+        .write_shown_hosts_markdown(
+            &mut shortlist,
+            evidence::comparison::HostSelection {
+                indices: &shown,
+                query: "fleet\n## extra",
+                evidence: evidence::comparison::HostEvidenceFilter::AfterGap,
+                sort: evidence::comparison::HostSort::SshAddress,
+            },
+        )
+        .unwrap();
+    let shortlist = String::from_utf8(shortlist).unwrap();
+    let headings: Vec<_> = shortlist
+        .lines()
+        .filter(|line| line.starts_with("## "))
+        .collect();
+    let expected = shown.map(|index| {
+        let title = report.hosts()[index].title();
+        format!("## {}", w11term::diagnostic_text::markdown_literal(&title))
+    });
+    assert_eq!(headings, expected);
+    assert!(shortlist.contains("Shown hosts · 2 of 3"));
+    assert!(shortlist.contains(r"Host search · fleet\n## extra"));
+    assert!(shortlist.contains("Host evidence · Gaps in After"));
+    assert!(shortlist.contains("Repeat gate scope · Full comparison"));
+
+    let mut empty = Vec::new();
+    report
+        .write_shown_hosts_markdown(
+            &mut empty,
+            evidence::comparison::HostSelection {
+                indices: &[],
+                query: " ",
+                evidence: evidence::comparison::HostEvidenceFilter::NoBreach,
+                sort: evidence::comparison::HostSort::SshAddress,
+            },
+        )
+        .unwrap();
+    let empty = String::from_utf8(empty).unwrap();
+    assert!(empty.contains("Shown hosts · 0 of 3"));
+    assert!(empty.contains("No hosts match the selected filters."));
 
     let invalid = fs::read_to_string(dir.join("after.json"))
         .unwrap()
@@ -2005,6 +2148,44 @@ fn watch_repeat_gate_requires_a_later_complete_watch_with_the_same_inputs() {
 
     let ordinary = gate(&["before.json", "breach.json"]);
     assert!(ordinary.status.success(), "{ordinary:?}");
+    let ranked = gate(&[
+        "before.json",
+        "breach.json",
+        "--sort",
+        "after-breaches",
+        "--require-passing-repeat",
+    ]);
+    assert_eq!(ranked.status.code(), Some(2), "{ranked:?}");
+    let ranked: Value = serde_json::from_slice(&ranked.stdout).unwrap();
+    assert_eq!(ranked["hosts"][0]["endpoint"], "ops@west:22");
+    assert_eq!(ranked["hosts"][1]["endpoint"], "ops@east:22");
+    assert_eq!(ranked["host_selection"]["sort"], "after-breaches");
+    let swapped_ranked = gate(&[
+        "before.json",
+        "breach.json",
+        "--swap",
+        "--sort",
+        "after-breaches",
+    ]);
+    assert!(swapped_ranked.status.success(), "{swapped_ranked:?}");
+    let swapped_ranked: Value = serde_json::from_slice(&swapped_ranked.stdout).unwrap();
+    assert_eq!(swapped_ranked["hosts"][0]["endpoint"], "ops@east:22");
+    assert_eq!(swapped_ranked["hosts"][1]["endpoint"], "ops@west:22");
+    let reversed_gate = gate(&[
+        "before.json",
+        "after.json",
+        "--swap",
+        "--require-passing-repeat",
+    ]);
+    assert_eq!(reversed_gate.status.code(), Some(1), "{reversed_gate:?}");
+    let reversed_gate: Value = serde_json::from_slice(&reversed_gate.stdout).unwrap();
+    assert_eq!(reversed_gate["repeat_gate"]["outcome"], "inconclusive");
+    assert!(
+        reversed_gate["repeat_gate"]["issues"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("after_not_later"))
+    );
     let archive = gate(&[
         "before.json",
         "breach.json",
@@ -2020,11 +2201,27 @@ fn watch_repeat_gate_requires_a_later_complete_watch_with_the_same_inputs() {
     let portable = gate(&[
         "pair.json",
         "--require-passing-repeat",
+        "--host-evidence",
+        "no-breach",
+        "--host-query",
+        "OPS@east",
         "--format",
         "markdown",
     ]);
     assert_eq!(portable.status.code(), Some(2), "{portable:?}");
-    assert!(String::from_utf8_lossy(&portable.stdout).contains("Repeat gate · Exceeded"));
+    let markdown = String::from_utf8(portable.stdout).unwrap();
+    assert!(markdown.contains("Repeat gate · Exceeded"));
+    assert!(markdown.contains("Repeat gate scope · Full comparison"));
+    assert!(markdown.contains("Shown hosts · 1 of 2"));
+    assert!(markdown.contains("Before source · before.json"));
+    assert_eq!(
+        markdown
+            .lines()
+            .filter(|line| line.starts_with("## "))
+            .count(),
+        1
+    );
+    assert!(markdown.contains("## ` ops@east:22 · ops@east:22 `"));
 }
 
 #[test]
@@ -2137,6 +2334,13 @@ fn a_watch_comparison_archive_reopens_and_extracts_both_original_watches() {
     let combine = |args: &[&str]| run(dir, "compare-ssh-group-health-watches", args);
     let original = combine(&[before_name, after_name]);
     assert!(original.status.success(), "{original:?}");
+    let reverse_pair = combine(&[before_name, after_name, "--swap"]);
+    assert!(reverse_pair.status.success(), "{reverse_pair:?}");
+    let reversed_files = comparison.swapped().unwrap();
+    assert_eq!(reversed_files.source_labels(), [after_name, before_name]);
+    let mut reversed_file_json = Vec::new();
+    reversed_files.write_json(&mut reversed_file_json).unwrap();
+    assert_eq!(reversed_file_json, reverse_pair.stdout);
     let archive = "archive.json";
     let bundle_args = [
         before_name,
@@ -2168,9 +2372,61 @@ fn a_watch_comparison_archive_reopens_and_extracts_both_original_watches() {
     assert_eq!(reopened.stdout, original.stdout);
     let portable = Comparison::open_archive(&dir.join(archive)).unwrap();
     verify_breach(&portable);
+    let reverse_archived = combine(&[archive, "--swap"]);
+    assert!(reverse_archived.status.success(), "{reverse_archived:?}");
+    assert_eq!(reverse_archived.stdout, reverse_pair.stdout);
+    let reversed = portable.swapped().unwrap();
+    assert!(reversed.can_save_archive());
+    assert_eq!(reversed.source_labels(), [after_name, before_name]);
+    let restored = reversed.swapped().unwrap();
+    assert!(!restored.can_save_archive());
+    assert_eq!(restored.source_labels(), [before_name, after_name]);
+    verify_breach(&restored);
+    let ordered_rounds = reversed
+        .inspect_watches(|side, evidence| Ok((side.label(), evidence.rounds.len())))
+        .unwrap();
+    assert_eq!(ordered_rounds, [("Before", 2), ("After", 1)]);
+    assert_eq!(
+        reversed
+            .inspect_document(ArchiveSide::Before)
+            .unwrap()
+            .evidence()
+            .rounds
+            .len(),
+        2
+    );
+    let history = combine(&[archive, "--swap", "--host", "ops@edge:22"]);
+    assert!(history.status.success(), "{history:?}");
+    let history: Value = serde_json::from_slice(&history.stdout).unwrap();
+    assert_eq!(
+        history["before"]["rounds"][1]["host"]["outcome"],
+        "exceeded"
+    );
+    assert_eq!(history["after"]["rounds"].as_array().unwrap().len(), 1);
+    let reversed_archive = "reversed.json";
+    let output = combine(&[
+        archive,
+        "--swap",
+        "--format",
+        "archive",
+        "--output-file",
+        reversed_archive,
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let reopened_reversed = combine(&[reversed_archive]);
+    assert_eq!(reopened_reversed.stdout, reverse_pair.stdout);
+
     let checked = portable.recheck(shared_policy()).unwrap();
     assert_eq!(checked.shared_policy().unwrap().name, "Recheck memory");
     assert!(checked.repeat_gate().outcome == Outcome::Inconclusive);
+    let reversed_checked = reversed.recheck(shared_policy()).unwrap();
+    assert_eq!(
+        reversed_checked.shared_policy().unwrap().name,
+        "Recheck memory"
+    );
+    let reversed_recorded = reversed_checked.use_recorded_policies().unwrap();
+    assert!(reversed_recorded.shared_policy().is_none());
+    assert_eq!(reversed_recorded.source_labels(), [after_name, before_name]);
     fs::write(dir.join(archive), format!("{original_bundle}\n")).unwrap();
     assert!(
         portable
@@ -2182,6 +2438,7 @@ fn a_watch_comparison_archive_reopens_and_extracts_both_original_watches() {
     );
     let error = portable.recheck(shared_policy()).err().unwrap();
     assert!(format!("{error:#}").contains("comparison archive changed"));
+    assert!(reversed.swapped().is_err());
     fs::write(dir.join(archive), &original_bundle).unwrap();
     let markdown = combine(&[archive, "--format", "markdown"]);
     assert!(markdown.status.success(), "{markdown:?}");
@@ -2194,6 +2451,11 @@ fn a_watch_comparison_archive_reopens_and_extracts_both_original_watches() {
             &[file, "--side", side],
         )
     };
+    for (side, original) in [("before", &saved_after), ("after", &saved_before)] {
+        let extracted = extract(reversed_archive, side);
+        assert!(extracted.status.success(), "{extracted:?}");
+        assert_eq!(&extracted.stdout, original);
+    }
     for (side, original) in [("before", saved_before), ("after", saved_after)] {
         let extracted = extract(archive, side);
         assert!(extracted.status.success(), "{extracted:?}");

@@ -1139,8 +1139,18 @@ try {
         ($labels -contains 'SSH group Health watch comparison') -and
             ($labels -contains "Matching baseline SHA-256 $dot Matching limits") -and
             ($labels -contains 'Showing 1 of 1 hosts') -and
-            ($labels -contains "Before $dot 0 passed $dot 0 exceeded $dot 0 inconclusive $dot 0 absent") -and
+            ($labels -contains "Before $dot No recorded rounds") -and
             (@($labels -like "*First breach in round 2*").Count -eq 1)
+    }
+    $evidenceFilter = 'Filter watch host evidence'
+    Select-NativeComboItem $evidenceFilter 'Gaps in After' -Close
+    $null = Wait-Until 'a passing round followed by a breach supplies both After verdicts' {
+        Find-Element 'Showing 0 of 1 hosts' $text
+    }
+    Select-NativeComboItem $evidenceFilter 'Gaps in Before' -Close
+    $null = Wait-Until 'a watch with zero recorded rounds is a gap for the visible host' {
+        (Find-Element 'Showing 1 of 1 hosts' $text) -and
+            (Find-Element "Before $dot No recorded rounds" $text)
     }
     Click 'Inspect Before watch'
     $null = Wait-Until 'inspect the canceled Before watch' {
@@ -1165,8 +1175,20 @@ try {
             (@($labels -like "Repeat gate $dot Inconclusive*Baseline changed*").Count -eq 1) -and
             (@($labels -like "Before $dot *Finished*ssh-group-health-watch.json").Count -eq 1)
     }
-    Set-WatchComparisonOption 'Hosts with breaches only' $true
-    $null = Wait-Until 'the breach filter keeps the affected host' {
+    Select-NativeComboItem $evidenceFilter 'Gaps in Before' -Close
+    $null = Wait-Until 'the gap filter finds the hosts missing from the recorded Before rounds' {
+        (Find-Element 'Showing 2 of 3 hosts' $text) -and
+            (Find-Element "Compare watch history for Fleet West $dot $($cliWest.endpoint)" $button) -and
+            (Find-Element "Compare watch history for Fleet East $dot $($cliEast.endpoint)" $button) -and
+            !(Find-Element "Compare watch history for Fleet South $dot $southEndpoint" $button)
+    }
+    Select-NativeComboItem $evidenceFilter 'Gaps in After' -Close
+    $null = Wait-Until 'the After gap filter finds the host with an inconclusive verdict' {
+        (Find-Element 'Showing 1 of 3 hosts' $text) -and
+            (Find-Element "Compare watch history for Fleet East $dot $($cliEast.endpoint)" $button)
+    }
+    Select-NativeComboItem $evidenceFilter 'Breaches in both watches' -Close
+    $null = Wait-Until 'the breach filter keeps the host with a breach in each watch' {
         (Find-Element 'Showing 1 of 3 hosts' $text) -and
             (Find-Element "Fleet South $dot $southEndpoint" $text)
     }
@@ -1193,7 +1215,7 @@ try {
     }
     Click 'Back to watch comparison'
     $comparisonArchive = Join-Path $State 'ssh-group-health-watch-comparison.json'
-    Click "Save watch comparison$ellipsis"
+    Invoke-NativeMenuAction 'Export watch comparison' "Save watch comparison$ellipsis"
     $dialog = Wait-OwnedDialog 'Save SSH group Health watch comparison'
     $null = Wait-Until 'save the self-contained watch comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
     Wait-HealthSave 'SSH group Health watch comparison archive' $comparisonArchive
@@ -1243,21 +1265,57 @@ try {
     Click 'Back to watch comparison'
     $null = Wait-Until 'Back restores the peak display' { Find-Element $westPeak $button }
     Set-WatchComparisonOption 'Show peak increases' $false
-    Set-WatchComparisonOption 'Hosts with breaches only' $true
+    Select-NativeComboItem $evidenceFilter 'Any observed breach' -Close
     Click "Inspect After breach in round 1 for Fleet South $dot $southEndpoint" -Scroll
     $null = Wait-Until 'inspect the archived original after both watch files move' {
         (Find-Element "After watch $dot full-roster-watch.json" $text) -and
             (Find-Element "Policy result $dot Exceeded" $text)
     }
     Click 'Back to watch comparison'
+    Select-NativeComboItem $evidenceFilter 'Gaps in Before' -Close
+    Select-NativeComboItem 'Sort watch comparison hosts' 'Most After gaps' -Close
+    $hostSearch = Wait-Until 'the archived comparison host search is available' {
+        Find-Element 'Find watch comparison hosts' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    $hostSearch.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Fleet')
+    $null = Wait-Until 'the archive shows the two hosts with gaps in Before' {
+        (Find-Element 'Showing 2 of 3 hosts' $text) -and
+            (Find-Element "Compare watch history for Fleet East $dot $($cliEast.endpoint)" $button) -and
+            (Find-Element "Compare watch history for Fleet West $dot $($cliWest.endpoint)" $button)
+    }
+    $shownMarkdown = Join-Path $State 'ssh-group-health-watch-shown-hosts.md'
+    Invoke-NativeMenuAction 'Export watch comparison' "Export shown hosts as Markdown$ellipsis"
+    $dialog = Wait-OwnedDialog 'Export shown SSH group Health watch hosts as Markdown'
+    $null = Wait-Until 'export the archived shortlist' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-HealthSave 'Shown SSH group Health watch hosts Markdown' $shownMarkdown
+    $shownText = [IO.File]::ReadAllText($shownMarkdown)
+    $shownHeadings = @($shownText -split '\r?\n' | Where-Object { $_ -like '## *' })
+    if ($shownHeadings.Count -ne 2 -or $shownHeadings[0] -notlike "*Fleet East $dot $($cliEast.endpoint)*" -or
+        $shownHeadings[1] -notlike "*Fleet West $dot $($cliWest.endpoint)*" -or
+        !$shownText.Contains("Shown hosts $dot 2 of 3") -or
+        !$shownText.Contains("Host evidence $dot Gaps in Before") -or
+        !$shownText.Contains("Host order $dot Most After gaps") -or
+        !$shownText.Contains("Host search $dot Fleet") -or
+        !$shownText.Contains("Before source $dot ssh-group-health-watch.json") -or
+        !$shownText.Contains("After source $dot full-roster-watch.json") -or
+        !$shownText.Contains("Repeat gate scope $dot Full comparison")) {
+        throw "The shown-host report lost the selected row or its scope and provenance:`n$shownText"
+    }
+    $cliShownMarkdown = Join-Path $State 'cli-watch-shown-hosts.md'
+    $null = & $Cli compare-ssh-group-health-watches $comparisonArchive --host-query 'Fleet' `
+        --host-evidence before-gap --sort after-gaps --format markdown --output-file $cliShownMarkdown
+    if ($LASTEXITCODE -ne 0 -or [IO.File]::ReadAllText($cliShownMarkdown) -cne $shownText) {
+        throw 'The CLI and Windows shown-host exports differ for the same saved comparison and filters'
+    }
     $comparisonMarkdown = Join-Path $State 'ssh-group-health-watch-comparison.md'
-    Click "Export comparison as Markdown$ellipsis"
+    Invoke-NativeMenuAction 'Export watch comparison' "Export full comparison as Markdown$ellipsis"
     $dialog = Wait-OwnedDialog 'Export SSH group Health watch comparison as Markdown'
     $null = Wait-Until 'export Markdown from the archived pair' { [FixtureDialog]::ClickButton($dialog, 1) }
     Wait-HealthSave 'SSH group Health watch comparison Markdown' $comparisonMarkdown
     $markdownText = [IO.File]::ReadAllText($comparisonMarkdown)
     if (!$markdownText.Contains('First breach in round 2') -or !$markdownText.Contains('Different baselines') -or
-        !$markdownText.Contains("After peak $dot 1 min load")) {
+        !$markdownText.Contains("After peak $dot 1 min load") -or
+        @($markdownText -split '\r?\n' | Where-Object { $_ -like '## *' }).Count -ne 3) {
         throw 'Markdown from the archived pair did not retain the breach, peaks, and baseline provenance'
     }
 

@@ -20,8 +20,8 @@ mod watch;
 use watch::Watch;
 mod watch_pair;
 use watch_pair::{
-    Export as WatchExport, InspectAction as WatchInspect, PolicyAction as WatchPolicyChange,
-    Source as WatchSource, WatchPair,
+    ComparisonAction as WatchComparisonUpdate, Export as WatchExport, HostFilterAction,
+    InspectAction as WatchInspect, Source as WatchSource, WatchPair,
 };
 
 const REPORT_TITLE: &str = "Saved SSH group Health report";
@@ -97,7 +97,7 @@ pub enum Loaded {
     },
     WatchPair {
         source: WatchSource,
-        pair: WatchPair,
+        pair: Box<WatchPair>,
     },
 }
 
@@ -109,14 +109,13 @@ pub enum Action {
     WatchRound(Arc<()>, usize),
     WatchHostHistory(Arc<()>, watch::HistoryAction),
     WatchHostHistoryExport(Arc<()>),
-    WatchBreachesOnly(Arc<()>, bool),
-    WatchShowPeaks(Arc<()>, bool),
+    WatchHostFilter(Arc<()>, HostFilterAction),
     WatchSetupReview(Arc<()>, String),
     WatchSetupBack(Arc<()>),
     WatchSetupExport(Arc<()>),
     WatchRepeat(Arc<()>, watch::RepeatAction),
     WatchPolicy(Arc<()>, watch::PolicyAction),
-    WatchSharedPolicy(Arc<()>, WatchPolicyChange),
+    WatchComparisonUpdate(Arc<()>, WatchComparisonUpdate),
     WatchExport(Arc<()>, WatchExport),
     WatchInspect(WatchInspect),
 }
@@ -173,7 +172,7 @@ impl Input {
                 Ok(Loaded::Watch { path, watch })
             }
             Self::WatchPair(source) => {
-                let pair = WatchPair::new(source.open()?);
+                let pair = Box::new(WatchPair::new(source.open()?));
                 Ok(Loaded::WatchPair { source, pair })
             }
             Self::RepeatedWatch {
@@ -317,9 +316,11 @@ impl State {
                     watch.view(&path.to_string_lossy(), visit, !export_busy, ctx)
                 }
                 Loaded::WatchPair { source, pair } => {
-                    if let Some((inspection, go_back)) = pair.inspection_view(!export_busy, ctx) {
-                        body_key = "watch-inspection";
-                        back = Some(("Back to watch comparison", go_back));
+                    if let Some((inspection, label, go_back)) =
+                        pair.inspection_view(!export_busy, ctx)
+                    {
+                        body_key = label;
+                        back = Some((label, go_back));
                         inspection
                     } else {
                         if matches!(source, WatchSource::Documents(..)) {
@@ -539,25 +540,14 @@ impl TerminalApp {
                 }
                 return;
             }
-            Action::WatchBreachesOnly(expected, enabled) => {
+            Action::WatchHostFilter(expected, action) => {
                 if let Some(ViewState::GroupHealth(State::Ready {
                     visit,
                     loaded: Loaded::WatchPair { pair, .. },
                 })) = &mut self.health.saved
                     && Arc::ptr_eq(visit, &expected)
                 {
-                    pair.breaches_only(enabled);
-                }
-                return;
-            }
-            Action::WatchShowPeaks(expected, enabled) => {
-                if let Some(ViewState::GroupHealth(State::Ready {
-                    visit,
-                    loaded: Loaded::WatchPair { pair, .. },
-                })) = &mut self.health.saved
-                    && Arc::ptr_eq(visit, &expected)
-                {
-                    pair.show_peaks(enabled);
+                    pair.filter_hosts(action);
                 }
                 return;
             }
@@ -590,7 +580,7 @@ impl TerminalApp {
                 self.review_saved_watch_policy(&expected, action, ctx);
                 return;
             }
-            Action::WatchSharedPolicy(expected, action) => {
+            Action::WatchComparisonUpdate(expected, action) => {
                 let owner = self.keyboard.hwnd().map(|hwnd| hwnd.0 as usize);
                 let export_idle = self.export.pending.is_none();
                 if let Some(ViewState::GroupHealth(State::Ready {
@@ -599,7 +589,7 @@ impl TerminalApp {
                 })) = &mut self.health.saved
                     && Arc::ptr_eq(visit, &expected)
                 {
-                    pair.change_policy(action, visit, owner, export_idle, ctx);
+                    pair.update_comparison(action, visit, owner, export_idle, ctx);
                 }
                 return;
             }
@@ -609,9 +599,9 @@ impl TerminalApp {
                     loaded: Loaded::WatchPair { pair, .. },
                 })) = &self.health.saved
                     && Arc::ptr_eq(visit, &expected)
+                    && let Some(request) = pair.export_request(format)
                 {
-                    let comparison = pair.comparison();
-                    watch_pair::export(comparison, format, self, ctx);
+                    request.start(self, ctx);
                 }
                 return;
             }

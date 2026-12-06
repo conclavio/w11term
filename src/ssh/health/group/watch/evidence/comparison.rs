@@ -22,32 +22,69 @@ use std::{
 };
 
 mod archive;
+mod filter;
 mod gate;
 mod peaks;
 pub use archive::ArchiveSide;
 pub(in crate::ssh::health) use archive::{ARCHIVE_KIND, ARCHIVE_MAX_BYTES};
 use archive::{Originals, Source};
+pub use filter::{HostEvidenceFilter, HostSort};
 use gate::RecordedInputs;
 pub use gate::RepeatGate;
 pub use peaks::PeakLine;
 use peaks::Peaks;
 
-#[derive(Serialize)]
 pub struct Comparison {
-    kind: &'static str,
-    schema_version: u32,
     before: Scope,
     after: Scope,
     baseline_match: bool,
     limits_match: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
     shared_policy: Option<NamedPolicy>,
     repeat_gate: RepeatGate,
     hosts: Vec<Host>,
-    #[serde(skip)]
     labels: [String; 2],
-    #[serde(skip)]
     originals: Originals,
+}
+
+#[derive(Serialize)]
+struct JsonComparison<'a, Hosts> {
+    kind: &'static str,
+    schema_version: u32,
+    before: &'a Scope,
+    after: &'a Scope,
+    baseline_match: bool,
+    limits_match: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shared_policy: Option<&'a NamedPolicy>,
+    repeat_gate: &'a RepeatGate,
+    hosts: Hosts,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_selection: Option<JsonHostSelection<'a>>,
+}
+
+#[derive(Serialize)]
+struct JsonHostSelection<'a> {
+    query: &'a str,
+    evidence: &'static str,
+    sort: &'static str,
+    shown_hosts: usize,
+    total_hosts: usize,
+    before_source: &'a str,
+    after_source: &'a str,
+    repeat_gate_scope: &'static str,
+}
+
+pub struct HostSelection<'a> {
+    pub indices: &'a [usize],
+    pub query: &'a str,
+    pub evidence: HostEvidenceFilter,
+    pub sort: HostSort,
+}
+
+impl Serialize for Comparison {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.json_report(self.hosts(), None).serialize(serializer)
+    }
 }
 
 #[derive(Serialize)]
@@ -184,8 +221,6 @@ impl Comparison {
             })
             .collect();
         Ok(Self {
-            kind: "w11term-ssh-group-health-watch-comparison",
-            schema_version: 1,
             before,
             after,
             baseline_match,
@@ -216,7 +251,11 @@ impl Comparison {
 
     pub fn can_save_archive(&self) -> bool {
         match &self.originals {
-            Originals::Archive { shared_policy, .. } => *shared_policy != self.shared_policy,
+            Originals::Archive {
+                shared_policy,
+                swapped,
+                ..
+            } => *swapped || *shared_policy != self.shared_policy,
             Originals::Pair(_) | Originals::Documents(_) => true,
         }
     }
@@ -307,14 +346,112 @@ impl Comparison {
     }
 
     pub fn write_json(&self, output: impl Write) -> io::Result<()> {
-        let mut output = BufWriter::new(output);
-        serde_json::to_writer_pretty(&mut output, self)?;
-        writeln!(output)?;
-        output.flush()
+        write_json(output, self)
+    }
+
+    pub fn write_shown_hosts_json(
+        &self,
+        output: impl Write,
+        selection: HostSelection<'_>,
+    ) -> io::Result<()> {
+        let hosts = self.selected_hosts(selection.indices)?;
+        let [before_source, after_source] = self.source_labels();
+        let selection = JsonHostSelection {
+            query: selection.query.trim(),
+            evidence: selection.evidence.as_str(),
+            sort: selection.sort.as_str(),
+            shown_hosts: hosts.len(),
+            total_hosts: self.hosts.len(),
+            before_source,
+            after_source,
+            repeat_gate_scope: "full_comparison",
+        };
+        write_json(output, &self.json_report(hosts, Some(selection)))
+    }
+
+    fn json_report<'a, Hosts>(
+        &'a self,
+        hosts: Hosts,
+        host_selection: Option<JsonHostSelection<'a>>,
+    ) -> JsonComparison<'a, Hosts> {
+        JsonComparison {
+            kind: "w11term-ssh-group-health-watch-comparison",
+            schema_version: 1,
+            before: &self.before,
+            after: &self.after,
+            baseline_match: self.baseline_match,
+            limits_match: self.limits_match,
+            shared_policy: self.shared_policy.as_ref(),
+            repeat_gate: &self.repeat_gate,
+            hosts,
+            host_selection,
+        }
     }
 
     pub fn write_markdown(&self, mut output: impl Write) -> io::Result<()> {
         writeln!(output, "# SSH group Health watch comparison\n")?;
+        self.write_markdown_summary(&mut output)?;
+        if self.hosts.is_empty() {
+            writeln!(output, "\nNo completed host checks.")?;
+        }
+        for host in &self.hosts {
+            host.write_markdown(&mut output)?;
+        }
+        Ok(())
+    }
+
+    pub fn write_shown_hosts_markdown(
+        &self,
+        mut output: impl Write,
+        selection: HostSelection<'_>,
+    ) -> io::Result<()> {
+        let hosts = self.selected_hosts(selection.indices)?;
+        writeln!(
+            output,
+            "# SSH group Health watch comparison · Shown hosts\n"
+        )?;
+        let scope = format!("Shown hosts · {} of {}", hosts.len(), self.hosts.len());
+        writeln!(output, "- {}", markdown_literal(&scope))?;
+        let evidence = format!("Host evidence · {}", selection.evidence.label());
+        writeln!(output, "- {}", markdown_literal(&evidence))?;
+        let order = format!("Host order · {}", selection.sort.label());
+        writeln!(output, "- {}", markdown_literal(&order))?;
+        let query = selection.query.trim();
+        if !query.is_empty() {
+            let search = format!("Host search · {}", safe_text(query));
+            writeln!(output, "- {}", markdown_literal(&search))?;
+        }
+        for (label, source) in ["Before", "After"].into_iter().zip(self.source_labels()) {
+            let provenance = format!("{label} source · {}", safe_text(source));
+            writeln!(output, "- {}", markdown_literal(&provenance))?;
+        }
+        writeln!(output, "- Repeat gate scope · Full comparison")?;
+        self.write_markdown_summary(&mut output)?;
+
+        if hosts.is_empty() {
+            writeln!(output, "\nNo hosts match the selected filters.")?;
+        }
+        for host in hosts {
+            host.write_markdown(&mut output)?;
+        }
+        Ok(())
+    }
+
+    fn selected_hosts(&self, shown: &[usize]) -> io::Result<Vec<&Host>> {
+        shown
+            .iter()
+            .map(|&index| {
+                self.hosts.get(index).ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Invalid host selection for the watch comparison",
+                    )
+                })
+            })
+            .collect()
+    }
+
+    fn write_markdown_summary(&self, output: &mut impl Write) -> io::Result<()> {
         for caption in self
             .captions()
             .into_iter()
@@ -324,27 +461,19 @@ impl Comparison {
         {
             writeln!(output, "- {}", markdown_literal(&caption))?;
         }
-        if self.hosts.is_empty() {
-            writeln!(output, "\nNo completed host checks.")?;
-        }
-        for host in &self.hosts {
-            writeln!(output, "\n## {}\n", markdown_literal(&host.title()))?;
-            for caption in host.captions() {
-                writeln!(output, "- {}", markdown_literal(&caption))?;
-            }
-            for side in [ArchiveSide::Before, ArchiveSide::After] {
-                for peak in host.peak_lines(side) {
-                    let detail = format!("{} peak · {}", side.label(), peak.text);
-                    writeln!(output, "- {}", markdown_literal(&detail))?;
-                }
-            }
-        }
         Ok(())
     }
 
     fn sides(&self) -> [(&'static str, &Scope); 2] {
         [("Before", &self.before), ("After", &self.after)]
     }
+}
+
+fn write_json(output: impl Write, report: &impl Serialize) -> io::Result<()> {
+    let mut output = BufWriter::new(output);
+    serde_json::to_writer_pretty(&mut output, report)?;
+    writeln!(output)?;
+    output.flush()
 }
 
 fn collect(
@@ -405,6 +534,20 @@ fn collect(
 }
 
 impl Host {
+    fn write_markdown(&self, output: &mut impl Write) -> io::Result<()> {
+        writeln!(output, "\n## {}\n", markdown_literal(&self.title()))?;
+        for caption in self.captions() {
+            writeln!(output, "- {}", markdown_literal(&caption))?;
+        }
+        for side in [ArchiveSide::Before, ArchiveSide::After] {
+            for peak in self.peak_lines(side) {
+                let detail = format!("{} peak · {}", side.label(), peak.text);
+                writeln!(output, "- {}", markdown_literal(&detail))?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn title(&self) -> String {
         format!("{} · {}", safe_text(&self.name), safe_text(&self.endpoint))
     }
@@ -413,7 +556,7 @@ impl Host {
         &self.endpoint
     }
 
-    pub(super) fn name(&self) -> &str {
+    pub fn name(&self) -> &str {
         &self.name
     }
 
@@ -432,14 +575,20 @@ impl Host {
         })
     }
 
+    pub fn has_outcome_gap(&self, side: ArchiveSide) -> bool {
+        side.pick([&self.before, &self.after]).has_outcome_gap()
+    }
+
     pub fn peak_lines(&self, side: ArchiveSide) -> impl Iterator<Item = PeakLine> + '_ {
         let results = side.pick([&self.before, &self.after]);
-        let rounds = results.passed + results.exceeded + results.inconclusive + results.absent;
-        results.peaks.lines(rounds)
+        results.peaks.lines(results.recorded_rounds())
     }
 
     pub fn captions(&self) -> [String; 2] {
         [("Before", &self.before), ("After", &self.after)].map(|(label, coverage)| {
+            if coverage.recorded_rounds() == 0 {
+                return format!("{label} · No recorded rounds");
+            }
             let breach = coverage
                 .first_breach
                 .as_ref()
@@ -460,6 +609,14 @@ impl Host {
 }
 
 impl Coverage {
+    fn recorded_rounds(&self) -> usize {
+        self.passed + self.exceeded + self.inconclusive + self.absent
+    }
+
+    fn has_outcome_gap(&self) -> bool {
+        self.inconclusive > 0 || self.absent > 0 || self.recorded_rounds() == 0
+    }
+
     fn record(
         &mut self,
         location: HostRound,
@@ -486,5 +643,26 @@ impl Coverage {
     fn finish(&mut self, rounds: usize, limits: Limits) {
         self.absent = rounds - self.passed - self.exceeded - self.inconclusive;
         self.peaks.note_limits(limits);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Coverage;
+
+    #[test]
+    fn outcome_gaps_distinguish_missing_results_from_decisive_breaches() {
+        let coverage = |passed, exceeded, inconclusive, absent| Coverage {
+            passed,
+            exceeded,
+            inconclusive,
+            absent,
+            ..Coverage::default()
+        };
+        assert!(coverage(0, 0, 0, 0).has_outcome_gap());
+        assert!(coverage(1, 0, 0, 1).has_outcome_gap());
+        assert!(coverage(1, 1, 1, 0).has_outcome_gap());
+        assert!(!coverage(0, 1, 0, 0).has_outcome_gap());
+        assert!(!coverage(1, 1, 0, 0).has_outcome_gap());
     }
 }

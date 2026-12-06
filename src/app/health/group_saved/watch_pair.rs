@@ -1,14 +1,17 @@
 use super::{Action as GroupAction, WatchComparison, *};
-use std::io;
 use w11term::ssh::health::group::watch::evidence::HostHistoryComparison;
-use w11term::ssh::health::group::watch::evidence::comparison::ArchiveSide;
+use w11term::ssh::health::group::watch::evidence::comparison::{
+    ArchiveSide, HostEvidenceFilter, HostSort,
+};
 
+mod export;
 mod history;
 mod inspect;
 mod policy;
+pub use export::Export;
 pub use inspect::Action as InspectAction;
 use inspect::Inspection;
-pub use policy::Action as PolicyAction;
+pub use policy::Action as ComparisonAction;
 
 pub enum Source {
     Pair([PathBuf; 2]),
@@ -28,16 +31,20 @@ impl Source {
     }
 }
 
-#[derive(Clone, Copy)]
-pub enum Export {
-    Archive,
-    Markdown,
+pub enum HostFilterAction {
+    Search(String),
+    Evidence(HostEvidenceFilter),
+    Sort(HostSort),
+    ShowPeaks(bool),
 }
 
 pub struct WatchPair {
     comparison: Arc<WatchComparison>,
     rows: Arc<[usize]>,
-    breaches_only: bool,
+    rows_revision: u64,
+    host_query: String,
+    evidence_filter: HostEvidenceFilter,
+    host_sort: HostSort,
     show_peaks: bool,
     inspection: Inspection,
     policy: policy::State,
@@ -49,33 +56,39 @@ impl WatchPair {
         Self {
             comparison: Arc::new(comparison),
             rows,
-            breaches_only: false,
+            rows_revision: 0,
+            host_query: String::new(),
+            evidence_filter: HostEvidenceFilter::default(),
+            host_sort: HostSort::default(),
             show_peaks: false,
             inspection: Inspection::default(),
             policy: policy::State::default(),
         }
     }
 
-    pub(super) fn breaches_only(&mut self, enabled: bool) {
-        if enabled == self.breaches_only {
-            return;
+    pub(super) fn filter_hosts(&mut self, action: HostFilterAction) {
+        match action {
+            HostFilterAction::Search(query) if query != self.host_query => self.host_query = query,
+            HostFilterAction::Evidence(filter) if filter != self.evidence_filter => {
+                self.evidence_filter = filter;
+            }
+            HostFilterAction::Sort(sort) if sort != self.host_sort => self.host_sort = sort,
+            HostFilterAction::ShowPeaks(enabled) if enabled != self.show_peaks => {
+                self.show_peaks = enabled;
+                self.rows_revision = self.rows_revision.wrapping_add(1);
+                return;
+            }
+            _ => return,
         }
-        self.breaches_only = enabled;
         self.refresh_rows();
     }
 
     fn refresh_rows(&mut self) {
         self.rows = self
             .active_comparison()
-            .hosts()
-            .iter()
-            .enumerate()
-            .filter_map(|(index, host)| (!self.breaches_only || host.breached()).then_some(index))
-            .collect();
-    }
-
-    pub(super) fn show_peaks(&mut self, enabled: bool) {
-        self.show_peaks = enabled;
+            .selected_host_indices(&self.host_query, self.evidence_filter, self.host_sort)
+            .into();
+        self.rows_revision = self.rows_revision.wrapping_add(1);
     }
 
     pub(super) fn comparison(&self) -> Arc<WatchComparison> {
@@ -107,16 +120,21 @@ impl WatchPair {
         export_idle: bool,
         ctx: &ComponentContext<TerminalApp>,
     ) -> Option<Arc<()>> {
-        if let InspectAction::Open(_, request) = &action
-            && (self.policy.waiting.is_some()
-                || match request {
-                    inspect::Request::Watch(side, inspect::Target::Repeat) => {
-                        !export_idle || !self.active_comparison().has_embedded_baseline(*side)
+        let unavailable = match &action {
+            InspectAction::Open(_, request) => {
+                self.policy.waiting.is_some()
+                    || match request {
+                        inspect::Request::Watch(side, inspect::Target::Repeat) => {
+                            !export_idle || !self.active_comparison().has_embedded_baseline(*side)
+                        }
+                        inspect::Request::HostHistory(_) => !export_idle,
+                        _ => false,
                     }
-                    inspect::Request::HostHistory(_) => !export_idle,
-                    _ => false,
-                })
-        {
+            }
+            InspectAction::InspectHistoryRound(..) => !export_idle || self.policy.waiting.is_some(),
+            _ => false,
+        };
+        if unavailable {
             return None;
         }
         let comparison = self.comparison();
@@ -127,7 +145,7 @@ impl WatchPair {
         &self,
         export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
-    ) -> Option<(View, Callback<()>)> {
+    ) -> Option<(View, &'static str, Callback<()>)> {
         self.inspection
             .view(self.active_comparison(), export_idle, ctx)
     }
@@ -138,8 +156,6 @@ impl WatchPair {
         export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        let archive = visit.clone();
-        let markdown = visit.clone();
         let export_idle = export_idle && self.policy.waiting.is_none();
         StackPanel::new()
             .orientation(Orientation::Horizontal)
@@ -150,31 +166,12 @@ impl WatchPair {
                     self.active_comparison().shared_policy().is_some(),
                     ctx,
                 ),
-                super::super::saved::comparison_button(
-                    "Export comparison as Markdown…",
-                    "\u{e72d}",
+                export::button(
+                    visit,
                     export_idle,
-                    ctx.callback(move |_| {
-                        Message::Health(super::super::Action::GroupSaved(GroupAction::WatchExport(
-                            markdown.clone(),
-                            Export::Markdown,
-                        )))
-                    }),
+                    self.active_comparison().can_save_archive(),
+                    ctx,
                 ),
-                if self.active_comparison().can_save_archive() {
-                    super::super::saved::comparison_button(
-                        "Save watch comparison…",
-                        "\u{e74e}",
-                        export_idle,
-                        ctx.callback(move |_| {
-                            Message::Health(super::super::Action::GroupSaved(
-                                GroupAction::WatchExport(archive.clone(), Export::Archive),
-                            ))
-                        }),
-                    )
-                } else {
-                    View::empty()
-                },
             ))
     }
 
@@ -204,9 +201,7 @@ impl WatchPair {
         let [before_button, after_button] =
             sides.map(|side| inspect::button(side, None, visit, enabled, &sender));
         let repeat = inspect::repeat_menu(&comparison, visit, enabled && export_idle, &sender);
-        let visit = visit.clone();
         let inspect_visit = visit.clone();
-        let peaks_visit = visit.clone();
         let show_peaks = self.show_peaks;
         let rows = Arc::clone(&self.rows);
         let keys = Arc::clone(&self.rows);
@@ -223,41 +218,9 @@ impl WatchPair {
             StackPanel::new().spacing(4.0).keyed_children(policy),
             self.policy.status(),
             caption(&comparison.repeat_gate().caption()),
-            Grid::new()
-                .columns([GridLength::Star(1.0), GridLength::Star(1.0)])
-                .column_spacing(8.0)
-                .children((
-                    CheckBox::new()
-                        .horizontal_alignment(HorizontalAlignment::Left)
-                        .automation_name("Hosts with breaches only")
-                        .is_checked(self.breaches_only)
-                        .on_is_checked_changed(ctx.callback(move |enabled| {
-                            Message::Health(super::super::Action::GroupSaved(
-                                GroupAction::WatchBreachesOnly(visit.clone(), enabled),
-                            ))
-                        }))
-                        .content(caption("Hosts with breaches only")),
-                    CheckBox::new()
-                        .grid_column(1)
-                        .horizontal_alignment(HorizontalAlignment::Left)
-                        .automation_name("Show peak increases")
-                        .is_checked(show_peaks)
-                        .on_is_checked_changed(ctx.callback(move |enabled| {
-                            Message::Health(super::super::Action::GroupSaved(
-                                GroupAction::WatchShowPeaks(peaks_visit.clone(), enabled),
-                            ))
-                        }))
-                        .content(caption("Show peak increases")),
-                )),
-            caption(&format!(
-                "Showing {} of {} hosts",
-                self.rows.len(),
-                comparison.hosts().len()
-            )),
+            self.host_filters(visit, ctx),
             ItemsRepeater::new().virtual_source(VirtualSource::new(
-                (self.policy.revision << 2)
-                    | u64::from(self.breaches_only)
-                    | (u64::from(show_peaks) << 1),
+                self.rows_revision,
                 rows.len(),
                 move |index| keys[index],
                 move |index| {
@@ -334,27 +297,94 @@ impl WatchPair {
             )),
         ))
     }
-}
 
-pub(super) fn export(
-    comparison: Arc<WatchComparison>,
-    format: Export,
-    app: &mut TerminalApp,
-    ctx: &ComponentContext<TerminalApp>,
-) {
-    let subject = match format {
-        Export::Archive if comparison.can_save_archive() => {
-            text_export::Subject::SshGroupHealthWatchComparisonArchive
-        }
-        Export::Archive => return,
-        Export::Markdown => text_export::Subject::SshGroupHealthWatchComparisonMarkdown,
-    };
-    app.begin_text_export(
-        subject,
-        move |file| match format {
-            Export::Archive => comparison.write_archive(file).map_err(io::Error::other),
-            Export::Markdown => comparison.write_markdown(file),
-        },
-        ctx,
-    );
+    fn host_filters(&self, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
+        let visit = visit.clone();
+        let filter = move |action| {
+            Message::Health(super::super::Action::GroupSaved(
+                GroupAction::WatchHostFilter(visit.clone(), action),
+            ))
+        };
+        let search = filter.clone();
+        let sort = filter.clone();
+        let evidence = filter.clone();
+        let total = self.active_comparison().hosts().len();
+        StackPanel::new().spacing(6.0).children((
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(8.0)
+                .children((
+                    TextBox::new()
+                        .vertical_alignment(VerticalAlignment::Bottom)
+                        .automation_name("Find watch comparison hosts")
+                        .placeholder_text("Search by host name or SSH address")
+                        .text(&self.host_query)
+                        .on_text_changed(
+                            ctx.callback(move |query| search(HostFilterAction::Search(query))),
+                        ),
+                    StackPanel::new().grid_column(1).spacing(4.0).children((
+                        caption("Host order"),
+                        ComboBox::new()
+                            .automation_name("Sort watch comparison hosts")
+                            .items_source(HostSort::OPTIONS.map(HostSort::label))
+                            .selected_index(
+                                HostSort::OPTIONS
+                                    .iter()
+                                    .position(|option| *option == self.host_sort),
+                            )
+                            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                                index
+                                    .and_then(|index| HostSort::OPTIONS.get(index))
+                                    .map_or(Message::ControlIdle, |order| {
+                                        sort(HostFilterAction::Sort(*order))
+                                    })
+                            })),
+                    )),
+                )),
+            Grid::new()
+                .columns([GridLength::Star(1.0), GridLength::Star(1.0)])
+                .column_spacing(8.0)
+                .children((
+                    StackPanel::new().spacing(4.0).children((
+                        caption("Host evidence"),
+                        ComboBox::new()
+                            .horizontal_alignment(HorizontalAlignment::Left)
+                            .automation_name("Filter watch host evidence")
+                            .items_source(
+                                HostEvidenceFilter::OPTIONS.map(HostEvidenceFilter::label),
+                            )
+                            .selected_index(
+                                HostEvidenceFilter::OPTIONS
+                                    .iter()
+                                    .position(|filter| *filter == self.evidence_filter),
+                            )
+                            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                                index
+                                    .and_then(|index| HostEvidenceFilter::OPTIONS.get(index))
+                                    .map_or(Message::ControlIdle, |filter| {
+                                        evidence(HostFilterAction::Evidence(*filter))
+                                    })
+                            })),
+                    )),
+                    CheckBox::new()
+                        .grid_column(1)
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .vertical_alignment(VerticalAlignment::Bottom)
+                        .automation_name("Show peak increases")
+                        .is_checked(self.show_peaks)
+                        .on_is_checked_changed(
+                            ctx.callback(move |enabled| {
+                                filter(HostFilterAction::ShowPeaks(enabled))
+                            }),
+                        )
+                        .content(caption("Show peak increases")),
+                )),
+            caption(&format!("Showing {} of {total} hosts", self.rows.len())),
+            if self.rows.is_empty() && total > 0 {
+                caption("No hosts match these filters").into()
+            } else {
+                View::empty()
+            },
+        ))
+    }
 }

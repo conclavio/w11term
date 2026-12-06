@@ -29,9 +29,9 @@ function Get-ContainerLogDocument {
     $id = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'ssh-inventory-log')
     $element = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
-    $pattern = $null
-    if ($element -and $element.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$pattern)) {
-        @{ Element = $element; Text = $pattern.DocumentRange.GetText(-1) }
+    $text = Read-NativeDocumentText $element
+    if ($null -ne $text) {
+        @{ Element = $element; Text = $text }
     }
 }
 

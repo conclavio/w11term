@@ -2688,7 +2688,19 @@ w11term-cli compare-ssh-group-health-watches .\comparison.json --require-passing
 
 Pass `--policy PATH` or inline Health limits to recheck both sides under the same policy. The comparison shows the recorded verdicts alongside the rechecked verdicts. Host counts, peaks, and the repeat gate use the shared policy. The gate still requires a matching baseline, SSH roster, schedule, and round timeout, and it still treats missing rounds as missing evidence. An archive restores its saved shared policy when opened. Pass different limits to override it, or use `--recorded-policies` to compare the original verdicts. Either choice can be saved as a new archive.
 
-In Windows Diagnostics, use **Choose shared policy…** in the watch comparison toolbar to open a saved Health policy. Breach and peak links open the matching round and host under that policy. **Use recorded policies** restores the original comparison. Markdown export includes the active policy and its verdicts.
+In Windows Diagnostics, use **Choose shared policy…** in the watch comparison toolbar to open a saved Health policy. Breach and peak links open the matching round and host under that policy. **Use recorded policies** restores each watch's saved verdicts. Markdown export includes the active policy and its verdicts.
+
+Choose **Swap Before and After watches** to exchange the sides and recalculate the repeat gate in that order. The view keeps the current search, evidence filter, and shared policy. Round links and exports follow the new order, and a swapped archive can be saved as a new comparison. Use `--swap` on the CLI with two watch files or a comparison archive.
+
+Use **Host evidence** to find hosts with breaches in After only, Before only, or both watches. **No observed breach** can also include hosts with missing or inconclusive results. **Gaps in Before**, **Gaps in After**, and **Gaps in either watch** find hosts with inconclusive outcomes, missing host entries in recorded rounds, or a watch with zero recorded rounds. The watch summary shows how many planned rounds completed. Each filter uses the active policy and combines with host search. The repeat gate covers the full comparison.
+
+Use **Host order** to sort the shown hosts by SSH address, host name, most After breaches, or most After gaps. The last two orders rank counts across recorded After rounds. Equal values follow SSH address order. The selected order applies to the shown-host report and uses the current After watch after a swap.
+
+In the CLI, use `--host-query TEXT` for case-insensitive words in the host name or SSH address and `--host-evidence FILTER` for the same evidence choices. Values are `all`, `any-breach`, `after-only`, `before-only`, `both-breached`, `no-breach`, `either-gap`, `after-gap`, and `before-gap`. Use `--sort ssh-address|host-name|after-breaches|after-gaps` for the same ordering options. Choose comparison JSON or Markdown for these options. JSON reports with a host filter or sort add `host_selection` with the query, evidence filter, sort order, shown and total host counts, source names, and repeat gate scope. Markdown uses the same format as **Export shown hosts as Markdown…**. `--require-passing-repeat` evaluates the full comparison regardless of the shown host count.
+
+```powershell
+w11term-cli compare-ssh-group-health-watches .\comparison.json --host-evidence after-gap --sort after-gaps --format markdown
+```
 
 Use **Repeat watch** in the comparison and choose **Repeat Before watch…** or **Repeat After watch…**. The selected watch needs an embedded baseline. The review shows the policy, schedule, and matching SSH hosts before you start in an open group or choose profiles for a new group. A shared policy active in the comparison applies to the repeat and to the next **Compare with original…**. With recorded policies selected, the repeat uses the chosen watch's recorded policy. In either case the next comparison keeps that watch as its original evidence.
 
@@ -2706,7 +2718,9 @@ Choose **Save host comparison as JSON…** to export both watch histories for th
 w11term-cli compare-ssh-group-health-watches .\comparison.json --host ops@web:22 --output-file .\host-comparison.json
 ```
 
-Choose **Save watch comparison…** to keep both original watches and any active shared policy in one archive. Saving checks that the source still matches the comparison you opened. After saving, **Open saved diagnostic…** reopens the archive independently of the original files. Choose another shared policy or **Use recorded policies** to save a new copy with that choice. **Export comparison as Markdown…** is available for both the original pair and the reopened archive. Archives with a shared policy use format version 2 and require a build that supports it.
+Use **Export watch comparison** on a pair of watches or a reopened archive. **Export full comparison as Markdown…** includes all hosts. **Export shown hosts as Markdown…** includes the filtered host rows, source labels, active policy, search and evidence filter, and the number of shown hosts. The Markdown identifies the repeat gate as a result for the full comparison.
+
+Choose **Save watch comparison…** in the same menu to keep both original watches and any active shared policy in one archive. Saving checks that the source still matches the comparison you opened. After saving, **Open saved diagnostic…** reopens the archive independently of the original files. Choose another shared policy or **Use recorded policies** to save a new copy with that choice. Archives with a shared policy use format version 2 and require a build that supports it.
 
 ```powershell
 w11term-cli compare-ssh-group-health-watches .\before-watch.json .\after-watch.json --format archive --output-file .\watch-comparison.json

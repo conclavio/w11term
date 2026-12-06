@@ -36,6 +36,8 @@ pub struct ComparedRound {
     round: usize,
     completed_at: String,
     pub host: Option<SavedHostReview>,
+    #[serde(skip)]
+    pub host_index: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     recorded_outcome: Option<Outcome>,
 }
@@ -113,6 +115,7 @@ impl ComparedHostHistory {
                     round: round.round,
                     completed_at: round.completed_at.to_owned(),
                     host,
+                    host_index: round.host_index,
                     recorded_outcome,
                 }
             })
@@ -127,6 +130,10 @@ impl ComparedHostHistory {
 }
 
 impl ComparedRound {
+    pub fn number(&self) -> usize {
+        self.round
+    }
+
     pub fn completed_at(&self) -> &str {
         &self.completed_at
     }
