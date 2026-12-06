@@ -2429,6 +2429,8 @@ Select **JSON report** when exporting all changes or current results from the lo
 
 Each entry in `rows` contains `category`, `message`, numeric `before_count` and `after_count`, and a signed numeric `delta` equal to After minus Before. `before_line` and `after_line` are the first original line numbers, or `null` where the message is absent. Count-change category values are `new`, `missing`, and `frequency`. Time range endpoints use ISO 8601 timestamps with the viewing machine’s Windows offsets. **Export current results** includes every matching page in the displayed order.
 
+For journal comparisons captured from saved watch rounds, the Before and After metadata include a `watch_round` object with `watch_name`, `watch_sha256`, `round`, and `completed_at`. The completion uses the viewing machine’s Windows time zone. The SHA-256 covers the watch JSON after removing leading and trailing whitespace. For a paired watch archive, each side fingerprints its own embedded watch.
+
 Use `--category timing` on two ranged captures for messages whose first captured occurrence moved, including messages with the same count. `--sort change` sorts this category by the absolute timing shift. Timing rows have category `timing`; `first_entry_timing` gives `before_ms` and `after_ms` measured from the start of their respective windows, and signed `delta_ms` equal to After minus Before. Both first entries must have recognized timestamps inside their windows. The default report keeps count changes in `rows` and includes a separate `timing_rows` array for two ranged inputs. Count-change rows also include `first_entry_timing` when both paired timestamps are available.
 
 #### Save an SSH log comparison bundle
@@ -2443,6 +2445,21 @@ w11term --open-health-log-comparison comparison.w11log
 Use `--group-regex` to save a message grouping rule and `--swap` to reverse the inputs. You can also use an existing bundle as input. Its grouping is preserved by default, and `--clear-grouping` removes it from the new bundle. Apply category, filter, and sort options when reading the bundle with `compare-ssh-logs`. The bundle also works with `check-ssh-logs`.
 
 Run `w11term-cli unpack-ssh-logs comparison.w11log --output-dir recovered` to recover the two original files byte for byte. Choose a new directory inside an existing parent. w11term validates the bundle and both snapshot headers before publishing `before.txt` and `after.txt` together. The JSON result contains the directory `path`, `before` and `after` objects with each snapshot's original `name` and extracted `path`, and `grouping_regex` when present or `null` otherwise.
+
+Watch provenance is stored in each captured snapshot and follows it when the bundle is swapped or unpacked. Open snapshots containing watch provenance with a w11term build that supports this metadata.
+
+In a reopened comparison, choose **Open source watch…** on either capture. Select a saved watch or a paired watch comparison archive, including a copy that has moved or been renamed. w11term verifies the stored SHA-256, the round's completion time, and the captured SSH endpoint, then opens that round under its recorded policy with the captured host first. **Back to SSH log comparison** restores the comparison's displayed order and filters. This lookup uses local saved evidence.
+
+#### Verify the source watches from the CLI
+
+```powershell
+w11term-cli verify-ssh-watch-journals comparison.w11log --watch rollout-comparison.json
+w11term-cli verify-ssh-watch-journals before.txt after.txt --before-watch old-watch.json --after-watch new-watch.json --output-file verification.json
+```
+
+Use `--watch` for one saved watch or paired watch archive that supplies both rounds. Use `--before-watch` and `--after-watch` to supply evidence separately. The command runs offline and reads the snapshot headers in their saved order. For each side it checks the source watch SHA-256, the round completion, and whether the recorded round identifies the captured SSH endpoint uniquely.
+
+The versioned `w11term-ssh-watch-journal-verification` JSON report has an overall `verified` field and a `before` and `after` result with the snapshot name, SSH endpoint, evidence path, recorded watch round, and any error. A readable snapshot without watch provenance fails verification. Exit `0` means both sides verified, and exit `1` means verification failed or an input could not be read. With `--output-file`, the report is saved to a new file and stdout contains a JSON receipt.
 
 #### Check SSH log limits
 
@@ -2633,23 +2650,26 @@ To investigate a saved round, use the active matching SSH pane or choose a conne
 
 **Service journal** starts with the services found in the round's journal entries. Filter by unit name and choose a service to open its journal for the same window. Use **Severity** to narrow the entries. **Current services** lets you look up an installed unit while keeping the original round window for its log.
 
-Expand **Compare with earlier round** to compare the current round against another round in the same saved watch. The earlier picker offers recorded rounds containing the selected SSH endpoint and starts on the nearest one. Choose the journal source and severity, then select **Compare round journals**. Both sides use the visible **Window length** and the same verified connection. You can save the result as a `.w11log` bundle and use **Back to watch round** to restore your selection.
+Expand **Compare journals** to compare the current round against an earlier round on the same host or another host in the current round. **Before watch journal** offers earlier rounds containing the selected SSH endpoint and connected panes whose distinct endpoints appear in the current round. It starts on the nearest earlier round when one is available. Choose the journal source and severity, then select **Compare round journals**. Both sides use the visible **Window length**. You can save the result as a `.w11log` bundle and use **Back to watch round** to restore your selection.
+
+For a service journal, choose **Find services in watch windows** to scan up to 2,048 entries per side. The picker indicates where each service appeared and fills the exact unit when you choose one. Editing the service field narrows the suggestions. Changing the round, selected connection, or window length clears results for the old scope.
 
 In **Compare host history…**, select a pair by round number or elapsed time. The journal pane picker starts on the active SSH pane if its verified account, host, and port match both rounds. You can choose another matching connected pane in the same window. Service discovery and journal capture use the chosen connection without moving terminal focus. If that connection ends, select a connected pane again. Choose a system, kernel, or service journal plus the minimum severity, then select **Compare watch journals**. Service comparisons take an exact systemd service instance such as `worker@demo.service`. The two windows default to five minutes, each centered on its own recorded completion. The comparison shows new, missing, and changed messages. Save a reopenable `.w11log` archive to keep both snapshots, round labels, and journal filters. **Back to watch host history** restores the selected rounds, alignment, metric, and journal settings.
 
 Choose **Window length** to adjust both windows. If they overlap, the comparison view warns that the same entries may appear on both sides. For a service journal, choose **Find services in watch windows** to scan the newest 2,048 journal entries on each side. The picker labels every service as seen in Before, After, or both and shows unavailable or capped windows. Changing the window length clears the scan results. Type in the service field to narrow the suggestions or enter an exact unit yourself. Choosing a suggestion fills that field. Select **Compare watch journals** to capture the filtered logs.
 
-To capture a comparison from a script, pass a saved watch comparison archive and one recorded round number from each side. The selected pane's authenticated SSH account, host, and port must appear uniquely in both rounds. Each capture is centered on that round's completion. Use `--window DURATION` to set both window lengths from `1s` through `15m`. The default is `5m`. The system journal is the default. Use `--kernel` or `--service UNIT` for a different source, and `--severity all|notice|warning|error|critical` to filter both sides. The command uses separate channels on the same connection, preserves the current pane and Diagnostics view, and saves a new `.w11log` bundle only after both reads succeed.
+To capture a comparison from a script, pass a saved watch comparison archive and one recorded round number from each side. The authenticated SSH account, host, and port of each pane must appear uniquely in its corresponding round. Both sides use `--pane` by default. Set `--after-pane` and optionally `--after-connection-generation` to use a second connection. Each capture is centered on that round's completion. Use `--window DURATION` to set both window lengths from `1s` through `15m`. The default is `5m`. Use `--kernel` or `--service UNIT` to choose a source other than the system journal, and `--severity all|notice|warning|error|critical` to filter both sides. The command preserves the current pane and Diagnostics view, and saves a new `.w11log` bundle only after both reads succeed.
 
 ```powershell
 w11term-cli compare-ssh-watch-journals --pane 4 --watch-comparison .\watch-comparison.json --before-round 2 --after-round 1 --window 30s --service worker.service --severity warning --output-file .\watch-logs.w11log
 w11term-cli compare-ssh-watch-journals --pane 4 --watch .\saved-watch.json --before-round 1 --after-round 2 --window 30s --kernel --output-file .\same-watch-logs.w11log
+w11term-cli compare-ssh-watch-journals --pane 4 --after-pane 7 --watch .\saved-watch.json --before-round 2 --after-round 2 --window 30s --severity warning --output-file .\same-round-hosts.w11log
 w11term-cli compare-ssh-logs .\watch-logs.w11log --category all
 ```
 
-Use `--watch PATH` to take both round numbers from one saved watch. Choose two distinct rounds and pass one input file.
+Use `--watch PATH` to take both round numbers from one saved watch. Supply distinct endpoints when both sides select the same round.
 
-The control verb is `compare-ssh-watch-journals`. It accepts `pane`, optional `connection_generation`, an absolute path in either `watch_comparison` or `watch`, an absolute `output_file` path, positive `before_round` and `after_round` numbers, and a `source` with `kind` set to `system`, `kernel`, or `service`. A service source also requires `unit`. The optional `severity` defaults to `all`. The optional `window_seconds` is an integer from 1 to 900 and defaults to 300. The receipt identifies the connection, source, severity, both round numbers, both resolved ranges in Unix seconds, the window length, whether the ranges overlap, and the bundle path.
+The control verb is `compare-ssh-watch-journals`. It accepts `pane`, optional `connection_generation`, `after_pane`, and `after_connection_generation`, an absolute path in either `watch_comparison` or `watch`, an absolute `output_file` path, positive `before_round` and `after_round` numbers, and a `source` with `kind` set to `system`, `kernel`, or `service`. A service source also requires `unit`. The optional `severity` defaults to `all`. The optional `window_seconds` is an integer from 1 to 900 and defaults to 300. The receipt includes `pane`, `connection_generation`, and `endpoint` for Before, plus `after_pane`, `after_connection_generation`, and `after_endpoint` for After. It also records the source, severity, both round numbers, both resolved ranges in Unix seconds, the window length, whether the time ranges overlap, and the bundle path.
 
 With an embedded baseline, choose **Repeat with this policy…** from the recheck result to preview a fresh watch under the checked limits. Review the archived roster in an existing group or choose profiles for a new group. The repeat keeps the original baseline, sample count, interval, and round timeout. Closing the roster review returns to the recheck result.
 

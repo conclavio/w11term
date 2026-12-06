@@ -1,6 +1,6 @@
 //! A versioned container for two byte-for-byte SSH log snapshots.
 use super::{
-    MAX_BYTES,
+    Header, MAX_BYTES,
     file::{open_read_only, open_snapshot_file},
     grouping,
 };
@@ -9,7 +9,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
-    io::{self, BufRead, BufReader, BufWriter, Read, Seek, Write},
+    io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 use tempfile::TempDir;
@@ -255,7 +255,7 @@ pub fn extract(file: File, cancel: &TransferCancel) -> Result<Contents> {
     extract_into(file, cancel, directory)
 }
 
-fn extract_into(file: File, cancel: &TransferCancel, directory: TempDir) -> Result<Contents> {
+fn read_manifest(file: File) -> Result<(BufReader<File>, Manifest)> {
     let metadata = file.metadata()?;
     ensure!(
         metadata.is_file(),
@@ -283,7 +283,26 @@ fn extract_into(file: File, cancel: &TransferCancel, directory: TempDir) -> Resu
         metadata.len() == MAGIC.len() as u64 + header.len() as u64 + total,
         "SSH log comparison length does not match its manifest"
     );
+    Ok((input, manifest))
+}
 
+/// Reads both snapshot headers in archive order without extracting the log bodies.
+pub fn snapshot_headers(path: &Path) -> Result<[(String, Header); 2]> {
+    let file = open_read_only(path).context("Opening the SSH log comparison file")?;
+    let (mut input, manifest) = read_manifest(file)?;
+    let mut read = |source: Source, side: &str| -> Result<(String, Header)> {
+        let start = input.stream_position()?;
+        let header = Header::read(&mut (&mut input).take(source.bytes))
+            .with_context(|| format!("Reading the {side} log header"))?;
+        input.seek(SeekFrom::Start(start + source.bytes))?;
+        Ok((source.name, header))
+    };
+    let [before, after] = manifest.sources;
+    Ok([read(before, "Before")?, read(after, "After")?])
+}
+
+fn extract_into(file: File, cancel: &TransferCancel, directory: TempDir) -> Result<Contents> {
+    let (mut input, manifest) = read_manifest(file)?;
     let files = NAMES.map(|name| directory.path().join(name));
     for (path, source) in files.iter().zip(&manifest.sources) {
         let mut output = BufWriter::new(File::create_new(path)?);
@@ -341,6 +360,51 @@ mod tests {
         let cancel = TransferCancel::default();
         cancel.cancel();
         assert!(extract(File::open(&path)?, &cancel).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn reads_snapshot_headers_in_order_without_crossing_member_boundaries() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let before = dir.path().join("before.txt");
+        let after = dir.path().join("after.txt");
+        let bundle = dir.path().join("compare.w11log");
+        let save = |path: &Path, endpoint: &str| -> Result<()> {
+            let mut file = File::create(path)?;
+            Header::write_sftp_preamble(&mut file, endpoint, "/var/log/test")?;
+            file.write_all(b"\xff\noriginal body\n")?;
+            Ok(())
+        };
+        let pack = || {
+            write(
+                &mut File::create(&bundle)?,
+                [
+                    ("old.txt".into(), File::open(&before)?),
+                    ("new.txt".into(), File::open(&after)?),
+                ],
+                None,
+            )
+        };
+        save(&before, "ops@old:22")?;
+        save(&after, "ops@new:22")?;
+        pack()?;
+        let [(first, old), (second, new)] = snapshot_headers(&bundle)?;
+        assert_eq!(
+            (first.as_str(), old.endpoint.as_str()),
+            ("old.txt", "ops@old:22")
+        );
+        assert_eq!(
+            (second.as_str(), new.endpoint.as_str()),
+            ("new.txt", "ops@new:22")
+        );
+
+        let mut header = Vec::new();
+        Header::write_sftp_preamble(&mut header, "ops@old:22", "/var/log/test")?;
+        header.pop();
+        fs::write(&before, header)?;
+        pack()?;
+        let error = snapshot_headers(&bundle).unwrap_err();
+        assert!(format!("{error:#}").contains("Incomplete or oversized SSH log header"));
         Ok(())
     }
 

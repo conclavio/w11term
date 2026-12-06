@@ -1,8 +1,11 @@
 use super::{
-    super::{Evidence, MAX_BYTES, TOO_LARGE, WatchDocument, read_bounded},
+    super::{
+        Evidence, JournalCapture, MAX_BYTES, TOO_LARGE, WatchDocument, read_bounded,
+        watch_json_sha256,
+    },
     Comparison, NamedPolicy,
 };
-use crate::ssh::health::{LogRange, group::watch::JournalWindow};
+use crate::ssh::health::group::watch::JournalWindow;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -397,24 +400,60 @@ impl Comparison {
         Archive::read(&data)?.load_checked_watch(side)
     }
 
-    pub(crate) fn archive_journal_windows(
+    pub(crate) fn load_journal_source_watch(
+        data: &[u8],
+        expected_sha256: &str,
+    ) -> Result<WatchDocument> {
+        let archive = Archive::read(data)?;
+        let side = [ArchiveSide::Before, ArchiveSide::After]
+            .into_iter()
+            .find(|&side| watch_json_sha256(archive.document(side).get().as_bytes()).eq_ignore_ascii_case(expected_sha256))
+            .context("The selected comparison contains no watch matching this journal's source watch SHA-256")?;
+        archive.validate_other_watch(side)?;
+        WatchDocument::from_data(
+            side.pick(archive.labels.each_ref()).clone(),
+            archive.document(side).get().as_bytes().to_vec(),
+        )
+    }
+
+    pub(in crate::ssh::health::group::watch::evidence) fn read_journal_source_evidence(
+        data: &[u8],
+    ) -> Result<[Evidence; 2]> {
+        let archive = Archive::read(data)?;
+        Ok([
+            archive
+                .load_watch(ArchiveSide::Before)
+                .context("Loading the Before Health watch")?,
+            archive
+                .load_watch(ArchiveSide::After)
+                .context("Loading the After Health watch")?,
+        ])
+    }
+
+    pub(crate) fn archive_journal_captures(
         path: &Path,
         [before, after]: [NonZeroUsize; 2],
-        endpoint: &str,
+        [before_endpoint, after_endpoint]: [&str; 2],
         duration: JournalWindow,
-    ) -> Result<[LogRange; 2]> {
+    ) -> Result<[JournalCapture; 2]> {
         let data = read_bounded(path, ARCHIVE_MAX_BYTES, ARCHIVE_TOO_LARGE)?;
         let archive = Archive::read(&data)?;
-        let window = |side: ArchiveSide, number: NonZeroUsize| {
+        let window = |side: ArchiveSide, number: NonZeroUsize, endpoint: &str| {
             let label = side.label();
             let evidence = archive
                 .load_watch(side)
                 .with_context(|| format!("Loading the {label} Health watch"))?;
-            evidence.journal_window(side, number.get(), endpoint, duration)
+            evidence.journal_capture(
+                side.pick(archive.labels.each_ref().map(String::as_str)),
+                side,
+                number,
+                endpoint,
+                duration,
+            )
         };
         Ok([
-            window(ArchiveSide::Before, before)?,
-            window(ArchiveSide::After, after)?,
+            window(ArchiveSide::Before, before, before_endpoint)?,
+            window(ArchiveSide::After, after, after_endpoint)?,
         ])
     }
 

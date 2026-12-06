@@ -357,10 +357,12 @@ impl TerminalApp {
         }
         match action {
             Action::Open if export_idle && watch.policy_review.is_none() => {
+                watch.journal_comparison.cancel_service_scan();
                 watch.policy_review = Some(Review::new(watch.document.evidence().rollout_policy()));
                 return;
             }
             Action::Back if export_idle => {
+                watch.journal_comparison.cancel_service_scan();
                 watch.policy_review = None;
                 return;
             }
@@ -381,13 +383,20 @@ impl TerminalApp {
                 return;
             }
             Action::ChangeLimits if idle => {
+                watch.journal_comparison.cancel_service_scan();
                 review.result = None;
                 review.error = None;
                 return;
             }
             Action::Round(index) => {
-                if let Some(result) = &mut review.result {
+                if let Some(result) = &mut review.result
+                    && result
+                        .selected
+                        .as_ref()
+                        .is_none_or(|(old, _)| *old != index)
+                {
                     result.select(index);
+                    watch.journal_comparison.clear_services();
                 }
                 return;
             }

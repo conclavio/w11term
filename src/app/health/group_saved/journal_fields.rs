@@ -1,5 +1,8 @@
 use super::*;
-use crate::app::health::saved_logs::{JournalDraft, JournalEdit, JournalSourceKind};
+use crate::app::health::{
+    journal_services::ViewState as ServiceView,
+    saved_logs::{JournalDraft, JournalEdit, JournalSourceKind},
+};
 
 pub(super) struct Names {
     pub(super) source: &'static str,
@@ -61,5 +64,71 @@ pub(super) fn controls(
                     ),
             )),
         service,
+    ))
+}
+
+pub(super) fn service_discovery(
+    state: ServiceView,
+    query: &str,
+    enabled: bool,
+    find: impl Fn() -> Message + 'static,
+    choose: impl Fn(String) -> Message + 'static,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let searching = state == ServiceView::Loading;
+    let scan = match state {
+        ServiceView::Idle => View::empty(),
+        ServiceView::Loading => caption("Reading services from both watch windows…").into(),
+        ServiceView::Ready(scan) => {
+            let query = query.trim();
+            let (choices, more) = scan.suggestions(query);
+            let picker: View = if choices.is_empty() {
+                caption(if scan.is_empty() {
+                    "No service names found in the available journal entries."
+                } else {
+                    "No discovered services match this text."
+                })
+                .into()
+            } else {
+                let (labels, units): (Vec<_>, Vec<_>) = choices
+                    .into_iter()
+                    .map(|(unit, side)| (format!("{unit} · {side}"), unit.clone()))
+                    .unzip();
+                let selected = units.iter().position(|unit| unit == query);
+                ComboBox::new()
+                    .automation_name("Services found in watch windows")
+                    .placeholder_text("Choose a discovered service")
+                    .items_source(labels)
+                    .selected_index(selected)
+                    .is_enabled(enabled)
+                    .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                        index
+                            .filter(|&index| Some(index) != selected)
+                            .and_then(|index| units.get(index))
+                            .cloned()
+                            .map_or(Message::ControlIdle, &choose)
+                    }))
+                    .into()
+            };
+            StackPanel::new().spacing(2.0).keyed_children(
+                // Replacing the filtered list also replaces its native selection.
+                std::iter::once(KeyedView::new(format!("services:{query}"), picker))
+                    .chain(more.then(|| {
+                        KeyedView::new("limit", caption("Type to narrow the service list."))
+                    }))
+                    .chain(scan.notices.iter().enumerate().map(|(index, notice)| {
+                        KeyedView::new(format!("notice-{index}"), caption(notice))
+                    })),
+            )
+        }
+    };
+    StackPanel::new().spacing(3.0).children((
+        Button::new()
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .style(ButtonStyle::Subtle)
+            .is_enabled(enabled && !searching)
+            .on_click(ctx.callback(move |_| find()))
+            .content("Find services in watch windows"),
+        scan,
     ))
 }

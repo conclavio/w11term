@@ -32,7 +32,7 @@ impl From<HostRound> for RoundFocus {
 pub struct Watch {
     document: Arc<WatchDocument>,
     selected: Option<(usize, Verdict)>,
-    pub(super) journal_window: JournalWindow,
+    journal_window: JournalWindow,
     journal_pane: Option<Connection>,
     journal_comparison: journal::ComparisonDraft,
     setup_issue: Option<String>,
@@ -134,6 +134,14 @@ impl Watch {
             && let Some(round) = self.document.evidence().rounds.get(index)
         {
             self.selected = Some((index, Verdict::from_shared(Arc::clone(round))));
+            self.journal_comparison.clear_services();
+        }
+    }
+
+    pub(super) fn select_journal_window(&mut self, window: JournalWindow) {
+        if self.journal_window != window {
+            self.journal_window = window;
+            self.journal_comparison.clear_services();
         }
     }
 
@@ -158,6 +166,7 @@ impl Watch {
         match baseline.rollout_addresses().and_then(|_| policy.validate()) {
             Ok(policy) => {
                 self.setup_issue = None;
+                self.journal_comparison.cancel_service_scan();
                 Some((baseline, policy))
             }
             Err(error) => {

@@ -312,6 +312,7 @@ impl Snapshot {
                 container_id,
                 severity: filter.severity,
                 boot: filter.boot,
+                watch_round: None,
                 scope: range.map_or(Scope::Recent, Scope::Range),
                 clock: if original_timestamps {
                     Clock::Original

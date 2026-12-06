@@ -2,14 +2,17 @@ use super::{group_comparison, saved::ViewState, *};
 use w11term::{
     diagnostic_history::Kind,
     diagnostic_text::safe_text,
-    ssh::health::group::{
-        comparison::{Comparison, SavedCheck, VerdictComparison},
-        report::Report,
-        rollout_setup::{self, NamedPolicy},
-        watch::{
-            JournalWindow,
-            evidence::{WatchDocument, comparison::Comparison as WatchComparison},
+    ssh::health::{
+        group::{
+            comparison::{Comparison, SavedCheck, VerdictComparison},
+            report::Report,
+            rollout_setup::{self, NamedPolicy},
+            watch::{
+                JournalWindow,
+                evidence::{WatchDocument, comparison::Comparison as WatchComparison},
+            },
         },
+        log_snapshot::WatchRound,
     },
 };
 
@@ -100,11 +103,37 @@ pub enum Loaded {
     Watch {
         path: PathBuf,
         watch: Box<Watch>,
+        return_to_comparison: Option<Box<log_comparison::Browser>>,
     },
     WatchPair {
         source: WatchSource,
         pair: Box<WatchPair>,
     },
+}
+
+pub struct JournalWatch {
+    path: PathBuf,
+    watch: Box<Watch>,
+    from_comparison: bool,
+}
+
+impl JournalWatch {
+    pub(super) fn open(
+        path: PathBuf,
+        provenance: &WatchRound,
+        endpoint: &str,
+    ) -> anyhow::Result<Self> {
+        let source = WatchDocument::open_journal_source(&path, provenance, endpoint)?;
+        let target = watch::RoundFocus {
+            round_index: source.round_index,
+            host_index: Some(source.host_index),
+        };
+        Ok(Self {
+            path,
+            watch: Box::new(Watch::at_round(Arc::new(source.document), target)?),
+            from_comparison: source.from_comparison,
+        })
+    }
 }
 
 pub enum Action {
@@ -116,6 +145,7 @@ pub enum Action {
     WatchJournalWindow(Arc<()>, JournalWindow),
     WatchSelectJournalPane(Arc<()>, watch::JournalPaneRequest),
     WatchRoundJournalCompare(Arc<()>, watch::JournalComparisonAction),
+    WatchLogBack(Arc<()>),
     WatchJournal(Arc<()>, watch::JournalRequest),
     WatchHostHistory(Arc<()>, watch::HistoryAction),
     WatchHostHistoryExport(Arc<()>),
@@ -184,7 +214,11 @@ impl Input {
             }
             Self::Watch(path) => {
                 let watch = Box::new(Watch::new(Arc::new(WatchDocument::load(&path)?)));
-                Ok(Loaded::Watch { path, watch })
+                Ok(Loaded::Watch {
+                    path,
+                    watch,
+                    return_to_comparison: None,
+                })
             }
             Self::WatchPair(source) => {
                 let pair = Box::new(WatchPair::new(source.open()?));
@@ -327,7 +361,22 @@ impl State {
                     verdict.view(visit, ctx),
                 )),
                 Loaded::CheckPair { paths, pair } => pair.view(paths, visit, ctx),
-                Loaded::Watch { path, watch } => {
+                Loaded::Watch {
+                    path,
+                    watch,
+                    return_to_comparison,
+                } => {
+                    if return_to_comparison.is_some() {
+                        let visit = Arc::clone(visit);
+                        back = Some((
+                            "Back to SSH log comparison",
+                            ctx.callback(move |_| {
+                                Message::Health(super::Action::GroupSaved(Action::WatchLogBack(
+                                    Arc::clone(&visit),
+                                )))
+                            }),
+                        ));
+                    }
                     watch.view(&path.to_string_lossy(), visit, !export_busy, app, ctx)
                 }
                 Loaded::WatchPair { source, pair } => {
@@ -389,6 +438,50 @@ fn report_rows(report: &Arc<Report>) -> ItemsRepeater {
 }
 
 impl TerminalApp {
+    pub(super) fn show_journal_source_watch(
+        &mut self,
+        source: JournalWatch,
+        comparison: Box<log_comparison::Browser>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let kind = if source.from_comparison {
+            Kind::GroupHealthWatchComparison
+        } else {
+            Kind::GroupHealthWatch
+        };
+        self.remember_diagnostic(kind, [source.path.clone()], ctx);
+        self.health.saved = Some(ViewState::GroupHealth(State::Ready {
+            visit: Arc::new(()),
+            loaded: Loaded::Watch {
+                path: source.path,
+                watch: source.watch,
+                return_to_comparison: Some(comparison),
+            },
+        }));
+    }
+
+    fn return_to_source_log_comparison(&mut self, expected: &Arc<()>) {
+        let Some(ViewState::GroupHealth(State::Ready {
+            visit,
+            loaded:
+                Loaded::Watch {
+                    return_to_comparison,
+                    ..
+                },
+        })) = &mut self.health.saved
+        else {
+            return;
+        };
+        if Arc::ptr_eq(visit, expected)
+            && let Some(mut comparison) = return_to_comparison.take()
+        {
+            comparison.renew_visit();
+            self.health.saved = Some(ViewState::LogComparison(log_comparison::State::Ready(
+                comparison,
+            )));
+        }
+    }
+
     pub(in crate::app) fn open_saved_group_health_report(
         &mut self,
         path: PathBuf,
@@ -561,9 +654,13 @@ impl TerminalApp {
                 self.saved_watch_journal_comparison(&expected, action, ctx);
                 return;
             }
+            Action::WatchLogBack(expected) => {
+                self.return_to_source_log_comparison(&expected);
+                return;
+            }
             Action::WatchJournalWindow(expected, window) => {
                 if let Some(watch) = self.saved_watch_mut(&expected) {
-                    watch.journal_window = window;
+                    watch.select_journal_window(window);
                 }
                 return;
             }

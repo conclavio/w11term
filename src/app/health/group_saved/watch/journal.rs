@@ -80,7 +80,7 @@ impl Watch {
                 })
                 .into()
             },
-            |index| self.journal_controls(visit, round + 1, &choices[index].1, enabled, ctx),
+            |index| self.journal_controls(visit, round + 1, &choices[index].1, app, enabled, ctx),
         );
         let expected = Arc::clone(visit);
         StackPanel::new().spacing(2.0).children((
@@ -106,6 +106,7 @@ impl Watch {
         visit: &Arc<()>,
         round: usize,
         pane: &PaneRequest,
+        app: &TerminalApp,
         enabled: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
@@ -160,7 +161,7 @@ impl Watch {
                 .orientation(Orientation::Horizontal)
                 .spacing(4.0)
                 .children(buttons),
-            self.compare_round_controls(visit, round, pane, enabled, ctx),
+            self.compare_round_controls(visit, round, pane, app, enabled, ctx),
         ))
     }
 
@@ -186,8 +187,10 @@ impl TerminalApp {
             && let Some(endpoint) = self.saved_watch_journal_endpoint(request.source)
             && let Some(watch) = self.saved_watch_mut(visit)
             && watch.matching_pane(&request, &endpoint)
+            && watch.journal_pane != Some(request.source)
         {
             watch.journal_pane = Some(request.source);
+            watch.journal_comparison.clear_services();
         }
     }
 
@@ -222,6 +225,7 @@ impl TerminalApp {
         let Some(range) = journal_range(&request.pane.report, request.window) else {
             return;
         };
+        watch.journal_comparison.cancel_service_scan();
         self.open_saved_health_logs(
             source,
             safe_text(&endpoint),

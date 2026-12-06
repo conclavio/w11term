@@ -3,12 +3,18 @@ use crate::{
     diagnostic_text::safe_text,
     ssh::{
         Endpoint,
-        health::group::{rollout_setup::NamedPolicy, watch::evidence::comparison::Comparison},
+        health::{
+            group::{rollout_setup::NamedPolicy, watch::evidence::comparison::Comparison},
+            log_snapshot::WatchRound,
+        },
     },
 };
 use anyhow::{Context, Result};
 use serde::Serialize;
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    num::NonZeroUsize,
+};
 
 #[derive(Serialize)]
 pub struct HostHistoryComparison {
@@ -29,6 +35,8 @@ pub struct ComparedHostHistory {
     pub watch: Summary,
     pub policy: NamedPolicy,
     pub rounds: Vec<ComparedRound>,
+    #[serde(skip)]
+    document_sha256: String,
 }
 
 #[derive(Serialize)]
@@ -125,7 +133,22 @@ impl ComparedHostHistory {
             policy,
             watch: evidence.summary.clone(),
             rounds,
+            document_sha256: evidence.document_sha256.clone(),
         })
+    }
+
+    pub fn journal_provenance(&self, index: usize) -> Option<WatchRound> {
+        let round = self.rounds.get(index)?;
+        let number = NonZeroUsize::new(round.number())?;
+        let completed_at = chrono::DateTime::parse_from_rfc3339(round.completed_at())
+            .ok()?
+            .to_utc();
+        Some(WatchRound::new(
+            &self.label,
+            &self.document_sha256,
+            number,
+            completed_at,
+        ))
     }
 }
 

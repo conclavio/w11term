@@ -33,6 +33,7 @@ impl Watch {
             Action::Open(endpoint) => {
                 if let Some(history) = self.host_history(&endpoint) {
                     let metric = Metric::initial(&history);
+                    self.journal_comparison.cancel_service_scan();
                     self.history = Some(Selection { endpoint, metric });
                 }
             }
@@ -51,6 +52,7 @@ impl Watch {
                     return;
                 };
                 self.history = None;
+                self.journal_comparison.clear_services();
                 if let Some(review) = &mut self.policy_review {
                     review.inspect_history_round(index, host);
                 } else {

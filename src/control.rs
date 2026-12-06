@@ -76,6 +76,10 @@ pub struct WatchJournalComparison {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection_generation: Option<NonZeroU64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_pane: Option<NonZeroU64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_connection_generation: Option<NonZeroU64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch_comparison: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<PathBuf>,

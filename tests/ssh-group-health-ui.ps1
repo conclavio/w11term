@@ -51,11 +51,11 @@ function Write-Sample([bool]$Second) {
     [IO.File]::WriteAllText($sample, ($lines -join "`n") + "`n")
 }
 
-function Click([string]$Name, [switch]$Scroll) {
+function Click([string]$Name, [switch]$Scroll, [switch]$AllowOffscreen) {
     $search = @{ scroll = $null }
     $null = Wait-Until "invoke '$Name'" {
         try {
-            $control = Find-Element $Name $button -Visible
+            $control = Find-Element $Name $button -Visible:(!$AllowOffscreen)
             if ($control -and $control.Current.IsEnabled) {
                 Invoke-Button $control
                 return $true
@@ -95,6 +95,23 @@ function Save-WatchJournalComparison([string]$File) {
     }
     $null = Wait-Until 'save the paired journal archive' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the paired journal archive was written' { [IO.File]::Exists($File) }
+}
+
+function Get-WatchFingerprint([string]$Path) {
+    $json = [IO.File]::ReadAllText($Path).Trim([char[]]@(9, 10, 13, 32))
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($json))).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+function Open-WatchSourceFromLog([string]$Side, [string]$File) {
+    Click "Open $Side source watch" -Scroll
+    $dialog = Wait-OwnedDialog 'Open source SSH Health watch'
+    Enter-OpenDialogPath $dialog $File
+    $null = Wait-Until "choose the $Side source watch" { [FixtureDialog]::ClickButton($dialog, 1) }
 }
 
 function Select-WatchJournalService([string]$Label) {
@@ -1197,7 +1214,8 @@ try {
         (Find-Element 'Showing 1 of 1 hosts' $text) -and
             (Find-Element "Before $dot No recorded rounds" $text)
     }
-    Click 'Inspect Before watch' -Scroll
+    # The evidence filter can leave the inspection button above the viewport.
+    Click 'Inspect Before watch' -AllowOffscreen
     $null = Wait-Until 'inspect the canceled Before watch' {
         (Find-Element "Before watch $dot canceled-watch.json" $text) -and
             (Find-Element 'No completed rounds' $text)
@@ -1606,6 +1624,17 @@ try {
         $scopeAfter.source -cne "Systemd journal for $unitName") {
         throw "The service archive lost the exact service or warning cutoff: $($serviceReport.metadata | ConvertTo-Json -Compress -Depth 5)"
     }
+    $beforeWatchHash = Get-WatchFingerprint (Join-Path $State 'moved-watch.json')
+    $afterWatchHash = Get-WatchFingerprint (Join-Path $State 'moved-full-roster-watch.json')
+    if ($scopeBefore.watch_round.watch_name -cne [IO.Path]::GetFileName($watchArchive) -or
+        $scopeAfter.watch_round.watch_name -cne [IO.Path]::GetFileName($wideWatch) -or
+        $scopeBefore.watch_round.watch_sha256 -cne $beforeWatchHash -or
+        $scopeAfter.watch_round.watch_sha256 -cne $afterWatchHash -or
+        $scopeBefore.watch_round.round -ne 1 -or $scopeAfter.watch_round.round -ne 1 -or
+        ([DateTimeOffset]::Parse($scopeBefore.watch_round.completed_at)).ToUnixTimeSeconds() -ne $beforeSecond -or
+        ([DateTimeOffset]::Parse($scopeAfter.watch_round.completed_at)).ToUnixTimeSeconds() -ne $completeSecond) {
+        throw 'A journal captured from paired watch evidence lost the provenance of one of its sources'
+    }
     if (((Control @('list')).sessions | Where-Object active).id -ne $witnessPane) {
         throw 'Finding services and comparing journals on a background pane moved focus'
     }
@@ -1803,7 +1832,15 @@ try {
     $null = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)", '--kind', 'group-health-watch',
         '--file', $singleWatch)
     $sameBeforeWindow = "$beforeShortWindow$serviceRestriction"
-    $sameAfterWindow = "--since=@$($beforeTwoSecond - 15) --until=@$($beforeTwoSecond + 14).999999$serviceRestriction"
+    $sameAfterBounds = "--since=@$($beforeTwoSecond - 15) --until=@$($beforeTwoSecond + 14).999999"
+    $sameAfterWindow = "$sameAfterBounds$serviceRestriction"
+    $sameScans = @("$scanPrefix $beforeShortWindow", "$scanPrefix $sameAfterBounds")
+    [IO.File]::WriteAllText($scanTrace, '')
+    [IO.File]::WriteAllLines((Join-Path $south 'journal-services-command'), [string[]]$sameScans)
+    foreach ($index in 0, 1) {
+        [IO.File]::WriteAllText((Join-Path $south "journal-services-output-$index"),
+            ((@{ _SYSTEMD_UNIT = $unitName } | ConvertTo-Json -Compress) + "`n"))
+    }
     [IO.File]::WriteAllText($journalTrace, '')
     [IO.File]::WriteAllLines((Join-Path $south 'log-history-journal-windows'),
         [string[]]@($sameBeforeWindow, $sameAfterWindow))
@@ -1811,20 +1848,26 @@ try {
     [IO.File]::WriteAllText((Join-Path $south 'log-history-journal-window-1'), "same watch After warning`n")
     Select-NativeComboItem $singleJournalPane $savedSouthPane -Close
     Select-NativeComboItem 'Saved round journal window' '30 seconds' -Close
-    Set-NativeExpansion 'Compare with earlier round' $true
+    Set-NativeExpansion 'Compare journals' $true
     $null = Wait-Until 'the saved watch compares its current round with the previous one' {
-        $earlier = Find-Element 'Earlier watch journal round' ([System.Windows.Automation.ControlType]::ComboBox)
+        $earlier = Find-Element 'Before watch journal' ([System.Windows.Automation.ControlType]::ComboBox)
         $selection = [System.Windows.Automation.SelectionPattern]::Pattern
         (Find-Element "After $dot Round 2" $text) -and $earlier -and
             $earlier.GetCurrentPattern($selection).Current.GetSelection()[0].Current.Name -ceq 'Round 1'
     }
-    Select-NativeComboItem 'Earlier watch journal source' 'Service journal' -Close
-    Select-NativeComboItem 'Earlier watch journal severity' 'Warnings and above' -Close
-    $sameUnit = Wait-Until 'the same-watch comparison has an exact service field' {
-        Find-Element 'Earlier watch journal service unit' $edit
+    Select-NativeComboItem 'Round comparison journal source' 'Service journal' -Close
+    Select-NativeComboItem 'Round comparison journal severity' 'Warnings and above' -Close
+    Click 'Find services in watch windows' -Scroll
+    Select-WatchJournalService "$unitName $dot Seen in both"
+    $null = Wait-Until 'the shared service fills the same-watch comparison' {
+        $unit = Find-Element 'Round comparison journal service unit' $edit
+        $unit -and $unit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $unitName
     }
-    $sameUnit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($unitName)
-    if (@(Get-Content -LiteralPath $journalTrace).Count -ne 0) { throw 'Editing the single-watch scope started a journal query' }
+    $requests = @(Get-Content -LiteralPath $scanTrace)
+    if ($requests.Count -ne 2 -or !$requests[0].EndsWith(" $($sameScans[0])") -or
+        !$requests[1].EndsWith(" $($sameScans[1])") -or @(Get-Content -LiteralPath $journalTrace).Count -ne 0) {
+        throw "Discovery must scan both selected windows without capturing the journal: $requests"
+    }
     Click 'Compare round journals' -Scroll
     Select-NativeComboItem 'Log change category' 'All changes' -Close
     $null = Wait-Until 'the GUI compares two journal windows from the same watch' {
@@ -1857,14 +1900,234 @@ try {
             !$offline.Contains('same watch After warning')) {
             throw "The portable same-watch comparison did not preserve both round labels and messages: $archive"
         }
+        $metadata = ($offline | ConvertFrom-Json).metadata
+        if ($metadata.before.watch_round.watch_name -cne 'moved-watch.json' -or
+            $metadata.after.watch_round.watch_name -cne 'moved-watch.json' -or
+            $metadata.before.watch_round.watch_sha256 -cne $beforeWatchHash -or
+            $metadata.after.watch_round.watch_sha256 -cne $beforeWatchHash -or
+            $metadata.before.watch_round.round -ne 1 -or $metadata.after.watch_round.round -ne 2) {
+            throw "The portable comparison lost the original watch fingerprint: $archive"
+        }
+    }
+    $swappedWatchLogs = Join-Path $State 'reversed-same-watch.w11log'
+    $null = & $Cli compare-ssh-logs $sameCli --archive --swap --output-file $swappedWatchLogs
+    if ($LASTEXITCODE -ne 0) { throw 'Could not swap the portable watch logs' }
+    $watchLogFiles = Join-Path $State 'unpacked-watch-journals'
+    $unpacked = & $Cli unpack-ssh-logs $swappedWatchLogs --output-dir $watchLogFiles | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$unpacked.ok) { throw 'Could not unpack the swapped watch logs' }
+    $reopened = & $Cli compare-ssh-logs $unpacked.result.before.path $unpacked.result.after.path --category all |
+        ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $reopened.metadata.before.watch_round.round -ne 2 -or
+        $reopened.metadata.after.watch_round.round -ne 1 -or
+        $reopened.metadata.before.watch_round.watch_sha256 -cne $beforeWatchHash -or
+        $reopened.metadata.after.watch_round.watch_sha256 -cne $beforeWatchHash) {
+        throw 'Watch provenance must travel with each swapped and unpacked snapshot'
+    }
+    $verified = & $Cli verify-ssh-watch-journals $serviceArchive --watch $comparisonArchive | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$verified.verified -or !$verified.before.verified -or !$verified.after.verified -or
+        $verified.before.watch_round.watch_sha256 -cne $beforeWatchHash -or
+        $verified.after.watch_round.watch_sha256 -cne $afterWatchHash -or
+        $verified.before.ssh_endpoint -cne $scopeBefore.ssh_endpoint -or
+        $verified.after.ssh_endpoint -cne $scopeAfter.ssh_endpoint) {
+        throw 'The paired watch evidence did not verify both captured journal sources'
+    }
+    $verifyPaths = @($unpacked.result.before.path, $unpacked.result.after.path, '--watch', $singleWatch)
+    $verifiedSwapped = & $Cli verify-ssh-watch-journals @verifyPaths | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$verifiedSwapped.verified -or
+        $verifiedSwapped.before.watch_round.round -ne 2 -or $verifiedSwapped.after.watch_round.round -ne 1) {
+        throw 'Verification did not follow the saved order of the unpacked snapshots'
+    }
+    $verificationReport = Join-Path $State 'watch-journal-verification.json'
+    $verifyMismatch = @($sameCli, '--before-watch', $singleWatch, '--after-watch',
+        (Join-Path $State 'moved-full-roster-watch.json'), '--output-file', $verificationReport)
+    $verificationReceipt = & $Cli verify-ssh-watch-journals @verifyMismatch | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or !$verificationReceipt.ok -or $verificationReceipt.result.path -ne $verificationReport) {
+        throw 'A mismatched watch did not return exit 1 with a receipt for the report'
+    }
+    $mismatch = Get-Content -LiteralPath $verificationReport -Raw | ConvertFrom-Json
+    if ($mismatch.verified -or !$mismatch.before.verified -or $mismatch.after.verified -or
+        $mismatch.after.error -notlike '*source watch SHA-256*') {
+        throw 'Verification did not distinguish the matching and mismatched sources'
+    }
+    $null = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)", '--kind', 'health-log-comparison',
+        '--file', $sameGui)
+    $null = Wait-Until 'the offline comparison shows each source watch and completion' {
+        $labels = @(Get-NativeTextLabels)
+        @($labels -like "Watch moved-watch.json $dot Round 1 $dot Completed *").Count -eq 1 -and
+            @($labels -like "Watch moved-watch.json $dot Round 2 $dot Completed *").Count -eq 1
+    }
+    Select-NativeComboItem 'Log change category' 'All changes' -Close
+    Click 'Swap Before and After logs'
+    $null = Wait-Until 'the second journal is now displayed on the Before side' {
+        Find-Element "Before $dot After watch round 2 journal.txt" $text
+    }
+    Open-WatchSourceFromLog 'Before' (Join-Path $State 'moved-full-roster-watch.json')
+    $null = Wait-Until 'a different watch is rejected without leaving the comparison' {
+        (Find-Element "The selected file does not match this journal's source watch SHA-256" $text) -and
+            (Find-Element "Before $dot After watch round 2 journal.txt" $text)
+    }
+    Open-WatchSourceFromLog 'Before' $singleWatch
+    $selection = [System.Windows.Automation.SelectionPattern]::Pattern
+    $combo = [System.Windows.Automation.ControlType]::ComboBox
+    $null = Wait-Until 'the moved watch opens on the selected log source round and host' {
+        $round = Find-Element 'Saved Health watch round' $combo
+        if ($round) {
+            $selected = @($round.GetCurrentPattern($selection).Current.GetSelection())
+            $selected.Count -eq 1 -and $selected[0].Current.Name -ceq "Round 2 $dot Exceeded" -and
+                (Find-Element "Fleet South $dot $southEndpoint" $text) -and
+                (Find-Element 'Back to SSH log comparison' $button)
+        }
+    }
+    Click 'Back to SSH log comparison'
+    $null = Wait-Until 'Back restores the comparison orientation and selected category' {
+        $categories = Find-Element 'Log change category' $combo
+        if ($categories) {
+            $selected = @($categories.GetCurrentPattern($selection).Current.GetSelection())
+            $selected.Count -eq 1 -and $selected[0].Current.Name -ceq 'All changes' -and
+                (Find-Element "Before $dot After watch round 2 journal.txt" $text)
+        }
+    }
+    Open-WatchSourceFromLog 'After' $comparisonArchive
+    $null = Wait-Until 'the matching embedded watch opens on its own first round' {
+        $round = Find-Element 'Saved Health watch round' $combo
+        if ($round) {
+            $selected = @($round.GetCurrentPattern($selection).Current.GetSelection())
+            $selected.Count -eq 1 -and $selected[0].Current.Name -ceq "Round 1 $dot Passed" -and
+                (Find-Element "Fleet South $dot $southEndpoint" $text) -and
+                (Find-Element 'Back to SSH log comparison' $button)
+        }
+    }
+    Click 'Back to SSH log comparison'
+    $null = Wait-Until 'walking back to the comparison kept terminal focus' {
+        (Find-Element "Before $dot After watch round 2 journal.txt" $text) -and
+            (((Control @('list')).sessions | Where-Object active).id -eq $witnessPane)
+    }
+    if (@(Get-Content -LiteralPath $journalTrace).Count -ne 4) {
+        throw 'Opening the archived journals or source watches started new SSH journal queries'
     }
 
     $null = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)", '--kind', 'group-health-watch',
         '--file', (Join-Path $State 'moved-full-roster-watch.json'))
+    $peerWatch = Join-Path $State 'moved-full-roster-watch.json'
+    $peerRound = @($originalAfter.rounds).Count
+    $peerSecond = ([DateTimeOffset]::Parse($originalAfter.rounds[-1].current.completed_at)).ToUnixTimeSeconds()
+    $peerBounds = "--since=@$($peerSecond - 15) --until=@$($peerSecond + 14).999999"
+    $peerWindow = "$peerBounds$serviceRestriction"
+    $peerScan = "$scanPrefix $peerBounds"
+    $westSession = (Control @('list')).sessions | Where-Object id -eq $westPane
+    $westRoot = [IO.File]::ReadAllText((Join-Path $State 'Fleet West'))
+    $westEndpoint = $cliWest.endpoint
+    $peerTraces = @((Join-Path $westRoot 'log-history-trace'), $journalTrace)
+    $peerScanTraces = @((Join-Path $westRoot 'journal-services-trace'), $scanTrace)
+    foreach ($side in @(
+        @{ Root = $westRoot; Message = 'healthy West peer warning'; OwnUnit = 'west-only.service' },
+        @{ Root = $south; Message = 'changed South host warning'; OwnUnit = 'south-only.service' }
+    )) {
+        [IO.File]::WriteAllText((Join-Path $side.Root 'log-history-trace'), '')
+        [IO.File]::WriteAllText((Join-Path $side.Root 'log-history-mode'), 'journal-windows')
+        [IO.File]::WriteAllText((Join-Path $side.Root 'log-history-journal-windows'), "$peerWindow`n")
+        [IO.File]::WriteAllText((Join-Path $side.Root 'log-history-journal-window-0'), "$($side.Message)`n")
+        [IO.File]::WriteAllText((Join-Path $side.Root 'journal-services-trace'), '')
+        [IO.File]::WriteAllText((Join-Path $side.Root 'journal-services-command'), "$peerScan`n")
+        $records = @($unitName, $side.OwnUnit) | ForEach-Object { @{ _SYSTEMD_UNIT = $_ } | ConvertTo-Json -Compress }
+        [IO.File]::WriteAllLines((Join-Path $side.Root 'journal-services-output-0'), [string[]]$records)
+    }
+    Select-NativeComboItem $singleJournalPane $savedSouthPane -Close
+    Select-NativeComboItem 'Saved round journal window' '30 seconds' -Close
+    Set-NativeExpansion 'Compare journals' $true
+    $null = Wait-Until 'the first round requires an explicit Before peer' {
+        $action = Find-Element 'Compare round journals' $button
+        $action -and !$action.Current.IsEnabled
+    }
+    $beforePeer = "Round $peerRound $dot $westEndpoint $dot pane $westPane"
+    Select-NativeComboItem 'Before watch journal' $beforePeer -Close
+    Select-NativeComboItem 'Round comparison journal source' 'Service journal' -Close
+    Select-NativeComboItem 'Round comparison journal severity' 'Warnings and above' -Close
+    Click 'Find services in watch windows' -Scroll
+    Select-WatchJournalService "west-only.service $dot Seen in Before"
+    Select-NativeComboItem 'Saved round journal window' '5 minutes' -Close
+    $null = Wait-Until 'peer discovery results are retired when the window changes' {
+        !(Find-Element 'Services found in watch windows' ([System.Windows.Automation.ControlType]::ComboBox))
+    }
+    Select-NativeComboItem 'Saved round journal window' '30 seconds' -Close
+    $unitField = Wait-Until 'the peer comparison has an editable service' {
+        Find-Element 'Round comparison journal service unit' $edit
+    }
+    $unitField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
+    Click 'Find services in watch windows' -Scroll
+    foreach ($result in @(
+        @{ Unit = 'south-only.service'; Side = 'Seen in After' },
+        @{ Unit = $unitName; Side = 'Seen in both' }
+    )) {
+        Select-WatchJournalService "$($result.Unit) $dot $($result.Side)"
+        $unitField = Wait-Until "the peer comparison selects $($result.Unit)" {
+            $unit = Find-Element 'Round comparison journal service unit' $edit
+            if ($unit -and $unit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $result.Unit) {
+                $unit
+            }
+        }
+        if ($result.Unit -cne $unitName) {
+            $unitField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
+        }
+    }
+    foreach ($path in $peerScanTraces) {
+        $queries = @(Get-Content -LiteralPath $path)
+        if ($queries.Count -ne 2 -or @($queries | Where-Object { $_.EndsWith(" $peerScan") }).Count -ne 2) {
+            throw "Both discoveries must query the reviewed peer and round: $queries"
+        }
+    }
+    $peerCli = Join-Path $State 'peer-watch-cli.w11log'
+    $peerFlags = @('--watch', $peerWatch, '--before-round', "$peerRound", '--after-round', "$peerRound",
+        '--window', '30s', '--service', $unitName, '--severity', 'warning', '--output-file', $peerCli, '--pane', "$westPane",
+        '--connection-generation', "$($westSession.connection_generation)")
+    $unmatched = & $Cli --pid $app.Id compare-ssh-watch-journals @peerFlags --after-pane "$witnessPane" | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $unmatched.ok -or $unmatched.error -notlike '*After round*uniquely*' -or
+        (Test-Path -LiteralPath $peerCli) -or @(Get-Content -LiteralPath $peerTraces).Count -ne 0) {
+        throw 'An After pane outside the saved round started a comparison or left an archive'
+    }
+    Click 'Compare round journals' -Scroll
+    Select-NativeComboItem 'Log change category' 'All changes' -Close
+    $null = Wait-Until 'the round comparison keeps both authenticated hosts and terminal focus' {
+        (Find-Element "SSH $westEndpoint" $text) -and (Find-Element "SSH $southEndpoint" $text) -and
+            (Find-Element 'healthy West peer warning' $text) -and (Find-Element 'changed South host warning' $text) -and
+            (((Control @('list')).sessions | Where-Object active).id -eq $witnessPane)
+    }
+    $peerGui = Join-Path $State 'peer-watch-gui.w11log'
+    Save-WatchJournalComparison $peerGui
+    Click 'Back to watch round'
+    $null = Wait-Until 'Back restores the selected peer' {
+        $before = Find-Element 'Before watch journal' ([System.Windows.Automation.ControlType]::ComboBox)
+        $selection = [System.Windows.Automation.SelectionPattern]::Pattern
+        $before -and $before.GetCurrentPattern($selection).Current.GetSelection()[0].Current.Name -ceq $beforePeer
+    }
+    $peer = & $Cli --pid $app.Id compare-ssh-watch-journals @peerFlags --after-pane "$($southSession.id)" `
+        --after-connection-generation "$($southSession.connection_generation)" | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$peer.ok -or $peer.result.endpoint -cne $westEndpoint -or
+        $peer.result.after_endpoint -cne $southEndpoint -or $peer.result.after_pane -ne $southSession.id -or
+        $peer.result.after_connection_generation -ne $southSession.connection_generation -or
+        $peer.result.before_range.from -ne ($peerSecond - 15) -or $peer.result.after_range.before -ne ($peerSecond + 15)) {
+        throw "The CLI did not use the reviewed two-host scope: $($peer.error)"
+    }
+    foreach ($peerTrace in $peerTraces) {
+        $queries = @(Get-Content -LiteralPath $peerTrace)
+        if ($queries.Count -ne 2 -or @($queries | Where-Object { $_.EndsWith(" $peerWindow") }).Count -ne 2) {
+            throw "The GUI and CLI must send one identical journal query to each selected host: $queries"
+        }
+    }
+    foreach ($archive in $peerGui, $peerCli) {
+        $offline = & $Cli compare-ssh-logs $archive --category all | Out-String
+        if ($LASTEXITCODE -ne 0 -or !$offline.Contains("Before watch round $peerRound journal.txt") -or
+            !$offline.Contains("After watch round $peerRound journal.txt") -or !$offline.Contains($westEndpoint) -or
+            !$offline.Contains($southEndpoint) -or !$offline.Contains('healthy West peer warning') -or
+            !$offline.Contains('changed South host warning')) {
+            throw "The bundle lost a host, round or journal message: $archive"
+        }
+    }
     [IO.File]::WriteAllText($journalTrace, '')
     [IO.File]::WriteAllLines((Join-Path $south 'log-history-journal-windows'), [string[]]@($journalWindow))
     [IO.File]::WriteAllText((Join-Path $south 'log-history-journal-window-0'), "bound to Fleet South`n")
     Select-NativeComboItem $singleJournalPane $savedSouthPane -Close
+    Select-NativeComboItem 'Saved round journal window' '5 minutes' -Close
     Click $systemJournal -Scroll
     $null = Wait-Until 'the single-round journal is open on its background source' {
         (Read-DisplayedHealthLog $window) -like '*bound to Fleet South*'

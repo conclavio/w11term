@@ -173,72 +173,23 @@ fn discovery_controls(
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     let expected = Arc::clone(visit);
-    let state = pair.journal_services.view(&request);
-    let searching = state == ServiceView::Loading;
-    let scan = match state {
-        ServiceView::Idle => View::empty(),
-        ServiceView::Loading => caption("Reading services from both watch windows…").into(),
-        ServiceView::Ready(scan) => {
-            let (choices, more) = scan.suggestions(pair.journal.unit.trim());
-            let picker: View = if choices.is_empty() {
-                caption(if scan.is_empty() {
-                    "No service names found in the available journal entries."
-                } else {
-                    "No discovered services match this text."
-                })
-                .into()
-            } else {
-                let labels: Vec<_> = choices
-                    .iter()
-                    .map(|(unit, side)| format!("{unit} · {side}"))
-                    .collect();
-                let units: Vec<_> = choices.into_iter().map(|(unit, _)| unit.clone()).collect();
-                let expected = Arc::clone(visit);
-                ComboBox::new()
-                    .automation_name("Services found in watch windows")
-                    .placeholder_text("Choose a discovered service")
-                    .items_source(labels)
-                    .is_enabled(enabled)
-                    .on_selection_changed(ctx.callback(move |index: Option<usize>| {
-                        index.and_then(|index| units.get(index)).map_or(
-                            Message::ControlIdle,
-                            |unit| {
-                                Message::Health(crate::app::health::Action::GroupSaved(
-                                    GroupAction::WatchHistoryChooseService(
-                                        Arc::clone(&expected),
-                                        request,
-                                        unit.clone(),
-                                    ),
-                                ))
-                            },
-                        )
-                    }))
-                    .into()
-            };
-            StackPanel::new().spacing(2.0).keyed_children(
-                std::iter::once(KeyedView::new("picker", picker))
-                    .chain(more.then(|| {
-                        KeyedView::new("limit", caption("Type to narrow the service list."))
-                    }))
-                    .chain(scan.notices.iter().enumerate().map(|(index, notice)| {
-                        KeyedView::new(format!("notice-{index}"), caption(notice))
-                    })),
-            )
-        }
-    };
-    StackPanel::new().spacing(3.0).children((
-        Button::new()
-            .horizontal_alignment(HorizontalAlignment::Left)
-            .style(ButtonStyle::Subtle)
-            .is_enabled(enabled && !searching)
-            .on_click(ctx.callback(move |_| {
-                Message::Health(crate::app::health::Action::GroupSaved(
-                    GroupAction::WatchHistoryFindServices(Arc::clone(&expected), request),
-                ))
-            }))
-            .content("Find services in watch windows"),
-        scan,
-    ))
+    let choose_visit = Arc::clone(visit);
+    journal_fields::service_discovery(
+        pair.journal_services.view(&request),
+        &pair.journal.unit,
+        enabled,
+        move || {
+            Message::Health(crate::app::health::Action::GroupSaved(
+                GroupAction::WatchHistoryFindServices(Arc::clone(&expected), request),
+            ))
+        },
+        move |unit| {
+            Message::Health(crate::app::health::Action::GroupSaved(
+                GroupAction::WatchHistoryChooseService(Arc::clone(&choose_visit), request, unit),
+            ))
+        },
+        ctx,
+    )
 }
 
 impl TerminalApp {
@@ -317,10 +268,21 @@ impl TerminalApp {
             return;
         }
         let targets = journal_targets(session, request.connection);
-        let sources = rounds.map(|round| CaptureSource::WatchRoundJournal {
-            options: choice.options(severity, None, Some(round.range)),
-            round: round.number,
-        });
+        let [before, after] = history.report.sides();
+        let [before_window, after_window] = rounds;
+        let (Some(before), Some(after)) = (
+            before.journal_provenance(before_window.index),
+            after.journal_provenance(after_window.index),
+        ) else {
+            return;
+        };
+        let sources =
+            [(before, before_window.range), (after, after_window.range)].map(|(round, range)| {
+                CaptureSource::WatchRoundJournal {
+                    options: choice.options(severity, None, Some(range)),
+                    round,
+                }
+            });
         if let Some(history) = self.watch_journal_history_mut(visit) {
             history.journal_services.cancel_pending();
         }
