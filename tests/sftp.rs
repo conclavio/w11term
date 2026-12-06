@@ -1604,6 +1604,41 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("timer-calendar-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && let Some(expression) = command.strip_prefix(
+                "exec env -u TZ LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 systemd-analyze --no-pager --iterations=5 -- calendar "
+            )
+        {
+            let body = match expression {
+                "'Mon *-*-* 02:00:00 America/Los_Angeles'" => concat!(
+                    "Next elapse: Mon 2026-03-02 02:00:00 PST\n",
+                    "(in UTC): Mon 2026-03-02 10:00:00 UTC\n",
+                    "Iter. #2: Mon 2026-03-09 02:00:00 PDT\n",
+                    "(in UTC): Mon 2026-03-09 09:00:00 UTC\n",
+                ),
+                "'Sat *-*-* 04:00:00'" => "Next elapse: Sat 2026-03-07 04:00:00 UTC\n",
+                _ => {
+                    s.channel_failure(c)?;
+                    return Ok(());
+                }
+            };
+            writeln!(
+                fs::OpenOptions::new().append(true).open(self.root.join("timer-calendar-trace"))?,
+                "{c} {expression}"
+            )?;
+            if mode == "reject" {
+                s.channel_failure(c)?;
+            } else {
+                s.channel_success(c)?;
+                s.data(c, body.as_bytes().to_vec())?;
+                s.exit_status_request(c, 0)?;
+                s.eof(c)?;
+            }
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if command.starts_with(b"/bin/sh -c '# w11term-health-systemd-timer-details-v1")
             && let Some(output) = [
                 ("cache-refresh.timer", "systemd-timer-details-output"),

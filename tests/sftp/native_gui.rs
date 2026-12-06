@@ -7820,6 +7820,8 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     fs::write(root.join("systemd-timer-details-mode"), "ok").unwrap();
     fs::write(root.join("timer-control-mode"), "hold").unwrap();
     fs::write(root.join("timer-control-trace"), []).unwrap();
+    fs::write(root.join("timer-calendar-mode"), "ok").unwrap();
+    fs::write(root.join("timer-calendar-trace"), []).unwrap();
     fs::write(
         root.join("systemd-timer-files-output"),
         concat!(
@@ -8209,6 +8211,23 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
         })
         .collect();
     assert_eq!(verbs, ["stop", "start", "restart"]);
+    let calendar = fs::read_to_string(root.join("timer-calendar-trace")).unwrap();
+    let rules: Vec<_> = calendar
+        .lines()
+        .map(|line| {
+            let (channel, rule) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            rule
+        })
+        .collect();
+    assert_eq!(
+        rules,
+        [
+            "'Mon *-*-* 02:00:00 America/Los_Angeles'",
+            "'Sat *-*-* 04:00:00'",
+            "'Sat *-*-* 04:00:00'",
+        ]
+    );
     assert_eq!(accepted.load(Ordering::Relaxed), 1);
     server.abort();
 }

@@ -6,6 +6,7 @@ pub(super) struct Inspector {
     pub(super) requested: bool,
     pub(super) reading: Option<Box<SystemdTimerDetails>>,
     pub(super) error: Option<String>,
+    pub(super) calendar: Option<calendar::Preview>,
 }
 
 impl Inspector {
@@ -16,6 +17,7 @@ impl Inspector {
             requested: true,
             reading: None,
             error: None,
+            calendar: None,
         }
     }
 
@@ -186,6 +188,23 @@ impl Inspector {
             schedule,
             "No scheduling rules reported",
         ));
+        if self.error.is_none() && reading.calendar_rules().next().is_some() {
+            let visit = self.visit.clone();
+            body.push(KeyedView::new(
+                "timer-calendar-preview",
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .is_enabled(!loading)
+                    .on_click(ctx.callback(move |_| {
+                        message(super::super::Action::TimerCalendar(
+                            visit.clone(),
+                            CalendarAction::Open,
+                        ))
+                    }))
+                    .content("Preview calendar"),
+            ));
+        }
         let files = reading
             .unit_file
             .iter()

@@ -480,6 +480,21 @@ def check_installed_timer():
                 root("systemctl", "daemon-reload")
 
 
+def check_calendar_occurrences():
+    command = [
+        "env", "-u", "TZ", "LC_ALL=C", "SYSTEMD_COLORS=0", "SYSTEMD_URLIFY=0",
+        "systemd-analyze", "--no-pager", "--iterations=5", "--", "calendar",
+    ]
+    output = subprocess.check_output(
+        [*command, "2099-07-01..02 00:30:00 America/Los_Angeles"], text=True, timeout=8
+    )
+    assert "Wed 2099-07-01 07:30:00 UTC" in output, output
+    assert "Thu 2099-07-02 07:30:00 UTC" in output, output
+    assert "#3:" not in output, output
+    output = subprocess.check_output([*command, "2000-01-01 00:00:00 UTC"], text=True, timeout=8)
+    assert "Next elapse: never" in output, output
+
+
 if __name__ == "__main__":
     if "--journal-and-timers-only" not in sys.argv[1:]:
         check_live_service()
@@ -490,3 +505,4 @@ if __name__ == "__main__":
     check_invocation_journal()
     check_timers()
     check_installed_timer()
+    check_calendar_occurrences()

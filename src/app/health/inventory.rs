@@ -265,6 +265,7 @@ pub enum Action {
     OpenServiceTimers(Arc<()>),
     OpenTimerUnitJournal(Arc<()>),
     TimerList(Arc<()>, timers::Action),
+    TimerCalendar(Arc<()>, timers::CalendarAction),
     OpenTimerJournal {
         visit: Arc<()>,
         timer: String,
@@ -286,6 +287,7 @@ pub enum Data {
     JournalBoots(Vec<JournalBoot>),
     Timers(SystemdTimerList),
     TimerDetails(Box<SystemdTimerDetails>),
+    CalendarOccurrences(Vec<chrono::DateTime<chrono::Utc>>),
     ProcessService(ServiceUnit),
     Details(inspection::Details),
     MainProcess(Box<ProcessDetails>),
@@ -331,6 +333,7 @@ enum Request {
     JournalBoots,
     Timers { include_installed: bool },
     InspectTimer(String),
+    CalendarOccurrences(String),
     ProcessService(NonZeroU32, u64),
     Inspect(InventoryTarget),
     MainProcess(ServiceMainProcess),
@@ -367,6 +370,9 @@ impl Request {
             Self::InspectTimer(name) => target
                 .systemd_timer_details_blocking(&name, canceled)
                 .map(|details| Data::TimerDetails(Box::new(details))),
+            Self::CalendarOccurrences(expression) => target
+                .systemd_calendar_blocking(&expression, canceled)
+                .map(Data::CalendarOccurrences),
             Self::ProcessService(pid, started) => target
                 .process_service_blocking(pid, started, canceled)
                 .map(Data::ProcessService),
@@ -744,7 +750,9 @@ impl Browser {
         } else if let Some(inspection) = &self.inspection {
             inspection.title()
         } else if let Some(timers) = &self.timers {
-            if timers.showing_details() {
+            if timers.showing_calendar() {
+                "Timer calendar"
+            } else if timers.showing_details() {
                 "Systemd timer details"
             } else {
                 "Systemd timers"
@@ -763,7 +771,9 @@ impl Browser {
         if let Some(inspection) = &self.inspection {
             inspection.refresh_label()
         } else if let Some(timers) = &self.timers {
-            if timers.showing_details() {
+            if timers.showing_calendar() {
+                "Refresh calendar preview"
+            } else if timers.showing_details() {
                 "Refresh timer details"
             } else {
                 "Refresh systemd timers"
@@ -1135,7 +1145,10 @@ impl Browser {
                 Request::Inventory(_) => Some(labels.loading_list),
                 Request::JournalServices(..) => Some("Finding services in the journal…"),
                 Request::Log(..) => Some(log_labels.loading),
-                Request::JournalBoots | Request::Timers { .. } | Request::InspectTimer(_) => None,
+                Request::JournalBoots
+                | Request::Timers { .. }
+                | Request::InspectTimer(_)
+                | Request::CalendarOccurrences(_) => None,
                 Request::ProcessService(..) => Some("Finding the systemd service…"),
                 Request::Inspect(_)
                 | Request::ContainerUsage(_)
@@ -1701,6 +1714,13 @@ impl TerminalApp {
             {
                 timers.update(action, browser.pending.is_some());
             }
+            Action::TimerCalendar(visit, action)
+                if !browser.pending()
+                    && browser.action_review.is_none()
+                    && let Some(timers) = &mut browser.timers =>
+            {
+                timers.update_calendar(&visit, action);
+            }
             Action::InspectMainProcess(visit, process)
                 if !browser.pending()
                     && let Some(inspection) = &mut browser.inspection
@@ -1846,6 +1866,7 @@ impl TerminalApp {
                         Data::JournalBoots(_)
                         | Data::Timers(_)
                         | Data::TimerDetails(_)
+                        | Data::CalendarOccurrences(_)
                         | Data::Details(_)
                         | Data::ContainerUsage(_)
                         | Data::MainProcess(_)

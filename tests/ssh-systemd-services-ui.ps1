@@ -161,6 +161,31 @@ try {
             $configuration -and $configuration.Contains("/etc/systemd/system/cache-refresh.timer.d/10 schedule.conf")
     }
     Assert-LiveShell 'shell-during-timer-details/'
+    function Get-CalendarLocalTime([string]$Utc) {
+        [DateTimeOffset]::Parse($Utc).ToLocalTime().ToString(
+            'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    }
+    $firstCalendar = Get-CalendarLocalTime '2026-03-02T10:00:00Z'
+    $secondCalendar = Get-CalendarLocalTime '2026-03-09T09:00:00Z'
+    $otherCalendar = Get-CalendarLocalTime '2026-03-07T04:00:00Z'
+    Click-Service 'Preview calendar'
+    $null = Wait-Until 'the inspected calendar rule shows its occurrences in Windows local time' {
+        (Get-JournalSelection 'Calendar rule') -ceq 'Mon *-*-* 02:00:00 America/Los_Angeles' -and
+            (Find-Element $firstCalendar) -and (Find-Element $secondCalendar)
+    }
+    Assert-LiveShell 'shell-during-calendar-preview/'
+    Select-NativeComboItem 'Calendar rule' 'Sat *-*-* 04:00:00' -Close
+    $null = Wait-Until 'choosing another rule replaces the occurrences' {
+        (Find-Element $otherCalendar) -and !(Find-Element $firstCalendar) -and !(Find-Element $secondCalendar)
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'timer-calendar-mode'), 'reject')
+    Click-Service 'Refresh calendar preview'
+    $null = Wait-Until 'refresh refusal leaves the previous result labelled' {
+        (Find-Element $otherCalendar) -and
+            (Find-Element "Previous preview${dot}The server rejected the SSH exec request for SSH systemd calendar preview")
+    }
+    Click-Service 'Back to timer details'
+    $null = Wait-Until 'Back restores the inspected schedule' { Get-ServiceDetails 'schedule' 'timer' }
     Click-Service 'Timer journal'
     $null = Wait-Until 'the timer journal opens without switching the terminal feed' {
         (Find-Element 'Find in timer journal') -and

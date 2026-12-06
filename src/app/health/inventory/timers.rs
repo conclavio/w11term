@@ -1,12 +1,18 @@
 use super::*;
 use chrono::{DateTime, Utc};
 
+mod calendar;
 mod details;
 
 pub enum Action {
     Filter(String),
     Page(usize),
     Inspect(String),
+}
+
+pub enum CalendarAction {
+    Open,
+    Select(usize),
 }
 
 pub(super) struct Picker {
@@ -88,8 +94,16 @@ impl Picker {
         self.details.is_some()
     }
 
+    pub fn showing_calendar(&self) -> bool {
+        self.details
+            .as_ref()
+            .is_some_and(|details| details.calendar.is_some())
+    }
+
     pub fn back_label(&self) -> &'static str {
-        if self.showing_details() {
+        if self.showing_calendar() {
+            "Back to timer details"
+        } else if self.showing_details() {
             "Back to timers"
         } else if self.service.is_some() {
             "Back to service details"
@@ -99,6 +113,11 @@ impl Picker {
     }
 
     pub fn close_details(&mut self) -> bool {
+        if let Some(details) = &mut self.details
+            && details.calendar.take().is_some()
+        {
+            return true;
+        }
         if self.details.take().is_none() {
             return false;
         }
@@ -108,7 +127,11 @@ impl Picker {
 
     pub fn refresh(&mut self) {
         if let Some(details) = &mut self.details {
-            details.requested = true;
+            if let Some(preview) = &mut details.calendar {
+                preview.requested = true;
+            } else {
+                details.requested = true;
+            }
         } else {
             self.requested = true;
         }
@@ -124,9 +147,33 @@ impl Picker {
     }
 
     fn ready_details(&self, visit: &Arc<()>) -> Option<&details::Inspector> {
-        self.details
-            .as_ref()
-            .filter(|details| !details.requested && Arc::ptr_eq(visit, &details.visit))
+        self.details.as_ref().filter(|details| {
+            !details.requested && details.calendar.is_none() && Arc::ptr_eq(visit, &details.visit)
+        })
+    }
+
+    pub fn update_calendar(&mut self, visit: &Arc<()>, action: CalendarAction) {
+        let Some(details) = &mut self.details else {
+            return;
+        };
+        match action {
+            CalendarAction::Open
+                if !details.requested
+                    && details.error.is_none()
+                    && details.calendar.is_none()
+                    && Arc::ptr_eq(visit, &details.visit) =>
+            {
+                details.calendar = details.reading.as_deref().and_then(calendar::Preview::new);
+            }
+            CalendarAction::Select(index)
+                if let Some(preview) = &mut details.calendar
+                    && Arc::ptr_eq(visit, &preview.visit)
+                    && !preview.requested =>
+            {
+                preview.select(index);
+            }
+            _ => {}
+        }
     }
 
     pub fn control_target(&self, visit: &Arc<()>) -> Option<TimerControlTarget> {
@@ -135,6 +182,10 @@ impl Picker {
 
     pub fn next_request(&mut self) -> Option<Request> {
         if let Some(details) = &mut self.details {
+            if let Some(preview) = &mut details.calendar {
+                return std::mem::take(&mut preview.requested)
+                    .then(|| Request::CalendarOccurrences(preview.expression().to_owned()));
+            }
             return std::mem::take(&mut details.requested)
                 .then(|| Request::InspectTimer(details.name.clone()));
         }
@@ -145,7 +196,11 @@ impl Picker {
 
     pub fn clear_error(&mut self) {
         if let Some(details) = &mut self.details {
-            details.error = None;
+            if let Some(preview) = &mut details.calendar {
+                preview.error = None;
+            } else {
+                details.error = None;
+            }
         } else {
             self.error = None;
         }
@@ -153,6 +208,13 @@ impl Picker {
 
     pub fn finish(&mut self, request: &Request, result: Result<Data, String>) {
         match (request, &mut self.details) {
+            (Request::CalendarOccurrences(expression), Some(details)) => {
+                if let Some(preview) = &mut details.calendar
+                    && preview.expression() == expression
+                {
+                    preview.finish(result);
+                }
+            }
             (Request::InspectTimer(name), Some(details)) if name == &details.name => match result {
                 Ok(Data::TimerDetails(data)) => {
                     if let Some(service) = &self.service
@@ -188,7 +250,10 @@ impl Picker {
     ) -> Option<(&'static str, Option<LogRange>)> {
         let activates = |row: &SystemdTimer| row.name == timer && row.activates_service(unit);
         if let Some(details) = &self.details {
-            if details.requested || !Arc::ptr_eq(visit, &details.visit) {
+            if details.requested
+                || details.calendar.is_some()
+                || !Arc::ptr_eq(visit, &details.visit)
+            {
                 return None;
             }
             let reading = details
@@ -245,11 +310,7 @@ impl Picker {
         visit: &Arc<()>,
         path: &'a str,
     ) -> Option<(&'a str, &'a str)> {
-        let details = self.details.as_ref()?;
-        if !Arc::ptr_eq(visit, &details.visit) {
-            return None;
-        }
-        details.configuration_location(path)
+        self.ready_details(visit)?.configuration_location(path)
     }
 
     pub fn fields(
@@ -260,6 +321,9 @@ impl Picker {
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         if let Some(details) = &self.details {
+            if let Some(preview) = &details.calendar {
+                return preview.fields(&details.name, pending, ctx);
+            }
             return details.fields(
                 pending,
                 files_allowed,

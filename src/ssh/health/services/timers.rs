@@ -7,6 +7,7 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
 use tokio::sync::oneshot;
 
+mod calendar;
 mod details;
 pub use details::SystemdTimerDetails;
 

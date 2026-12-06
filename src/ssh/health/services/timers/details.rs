@@ -32,6 +32,12 @@ pub struct SystemdTimerDetails {
 }
 
 impl SystemdTimerDetails {
+    pub fn calendar_rules(&self) -> impl Iterator<Item = &str> {
+        self.rules.iter().filter_map(|(directive, expression)| {
+            (directive == "OnCalendar").then_some(expression.as_str())
+        })
+    }
+
     pub fn control_target(&self) -> Option<TimerControlTarget> {
         let unit = TimerUnit::parse_instance(&self.timer.name).ok()?;
         Some(TimerControlTarget {
