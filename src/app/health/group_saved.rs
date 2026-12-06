@@ -599,9 +599,9 @@ impl TerminalApp {
                     loaded: Loaded::WatchPair { pair, .. },
                 })) = &self.health.saved
                     && Arc::ptr_eq(visit, &expected)
+                    && let Some(request) = pair.export_request(format)
                 {
-                    let comparison = pair.comparison();
-                    watch_pair::export(comparison, format, self, ctx);
+                    request.start(self, ctx);
                 }
                 return;
             }

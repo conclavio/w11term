@@ -1,12 +1,13 @@
 use super::{Action as GroupAction, WatchComparison, *};
 use crate::app::profile_query::Query;
-use std::io;
 use w11term::ssh::health::group::watch::evidence::HostHistoryComparison;
 use w11term::ssh::health::group::watch::evidence::comparison::ArchiveSide;
 
+mod export;
 mod history;
 mod inspect;
 mod policy;
+pub use export::Export;
 pub use inspect::Action as InspectAction;
 use inspect::Inspection;
 pub use policy::Action as PolicyAction;
@@ -27,12 +28,6 @@ impl Source {
             }
         }
     }
-}
-
-#[derive(Clone, Copy)]
-pub enum Export {
-    Archive,
-    Markdown,
 }
 
 pub enum HostFilterAction {
@@ -224,8 +219,6 @@ impl WatchPair {
         export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        let archive = visit.clone();
-        let markdown = visit.clone();
         let export_idle = export_idle && self.policy.waiting.is_none();
         StackPanel::new()
             .orientation(Orientation::Horizontal)
@@ -236,31 +229,12 @@ impl WatchPair {
                     self.active_comparison().shared_policy().is_some(),
                     ctx,
                 ),
-                super::super::saved::comparison_button(
-                    "Export comparison as Markdown…",
-                    "\u{e72d}",
+                export::button(
+                    visit,
                     export_idle,
-                    ctx.callback(move |_| {
-                        Message::Health(super::super::Action::GroupSaved(GroupAction::WatchExport(
-                            markdown.clone(),
-                            Export::Markdown,
-                        )))
-                    }),
+                    self.active_comparison().can_save_archive(),
+                    ctx,
                 ),
-                if self.active_comparison().can_save_archive() {
-                    super::super::saved::comparison_button(
-                        "Save watch comparison…",
-                        "\u{e74e}",
-                        export_idle,
-                        ctx.callback(move |_| {
-                            Message::Health(super::super::Action::GroupSaved(
-                                GroupAction::WatchExport(archive.clone(), Export::Archive),
-                            ))
-                        }),
-                    )
-                } else {
-                    View::empty()
-                },
             ))
     }
 
@@ -451,29 +425,6 @@ impl WatchPair {
             },
         ))
     }
-}
-
-pub(super) fn export(
-    comparison: Arc<WatchComparison>,
-    format: Export,
-    app: &mut TerminalApp,
-    ctx: &ComponentContext<TerminalApp>,
-) {
-    let subject = match format {
-        Export::Archive if comparison.can_save_archive() => {
-            text_export::Subject::SshGroupHealthWatchComparisonArchive
-        }
-        Export::Archive => return,
-        Export::Markdown => text_export::Subject::SshGroupHealthWatchComparisonMarkdown,
-    };
-    app.begin_text_export(
-        subject,
-        move |file| match format {
-            Export::Archive => comparison.write_archive(file).map_err(io::Error::other),
-            Export::Markdown => comparison.write_markdown(file),
-        },
-        ctx,
-    );
 }
 
 #[cfg(test)]

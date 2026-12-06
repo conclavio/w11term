@@ -315,6 +315,60 @@ impl Comparison {
 
     pub fn write_markdown(&self, mut output: impl Write) -> io::Result<()> {
         writeln!(output, "# SSH group Health watch comparison\n")?;
+        self.write_markdown_summary(&mut output)?;
+        if self.hosts.is_empty() {
+            writeln!(output, "\nNo completed host checks.")?;
+        }
+        for host in &self.hosts {
+            host.write_markdown(&mut output)?;
+        }
+        Ok(())
+    }
+
+    pub fn write_shown_hosts_markdown(
+        &self,
+        mut output: impl Write,
+        shown: &[usize],
+        query: &str,
+        filter: &str,
+    ) -> io::Result<()> {
+        if shown.iter().any(|&index| index >= self.hosts.len()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid host selection for the watch comparison",
+            ));
+        }
+
+        writeln!(
+            output,
+            "# SSH group Health watch comparison · Shown hosts\n"
+        )?;
+        let scope = format!("Shown hosts · {} of {}", shown.len(), self.hosts.len());
+        writeln!(output, "- {}", markdown_literal(&scope))?;
+        let filter = format!("Host evidence · {}", safe_text(filter));
+        writeln!(output, "- {}", markdown_literal(&filter))?;
+        let query = query.trim();
+        if !query.is_empty() {
+            let search = format!("Host search · {}", safe_text(query));
+            writeln!(output, "- {}", markdown_literal(&search))?;
+        }
+        for (label, source) in ["Before", "After"].into_iter().zip(self.source_labels()) {
+            let provenance = format!("{label} source · {}", safe_text(source));
+            writeln!(output, "- {}", markdown_literal(&provenance))?;
+        }
+        writeln!(output, "- Repeat gate scope · Full comparison")?;
+        self.write_markdown_summary(&mut output)?;
+
+        if shown.is_empty() {
+            writeln!(output, "\nNo hosts match the selected filters.")?;
+        }
+        for &index in shown {
+            self.hosts[index].write_markdown(&mut output)?;
+        }
+        Ok(())
+    }
+
+    fn write_markdown_summary(&self, output: &mut impl Write) -> io::Result<()> {
         for caption in self
             .captions()
             .into_iter()
@@ -323,21 +377,6 @@ impl Comparison {
             .chain([self.repeat_gate.caption()])
         {
             writeln!(output, "- {}", markdown_literal(&caption))?;
-        }
-        if self.hosts.is_empty() {
-            writeln!(output, "\nNo completed host checks.")?;
-        }
-        for host in &self.hosts {
-            writeln!(output, "\n## {}\n", markdown_literal(&host.title()))?;
-            for caption in host.captions() {
-                writeln!(output, "- {}", markdown_literal(&caption))?;
-            }
-            for side in [ArchiveSide::Before, ArchiveSide::After] {
-                for peak in host.peak_lines(side) {
-                    let detail = format!("{} peak · {}", side.label(), peak.text);
-                    writeln!(output, "- {}", markdown_literal(&detail))?;
-                }
-            }
         }
         Ok(())
     }
@@ -405,6 +444,20 @@ fn collect(
 }
 
 impl Host {
+    fn write_markdown(&self, output: &mut impl Write) -> io::Result<()> {
+        writeln!(output, "\n## {}\n", markdown_literal(&self.title()))?;
+        for caption in self.captions() {
+            writeln!(output, "- {}", markdown_literal(&caption))?;
+        }
+        for side in [ArchiveSide::Before, ArchiveSide::After] {
+            for peak in self.peak_lines(side) {
+                let detail = format!("{} peak · {}", side.label(), peak.text);
+                writeln!(output, "- {}", markdown_literal(&detail))?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn title(&self) -> String {
         format!("{} · {}", safe_text(&self.name), safe_text(&self.endpoint))
     }

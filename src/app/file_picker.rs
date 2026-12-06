@@ -124,6 +124,7 @@ pub(super) enum Purpose {
     SshGroupHealthWatchPolicyCheck,
     SshGroupHealthWatchComparisonArchive,
     SshGroupHealthWatchComparisonMarkdown,
+    SshGroupHealthWatchShownHostsMarkdown,
     SshGroupHealthWatchHostHistoryComparison,
     SaveSshGroupHealthPolicy,
     SshProcessHandles(String),
@@ -1677,6 +1678,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshGroupHealthWatchPolicyCheck
             | Purpose::SshGroupHealthWatchComparisonArchive
             | Purpose::SshGroupHealthWatchComparisonMarkdown
+            | Purpose::SshGroupHealthWatchShownHostsMarkdown
             | Purpose::SshGroupHealthWatchHostHistoryComparison
             | Purpose::SaveSshGroupHealthPolicy
             | Purpose::SshProcessHandles(_)
@@ -1842,6 +1844,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::SshGroupHealthWatchComparisonMarkdown => (
                         w!("Export SSH group Health watch comparison as Markdown"),
                         "ssh-group-health-watch-comparison.md",
+                        w!("md"),
+                    ),
+                    Purpose::SshGroupHealthWatchShownHostsMarkdown => (
+                        w!("Export shown SSH group Health watch hosts as Markdown"),
+                        "ssh-group-health-watch-shown-hosts.md",
                         w!("md"),
                     ),
                     Purpose::SshGroupHealthWatchHostHistoryComparison => (
@@ -2020,6 +2027,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         | Purpose::SshHealthIntervalComparison
                         | Purpose::SshHealthHistoryComparisonMarkdown
                         | Purpose::SshGroupHealthWatchComparisonMarkdown
+                        | Purpose::SshGroupHealthWatchShownHostsMarkdown
                         | Purpose::SshProcessMemoryHistoryComparisonMarkdown
                         | Purpose::SshLogTimelineMarkdown
                         | Purpose::SshLogSourceComparisonMarkdown

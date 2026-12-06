@@ -1273,6 +1273,37 @@ fn compares_watch_breaches_and_counts_unobserved_rounds_separately() {
         markdown
     );
 
+    let report =
+        evidence::comparison::Comparison::open(&dir.join("before.json"), &dir.join("after.json"))
+            .unwrap();
+    let shown = [2, 0];
+    let mut shortlist = Vec::new();
+    report
+        .write_shown_hosts_markdown(&mut shortlist, &shown, "fleet\n## extra", "Gaps in After")
+        .unwrap();
+    let shortlist = String::from_utf8(shortlist).unwrap();
+    let headings: Vec<_> = shortlist
+        .lines()
+        .filter(|line| line.starts_with("## "))
+        .collect();
+    let expected = shown.map(|index| {
+        let title = report.hosts()[index].title();
+        format!("## {}", w11term::diagnostic_text::markdown_literal(&title))
+    });
+    assert_eq!(headings, expected);
+    assert!(shortlist.contains("Shown hosts · 2 of 3"));
+    assert!(shortlist.contains(r"Host search · fleet\n## extra"));
+    assert!(shortlist.contains("Host evidence · Gaps in After"));
+    assert!(shortlist.contains("Repeat gate scope · Full comparison"));
+
+    let mut empty = Vec::new();
+    report
+        .write_shown_hosts_markdown(&mut empty, &[], " ", "No observed breach")
+        .unwrap();
+    let empty = String::from_utf8(empty).unwrap();
+    assert!(empty.contains("Shown hosts · 0 of 3"));
+    assert!(empty.contains("No hosts match the selected filters."));
+
     let invalid = fs::read_to_string(dir.join("after.json"))
         .unwrap()
         .replace("\"baseline_sha256\": \"", "\"baseline_sha256\": \"1");

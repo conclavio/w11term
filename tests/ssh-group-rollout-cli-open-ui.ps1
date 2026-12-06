@@ -552,7 +552,7 @@ try {
     Invoke-RolloutButton 'Back to watch comparison'
     $comparisonArchive = Join-Path $State 'ssh-group-health-watch-comparison.json'
     $sharedArchive = Join-Path $State 'shared-policy-comparison.json'
-    Invoke-RolloutButton "Save watch comparison$ellipsis"
+    Invoke-NativeMenuAction 'Export watch comparison' "Save watch comparison$ellipsis"
     $dialog = Wait-OwnedDialog 'Save SSH group Health watch comparison'
     $null = Wait-Until 'save the comparison with a shared policy' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the shared policy comparison archive is written' { [IO.File]::Exists($comparisonArchive) }
@@ -658,7 +658,7 @@ try {
         }
     }
     Invoke-RolloutButton 'Back to watch comparison'
-    Invoke-RolloutButton "Save watch comparison$ellipsis"
+    Invoke-NativeMenuAction 'Export watch comparison' "Save watch comparison$ellipsis"
     $dialog = Wait-OwnedDialog 'Save SSH group Health watch comparison'
     $null = Wait-Until 'save the comparison archive' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the comparison archive is written' { [IO.File]::Exists($comparisonArchive) }
@@ -820,7 +820,7 @@ try {
             (@($labels -like "Before $dot *2 of 2 rounds $dot Repeated watch").Count -eq 1)
     }
     [IO.File]::Move($comparisonArchive, (Join-Path $State 'recorded-policy-comparison.json'))
-    Invoke-RolloutButton "Save watch comparison$ellipsis"
+    Invoke-NativeMenuAction 'Export watch comparison' "Save watch comparison$ellipsis"
     $dialog = Wait-OwnedDialog 'Save SSH group Health watch comparison'
     $null = Wait-Until 'save the new shared policy comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the new shared policy comparison is written' { [IO.File]::Exists($comparisonArchive) }

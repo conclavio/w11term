@@ -1215,7 +1215,7 @@ try {
     }
     Click 'Back to watch comparison'
     $comparisonArchive = Join-Path $State 'ssh-group-health-watch-comparison.json'
-    Click "Save watch comparison$ellipsis"
+    Invoke-NativeMenuAction 'Export watch comparison' "Save watch comparison$ellipsis"
     $dialog = Wait-OwnedDialog 'Save SSH group Health watch comparison'
     $null = Wait-Until 'save the self-contained watch comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
     Wait-HealthSave 'SSH group Health watch comparison archive' $comparisonArchive
@@ -1272,14 +1272,40 @@ try {
             (Find-Element "Policy result $dot Exceeded" $text)
     }
     Click 'Back to watch comparison'
+    Select-NativeComboItem $evidenceFilter 'Gaps in After' -Close
+    $hostSearch = Wait-Until 'the archived comparison host search is available' {
+        Find-Element 'Find watch comparison hosts' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    $hostSearch.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Fleet East')
+    $null = Wait-Until 'the archive narrows the shortlist to the inconclusive East host' {
+        (Find-Element 'Showing 1 of 3 hosts' $text) -and
+            (Find-Element "Compare watch history for Fleet East $dot $($cliEast.endpoint)" $button)
+    }
+    $shownMarkdown = Join-Path $State 'ssh-group-health-watch-shown-hosts.md'
+    Invoke-NativeMenuAction 'Export watch comparison' "Export shown hosts as Markdown$ellipsis"
+    $dialog = Wait-OwnedDialog 'Export shown SSH group Health watch hosts as Markdown'
+    $null = Wait-Until 'export the archived shortlist' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-HealthSave 'Shown SSH group Health watch hosts Markdown' $shownMarkdown
+    $shownText = [IO.File]::ReadAllText($shownMarkdown)
+    $shownHeadings = @($shownText -split '\r?\n' | Where-Object { $_ -like '## *' })
+    if ($shownHeadings.Count -ne 1 -or $shownHeadings[0] -notlike "*Fleet East $dot $($cliEast.endpoint)*" -or
+        !$shownText.Contains("Shown hosts $dot 1 of 3") -or
+        !$shownText.Contains("Host evidence $dot Gaps in After") -or
+        !$shownText.Contains("Host search $dot Fleet East") -or
+        !$shownText.Contains("Before source $dot ssh-group-health-watch.json") -or
+        !$shownText.Contains("After source $dot full-roster-watch.json") -or
+        !$shownText.Contains("Repeat gate scope $dot Full comparison")) {
+        throw "The shown-host report lost the selected row or its scope and provenance:`n$shownText"
+    }
     $comparisonMarkdown = Join-Path $State 'ssh-group-health-watch-comparison.md'
-    Click "Export comparison as Markdown$ellipsis"
+    Invoke-NativeMenuAction 'Export watch comparison' "Export full comparison as Markdown$ellipsis"
     $dialog = Wait-OwnedDialog 'Export SSH group Health watch comparison as Markdown'
     $null = Wait-Until 'export Markdown from the archived pair' { [FixtureDialog]::ClickButton($dialog, 1) }
     Wait-HealthSave 'SSH group Health watch comparison Markdown' $comparisonMarkdown
     $markdownText = [IO.File]::ReadAllText($comparisonMarkdown)
     if (!$markdownText.Contains('First breach in round 2') -or !$markdownText.Contains('Different baselines') -or
-        !$markdownText.Contains("After peak $dot 1 min load")) {
+        !$markdownText.Contains("After peak $dot 1 min load") -or
+        @($markdownText -split '\r?\n' | Where-Object { $_ -like '## *' }).Count -ne 3) {
         throw 'Markdown from the archived pair did not retain the breach, peaks, and baseline provenance'
     }
 
