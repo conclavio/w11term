@@ -9563,6 +9563,17 @@ async fn native_ssh_systemd_controls_require_review_and_report_remote_outcomes()
         ("pty-trace", ""),
         ("service-control-mode", "hold"),
         ("service-control-trace", ""),
+        ("service-enablement-mode", "retargeted"),
+        ("service-enablement-trace", ""),
+        ("service-details-mode", "ok"),
+        (
+            "service-details-output",
+            concat!(
+                "Id=worker@canonical.service\nNames=worker@canonical.service worker@demo.service\n",
+                "Description=Demo worker\nLoadState=loaded\nActiveState=inactive\nSubState=dead\n",
+                "UnitFileState=enabled\nFragmentPath=/etc/systemd/system/worker@.service\n",
+            ),
+        ),
         (
             "services-output",
             "w11term-systemd-services-v1\nloaded\nworker@demo.service loaded failed failed Demo worker\nsshd.service loaded active running SSH server\ninstalled\nworker@demo.service enabled enabled\nend\n",
@@ -9591,6 +9602,23 @@ async fn native_ssh_systemd_controls_require_review_and_report_remote_outcomes()
         ["restart", "start", "stop"].map(|verb| format!(
             "LC_ALL=C SYSTEMD_COLORS=0 systemctl --system --no-ask-password --no-pager {verb} -- 'worker@demo.service'"
         ))
+    );
+    let enablement = fs::read_to_string(root.join("service-enablement-trace")).unwrap();
+    let reviewed: Vec<_> = enablement
+        .lines()
+        .map(|line| {
+            let (channel, command) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell.trim());
+            command
+        })
+        .collect();
+    assert_eq!(
+        reviewed,
+        [
+            "'worker@demo.service' 'worker@canonical.service' '/etc/systemd/system/worker@.service' disable",
+            "'worker@demo.service' 'worker@canonical.service' '/etc/systemd/system/worker@.service' disable",
+            "'worker@canonical.service' 'worker@canonical.service' '/etc/systemd/system/worker@.service' enable",
+        ],
     );
     server.abort();
 }

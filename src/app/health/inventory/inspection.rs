@@ -170,6 +170,39 @@ impl Inspection {
         Some(self.current_service()?.unit.clone())
     }
 
+    pub fn service_enablement(&self, visit: &Arc<()>) -> Option<ServiceEnablement> {
+        let InventoryTarget::Service(requested) = &self.target else {
+            return None;
+        };
+        if !Arc::ptr_eq(&self.visit, visit) {
+            return None;
+        }
+        self.current_service()?.enablement(requested)
+    }
+
+    pub fn refresh_service_after_enablement(
+        &mut self,
+        change: &ServiceEnablement,
+        completed: bool,
+    ) {
+        let Some(Details::Service(details)) = &self.details else {
+            return;
+        };
+        if &details.unit != change.unit() {
+            return;
+        }
+        self.requested = true;
+        // Disable can remove the very alias used to open this inspection.
+        if completed
+            && change.requested() != change.unit()
+            && matches!(&self.target, InventoryTarget::Service(requested) if requested == change.requested())
+        {
+            self.target = InventoryTarget::Service(change.unit().clone());
+            self.name = change.unit().name().to_owned();
+            self.visit = Arc::new(());
+        }
+    }
+
     fn service_main_process(&self) -> Option<ServiceMainProcess> {
         self.current_service()?.main_process()
     }
@@ -286,6 +319,7 @@ impl Inspection {
         &self,
         pending: Option<&Request>,
         files_allowed: bool,
+        change_allowed: bool,
         can_navigate: bool,
         app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
@@ -325,6 +359,17 @@ impl Inspection {
             }
             Some(Details::Service(details)) => {
                 let can_open_files = files_allowed && pending.is_none();
+                if let Some(change) = self.service_enablement(&self.visit) {
+                    fields.push(KeyedView::new(
+                        "service-enablement",
+                        inventory_control::service_enablement_button(
+                            &self.visit,
+                            change,
+                            change_allowed && pending.is_none(),
+                            ctx,
+                        ),
+                    ));
+                }
                 if let Some(process) = self.service_main_process() {
                     let visit = self.visit.clone();
                     fields.push(KeyedView::new(

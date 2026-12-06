@@ -4,8 +4,9 @@ use w11term::ssh::health::{
     CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerId, ContainerUsage, HostJournal,
     InvocationId, JOURNAL_LINES, Journal, JournalBoot, JournalBootId, JournalFilter,
     JournalServices, JournalSeverity, LogFollow, LogRange, ProcessDetails, Service,
-    ServiceDependency, ServiceDetails, ServiceMainProcess, ServiceRunList, ServiceUnit,
-    SystemdTimer, SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget, TimerUnit,
+    ServiceDependency, ServiceDetails, ServiceEnablement, ServiceMainProcess, ServiceRunList,
+    ServiceUnit, SystemdTimer, SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget,
+    TimerUnit,
 };
 
 mod boots;
@@ -921,6 +922,13 @@ impl Browser {
         self.timers.as_ref()?.control_target(visit)
     }
 
+    pub(super) fn review_service_enablement(&self, visit: &Arc<()>) -> Option<ServiceEnablement> {
+        if self.pending() || self.action_review.is_some() {
+            return None;
+        }
+        self.inspection.as_ref()?.service_enablement(visit)
+    }
+
     pub(super) fn show_review(&mut self, review: inventory_control::Review) {
         if let Some(log) = &mut self.log {
             log.pause_follow();
@@ -954,6 +962,28 @@ impl Browser {
         }
     }
 
+    pub(super) fn refresh_service_after_enablement(
+        &mut self,
+        change: &ServiceEnablement,
+        completed: bool,
+    ) {
+        let mut browser = self;
+        loop {
+            browser.refresh_inventory_state(Kind::Systemd);
+            for inspection in browser
+                .inspection
+                .iter_mut()
+                .chain(&mut browser.inspection_path)
+            {
+                inspection.refresh_service_after_enablement(change, completed);
+            }
+            let Some(previous) = browser.return_browser.as_deref_mut() else {
+                return;
+            };
+            browser = previous;
+        }
+    }
+
     pub(super) fn view(
         &self,
         app: &TerminalApp,
@@ -970,7 +1000,7 @@ impl Browser {
             && !self.history.editing()
             && self.action_review.is_none();
         let back = if let Some(inspection) = &self.inspection {
-            if !inspection.showing_details() {
+            if self.action_review.is_some() || !inspection.showing_details() {
                 "Back to service details".into()
             } else if !self.inspection_path.is_empty() {
                 "Back to dependencies".into()
@@ -1004,14 +1034,22 @@ impl Browser {
             return body;
         }
         if let Some(inspection) = &self.inspection {
-            let pending = self.pending.as_ref().map(|pending| &pending.request);
-            body.extend(inspection.fields(
-                pending,
-                files_allowed,
-                self.inspection_path.len() < MAX_DEPENDENCY_DEPTH,
-                app,
-                ctx,
-            ));
+            if let Some(review) = &self.action_review {
+                body.push(KeyedView::new(
+                    "service-enablement-review",
+                    review.view(change_allowed && !self.pending(), ctx),
+                ));
+            } else {
+                let pending = self.pending.as_ref().map(|pending| &pending.request);
+                body.extend(inspection.fields(
+                    pending,
+                    files_allowed,
+                    change_allowed,
+                    self.inspection_path.len() < MAX_DEPENDENCY_DEPTH,
+                    app,
+                    ctx,
+                ));
+            }
             return body;
         }
         if let Some(timers) = &self.timers {
@@ -1521,7 +1559,10 @@ impl TerminalApp {
             return;
         };
         match action {
-            Action::Back if browser.timers.is_some() && browser.action_review.is_some() => {
+            Action::Back
+                if (browser.timers.is_some() || browser.inspection.is_some())
+                    && browser.action_review.is_some() =>
+            {
                 browser.action_review = None;
             }
             Action::Back if let Some(inspection) = &mut browser.inspection => {

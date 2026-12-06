@@ -1,5 +1,6 @@
 use super::{
-    ChangeOutcome, ControlAction, QUERY_DEADLINE, ServiceUnit, Target, triage, unit_name_syntax,
+    ChangeOutcome, ControlAction, QUERY_DEADLINE, ServiceUnit, Target, UnitFileAction, triage,
+    unit_name_syntax,
 };
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
@@ -45,30 +46,27 @@ impl TimerUnit {
 pub struct TimerControlTarget {
     unit: TimerUnit,
     activates: Vec<String>,
-    enablement_action: Option<TimerAction>,
+    enablement_action: Option<UnitFileAction>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TimerAction {
     Runtime(ControlAction),
-    Enable,
-    Disable,
+    Enablement(UnitFileAction),
 }
 
 impl TimerAction {
     pub fn label(self) -> &'static str {
         match self {
             Self::Runtime(action) => action.label(),
-            Self::Enable => "Enable",
-            Self::Disable => "Disable",
+            Self::Enablement(action) => action.label(),
         }
     }
 
     fn verb(self) -> &'static str {
         match self {
             Self::Runtime(action) => action.verb(),
-            Self::Enable => "enable",
-            Self::Disable => "disable",
+            Self::Enablement(action) => action.verb(),
         }
     }
 }
@@ -82,12 +80,15 @@ impl TimerControlTarget {
         &self.activates
     }
 
-    pub fn enablement_action(&self) -> Option<TimerAction> {
+    pub fn enablement_action(&self) -> Option<UnitFileAction> {
         self.enablement_action
     }
 
     pub fn allows(&self, action: TimerAction) -> bool {
-        matches!(action, TimerAction::Runtime(_)) || self.enablement_action == Some(action)
+        match action {
+            TimerAction::Runtime(_) => true,
+            TimerAction::Enablement(action) => self.enablement_action == Some(action),
+        }
     }
 
     fn command(&self, action: TimerAction) -> String {
@@ -352,12 +353,12 @@ mod tests {
         let timer = TimerControlTarget {
             unit: TimerUnit::parse_instance(r"worker@mount\x2dapp.timer")?,
             activates: vec!["cache.service".into(), "other.target".into()],
-            enablement_action: Some(TimerAction::Disable),
+            enablement_action: Some(UnitFileAction::Disable),
         };
         for action in ControlAction::ALL
             .into_iter()
             .map(TimerAction::Runtime)
-            .chain([TimerAction::Enable, TimerAction::Disable])
+            .chain([UnitFileAction::Enable, UnitFileAction::Disable].map(TimerAction::Enablement))
         {
             let command = timer.command(action);
             assert!(command.starts_with("/bin/sh -c '# w11term-health-systemd-timer-control-v1"));
@@ -366,8 +367,8 @@ mod tests {
                 action.verb(),
             )));
         }
-        assert!(timer.allows(TimerAction::Disable));
-        assert!(!timer.allows(TimerAction::Enable));
+        assert!(timer.allows(TimerAction::Enablement(UnitFileAction::Disable)));
+        assert!(!timer.allows(TimerAction::Enablement(UnitFileAction::Enable)));
         assert!(timer.allows(TimerAction::Runtime(ControlAction::Start)));
         assert!(TimerUnit::parse_instance("worker*.timer").is_err());
         assert!(TimerUnit::parse_instance("worker@.timer").is_err());

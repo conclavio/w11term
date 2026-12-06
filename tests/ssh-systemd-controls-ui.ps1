@@ -33,6 +33,18 @@ function Assert-NotSent {
     if (([IO.File]::ReadAllLines($trace)).Count -ne 0) { throw 'An unreviewed service action reached SSH' }
 }
 
+function Review-ServiceEnablement([string]$Action, [string]$FileState, [bool]$SelectedViaAlias) {
+    Click-Service "$Action service"
+    $null = Wait-Until 'review shows the canonical service, unit file, and current file state' {
+        (Find-Element "Review $Action service") -and
+            (Find-Element "SSH $endpoint") -and
+            (Find-Element "$Action worker@canonical.service") -and
+            (Find-Element "Unit file${dot}/etc/systemd/system/worker@.service") -and
+            (Find-Element "Unit file state${dot}$FileState") -and
+            ([bool](Find-Element "Selected alias${dot}$unit") -eq $SelectedViaAlias)
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -89,6 +101,36 @@ try {
     $null = Wait-Until 'an unacknowledged action is reported alongside refreshed state' {
         (Find-Element "Stop $unit on $endpoint${dot}Outcome unconfirmed${dot}The action channel ended without an exit status. Check the service state before trying again.") -and
             (Find-Element "inactive${dot}dead (loaded)${dot}enabled")
+    }
+
+    $enablementTrace = Join-Path $fixture 'service-enablement-trace'
+    Click-Service "Inspect service $unit"
+    Review-ServiceEnablement 'Disable' 'enabled' $true
+    Click-Service 'Back to service details'
+    if ([IO.File]::ReadAllText($enablementTrace)) { throw 'A cancelled enablement review reached SSH' }
+
+    Review-ServiceEnablement 'Disable' 'enabled' $true
+    Click-Service 'Confirm Disable'
+    $null = Wait-Until 'a changed alias is reported by the remote check' {
+        (Find-Element "Disable worker@canonical.service on $endpoint${dot}Failed (exit 1)${dot}The reviewed service identity changed. Refresh service details.") -and
+            (Find-Element 'Disable service' $button).Current.IsEnabled
+    }
+
+    [IO.File]::WriteAllText((Join-Path $fixture 'service-enablement-mode'), 'ok')
+    Review-ServiceEnablement 'Disable' 'enabled' $true
+    Click-Service 'Confirm Disable'
+    $null = Wait-Until 'the service inspector follows the canonical unit after the alias is removed' {
+        $enable = Find-Element 'Enable service' $button
+        $enable -and $enable.Current.IsEnabled -and
+            (Find-Element "Disable worker@canonical.service on $endpoint${dot}Completed") -and
+            !(Find-Element "Canonical unit${dot}worker@canonical.service")
+    }
+    Review-ServiceEnablement 'Enable' 'disabled' $false
+    Click-Service 'Confirm Enable'
+    $null = Wait-Until 'enabling the canonical service refreshes its file state' {
+        $disable = Find-Element 'Disable service' $button
+        $disable -and $disable.Current.IsEnabled -and
+            (Find-Element "Enable worker@canonical.service on $endpoint${dot}Completed")
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

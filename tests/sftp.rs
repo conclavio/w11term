@@ -507,6 +507,64 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-health-systemd-service-enablement-v1")
+            && let Ok(mode) = fs::read_to_string(self.root.join("service-enablement-mode"))
+        {
+            let scope = "w11term-health-systemd-service-enablement";
+            let canonical = "'worker@canonical.service'";
+            let file = "'/etc/systemd/system/worker@.service'";
+            let Some((selected, verb)) =
+                [("'worker@demo.service'", "disable"), (canonical, "enable")]
+                    .into_iter()
+                    .find(|(selected, verb)| {
+                        command.ends_with(
+                            format!(" {scope} {selected} {canonical} {file} {verb}").as_bytes(),
+                        )
+                    })
+            else {
+                s.channel_failure(c)?;
+                return Ok(());
+            };
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("service-enablement-trace"))?,
+                "{c} {selected} {canonical} {file} {verb}"
+            )?;
+            s.channel_success(c)?;
+            if mode == "retargeted" {
+                s.extended_data(
+                    c,
+                    1,
+                    b"The reviewed service identity changed. Refresh service details.\n".to_vec(),
+                )?;
+                s.exit_status_request(c, 1)?;
+            } else {
+                let state = if verb == "disable" {
+                    fs::write(self.root.join("service-enablement-alias-removed"), [])?;
+                    "disabled"
+                } else {
+                    "enabled"
+                };
+                fs::write(
+                    self.root.join("service-details-output"),
+                    format!(
+                        "Id=worker@canonical.service\nNames=worker@canonical.service\nDescription=Demo worker\nLoadState=loaded\nActiveState=inactive\nSubState=dead\nUnitFileState={state}\nFragmentPath=/etc/systemd/system/worker@.service\n"
+                    ),
+                )?;
+                fs::write(
+                    self.root.join("services-output"),
+                    format!(
+                        "w11term-systemd-services-v1\nloaded\nworker@canonical.service loaded inactive dead Demo worker\nsshd.service loaded active running SSH server\ninstalled\nworker@canonical.service {state} enabled\nend\n"
+                    ),
+                )?;
+                s.exit_status_request(c, 0)?;
+            }
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(mode) = fs::read_to_string(self.root.join("service-control-mode"))
             && let Some(command) = std::str::from_utf8(command)
                 .ok()
@@ -1595,8 +1653,16 @@ impl server::Handler for Peer {
                 } else {
                     ("details", "service-details-output")
                 };
+            let alias_removed = self.root.join("service-enablement-alias-removed").is_file();
+            let selected_worker = if alias_removed {
+                "'worker@canonical.service'"
+            } else {
+                "'worker@demo.service'"
+            };
             if (kind == "details"
-                && !command.ends_with(" w11term-health-service-details 'worker@demo.service'"))
+                && !command.ends_with(&format!(
+                    " w11term-health-service-details {selected_worker}"
+                )))
                 || !command.contains("TZ=UTC0")
                 || command.contains("Environment")
             {

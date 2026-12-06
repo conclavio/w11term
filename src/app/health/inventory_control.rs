@@ -1,10 +1,14 @@
 use super::inventory::InventoryTarget;
 use super::*;
-use w11term::ssh::health::{ChangeOutcome, ControlAction, TimerAction, TimerControlTarget};
+use w11term::ssh::health::{
+    ChangeOutcome, ControlAction, ServiceEnablement, TimerAction, TimerControlTarget,
+    UnitFileAction,
+};
 
 #[derive(Clone)]
 pub enum Request {
     Inventory(InventoryTarget, ControlAction),
+    ServiceEnablement(ServiceEnablement),
     Timer(TimerControlTarget, TimerAction),
 }
 
@@ -12,6 +16,7 @@ impl Request {
     fn noun(&self) -> &'static str {
         match self {
             Self::Inventory(target, _) => target.noun(),
+            Self::ServiceEnablement(_) => "service",
             Self::Timer(..) => "timer",
         }
     }
@@ -19,7 +24,16 @@ impl Request {
     fn label(&self) -> &'static str {
         match self {
             Self::Inventory(_, action) => action.label(),
+            Self::ServiceEnablement(change) => change.action().label(),
             Self::Timer(_, action) => action.label(),
+        }
+    }
+
+    fn enablement(&self) -> Option<UnitFileAction> {
+        match self {
+            Self::ServiceEnablement(change) => Some(change.action()),
+            Self::Timer(_, TimerAction::Enablement(action)) => Some(*action),
+            _ => None,
         }
     }
 }
@@ -109,6 +123,23 @@ impl Review {
                     .is_text_selection_enabled(true)
                     .into()
             }
+            Request::ServiceEnablement(change) => {
+                let alias = if change.requested() == change.unit() {
+                    View::empty()
+                } else {
+                    caption(&format!("Selected alias · {}", change.requested().name()))
+                        .is_text_selection_enabled(true)
+                        .into()
+                };
+                StackPanel::new().spacing(6.0).children((
+                    alias,
+                    caption(&format!(
+                        "Unit file · {}",
+                        diagnostics::safe_text(change.file())
+                    ))
+                    .is_text_selection_enabled(true),
+                ))
+            }
             Request::Timer(timer, _) if !timer.activates().is_empty() => caption(&format!(
                 "Configured to activate {}",
                 diagnostics::safe_text(&timer.activates().join(", "))
@@ -117,11 +148,12 @@ impl Review {
             .into(),
             _ => View::empty(),
         };
-        let file_state = match &self.request {
-            Request::Timer(_, TimerAction::Enable) => caption("Unit file state · disabled").into(),
-            Request::Timer(_, TimerAction::Disable) => caption("Unit file state · enabled").into(),
-            _ => View::empty(),
-        };
+        let file_state = self
+            .request
+            .enablement()
+            .map_or_else(View::empty, |action| {
+                caption(&format!("Unit file state · {}", action.prior_state())).into()
+            });
         let impact = match &self.request {
             Request::Inventory(InventoryTarget::Service(_), ControlAction::Start) => {
                 "Starting this service may also start its dependencies."
@@ -148,12 +180,20 @@ impl Review {
             Request::Timer(_, TimerAction::Runtime(ControlAction::Stop)) => {
                 "Stopping this timer stops its future triggers. Custom unit dependencies may also apply."
             }
-            Request::Timer(_, TimerAction::Enable) => {
+            Request::Timer(_, TimerAction::Enablement(UnitFileAction::Enable)) => {
                 "Enable this timer persistently using its install rules, which may also enable related units. Use Start to activate it now."
             }
-            Request::Timer(_, TimerAction::Disable) => {
+            Request::Timer(_, TimerAction::Enablement(UnitFileAction::Disable)) => {
                 "Remove the timer's persistent enablement links. Its install rules may also affect related units. Use Stop to end a running schedule."
             }
+            Request::ServiceEnablement(change) => match change.action() {
+                UnitFileAction::Enable => {
+                    "Enable this service persistently using its install rules, which may also enable related units. Use Start to run it now."
+                }
+                UnitFileAction::Disable => {
+                    "Remove the service's persistent enablement links, including any aliases linked from the configuration directory. Its install rules may also affect related units. Use Stop to end a running service."
+                }
+            },
         };
         StackPanel::new().spacing(6.0).children((
             TextBlock::new()
@@ -208,12 +248,27 @@ pub(super) fn timer_buttons(
         runtime,
         control_button(
             visit,
-            Request::Timer(target.clone(), action),
+            Request::Timer(target.clone(), TimerAction::Enablement(action)),
             true,
             enabled,
             ctx,
         ),
     ))
+}
+
+pub(super) fn service_enablement_button(
+    visit: &Arc<()>,
+    change: ServiceEnablement,
+    enabled: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    control_button(
+        visit,
+        Request::ServiceEnablement(change),
+        true,
+        enabled,
+        ctx,
+    )
 }
 
 fn runtime_buttons(
@@ -289,6 +344,10 @@ impl TerminalApp {
                 };
                 let name = match &request {
                     Request::Inventory(target, _) => browser.review_name(&visit, target),
+                    Request::ServiceEnablement(change) => browser
+                        .review_service_enablement(&visit)
+                        .filter(|current| current == change)
+                        .map(|_| change.unit().name()),
                     Request::Timer(timer, action) => browser
                         .review_timer(&visit)
                         .filter(|current| current == timer && current.allows(*action))
@@ -317,12 +376,23 @@ impl TerminalApp {
                 if !browser.take_action_review(&review) {
                     return;
                 }
-                if let Request::Timer(timer, _) = &review.request
-                    && browser.review_timer(&review.visit).as_ref() != Some(timer)
-                {
-                    self.health.inventory_control.outcome = Some(review.report(
-                        ChangeOutcome::NotSent("The reviewed timer details changed".into()),
-                    ));
+                let changed = match &review.request {
+                    Request::ServiceEnablement(change)
+                        if browser.review_service_enablement(&review.visit).as_ref()
+                            != Some(change) =>
+                    {
+                        Some("The reviewed service details changed")
+                    }
+                    Request::Timer(timer, _)
+                        if browser.review_timer(&review.visit).as_ref() != Some(timer) =>
+                    {
+                        Some("The reviewed timer details changed")
+                    }
+                    _ => None,
+                };
+                if let Some(reason) = changed {
+                    self.health.inventory_control.outcome =
+                        Some(review.report(ChangeOutcome::NotSent(reason.into())));
                     return;
                 }
                 self.dispatch_inventory_change(review, ctx);
@@ -337,6 +407,7 @@ impl TerminalApp {
                     return;
                 }
                 let accepted = !matches!(result, ChangeOutcome::NotSent(_));
+                let completed = matches!(result, ChangeOutcome::Completed);
                 let needs_attention = matches!(result, ChangeOutcome::Unconfirmed(_));
                 let report = review.report(result);
                 if accepted
@@ -346,6 +417,9 @@ impl TerminalApp {
                     match &review.request {
                         Request::Inventory(target, _) => {
                             browser.refresh_inventory_state(target.kind())
+                        }
+                        Request::ServiceEnablement(change) => {
+                            browser.refresh_service_after_enablement(change, completed)
                         }
                         Request::Timer(timer, _) => {
                             browser.refresh_timer_after_change(timer.name())
@@ -392,6 +466,9 @@ impl TerminalApp {
                     }
                     Request::Inventory(InventoryTarget::Container(id), action) => {
                         target.change_container_blocking(id.clone(), *action)
+                    }
+                    Request::ServiceEnablement(change) => {
+                        target.change_service_enablement_blocking(change)
                     }
                     Request::Timer(timer, action) => target.change_timer_blocking(timer, *action),
                 };

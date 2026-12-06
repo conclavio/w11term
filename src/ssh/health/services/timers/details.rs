@@ -1,6 +1,6 @@
 use super::{
-    Activations, QUERY_DEADLINE, SystemdTimer, Target, TimerAction, TimerControlTarget, TimerUnit,
-    activations, inspector_query, triage, validate_timer_name,
+    Activations, QUERY_DEADLINE, SystemdTimer, Target, TimerControlTarget, TimerUnit,
+    UnitFileAction, activations, inspector_query, triage, validate_timer_name,
 };
 use crate::ssh::health::services::inspect::parse_drop_ins;
 use anyhow::{Context, Result, ensure};
@@ -44,11 +44,6 @@ impl SystemdTimerDetails {
 
     pub fn control_target(&self) -> Option<TimerControlTarget> {
         let unit = TimerUnit::parse_instance(&self.timer.name).ok()?;
-        let enablement_action = match (self.load.as_deref(), self.unit_state.as_deref()) {
-            (Some("loaded"), Some("disabled")) => Some(TimerAction::Enable),
-            (Some("loaded"), Some("enabled")) => Some(TimerAction::Disable),
-            _ => None,
-        };
         Some(TimerControlTarget {
             unit,
             activates: self
@@ -57,7 +52,10 @@ impl SystemdTimerDetails {
                 .iter()
                 .map(|item| item.name.clone())
                 .collect(),
-            enablement_action,
+            enablement_action: UnitFileAction::for_state(
+                self.load.as_deref(),
+                self.unit_state.as_deref(),
+            ),
         })
     }
 
@@ -264,8 +262,8 @@ mod tests {
     fn offers_persistent_installation_changes_for_ordinary_unit_files_only() -> Result<()> {
         let mut details = parse("cache.timer", INPUT.as_bytes())?;
         for (file_state, action) in [
-            ("disabled", Some(TimerAction::Enable)),
-            ("enabled", Some(TimerAction::Disable)),
+            ("disabled", Some(UnitFileAction::Enable)),
+            ("enabled", Some(UnitFileAction::Disable)),
             ("enabled-runtime", None),
             ("linked", None),
             ("static", None),
