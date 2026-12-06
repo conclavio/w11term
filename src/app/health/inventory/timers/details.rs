@@ -156,9 +156,9 @@ impl Inspector {
         if let Some(timer) = self.control_target() {
             body.push(KeyedView::new(
                 "timer-controls",
-                inventory_control::buttons(
+                inventory_control::timer_buttons(
                     &self.visit,
-                    &inventory_control::ControlTarget::Timer(timer),
+                    &timer,
                     change_allowed && !loading,
                     ctx,
                 ),

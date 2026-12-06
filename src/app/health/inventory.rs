@@ -1215,14 +1215,7 @@ impl Browser {
             if self.start_range.is_none() {
                 let enabled = change_allowed && !self.pending() && !self.history.editing();
                 let actions = self.action_review.as_ref().map_or_else(
-                    || {
-                        inventory_control::buttons(
-                            &self.visit,
-                            &inventory_control::ControlTarget::Inventory(target.clone()),
-                            enabled,
-                            ctx,
-                        )
-                    },
+                    || inventory_control::inventory_buttons(&self.visit, target, enabled, ctx),
                     |review| review.view(enabled, ctx),
                 );
                 body.push(KeyedView::new("inventory-action", actions));

@@ -13,7 +13,7 @@ pub use inspect::{MainExit, ServiceDetails};
 pub use journal_units::JournalServices;
 pub use runs::ServiceRunList;
 pub use timers::{
-    SystemdTimer, SystemdTimerDetails, SystemdTimerList, TimerControlTarget, TimerUnit,
+    SystemdTimer, SystemdTimerDetails, SystemdTimerList, TimerAction, TimerControlTarget, TimerUnit,
 };
 
 const PROBE: &str = include_str!("../health-services.sh");

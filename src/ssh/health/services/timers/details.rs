@@ -1,6 +1,6 @@
 use super::{
-    Activations, QUERY_DEADLINE, SystemdTimer, Target, TimerControlTarget, TimerUnit, activations,
-    inspector_query, triage, validate_timer_name,
+    Activations, QUERY_DEADLINE, SystemdTimer, Target, TimerAction, TimerControlTarget, TimerUnit,
+    activations, inspector_query, triage, validate_timer_name,
 };
 use crate::ssh::health::services::inspect::parse_drop_ins;
 use anyhow::{Context, Result, ensure};
@@ -44,6 +44,11 @@ impl SystemdTimerDetails {
 
     pub fn control_target(&self) -> Option<TimerControlTarget> {
         let unit = TimerUnit::parse_instance(&self.timer.name).ok()?;
+        let enablement_action = match (self.load.as_deref(), self.unit_state.as_deref()) {
+            (Some("loaded"), Some("disabled")) => Some(TimerAction::Enable),
+            (Some("loaded"), Some("enabled")) => Some(TimerAction::Disable),
+            _ => None,
+        };
         Some(TimerControlTarget {
             unit,
             activates: self
@@ -52,6 +57,7 @@ impl SystemdTimerDetails {
                 .iter()
                 .map(|item| item.name.clone())
                 .collect(),
+            enablement_action,
         })
     }
 
@@ -251,6 +257,31 @@ mod tests {
         assert_eq!(details.rules[0].0, "OnCalendar");
         let removed = input.replace("LoadState=loaded", "LoadState=not-found");
         assert!(parse("backup.timer", removed.as_bytes()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn offers_persistent_installation_changes_for_ordinary_unit_files_only() -> Result<()> {
+        let mut details = parse("cache.timer", INPUT.as_bytes())?;
+        for (file_state, action) in [
+            ("disabled", Some(TimerAction::Enable)),
+            ("enabled", Some(TimerAction::Disable)),
+            ("enabled-runtime", None),
+            ("linked", None),
+            ("static", None),
+            ("alias", None),
+            ("masked", None),
+            ("transient", None),
+        ] {
+            details.unit_state = Some(file_state.into());
+            assert_eq!(
+                details.control_target().unwrap().enablement_action(),
+                action
+            );
+        }
+        details.unit_state = Some("disabled".into());
+        details.load = Some("error".into());
+        assert_eq!(details.control_target().unwrap().enablement_action(), None);
         Ok(())
     }
 

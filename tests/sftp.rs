@@ -412,7 +412,7 @@ impl server::Handler for Peer {
         if command.starts_with(b"/bin/sh -c '# w11term-health-systemd-timer-control-v1")
             && let Ok(mode) = fs::read_to_string(self.root.join("timer-control-mode"))
         {
-            let Some(verb) = ["start", "stop", "restart"].into_iter().find(|verb| {
+            let Some(verb) = ["start", "stop", "restart", "enable", "disable"].into_iter().find(|verb| {
                 command.ends_with(format!(
                     " w11term-health-systemd-timer-control 'cache-refresh.timer' {verb} 'cache.service'"
                 ).as_bytes())
@@ -458,6 +458,30 @@ impl server::Handler for Peer {
                     let marker = "\n--w11term-timer-properties--\n";
                     let changed = (|| -> anyhow::Result<()> {
                         let before = fs::read_to_string(&details)?;
+                        if matches!(verb, "enable" | "disable") {
+                            let (previous, selected) = if verb == "enable" {
+                                ("disabled", "enabled")
+                            } else {
+                                ("enabled", "disabled")
+                            };
+                            let files = root.join("systemd-timer-files-output");
+                            let listing = fs::read_to_string(&files)?;
+                            fs::write(
+                                details,
+                                before.replace(
+                                    &format!("UnitFileState={previous}\n"),
+                                    &format!("UnitFileState={selected}\n"),
+                                ),
+                            )?;
+                            fs::write(
+                                files,
+                                listing.replace(
+                                    &format!("cache-refresh.timer {previous} "),
+                                    &format!("cache-refresh.timer {selected} "),
+                                ),
+                            )?;
+                            return Ok(());
+                        }
                         let (_, properties) = before.split_once(marker).unwrap();
                         let after = properties.replace(
                             "ActiveState=active\nSubState=waiting",

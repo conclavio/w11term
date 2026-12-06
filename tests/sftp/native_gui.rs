@@ -8193,12 +8193,13 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
         ("dependencies ", 1),
         ("related-details ", 2),
         ("timers ", 14),
-        ("timer-details ", 14),
+        ("timer-details ", 16),
         ("timer-journal ", 1),
     ] {
         assert_eq!(
             trace.lines().filter(|line| line.starts_with(kind)).count(),
-            expected
+            expected,
+            "Unexpected number of {kind}queries",
         );
     }
     let mutations = fs::read_to_string(root.join("timer-control-trace")).unwrap();
@@ -8210,7 +8211,7 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
             verb
         })
         .collect();
-    assert_eq!(verbs, ["stop", "start", "restart"]);
+    assert_eq!(verbs, ["disable", "enable", "stop", "start", "restart"]);
     let calendar = fs::read_to_string(root.join("timer-calendar-trace")).unwrap();
     let rules: Vec<_> = calendar
         .lines()

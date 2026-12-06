@@ -45,6 +45,32 @@ impl TimerUnit {
 pub struct TimerControlTarget {
     unit: TimerUnit,
     activates: Vec<String>,
+    enablement_action: Option<TimerAction>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TimerAction {
+    Runtime(ControlAction),
+    Enable,
+    Disable,
+}
+
+impl TimerAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Runtime(action) => action.label(),
+            Self::Enable => "Enable",
+            Self::Disable => "Disable",
+        }
+    }
+
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Runtime(action) => action.verb(),
+            Self::Enable => "enable",
+            Self::Disable => "disable",
+        }
+    }
 }
 
 impl TimerControlTarget {
@@ -56,7 +82,15 @@ impl TimerControlTarget {
         &self.activates
     }
 
-    fn command(&self, action: ControlAction) -> String {
+    pub fn enablement_action(&self) -> Option<TimerAction> {
+        self.enablement_action
+    }
+
+    pub fn allows(&self, action: TimerAction) -> bool {
+        matches!(action, TimerAction::Runtime(_)) || self.enablement_action == Some(action)
+    }
+
+    fn command(&self, action: TimerAction) -> String {
         format!(
             "/bin/sh -c {} w11term-health-systemd-timer-control {} {} {}",
             triage::quote(CONTROL_PROBE),
@@ -113,8 +147,13 @@ impl Target {
     pub fn change_timer_blocking(
         self,
         timer: &TimerControlTarget,
-        action: ControlAction,
+        action: TimerAction,
     ) -> ChangeOutcome {
+        if !timer.allows(action) {
+            return ChangeOutcome::NotSent(
+                "The reviewed timer file state does not allow this change".into(),
+            );
+        }
         self.change_blocking(timer.command(action))
     }
 
@@ -313,8 +352,13 @@ mod tests {
         let timer = TimerControlTarget {
             unit: TimerUnit::parse_instance(r"worker@mount\x2dapp.timer")?,
             activates: vec!["cache.service".into(), "other.target".into()],
+            enablement_action: Some(TimerAction::Disable),
         };
-        for action in ControlAction::ALL {
+        for action in ControlAction::ALL
+            .into_iter()
+            .map(TimerAction::Runtime)
+            .chain([TimerAction::Enable, TimerAction::Disable])
+        {
             let command = timer.command(action);
             assert!(command.starts_with("/bin/sh -c '# w11term-health-systemd-timer-control-v1"));
             assert!(command.ends_with(&format!(
@@ -322,6 +366,9 @@ mod tests {
                 action.verb(),
             )));
         }
+        assert!(timer.allows(TimerAction::Disable));
+        assert!(!timer.allows(TimerAction::Enable));
+        assert!(timer.allows(TimerAction::Runtime(ControlAction::Start)));
         assert!(TimerUnit::parse_instance("worker*.timer").is_err());
         assert!(TimerUnit::parse_instance("worker@.timer").is_err());
         Ok(())

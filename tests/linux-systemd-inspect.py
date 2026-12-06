@@ -429,7 +429,7 @@ def check_timers():
 
 def check_installed_timer():
     name = f"w11term-inactive-{uuid.uuid4().hex}.timer"
-    installed = Path("/run/systemd/system", name)
+    installed = Path("/etc/systemd/system", name)
     probe = PROBE.with_name("health-systemd-timers.sh")
     details = probe.with_name("health-systemd-timer-details.sh")
     with tempfile.TemporaryDirectory() as scratch:
@@ -468,6 +468,24 @@ def check_installed_timer():
             assert wrong.returncode != 0 and "The units activated by this timer changed" in wrong.stderr, wrong
             current = subprocess.check_output(["sh", details, name], text=True, timeout=12)
             assert "ActiveState=inactive" in current.splitlines(), current
+
+            root("sh", control, name, "enable", "systemd-journald.service")
+            current = subprocess.check_output(["sh", details, name], text=True, timeout=12)
+            assert "UnitFileState=enabled" in current.splitlines(), current
+            assert "ActiveState=inactive" in current.splitlines(), current
+            stale = subprocess.run(
+                ["sudo", "-n", "sh", control, name, "enable", "systemd-journald.service"],
+                capture_output=True, text=True, timeout=12,
+            )
+            assert stale.returncode != 0 and "The reviewed timer file state changed" in stale.stderr, stale
+
+            root("sh", control, name, "start", "systemd-journald.service")
+            root("sh", control, name, "disable", "systemd-journald.service")
+            current = subprocess.check_output(["sh", details, name], text=True, timeout=12)
+            assert "UnitFileState=disabled" in current.splitlines(), current
+            assert "ActiveState=active" in current.splitlines(), current
+            root("sh", control, name, "stop", "systemd-journald.service")
+
             for action, expected in (("start", "active"), ("restart", "active"), ("stop", "inactive")):
                 root("sh", control, name, action, "systemd-journald.service")
                 current = subprocess.check_output(["sh", details, name], text=True, timeout=12)
@@ -476,8 +494,11 @@ def check_installed_timer():
             try:
                 root("systemctl", "stop", "--", name)
             finally:
-                root("rm", "-f", "--", str(installed))
-                root("systemctl", "daemon-reload")
+                try:
+                    root("systemctl", "disable", "--", name)
+                finally:
+                    root("rm", "-f", "--", str(installed))
+                    root("systemctl", "daemon-reload")
 
 
 def check_calendar_occurrences():
