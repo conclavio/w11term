@@ -1753,6 +1753,38 @@ try {
             [Convert]::ToBase64String([IO.File]::ReadAllBytes($comparisonArchive))) {
         throw 'The scripted capture did not preserve the original paired watch file byte for byte'
     }
+    $timerName = 'cache-refresh.timer'
+    $timerSource = "Systemd journal for $timerName"
+    $timerRestriction = " --system --unit='$timerName' --priority=warning"
+    $beforeTimer = "--since=@$($beforeTwoSecond - 3) --until=@$($beforeTwoSecond + 3).999999$timerRestriction"
+    $afterTimer = "--since=@$($completeSecond - 3) --until=@$($completeSecond + 3).999999$timerRestriction"
+    $timerWindows = Join-Path $south 'log-history-journal-windows'
+    $savedWindows = [IO.File]::ReadAllText($timerWindows)
+    $savedTrace = [IO.File]::ReadAllText($journalTrace)
+    try {
+        [IO.File]::WriteAllLines($timerWindows, [string[]]@($beforeTimer, $afterTimer))
+        [IO.File]::WriteAllText($journalTrace, '')
+        $timerLogs = Join-Path $State 'watch timer journal.w11log'
+        $timerArgs = @('compare-ssh-watch-journals', '--watch-comparison', $comparisonArchive,
+            '--before-round', '2', '--after-round', '1', '--window', '7s', '--timer', $timerName,
+            '--severity', 'warning', '--include-source-watches', '--output-file', $timerLogs)
+        $timerCapture = Control ($timerArgs + $southArgs)
+        $timerRequests = [IO.File]::ReadAllLines($journalTrace)
+        $timerReport = & $Cli compare-ssh-logs $timerLogs --category all | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or $timerCapture.source.kind -cne 'timer' -or
+            $timerCapture.source.unit -cne $timerName -or !$timerCapture.source_watches_attached -or
+            $timerReport.metadata.before.source -cne $timerSource -or $timerReport.metadata.after.source -cne $timerSource -or
+            $timerReport.metadata.before.journal_minimum_severity -cne 'warning' -or
+            $timerReport.metadata.after.journal_minimum_severity -cne 'warning' -or
+            $timerRequests.Count -ne 2 -or !$timerRequests[0].EndsWith(" $beforeTimer") -or
+            !$timerRequests[1].EndsWith(" $afterTimer") -or
+            ((Control @('list')).sessions | Where-Object active).id -ne $witnessPane) {
+            throw 'The timer watch capture lost its exact selector, time windows, or focus'
+        }
+    } finally {
+        [IO.File]::WriteAllText($timerWindows, $savedWindows)
+        [IO.File]::WriteAllText($journalTrace, $savedTrace)
+    }
     Select-NativeComboItem $evidenceFilter 'Gaps in Before' -Close
     Select-NativeComboItem 'Sort watch comparison hosts' 'Most After gaps' -Close
     $hostSearch = Wait-Until 'the archived comparison host search is available' {

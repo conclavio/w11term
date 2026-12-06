@@ -1372,6 +1372,8 @@ In the timer inspector, choose **Journal around last trigger** to open a five-mi
 
 Choose **Timer journal** in the inspector to read messages for the timer unit itself, including messages from the system manager. Search, filter by severity, view a time range, follow live output, or save a snapshot that identifies the timer. **Back to timer details** restores the same inspection. [journalctl unit filter](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html#--unit=)
 
+Use `ssh-health-log --timer UNIT` to save a timer journal through `w11term-cli`. Use `compare-ssh-watch-journals --timer UNIT` to compare timer messages from the windows around two saved watch rounds. [SSH log capture](CONTROL.md#capture-ssh-log-snapshots)
+
 From a current timer inspection, choose **Start**, **Stop**, or **Restart**. Review the SSH endpoint, exact timer name, and the units it is configured to activate. Starting or restarting can activate those units immediately when a trigger is already due. Before running the action, w11term checks the timer identity and activation targets on the same SSH connection. It reports the outcome and refreshes the timer state. [systemd timer settings](https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html)
 
 The list and journal run as read-only requests on sibling channels of the pane’s existing SSH connection. Journal access follows the SSH account’s existing permissions. Use the refresh icon to update the current list or journal. **Find in service journal** searches every line of the captured snapshot, including earlier pages. Use **Regex** or **Match case** to refine the search, then **Previous match** and **Next match** to move between matching lines.

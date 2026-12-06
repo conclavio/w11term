@@ -25,7 +25,7 @@ pub(super) const COMPARE_WATCH_JOURNALS_HELP: &str = concat!(
     "w11term-cli [--pid PID] compare-ssh-watch-journals --pane ID (--watch-comparison PATH | --watch PATH) ",
     "--before-round N --after-round N --output-file PATH ",
     "[--connection-generation N] [--after-pane ID] [--after-connection-generation N] ",
-    "[--window DURATION] [--journal | --kernel | --service UNIT] ",
+    "[--window DURATION] [--journal | --kernel | --service UNIT | --timer UNIT] ",
     "[--severity all|notice|warning|error|critical] [--include-source-watches]\n",
     "Center each journal window on its recorded round completion. The default is 5m. ",
     "Use --include-source-watches to make the saved comparison self-contained."
@@ -61,11 +61,11 @@ impl WindowArgs {
 }
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] ssh-health-log --pane ID --output-file PATH ",
-    "[--connection-generation N] [--journal | --kernel | --service UNIT | --container FULL_ID] ",
+    "[--connection-generation N] [--journal | --kernel | --service UNIT | --timer UNIT | --container FULL_ID] ",
     "[--invocation ID] [--severity all|notice|warning|error|critical] [--boot BOOT_ID] ",
     "[--from TIME --before TIME | --last DURATION | --today | --command-id ID] ",
     "[--original-timestamps]\n",
-    "Use --boot and --severity with --journal, --kernel, or --service.\n",
+    "Use --boot and --severity with --journal, --kernel, --service, or --timer.\n",
     "Use --invocation with --service and a 32-digit hexadecimal invocation ID.\n",
     "Use an elapsed duration such as 15m, 2h, or 1d."
 );
@@ -237,11 +237,12 @@ pub(super) fn parse_watch_journals(
                 let seconds = duration(&value()?, &flag)?.num_seconds();
                 window_seconds = JournalWindow::try_from(u64::try_from(seconds)?)?;
             }
-            "--journal" | "--kernel" | "--service" => {
+            "--journal" | "--kernel" | "--service" | "--timer" => {
                 ensure!(source.is_none(), "Choose one SSH journal source");
                 source = Some(match flag.as_str() {
                     "--journal" => JournalChoice::System,
                     "--kernel" => JournalChoice::Kernel,
+                    "--timer" => JournalChoice::Timer { unit: value()? },
                     _ => JournalChoice::Service { unit: value()? },
                 });
             }
@@ -372,12 +373,17 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
                 );
             }
             "--output-file" => output_file = Some(path::absolute(value()?)?),
-            "--journal" | "--kernel" | "--service" | "--container" => {
+            "--journal" | "--kernel" | "--service" | "--timer" | "--container" => {
                 ensure!(source.is_none(), "Choose one SSH log source");
                 source = Some(match flag.as_str() {
                     "--service" => Source::Service {
                         unit: value()?,
                         invocation: None,
+                        severity: JournalSeverity::All,
+                        boot: None,
+                    },
+                    "--timer" => Source::Timer {
+                        unit: value()?,
                         severity: JournalSeverity::All,
                         boot: None,
                     },
@@ -426,6 +432,11 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
         Some(Source::Service { unit, .. }) => Source::Service {
             unit,
             invocation,
+            severity: severity.unwrap_or_default(),
+            boot,
+        },
+        Some(Source::Timer { unit, .. }) => Source::Timer {
+            unit,
             severity: severity.unwrap_or_default(),
             boot,
         },
@@ -587,6 +598,19 @@ mod tests {
         assert!(parse(&["--window", "16m"]).is_err());
         assert!(parse(&["--watch", "also-a-watch.json"]).is_err());
         assert!(parse(&["--service", "worker*.service"]).is_err());
+        let timer = serde_json::to_value(parse(&[
+            "--timer",
+            "cache@daily.timer",
+            "--severity",
+            "warning",
+        ])?)?;
+        assert_eq!(
+            timer["source"],
+            serde_json::json!({"kind": "timer", "unit": "cache@daily.timer"})
+        );
+        assert_eq!(timer["severity"], "warning");
+        assert!(parse(&["--timer", "cache@.timer"]).is_err());
+        assert!(parse(&["--timer", "cache.timer", "--service", "cache.service"]).is_err());
         assert!(parse(&["--before-round", "0"]).is_err());
         let invalid = base.map(|part| if part == "2" { "0" } else { part });
         assert!(parse_watch_journals(invalid.into_iter().map(str::to_owned), Some(7)).is_err());
@@ -709,6 +733,57 @@ mod tests {
                 assert_eq!(local_date(from), local_date(before - 1));
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn parses_timer_snapshots_with_the_standard_journal_filters() -> Result<()> {
+        let base = ["--output-file", "timer.txt"];
+        let parse_options = |options: &[&str]| {
+            parse(
+                base.into_iter()
+                    .chain(options.iter().copied())
+                    .map(str::to_owned),
+                Some(7),
+            )
+        };
+        let request = parse_options(&[
+            "--timer",
+            r"cache@north\x2dwest.timer",
+            "--boot",
+            "9BAD41F7-3825-4CC5-B7E9-28EBA53A1615",
+            "--severity",
+            "error",
+            "--from",
+            "2026-11-01T08:30:00Z",
+            "--before",
+            "2026-11-01T09:30:00Z",
+        ])?;
+        let value = serde_json::to_value(request)?;
+        assert_eq!(
+            value["options"]["source"],
+            serde_json::json!({
+                "kind": "timer", "unit": r"cache@north\x2dwest.timer",
+                "boot": "9BAD41F7-3825-4CC5-B7E9-28EBA53A1615", "severity": "error",
+            })
+        );
+        assert_eq!(
+            value["options"]["range"],
+            serde_json::json!({
+                "from": 1793521800, "before": 1793525400,
+            })
+        );
+        assert!(parse_options(&["--timer", "*.timer"]).is_err());
+        assert!(parse_options(&["--timer", "cache.timer", "--journal"]).is_err());
+        assert!(
+            parse_options(&[
+                "--timer",
+                "cache.timer",
+                "--invocation",
+                "abcdef0123456789abcdef0123456789"
+            ])
+            .is_err()
+        );
         Ok(())
     }
 

@@ -758,6 +758,39 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if self.root.join("timer-capture-trace").is_file()
+            && let Ok(command) = std::str::from_utf8(command)
+            && let Some(query) = command.strip_prefix(
+                "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso ",
+            )
+            && let Some((window, filter)) = query.split_once(" --system --unit='cache-refresh.timer'")
+        {
+            let record = match (window, filter) {
+                ("--lines=200", suffix) if suffix == format!(" --priority=warning --boot={PREVIOUS_JOURNAL_BOOT}") => {
+                    "2026-11-01T08:55:00+0000 timer entered waiting state\n"
+                }
+                ("--since=@1793521800 --until=@1793525399.999999", suffix)
+                    if suffix == format!(" --priority=err --boot={PREVIOUS_JOURNAL_BOOT}") =>
+                {
+                    "2026-11-01T08:50:00+0000 timer failed to schedule\n"
+                }
+                _ => {
+                    s.channel_failure(c)?;
+                    return Ok(());
+                }
+            };
+            writeln!(
+                fs::OpenOptions::new().append(true).open(self.root.join("timer-capture-trace"))?,
+                "{c} {query}"
+            )?;
+            s.channel_success(c)?;
+            s.data(c, record.as_bytes().to_vec())?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(mode) = fs::read_to_string(self.root.join("log-history-mode"))
             && let Ok(command) = std::str::from_utf8(command)
             && command.contains(" --since=")

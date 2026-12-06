@@ -8785,6 +8785,7 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
     for (name, value) in [
         ("log-history-mode", "repeated-hour"),
         ("log-history-trace", ""),
+        ("timer-capture-trace", ""),
         (
             "log-history-journal-window-0",
             "earlier invocation warning\n",
@@ -8893,19 +8894,61 @@ async fn native_ssh_log_cli_captures_without_opening_the_sidebar() {
     );
     use w11term::ssh::health::JournalSeverity;
     use w11term::ssh::health::log_snapshot::Scope;
-    for (name, is_range, severity) in [
-        ("pinned recent.txt", false, JournalSeverity::All),
-        ("pinned range.txt", true, JournalSeverity::Error),
+    for (name, unit, is_range, severity) in [
+        (
+            "pinned recent.txt",
+            "worker@demo.service",
+            false,
+            JournalSeverity::All,
+        ),
+        (
+            "pinned range.txt",
+            "worker@demo.service",
+            true,
+            JournalSeverity::Error,
+        ),
+        (
+            "recent timer journal.txt",
+            "cache-refresh.timer",
+            false,
+            JournalSeverity::Warning,
+        ),
+        (
+            "ranged timer journal.txt",
+            "cache-refresh.timer",
+            true,
+            JournalSeverity::Error,
+        ),
     ] {
         let header = w11term::ssh::health::log_snapshot::Header::read(
             &mut std::io::BufReader::new(fs::File::open(state.path().join(name)).unwrap()),
         )
         .unwrap();
-        assert_eq!(header.source, "Systemd journal for worker@demo.service");
+        assert_eq!(header.source, format!("Systemd journal for {unit}"));
         assert_eq!(header.boot.unwrap().as_str(), PREVIOUS_JOURNAL_BOOT);
         assert_eq!(header.severity, severity);
         assert_eq!(matches!(header.scope, Scope::Range(_)), is_range);
     }
+    let timers = fs::read_to_string(root.join("timer-capture-trace")).unwrap();
+    let queries: Vec<_> = timers
+        .lines()
+        .map(|line| {
+            let (channel, query) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell.trim());
+            query
+        })
+        .collect();
+    assert_eq!(
+        queries,
+        [
+            format!(
+                "--lines=200 --system --unit='cache-refresh.timer' --priority=warning --boot={PREVIOUS_JOURNAL_BOOT}"
+            ),
+            format!(
+                "--since=@1793521800 --until=@1793525399.999999 --system --unit='cache-refresh.timer' --priority=err --boot={PREVIOUS_JOURNAL_BOOT}"
+            ),
+        ]
+    );
     server.abort();
 }
 
