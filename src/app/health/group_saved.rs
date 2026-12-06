@@ -317,9 +317,11 @@ impl State {
                     watch.view(&path.to_string_lossy(), visit, !export_busy, ctx)
                 }
                 Loaded::WatchPair { source, pair } => {
-                    if let Some((inspection, go_back)) = pair.inspection_view(!export_busy, ctx) {
-                        body_key = "watch-inspection";
-                        back = Some(("Back to watch comparison", go_back));
+                    if let Some((inspection, label, go_back)) =
+                        pair.inspection_view(!export_busy, ctx)
+                    {
+                        body_key = label;
+                        back = Some((label, go_back));
                         inspection
                     } else {
                         if matches!(source, WatchSource::Documents(..)) {

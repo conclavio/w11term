@@ -9,6 +9,21 @@ pub use history::Action as HistoryAction;
 pub use policy::Action as PolicyAction;
 pub use repeat::Action as RepeatAction;
 
+#[derive(Clone, Copy)]
+pub(crate) struct RoundFocus {
+    pub round_index: usize,
+    pub host_index: Option<usize>,
+}
+
+impl From<HostRound> for RoundFocus {
+    fn from(target: HostRound) -> Self {
+        Self {
+            round_index: target.round_index,
+            host_index: Some(target.host_index),
+        }
+    }
+}
+
 pub struct Watch {
     document: Arc<WatchDocument>,
     selected: Option<(usize, Verdict)>,
@@ -55,21 +70,23 @@ impl Watch {
         self.comparison_repeat.is_some()
     }
 
-    pub(super) fn at_host_round(
+    pub(super) fn at_round(
         document: Arc<WatchDocument>,
-        target: HostRound,
+        target: RoundFocus,
     ) -> anyhow::Result<Self> {
         let report = document
             .evidence()
             .rounds
             .get(target.round_index)
             .context("The original watch is missing the requested round")?;
-        ensure!(
-            target.host_index < report.hosts().len(),
-            "The original watch round is missing the requested host"
-        );
         let mut verdict = Verdict::from_shared(Arc::clone(report));
-        verdict.show_host_first(target.host_index);
+        if let Some(host) = target.host_index {
+            ensure!(
+                host < report.hosts().len(),
+                "The original watch round is missing the requested host"
+            );
+            verdict.show_host_first(host);
+        }
         Ok(Self {
             document,
             selected: Some((target.round_index, verdict)),
@@ -84,7 +101,7 @@ impl Watch {
     pub(super) fn apply_comparison_policy(
         &mut self,
         policy: NamedPolicy,
-        target: Option<HostRound>,
+        target: Option<RoundFocus>,
     ) -> anyhow::Result<()> {
         self.policy_review = Some(policy::Review::for_comparison(
             &self.document,

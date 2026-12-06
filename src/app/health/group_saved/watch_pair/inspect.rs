@@ -1,5 +1,5 @@
 use super::{GroupAction, Watch, WatchComparison, *};
-use crate::app::health::group_saved::watch::history::plot::Metric;
+use crate::app::health::group_saved::watch::{RoundFocus, history::plot::Metric};
 use w11term::ssh::health::group::watch::evidence::comparison::{ArchiveSide, HostRound, PeakLine};
 
 pub enum Action {
@@ -8,6 +8,7 @@ pub enum Action {
     HistoryMetric(Arc<()>, Metric),
     HistoryAlignment(Arc<()>, history::Alignment),
     HistoryRound(Arc<()>, history::Alignment, usize),
+    InspectHistoryRound(Arc<()>, ArchiveSide, usize),
     Back(Arc<()>),
 }
 
@@ -22,12 +23,12 @@ pub enum Loaded {
 }
 
 pub enum Target {
-    Inspect(Option<HostRound>),
+    Inspect(Option<RoundFocus>),
     Repeat,
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Kind {
+enum Kind {
     Watch(ArchiveSide),
     Repeat(ArchiveSide),
     HostHistory,
@@ -63,7 +64,13 @@ impl Kind {
 }
 
 #[derive(Default)]
-pub(super) enum Inspection {
+pub(super) struct Inspection {
+    state: State,
+    return_history: Option<Box<history::Pair>>,
+}
+
+#[derive(Default)]
+enum State {
     #[default]
     Closed,
     Loading {
@@ -84,12 +91,12 @@ pub(super) enum Inspection {
 
 impl Inspection {
     pub(super) fn can_open(&self) -> bool {
-        matches!(self, Self::Closed)
+        matches!(self.state, State::Closed)
     }
 
     pub(super) fn watch_mut(&mut self, expected: &Arc<()>) -> Option<&mut Watch> {
-        match self {
-            Self::Ready {
+        match &mut self.state {
+            State::Ready {
                 ticket,
                 loaded: Loaded::Watch(_, watch),
             } if Arc::ptr_eq(ticket, expected) => Some(watch),
@@ -98,8 +105,8 @@ impl Inspection {
     }
 
     fn history_mut(&mut self, expected: &Arc<()>) -> Option<&mut history::Pair> {
-        match self {
-            Self::Ready {
+        match &mut self.state {
+            State::Ready {
                 ticket,
                 loaded: Loaded::HostHistory(history),
             } if Arc::ptr_eq(ticket, expected) => Some(history),
@@ -111,8 +118,8 @@ impl Inspection {
         &self,
         expected: &Arc<()>,
     ) -> Option<Arc<HostHistoryComparison>> {
-        match self {
-            Self::Ready {
+        match &self.state {
+            State::Ready {
                 ticket,
                 loaded: Loaded::HostHistory(history),
             } if Arc::ptr_eq(ticket, expected) => Some(history.report()),
@@ -125,14 +132,14 @@ impl Inspection {
         comparison: &WatchComparison,
         export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
-    ) -> Option<(View, Callback<()>)> {
-        let (ticket, content) = match self {
-            Self::Closed
-            | Self::Loading {
+    ) -> Option<(View, &'static str, Callback<()>)> {
+        let (ticket, content) = match &self.state {
+            State::Closed
+            | State::Loading {
                 dismissed: true, ..
             } => return None,
-            Self::Loading { ticket, kind, .. } => (ticket, caption(&kind.loading()).into()),
-            Self::Failed {
+            State::Loading { ticket, kind, .. } => (ticket, caption(&kind.loading()).into()),
+            State::Failed {
                 ticket,
                 kind,
                 error,
@@ -142,7 +149,7 @@ impl Inspection {
                     .spacing(8.0)
                     .children((caption(&kind.failure()), caption(&safe_text(error)))),
             ),
-            Self::Ready { ticket, loaded } => (
+            State::Ready { ticket, loaded } => (
                 ticket,
                 match loaded {
                     Loaded::Watch(side, watch) => watch.view(
@@ -162,8 +169,67 @@ impl Inspection {
         let ticket = ticket.clone();
         Some((
             content,
+            if self.return_history.is_some() {
+                "Back to host history comparison"
+            } else {
+                "Back to watch comparison"
+            },
             ctx.callback(move |_| message(Action::Back(ticket.clone()))),
         ))
+    }
+
+    fn start(
+        &mut self,
+        request: Request,
+        comparison: &Arc<WatchComparison>,
+        ctx: &ComponentContext<TerminalApp>,
+    ) {
+        let ticket = Arc::new(());
+        self.state = State::Loading {
+            ticket: ticket.clone(),
+            kind: request.kind(),
+            dismissed: false,
+        };
+        let comparison = Arc::clone(comparison);
+        let rejected = message(Action::Loaded(
+            ticket.clone(),
+            Err("Watch inspection worker unavailable".into()),
+        ));
+        ctx.spawn_background_with_rejection(
+            move |scope| {
+                let result = if scope.is_cancelled() {
+                    Err("Opening the watch was canceled".into())
+                } else {
+                    load(&comparison, request).map_err(|error| format!("{error:#}"))
+                };
+                message(Action::Loaded(ticket, result))
+            },
+            rejected,
+        );
+    }
+
+    fn back(&mut self, expected: &Arc<()>) {
+        match &mut self.state {
+            State::Loading {
+                ticket, dismissed, ..
+            } if Arc::ptr_eq(ticket, expected) && self.return_history.is_none() => {
+                *dismissed = true;
+            }
+            State::Loading { ticket, .. }
+            | State::Ready { ticket, .. }
+            | State::Failed { ticket, .. }
+                if Arc::ptr_eq(ticket, expected) =>
+            {
+                self.state =
+                    self.return_history
+                        .take()
+                        .map_or(State::Closed, |history| State::Ready {
+                            ticket: Arc::new(()),
+                            loaded: Loaded::HostHistory(history),
+                        });
+            }
+            _ => {}
+        }
     }
 
     pub(super) fn update(
@@ -175,36 +241,15 @@ impl Inspection {
     ) -> Option<Arc<()>> {
         match action {
             Action::Open(expected, request) if Arc::ptr_eq(visit, &expected) && self.can_open() => {
-                let ticket = Arc::new(());
-                *self = Self::Loading {
-                    ticket: ticket.clone(),
-                    kind: request.kind(),
-                    dismissed: false,
-                };
-                let comparison = Arc::clone(comparison);
-                let rejected = message(Action::Loaded(
-                    ticket.clone(),
-                    Err("Watch inspection worker unavailable".into()),
-                ));
-                ctx.spawn_background_with_rejection(
-                    move |scope| {
-                        let result = if scope.is_cancelled() {
-                            Err("Opening the watch was canceled".into())
-                        } else {
-                            load(&comparison, request).map_err(|error| format!("{error:#}"))
-                        };
-                        message(Action::Loaded(ticket, result))
-                    },
-                    rejected,
-                );
+                self.start(request, comparison, ctx);
             }
             Action::Loaded(done, result) => {
-                let Self::Loading {
+                let State::Loading {
                     ticket,
                     kind,
                     dismissed,
                     ..
-                } = self
+                } = &self.state
                 else {
                     return None;
                 };
@@ -214,15 +259,15 @@ impl Inspection {
                 let repeat = !*dismissed
                     && matches!(&result, Ok(Loaded::Watch(_, watch)) if watch.opens_repeat_review());
                 let review = repeat.then(|| Arc::clone(&done));
-                *self = if *dismissed {
-                    Self::Closed
+                self.state = if *dismissed {
+                    State::Closed
                 } else {
                     match result {
-                        Ok(loaded) => Self::Ready {
+                        Ok(loaded) => State::Ready {
                             ticket: done,
                             loaded,
                         },
-                        Err(error) => Self::Failed {
+                        Err(error) => State::Failed {
                             ticket: done,
                             kind: *kind,
                             error,
@@ -246,17 +291,25 @@ impl Inspection {
                     history.select_round(alignment, round);
                 }
             }
-            Action::Back(expected) => match self {
-                Self::Loading {
-                    ticket, dismissed, ..
-                } if Arc::ptr_eq(ticket, &expected) => *dismissed = true,
-                Self::Ready { ticket, .. } | Self::Failed { ticket, .. }
-                    if Arc::ptr_eq(ticket, &expected) =>
-                {
-                    *self = Self::Closed
-                }
-                _ => {}
-            },
+            Action::InspectHistoryRound(expected, side, round) => {
+                let target = self
+                    .history_mut(&expected)
+                    .and_then(|history| history.round_focus(side, round))?;
+                let State::Ready {
+                    loaded: Loaded::HostHistory(history),
+                    ..
+                } = std::mem::take(&mut self.state)
+                else {
+                    unreachable!("the selected round belongs to the open host history");
+                };
+                self.return_history = Some(history);
+                self.start(
+                    Request::Watch(side, Target::Inspect(Some(target))),
+                    comparison,
+                    ctx,
+                );
+            }
+            Action::Back(expected) => self.back(&expected),
             _ => {}
         }
         None
@@ -288,7 +341,7 @@ fn load_watch(
         ));
     };
     let mut watch = match target {
-        Some(location) => Watch::at_host_round(document, location)?,
+        Some(location) => Watch::at_round(document, location)?,
         None => Watch::new(document),
     };
     if let Some(policy) = comparison.shared_policy() {
@@ -366,7 +419,7 @@ fn open_button(
         .on_click(sender.callback(move |_| {
             message(Action::Open(
                 visit.clone(),
-                Request::Watch(side, Target::Inspect(target)),
+                Request::Watch(side, Target::Inspect(target.map(RoundFocus::from))),
             ))
         }))
         .content(caption(text))

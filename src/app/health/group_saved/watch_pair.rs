@@ -107,16 +107,21 @@ impl WatchPair {
         export_idle: bool,
         ctx: &ComponentContext<TerminalApp>,
     ) -> Option<Arc<()>> {
-        if let InspectAction::Open(_, request) = &action
-            && (self.policy.waiting.is_some()
-                || match request {
-                    inspect::Request::Watch(side, inspect::Target::Repeat) => {
-                        !export_idle || !self.active_comparison().has_embedded_baseline(*side)
+        let unavailable = match &action {
+            InspectAction::Open(_, request) => {
+                self.policy.waiting.is_some()
+                    || match request {
+                        inspect::Request::Watch(side, inspect::Target::Repeat) => {
+                            !export_idle || !self.active_comparison().has_embedded_baseline(*side)
+                        }
+                        inspect::Request::HostHistory(_) => !export_idle,
+                        _ => false,
                     }
-                    inspect::Request::HostHistory(_) => !export_idle,
-                    _ => false,
-                })
-        {
+            }
+            InspectAction::InspectHistoryRound(..) => !export_idle || self.policy.waiting.is_some(),
+            _ => false,
+        };
+        if unavailable {
             return None;
         }
         let comparison = self.comparison();
@@ -127,7 +132,7 @@ impl WatchPair {
         &self,
         export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
-    ) -> Option<(View, Callback<()>)> {
+    ) -> Option<(View, &'static str, Callback<()>)> {
         self.inspection
             .view(self.active_comparison(), export_idle, ctx)
     }

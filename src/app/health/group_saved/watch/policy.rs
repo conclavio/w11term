@@ -73,7 +73,7 @@ impl Results {
     fn check(
         document: &WatchDocument,
         policy: NamedPolicy,
-        target: Option<HostRound>,
+        target: Option<RoundFocus>,
     ) -> anyhow::Result<Self> {
         let review = document.evidence().check_policy(policy.clone())?;
         let first_breach = review.first_breach_round().map(|round| round - 1);
@@ -92,10 +92,10 @@ impl Results {
         {
             results.select(index);
         }
-        if let Some(location) = target
+        if let Some(host) = target.and_then(|location| location.host_index)
             && let Some((_, verdict)) = &mut results.selected
         {
-            verdict.show_host_first(location.host_index);
+            verdict.show_host_first(host);
         }
         Ok(results)
     }
@@ -139,7 +139,7 @@ impl Review {
     pub(super) fn for_comparison(
         document: &WatchDocument,
         policy: NamedPolicy,
-        target: Option<HostRound>,
+        target: Option<RoundFocus>,
     ) -> anyhow::Result<Self> {
         let mut state = Self::new(policy.clone());
         state.recorded_label = document.evidence().summary.policy.clone();

@@ -1,5 +1,8 @@
 use super::{WatchComparison, inspect, *};
-use crate::app::health::group_saved::watch::history::plot::{self, Metric, TimeAxis};
+use crate::app::health::group_saved::watch::{
+    RoundFocus,
+    history::plot::{self, Metric, TimeAxis},
+};
 use anyhow::{Context, Result};
 use w11term::ssh::health::group::{
     comparison::{HostDeltas, Limits},
@@ -104,6 +107,17 @@ impl Pair {
         if self.alignment == alignment && index < self.selection_count() {
             self.selected = index;
         }
+    }
+
+    pub(super) fn round_focus(&self, side: ArchiveSide, round_index: usize) -> Option<RoundFocus> {
+        if side.pick(self.selected_rounds()) != Some(round_index) {
+            return None;
+        }
+        let round = side.pick(self.report.sides()).rounds.get(round_index)?;
+        Some(RoundFocus {
+            round_index,
+            host_index: round.host_index,
+        })
     }
 
     fn selection_count(&self) -> usize {
@@ -245,13 +259,52 @@ impl Pair {
                     Border::new().grid_column(1).content(heading(after, ArchiveSide::After)),
                     Border::new().grid_row(1).content(before_chart),
                     Border::new().grid_row(1).grid_column(1).content(after_chart),
-                    Border::new().grid_row(2).content(round_detail(before, ArchiveSide::Before, rounds[0], &missing)),
-                    Border::new().grid_row(2).grid_column(1).content(round_detail(after, ArchiveSide::After, rounds[1], &missing)),
+                    Border::new().grid_row(2).content(
+                        self.round_detail(ArchiveSide::Before, &missing, visit, export_idle, ctx),
+                    ),
+                    Border::new().grid_row(2).grid_column(1).content(
+                        self.round_detail(ArchiveSide::After, &missing, visit, export_idle, ctx),
+                    ),
                 )),
             caption(match alignment {
                 Alignment::Round => "Gray marks zero and amber marks a policy limit. Blank columns have no measurement.",
                 Alignment::Elapsed => "Gray marks zero and amber marks a policy limit. The vertical line marks the selected time.",
             }),
+        ))
+    }
+
+    fn round_detail(
+        &self,
+        side: ArchiveSide,
+        missing: &str,
+        visit: &Arc<()>,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let label = side.label();
+        let Some(round) = side.pick(self.selected_rounds()) else {
+            return caption(&format!("{label} · {missing}")).into();
+        };
+        let sample = &side.pick(self.report.sides()).rounds[round];
+        let visit = visit.clone();
+        StackPanel::new().spacing(4.0).children((
+            caption(&format!("{label} · {}", sample.caption())),
+            sample
+                .host
+                .as_ref()
+                .map_or_else(View::empty, |host| caption(&host.detail()).into()),
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .is_enabled(export_idle)
+                .on_click(ctx.callback(move |_| {
+                    inspect::message(inspect::Action::InspectHistoryRound(
+                        visit.clone(),
+                        side,
+                        round,
+                    ))
+                }))
+                .content(format!("Inspect {label} round {}", sample.number())),
         ))
     }
 }
@@ -275,27 +328,4 @@ fn heading(history: &ComparedHostHistory, side: ArchiveSide) -> View {
             history.watch.interval_seconds, history.watch.timeout_seconds
         )),
     ))
-}
-
-fn round_detail(
-    history: &ComparedHostHistory,
-    side: ArchiveSide,
-    round: Option<usize>,
-    missing: &str,
-) -> View {
-    let label = side.label();
-    round
-        .and_then(|index| history.rounds.get(index))
-        .map_or_else(
-            || caption(&format!("{label} · {missing}")).into(),
-            |sample| {
-                StackPanel::new().spacing(4.0).children((
-                    caption(&format!("{label} · {}", sample.caption())),
-                    sample
-                        .host
-                        .as_ref()
-                        .map_or_else(View::empty, |host| caption(&host.detail()).into()),
-                ))
-            },
-        )
 }

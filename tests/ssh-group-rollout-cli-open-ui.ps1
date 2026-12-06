@@ -374,8 +374,38 @@ try {
         ($labels -contains "Before $dot No round at this elapsed time") -and
             (@($labels -like "After $dot Round 2 $dot * $dot Exceeded").Count -eq 1) -and
             (Find-Element 'Before 1 min load change by elapsed time') -and
-            (Find-Element 'After 1 min load change by elapsed time')
+            (Find-Element 'After 1 min load change by elapsed time') -and
+            !(Find-Element 'Inspect Before round 2')
     }
+    Select-NativeComboItem 'Compared watch history metric' 'RAM used' -Close
+    Invoke-RolloutButton 'Inspect After round 2' -Scroll
+    $selectionPattern = [System.Windows.Automation.SelectionPattern]::Pattern
+    $comboType = [System.Windows.Automation.ControlType]::ComboBox
+    $null = Wait-Until 'the selected After reading opens its exact round with the shared policy' {
+        $combo = Find-Element 'Rechecked Health watch round' $comboType
+        if ($combo) {
+            $selection = $combo.GetCurrentPattern($selectionPattern).Current.GetSelection()
+            $labels = @(Get-NativeTextLabels)
+            $selection.Count -eq 1 -and $selection[0].Current.Name -ceq "Round 2 $dot Exceeded" -and
+                ($labels -contains "Checked policy $dot comparison-policy.json") -and ($labels -contains $targetTitle)
+        }
+    }
+    Invoke-RolloutButton 'Back to saved watch'
+    $null = Wait-Until 'the original After round keeps its own saved verdict' {
+        $combo = Find-Element 'Saved Health watch round' $comboType
+        if ($combo) {
+            $selection = $combo.GetCurrentPattern($selectionPattern).Current.GetSelection()
+            $selection.Count -eq 1 -and $selection[0].Current.Name -ceq "Round 2 $dot Passed"
+        }
+    }
+    Invoke-RolloutButton 'Back to host history comparison'
+    $null = Wait-Until 'returning restores the metric and elapsed-time selection' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains "Before $dot No round at this elapsed time") -and
+            (@($labels -like "After $dot Round 2 $dot * $dot Exceeded").Count -eq 1) -and
+            (Find-Element 'After RAM used change by elapsed time')
+    }
+    Select-NativeComboItem 'Compared watch history metric' '1 min load' -Close
     Select-NativeComboItem 'Compared watch history time' '0 s' -Close
     $null = Wait-Until 'time zero selects the first recorded round on both sides' {
         $labels = @(Get-NativeTextLabels)
