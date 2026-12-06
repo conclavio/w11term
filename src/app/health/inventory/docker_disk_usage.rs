@@ -164,7 +164,6 @@ impl Panel {
                             message(Action::DockerDiskUsage(visit.clone(), Edit::OpenContainers))
                         }))
                         .content(content)
-                        .tooltip_with(title_tools::below("View container writable layers"))
                 } else {
                     content
                 };

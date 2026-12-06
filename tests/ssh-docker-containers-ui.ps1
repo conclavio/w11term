@@ -702,9 +702,10 @@ try {
     if (Find-Element 'Container logs') { throw 'The old container log survived switching to PowerShell' }
     Click-Docker 'Close SSH Health'
 } catch {
-    $labels = (Get-NativeTextLabels) -join ' | '
-    $events = Get-DockerEventHistory
-    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Labels: $labels$([char]10)Events: $events"
+    $failure = $_
+    $labels = try { (Get-NativeTextLabels) -join ' | ' } catch { $_.Exception.Message }
+    $events = try { Get-DockerEventHistory } catch { $_.Exception.Message }
+    throw "$($failure.Exception.Message)$([char]10)$($failure.ScriptStackTrace)$([char]10)Labels: $labels$([char]10)Events: $events"
 } finally {
     Close-FixtureApp $app
 }
