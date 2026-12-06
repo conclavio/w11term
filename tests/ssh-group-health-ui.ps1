@@ -1252,11 +1252,16 @@ try {
         Find-Element 'Showing 1 of 3 hosts' $text
     }
     Click "Inspect After breach in round 1 for Fleet South $dot $southEndpoint" -Scroll
+    $roundOrderScroll = @{ scroll = $null }
     $null = Wait-Until 'the After breach puts South above the first roster host' {
-        $target = Find-Element "Fleet South $dot $southEndpoint" $text -Visible
-        $west = Find-Element "Fleet West $dot $($cliWest.endpoint)" $text -Visible
-        (Find-Element "After watch $dot full-roster-watch.json" $text) -and
-            $target -and $west -and ($target.Current.BoundingRectangle.Top -lt $west.Current.BoundingRectangle.Top)
+        $target = Find-Element "Show watch history for Fleet South $dot $southEndpoint" $button
+        $west = Find-Element "Show watch history for Fleet West $dot $($cliWest.endpoint)" $button
+        if ((Find-Element "After watch $dot full-roster-watch.json" $text) -and
+            $target -and $west -and !$target.Current.IsOffscreen -and !$west.Current.IsOffscreen) {
+            return $target.Current.BoundingRectangle.Top -lt $west.Current.BoundingRectangle.Top
+        }
+        if ($west -and $west.Current.IsOffscreen) { Move-NativeControlIntoView $west $roundOrderScroll }
+        elseif ($target -and $target.Current.IsOffscreen) { Move-NativeControlIntoView $target $roundOrderScroll }
     }
     Click 'Back to watch comparison'
     $comparisonArchive = Join-Path $State 'ssh-group-health-watch-comparison.json'
@@ -1382,7 +1387,13 @@ try {
     [IO.File]::WriteAllLines((Join-Path $south 'journal-services-output-0'),
         [string[]]@('{"_SYSTEMD_UNIT":"retired@watch.service"}', '{"_SYSTEMD_UNIT":"other-watch.service"}'))
 
-    $null = Control @('focus-pane', '--pane', "$($southSession.id)")
+    $singleJournalPane = 'Saved round journal SSH pane'
+    $savedSouthPane = "Fleet South $dot pane $($southSession.id)"
+    Select-NativeComboItem $singleJournalPane $savedSouthPane -Close
+    if (((Control @('list')).sessions | Where-Object active).id -ne $witnessPane -or
+        @(Get-Content -LiteralPath $scanTrace).Count -ne 0 -or @(Get-Content -LiteralPath $journalTrace).Count -ne 2) {
+        throw 'Selecting the single-round journal pane moved focus or sent an unsolicited query'
+    }
     Select-NativeComboItem 'Saved round journal window' '5 minutes' -Close
     Click $serviceJournal -Scroll
     $null = Wait-Until 'the round lists services that appeared in its journal' {
@@ -1399,11 +1410,14 @@ try {
     }
     Click "Journal for $roundUnit" -Scroll
     $null = Wait-Until 'the historical service journal reads the same round window' {
-        (Read-DisplayedHealthLog $window) -like '*saved service info*'
+        (Read-DisplayedHealthLog $window) -like '*saved service info*' -and
+            (((Control @('list')).sessions | Where-Object active).id -eq $witnessPane)
     }
+    $null = Control @('focus-pane', '--pane', "$westPane")
     Select-NativeComboItem 'Journal severity' 'Warnings and above' -Close
     $null = Wait-Until 'severity filters the historical service journal in place' {
-        (Read-DisplayedHealthLog $window) -like '*saved service warning*'
+        (Read-DisplayedHealthLog $window) -like '*saved service warning*' -and
+            (((Control @('list')).sessions | Where-Object active).id -eq $westPane)
     }
     $requests = @(Get-Content -LiteralPath $journalTrace)
     $roundScans = @(Get-Content -LiteralPath $scanTrace)
@@ -1418,10 +1432,13 @@ try {
     }
     Click 'Back to watch round'
     $null = Wait-Until 'Back restores the inspected round and host' {
+        $picker = Find-Element $singleJournalPane ([System.Windows.Automation.ControlType]::ComboBox)
+        $selection = [System.Windows.Automation.SelectionPattern]::Pattern
         (Find-Element "After watch $dot full-roster-watch.json" $text) -and
             (Find-Element "Fleet South $dot $southEndpoint" $text) -and
             (Find-Element "Policy result $dot Exceeded" $text) -and
-            (Find-Element $serviceJournal $button)
+            (Find-Element $serviceJournal $button) -and $picker -and
+            $picker.GetCurrentPattern($selection).Current.GetSelection()[0].Current.Name -ceq $savedSouthPane
     }
     $null = Control @('focus-pane', '--pane', "$witnessPane")
     Click 'Back to watch comparison'
@@ -1779,6 +1796,25 @@ try {
         ForEach-Object { [IO.File]::ReadAllText($_) }
     if (Compare-Object $tracesBeforePreview $tracesAfterPreview -SyncWindow 0) {
         throw 'Opening the rollout setup in Diagnostics changed the SSH probe traces'
+    }
+
+    $null = Control @('focus-pane', '--pane', "$witnessPane")
+    $null = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)", '--kind', 'group-health-watch',
+        '--file', (Join-Path $State 'moved-full-roster-watch.json'))
+    [IO.File]::WriteAllText($journalTrace, '')
+    [IO.File]::WriteAllLines((Join-Path $south 'log-history-journal-windows'), [string[]]@($journalWindow))
+    [IO.File]::WriteAllText((Join-Path $south 'log-history-journal-window-0'), "bound to Fleet South`n")
+    Select-NativeComboItem $singleJournalPane $savedSouthPane -Close
+    Click $systemJournal -Scroll
+    $null = Wait-Until 'the single-round journal is open on its background source' {
+        (Read-DisplayedHealthLog $window) -like '*bound to Fleet South*'
+    }
+    $null = Control @('close-pane', '--pane', "$($southSession.id)")
+    $null = Wait-Until 'closing the bound pane returns to the saved round without choosing another host' {
+        (Find-Element 'Saved SSH group Health watch' $text) -and
+            !(Find-Element 'Back to watch round' $button) -and
+            !(Find-Element $systemJournal $button) -and
+            (((Control @('list')).sessions | Where-Object active).id -eq $witnessPane)
     }
 
     Close-FixtureApp $app

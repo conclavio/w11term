@@ -35,7 +35,10 @@ impl TerminalApp {
 
     pub(super) fn health_log_session(&self) -> Option<&Session> {
         let Some(logs) = self.health.command_logs else {
-            return self.triage_session();
+            return match self.health.pinned_saved_log {
+                Some(source) => self.history_log_session(source.pane, source.generation),
+                None => self.triage_session(),
+            };
         };
         let session = self.command_log_session(logs)?;
         session

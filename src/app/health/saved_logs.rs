@@ -234,6 +234,7 @@ impl TerminalApp {
             self.health.select(Some(source), Some(endpoint));
         }
         self.health.log_inspection = self.health.saved.take();
+        self.health.pinned_saved_log = None;
         self.open_health_inventory(browser);
     }
 
@@ -241,6 +242,7 @@ impl TerminalApp {
         let Some(mut state) = self.health.log_inspection.take() else {
             return false;
         };
+        self.health.pinned_saved_log = None;
         match &mut state {
             saved::ViewState::History(resource_history::saved_view::State::Ready {
                 visit, ..

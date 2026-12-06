@@ -7,8 +7,7 @@ mod journal;
 mod policy;
 mod repeat;
 pub use history::Action as HistoryAction;
-pub use journal::Request as JournalRequest;
-pub(super) use journal::live_source as round_journal_connection;
+pub use journal::{PaneRequest as JournalPaneRequest, Request as JournalRequest};
 pub use policy::Action as PolicyAction;
 pub use repeat::Action as RepeatAction;
 
@@ -31,6 +30,7 @@ pub struct Watch {
     document: Arc<WatchDocument>,
     selected: Option<(usize, Verdict)>,
     pub(super) journal_window: JournalWindow,
+    journal_pane: Option<Connection>,
     setup_issue: Option<String>,
     history: Option<history::Selection>,
     repeat_review: Option<Result<repeat::Review, String>>,
@@ -51,6 +51,7 @@ impl Watch {
             document,
             selected,
             journal_window: JournalWindow::default(),
+            journal_pane: None,
             setup_issue: None,
             history: None,
             repeat_review: None,
@@ -96,6 +97,7 @@ impl Watch {
             document,
             selected: Some((target.round_index, verdict)),
             journal_window: JournalWindow::default(),
+            journal_pane: None,
             setup_issue: None,
             history: None,
             repeat_review: None,
@@ -231,7 +233,7 @@ impl Watch {
         source: &str,
         visit: &Arc<()>,
         export_idle: bool,
-        session: Option<&Session>,
+        app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let evidence = self.document.evidence();
@@ -279,7 +281,7 @@ impl Watch {
                 visit,
                 export_idle,
                 evidence.baseline_report().is_some(),
-                self.journal_actions(visit, session, export_idle, ctx),
+                self.journal_actions(visit, app, export_idle, ctx),
                 ctx,
             );
         }
@@ -308,7 +310,7 @@ impl Watch {
                                 ))
                             })
                         })),
-                    self.journal_actions(visit, session, export_idle, ctx),
+                    self.journal_actions(visit, app, export_idle, ctx),
                     verdict.watch_view(visit, ctx),
                 ))
             }

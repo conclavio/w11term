@@ -170,7 +170,7 @@ impl Inspection {
                         ),
                         ticket,
                         export_idle,
-                        app.triage_session(),
+                        app,
                         ctx,
                     ),
                     Loaded::HostHistory(history) => history.view(ticket, export_idle, app, ctx),

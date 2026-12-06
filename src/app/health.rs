@@ -157,6 +157,7 @@ pub(super) struct Panel {
     pub(super) open: bool,
     saved: Option<saved::ViewState>,
     log_inspection: Option<saved::ViewState>,
+    pinned_saved_log: Option<Connection>,
     journal_comparison: Option<log_comparison::JournalOrigin>,
     command_logs: Option<command_logs::Context>,
     baseline_picker: Option<Arc<()>>,
@@ -242,6 +243,7 @@ impl Panel {
         self.open = false;
         self.saved = None;
         self.log_inspection = None;
+        self.pinned_saved_log = None;
         self.journal_comparison = None;
         self.command_logs = None;
         self.resize.close();
@@ -952,6 +954,16 @@ impl TerminalApp {
                 self.reconcile_inventory(logs.source, ctx);
             } else {
                 self.close_health();
+            }
+            return;
+        }
+        if let Some(source) = self.health.pinned_saved_log {
+            if self.health_log_session().is_some() {
+                self.poll_descriptor_watch(ctx);
+                self.poll_process_storage_watch(ctx);
+                self.reconcile_inventory(source, ctx);
+            } else {
+                self.return_from_saved_health_logs();
             }
             return;
         }

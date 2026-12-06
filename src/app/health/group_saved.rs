@@ -17,6 +17,7 @@ mod verdict;
 use verdict::Verdict;
 mod verdict_pair;
 use verdict_pair::VerdictPair;
+mod journal_pane;
 mod journal_window;
 mod launch;
 mod rollout;
@@ -112,6 +113,7 @@ pub enum Action {
     ChangesOnly(Arc<()>, bool),
     WatchRound(Arc<()>, usize),
     WatchJournalWindow(Arc<()>, JournalWindow),
+    WatchSelectJournalPane(Arc<()>, watch::JournalPaneRequest),
     WatchJournal(Arc<()>, watch::JournalRequest),
     WatchHostHistory(Arc<()>, watch::HistoryAction),
     WatchHostHistoryExport(Arc<()>),
@@ -323,13 +325,9 @@ impl State {
                     verdict.view(visit, ctx),
                 )),
                 Loaded::CheckPair { paths, pair } => pair.view(paths, visit, ctx),
-                Loaded::Watch { path, watch } => watch.view(
-                    &path.to_string_lossy(),
-                    visit,
-                    !export_busy,
-                    app.triage_session(),
-                    ctx,
-                ),
+                Loaded::Watch { path, watch } => {
+                    watch.view(&path.to_string_lossy(), visit, !export_busy, app, ctx)
+                }
                 Loaded::WatchPair { source, pair } => {
                     if let Some((inspection, label, go_back)) =
                         pair.inspection_view(!export_busy, app, ctx)
@@ -551,6 +549,10 @@ impl TerminalApp {
             }
             Action::WatchJournal(expected, request) => {
                 self.open_saved_watch_round_journal(&expected, request);
+                return;
+            }
+            Action::WatchSelectJournalPane(expected, request) => {
+                self.select_saved_watch_journal_pane(&expected, request);
                 return;
             }
             Action::WatchJournalWindow(expected, window) => {

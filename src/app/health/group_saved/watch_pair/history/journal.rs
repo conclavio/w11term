@@ -1,6 +1,6 @@
 use super::{GroupAction, Pair, inspect, *};
 use crate::app::health::{
-    group_saved::{Loaded, State, journal_window, watch::round_journal_connection},
+    group_saved::{Loaded, State, journal_pane, journal_window},
     journal_services::{ViewState as ServiceView, Window},
     log_comparison::JournalOrigin,
     saved::ViewState,
@@ -48,14 +48,6 @@ fn matches_endpoint(rounds: &[Round<'_>; 2], endpoint: &str) -> bool {
         .all(|round| round.host.matches_current_endpoint(endpoint))
 }
 
-fn selected_pane(pair: &Pair, app: &TerminalApp) -> Option<Connection> {
-    pair.journal_pane.or_else(|| {
-        app.triage_session()
-            .and_then(round_journal_connection)
-            .map(|(connection, _)| connection)
-    })
-}
-
 pub(super) fn actions(
     pair: &Pair,
     visit: &Arc<()>,
@@ -66,34 +58,14 @@ pub(super) fn actions(
     let Some(rounds) = selected(pair) else {
         return View::empty();
     };
-    let choices: Vec<_> = app
-        .tabs
-        .entries()
-        .iter()
-        .filter_map(|entry| {
-            let Page::Terminal(tab) = &entry.value.page else {
-                return None;
-            };
-            let (connection, endpoint) = round_journal_connection(&tab.session)?;
-            if !matches_endpoint(&rounds, &endpoint) {
-                return None;
-            }
-            let label = format!(
-                "{} · pane {}",
-                safe_text(&entry.value.label),
-                connection.pane
-            );
-            Some((
-                label,
-                Request {
-                    rounds: rounds.each_ref().map(|round| round.index),
-                    connection,
-                    window: pair.journal_window,
-                },
-            ))
+    let choices = journal_pane::choices(app, |connection, endpoint| {
+        matches_endpoint(&rounds, endpoint).then_some(Request {
+            rounds: rounds.each_ref().map(|round| round.index),
+            connection,
+            window: pair.journal_window,
         })
-        .collect();
-    let preferred = selected_pane(pair, app);
+    });
+    let preferred = journal_pane::preferred(pair.journal_pane, app);
     let selected = choices
         .iter()
         .position(|(_, request)| Some(request.connection) == preferred);
@@ -108,32 +80,19 @@ pub(super) fn actions(
         },
         |index| journal_controls(pair, visit, &rounds, choices[index].1, enabled, ctx),
     );
-    let pane_picker = if choices.is_empty() {
-        View::empty()
-    } else {
-        let (labels, requests): (Vec<_>, Vec<_>) = choices.into_iter().unzip();
-        let expected = Arc::clone(visit);
-        ComboBox::new()
-            .automation_name("Watch journal SSH pane")
-            .placeholder_text("Choose an SSH pane")
-            .selected_index(selected)
-            .items_source(labels)
-            .is_enabled(enabled)
-            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
-                index
-                    .filter(|&index| Some(index) != selected)
-                    .and_then(|index| requests.get(index))
-                    .map_or(Message::ControlIdle, |&request| {
-                        Message::Health(crate::app::health::Action::GroupSaved(
-                            GroupAction::WatchHistorySelectJournalPane(
-                                Arc::clone(&expected),
-                                request,
-                            ),
-                        ))
-                    })
-            }))
-            .into()
-    };
+    let expected = Arc::clone(visit);
+    let pane_picker = journal_pane::picker(
+        "Watch journal SSH pane",
+        choices,
+        selected,
+        enabled,
+        move |request| {
+            Message::Health(crate::app::health::Action::GroupSaved(
+                GroupAction::WatchHistorySelectJournalPane(Arc::clone(&expected), request),
+            ))
+        },
+        ctx,
+    );
     let [before, after] = rounds;
     StackPanel::new().spacing(4.0).children((
         caption(&format!(
@@ -349,7 +308,7 @@ impl TerminalApp {
         };
         let session =
             self.history_log_session(request.connection.pane, request.connection.generation)?;
-        let (_, endpoint) = round_journal_connection(session)?;
+        let (_, endpoint) = journal_pane::live_source(session)?;
         let history = pair.inspection.history(visit)?;
         let rounds = selected(history)?;
         (rounds.each_ref().map(|round| round.index) == request.rounds
@@ -364,7 +323,8 @@ impl TerminalApp {
         request: Request,
     ) -> Option<(&Pair, &Session, [Round<'_>; 2])> {
         let context = self.reviewed_watch_rounds(visit, request)?;
-        (selected_pane(context.0, self) == Some(request.connection)).then_some(context)
+        (journal_pane::preferred(context.0.journal_pane, self) == Some(request.connection))
+            .then_some(context)
     }
 
     fn watch_journal_history_mut(&mut self, visit: &Arc<()>) -> Option<&mut Pair> {

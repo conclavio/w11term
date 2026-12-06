@@ -1,10 +1,15 @@
 use super::{Action, Verdict, Watch, *};
 use w11term::ssh::health::{HostJournal, LogRange, group::comparison::SavedCheck};
 
-pub struct Request {
+#[derive(Clone)]
+pub struct PaneRequest {
     report: Arc<SavedCheck>,
     host: usize,
     source: Connection,
+}
+
+pub struct Request {
+    pane: PaneRequest,
     window: JournalWindow,
     destination: LogDestination,
 }
@@ -27,27 +32,78 @@ impl Watch {
     pub(super) fn journal_actions(
         &self,
         visit: &Arc<()>,
-        session: Option<&Session>,
+        app: &TerminalApp,
         enabled: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        let Some((verdict, (source, endpoint))) =
-            self.journal_verdict().zip(session.and_then(live_source))
-        else {
+        let Some(verdict) = self.journal_verdict() else {
             return View::empty();
         };
         let report = verdict.report();
-        let Some(host) = verdict
-            .journal_rows()
-            .find(|&index| report.hosts()[index].matches_current_endpoint(&endpoint))
-        else {
-            return View::empty();
-        };
-        let window = self.journal_window;
-        if journal_range(report, window).is_none() {
+        if journal_range(report, self.journal_window).is_none() {
             return View::empty();
         }
-        let title = report.hosts()[host].title();
+        let choices = journal_pane::choices(app, |source, endpoint| {
+            let host = verdict
+                .journal_rows()
+                .find(|&index| report.hosts()[index].matches_current_endpoint(endpoint))?;
+            Some(PaneRequest {
+                report: Arc::clone(report),
+                host,
+                source,
+            })
+        });
+        let preferred = journal_pane::preferred(self.journal_pane, app);
+        let selected = choices
+            .iter()
+            .position(|(_, request)| Some(request.source) == preferred);
+        let title = selected
+            .map(|index| {
+                format!(
+                    "Journal around this round · {}",
+                    report.hosts()[choices[index].1.host].title()
+                )
+            })
+            .unwrap_or_else(|| "Journal around this round".into());
+        let controls = selected.map_or_else(
+            || {
+                caption(if choices.is_empty() {
+                    "Open a matching SSH pane to read this round's journal."
+                } else {
+                    "Choose a connected SSH pane to read this round's journal."
+                })
+                .into()
+            },
+            |index| self.journal_controls(visit, &choices[index].1, enabled, ctx),
+        );
+        let expected = Arc::clone(visit);
+        StackPanel::new().spacing(2.0).children((
+            caption(&title),
+            journal_pane::picker(
+                "Saved round journal SSH pane",
+                choices,
+                selected,
+                enabled,
+                move |request| {
+                    Message::Health(super::super::super::Action::GroupSaved(
+                        Action::WatchSelectJournalPane(Arc::clone(&expected), request),
+                    ))
+                },
+                ctx,
+            ),
+            controls,
+        ))
+    }
+
+    fn journal_controls(
+        &self,
+        visit: &Arc<()>,
+        pane: &PaneRequest,
+        enabled: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let window = self.journal_window;
+        let title = pane.report.hosts()[pane.host].title();
         let destinations = [
             (
                 HostJournal::System.label(),
@@ -61,7 +117,7 @@ impl Watch {
         ];
         let buttons = destinations.map(|(label, destination)| {
             let expected = Arc::clone(visit);
-            let report = Arc::clone(report);
+            let pane = pane.clone();
             Button::new()
                 .style(ButtonStyle::Subtle)
                 .automation_name(format!("{label} around this round for {title}"))
@@ -71,9 +127,7 @@ impl Watch {
                         Action::WatchJournal(
                             Arc::clone(&expected),
                             Request {
-                                report: Arc::clone(&report),
-                                host,
-                                source,
+                                pane: pane.clone(),
                                 window,
                                 destination,
                             },
@@ -84,7 +138,6 @@ impl Watch {
         });
         let expected = Arc::clone(visit);
         StackPanel::new().spacing(2.0).children((
-            caption(&format!("Journal around this round · {title}")),
             journal_window::chooser(
                 window,
                 "Saved round journal window",
@@ -102,9 +155,39 @@ impl Watch {
                 .children(buttons),
         ))
     }
+
+    fn matching_pane(&self, request: &PaneRequest, endpoint: &str) -> bool {
+        let Some(verdict) = self.journal_verdict() else {
+            return false;
+        };
+        let report = verdict.report();
+        Arc::ptr_eq(report, &request.report)
+            && verdict.journal_rows().any(|index| index == request.host)
+            && report.hosts()[request.host].matches_current_endpoint(endpoint)
+    }
 }
 
 impl TerminalApp {
+    pub(in crate::app::health::group_saved) fn select_saved_watch_journal_pane(
+        &mut self,
+        visit: &Arc<()>,
+        request: PaneRequest,
+    ) {
+        if self.health.open
+            && self.export.pending.is_none()
+            && let Some(endpoint) = self.saved_watch_journal_endpoint(request.source)
+            && let Some(watch) = self.saved_watch_mut(visit)
+            && watch.matching_pane(&request, &endpoint)
+        {
+            watch.journal_pane = Some(request.source);
+        }
+    }
+
+    fn saved_watch_journal_endpoint(&self, source: Connection) -> Option<String> {
+        let session = self.history_log_session(source.pane, source.generation)?;
+        journal_pane::live_source(session).map(|(_, endpoint)| endpoint)
+    }
+
     pub(in crate::app::health::group_saved) fn open_saved_watch_round_journal(
         &mut self,
         visit: &Arc<()>,
@@ -113,27 +196,22 @@ impl TerminalApp {
         if !self.health.open || self.export.pending.is_some() {
             return;
         }
-        let Some((source, endpoint)) = self.triage_session().and_then(live_source) else {
+        let source = request.pane.source;
+        let Some(endpoint) = self.saved_watch_journal_endpoint(source) else {
             return;
         };
-        if source != request.source {
-            return;
-        }
-        let Some(verdict) = self
-            .saved_watch_mut(visit)
-            .filter(|watch| watch.journal_window == request.window)
-            .and_then(|watch| watch.journal_verdict())
-        else {
+        let active = journal_pane::preferred(None, self);
+        let Some(watch) = self.saved_watch_mut(visit) else {
             return;
         };
-        let report = verdict.report();
-        if !Arc::ptr_eq(report, &request.report)
-            || !verdict.journal_rows().any(|index| index == request.host)
-            || !report.hosts()[request.host].matches_current_endpoint(&endpoint)
+        let pinned = watch.journal_pane;
+        if pinned.or(active) != Some(source)
+            || watch.journal_window != request.window
+            || !watch.matching_pane(&request.pane, &endpoint)
         {
             return;
         }
-        let Some(range) = journal_range(report, request.window) else {
+        let Some(range) = journal_range(&request.pane.report, request.window) else {
             return;
         };
         self.open_saved_health_logs(
@@ -143,22 +221,8 @@ impl TerminalApp {
                 .destination
                 .interval_browser(range, "Back to watch round", None),
         );
+        self.health.pinned_saved_log = pinned;
     }
-}
-
-pub(in crate::app::health::group_saved) fn live_source(
-    session: &Session,
-) -> Option<(Connection, String)> {
-    let generation = session.health_connection_generation()?;
-    let link = session.ssh_connection_at(generation)?;
-    let (host, user, port, _) = link.verified_endpoint();
-    Some((
-        Connection {
-            pane: session.pane_id,
-            generation,
-        },
-        diagnostics::ssh_endpoint(user, host, port),
-    ))
 }
 
 fn journal_range(report: &SavedCheck, window: JournalWindow) -> Option<LogRange> {
