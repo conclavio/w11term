@@ -1803,7 +1803,15 @@ try {
     $null = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)", '--kind', 'group-health-watch',
         '--file', $singleWatch)
     $sameBeforeWindow = "$beforeShortWindow$serviceRestriction"
-    $sameAfterWindow = "--since=@$($beforeTwoSecond - 15) --until=@$($beforeTwoSecond + 14).999999$serviceRestriction"
+    $sameAfterBounds = "--since=@$($beforeTwoSecond - 15) --until=@$($beforeTwoSecond + 14).999999"
+    $sameAfterWindow = "$sameAfterBounds$serviceRestriction"
+    $sameScans = @("$scanPrefix $beforeShortWindow", "$scanPrefix $sameAfterBounds")
+    [IO.File]::WriteAllText($scanTrace, '')
+    [IO.File]::WriteAllLines((Join-Path $south 'journal-services-command'), [string[]]$sameScans)
+    foreach ($index in 0, 1) {
+        [IO.File]::WriteAllText((Join-Path $south "journal-services-output-$index"),
+            ((@{ _SYSTEMD_UNIT = $unitName } | ConvertTo-Json -Compress) + "`n"))
+    }
     [IO.File]::WriteAllText($journalTrace, '')
     [IO.File]::WriteAllLines((Join-Path $south 'log-history-journal-windows'),
         [string[]]@($sameBeforeWindow, $sameAfterWindow))
@@ -1820,11 +1828,17 @@ try {
     }
     Select-NativeComboItem 'Round comparison journal source' 'Service journal' -Close
     Select-NativeComboItem 'Round comparison journal severity' 'Warnings and above' -Close
-    $sameUnit = Wait-Until 'the same-watch comparison has an exact service field' {
-        Find-Element 'Round comparison journal service unit' $edit
+    Click 'Find services in watch windows' -Scroll
+    Select-WatchJournalService "$unitName $dot Seen in both"
+    $null = Wait-Until 'the shared service fills the same-watch comparison' {
+        $unit = Find-Element 'Round comparison journal service unit' $edit
+        $unit -and $unit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $unitName
     }
-    $sameUnit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($unitName)
-    if (@(Get-Content -LiteralPath $journalTrace).Count -ne 0) { throw 'Editing the single-watch scope started a journal query' }
+    $requests = @(Get-Content -LiteralPath $scanTrace)
+    if ($requests.Count -ne 2 -or !$requests[0].EndsWith(" $($sameScans[0])") -or
+        !$requests[1].EndsWith(" $($sameScans[1])") -or @(Get-Content -LiteralPath $journalTrace).Count -ne 0) {
+        throw "Discovery must scan both selected windows without capturing the journal: $requests"
+    }
     Click 'Compare round journals' -Scroll
     Select-NativeComboItem 'Log change category' 'All changes' -Close
     $null = Wait-Until 'the GUI compares two journal windows from the same watch' {
@@ -1864,19 +1878,26 @@ try {
     $peerWatch = Join-Path $State 'moved-full-roster-watch.json'
     $peerRound = @($originalAfter.rounds).Count
     $peerSecond = ([DateTimeOffset]::Parse($originalAfter.rounds[-1].current.completed_at)).ToUnixTimeSeconds()
-    $peerWindow = "--since=@$($peerSecond - 15) --until=@$($peerSecond + 14).999999 --system --priority=warning"
+    $peerBounds = "--since=@$($peerSecond - 15) --until=@$($peerSecond + 14).999999"
+    $peerWindow = "$peerBounds$serviceRestriction"
+    $peerScan = "$scanPrefix $peerBounds"
     $westSession = (Control @('list')).sessions | Where-Object id -eq $westPane
     $westRoot = [IO.File]::ReadAllText((Join-Path $State 'Fleet West'))
     $westEndpoint = $cliWest.endpoint
     $peerTraces = @((Join-Path $westRoot 'log-history-trace'), $journalTrace)
+    $peerScanTraces = @((Join-Path $westRoot 'journal-services-trace'), $scanTrace)
     foreach ($side in @(
-        @{ Root = $westRoot; Message = 'healthy West peer warning' },
-        @{ Root = $south; Message = 'changed South host warning' }
+        @{ Root = $westRoot; Message = 'healthy West peer warning'; OwnUnit = 'west-only.service' },
+        @{ Root = $south; Message = 'changed South host warning'; OwnUnit = 'south-only.service' }
     )) {
         [IO.File]::WriteAllText((Join-Path $side.Root 'log-history-trace'), '')
         [IO.File]::WriteAllText((Join-Path $side.Root 'log-history-mode'), 'journal-windows')
         [IO.File]::WriteAllText((Join-Path $side.Root 'log-history-journal-windows'), "$peerWindow`n")
         [IO.File]::WriteAllText((Join-Path $side.Root 'log-history-journal-window-0'), "$($side.Message)`n")
+        [IO.File]::WriteAllText((Join-Path $side.Root 'journal-services-trace'), '')
+        [IO.File]::WriteAllText((Join-Path $side.Root 'journal-services-command'), "$peerScan`n")
+        $records = @($unitName, $side.OwnUnit) | ForEach-Object { @{ _SYSTEMD_UNIT = $_ } | ConvertTo-Json -Compress }
+        [IO.File]::WriteAllLines((Join-Path $side.Root 'journal-services-output-0'), [string[]]$records)
     }
     Select-NativeComboItem $singleJournalPane $savedSouthPane -Close
     Select-NativeComboItem 'Saved round journal window' '30 seconds' -Close
@@ -1887,10 +1908,44 @@ try {
     }
     $beforePeer = "Round $peerRound $dot $westEndpoint $dot pane $westPane"
     Select-NativeComboItem 'Before watch journal' $beforePeer -Close
+    Select-NativeComboItem 'Round comparison journal source' 'Service journal' -Close
     Select-NativeComboItem 'Round comparison journal severity' 'Warnings and above' -Close
+    Click 'Find services in watch windows' -Scroll
+    Select-WatchJournalService "west-only.service $dot Seen in Before"
+    Select-NativeComboItem 'Saved round journal window' '5 minutes' -Close
+    $null = Wait-Until 'peer discovery results are retired when the window changes' {
+        !(Find-Element 'Services found in watch windows' ([System.Windows.Automation.ControlType]::ComboBox))
+    }
+    Select-NativeComboItem 'Saved round journal window' '30 seconds' -Close
+    $unitField = Wait-Until 'the peer comparison has an editable service' {
+        Find-Element 'Round comparison journal service unit' $edit
+    }
+    $unitField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
+    Click 'Find services in watch windows' -Scroll
+    foreach ($result in @(
+        @{ Unit = 'south-only.service'; Side = 'Seen in After' },
+        @{ Unit = $unitName; Side = 'Seen in both' }
+    )) {
+        Select-WatchJournalService "$($result.Unit) $dot $($result.Side)"
+        $unitField = Wait-Until "the peer comparison selects $($result.Unit)" {
+            $unit = Find-Element 'Round comparison journal service unit' $edit
+            if ($unit -and $unit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $result.Unit) {
+                $unit
+            }
+        }
+        if ($result.Unit -cne $unitName) {
+            $unitField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
+        }
+    }
+    foreach ($path in $peerScanTraces) {
+        $queries = @(Get-Content -LiteralPath $path)
+        if ($queries.Count -ne 2 -or @($queries | Where-Object { $_.EndsWith(" $peerScan") }).Count -ne 2) {
+            throw "Both discoveries must query the reviewed peer and round: $queries"
+        }
+    }
     $peerCli = Join-Path $State 'peer-watch-cli.w11log'
     $peerFlags = @('--watch', $peerWatch, '--before-round', "$peerRound", '--after-round', "$peerRound",
-        '--window', '30s', '--severity', 'warning', '--output-file', $peerCli, '--pane', "$westPane",
+        '--window', '30s', '--service', $unitName, '--severity', 'warning', '--output-file', $peerCli, '--pane', "$westPane",
         '--connection-generation', "$($westSession.connection_generation)")
     $unmatched = & $Cli --pid $app.Id compare-ssh-watch-journals @peerFlags --after-pane "$witnessPane" | ConvertFrom-Json
     if ($LASTEXITCODE -eq 0 -or $unmatched.ok -or $unmatched.error -notlike '*After round*uniquely*' -or

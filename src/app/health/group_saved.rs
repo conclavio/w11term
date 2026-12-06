@@ -563,7 +563,7 @@ impl TerminalApp {
             }
             Action::WatchJournalWindow(expected, window) => {
                 if let Some(watch) = self.saved_watch_mut(&expected) {
-                    watch.journal_window = window;
+                    watch.select_journal_window(window);
                 }
                 return;
             }

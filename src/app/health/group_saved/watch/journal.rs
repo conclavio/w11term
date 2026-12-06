@@ -187,8 +187,10 @@ impl TerminalApp {
             && let Some(endpoint) = self.saved_watch_journal_endpoint(request.source)
             && let Some(watch) = self.saved_watch_mut(visit)
             && watch.matching_pane(&request, &endpoint)
+            && watch.journal_pane != Some(request.source)
         {
             watch.journal_pane = Some(request.source);
+            watch.journal_comparison.clear_services();
         }
     }
 
@@ -223,6 +225,7 @@ impl TerminalApp {
         let Some(range) = journal_range(&request.pane.report, request.window) else {
             return;
         };
+        watch.journal_comparison.cancel_service_scan();
         self.open_saved_health_logs(
             source,
             safe_text(&endpoint),

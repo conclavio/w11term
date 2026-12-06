@@ -205,6 +205,7 @@ impl TerminalApp {
                     }
                 };
                 let original = Arc::clone(&watch.document);
+                watch.journal_comparison.cancel_service_scan();
                 match ArchivedWatchRepeat::from_document(original, policy, keep_shared_policy) {
                     Ok(repeat) => Some(Ok(Review::new(repeat, self))),
                     Err(error) if revised => {
