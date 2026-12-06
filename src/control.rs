@@ -78,6 +78,11 @@ pub struct WatchJournalComparison {
     pub watch_comparison: PathBuf,
     pub before_round: NonZeroUsize,
     pub after_round: NonZeroUsize,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::ssh::health::group::watch::JournalWindow::is_default"
+    )]
+    pub window_seconds: crate::ssh::health::group::watch::JournalWindow,
     pub source: crate::ssh::health::log_snapshot::capture::JournalChoice,
     #[serde(
         default,

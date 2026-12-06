@@ -11,6 +11,7 @@ pub enum Action {
     HistoryAlignment(Arc<()>, history::Alignment),
     HistoryRound(Arc<()>, history::Alignment, usize),
     HistoryJournal(Arc<()>, JournalEdit),
+    HistoryJournalWindow(Arc<()>, JournalWindow),
     HistoryServicesFinished(Arc<()>, Arc<()>, Scan),
     InspectHistoryRound(Arc<()>, ArchiveSide, usize),
     Back(Arc<()>),
@@ -304,6 +305,11 @@ impl Inspection {
             Action::HistoryJournal(expected, edit) => {
                 if let Some(history) = self.history_mut(&expected) {
                     history.edit_journal(edit);
+                }
+            }
+            Action::HistoryJournalWindow(expected, window) => {
+                if let Some(history) = self.history_mut(&expected) {
+                    history.select_journal_window(window);
                 }
             }
             Action::HistoryServicesFinished(expected, ticket, scan) => {

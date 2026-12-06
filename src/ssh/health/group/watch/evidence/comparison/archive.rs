@@ -2,7 +2,7 @@ use super::{
     super::{Evidence, MAX_BYTES, TOO_LARGE, WatchDocument, read_bounded},
     Comparison, NamedPolicy,
 };
-use crate::ssh::health::LogRange;
+use crate::ssh::health::{LogRange, group::watch::JournalWindow};
 use anyhow::{Context, Result, ensure};
 use chrono::DateTime;
 use serde::Deserialize;
@@ -402,6 +402,7 @@ impl Comparison {
         path: &Path,
         [before, after]: [NonZeroUsize; 2],
         endpoint: &str,
+        duration: JournalWindow,
     ) -> Result<[LogRange; 2]> {
         let data = read_bounded(path, ARCHIVE_MAX_BYTES, ARCHIVE_TOO_LARGE)?;
         let archive = Archive::read(&data)?;
@@ -425,7 +426,8 @@ impl Comparison {
             );
             let completed = DateTime::parse_from_rfc3339(round.current_completed_at())
                 .with_context(|| format!("Invalid completion time for {label} round {number}"))?;
-            LogRange::around_sample(completed)
+            duration
+                .range(completed)
                 .with_context(|| format!("Invalid journal window for {label} round {number}"))
         };
         Ok([

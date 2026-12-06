@@ -48,6 +48,7 @@ pub struct Pair {
     alignment: Alignment,
     selected: usize,
     journal: JournalDraft,
+    journal_window: JournalWindow,
     pub(super) journal_services: Discovery<journal::Request>,
 }
 
@@ -73,6 +74,7 @@ impl Pair {
             alignment: Alignment::Round,
             selected: 0,
             journal: JournalDraft::default(),
+            journal_window: JournalWindow::default(),
             journal_services: Discovery::default(),
         };
         pair.metric = Metric::initial_pair(pair.series());
@@ -98,6 +100,13 @@ impl Pair {
         self.journal.edit(edit);
         if self.journal.source != JournalSourceKind::Service {
             self.journal_services.cancel_pending();
+        }
+    }
+
+    pub(super) fn select_journal_window(&mut self, window: JournalWindow) {
+        if self.journal_window != window {
+            self.journal_window = window;
+            self.journal_services = Discovery::default();
         }
     }
 

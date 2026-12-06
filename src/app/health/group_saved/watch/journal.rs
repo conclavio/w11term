@@ -1,11 +1,11 @@
 use super::{Action, Verdict, Watch, *};
-use crate::app::health::saved_logs;
 use w11term::ssh::health::{HostJournal, LogRange, group::comparison::SavedCheck};
 
 pub struct Request {
     report: Arc<SavedCheck>,
     host: usize,
     source: Connection,
+    window: JournalWindow,
     destination: LogDestination,
 }
 
@@ -43,7 +43,8 @@ impl Watch {
         else {
             return View::empty();
         };
-        if journal_range(report).is_none() {
+        let window = self.journal_window;
+        if journal_range(report, window).is_none() {
             return View::empty();
         }
         let title = report.hosts()[host].title();
@@ -73,6 +74,7 @@ impl Watch {
                                 report: Arc::clone(&report),
                                 host,
                                 source,
+                                window,
                                 destination,
                             },
                         ),
@@ -80,8 +82,20 @@ impl Watch {
                 }))
                 .content(label)
         });
+        let expected = Arc::clone(visit);
         StackPanel::new().spacing(2.0).children((
             caption(&format!("Journal around this round · {title}")),
+            journal_window::chooser(
+                window,
+                "Saved round journal window",
+                enabled,
+                move |window| {
+                    Message::Health(super::super::super::Action::GroupSaved(
+                        Action::WatchJournalWindow(Arc::clone(&expected), window),
+                    ))
+                },
+                ctx,
+            ),
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
                 .spacing(4.0)
@@ -107,6 +121,7 @@ impl TerminalApp {
         }
         let Some(verdict) = self
             .saved_watch_mut(visit)
+            .filter(|watch| watch.journal_window == request.window)
             .and_then(|watch| watch.journal_verdict())
         else {
             return;
@@ -118,7 +133,7 @@ impl TerminalApp {
         {
             return;
         }
-        let Some(range) = journal_range(report) else {
+        let Some(range) = journal_range(report, request.window) else {
             return;
         };
         self.open_saved_health_logs(
@@ -146,7 +161,7 @@ pub(in crate::app::health::group_saved) fn live_source(
     ))
 }
 
-fn journal_range(report: &SavedCheck) -> Option<LogRange> {
+fn journal_range(report: &SavedCheck, window: JournalWindow) -> Option<LogRange> {
     let time = chrono::DateTime::parse_from_rfc3339(report.current_completed_at()).ok()?;
-    saved_logs::range_around(time)
+    window.range(time)
 }

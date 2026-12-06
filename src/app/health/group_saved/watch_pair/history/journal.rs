@@ -1,10 +1,10 @@
 use super::{GroupAction, Pair, inspect, *};
 use crate::app::health::{
-    group_saved::{Loaded, State, watch::round_journal_connection},
+    group_saved::{Loaded, State, journal_window, watch::round_journal_connection},
     journal_services::{ViewState as ServiceView, Window},
     log_comparison::JournalOrigin,
     saved::ViewState,
-    saved_logs::{self, JournalEdit, JournalSourceKind},
+    saved_logs::{JournalEdit, JournalSourceKind},
 };
 use w11term::ssh::health::{LogRange, Target, log_snapshot::comparison::CaptureSource};
 
@@ -12,6 +12,7 @@ use w11term::ssh::health::{LogRange, Target, log_snapshot::comparison::CaptureSo
 pub struct Request {
     rounds: [usize; 2],
     connection: Connection,
+    window: JournalWindow,
 }
 
 struct Round {
@@ -31,7 +32,7 @@ fn selected(pair: &Pair, endpoint: &str) -> Option<[Round; 2]> {
         Some(Round {
             index,
             number: round.number(),
-            range: saved_logs::range_around(time)?,
+            range: pair.journal_window.range(time)?,
         })
     };
     Some([
@@ -56,10 +57,12 @@ pub(super) fn actions(
     let source_visit = Arc::clone(visit);
     let severity_visit = Arc::clone(visit);
     let unit_visit = Arc::clone(visit);
+    let window_visit = Arc::clone(visit);
     let expected = Arc::clone(visit);
     let request = Request {
         rounds: [before.index, after.index],
         connection,
+        window: pair.journal_window,
     };
     let draft = &pair.journal;
     let valid = draft
@@ -95,6 +98,19 @@ pub(super) fn actions(
             "Journal windows · Before round {} · After round {}",
             before.number, after.number,
         )),
+        journal_window::chooser(
+            pair.journal_window,
+            "Compared watch journal window",
+            enabled,
+            move |window| {
+                inspect::message(inspect::Action::HistoryJournalWindow(
+                    Arc::clone(&window_visit),
+                    window,
+                ))
+            },
+            ctx,
+        ),
+        window_notice(before.range, after.range),
         Grid::new()
             .columns([GridLength::Star(1.0), GridLength::Star(1.0)])
             .column_spacing(8.0)
@@ -137,6 +153,16 @@ pub(super) fn actions(
             }))
             .content("Compare watch journals"),
     ))
+}
+
+fn window_notice(before: LogRange, after: LogRange) -> View {
+    if before == after {
+        caption("Both rounds have the same journal window.").into()
+    } else if before.overlaps(after) {
+        caption("The journal windows overlap and may contain the same entries.").into()
+    } else {
+        View::empty()
+    }
 }
 
 fn discovery_controls(
@@ -235,7 +261,9 @@ impl TerminalApp {
         let (connection, endpoint) = round_journal_connection(session)?;
         let history = pair.inspection.history(visit)?;
         let [before, after] = selected(history, &endpoint)?;
-        (connection == request.connection && [before.index, after.index] == request.rounds)
+        (connection == request.connection
+            && [before.index, after.index] == request.rounds
+            && history.journal_window == request.window)
             .then_some((history, session, [before, after]))
     }
 

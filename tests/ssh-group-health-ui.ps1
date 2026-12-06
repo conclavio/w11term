@@ -1329,9 +1329,11 @@ try {
     $completeSecond = ([DateTimeOffset]::Parse($originalAfter.rounds[0].current.completed_at)).ToUnixTimeSeconds()
     $journalWindow = "--since=@$($completeSecond - 150) --until=@$($completeSecond + 149).999999 --system"
     $kernelWindow = "$journalWindow -- _TRANSPORT=kernel"
+    $afterShortWindow = "--since=@$($completeSecond - 15) --until=@$($completeSecond + 14).999999"
+    $shortKernelWindow = "$afterShortWindow --system -- _TRANSPORT=kernel"
     $journalTrace = Join-Path $south 'log-history-trace'
     [IO.File]::WriteAllText($journalTrace, '')
-    [IO.File]::WriteAllText((Join-Path $south 'log-history-journal-windows'), "$journalWindow`n$kernelWindow`n")
+    [IO.File]::WriteAllText((Join-Path $south 'log-history-journal-windows'), "$journalWindow`n$shortKernelWindow`n")
     [IO.File]::WriteAllText((Join-Path $south 'log-history-journal-window-0'), "saved round system event`n")
     [IO.File]::WriteAllText((Join-Path $south 'log-history-journal-window-1'), "saved round kernel event`n")
     [IO.File]::WriteAllText((Join-Path $south 'log-history-mode'), 'journal-windows')
@@ -1349,13 +1351,14 @@ try {
             (Find-Element "Policy result $dot Exceeded" $text) -and
             (Find-Element $kernelJournal $button)
     }
+    Select-NativeComboItem 'Saved round journal window' '30 seconds' -Close
     Click $kernelJournal -Scroll
     $null = Wait-Until 'the alternate journal reads kernel records for the same window' {
         (Read-DisplayedHealthLog $window) -like '*saved round kernel event*'
     }
     $requests = @(Get-Content -LiteralPath $journalTrace)
     if ($requests.Count -ne 2 -or !$requests[0].EndsWith(" $journalWindow") -or
-        !$requests[1].EndsWith(" $kernelWindow")) {
+        !$requests[1].EndsWith(" $shortKernelWindow")) {
         throw "Expected exactly the two reviewed historical journal queries: $requests"
     }
     $null = Control @('focus-pane', '--pane', "$witnessPane")
@@ -1380,6 +1383,7 @@ try {
         [string[]]@('{"_SYSTEMD_UNIT":"retired@watch.service"}', '{"_SYSTEMD_UNIT":"other-watch.service"}'))
 
     $null = Control @('focus-pane', '--pane', "$($southSession.id)")
+    Select-NativeComboItem 'Saved round journal window' '5 minutes' -Close
     Click $serviceJournal -Scroll
     $null = Wait-Until 'the round lists services that appeared in its journal' {
         (Find-Element "Journal for $roundUnit" $button) -and
@@ -1446,12 +1450,20 @@ try {
     $originalBefore = [IO.File]::ReadAllText((Join-Path $State 'moved-watch.json')) | ConvertFrom-Json
     $beforeSecond = ([DateTimeOffset]::Parse($originalBefore.rounds[0].current.completed_at)).ToUnixTimeSeconds()
     $beforeJournal = "--since=@$($beforeSecond - 150) --until=@$($beforeSecond + 149).999999 --system"
+    $beforeShortWindow = "--since=@$($beforeSecond - 15) --until=@$($beforeSecond + 14).999999"
+    $overlapNotice = 'The journal windows overlap and may contain the same entries.'
+    $identicalNotice = 'Both rounds have the same journal window.'
+    $windowGap = [Math]::Abs($completeSecond - $beforeSecond)
+    $null = Wait-Until 'the journal comparison discloses overlap between its default windows' {
+        if ($windowGap -eq 0) { Find-Element $identicalNotice $text }
+        elseif ($windowGap -lt 300) { Find-Element $overlapNotice $text }
+        else { !(Find-Element $overlapNotice $text) -and !(Find-Element $identicalNotice $text) }
+    }
     $unitName = 'worker@demo.service'
     $serviceRestriction = " --unit='$unitName' --priority=warning"
     $pairedWindows = @(
         $beforeJournal, $journalWindow, "$beforeJournal -- _TRANSPORT=kernel", $kernelWindow,
-        ($beforeJournal -replace ' --system$', $serviceRestriction),
-        ($journalWindow -replace ' --system$', $serviceRestriction)
+        "$beforeShortWindow$serviceRestriction", "$afterShortWindow$serviceRestriction"
     )
     [IO.File]::WriteAllLines((Join-Path $south 'log-history-journal-windows'), [string[]]$pairedWindows)
     [IO.File]::WriteAllText($journalTrace, '')
@@ -1486,6 +1498,8 @@ try {
     Click 'Back to watch host history'
     Select-NativeComboItem $journalSource 'Service journal' -Close
     Select-NativeComboItem $journalSeverity 'Warnings and above' -Close
+    $pairedWindowPicker = 'Compared watch journal window'
+    Select-NativeComboItem $pairedWindowPicker '30 seconds' -Close
     $unitField = Wait-Until 'choose an exact systemd service' { Find-Element 'Watch journal service unit' $edit }
     $unitField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('worker*.service')
     $null = Wait-Until 'a service wildcard cannot start a watch journal comparison' {
@@ -1496,7 +1510,7 @@ try {
     if (@(Get-Content -LiteralPath $journalTrace).Count -ne 4) {
         throw 'Editing the service and severity unexpectedly started a journal query'
     }
-    $scanCommands = @("$scanPrefix $($beforeJournal -replace ' --system$')", "$scanPrefix $($journalWindow -replace ' --system$')")
+    $scanCommands = @("$scanPrefix $beforeShortWindow", "$scanPrefix $afterShortWindow")
     [IO.File]::WriteAllText($scanTrace, '')
     [IO.File]::WriteAllLines((Join-Path $south 'journal-services-command'), [string[]]$scanCommands)
     $beforeRecords = @('{"_SYSTEMD_UNIT":"watch-before.service"}', '{"_SYSTEMD_UNIT":"worker@demo.service"}') +
@@ -1536,6 +1550,12 @@ try {
         @(Get-Content -LiteralPath $journalTrace).Count -ne 4) {
         throw "Expected two exact discovery reads and no additional journal captures: $seenScans"
     }
+    Select-NativeComboItem $pairedWindowPicker '5 minutes' -Close
+    $null = Wait-Until 'changing window length retires suggestions from the previous scope' {
+        !(Find-Element 'Services found in watch windows' ([System.Windows.Automation.ControlType]::ComboBox)) -and
+            !(Find-Element "Before $dot Newest 2048 journal entries scanned" $text)
+    }
+    Select-NativeComboItem $pairedWindowPicker '30 seconds' -Close
     Click $compareJournals -Scroll
     Select-NativeComboItem 'Log change category' 'All changes' -Close
     $null = Wait-Until 'the paired service journals include only the selected warning windows' {
@@ -1576,22 +1596,24 @@ try {
     $null = Wait-Until 'Back retains the source, severity, and exact unit in host history' {
         $source = Find-Element $journalSource ([System.Windows.Automation.ControlType]::ComboBox)
         $severity = Find-Element $journalSeverity ([System.Windows.Automation.ControlType]::ComboBox)
+        $windowPicker = Find-Element $pairedWindowPicker ([System.Windows.Automation.ControlType]::ComboBox)
         $unit = Find-Element 'Watch journal service unit' $edit
         $selection = [System.Windows.Automation.SelectionPattern]::Pattern
         $value = [System.Windows.Automation.ValuePattern]::Pattern
-        $source -and $severity -and $unit -and
+        $source -and $severity -and $windowPicker -and $unit -and
             $source.GetCurrentPattern($selection).Current.GetSelection()[0].Current.Name -ceq 'Service journal' -and
             $severity.GetCurrentPattern($selection).Current.GetSelection()[0].Current.Name -ceq 'Warnings and above' -and
+            $windowPicker.GetCurrentPattern($selection).Current.GetSelection()[0].Current.Name -ceq '30 seconds' -and
             $unit.GetCurrentPattern($value).Current.Value -ceq $unitName
     }
     Click 'Back to watch comparison'
     $null = Control @('focus-pane', '--pane', "$witnessPane")
     $beforeTwoSecond = ([DateTimeOffset]::Parse($originalBefore.rounds[1].current.completed_at)).ToUnixTimeSeconds()
-    $beforeTwoService = "--since=@$($beforeTwoSecond - 150) --until=@$($beforeTwoSecond + 149).999999$serviceRestriction"
-    $afterOneService = $pairedWindows[5]
+    $beforeTwoService = "--since=@$($beforeTwoSecond - 3) --until=@$($beforeTwoSecond + 3).999999$serviceRestriction"
+    $afterOneService = "--since=@$($completeSecond - 3) --until=@$($completeSecond + 3).999999$serviceRestriction"
     $cliWatchLogs = Join-Path $State 'cli-watch-round-journals.w11log'
     $watchArgs = @('--pid', "$($app.Id)", 'compare-ssh-watch-journals', '--watch-comparison', $comparisonArchive,
-        '--before-round', '2', '--service', $unitName, '--severity', 'warning', '--output-file', $cliWatchLogs)
+        '--before-round', '2', '--window', '7s', '--service', $unitName, '--severity', 'warning', '--output-file', $cliWatchLogs)
     $southArgs = @('--pane', "$($southSession.id)", '--connection-generation', "$($southSession.connection_generation)")
     [IO.File]::WriteAllText($journalTrace, '')
     $wrongHost = & $Cli @watchArgs --pane "$witnessPane" --after-round 1 | ConvertFrom-Json
@@ -1619,8 +1641,10 @@ try {
     if ($LASTEXITCODE -ne 0 -or !$cliCapture.ok -or $cliCapture.result.pane -ne $southSession.id -or
         $cliCapture.result.connection_generation -ne $southSession.connection_generation -or
         $cliCapture.result.endpoint -cne $southEndpoint -or $cliCapture.result.before_round -ne 2 -or
-        $cliCapture.result.after_round -ne 1 -or $cliCapture.result.before_range.from -ne ($beforeTwoSecond - 150) -or
-        $cliCapture.result.after_range.before -ne ($completeSecond + 150) -or $cliCapture.result.severity -cne 'warning' -or
+        $cliCapture.result.after_round -ne 1 -or $cliCapture.result.window_seconds -ne 7 -or
+        $cliCapture.result.overlapping_windows -ne ([Math]::Abs($completeSecond - $beforeTwoSecond) -lt 7) -or
+        $cliCapture.result.before_range.from -ne ($beforeTwoSecond - 3) -or
+        $cliCapture.result.after_range.before -ne ($completeSecond + 4) -or $cliCapture.result.severity -cne 'warning' -or
         ![FixtureDialog]::SameFile($cliCapture.result.path, $cliWatchLogs) -or
         $requests.Count -ne 2 -or !$requests[0].EndsWith(" $beforeTwoService") -or !$requests[1].EndsWith(" $afterOneService")) {
         throw "The CLI did not capture the two exact watch rounds: $($cliCapture | ConvertTo-Json -Compress -Depth 5) / $requests"

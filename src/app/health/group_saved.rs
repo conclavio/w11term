@@ -6,7 +6,10 @@ use w11term::{
         comparison::{Comparison, SavedCheck, VerdictComparison},
         report::Report,
         rollout_setup::{self, NamedPolicy},
-        watch::evidence::{WatchDocument, comparison::Comparison as WatchComparison},
+        watch::{
+            JournalWindow,
+            evidence::{WatchDocument, comparison::Comparison as WatchComparison},
+        },
     },
 };
 
@@ -14,6 +17,7 @@ mod verdict;
 use verdict::Verdict;
 mod verdict_pair;
 use verdict_pair::VerdictPair;
+mod journal_window;
 mod launch;
 mod rollout;
 mod watch;
@@ -107,6 +111,7 @@ pub enum Action {
     Filter(Arc<()>, usize),
     ChangesOnly(Arc<()>, bool),
     WatchRound(Arc<()>, usize),
+    WatchJournalWindow(Arc<()>, JournalWindow),
     WatchJournal(Arc<()>, watch::JournalRequest),
     WatchHostHistory(Arc<()>, watch::HistoryAction),
     WatchHostHistoryExport(Arc<()>),
@@ -544,6 +549,12 @@ impl TerminalApp {
             }
             Action::WatchJournal(expected, request) => {
                 self.open_saved_watch_round_journal(&expected, request);
+                return;
+            }
+            Action::WatchJournalWindow(expected, window) => {
+                if let Some(watch) = self.saved_watch_mut(&expected) {
+                    watch.journal_window = window;
+                }
                 return;
             }
             Action::WatchHostHistory(expected, action) => {

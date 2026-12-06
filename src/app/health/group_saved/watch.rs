@@ -30,6 +30,7 @@ impl From<HostRound> for RoundFocus {
 pub struct Watch {
     document: Arc<WatchDocument>,
     selected: Option<(usize, Verdict)>,
+    pub(super) journal_window: JournalWindow,
     setup_issue: Option<String>,
     history: Option<history::Selection>,
     repeat_review: Option<Result<repeat::Review, String>>,
@@ -49,6 +50,7 @@ impl Watch {
         Self {
             document,
             selected,
+            journal_window: JournalWindow::default(),
             setup_issue: None,
             history: None,
             repeat_review: None,
@@ -93,6 +95,7 @@ impl Watch {
         Ok(Self {
             document,
             selected: Some((target.round_index, verdict)),
+            journal_window: JournalWindow::default(),
             setup_issue: None,
             history: None,
             repeat_review: None,

@@ -12,7 +12,6 @@ use tokio::{
 
 pub const LOG_RANGE_MAX_BYTES: usize = 128 * 1024 * 1024;
 const DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
-const SAMPLE_HALF_WINDOW_SECONDS: i64 = 150;
 
 /// The start is inclusive and the end is exclusive, at whole-second resolution.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -40,13 +39,23 @@ impl LogRange {
 
     /// Center a five-minute journal window on the recorded sample's whole second.
     pub fn around_sample(time: DateTime<impl TimeZone>) -> Option<Self> {
+        Self::centered_on(time, 300)
+    }
+
+    /// Use the sample's whole second. With odd widths, the extra second follows the midpoint.
+    pub(super) fn centered_on(time: DateTime<impl TimeZone>, seconds: u64) -> Option<Self> {
         let second = time.timestamp();
         if second < 0 {
             return None;
         }
-        let from = DateTime::from_timestamp((second - SAMPLE_HALF_WINDOW_SECONDS).max(0), 0)?;
-        let before = DateTime::from_timestamp(second + SAMPLE_HALF_WINDOW_SECONDS, 0)?;
+        let seconds = i64::try_from(seconds).ok()?;
+        let from = DateTime::from_timestamp((second - seconds / 2).max(0), 0)?;
+        let before = DateTime::from_timestamp(second.checked_add(seconds - seconds / 2)?, 0)?;
         Self::new(from, before).ok()
+    }
+
+    pub fn overlaps(self, other: Self) -> bool {
+        self.from < other.until && other.from < self.until
     }
 
     /// Start at the whole second containing the supplied journal entry.

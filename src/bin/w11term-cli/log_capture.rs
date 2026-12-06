@@ -5,6 +5,7 @@ use w11term::{
     control::{Request, WatchJournalComparison},
     ssh::health::{
         InvocationId, JournalSeverity, LogRange, ServiceUnit,
+        group::watch::JournalWindow,
         log_snapshot::capture::{Bounds, JournalChoice, Options, Source},
     },
 };
@@ -23,9 +24,9 @@ pub(super) const COMPARE_WATCH_JOURNALS_VERB: &str = "compare-ssh-watch-journals
 pub(super) const COMPARE_WATCH_JOURNALS_HELP: &str = concat!(
     "w11term-cli [--pid PID] compare-ssh-watch-journals --pane ID --watch-comparison PATH ",
     "--before-round N --after-round N --output-file PATH ",
-    "[--connection-generation N] [--journal | --kernel | --service UNIT] ",
+    "[--connection-generation N] [--window DURATION] [--journal | --kernel | --service UNIT] ",
     "[--severity all|notice|warning|error|critical]\n",
-    "Save the journals around two recorded watch rounds on the selected SSH connection."
+    "Center each journal window on its recorded round completion. The default is 5m."
 );
 pub(super) const COMPARE_SERVICE_RUNS_HELP: &str = concat!(
     "w11term-cli [--pid PID] compare-ssh-service-runs --pane ID --service UNIT ",
@@ -189,6 +190,7 @@ pub(super) fn parse_watch_journals(
     let mut comparison = None;
     let mut before_round = None;
     let mut after_round = None;
+    let mut window_seconds = JournalWindow::default();
     let mut output_file = None;
     let mut source = None;
     let mut severity = JournalSeverity::All;
@@ -214,6 +216,10 @@ pub(super) fn parse_watch_journals(
             "--after-round" => {
                 after_round = Some(value()?.parse().context("Invalid After round number")?);
             }
+            "--window" => {
+                let seconds = duration(&value()?, &flag)?.num_seconds();
+                window_seconds = JournalWindow::try_from(u64::try_from(seconds)?)?;
+            }
             "--journal" | "--kernel" | "--service" => {
                 ensure!(source.is_none(), "Choose one SSH journal source");
                 source = Some(match flag.as_str() {
@@ -236,6 +242,7 @@ pub(super) fn parse_watch_journals(
         watch_comparison: comparison.context("Specify --watch-comparison PATH")?,
         before_round: before_round.context("Specify --before-round N")?,
         after_round: after_round.context("Specify --after-round N")?,
+        window_seconds,
         source,
         severity,
         output_file: output_file.context("Specify --output-file PATH")?,
@@ -501,6 +508,8 @@ mod tests {
         let request = parse(&[
             "--connection-generation",
             "5",
+            "--window",
+            "7s",
             "--service",
             "worker@demo.service",
             "--severity",
@@ -512,6 +521,7 @@ mod tests {
         assert_eq!(wire["before_round"], 2);
         assert_eq!(wire["after_round"], 1);
         assert_eq!(wire["connection_generation"], 5);
+        assert_eq!(wire["window_seconds"], 7);
         assert_eq!(wire["source"]["kind"], "service");
         assert_eq!(wire["source"]["unit"], "worker@demo.service");
         assert_eq!(wire["severity"], "warning");
@@ -520,7 +530,14 @@ mod tests {
         };
         assert!(decoded.watch_comparison.is_absolute());
         assert!(decoded.output_file.is_absolute());
+        assert_eq!(u64::from(decoded.window_seconds), 7);
+        assert!(
+            serde_json::to_value(parse(&[])?)?
+                .get("window_seconds")
+                .is_none()
+        );
         assert!(parse(&["--kernel", "--journal"]).is_err());
+        assert!(parse(&["--window", "16m"]).is_err());
         assert!(parse(&["--service", "worker*.service"]).is_err());
         assert!(parse(&["--before-round", "0"]).is_err());
         let invalid = base.map(|part| if part == "2" { "0" } else { part });

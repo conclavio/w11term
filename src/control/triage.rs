@@ -308,6 +308,7 @@ impl Registry {
             watch_comparison,
             before_round,
             after_round,
+            window_seconds,
             source,
             severity,
             output_file,
@@ -331,6 +332,7 @@ impl Registry {
                 &watch_comparison,
                 [before_round, after_round],
                 &endpoint,
+                window_seconds,
             )?;
             let requests = [
                 CaptureRequest {
@@ -357,6 +359,8 @@ impl Registry {
                 "endpoint": endpoint,
                 "before_round": before_round,
                 "after_round": after_round,
+                "window_seconds": window_seconds,
+                "overlapping_windows": before_range.overlaps(after_range),
                 "before_range": health_log::Bounds::from(before_range),
                 "after_range": health_log::Bounds::from(after_range),
                 "source": source,
