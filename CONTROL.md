@@ -2692,6 +2692,12 @@ In Windows Diagnostics, use **Choose shared policy…** in the watch comparison 
 
 Use **Host evidence** to find hosts with breaches in After only, Before only, or both watches. **No observed breach** can also include hosts with missing or inconclusive results. **Gaps in Before**, **Gaps in After**, and **Gaps in either watch** find hosts with inconclusive outcomes, missing host entries in recorded rounds, or a watch with zero recorded rounds. The watch summary shows how many planned rounds completed. Each filter uses the active policy and combines with host search. The repeat gate covers the full comparison.
 
+In the CLI, use `--host-query TEXT` for case-insensitive words in the host name or SSH address and `--host-evidence FILTER` for the same evidence choices. Values are `all`, `any-breach`, `after-only`, `before-only`, `both-breached`, `no-breach`, `either-gap`, `after-gap`, and `before-gap`. Choose comparison JSON or Markdown for these filters. Filtered JSON adds `host_selection` with the query, evidence filter, shown and total host counts, source names, and repeat gate scope. Markdown uses the same format as **Export shown hosts as Markdown…**. `--require-passing-repeat` evaluates the full comparison regardless of the shown host count.
+
+```powershell
+w11term-cli compare-ssh-group-health-watches .\comparison.json --host-query 'east ops@' --host-evidence after-gap --format markdown
+```
+
 Use **Repeat watch** in the comparison and choose **Repeat Before watch…** or **Repeat After watch…**. The selected watch needs an embedded baseline. The review shows the policy, schedule, and matching SSH hosts before you start in an open group or choose profiles for a new group. A shared policy active in the comparison applies to the repeat and to the next **Compare with original…**. With recorded policies selected, the repeat uses the chosen watch's recorded policy. In either case the next comparison keeps that watch as its original evidence.
 
 ```powershell

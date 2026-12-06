@@ -1132,7 +1132,9 @@ fn compares_watch_breaches_and_counts_unobserved_rounds_separately() {
             gate_host("ops@stable:22", Some(20), 3, 0.2),
         ];
         if include_additional {
-            hosts.push(gate_host("other@edge:22", Some(20), 3, 0.2));
+            let mut other = gate_host("other@edge:22", Some(20), 3, 0.2);
+            other["name"] = json!("Extra worker");
+            hosts.push(other);
         }
         GroupReport::from_document(group_report(&hosts)).unwrap()
     };
@@ -1190,6 +1192,7 @@ fn compares_watch_breaches_and_counts_unobserved_rounds_separately() {
     };
     let result = json("after.json");
     assert_eq!(result["kind"], "w11term-ssh-group-health-watch-comparison");
+    assert!(result.get("host_selection").is_none());
     assert_eq!(result["baseline_match"], true);
     assert_eq!(result["limits_match"], true);
     assert_eq!(result["before"]["watch"]["status"], "canceled");
@@ -1227,6 +1230,73 @@ fn compares_watch_breaches_and_counts_unobserved_rounds_separately() {
         additional["after"]["peaks"]["cpu_increase_percentage_points"],
         json!({"measured_rounds": 0, "peak": null})
     );
+
+    let filtered = compare(
+        "after.json",
+        &[
+            "--host-query",
+            " EXTRA :22 ",
+            "--host-evidence",
+            "after-gap",
+        ],
+    );
+    assert!(filtered.status.success(), "{filtered:?}");
+    let filtered: Value = serde_json::from_slice(&filtered.stdout).unwrap();
+    assert_eq!(filtered["hosts"], json!([additional]));
+    assert_eq!(filtered["repeat_gate"], result["repeat_gate"]);
+    assert_eq!(
+        filtered["host_selection"],
+        json!({
+            "query": "EXTRA :22",
+            "evidence": "after-gap",
+            "shown_hosts": 1,
+            "total_hosts": 3,
+            "before_source": "before.json",
+            "after_source": "after.json",
+            "repeat_gate_scope": "full_comparison"
+        })
+    );
+
+    let empty = compare("after.json", &["--host-query", "nonexistent host"]);
+    assert!(empty.status.success(), "{empty:?}");
+    let empty: Value = serde_json::from_slice(&empty.stdout).unwrap();
+    assert_eq!(empty["hosts"], json!([]));
+    assert_eq!(empty["host_selection"]["total_hosts"], 3);
+
+    for (flags, message) in [
+        (
+            &[
+                "--host-evidence",
+                "no-breach",
+                "--format",
+                "archive",
+                "--output-file",
+                "filtered.json",
+            ][..],
+            "--host-query and --host-evidence require comparison JSON or Markdown",
+        ),
+        (
+            &["--host-query", "edge", "--host", "ops@edge:22"][..],
+            "--host-query and --host-evidence require comparison JSON or Markdown",
+        ),
+        (
+            &["--host-evidence", "passed"][..],
+            "Unknown host evidence filter 'passed'",
+        ),
+        (
+            &["--host-query", "edge", "--host-query", "stable"][..],
+            "specify --host-query only once",
+        ),
+    ] {
+        let failure = compare("after.json", flags);
+        assert_eq!(failure.status.code(), Some(1), "{failure:?}");
+        assert!(failure.stdout.is_empty(), "{failure:?}");
+        assert!(
+            String::from_utf8_lossy(&failure.stderr).contains(message),
+            "{failure:?}"
+        );
+    }
+    assert!(!dir.join("filtered.json").exists());
 
     let changed_baseline = sample(19, false);
     write(
@@ -2051,11 +2121,27 @@ fn watch_repeat_gate_requires_a_later_complete_watch_with_the_same_inputs() {
     let portable = gate(&[
         "pair.json",
         "--require-passing-repeat",
+        "--host-evidence",
+        "no-breach",
+        "--host-query",
+        "OPS@east",
         "--format",
         "markdown",
     ]);
     assert_eq!(portable.status.code(), Some(2), "{portable:?}");
-    assert!(String::from_utf8_lossy(&portable.stdout).contains("Repeat gate · Exceeded"));
+    let markdown = String::from_utf8(portable.stdout).unwrap();
+    assert!(markdown.contains("Repeat gate · Exceeded"));
+    assert!(markdown.contains("Repeat gate scope · Full comparison"));
+    assert!(markdown.contains("Shown hosts · 1 of 2"));
+    assert!(markdown.contains("Before source · before.json"));
+    assert_eq!(
+        markdown
+            .lines()
+            .filter(|line| line.starts_with("## "))
+            .count(),
+        1
+    );
+    assert!(markdown.contains("## ` ops@east:22 · ops@east:22 `"));
 }
 
 #[test]

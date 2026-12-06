@@ -22,32 +22,61 @@ use std::{
 };
 
 mod archive;
+mod filter;
 mod gate;
 mod peaks;
 pub use archive::ArchiveSide;
 pub(in crate::ssh::health) use archive::{ARCHIVE_KIND, ARCHIVE_MAX_BYTES};
 use archive::{Originals, Source};
+pub use filter::HostEvidenceFilter;
 use gate::RecordedInputs;
 pub use gate::RepeatGate;
 pub use peaks::PeakLine;
 use peaks::Peaks;
 
-#[derive(Serialize)]
 pub struct Comparison {
-    kind: &'static str,
-    schema_version: u32,
     before: Scope,
     after: Scope,
     baseline_match: bool,
     limits_match: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
     shared_policy: Option<NamedPolicy>,
     repeat_gate: RepeatGate,
     hosts: Vec<Host>,
-    #[serde(skip)]
     labels: [String; 2],
-    #[serde(skip)]
     originals: Originals,
+}
+
+#[derive(Serialize)]
+struct JsonComparison<'a, Hosts> {
+    kind: &'static str,
+    schema_version: u32,
+    before: &'a Scope,
+    after: &'a Scope,
+    baseline_match: bool,
+    limits_match: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shared_policy: Option<&'a NamedPolicy>,
+    repeat_gate: &'a RepeatGate,
+    hosts: Hosts,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_selection: Option<JsonHostSelection<'a>>,
+}
+
+#[derive(Serialize)]
+struct JsonHostSelection<'a> {
+    query: &'a str,
+    evidence: &'static str,
+    shown_hosts: usize,
+    total_hosts: usize,
+    before_source: &'a str,
+    after_source: &'a str,
+    repeat_gate_scope: &'static str,
+}
+
+impl Serialize for Comparison {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.json_report(self.hosts(), None).serialize(serializer)
+    }
 }
 
 #[derive(Serialize)]
@@ -184,8 +213,6 @@ impl Comparison {
             })
             .collect();
         Ok(Self {
-            kind: "w11term-ssh-group-health-watch-comparison",
-            schema_version: 1,
             before,
             after,
             baseline_match,
@@ -307,10 +334,47 @@ impl Comparison {
     }
 
     pub fn write_json(&self, output: impl Write) -> io::Result<()> {
-        let mut output = BufWriter::new(output);
-        serde_json::to_writer_pretty(&mut output, self)?;
-        writeln!(output)?;
-        output.flush()
+        write_json(output, self)
+    }
+
+    pub fn write_shown_hosts_json(
+        &self,
+        output: impl Write,
+        shown: &[usize],
+        query: &str,
+        evidence: HostEvidenceFilter,
+    ) -> io::Result<()> {
+        let hosts = self.selected_hosts(shown)?;
+        let [before_source, after_source] = self.source_labels();
+        let selection = JsonHostSelection {
+            query: query.trim(),
+            evidence: evidence.as_str(),
+            shown_hosts: hosts.len(),
+            total_hosts: self.hosts.len(),
+            before_source,
+            after_source,
+            repeat_gate_scope: "full_comparison",
+        };
+        write_json(output, &self.json_report(hosts, Some(selection)))
+    }
+
+    fn json_report<'a, Hosts>(
+        &'a self,
+        hosts: Hosts,
+        host_selection: Option<JsonHostSelection<'a>>,
+    ) -> JsonComparison<'a, Hosts> {
+        JsonComparison {
+            kind: "w11term-ssh-group-health-watch-comparison",
+            schema_version: 1,
+            before: &self.before,
+            after: &self.after,
+            baseline_match: self.baseline_match,
+            limits_match: self.limits_match,
+            shared_policy: self.shared_policy.as_ref(),
+            repeat_gate: &self.repeat_gate,
+            hosts,
+            host_selection,
+        }
     }
 
     pub fn write_markdown(&self, mut output: impl Write) -> io::Result<()> {
@@ -332,13 +396,7 @@ impl Comparison {
         query: &str,
         filter: &str,
     ) -> io::Result<()> {
-        if shown.iter().any(|&index| index >= self.hosts.len()) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Invalid host selection for the watch comparison",
-            ));
-        }
-
+        let hosts = self.selected_hosts(shown)?;
         writeln!(
             output,
             "# SSH group Health watch comparison · Shown hosts\n"
@@ -362,10 +420,24 @@ impl Comparison {
         if shown.is_empty() {
             writeln!(output, "\nNo hosts match the selected filters.")?;
         }
-        for &index in shown {
-            self.hosts[index].write_markdown(&mut output)?;
+        for host in hosts {
+            host.write_markdown(&mut output)?;
         }
         Ok(())
+    }
+
+    fn selected_hosts(&self, shown: &[usize]) -> io::Result<Vec<&Host>> {
+        shown
+            .iter()
+            .map(|&index| {
+                self.hosts.get(index).ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Invalid host selection for the watch comparison",
+                    )
+                })
+            })
+            .collect()
     }
 
     fn write_markdown_summary(&self, output: &mut impl Write) -> io::Result<()> {
@@ -384,6 +456,13 @@ impl Comparison {
     fn sides(&self) -> [(&'static str, &Scope); 2] {
         [("Before", &self.before), ("After", &self.after)]
     }
+}
+
+fn write_json(output: impl Write, report: &impl Serialize) -> io::Result<()> {
+    let mut output = BufWriter::new(output);
+    serde_json::to_writer_pretty(&mut output, report)?;
+    writeln!(output)?;
+    output.flush()
 }
 
 fn collect(

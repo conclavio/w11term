@@ -1297,6 +1297,12 @@ try {
         !$shownText.Contains("Repeat gate scope $dot Full comparison")) {
         throw "The shown-host report lost the selected row or its scope and provenance:`n$shownText"
     }
+    $cliShownMarkdown = Join-Path $State 'cli-watch-shown-hosts.md'
+    $null = & $Cli compare-ssh-group-health-watches $comparisonArchive --host-query 'Fleet East' `
+        --host-evidence after-gap --format markdown --output-file $cliShownMarkdown
+    if ($LASTEXITCODE -ne 0 -or [IO.File]::ReadAllText($cliShownMarkdown) -cne $shownText) {
+        throw 'The CLI and Windows shown-host exports differ for the same saved comparison and filters'
+    }
     $comparisonMarkdown = Join-Path $State 'ssh-group-health-watch-comparison.md'
     Invoke-NativeMenuAction 'Export watch comparison' "Export full comparison as Markdown$ellipsis"
     $dialog = Wait-OwnedDialog 'Export SSH group Health watch comparison as Markdown'

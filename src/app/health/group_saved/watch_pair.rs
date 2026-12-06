@@ -1,7 +1,6 @@
 use super::{Action as GroupAction, WatchComparison, *};
-use crate::app::profile_query::Query;
 use w11term::ssh::health::group::watch::evidence::HostHistoryComparison;
-use w11term::ssh::health::group::watch::evidence::comparison::ArchiveSide;
+use w11term::ssh::health::group::watch::evidence::comparison::{ArchiveSide, HostEvidenceFilter};
 
 mod export;
 mod history;
@@ -34,62 +33,6 @@ pub enum HostFilterAction {
     Search(String),
     Evidence(HostEvidenceFilter),
     ShowPeaks(bool),
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum HostEvidenceFilter {
-    #[default]
-    All,
-    AnyBreach,
-    AfterOnly,
-    BeforeOnly,
-    BothBreached,
-    NoBreach,
-    EitherGap,
-    AfterGap,
-    BeforeGap,
-}
-
-impl HostEvidenceFilter {
-    const OPTIONS: [Self; 9] = [
-        Self::All,
-        Self::AnyBreach,
-        Self::AfterOnly,
-        Self::BeforeOnly,
-        Self::BothBreached,
-        Self::NoBreach,
-        Self::EitherGap,
-        Self::AfterGap,
-        Self::BeforeGap,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::All => "All hosts",
-            Self::AnyBreach => "Any observed breach",
-            Self::AfterOnly => "Breaches in After only",
-            Self::BeforeOnly => "Breaches in Before only",
-            Self::BothBreached => "Breaches in both watches",
-            Self::NoBreach => "No observed breach",
-            Self::EitherGap => "Gaps in either watch",
-            Self::AfterGap => "Gaps in After",
-            Self::BeforeGap => "Gaps in Before",
-        }
-    }
-
-    fn includes(self, [before, after]: [bool; 2], [before_gap, after_gap]: [bool; 2]) -> bool {
-        match self {
-            Self::All => true,
-            Self::AnyBreach => before || after,
-            Self::AfterOnly => !before && after,
-            Self::BeforeOnly => before && !after,
-            Self::BothBreached => before && after,
-            Self::NoBreach => !before && !after,
-            Self::EitherGap => before_gap || after_gap,
-            Self::AfterGap => after_gap,
-            Self::BeforeGap => before_gap,
-        }
-    }
 }
 
 pub struct WatchPair {
@@ -135,21 +78,9 @@ impl WatchPair {
     }
 
     fn refresh_rows(&mut self) {
-        let query = Query::new(&self.host_query);
-        let sides = [ArchiveSide::Before, ArchiveSide::After];
         self.rows = self
             .active_comparison()
-            .hosts()
-            .iter()
-            .enumerate()
-            .filter_map(|(index, host)| {
-                (query.rank(host.name(), host.endpoint()).is_some()
-                    && self.evidence_filter.includes(
-                        sides.map(|side| host.breach_location(side).is_some()),
-                        sides.map(|side| host.has_outcome_gap(side)),
-                    ))
-                .then_some(index)
-            })
+            .matching_host_indices(&self.host_query, self.evidence_filter)
             .collect();
         self.rows_revision = self.rows_revision.wrapping_add(1);
     }
@@ -424,45 +355,5 @@ impl WatchPair {
                 View::empty()
             },
         ))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::HostEvidenceFilter::{
-        self, AfterGap, AfterOnly, All, AnyBreach, BeforeGap, BeforeOnly, BothBreached, EitherGap,
-        NoBreach,
-    };
-
-    #[test]
-    fn breach_filters_partition_the_two_sides_by_observed_results() {
-        for (observed, expected) in [
-            ([false, false], &[All, NoBreach][..]),
-            ([true, false], &[All, AnyBreach, BeforeOnly][..]),
-            ([false, true], &[All, AnyBreach, AfterOnly][..]),
-            ([true, true], &[All, AnyBreach, BothBreached][..]),
-        ] {
-            let filters: Vec<_> = HostEvidenceFilter::OPTIONS
-                .into_iter()
-                .filter(|filter| filter.includes(observed, [false, false]))
-                .collect();
-            assert_eq!(filters.as_slice(), expected, "{observed:?}");
-        }
-    }
-
-    #[test]
-    fn gap_filters_follow_coverage_even_when_both_sides_breached() {
-        for (gaps, expected) in [
-            ([false, false], &[][..]),
-            ([false, true], &[EitherGap, AfterGap][..]),
-            ([true, false], &[EitherGap, BeforeGap][..]),
-            ([true, true], &[EitherGap, AfterGap, BeforeGap][..]),
-        ] {
-            let filters: Vec<_> = [EitherGap, AfterGap, BeforeGap]
-                .into_iter()
-                .filter(|filter| filter.includes([true, true], gaps))
-                .collect();
-            assert_eq!(filters.as_slice(), expected, "{gaps:?}");
-        }
     }
 }
