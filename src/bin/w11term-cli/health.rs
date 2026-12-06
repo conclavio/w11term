@@ -41,16 +41,17 @@ pub(super) const COMPARE_GROUP_CHECKS_HELP: &str = "w11term-cli compare-ssh-grou
 pub(super) const COMPARE_GROUP_WATCHES_VERB: &str = "compare-ssh-group-health-watches";
 pub(super) const COMPARE_GROUP_WATCHES_HELP: &str = concat!(
     "w11term-cli compare-ssh-group-health-watches (BEFORE_WATCH AFTER_WATCH | COMPARISON_ARCHIVE) ",
-    "[--policy PATH | LIMITS | --recorded-policies] [--host USER@HOST:PORT | --require-passing-repeat] ",
+    "[--policy PATH | LIMITS | --recorded-policies] [--host USER@HOST:PORT | --require-passing-repeat | --require-no-regressions] ",
     "[--swap] [--host-query TEXT] [--host-evidence FILTER] [--sort ORDER] ",
     "[--format json|markdown|archive] [--output-file PATH]\n",
     "Apply the same policy to both watches. LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N.\n",
     "--host exports both histories for one endpoint as JSON. ",
     "--host-query matches names and SSH addresses. Host evidence filters: all, any-breach, after-only, before-only, both-breached, no-breach, regressed, recovered, either-gap, after-gap, before-gap.\n",
     "Host orders: ssh-address, host-name, after-breaches, after-gaps.\n",
-    "--swap exchanges Before and After for the report, repeat gate, and any archive export.\n",
-    "An archive restores its saved shared policy. Use --recorded-policies to compare the recorded verdicts. With --require-passing-repeat, ",
-    "the full comparison determines the exit code. Exit 0 passes, exit 2 records a comparable breach, and exit 1 is inconclusive or an error."
+    "--swap exchanges Before and After for the report, rollout gates, and any archive export.\n",
+    "An archive restores its saved shared policy. Use --recorded-policies to compare the recorded verdicts.\n",
+    "With a rollout gate, the full comparison determines the exit code. Exit 0 passes and exit 1 is inconclusive or an error. ",
+    "--require-passing-repeat exits 2 on a comparable breach. --require-no-regressions exits 2 on a verified regression."
 );
 pub(super) const CHECK_GROUP_VERB: &str = "check-ssh-group-health";
 pub(super) const CHECK_GROUP_HELP: &str = concat!(
@@ -173,6 +174,12 @@ fn group_paths(args: &[String]) -> Result<(&Path, &Path, &[String])> {
     Ok((Path::new(before), Path::new(after), flags))
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum WatchGate {
+    PassingRepeat,
+    NoRegressions,
+}
+
 struct GroupComparisonFlags<'a> {
     markdown: bool,
     archive: bool,
@@ -183,7 +190,7 @@ struct GroupComparisonFlags<'a> {
     host_sort: Option<HostSort>,
     swap: bool,
     changes_only: bool,
-    require_passing_repeat: bool,
+    gate: Option<WatchGate>,
     shared_policy: GroupLimitInput<'a>,
     recorded_policies: bool,
 }
@@ -198,7 +205,7 @@ fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupCo
     let mut host_sort = None;
     let mut swap = false;
     let mut changes_only = false;
-    let mut require_passing_repeat = false;
+    let mut gate = None;
     let mut shared_policy = GroupLimitInput::default();
     let mut recorded_policies = false;
     while let Some(flag) = flags.next() {
@@ -225,9 +232,20 @@ fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupCo
                 changes_only = true;
                 continue;
             }
-            "--require-passing-repeat" if verb == COMPARE_GROUP_WATCHES_VERB => {
-                ensure!(!require_passing_repeat, "specify {flag} only once");
-                require_passing_repeat = true;
+            "--require-passing-repeat" | "--require-no-regressions"
+                if verb == COMPARE_GROUP_WATCHES_VERB =>
+            {
+                let requested = if flag == "--require-passing-repeat" {
+                    WatchGate::PassingRepeat
+                } else {
+                    WatchGate::NoRegressions
+                };
+                ensure!(gate != Some(requested), "specify {flag} only once");
+                ensure!(
+                    gate.is_none(),
+                    "--require-passing-repeat and --require-no-regressions cannot be combined"
+                );
+                gate = Some(requested);
                 continue;
             }
             "--recorded-policies" if verb == COMPARE_GROUP_WATCHES_VERB => {
@@ -268,7 +286,7 @@ fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupCo
         host_sort: host_sort.map(str::parse).transpose()?,
         swap,
         changes_only,
-        require_passing_repeat,
+        gate,
         shared_policy,
         recorded_policies,
     })
@@ -311,9 +329,8 @@ pub(super) fn compare_group_watches(args: &[String], stdout: &mut dyn Write) -> 
         "--host-query, --host-evidence, and --sort require comparison JSON or Markdown without --host"
     );
     ensure!(
-        options.host.is_none()
-            || (!options.markdown && !options.archive && !options.require_passing_repeat),
-        "--host requires JSON output and cannot be combined with --require-passing-repeat"
+        options.host.is_none() || (!options.markdown && !options.archive && options.gate.is_none()),
+        "--host requires JSON output and cannot be combined with a rollout gate"
     );
     ensure!(
         !options.recorded_policies
@@ -376,10 +393,10 @@ pub(super) fn compare_group_watches(args: &[String], stdout: &mut dyn Write) -> 
             comparison.write_json(dest)
         }
     })?;
-    Ok(if options.require_passing_repeat {
-        check_exit_code(comparison.repeat_gate().outcome)
-    } else {
-        ExitCode::SUCCESS
+    Ok(match options.gate {
+        Some(WatchGate::PassingRepeat) => check_exit_code(comparison.repeat_gate().outcome),
+        Some(WatchGate::NoRegressions) => check_exit_code(comparison.regression_gate().outcome),
+        None => ExitCode::SUCCESS,
     })
 }
 

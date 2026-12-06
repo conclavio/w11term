@@ -218,6 +218,7 @@ impl WatchPair {
             StackPanel::new().spacing(4.0).keyed_children(policy),
             self.policy.status(),
             caption(&comparison.repeat_gate().caption()),
+            caption(&comparison.regression_gate().caption()),
             self.host_filters(visit, ctx),
             ItemsRepeater::new().virtual_source(VirtualSource::new(
                 self.rows_revision,

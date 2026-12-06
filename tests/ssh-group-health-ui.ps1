@@ -68,14 +68,17 @@ function Click([string]$Name, [switch]$Scroll) {
 
 function Set-WatchComparisonOption([string]$Name, [bool]$Enabled) {
     $expected = if ($Enabled) { [System.Windows.Automation.ToggleState]::On } else { [System.Windows.Automation.ToggleState]::Off }
+    $type = [System.Windows.Automation.ControlType]::CheckBox
+    $search = @{ scroll = $null }
     $null = Wait-Until "set '$Name' to $expected" {
         try {
-            $checkbox = Find-Element $Name ([System.Windows.Automation.ControlType]::CheckBox) -Visible
+            $checkbox = Find-Element $Name $type -Visible
             if ($checkbox -and $checkbox.Current.IsEnabled) {
                 $toggle = $checkbox.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
                 if ($toggle.Current.ToggleState -ne $expected) { $toggle.Toggle() }
                 return $true
             }
+            Move-NativeControlIntoView (Find-Element $Name $type) $search
         } catch {
             if (!(Test-RetiredNativeProvider $_)) { throw }
         }
@@ -1337,6 +1340,7 @@ try {
     Select-NativeComboItem $evidenceFilter 'Recovered' -Close
     $null = Wait-Until 'only South recovered despite the incomplete verdicts on East' {
         (Find-Element 'Showing 1 of 3 hosts' $text) -and
+            (Find-Element "Regression gate $dot Inconclusive $dot Verified pairs 1 $dot Regressions 0 $dot Unresolved 2" $text) -and
             (Find-Element "Fleet South $dot $southEndpoint" $text) -and
             (Find-Element "Recovered $dot Before Exceeded $dot After Passed" $text)
     }
@@ -1347,6 +1351,8 @@ try {
     Select-NativeComboItem $evidenceFilter 'Regressed' -Close
     $null = Wait-Until 'the same host is now a regression in the swapped comparison' {
         (Find-Element 'Showing 1 of 3 hosts' $text) -and
+            (Find-Element "Regression gate $dot Inconclusive" $text) -and
+            (Find-Element "Repeat gate $dot Inconclusive $dot After contains rounds at or before the end of Before" $text) -and
             (Find-Element "Fleet South $dot $southEndpoint" $text) -and
             (Find-Element "Regressed $dot Before Passed $dot After Exceeded" $text)
     }

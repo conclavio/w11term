@@ -29,8 +29,8 @@ pub use archive::ArchiveSide;
 pub(in crate::ssh::health) use archive::{ARCHIVE_KIND, ARCHIVE_MAX_BYTES};
 use archive::{Originals, Source};
 pub use filter::{HostEvidenceFilter, HostSort};
-use gate::RecordedInputs;
-pub use gate::RepeatGate;
+use gate::{ComparedInputs, RecordedInputs};
+pub use gate::{RegressionGate, RepeatGate};
 pub use peaks::PeakLine;
 use peaks::Peaks;
 
@@ -41,6 +41,7 @@ pub struct Comparison {
     limits_match: bool,
     shared_policy: Option<NamedPolicy>,
     repeat_gate: RepeatGate,
+    regression_gate: RegressionGate,
     hosts: Vec<Host>,
     labels: [String; 2],
     originals: Originals,
@@ -57,6 +58,7 @@ struct JsonComparison<'a, Hosts> {
     #[serde(skip_serializing_if = "Option::is_none")]
     shared_policy: Option<&'a NamedPolicy>,
     repeat_gate: &'a RepeatGate,
+    regression_gate: &'a RegressionGate,
     hosts: Hosts,
     #[serde(skip_serializing_if = "Option::is_none")]
     host_selection: Option<JsonHostSelection<'a>>,
@@ -72,6 +74,7 @@ struct JsonHostSelection<'a> {
     before_source: &'a str,
     after_source: &'a str,
     repeat_gate_scope: &'static str,
+    regression_gate_scope: &'static str,
 }
 
 pub struct HostSelection<'a> {
@@ -215,20 +218,15 @@ impl Comparison {
         let baseline_match = before.watch.baseline_sha256 == after.watch.baseline_sha256
             && before.watch.baseline.same_source(&after.watch.baseline);
         let limits_match = before.watch.limits == after.watch.limits;
-        let effective_limits_match = limits_match || shared_policy.is_some();
-        let comparable = baseline_match
-            && effective_limits_match
-            && before.watch.same_schedule(&after.watch)
-            && before.watch.timeout_seconds == after.watch.timeout_seconds;
-        let repeat_gate = RepeatGate::check(
+        let inputs = ComparedInputs::check(
             &before.watch,
             before_inputs,
             &after.watch,
             after_inputs,
             baseline_match,
-            effective_limits_match,
-            after.policy_recheck,
+            limits_match || shared_policy.is_some(),
         );
+        let repeat_gate = RepeatGate::check(&inputs, &after.watch, after.policy_recheck);
         let limits = |scope: &Scope| {
             shared_policy
                 .as_ref()
@@ -236,19 +234,16 @@ impl Comparison {
         };
         let before_limits = limits(&before);
         let after_limits = limits(&after);
-        let hosts = hosts
-            .into_values()
-            .map(|mut host| {
-                host.before.finish(before.samples_completed, before_limits);
-                host.after.finish(after.samples_completed, after_limits);
-                host.verdicts = HostVerdicts::new(
-                    host.before.watch_outcome(before.watch.samples_requested),
-                    host.after.watch_outcome(after.watch.samples_requested),
-                    comparable,
-                );
-                host
-            })
-            .collect();
+        for host in hosts.values_mut() {
+            host.before.finish(before.samples_completed, before_limits);
+            host.after.finish(after.samples_completed, after_limits);
+            host.verdicts = HostVerdicts::new(
+                host.before.watch_outcome(before.watch.samples_requested),
+                host.after.watch_outcome(after.watch.samples_requested),
+                inputs.comparable_readings,
+            );
+        }
+        let regression_gate = RegressionGate::check(inputs, &hosts);
         Ok(Self {
             before,
             after,
@@ -256,7 +251,8 @@ impl Comparison {
             limits_match,
             shared_policy,
             repeat_gate,
-            hosts,
+            regression_gate,
+            hosts: hosts.into_values().collect(),
             labels,
             originals: originals([before_source, after_source]),
         })
@@ -295,6 +291,10 @@ impl Comparison {
 
     pub fn repeat_gate(&self) -> &RepeatGate {
         &self.repeat_gate
+    }
+
+    pub fn regression_gate(&self) -> &RegressionGate {
+        &self.regression_gate
     }
 
     pub fn captions(&self) -> [String; 2] {
@@ -394,6 +394,7 @@ impl Comparison {
             before_source,
             after_source,
             repeat_gate_scope: "full_comparison",
+            regression_gate_scope: "full_comparison",
         };
         write_json(output, &self.json_report(hosts, Some(selection)))
     }
@@ -412,6 +413,7 @@ impl Comparison {
             limits_match: self.limits_match,
             shared_policy: self.shared_policy.as_ref(),
             repeat_gate: &self.repeat_gate,
+            regression_gate: &self.regression_gate,
             hosts,
             host_selection,
         }
@@ -455,6 +457,7 @@ impl Comparison {
             writeln!(output, "- {}", markdown_literal(&provenance))?;
         }
         writeln!(output, "- Repeat gate scope · Full comparison")?;
+        writeln!(output, "- Regression gate scope · Full comparison")?;
         self.write_markdown_summary(&mut output)?;
 
         if hosts.is_empty() {
@@ -486,7 +489,7 @@ impl Comparison {
             .into_iter()
             .chain(self.timing_captions())
             .chain(self.policy_captions())
-            .chain([self.repeat_gate.caption()])
+            .chain([self.repeat_gate.caption(), self.regression_gate.caption()])
         {
             writeln!(output, "- {}", markdown_literal(&caption))?;
         }
