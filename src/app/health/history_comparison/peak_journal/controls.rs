@@ -1,7 +1,6 @@
-use super::discovery::ViewState;
 use super::*;
+use crate::app::health::journal_services::ViewState;
 
-const SUGGESTION_LIMIT: usize = 50;
 const SUGGESTION_SEPARATOR: &str = " · ";
 
 pub(super) fn view(
@@ -33,7 +32,7 @@ impl PartialEq for Input {
     fn eq(&self, other: &Self) -> bool {
         let (left, right) = (&self.request, &other.request);
         Arc::ptr_eq(&left.visit, &right.visit)
-            && left.same_selection(right)
+            && left == right
             && self.enabled == other.enabled
             && self.suggestions == other.suggestions
     }
@@ -129,15 +128,9 @@ impl PairControls {
             ViewState::Idle => View::empty(),
             ViewState::Loading => caption("Reading services from both peak windows…").into(),
             ViewState::Ready(scan) => {
-                let query = query.to_ascii_lowercase();
-                let mut matches = scan
-                    .units
-                    .iter()
-                    .filter(|(unit, _)| unit.to_ascii_lowercase().contains(&query));
-                let choices: Vec<_> = matches.by_ref().take(SUGGESTION_LIMIT).collect();
-                let more = matches.next().is_some();
+                let (choices, more) = scan.suggestions(query);
                 let picker: View = if choices.is_empty() {
-                    let status = if scan.units.is_empty() {
+                    let status = if scan.is_empty() {
                         "No service names found in the available journal entries."
                     } else {
                         "No discovered services match this text."

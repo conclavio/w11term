@@ -97,6 +97,17 @@ function Save-WatchJournalComparison([string]$File) {
     $null = Wait-Until 'the paired journal archive was written' { [IO.File]::Exists($File) }
 }
 
+function Select-WatchJournalService([string]$Label) {
+    $name = 'Services found in watch windows'
+    $type = [System.Windows.Automation.ControlType]::ComboBox
+    $search = @{ scroll = $null }
+    $null = Wait-Until 'the discovered watch services are within the viewport' {
+        if (Find-Element $name $type -Visible) { return $true }
+        Move-NativeControlIntoView (Find-Element $name $type) $search
+    }
+    Select-NativeComboItem $name $Label -Close
+}
+
 function Pick-HealthPolicy([string]$Action, [string]$File) {
     Click $Action
     $dialog = Wait-OwnedDialog $policyTitle
@@ -1426,8 +1437,48 @@ try {
     if (@(Get-Content -LiteralPath $journalTrace).Count -ne 4) {
         throw 'Editing the service and severity unexpectedly started a journal query'
     }
+    $scanPrefix = 'LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --system --no-pager --quiet --reverse --output=json --output-fields=_SYSTEMD_UNIT,UNIT,OBJECT_SYSTEMD_UNIT,COREDUMP_UNIT,_PID,_UID,MESSAGE_ID --lines=2049'
+    $scanCommands = @("$scanPrefix $($beforeJournal -replace ' --system$')", "$scanPrefix $($journalWindow -replace ' --system$')")
+    $scanTrace = Join-Path $south 'journal-services-trace'
+    [IO.File]::WriteAllText($scanTrace, '')
+    [IO.File]::WriteAllLines((Join-Path $south 'journal-services-command'), [string[]]$scanCommands)
+    $beforeRecords = @('{"_SYSTEMD_UNIT":"watch-before.service"}', '{"_SYSTEMD_UNIT":"worker@demo.service"}') +
+        (@('{"_SYSTEMD_UNIT":"worker@demo.service"}') * 2046) + '{"_SYSTEMD_UNIT":"hidden-after-cap.service"}'
+    [IO.File]::WriteAllLines((Join-Path $south 'journal-services-output-0'), [string[]]$beforeRecords)
+    [IO.File]::WriteAllLines((Join-Path $south 'journal-services-output-1'),
+        [string[]]@('{"_SYSTEMD_UNIT":"watch-after.service"}', '{"_SYSTEMD_UNIT":"worker@demo.service"}'))
+
+    $unitField = Wait-Until 'the service unit is editable before discovery' { Find-Element 'Watch journal service unit' $edit }
+    $unitField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
+    Click 'Find services in watch windows' -Scroll
+    $null = Wait-Until 'discovery explains the scan cap on the Before window' {
+        Find-Element "Before $dot Newest 2048 journal entries scanned" $text
+    }
+    Select-WatchJournalService "watch-before.service $dot Seen in Before"
+    $null = Wait-Until 'the Before-only suggestion fills the service field' {
+        $unit = Find-Element 'Watch journal service unit' $edit
+        $unit -and $unit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'watch-before.service'
+    }
+    $unitField = Wait-Until 'clear the Before-only suggestion' { Find-Element 'Watch journal service unit' $edit }
+    $unitField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
+    Select-WatchJournalService "watch-after.service $dot Seen in After"
+    $null = Wait-Until 'the After-only suggestion fills the service field' {
+        $unit = Find-Element 'Watch journal service unit' $edit
+        $unit -and $unit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'watch-after.service'
+    }
     $unitField = Wait-Until 'the service unit is editable' { Find-Element 'Watch journal service unit' $edit }
-    $unitField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($unitName)
+    $unitField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('worker')
+    Select-WatchJournalService "$unitName $dot Seen in both"
+    $null = Wait-Until 'selecting the shared service fills the exact instance' {
+        $unit = Find-Element 'Watch journal service unit' $edit
+        $unit -and $unit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $unitName
+    }
+    $seenScans = @(Get-Content -LiteralPath $scanTrace)
+    if ($seenScans.Count -ne 2 -or !$seenScans[0].EndsWith(" $($scanCommands[0])") -or
+        !$seenScans[1].EndsWith(" $($scanCommands[1])") -or
+        @(Get-Content -LiteralPath $journalTrace).Count -ne 4) {
+        throw "Expected two exact discovery reads and no additional journal captures: $seenScans"
+    }
     Click $compareJournals -Scroll
     Select-NativeComboItem 'Log change category' 'All changes' -Close
     $null = Wait-Until 'the paired service journals include only the selected warning windows' {

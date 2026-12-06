@@ -1,5 +1,6 @@
 use super::{GroupAction, Watch, WatchComparison, *};
 use crate::app::health::group_saved::watch::{RoundFocus, history::plot::Metric};
+use crate::app::health::journal_services::Scan;
 use crate::app::health::saved_logs::JournalEdit;
 use w11term::ssh::health::group::watch::evidence::comparison::{ArchiveSide, HostRound, PeakLine};
 
@@ -10,6 +11,7 @@ pub enum Action {
     HistoryAlignment(Arc<()>, history::Alignment),
     HistoryRound(Arc<()>, history::Alignment, usize),
     HistoryJournal(Arc<()>, JournalEdit),
+    HistoryServicesFinished(Arc<()>, Arc<()>, Scan),
     InspectHistoryRound(Arc<()>, ArchiveSide, usize),
     Back(Arc<()>),
 }
@@ -106,7 +108,7 @@ impl Inspection {
         }
     }
 
-    fn history_mut(&mut self, expected: &Arc<()>) -> Option<&mut history::Pair> {
+    pub(super) fn history_mut(&mut self, expected: &Arc<()>) -> Option<&mut history::Pair> {
         match &mut self.state {
             State::Ready {
                 ticket,
@@ -304,17 +306,23 @@ impl Inspection {
                     history.edit_journal(edit);
                 }
             }
+            Action::HistoryServicesFinished(expected, ticket, scan) => {
+                if let Some(history) = self.history_mut(&expected) {
+                    history.journal_services.finish(&ticket, scan);
+                }
+            }
             Action::InspectHistoryRound(expected, side, round) => {
                 let target = self
                     .history_mut(&expected)
                     .and_then(|history| history.round_focus(side, round))?;
                 let State::Ready {
-                    loaded: Loaded::HostHistory(history),
+                    loaded: Loaded::HostHistory(mut history),
                     ..
                 } = std::mem::take(&mut self.state)
                 else {
                     unreachable!("the selected round belongs to the open host history");
                 };
+                history.journal_services.cancel_pending();
                 self.return_history = Some(history);
                 self.start(
                     Request::Watch(side, Target::Inspect(Some(target))),

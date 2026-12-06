@@ -3,7 +3,10 @@ use crate::app::health::group_saved::watch::{
     RoundFocus,
     history::plot::{self, Metric, TimeAxis},
 };
-use crate::app::health::saved_logs::{JournalDraft, JournalEdit};
+use crate::app::health::{
+    journal_services::Discovery,
+    saved_logs::{JournalDraft, JournalEdit, JournalSourceKind},
+};
 use anyhow::{Context, Result};
 use w11term::ssh::health::group::{
     comparison::{HostDeltas, Limits},
@@ -45,6 +48,7 @@ pub struct Pair {
     alignment: Alignment,
     selected: usize,
     journal: JournalDraft,
+    pub(super) journal_services: Discovery<journal::Request>,
 }
 
 impl Pair {
@@ -69,6 +73,7 @@ impl Pair {
             alignment: Alignment::Round,
             selected: 0,
             journal: JournalDraft::default(),
+            journal_services: Discovery::default(),
         };
         pair.metric = Metric::initial_pair(pair.series());
         Ok(pair)
@@ -91,12 +96,16 @@ impl Pair {
 
     pub(super) fn edit_journal(&mut self, edit: JournalEdit) {
         self.journal.edit(edit);
+        if self.journal.source != JournalSourceKind::Service {
+            self.journal_services.cancel_pending();
+        }
     }
 
     pub(super) fn select_alignment(&mut self, alignment: Alignment) {
         if self.alignment == alignment {
             return;
         }
+        self.journal_services.cancel_pending();
         let anchor = self
             .selected_rounds()
             .into_iter()
@@ -112,7 +121,8 @@ impl Pair {
     }
 
     pub(super) fn select_round(&mut self, alignment: Alignment, index: usize) {
-        if self.alignment == alignment && index < self.selection_count() {
+        if self.alignment == alignment && index != self.selected && index < self.selection_count() {
+            self.journal_services.cancel_pending();
             self.selected = index;
         }
     }

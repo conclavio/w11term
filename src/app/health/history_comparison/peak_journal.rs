@@ -11,8 +11,8 @@ use w11term::ssh::health::{
 
 mod controls;
 mod discovery;
-pub(super) use discovery::Discovery as ServiceDiscovery;
-pub use discovery::Scan as ServiceScan;
+pub(super) type ServiceDiscovery = crate::app::health::journal_services::Discovery<PairRequest>;
+pub use crate::app::health::journal_services::Scan as ServiceScan;
 
 const LABELS: [&str; 2] = ["Journal around Before peak", "Journal around After peak"];
 
@@ -33,8 +33,8 @@ pub struct PairRequest {
     connections: [Connection; 2],
 }
 
-impl PairRequest {
-    fn same_selection(&self, other: &Self) -> bool {
+impl PartialEq for PairRequest {
+    fn eq(&self, other: &Self) -> bool {
         self.row == other.row && self.order == other.order && self.connections == other.connections
     }
 }

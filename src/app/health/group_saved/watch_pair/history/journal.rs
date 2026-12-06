@@ -1,12 +1,14 @@
 use super::{GroupAction, Pair, inspect, *};
 use crate::app::health::{
     group_saved::{Loaded, State, watch::round_journal_connection},
+    journal_services::{ViewState as ServiceView, Window},
     log_comparison::JournalOrigin,
     saved::ViewState,
     saved_logs::{self, JournalEdit, JournalSourceKind},
 };
-use w11term::ssh::health::{LogRange, log_snapshot::comparison::CaptureSource};
+use w11term::ssh::health::{LogRange, Target, log_snapshot::comparison::CaptureSource};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Request {
     rounds: [usize; 2],
     connection: Connection,
@@ -55,7 +57,10 @@ pub(super) fn actions(
     let severity_visit = Arc::clone(visit);
     let unit_visit = Arc::clone(visit);
     let expected = Arc::clone(visit);
-    let rounds = [before.index, after.index];
+    let request = Request {
+        rounds: [before.index, after.index],
+        connection,
+    };
     let draft = &pair.journal;
     let valid = draft
         .choice()
@@ -75,6 +80,7 @@ pub(super) fn actions(
                         JournalEdit::Unit(unit),
                     ))
                 })),
+            discovery_controls(pair, visit, request, enabled, ctx),
             if !valid && !draft.unit.trim().is_empty() {
                 caption("Enter an exact systemd service instance.").into()
             } else {
@@ -126,63 +132,202 @@ pub(super) fn actions(
             .is_enabled(enabled && valid)
             .on_click(ctx.callback(move |_| {
                 Message::Health(crate::app::health::Action::GroupSaved(
-                    GroupAction::WatchHistoryJournals(
-                        Arc::clone(&expected),
-                        Request { rounds, connection },
-                    ),
+                    GroupAction::WatchHistoryJournals(Arc::clone(&expected), request),
                 ))
             }))
             .content("Compare watch journals"),
     ))
 }
 
+fn discovery_controls(
+    pair: &Pair,
+    visit: &Arc<()>,
+    request: Request,
+    enabled: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let expected = Arc::clone(visit);
+    let state = pair.journal_services.view(&request);
+    let searching = state == ServiceView::Loading;
+    let scan = match state {
+        ServiceView::Idle => View::empty(),
+        ServiceView::Loading => caption("Reading services from both watch windows…").into(),
+        ServiceView::Ready(scan) => {
+            let (choices, more) = scan.suggestions(pair.journal.unit.trim());
+            let picker: View = if choices.is_empty() {
+                caption(if scan.is_empty() {
+                    "No service names found in the available journal entries."
+                } else {
+                    "No discovered services match this text."
+                })
+                .into()
+            } else {
+                let labels: Vec<_> = choices
+                    .iter()
+                    .map(|(unit, side)| format!("{unit} · {side}"))
+                    .collect();
+                let units: Vec<_> = choices.into_iter().map(|(unit, _)| unit.clone()).collect();
+                let expected = Arc::clone(visit);
+                ComboBox::new()
+                    .automation_name("Services found in watch windows")
+                    .placeholder_text("Choose a discovered service")
+                    .items_source(labels)
+                    .is_enabled(enabled)
+                    .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                        index.and_then(|index| units.get(index)).map_or(
+                            Message::ControlIdle,
+                            |unit| {
+                                Message::Health(crate::app::health::Action::GroupSaved(
+                                    GroupAction::WatchHistoryChooseService(
+                                        Arc::clone(&expected),
+                                        request,
+                                        unit.clone(),
+                                    ),
+                                ))
+                            },
+                        )
+                    }))
+                    .into()
+            };
+            StackPanel::new().spacing(2.0).keyed_children(
+                std::iter::once(KeyedView::new("picker", picker))
+                    .chain(more.then(|| {
+                        KeyedView::new("limit", caption("Type to narrow the service list."))
+                    }))
+                    .chain(scan.notices.iter().enumerate().map(|(index, notice)| {
+                        KeyedView::new(format!("notice-{index}"), caption(notice))
+                    })),
+            )
+        }
+    };
+    StackPanel::new().spacing(3.0).children((
+        Button::new()
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .style(ButtonStyle::Subtle)
+            .is_enabled(enabled && !searching)
+            .on_click(ctx.callback(move |_| {
+                Message::Health(crate::app::health::Action::GroupSaved(
+                    GroupAction::WatchHistoryFindServices(Arc::clone(&expected), request),
+                ))
+            }))
+            .content("Find services in watch windows"),
+        scan,
+    ))
+}
+
 impl TerminalApp {
+    fn matching_watch_rounds(
+        &self,
+        visit: &Arc<()>,
+        request: Request,
+    ) -> Option<(&Pair, &Session, [Round; 2])> {
+        if !self.health.open || self.export.pending.is_some() {
+            return None;
+        }
+        let Some(ViewState::GroupHealth(State::Ready {
+            loaded: Loaded::WatchPair { pair, .. },
+            ..
+        })) = &self.health.saved
+        else {
+            return None;
+        };
+        let session = self.triage_session()?;
+        let (connection, endpoint) = round_journal_connection(session)?;
+        let history = pair.inspection.history(visit)?;
+        let [before, after] = selected(history, &endpoint)?;
+        (connection == request.connection && [before.index, after.index] == request.rounds)
+            .then_some((history, session, [before, after]))
+    }
+
+    fn watch_journal_history_mut(&mut self, visit: &Arc<()>) -> Option<&mut Pair> {
+        match &mut self.health.saved {
+            Some(ViewState::GroupHealth(State::Ready {
+                loaded: Loaded::WatchPair { pair, .. },
+                ..
+            })) => pair.inspection.history_mut(visit),
+            _ => None,
+        }
+    }
+
     pub(in crate::app::health::group_saved) fn compare_selected_watch_journals(
         &mut self,
         visit: &Arc<()>,
         request: Request,
         ctx: &ComponentContext<Self>,
     ) {
-        if !self.health.open || self.export.pending.is_some() {
-            return;
-        }
-        let (
-            Some(ViewState::GroupHealth(State::Ready {
-                loaded: Loaded::WatchPair { pair, .. },
-                ..
-            })),
-            Some(session),
-        ) = (&self.health.saved, self.triage_session())
-        else {
+        let Some((history, session, rounds)) = self.matching_watch_rounds(visit, request) else {
             return;
         };
-        let Some((connection, endpoint)) = round_journal_connection(session) else {
-            return;
-        };
-        let Some(history) = pair.inspection.history(visit) else {
-            return;
-        };
-        let Some([before, after]) = selected(history, &endpoint) else {
-            return;
-        };
-        if connection != request.connection || [before.index, after.index] != request.rounds {
-            return;
-        }
         let severity = history.journal.severity;
         let choice = history.journal.choice();
         if choice.options(severity, None, None).validate().is_err() {
             return;
         }
-        let targets = (|| {
-            Ok([
-                session.health_target(connection.generation)?,
-                session.health_target(connection.generation)?,
-            ])
-        })();
-        let sources = [before, after].map(|round| CaptureSource::WatchRoundJournal {
+        let targets = journal_targets(session, request.connection);
+        let sources = rounds.map(|round| CaptureSource::WatchRoundJournal {
             options: choice.options(severity, None, Some(round.range)),
             round: round.number,
         });
+        if let Some(history) = self.watch_journal_history_mut(visit) {
+            history.journal_services.cancel_pending();
+        }
         self.compare_saved_health_journals(JournalOrigin::WatchRounds, targets, sources, ctx);
     }
+
+    pub(in crate::app::health::group_saved) fn find_selected_watch_journal_services(
+        &mut self,
+        visit: &Arc<()>,
+        request: Request,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some((history, session, rounds)) = self.matching_watch_rounds(visit, request) else {
+            return;
+        };
+        if history.journal.source != JournalSourceKind::Service {
+            return;
+        }
+        let targets = journal_targets(session, request.connection);
+        let Some(history) = self.watch_journal_history_mut(visit) else {
+            return;
+        };
+        let expected = Arc::clone(visit);
+        history.journal_services.start(
+            request,
+            targets,
+            rounds.map(|round| Window {
+                range: round.range,
+                boot: None,
+            }),
+            move |ticket, scan| {
+                inspect::message(inspect::Action::HistoryServicesFinished(
+                    Arc::clone(&expected),
+                    ticket,
+                    scan,
+                ))
+            },
+            ctx,
+        );
+    }
+
+    pub(in crate::app::health::group_saved) fn choose_selected_watch_journal_service(
+        &mut self,
+        visit: &Arc<()>,
+        request: Request,
+        unit: String,
+    ) {
+        if let Some((history, _, _)) = self.matching_watch_rounds(visit, request)
+            && history.journal.source == JournalSourceKind::Service
+            && matches!(history.journal_services.view(&request), ServiceView::Ready(scan) if scan.contains(&unit))
+            && let Some(history) = self.watch_journal_history_mut(visit)
+        {
+            history.edit_journal(JournalEdit::Unit(unit));
+        }
+    }
+}
+
+fn journal_targets(session: &Session, source: Connection) -> anyhow::Result<[Target; 2]> {
+    Ok([
+        session.health_target(source.generation)?,
+        session.health_target(source.generation)?,
+    ])
 }

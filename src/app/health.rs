@@ -12,6 +12,7 @@ mod group_saved;
 mod history_comparison;
 mod inventory;
 mod inventory_control;
+mod journal_services;
 pub(super) mod log_bookmarks;
 mod log_comparison;
 mod log_timeline;

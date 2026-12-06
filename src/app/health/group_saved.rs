@@ -111,6 +111,8 @@ pub enum Action {
     WatchHostHistory(Arc<()>, watch::HistoryAction),
     WatchHostHistoryExport(Arc<()>),
     WatchHistoryJournals(Arc<()>, watch_pair::JournalRequest),
+    WatchHistoryFindServices(Arc<()>, watch_pair::JournalRequest),
+    WatchHistoryChooseService(Arc<()>, watch_pair::JournalRequest, String),
     WatchHostFilter(Arc<()>, HostFilterAction),
     WatchSetupReview(Arc<()>, String),
     WatchSetupBack(Arc<()>),
@@ -632,6 +634,14 @@ impl TerminalApp {
             }
             Action::WatchHistoryJournals(expected, request) => {
                 self.compare_selected_watch_journals(&expected, request, ctx);
+                return;
+            }
+            Action::WatchHistoryFindServices(expected, request) => {
+                self.find_selected_watch_journal_services(&expected, request, ctx);
+                return;
+            }
+            Action::WatchHistoryChooseService(expected, request, unit) => {
+                self.choose_selected_watch_journal_service(&expected, request, unit);
                 return;
             }
             Action::WatchInspect(action) => {
