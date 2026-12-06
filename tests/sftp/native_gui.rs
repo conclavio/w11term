@@ -8116,8 +8116,8 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     for (kind, expected) in [
         ("dependencies ", 1),
         ("related-details ", 2),
-        ("timers ", 4),
-        ("timer-details ", 4),
+        ("timers ", 7),
+        ("timer-details ", 6),
         ("timer-journal ", 1),
     ] {
         assert_eq!(

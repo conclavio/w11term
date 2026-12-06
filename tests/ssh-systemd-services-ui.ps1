@@ -149,6 +149,30 @@ try {
     $null = Wait-Until 'timer opens its service journal' { Has-JournalText 'timer service fixture' }
     Click-Service 'Inspect service cache.service'
     $null = Wait-Until 'the activated service has a normal service inspector' { Find-Element 'Fixture cache service' }
+    Click-Service 'Activating timers'
+    $null = Wait-Until 'only timers for the selected service are shown' {
+        (Find-Element 'Timers activating cache.service') -and (Find-Element '1 of 1 timers') -and
+            (Find-Element 'Inspect timer cache-refresh.timer' $button) -and !(Find-Element 'maintenance.timer')
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'systemd-timer-details-mode'), 'ok')
+    Click-Service 'Inspect timer cache-refresh.timer'
+    $null = Wait-Until 'the service timer opens the schedule inspector' { Get-ServiceDetails 'schedule' 'timer' }
+    $timerDetailsPath = Join-Path $fixture 'systemd-timer-details-output'
+    $originalTimerDetails = [IO.File]::ReadAllText($timerDetailsPath)
+    try {
+        [IO.File]::WriteAllText($timerDetailsPath, $originalTimerDetails.Replace('"cache.service"', '"other.service"'))
+        Click-Service 'Refresh timer details'
+        $null = Wait-Until 'a retargeted timer reports that it no longer activates the service' {
+            (Find-Element "Previous result${dot}This timer no longer activates cache.service. Refresh the timer list.") -and
+                !(Find-Element 'Open unit file in Files' $button)
+        }
+    } finally {
+        [IO.File]::WriteAllText($timerDetailsPath, $originalTimerDetails)
+    }
+    Click-Service 'Back to timers'
+    $null = Wait-Until 'Back restores the scoped timer list' { Find-Element 'Timers activating cache.service' }
+    Click-Service 'Back to service details'
+    $null = Wait-Until 'Back restores the original service inspection' { Find-Element 'Fixture cache service' }
     Click-Service 'Back to service journal'
     $null = Wait-Until 'Back restores the timer service journal' { Has-JournalText 'timer service fixture' }
     Click-Service 'Back to timer details'
@@ -177,6 +201,30 @@ try {
             $resources.Contains("Memory${dot}32.0 MiB") -and $resources.Contains("Tasks${dot}4") -and
             $configuration -and $configuration.Contains("/etc/systemd/service units/worker's unit.service") -and
             $configuration.Contains("Restart policy${dot}on-failure")
+    }
+    $timerListPath = Join-Path $fixture 'systemd-timers-output'
+    $timerRows = @(([IO.File]::ReadAllText($timerListPath) | ConvertFrom-Json))
+    $timerRows += @(
+        @{ unit = 'worker-run.timer'; activates = 'worker@canonical.service' },
+        @{ unit = 'worker-other.timer'; activates = 'worker@canonical-extra.service' }
+    )
+    [IO.File]::WriteAllText($timerListPath, ($timerRows | ConvertTo-Json -Compress -Depth 4))
+    [IO.File]::WriteAllText((Join-Path $fixture 'systemd-timers-mode'), 'ok')
+    Click-Service 'Activating timers'
+    $null = Wait-Until 'an aliased service lists timers activating its canonical unit' {
+        (Find-Element 'Timers activating worker@canonical.service') -and
+            (Find-Element '1 of 1 timers') -and (Find-Element 'worker-run.timer') -and
+            !(Find-Element 'worker-other.timer')
+    }
+    Click-Service 'Refresh systemd timers'
+    $null = Wait-Until 'refresh keeps the exact canonical service scope' {
+        $action = Find-Element 'Inspect timer worker-run.timer' $button
+        $action -and $action.Current.IsEnabled -and
+            (Find-Element '1 of 1 timers') -and !(Find-Element 'worker-other.timer')
+    }
+    Click-Service 'Back to service details'
+    $null = Wait-Until 'Back restores the aliased service details' {
+        Find-Element "Canonical unit${dot}worker@canonical.service"
     }
     Assert-LiveShell 'shell-during-service-inspection/'
     Click-Service 'Inspect main process'

@@ -15,6 +15,7 @@ pub(super) struct Picker {
     rows: Option<Vec<SystemdTimer>>,
     query: String,
     page: usize,
+    service: Option<ServiceUnit>,
     details: Option<details::Inspector>,
 }
 
@@ -27,11 +28,22 @@ impl Picker {
             rows: None,
             query: String::new(),
             page: 0,
+            service: None,
             details: None,
         }
     }
 
-    fn loaded(&mut self, rows: Vec<SystemdTimer>) {
+    pub fn for_service(service: ServiceUnit) -> Self {
+        Self {
+            service: Some(service),
+            ..Self::new()
+        }
+    }
+
+    fn loaded(&mut self, mut rows: Vec<SystemdTimer>) {
+        if let Some(service) = &self.service {
+            rows.retain(|timer| timer.activates_service(service));
+        }
         self.rows = Some(rows);
         self.error = None;
         self.set_page(self.page);
@@ -60,6 +72,16 @@ impl Picker {
 
     pub fn showing_details(&self) -> bool {
         self.details.is_some()
+    }
+
+    pub fn back_label(&self) -> &'static str {
+        if self.showing_details() {
+            "Back to timers"
+        } else if self.service.is_some() {
+            "Back to service details"
+        } else {
+            "Back to services"
+        }
     }
 
     pub fn close_details(&mut self) -> bool {
@@ -98,8 +120,17 @@ impl Picker {
         match (request, &mut self.details) {
             (Request::InspectTimer(name), Some(details)) if name == &details.name => match result {
                 Ok(Data::TimerDetails(data)) => {
-                    details.reading = Some(data);
-                    details.error = None;
+                    if let Some(service) = &self.service
+                        && !data.timer.activates_service(service)
+                    {
+                        details.error = Some(format!(
+                            "This timer no longer activates {}. Refresh the timer list.",
+                            service.name()
+                        ));
+                    } else {
+                        details.reading = Some(data);
+                        details.error = None;
+                    }
                 }
                 Err(error) => details.error = Some(error),
                 _ => {}
@@ -119,13 +150,10 @@ impl Picker {
         timer: &str,
         unit: &ServiceUnit,
     ) -> Option<&'static str> {
-        let activates = |row: &SystemdTimer| {
-            row.name == timer
-                && row
-                    .activates
-                    .iter()
-                    .any(|item| item.service.as_ref() == Some(unit))
-        };
+        if self.service.is_some() {
+            return None;
+        }
+        let activates = |row: &SystemdTimer| row.name == timer && row.activates_service(unit);
         if let Some(details) = &self.details {
             return (!details.requested
                 && Arc::ptr_eq(visit, &details.visit)
@@ -180,9 +208,15 @@ impl Picker {
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         if let Some(details) = &self.details {
-            return details.fields(pending, files_allowed, ctx);
+            return details.fields(pending, files_allowed, self.service.is_none(), ctx);
         }
         let mut body = Vec::new();
+        if let Some(service) = &self.service {
+            body.push(KeyedView::new(
+                "service",
+                caption(&format!("Timers activating {}", service.name())),
+            ));
+        }
         let loading = self.requested || pending;
         let visit = self.visit.clone();
         body.push(KeyedView::new(
@@ -216,7 +250,12 @@ impl Picker {
         }
         let Some(rows) = &self.rows else { return body };
         if rows.is_empty() {
-            body.push(KeyedView::new("empty", caption("No loaded system timers")));
+            let empty = if self.service.is_some() {
+                "No loaded timers activate this service"
+            } else {
+                "No loaded system timers"
+            };
+            body.push(KeyedView::new("empty", caption(empty)));
             return body;
         }
         let matches = self.matches();
@@ -292,11 +331,13 @@ impl Picker {
         StackPanel::new()
             .spacing(3.0)
             .margin(Thickness::xy(0.0, 4.0))
-            .keyed_children(
-                times
-                    .into_iter()
-                    .chain(activations(timer, &self.visit, enabled, ctx)),
-            )
+            .keyed_children(times.into_iter().chain(activations(
+                timer,
+                &self.visit,
+                self.service.is_none(),
+                enabled,
+                ctx,
+            )))
     }
 }
 
@@ -316,12 +357,15 @@ fn timer_times(timer: &SystemdTimer) -> [String; 2] {
 fn activations<'a>(
     timer: &'a SystemdTimer,
     visit: &'a Arc<()>,
+    offer_journal: bool,
     enabled: bool,
     ctx: &'a ViewContext<TerminalApp>,
 ) -> impl Iterator<Item = KeyedView> + 'a {
     timer.activates.iter().map(move |item| {
         let label = format!("Activates {}", item.name);
-        let row = if let Some(service) = &item.service {
+        let row = if let Some(service) = &item.service
+            && offer_journal
+        {
             let visit = visit.clone();
             let name = timer.name.clone();
             let service = service.clone();
@@ -346,6 +390,23 @@ fn activations<'a>(
 }
 
 impl TerminalApp {
+    pub(super) fn open_service_timers(&mut self, visit: &Arc<()>) {
+        let Some(service) = self
+            .health
+            .inventory
+            .as_ref()
+            .filter(|browser| !browser.pending())
+            .and_then(|browser| browser.inspection.as_ref())
+            .and_then(|inspection| inspection.timer_service(visit))
+        else {
+            return;
+        };
+        let mut browser = Browser::new(Kind::Systemd);
+        browser.timers = Some(Picker::for_service(service));
+        browser.return_browser = self.health.inventory.take().map(Box::new);
+        self.health.inventory = Some(browser);
+    }
+
     pub(super) fn open_timer_journal(&mut self, visit: &Arc<()>, timer: &str, unit: ServiceUnit) {
         let Some(browser) = self.health.inventory.as_ref() else {
             return;

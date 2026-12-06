@@ -30,6 +30,7 @@ impl Inspector {
         &self,
         pending: bool,
         files_allowed: bool,
+        offer_journal: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let description = self
@@ -67,7 +68,13 @@ impl Inspector {
             KeyedView::new("next", caption(&next)),
             KeyedView::new("last", caption(&last)),
         ]);
-        body.extend(activations(&reading.timer, &self.visit, !loading, ctx));
+        body.extend(activations(
+            &reading.timer,
+            &self.visit,
+            offer_journal,
+            !loading,
+            ctx,
+        ));
         let runtime = [
             ("Load state", reading.load.as_deref()),
             ("Active state", reading.active.as_deref()),

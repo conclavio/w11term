@@ -163,6 +163,13 @@ impl Inspection {
         Some(details)
     }
 
+    pub fn timer_service(&self, visit: &Arc<()>) -> Option<ServiceUnit> {
+        if !Arc::ptr_eq(&self.visit, visit) {
+            return None;
+        }
+        Some(self.current_service()?.unit.clone())
+    }
+
     fn service_main_process(&self) -> Option<ServiceMainProcess> {
         self.current_service()?.main_process()
     }
@@ -376,6 +383,18 @@ impl Inspection {
                                 message(Action::OpenServiceDependencies(visit.clone()))
                             }))
                             .content("Dependencies"),
+                    ));
+                    let visit = self.visit.clone();
+                    fields.push(KeyedView::new(
+                        "service-timers",
+                        Button::new()
+                            .style(ButtonStyle::Subtle)
+                            .horizontal_alignment(HorizontalAlignment::Left)
+                            .is_enabled(pending.is_none())
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::OpenServiceTimers(visit.clone()))
+                            }))
+                            .content("Activating timers"),
                     ));
                 }
                 fields.extend(configuration_actions(

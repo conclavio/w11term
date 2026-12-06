@@ -243,6 +243,7 @@ pub enum Action {
     ServiceListing(Arc<()>, bool),
     HostJournal(Arc<()>, HostJournal),
     OpenTimers(Arc<()>),
+    OpenServiceTimers(Arc<()>),
     TimerList(Arc<()>, timers::Action),
     OpenTimerJournal(Arc<()>, String, ServiceUnit),
     JournalSeverity(Arc<()>, JournalSeverity),
@@ -923,12 +924,7 @@ impl Browser {
                 }
             }
         } else if let Some(timers) = &self.timers {
-            if timers.showing_details() {
-                "Back to timers"
-            } else {
-                "Back to services"
-            }
-            .into()
+            timers.back_label().into()
         } else if self.listing() || self.direct {
             self.return_label.into()
         } else {
@@ -1433,6 +1429,9 @@ impl TerminalApp {
         if let Action::OpenTimerJournal(visit, timer, service) = action {
             return self.open_timer_journal(&visit, &timer, service);
         }
+        if let Action::OpenServiceTimers(visit) = &action {
+            return self.open_service_timers(visit);
+        }
         if let Action::BrowseMainProcessDirectory(visit) = &action {
             return self.open_main_process_directory(visit, ctx);
         }
@@ -1448,14 +1447,18 @@ impl TerminalApp {
                 }
                 browser.pending = None;
             }
-            Action::Back if browser.return_browser.is_some() => {
-                self.health.inventory = browser.return_browser.take().map(|browser| *browser);
-            }
             Action::Back if let Some(timers) = &mut browser.timers => {
                 if !timers.close_details() {
+                    if let Some(previous) = browser.return_browser.take() {
+                        self.health.inventory = Some(*previous);
+                        return;
+                    }
                     browser.timers = None;
                 }
                 browser.pending = None;
+            }
+            Action::Back if browser.return_browser.is_some() => {
+                self.health.inventory = browser.return_browser.take().map(|browser| *browser);
             }
             Action::Back if !browser.listing() && !browser.direct => {
                 browser.pending = None;

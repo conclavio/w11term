@@ -20,6 +20,14 @@ pub struct SystemdTimer {
     pub activates: Vec<TimerActivation>,
 }
 
+impl SystemdTimer {
+    pub fn activates_service(&self, service: &ServiceUnit) -> bool {
+        self.activates
+            .iter()
+            .any(|activation| activation.service.as_ref() == Some(service))
+    }
+}
+
 pub struct TimerActivation {
     pub name: String,
     pub service: Option<ServiceUnit>,
@@ -164,5 +172,30 @@ mod tests {
         assert!(parse(br#"[{"unit":"unit.timer","activates":"*.service"}]"#).is_err());
         assert!(parse(br#"[{"unit":"unit.timer"},{"unit":"unit.timer"}]"#).is_err());
         assert!(parse(br#"[{"unit":"unit.timer","next":"tomorrow"}]"#).is_err());
+    }
+
+    #[test]
+    fn matches_only_the_exact_activated_service_instance() -> Result<()> {
+        let timers = parse(
+            br#"[
+            {"unit":"backup.timer","activates":["worker@daily.service","worker.target"]},
+            {"unit":"other.timer","activates":"worker@daily-extra.service"},
+            {"unit":"template.timer","activates":"worker@.service"}
+        ]"#,
+        )?;
+        let service = ServiceUnit::parse("worker@daily.service")?;
+        let names = timers
+            .iter()
+            .filter(|timer| timer.activates_service(&service))
+            .map(|timer| timer.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["backup.timer"]);
+        let template = ServiceUnit::parse("worker@.service")?;
+        assert!(
+            !timers
+                .iter()
+                .any(|timer| timer.activates_service(&template))
+        );
+        Ok(())
     }
 }
