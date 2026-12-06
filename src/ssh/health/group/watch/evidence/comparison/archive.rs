@@ -1,8 +1,8 @@
 use super::{
-    super::{Evidence, MAX_BYTES, TOO_LARGE, WatchDocument, read_bounded},
+    super::{Evidence, JournalCapture, MAX_BYTES, TOO_LARGE, WatchDocument, read_bounded},
     Comparison, NamedPolicy,
 };
-use crate::ssh::health::{LogRange, group::watch::JournalWindow};
+use crate::ssh::health::group::watch::JournalWindow;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -397,12 +397,12 @@ impl Comparison {
         Archive::read(&data)?.load_checked_watch(side)
     }
 
-    pub(crate) fn archive_journal_windows(
+    pub(crate) fn archive_journal_captures(
         path: &Path,
         [before, after]: [NonZeroUsize; 2],
         [before_endpoint, after_endpoint]: [&str; 2],
         duration: JournalWindow,
-    ) -> Result<[LogRange; 2]> {
+    ) -> Result<[JournalCapture; 2]> {
         let data = read_bounded(path, ARCHIVE_MAX_BYTES, ARCHIVE_TOO_LARGE)?;
         let archive = Archive::read(&data)?;
         let window = |side: ArchiveSide, number: NonZeroUsize, endpoint: &str| {
@@ -410,7 +410,13 @@ impl Comparison {
             let evidence = archive
                 .load_watch(side)
                 .with_context(|| format!("Loading the {label} Health watch"))?;
-            evidence.journal_window(side, number.get(), endpoint, duration)
+            evidence.journal_capture(
+                side.pick(archive.labels.each_ref().map(String::as_str)),
+                side,
+                number,
+                endpoint,
+                duration,
+            )
         };
         Ok([
             window(ArchiveSide::Before, before, before_endpoint)?,

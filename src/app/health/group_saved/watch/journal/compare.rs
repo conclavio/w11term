@@ -377,11 +377,20 @@ impl TerminalApp {
         if !draft.filters.valid() {
             return;
         }
+        let [Some(before), Some(after)] =
+            rounds.map(|round| watch.document.journal_provenance(round.number))
+        else {
+            return;
+        };
         let choice = draft.filters.choice();
-        let sources = rounds.map(|round| CaptureSource::WatchRoundJournal {
-            options: choice.options(draft.filters.severity, None, Some(round.range)),
-            round: round.number,
-        });
+        let [before_window, after_window] = rounds;
+        let sources =
+            [(before, before_window.range), (after, after_window.range)].map(|(round, range)| {
+                CaptureSource::WatchRoundJournal {
+                    options: choice.options(draft.filters.severity, None, Some(range)),
+                    round,
+                }
+            });
         draft.cancel_service_scan();
         let targets = self.watch_round_targets(rounds);
         self.compare_saved_health_journals(JournalOrigin::SingleWatch, targets, sources, ctx);

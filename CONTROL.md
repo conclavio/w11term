@@ -2429,6 +2429,8 @@ Select **JSON report** when exporting all changes or current results from the lo
 
 Each entry in `rows` contains `category`, `message`, numeric `before_count` and `after_count`, and a signed numeric `delta` equal to After minus Before. `before_line` and `after_line` are the first original line numbers, or `null` where the message is absent. Count-change category values are `new`, `missing`, and `frequency`. Time range endpoints use ISO 8601 timestamps with the viewing machine’s Windows offsets. **Export current results** includes every matching page in the displayed order.
 
+For journal comparisons captured from saved watch rounds, the Before and After metadata include a `watch_round` object with `watch_name`, `watch_sha256`, `round`, and `completed_at`. The completion uses the viewing machine’s Windows time zone. The SHA-256 covers the watch JSON after removing leading and trailing whitespace. For a paired watch archive, each side fingerprints its own embedded watch.
+
 Use `--category timing` on two ranged captures for messages whose first captured occurrence moved, including messages with the same count. `--sort change` sorts this category by the absolute timing shift. Timing rows have category `timing`; `first_entry_timing` gives `before_ms` and `after_ms` measured from the start of their respective windows, and signed `delta_ms` equal to After minus Before. Both first entries must have recognized timestamps inside their windows. The default report keeps count changes in `rows` and includes a separate `timing_rows` array for two ranged inputs. Count-change rows also include `first_entry_timing` when both paired timestamps are available.
 
 #### Save an SSH log comparison bundle
@@ -2443,6 +2445,8 @@ w11term --open-health-log-comparison comparison.w11log
 Use `--group-regex` to save a message grouping rule and `--swap` to reverse the inputs. You can also use an existing bundle as input. Its grouping is preserved by default, and `--clear-grouping` removes it from the new bundle. Apply category, filter, and sort options when reading the bundle with `compare-ssh-logs`. The bundle also works with `check-ssh-logs`.
 
 Run `w11term-cli unpack-ssh-logs comparison.w11log --output-dir recovered` to recover the two original files byte for byte. Choose a new directory inside an existing parent. w11term validates the bundle and both snapshot headers before publishing `before.txt` and `after.txt` together. The JSON result contains the directory `path`, `before` and `after` objects with each snapshot's original `name` and extracted `path`, and `grouping_regex` when present or `null` otherwise.
+
+Watch provenance is stored in each captured snapshot and follows it when the bundle is swapped or unpacked. Open snapshots containing watch provenance with a w11term build that supports this metadata.
 
 #### Check SSH log limits
 

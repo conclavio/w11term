@@ -268,10 +268,21 @@ impl TerminalApp {
             return;
         }
         let targets = journal_targets(session, request.connection);
-        let sources = rounds.map(|round| CaptureSource::WatchRoundJournal {
-            options: choice.options(severity, None, Some(round.range)),
-            round: round.number,
-        });
+        let [before, after] = history.report.sides();
+        let [before_window, after_window] = rounds;
+        let (Some(before), Some(after)) = (
+            before.journal_provenance(before_window.index),
+            after.journal_provenance(after_window.index),
+        ) else {
+            return;
+        };
+        let sources =
+            [(before, before_window.range), (after, after_window.range)].map(|(round, range)| {
+                CaptureSource::WatchRoundJournal {
+                    options: choice.options(severity, None, Some(range)),
+                    round,
+                }
+            });
         if let Some(history) = self.watch_journal_history_mut(visit) {
             history.journal_services.cancel_pending();
         }

@@ -868,6 +868,17 @@ fn capture_card(side: &str, capture: &Capture) -> View {
         caption(&format!("{side} · {}", safe_text(&capture.name()))),
         caption(&format!("SSH {}", safe_text(&header.endpoint))),
         caption(&safe_text(&header.source)),
+        header
+            .watch_round
+            .as_ref()
+            .map_or_else(View::empty, |round| {
+                caption(&format!(
+                    "{} · Completed {}",
+                    round.caption(),
+                    round.local_completion()
+                ))
+                .into()
+            }),
         scope,
         header.boot.as_ref().map_or_else(View::empty, |boot| {
             caption(&format!("Journal boot · {}", boot.as_str())).into()

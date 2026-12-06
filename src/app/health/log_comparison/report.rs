@@ -283,6 +283,16 @@ fn write_capture(
     writeln!(output, "- File {}", literal(&capture.name()))?;
     writeln!(output, "- SSH endpoint {}", literal(&header.endpoint))?;
     writeln!(output, "- Source {}", literal(&header.source))?;
+    if let Some(round) = &header.watch_round {
+        writeln!(
+            output,
+            "- Watch {} · Round {}",
+            literal(&round.watch_name),
+            round.round
+        )?;
+        writeln!(output, "- Round completed {}", round.local_completion())?;
+        writeln!(output, "- Watch SHA-256 {}", literal(&round.watch_sha256))?;
+    }
     writeln!(output, "- Scope · {range}")?;
     writeln!(output, "- {}", header.clock.label())?;
     if let Some(id) = &header.container_id {

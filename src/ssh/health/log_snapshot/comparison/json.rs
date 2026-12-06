@@ -220,7 +220,7 @@ pub(super) fn capture_metadata(capture: &Capture) -> Value {
         JournalSeverity::Error => Some("error"),
         JournalSeverity::Critical => Some("critical"),
     };
-    json!({
+    let mut metadata = json!({
         "file_name": capture.name(),
         "ssh_endpoint": header.endpoint,
         "source": header.source,
@@ -233,5 +233,14 @@ pub(super) fn capture_metadata(capture: &Capture) -> Value {
         "dropped_lines": header.dropped,
         "oversized_lines_skipped": capture.skipped,
         "some_lines_shortened": header.shortened,
-    })
+    });
+    if let Some(round) = &header.watch_round {
+        metadata["watch_round"] = json!({
+            "watch_name": round.watch_name,
+            "watch_sha256": round.watch_sha256,
+            "round": round.round,
+            "completed_at": round.local_completion(),
+        });
+    }
+    metadata
 }

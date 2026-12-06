@@ -2,10 +2,12 @@
 
 use super::{InvocationId, JournalBootId, JournalSeverity, LogRange, ServiceUnit};
 use anyhow::{Context, Result, bail, ensure};
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, Utc};
+use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
     io::{self, BufRead, Read, Write},
+    num::NonZeroUsize,
     path::Path,
 };
 
@@ -27,6 +29,8 @@ pub const KERNEL_JOURNAL_SOURCE: &str = super::HostJournal::Kernel.label();
 pub const SFTP_FILE_SCOPE: &str = "Captured SFTP file";
 pub const JOURNAL_SEVERITY_PREFIX: &str = "Journal severity · ";
 pub const JOURNAL_BOOT_PREFIX: &str = "Journal boot · ";
+const WATCH_ROUND_PREFIX: &str = "Watch round metadata · ";
+const MAX_WATCH_NAME_BYTES: usize = 1024;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const SFTP_SOURCE_PREFIX: &str = "SFTP log ";
 // Display escapes can expand otherwise single-byte control characters sixfold.
@@ -70,11 +74,87 @@ pub struct Header {
     pub container_id: Option<String>,
     pub severity: JournalSeverity,
     pub boot: Option<JournalBootId>,
+    pub watch_round: Option<WatchRound>,
     pub scope: Scope,
     pub clock: Clock,
     pub dropped: usize,
     pub shortened: bool,
     pub body_offset: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WatchRound {
+    pub watch_name: String,
+    pub watch_sha256: String,
+    pub round: NonZeroUsize,
+    completed_at: String,
+}
+
+impl WatchRound {
+    pub(crate) fn new(
+        label: &str,
+        watch_sha256: &str,
+        round: NonZeroUsize,
+        completed_at: DateTime<Utc>,
+    ) -> Self {
+        let name = label.rsplit(['/', '\\']).next().unwrap_or_default().trim();
+        let watch_name = if name.is_empty() { "Saved watch" } else { name };
+        Self {
+            watch_name: crate::diagnostic_text::safe_text(watch_name)
+                .replace('\t', " ")
+                .chars()
+                .take(MAX_WATCH_NAME_BYTES / 4)
+                .collect(),
+            watch_sha256: watch_sha256.to_owned(),
+            round,
+            completed_at: completed_at.to_rfc3339(),
+        }
+    }
+
+    fn validate(&self, scope: Scope, journal: bool) -> Result<()> {
+        let Scope::Range(range) = scope else {
+            bail!("A watch round requires a ranged SSH journal");
+        };
+        let (from, before) = range.bounds();
+        let completed_at = DateTime::parse_from_rfc3339(&self.completed_at)
+            .context("Invalid SSH Health watch completion time")?
+            .to_utc();
+        ensure!(
+            journal && from <= completed_at && completed_at < before,
+            "The watch round must complete inside its journal window"
+        );
+        ensure!(
+            !self.watch_name.trim().is_empty()
+                && self.watch_name.len() <= MAX_WATCH_NAME_BYTES
+                && !self.watch_name.chars().any(char::is_control),
+            "Invalid SSH Health watch label"
+        );
+        ensure!(
+            self.watch_sha256.len() == 64
+                && self
+                    .watch_sha256
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit()),
+            "Invalid SSH Health watch SHA-256"
+        );
+        Ok(())
+    }
+
+    pub fn caption(&self) -> String {
+        format!(
+            "Watch {} · Round {}",
+            crate::diagnostic_text::safe_text(&self.watch_name),
+            self.round
+        )
+    }
+
+    pub fn local_completion(&self) -> String {
+        DateTime::parse_from_rfc3339(&self.completed_at).map_or_else(
+            |_| self.completed_at.clone(),
+            |time| time.with_timezone(&Local).to_rfc3339(),
+        )
+    }
 }
 
 fn is_magic(prefix: &[u8]) -> bool {
@@ -104,6 +184,14 @@ impl Header {
         }
         if let Some(boot) = &self.boot {
             writeln!(output, "{JOURNAL_BOOT_PREFIX}{}", boot.as_str())?;
+        }
+        if let Some(round) = &self.watch_round {
+            round
+                .validate(self.scope, is_journal(&self.source))
+                .map_err(io::Error::other)?;
+            write!(output, "{WATCH_ROUND_PREFIX}")?;
+            serde_json::to_writer(&mut output, round).map_err(io::Error::other)?;
+            writeln!(output)?;
         }
         match self.scope {
             Scope::Range(range) => {
@@ -138,6 +226,7 @@ impl Header {
             container_id: None,
             severity: JournalSeverity::All,
             boot: None,
+            watch_round: None,
             scope: Scope::SftpFile,
             clock: Clock::Original,
             dropped: 0,
@@ -169,10 +258,7 @@ impl Header {
             .context("Invalid SSH log endpoint")?
             .to_owned();
         let source = line()?;
-        let journal = matches!(
-            source.as_str(),
-            SYSTEM_JOURNAL_SOURCE | KERNEL_JOURNAL_SOURCE
-        ) || source.starts_with("Systemd journal for ");
+        let journal = is_journal(&source);
         let sftp = source
             .strip_prefix(SFTP_SOURCE_PREFIX)
             .is_some_and(|path| !path.is_empty());
@@ -216,6 +302,14 @@ impl Header {
         } else {
             None
         };
+        let watch_round = if let Some(value) = label.strip_prefix(WATCH_ROUND_PREFIX) {
+            let round: WatchRound =
+                serde_json::from_str(value).context("Invalid watch round metadata")?;
+            label = line()?;
+            Some(round)
+        } else {
+            None
+        };
         let scope = match label.as_str() {
             "Retained live output" => Scope::Retained,
             "Recent entries" => Scope::Recent,
@@ -239,6 +333,9 @@ impl Header {
             sftp == (scope == Scope::SftpFile),
             "Invalid SSH log source and scope"
         );
+        if let Some(round) = &watch_round {
+            round.validate(scope, journal)?;
+        }
         let clock = match line()?.as_str() {
             value if value == Clock::Windows.label() => Clock::Windows,
             value if value == Clock::Original.label() => Clock::Original,
@@ -269,6 +366,7 @@ impl Header {
             container_id,
             severity,
             boot,
+            watch_round,
             scope,
             clock,
             dropped,
@@ -276,6 +374,11 @@ impl Header {
             body_offset: offset as u64,
         })
     }
+}
+
+fn is_journal(source: &str) -> bool {
+    matches!(source, SYSTEM_JOURNAL_SOURCE | KERNEL_JOURNAL_SOURCE)
+        || source.starts_with("Systemd journal for ")
 }
 
 fn read_line(input: &mut impl BufRead, offset: &mut usize) -> Result<String> {
@@ -297,6 +400,57 @@ fn read_line(input: &mut impl BufRead, offset: &mut usize) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watch_round_provenance_round_trips_and_requires_a_matching_journal_range() -> Result<()> {
+        let from = DateTime::parse_from_rfc3339("2026-11-01T01:29:50-07:00")?.to_utc();
+        let before = DateTime::parse_from_rfc3339("2026-11-01T01:30:20-07:00")?.to_utc();
+        let completed = DateTime::parse_from_rfc3339("2026-11-01T01:30:05.240-07:00")?.to_utc();
+        let hash = "a".repeat(64);
+        let watch = WatchRound::new(
+            "C:\\private\\rollout.json",
+            &hash,
+            NonZeroUsize::new(2).unwrap(),
+            completed,
+        );
+        let mut header = Header {
+            endpoint: "ops@example:22".into(),
+            source: SYSTEM_JOURNAL_SOURCE.into(),
+            container_id: None,
+            severity: JournalSeverity::Warning,
+            boot: None,
+            watch_round: Some(watch.clone()),
+            scope: Scope::Range(LogRange::new(from, before)?),
+            clock: Clock::Original,
+            dropped: 0,
+            shortened: false,
+            body_offset: 0,
+        };
+        let mut snapshot = Vec::new();
+        writeln!(snapshot, "{MAGIC}")?;
+        header.write_metadata(&mut snapshot, header.clock.label())?;
+        writeln!(snapshot, "\nfirst journal entry")?;
+        let mut input = snapshot.as_slice();
+        let decoded = Header::read(&mut input)?;
+        assert_eq!(decoded.watch_round, Some(watch));
+        assert_eq!(decoded.scope, header.scope);
+        assert_eq!(decoded.severity, JournalSeverity::Warning);
+        assert_eq!(input, b"first journal entry\n");
+        assert!(!String::from_utf8_lossy(&snapshot).contains("private"));
+
+        let text = String::from_utf8(snapshot)?;
+        let non_journal = text.replace(SYSTEM_JOURNAL_SOURCE, "Docker logs for web");
+        assert!(Header::read(&mut non_journal.as_bytes()).is_err());
+        let invalid_hash = text.replace(&hash, "not-a-digest");
+        assert!(Header::read(&mut invalid_hash.as_bytes()).is_err());
+        header.watch_round.as_mut().unwrap().completed_at = before.to_rfc3339();
+        assert!(
+            header
+                .write_metadata(Vec::new(), header.clock.label())
+                .is_err()
+        );
+        Ok(())
+    }
 
     #[test]
     fn sftp_preamble_round_trips_with_literal_source_metadata() -> Result<()> {

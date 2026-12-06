@@ -10,7 +10,7 @@ use crate::ssh::{
             rollout_setup::NamedPolicy,
             watch::{
                 evidence::{
-                    Evidence as WatchEvidence,
+                    WatchDocument,
                     comparison::{ArchiveSide, Comparison as WatchComparison},
                 },
                 validate_connection_wait,
@@ -366,36 +366,37 @@ impl Registry {
         let (_before_cancel, before_canceled) = oneshot::channel();
         let (_after_cancel, after_canceled) = oneshot::channel();
         tokio::task::spawn_blocking(move || {
-            let [before_range, after_range] = if single_watch {
-                let watch = WatchEvidence::load(&path)?;
+            let [before_capture, after_capture] = if single_watch {
+                let watch = WatchDocument::load(&path)?;
                 [
-                    watch.journal_window(
+                    watch.journal_capture(
                         ArchiveSide::Before,
-                        before_round.get(),
+                        before_round,
                         &endpoint,
                         window_seconds,
                     )?,
-                    watch.journal_window(
+                    watch.journal_capture(
                         ArchiveSide::After,
-                        after_round.get(),
+                        after_round,
                         &after_endpoint,
                         window_seconds,
                     )?,
                 ]
             } else {
-                WatchComparison::archive_journal_windows(
+                WatchComparison::archive_journal_captures(
                     &path,
                     [before_round, after_round],
                     [&endpoint, &after_endpoint],
                     window_seconds,
                 )?
             };
+            let [before_range, after_range] = [before_capture.range, after_capture.range];
             let requests = [
                 CaptureRequest {
                     target: before,
                     source: CaptureSource::WatchRoundJournal {
                         options: source.options(severity, None, Some(before_range)),
-                        round: before_round.get(),
+                        round: before_capture.round,
                     },
                     canceled: before_canceled,
                 },
@@ -403,7 +404,7 @@ impl Registry {
                     target: after,
                     source: CaptureSource::WatchRoundJournal {
                         options: source.options(severity, None, Some(after_range)),
-                        round: after_round.get(),
+                        round: after_capture.round,
                     },
                     canceled: after_canceled,
                 },

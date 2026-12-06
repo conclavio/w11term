@@ -104,6 +104,7 @@ impl Capture {
             container_id: self.container_id.clone(),
             severity: self.filter.severity,
             boot: self.filter.boot.clone(),
+            watch_round: None,
             scope: self.range.map_or(
                 if snapshot.from_follow {
                     Scope::Retained

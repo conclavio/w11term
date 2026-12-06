@@ -3,7 +3,10 @@ use crate::{
     sftp::TransferCancel,
     ssh::health::{
         InvocationId, JournalSeverity, LogRange, ServiceUnit, Target,
-        log_snapshot::capture::{Options, Snapshot},
+        log_snapshot::{
+            WatchRound,
+            capture::{Options, Snapshot},
+        },
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -25,7 +28,7 @@ pub enum CaptureSource {
     PeakJournal(Options),
     WatchRoundJournal {
         options: Options,
-        round: usize,
+        round: WatchRound,
     },
     ServiceRun {
         unit: ServiceUnit,
@@ -47,7 +50,7 @@ impl CaptureSource {
     fn snapshot_name(&self, side: &str) -> String {
         match self {
             Self::WatchRoundJournal { round, .. } => {
-                format!("{side} watch round {round} journal.txt")
+                format!("{side} watch round {} journal.txt", round.round)
             }
             _ => format!("{side} {}.txt", self.name()),
         }
@@ -106,9 +109,14 @@ fn capture_journal_files(
         );
         let label = request.source.name();
         let mut capture = match request.source {
-            CaptureSource::PeakJournal(options)
-            | CaptureSource::WatchRoundJournal { options, .. } => {
+            CaptureSource::PeakJournal(options) => {
                 Snapshot::collect(request.target, options, request.canceled)
+            }
+            CaptureSource::WatchRoundJournal { options, round } => {
+                Snapshot::collect(request.target, options, request.canceled).map(|mut snapshot| {
+                    snapshot.header.watch_round = Some(round);
+                    snapshot
+                })
             }
             CaptureSource::ServiceRun {
                 unit,

@@ -15,6 +15,7 @@ use serde::{
     ser::{Error as _, SerializeSeq},
 };
 use serde_json::value::RawValue;
+use sha2::{Digest, Sha256};
 use std::{
     io::{self, BufWriter, Write},
     num::NonZeroUsize,
@@ -25,6 +26,7 @@ use std::{
 pub mod comparison;
 mod history;
 mod journal;
+pub(crate) use journal::JournalCapture;
 mod review;
 pub use history::{ComparedHostHistory, HostHistory, HostHistoryComparison, HostHistoryRound};
 pub use review::PolicyReview;
@@ -116,6 +118,7 @@ pub struct Evidence {
     pub summary: Summary,
     pub rounds: Vec<Arc<SavedCheck>>,
     baseline_report: Option<Arc<Report>>,
+    document_sha256: String,
 }
 
 /// A validated watch and the original JSON needed to archive it without rereading a file.
@@ -346,6 +349,10 @@ impl Evidence {
                 summary: watch,
                 rounds,
                 baseline_report: baseline_report.map(Arc::new),
+                // A comparison archive can move the JSON into a nested value.
+                document_sha256: crate::sftp::digest_hex(Sha256::new_with_prefix(
+                    data.trim_ascii(),
+                )),
             },
             raw_rounds,
         ))

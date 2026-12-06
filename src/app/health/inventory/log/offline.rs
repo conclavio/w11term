@@ -378,6 +378,16 @@ impl Ready {
                 caption(&format!("{JOURNAL_BOOT_PREFIX}{}", boot.as_str())),
             ));
         }
+        if let Some(round) = &self.header.watch_round {
+            rows.push(KeyedView::new(
+                "watch-round",
+                caption(&format!(
+                    "{} · Completed {}",
+                    round.caption(),
+                    round.local_completion()
+                )),
+            ));
+        }
         if let Some(line) = self.document.opened_entry {
             let number = self.header.dropped + line + 1;
             rows.push(KeyedView::new(

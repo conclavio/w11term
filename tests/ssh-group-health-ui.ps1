@@ -97,6 +97,16 @@ function Save-WatchJournalComparison([string]$File) {
     $null = Wait-Until 'the paired journal archive was written' { [IO.File]::Exists($File) }
 }
 
+function Get-WatchFingerprint([string]$Path) {
+    $json = [IO.File]::ReadAllText($Path).Trim([char[]]@(9, 10, 13, 32))
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($json))).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+}
+
 function Select-WatchJournalService([string]$Label) {
     $name = 'Services found in watch windows'
     $type = [System.Windows.Automation.ControlType]::ComboBox
@@ -1606,6 +1616,17 @@ try {
         $scopeAfter.source -cne "Systemd journal for $unitName") {
         throw "The service archive lost the exact service or warning cutoff: $($serviceReport.metadata | ConvertTo-Json -Compress -Depth 5)"
     }
+    $beforeWatchHash = Get-WatchFingerprint (Join-Path $State 'moved-watch.json')
+    $afterWatchHash = Get-WatchFingerprint (Join-Path $State 'moved-full-roster-watch.json')
+    if ($scopeBefore.watch_round.watch_name -cne [IO.Path]::GetFileName($watchArchive) -or
+        $scopeAfter.watch_round.watch_name -cne [IO.Path]::GetFileName($wideWatch) -or
+        $scopeBefore.watch_round.watch_sha256 -cne $beforeWatchHash -or
+        $scopeAfter.watch_round.watch_sha256 -cne $afterWatchHash -or
+        $scopeBefore.watch_round.round -ne 1 -or $scopeAfter.watch_round.round -ne 1 -or
+        ([DateTimeOffset]::Parse($scopeBefore.watch_round.completed_at)).ToUnixTimeSeconds() -ne $beforeSecond -or
+        ([DateTimeOffset]::Parse($scopeAfter.watch_round.completed_at)).ToUnixTimeSeconds() -ne $completeSecond) {
+        throw 'A journal captured from paired watch evidence lost the provenance of one of its sources'
+    }
     if (((Control @('list')).sessions | Where-Object active).id -ne $witnessPane) {
         throw 'Finding services and comparing journals on a background pane moved focus'
     }
@@ -1871,6 +1892,38 @@ try {
             !$offline.Contains('same watch After warning')) {
             throw "The portable same-watch comparison did not preserve both round labels and messages: $archive"
         }
+        $metadata = ($offline | ConvertFrom-Json).metadata
+        if ($metadata.before.watch_round.watch_name -cne 'moved-watch.json' -or
+            $metadata.after.watch_round.watch_name -cne 'moved-watch.json' -or
+            $metadata.before.watch_round.watch_sha256 -cne $beforeWatchHash -or
+            $metadata.after.watch_round.watch_sha256 -cne $beforeWatchHash -or
+            $metadata.before.watch_round.round -ne 1 -or $metadata.after.watch_round.round -ne 2) {
+            throw "The portable comparison lost the original watch fingerprint: $archive"
+        }
+    }
+    $swappedWatchLogs = Join-Path $State 'reversed-same-watch.w11log'
+    $null = & $Cli compare-ssh-logs $sameCli --archive --swap --output-file $swappedWatchLogs
+    if ($LASTEXITCODE -ne 0) { throw 'Could not swap the portable watch logs' }
+    $watchLogFiles = Join-Path $State 'unpacked-watch-journals'
+    $unpacked = & $Cli unpack-ssh-logs $swappedWatchLogs --output-dir $watchLogFiles | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$unpacked.ok) { throw 'Could not unpack the swapped watch logs' }
+    $reopened = & $Cli compare-ssh-logs $unpacked.result.before.path $unpacked.result.after.path --category all |
+        ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $reopened.metadata.before.watch_round.round -ne 2 -or
+        $reopened.metadata.after.watch_round.round -ne 1 -or
+        $reopened.metadata.before.watch_round.watch_sha256 -cne $beforeWatchHash -or
+        $reopened.metadata.after.watch_round.watch_sha256 -cne $beforeWatchHash) {
+        throw 'Watch provenance must travel with each swapped and unpacked snapshot'
+    }
+    $null = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)", '--kind', 'health-log-comparison',
+        '--file', $sameGui)
+    $null = Wait-Until 'the offline comparison shows each source watch and completion' {
+        $labels = @(Get-NativeTextLabels)
+        @($labels -like "Watch moved-watch.json $dot Round 1 $dot Completed *").Count -eq 1 -and
+            @($labels -like "Watch moved-watch.json $dot Round 2 $dot Completed *").Count -eq 1
+    }
+    if (@(Get-Content -LiteralPath $journalTrace).Count -ne 4) {
+        throw 'Reopening the watch comparison should not start new journal queries'
     }
 
     $null = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)", '--kind', 'group-health-watch',
