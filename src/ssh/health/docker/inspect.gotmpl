@@ -7,6 +7,7 @@
   "exit_code":{{json (index .State "ExitCode")}},
   "oom_killed":{{json (index .State "OOMKilled")}},
   "health":{{with index .State "Health"}}{{json (index . "Status")}}{{else}}null{{end}},
+  "healthcheck_configured":{{with index .Config "Healthcheck"}}{{with index . "Test"}}{{ne (index . 0) "NONE"}}{{else}}false{{end}}{{else}}false{{end}},
   "restarts":{{json (index . "RestartCount")}},
   "created":{{json (index . "Created")}},
   "started":{{json (index .State "StartedAt")}},

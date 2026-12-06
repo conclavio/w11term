@@ -47,6 +47,23 @@ function Get-DockerDetails([string]$Section) {
     if ($element) { $element.Current.Name }
 }
 
+function Get-DockerHealthOutput {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $id = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'docker-health-check-output')
+    $element = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
+    Read-NativeDocumentText $element
+}
+
+function Get-SelectedHealthRun {
+    $selector = Find-Element 'Health check run' ([System.Windows.Automation.ControlType]::ComboBox)
+    if ($selector) {
+        $selection = $selector.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern)
+        $items = @($selection.Current.GetSelection())
+        if ($items.Count) { $items[0].Current.Name }
+    }
+}
+
 function Has-BothStreams {
     $text = Get-ContainerLog
     if (!$text) { return $false }
@@ -103,6 +120,51 @@ try {
             $networks -and $networks.Contains("bridge${dot}172.17.0.2")
     }
     Assert-LiveShell 'shell-during-docker-inspection/'
+    $healthTrace = Join-Path $fixture 'docker-health-trace'
+    if ([IO.File]::ReadAllText($healthTrace)) { throw 'Ordinary Docker details read probe output' }
+    Click-Docker 'Health checks'
+    $null = Wait-Until 'the separate health check snapshot is waiting for Docker' {
+        (Find-Element "Reading Docker health checks$([char]0x2026)") -and [IO.File]::ReadAllText($healthTrace)
+    }
+    Assert-LiveShell 'shell-during-docker-health-checks/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-health-release'), '')
+    $olderRun = "$created${dot}Exit 0"
+    $failedRun = "$started${dot}Exit 1"
+    $null = Wait-Until 'the newest check shows its local timestamp, exit code, duration and output' {
+        $output = Get-DockerHealthOutput
+        (Find-Element "Health${dot}unhealthy") -and
+            (Find-Element "Consecutive failures${dot}3") -and
+            (Get-SelectedHealthRun) -ceq $failedRun -and
+            (Find-Element "Duration${dot}120 ms") -and
+            $output -and $output.Contains("Probe failed $([char]0x96ea)") -and
+            $output.Contains('  detail: escaped\u{1b} control') -and
+            $output -match '[\r\n\v\u2028]' -and !$output.Contains([string][char]27)
+    }
+    Select-NativeComboItem 'Health check run' $olderRun -Close
+    $null = Wait-Until 'a previous health check can be read without a new SSH request' {
+        (Get-SelectedHealthRun) -ceq $olderRun -and (Get-DockerHealthOutput) -like '*earlier probe passed*'
+    }
+    if ([IO.File]::ReadAllLines($healthTrace).Count -ne 1) { throw 'Selecting a cached run contacted Docker' }
+
+    $healthMode = Join-Path $fixture 'docker-health-mode'
+    [IO.File]::WriteAllText($healthMode, 'replaced')
+    Click-Docker 'Refresh health checks'
+    $null = Wait-Until 'a different container ID cannot replace the selected check' {
+        (Find-Element "Previous result${dot}Docker no longer reports the selected container ID") -and
+            (Get-SelectedHealthRun) -ceq $olderRun -and (Get-DockerHealthOutput) -like '*earlier probe passed*'
+    }
+    [IO.File]::WriteAllText($healthMode, 'newer')
+    Click-Docker 'Refresh health checks'
+    $null = Wait-Until 'a good refresh keeps the chosen older check while updating the status' {
+        (Find-Element "Health${dot}healthy") -and (Find-Element "Consecutive failures${dot}0") -and
+            (Get-SelectedHealthRun) -ceq $olderRun -and (Get-DockerHealthOutput) -like '*earlier probe passed*'
+    }
+    [IO.File]::WriteAllText($healthMode, 'empty')
+    Click-Docker 'Refresh health checks'
+    $null = Wait-Until 'a configured health check can have no completed runs yet' {
+        (Find-Element 'Docker has not reported any completed health checks.') -and !(Get-DockerHealthOutput)
+    }
+    Click-Docker 'Back to container details'
     $inspectMode = Join-Path $fixture 'docker-inspect-mode'
     [IO.File]::WriteAllText($inspectMode, 'replaced')
     Click-Docker 'Refresh container details'
@@ -232,7 +294,8 @@ try {
     if (Find-Element 'Container logs') { throw 'The old container log survived switching to PowerShell' }
     Click-Docker 'Close SSH Health'
 } catch {
-    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
+    $labels = (Get-NativeTextLabels) -join ' | '
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Labels: $labels"
 } finally {
     Close-FixtureApp $app
 }

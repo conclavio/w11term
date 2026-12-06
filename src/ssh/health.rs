@@ -23,8 +23,8 @@ pub use block_io::{
 pub use change::{ChangeOutcome, ControlAction, ControlAction as ServiceAction};
 pub use disk::{RemotePath, Usage as DiskUsage};
 pub use docker::{
-    CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerId, ContainerRestartChange,
-    ContainerRestartPolicy, ContainerUsage,
+    CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerHealthCheck, ContainerHealthChecks,
+    ContainerId, ContainerRestartChange, ContainerRestartPolicy, ContainerUsage,
 };
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};
 pub use journal_boots::{JournalBoot, JournalBootId};

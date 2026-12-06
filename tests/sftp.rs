@@ -1238,6 +1238,62 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("docker-health-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("LC_ALL=C docker container inspect --format ")
+            && command.contains("\"failing_streak\"")
+        {
+            let selected = fs::read_to_string(self.root.join("docker-id"))?;
+            if !command.ends_with(&format!(" -- {selected}"))
+                || command.contains("Env")
+                || !command.contains(r#"index . "Output""#)
+            {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-health-trace"))?,
+                "{c} {selected}"
+            )?;
+            let source = if mode == "newer" {
+                "docker-health-newer"
+            } else {
+                "docker-health"
+            };
+            let mut result: serde_json::Value =
+                serde_json::from_slice(&fs::read(self.root.join(source))?)?;
+            if mode == "replaced" {
+                result["id"] = format!("{}2", "a".repeat(63)).into();
+                result["state"]["status"] = "wrong container".into();
+            } else if mode == "empty" {
+                result["state"] = serde_json::Value::Null;
+            }
+            s.channel_success(c)?;
+            let result = serde_json::to_vec(&result)?;
+            let release = self.root.join("docker-health-release");
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(10), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, result).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(mode) = fs::read_to_string(self.root.join("docker-inspect-mode"))
             && let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("LC_ALL=C docker container inspect --format ")

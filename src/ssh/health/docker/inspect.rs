@@ -1,4 +1,4 @@
-use super::{ContainerId, ContainerRestartPolicy, DEADLINE, Target, triage};
+use super::{ContainerId, ContainerRestartPolicy, DEADLINE, Target, inspect_command};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -18,6 +18,8 @@ pub struct ContainerDetails {
     pub exit_code: Option<i64>,
     pub oom_killed: Option<bool>,
     pub health: Option<String>,
+    #[serde(default)]
+    pub healthcheck_configured: bool,
     pub restarts: Option<u64>,
     pub created: Option<String>,
     pub started: Option<String>,
@@ -101,22 +103,13 @@ impl Target {
     ) -> Result<ContainerDetails> {
         let bytes = self.read_blocking(
             "SSH Docker container details",
-            command(&id),
+            inspect_command(&id, FORMAT),
             DEADLINE,
             MAX_OUTPUT,
             cancel,
         )?;
         parse(&id, &bytes)
     }
-}
-
-fn command(id: &ContainerId) -> String {
-    let format: String = FORMAT.lines().map(str::trim).collect();
-    format!(
-        "LC_ALL=C docker container inspect --format {} -- {}",
-        triage::quote(&format),
-        id.full()
-    )
 }
 
 fn parse(id: &ContainerId, bytes: &[u8]) -> Result<ContainerDetails> {
@@ -137,11 +130,11 @@ mod tests {
     #[test]
     fn selects_display_fields_for_one_full_id() -> Result<()> {
         let id = ContainerId::parse("a".repeat(64))?;
-        let command = command(&id);
+        let command = inspect_command(&id, FORMAT);
         assert!(!command.contains('\n'));
         assert!(command.starts_with("LC_ALL=C docker container inspect --format "));
         assert!(command.ends_with(&format!(" -- {}", id.full())));
-        for field in ["Env", "Labels", "Health.Log", "DriverOpts"] {
+        for field in ["Env", "Labels", "\"Log\"", "\"Output\"", "DriverOpts"] {
             assert!(!command.contains(field));
         }
         Ok(())

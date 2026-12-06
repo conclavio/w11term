@@ -8485,13 +8485,15 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     .unwrap();
     fs::write(root.join("docker-mode"), "hold").unwrap();
     fs::write(root.join("docker-inspect-mode"), "ok").unwrap();
+    fs::write(root.join("docker-health-mode"), "hold").unwrap();
+    fs::write(root.join("docker-health-trace"), []).unwrap();
     fs::write(root.join("docker-usage-mode"), "ok").unwrap();
     fs::write(root.join("health-trace"), []).unwrap();
     fs::write(
         root.join("docker-inspect"),
         json!({
             "id": selected, "name": "/web", "status": "restarting", "image": "nginx:latest",
-            "image_id": "sha256:fixture-image", "health": "unhealthy", "restarts": 3,
+            "image_id": "sha256:fixture-image", "health": "unhealthy", "healthcheck_configured": true, "restarts": 3,
             "exit_code": 137, "oom_killed": true, "restart_policy": "on-failure",
             "created": "2026-01-01T00:05:00Z", "started": "2026-07-01T00:05:00Z",
             "finished": "0001-01-01T00:00:00Z",
@@ -8502,6 +8504,23 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         }).to_string(),
     )
     .unwrap();
+    let mut health = json!({
+        "id": selected, "configured": true,
+        "state": { "status": "unhealthy", "failing_streak": 3, "runs": [
+            {"started": "2026-01-01T00:04:59.900Z", "finished": "2026-01-01T00:05:00Z",
+             "exit_code": 0, "output": "earlier probe passed\n"},
+            {"started": "2026-07-01T00:04:59.880Z", "finished": "2026-07-01T00:05:00Z",
+             "exit_code": 1, "output": "Probe failed 雪\n  detail: escaped\u{1b} control\n"},
+        ]},
+    });
+    fs::write(root.join("docker-health"), health.to_string()).unwrap();
+    health["state"]["status"] = "healthy".into();
+    health["state"]["failing_streak"] = 0.into();
+    health["state"]["runs"].as_array_mut().unwrap().push(json!({
+        "started": "2026-07-01T00:05:01.950Z", "finished": "2026-07-01T00:05:02Z",
+        "exit_code": 0, "output": "latest probe recovered\n",
+    }));
+    fs::write(root.join("docker-health-newer"), health.to_string()).unwrap();
     fs::write(root.join("docker-trace"), []).unwrap();
     fs::write(root.join("pty-trace"), []).unwrap();
     fs::write(root.join("live-log-trace"), []).unwrap();
@@ -8517,6 +8536,13 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
     let shell = pty.lines().next().unwrap();
     assert_eq!(pty.lines().count(), 1);
+    let health_trace = fs::read_to_string(root.join("docker-health-trace")).unwrap();
+    assert_eq!(health_trace.lines().count(), 4);
+    for entry in health_trace.lines() {
+        let (channel, id) = entry.split_once(' ').unwrap();
+        assert_ne!(channel, shell);
+        assert_eq!(id, selected);
+    }
     assert!(
         trace
             .lines()

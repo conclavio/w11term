@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import tarfile
 import tempfile
+import time
 import uuid
 
 
@@ -17,7 +18,13 @@ def fixture_image(directory):
     binary = Path(directory) / "fixture"
     subprocess.run(
         ["cc", "-static", "-x", "c", "-", "-o", str(binary)],
-        input=b"#include <unistd.h>\nint main(void) { for (;;) pause(); }\n",
+        input=(
+            b"#include <stdio.h>\n#include <unistd.h>\n"
+            b"int main(int argc, char **argv) {\n"
+            b"  if (argc > 1) { puts(\"probe stdout\"); fputs(\"probe stderr\\n\", stderr); return 1; }\n"
+            b"  for (;;) pause();\n"
+            b"}\n"
+        ),
         check=True,
         timeout=20,
     )
@@ -77,15 +84,63 @@ def check_restart_policy(container, tag, projection):
         docker("container", "rm", "--force", disposable)
 
 
+def check_health_checks(contents, tag, projection, health_projection):
+    probe_argument = "w11term-probe-command-argument"
+    docker(
+        "image", "import", "--change",
+        f'HEALTHCHECK --interval=1s --timeout=1s --retries=1 CMD ["/fixture","{probe_argument}"]',
+        "-", tag, data=contents,
+    )
+    try:
+        container = docker("container", "create", tag, "/fixture")
+        disabled = None
+        try:
+            details = json.loads(docker("container", "inspect", "--format", projection, "--", container))
+            assert details["healthcheck_configured"] is True, details
+            checks = json.loads(docker("container", "inspect", "--format", health_projection, "--", container))
+            assert checks["id"] == container and checks["configured"] is True, checks
+            assert checks["state"] is None or not checks["state"]["runs"], checks
+            disabled = docker("container", "create", "--no-healthcheck", tag, "/fixture")
+            checks = json.loads(docker("container", "inspect", "--format", health_projection, "--", disabled))
+            assert checks["id"] == disabled and checks["configured"] is False and checks["state"] is None, checks
+
+            docker("container", "start", container)
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                output = docker("container", "inspect", "--format", health_projection, "--", container)
+                checks = json.loads(output)
+                state = checks["state"]
+                if state and state["runs"]:
+                    break
+                time.sleep(0.1)
+            else:
+                raise AssertionError(f"Docker did not report a completed health check: {checks}")
+            assert checks["id"] == container and checks["configured"] is True, checks
+            assert state["status"] == "unhealthy" and state["failing_streak"] >= 1, state
+            run = state["runs"][-1]
+            assert run["started"] and run["finished"] and run["exit_code"] == 1, run
+            assert "probe stdout" in run["output"] and "probe stderr" in run["output"], run
+            assert probe_argument not in output, output
+            ordinary = docker("container", "inspect", "--format", projection, "--", container)
+            assert "probe stdout" not in ordinary and "probe stderr" not in ordinary, ordinary
+            assert probe_argument not in ordinary, ordinary
+        finally:
+            docker("container", "rm", "--force", container, *([disabled] if disabled else []))
+    finally:
+        docker("image", "rm", tag)
+
+
 def main():
     template = (
         Path(__file__).resolve().parents[1] / "src/ssh/health/docker/inspect.gotmpl"
     )
     projection = "".join(line.strip() for line in template.read_text().splitlines())
+    health_projection = "".join(line.strip() for line in template.with_name("health.gotmpl").read_text().splitlines())
     tag = f"w11term-inspect-test:{uuid.uuid4().hex}"
     secret = "w11term-unrequested-environment-value"
     with tempfile.TemporaryDirectory(prefix="w11term Docker mount ") as directory:
-        docker("image", "import", "-", tag, data=fixture_image(directory))
+        contents = fixture_image(directory)
+        docker("image", "import", "-", tag, data=contents)
         try:
             container = docker(
                 "container", "create", "--memory=64m", "--cpus=1.5",
@@ -101,6 +156,7 @@ def main():
                 assert details["image"] == tag, details
                 assert details["status"] == "created", details
                 assert details["health"] is None, details
+                assert details["healthcheck_configured"] is False, details
                 assert details["memory"] == 64 * 1024 * 1024, details
                 assert details["nanocpus"] == 1_500_000_000, details
                 assert details["restart_policy"] == "on-failure", details
@@ -119,6 +175,7 @@ def main():
                 docker("container", "rm", "--force", container)
         finally:
             docker("image", "rm", tag)
+        check_health_checks(contents, tag + "-health", projection, health_projection)
 
 
 if __name__ == "__main__":

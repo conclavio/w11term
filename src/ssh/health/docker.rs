@@ -4,9 +4,11 @@ use serde::Deserialize;
 use std::{collections::HashSet, time::Duration};
 use tokio::sync::oneshot;
 
+mod health;
 mod inspect;
 mod restart;
 mod usage;
+pub use health::{ContainerHealthCheck, ContainerHealthChecks};
 pub use inspect::ContainerDetails;
 pub use restart::{ContainerRestartChange, ContainerRestartPolicy};
 pub use usage::ContainerUsage;
@@ -16,6 +18,15 @@ const MAX_CONTAINERS: usize = 4096;
 pub const CONTAINER_LOG_LINES: usize = 200;
 
 const FORMAT: &str = r#"{"ID":{{json .ID}},"Names":{{json .Names}},"Image":{{json .Image}},"State":{{json .State}},"Status":{{json .Status}},"Ports":{{json .Ports}}}"#;
+
+fn inspect_command(id: &ContainerId, format: &str) -> String {
+    let format: String = format.lines().map(str::trim).collect();
+    format!(
+        "LC_ALL=C docker container inspect --format {} -- {}",
+        triage::quote(&format),
+        id.full()
+    )
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct ContainerId(String);
