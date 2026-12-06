@@ -48,6 +48,13 @@ impl Snapshot {
         }
     }
 
+    pub(super) fn from_compose(output: &str, shortened: bool) -> Self {
+        Self {
+            shortened,
+            ..Self::new(output)
+        }
+    }
+
     pub(super) fn from_file(
         file: std::fs::File,
         cancel: &mut oneshot::Receiver<()>,
@@ -289,6 +296,7 @@ pub(super) struct Document {
     timestamps: TimestampFormat,
     follow: Option<Follow>,
     follow_status: Option<String>,
+    follow_sources: Option<Arc<[LogFollowState]>>,
     scroll_to_end: bool,
     end: ElementRef<Grid>,
 }
@@ -321,6 +329,7 @@ impl Document {
             timestamps: TimestampFormat::default(),
             follow: None,
             follow_status: None,
+            follow_sources: None,
             scroll_to_end: false,
             end: ElementRef::new(),
         }
@@ -353,6 +362,7 @@ impl Document {
         self.copy_status = None;
         self.page_view.take();
         self.follow_status = Some("Starting live follow…".into());
+        self.follow_sources = None;
         let sender = ctx.sender();
         let timer = crate::ui_timer::RetryTimer::with_next_delay(FOLLOW_POLL_MS, move || {
             sender.send(Message::Health(crate::app::health::Action::Poll));
@@ -381,6 +391,7 @@ impl Document {
         let Some(update) = self.follow.as_mut().and_then(|follow| follow.stream.poll()) else {
             return;
         };
+        self.follow_sources = update.sources;
         if let Some(snapshot) = update.snapshot
             && !matches!(&self.snapshot.lines, Lines::InMemory(lines) if Arc::ptr_eq(lines, &snapshot.lines))
         {
@@ -406,6 +417,10 @@ impl Document {
                 triage::display_output(&error)
             }
         });
+    }
+
+    pub(super) fn follow_sources(&self) -> Option<(&[LogFollowState], bool)> {
+        Some((self.follow_sources.as_deref()?, self.follow.is_some()))
     }
 
     fn invalidate_search(&mut self) {

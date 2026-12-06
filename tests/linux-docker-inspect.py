@@ -144,6 +144,72 @@ def check_attached_network(container, peer):
         assert "private-fixture" not in output
 
 
+def check_volume_consumers(tag):
+    templates = Path(__file__).resolve().parents[1] / "src/ssh/health/docker"
+    def projection(name):
+        return "".join(line.strip() for line in (templates / name).read_text().splitlines())
+
+    name = f"w11term-data-{uuid.uuid4().hex}"
+    with ExitStack() as cleanup:
+        volume = docker("volume", "create", "--label=private-fixture=hidden", name)
+        cleanup.callback(docker, "volume", "rm", volume)
+        ids = []
+        for attributes in ("", ",readonly"):
+            container = docker("container", "create", "--mount",
+                               f"type=volume,source={volume},target=/data{attributes}", tag, "/fixture")
+            cleanup.callback(docker, "container", "rm", "--force", container)
+            ids.append(container)
+        running, stopped = ids
+        docker("container", "start", running, stopped)
+        docker("container", "stop", "--timeout=0", stopped)
+        output = docker("volume", "inspect", "--format", projection("volume.gotmpl"), "--", volume)
+        details = json.loads(output)
+        assert details["name"] == name and details["driver"] == "local" and details["scope"] == "local", details
+        assert details["mountpoint"].startswith("/") and details["created"], details
+        assert "private-fixture" not in output
+        inventory = docker("container", "ls", "--all", "--no-trunc",
+                           "--filter", f"volume={volume}", "--format", projection("list.gotmpl"))
+        rows = [json.loads(line) for line in inventory.splitlines()]
+        assert {row["ID"]: row["State"] for row in rows} == {running: "running", stopped: "exited"}, rows
+        consumer = json.loads(docker("container", "inspect", "--format", projection("inspect.gotmpl"), "--", stopped))
+        assert consumer["mounts"] == [{
+            "kind": "volume", "name": name, "driver": "local", "source": details["mountpoint"],
+            "destination": "/data", "read_write": False,
+        }], consumer
+
+
+def check_image_consumers(tag, container):
+    templates = Path(__file__).resolve().parents[1] / "src/ssh/health/docker"
+
+    def projection(name):
+        return "".join(line.strip() for line in (templates / name).read_text().splitlines())
+
+    identity = '{"id":{{json .Id}},"image":{{json (index . "Image")}}}'
+    pinned = json.loads(docker("container", "inspect", "--format", identity, "--", container))["image"]
+    output = docker("image", "inspect", "--format", projection("image.gotmpl"), "--", pinned)
+    image = json.loads(output)
+    assert image["id"] == pinned and tag in image["tags"], image
+    assert image["os"] == "linux" and image["architecture"], image
+    assert image["size"] > 0 and image["created"] and len(image["layers"]) == 1, image
+    assert image["layers"][0].startswith("sha256:"), image
+    assert set(image) == {"id", "tags", "digests", "os", "architecture", "variant", "size", "created", "layers"}
+    peer = docker("container", "create", pinned, "/fixture")
+    try:
+        docker("container", "start", peer)
+        docker("container", "stop", "--timeout=0", peer)
+        output = docker("container", "ls", "--all", "--no-trunc",
+                        "--filter", f"ancestor={pinned}", "--format", projection("list.gotmpl"))
+        rows = [json.loads(line) for line in output.splitlines()]
+        assert {row["ID"]: row["State"] for row in rows} == {container: "created", peer: "exited"}, rows
+        output = docker("container", "inspect", "--format", identity, "--", container, peer)
+        assert {row["id"]: row["image"] for row in map(json.loads, output.splitlines())} == {
+            container: pinned,
+            peer: pinned,
+        }, output
+    finally:
+        docker("container", "rm", "--force", peer)
+
+
 def check_compose_inventory(directory, tag, standalone):
     template = Path(__file__).resolve().parents[1] / "src/ssh/health/docker/list.gotmpl"
     projection = "".join(line.strip() for line in template.read_text().splitlines())
@@ -154,7 +220,7 @@ def check_compose_inventory(directory, tag, standalone):
                 "image": tag, "command": ["/fixture"],
                 "labels": {"private-fixture": "w11term-unrequested-compose-label"},
             },
-            "worker": {"image": tag, "command": ["/fixture"]},
+            "worker": {"image": tag, "command": ["/fixture", "emit"]},
         },
     }), encoding="utf-8")
     project = f"w11term-compose-{uuid.uuid4().hex}"
@@ -172,6 +238,16 @@ def check_compose_inventory(directory, tag, standalone):
         separate = next(row for row in rows if row["ID"] == standalone)
         assert not separate["ComposeProject"] and not separate["ComposeService"], separate
         assert "w11term-unrequested-compose-label" not in output
+        worker = next(row["ID"] for row in members if row["ComposeService"] == "worker")
+        docker(*compose, "start", "worker")
+        assert docker("container", "wait", worker) == "1"
+        logs = subprocess.run(
+            ["docker", "container", "logs", "--timestamps", "--tail=100", "--follow", "--", worker],
+            capture_output=True, text=True, check=True, timeout=30,
+        )
+        for stream, expected in ((logs.stdout, "probe stdout"), (logs.stderr, "probe stderr")):
+            timestamp, message = stream.strip().split(" ", 1)
+            assert "T" in timestamp and timestamp.endswith("Z") and message == expected, stream
     finally:
         docker(*compose, "down", "--timeout", "0")
 
@@ -292,17 +368,19 @@ def main():
                 assert details["restart_max_retries"] == 0 and details["auto_remove"] is False, details
                 assert details["logging_driver"] == "json-file", details
                 assert details["mounts"] == [{
-                    "kind": "bind", "source": directory,
+                    "kind": "bind", "name": None, "driver": None, "source": directory,
                     "destination": "/fixture-mount", "read_write": False,
                 }], details
                 assert isinstance(details["networks"], list), details
                 assert details["ports"] is None or isinstance(details["ports"], dict), details
                 assert secret not in output and "W11TERM_INSPECT_SECRET" not in output
+                check_image_consumers(tag, container)
                 check_compose_inventory(directory, tag, container)
                 check_usage(container)
                 check_restart_policy(container, tag, projection)
                 check_container_events(container, tag, event_projection)
                 check_container_processes(container, tag, private_argument)
+                check_volume_consumers(tag)
             finally:
                 docker("container", "rm", "--force", container)
         finally:

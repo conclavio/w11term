@@ -1403,6 +1403,263 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("docker-compose-logs-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command
+                .starts_with("actual=$(LC_ALL=C docker container inspect --format '{{.Id}}' -- ")
+            && let Some((guard, logs)) =
+                command.rsplit_once("exec env LC_ALL=C docker container logs --timestamps ")
+        {
+            let selected = fs::read_to_string(self.root.join("docker-id"))?;
+            let sibling = fs::read_to_string(self.root.join("docker-peer-id"))?;
+            let source = [selected.as_str(), sibling.as_str()]
+                .into_iter()
+                .find(|id| {
+                    guard.starts_with(&format!(
+                        "actual=$(LC_ALL=C docker container inspect --format '{{{{.Id}}}}' -- {id})"
+                    )) && guard.contains(&format!("if [ \"$actual\" != '{id}' ]"))
+                });
+            let Some(id) = source else {
+                s.channel_failure(c)?;
+                return Ok(());
+            };
+            let recent = logs == format!("--tail=100 -- {id}");
+            if logs == format!("--tail=100 --follow -- {id}") {
+                trace_live_log(&self.root, &format!("project-follow {c} {id}"))?;
+                s.channel_success(c)?;
+                let mode = fs::read_to_string(self.root.join("docker-compose-follow-mode"))?;
+                if mode == "partial" && id == sibling {
+                    s.extended_data(c, 1, b"project live access denied\n".to_vec())?;
+                    s.exit_status_request(c, 1)?;
+                    s.eof(c)?;
+                    s.close(c)?;
+                    return Ok(());
+                }
+                if id == selected {
+                    s.data(
+                        c,
+                        b"2026-07-01T00:04:00.000000001Z follow gateway\n".to_vec(),
+                    )?;
+                } else {
+                    s.extended_data(
+                        c,
+                        1,
+                        b"2026-07-01T00:04:00.000000002Z follow worker stderr\n".to_vec(),
+                    )?;
+                }
+                let root = self.root.clone();
+                let updates = root.join("docker-compose-follow-output");
+                let mut sent = fs::metadata(&updates)?.len() as usize;
+                let handle = s.handle();
+                if id == selected {
+                    tokio::spawn(async move {
+                        let closed = format!("close {c}");
+                        let _ = tokio::time::timeout(Duration::from_secs(30), async {
+                            loop {
+                                if fs::read_to_string(root.join("live-log-trace"))
+                                    .is_ok_and(|trace| trace.lines().any(|line| line == closed))
+                                {
+                                    break;
+                                }
+                                if let Ok(bytes) = fs::read(&updates)
+                                    && let Some(extra) =
+                                        bytes.get(sent..).filter(|extra| !extra.is_empty())
+                                {
+                                    if handle.data(c, extra.to_vec()).await.is_err() {
+                                        break;
+                                    }
+                                    sent = bytes.len();
+                                }
+                                tokio::time::sleep(Duration::from_millis(25)).await;
+                            }
+                        })
+                        .await;
+                    });
+                }
+                return Ok(());
+            }
+            let ranged = logs
+                == format!(
+                    "--since=2026-07-01T00:01:00Z --until=2026-07-01T00:02:59.999999999Z -- {id}"
+                );
+            if !recent && !ranged {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-compose-logs-trace"))?,
+                "{c} {id} {}",
+                if recent { "recent" } else { "ranged" }
+            )?;
+            s.channel_success(c)?;
+            if mode == "denied" || (mode == "partial" && id == sibling) {
+                s.extended_data(c, 1, b"project log access denied\n".to_vec())?;
+                s.exit_status_request(c, 1)?;
+                s.eof(c)?;
+                s.close(c)?;
+                return Ok(());
+            }
+            let gateway = id == selected;
+            let release = self.root.join("docker-compose-logs-release");
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(7), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                if gateway {
+                    let _ = handle
+                        .data(
+                            c,
+                            b"2026-07-01T00:02:00.000000001Z gateway begin\n".to_vec(),
+                        )
+                        .await;
+                    let _ = handle
+                        .extended_data(
+                            c,
+                            1,
+                            b"2026-07-01T00:02:00.000000003Z gateway error\n".to_vec(),
+                        )
+                        .await;
+                } else {
+                    let _ = handle
+                        .data(c, b"2026-07-01T00:02:00.000000002Z worker saved\n".to_vec())
+                        .await;
+                }
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(id) = fs::read_to_string(self.root.join("docker-image-id"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && let Some((name, arguments)) = if command
+                .starts_with("LC_ALL=C docker image inspect --format ")
+                && command.ends_with(&format!(" -- {id}"))
+            {
+                Some(("docker-image", id.clone()))
+            } else if command.starts_with(&format!(
+                "LC_ALL=C docker container ls --all --no-trunc --filter 'ancestor={id}' --format "
+            )) {
+                Some(("docker-image-candidates", id.clone()))
+            } else if let Some((projection, ids)) = command.split_once(" -- ")
+                && projection
+                    == r#"LC_ALL=C docker container inspect --format '{"id":{{json .Id}},"image":{{json (index . "Image")}}}'"#
+            {
+                Some(("docker-image-identities", ids.to_owned()))
+            } else {
+                None
+            }
+        {
+            if [".Config", ".Env", ".Labels", ".GraphDriver"]
+                .iter()
+                .any(|key| command.contains(key))
+            {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-image-trace"))?,
+                "{c} {name} {arguments}"
+            )?;
+            let mode = fs::read_to_string(self.root.join("docker-image-mode"))?;
+            let mut bytes = fs::read(self.root.join(name))?;
+            if name == "docker-image" && mode == "replaced" {
+                let mut image: serde_json::Value = serde_json::from_slice(&bytes)?;
+                image["id"] = format!("sha256:{}", "f".repeat(64)).into();
+                image["tags"] = serde_json::json!(["other:latest"]);
+                bytes = serde_json::to_vec(&image)?;
+            }
+            let release = self.root.join("docker-image-release");
+            s.channel_success(c)?;
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if name == "docker-image"
+                    && mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(10), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, bytes).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("docker-volume-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("LC_ALL=C docker volume inspect --format ")
+            && let Some((inspect, consumers)) = command.split_once('\n')
+        {
+            if !inspect.ends_with(" -- edge_data || exit $?")
+                || !consumers.starts_with("exec env LC_ALL=C docker container ls --all --no-trunc --filter 'volume=edge_data' --format ")
+                || command.contains(".Labels") || command.contains("\"Options\"")
+            {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-volume-trace"))?,
+                "{c} edge_data"
+            )?;
+            let mut header: serde_json::Value =
+                serde_json::from_slice(&fs::read(self.root.join("docker-volume"))?)?;
+            if mode == "replaced" {
+                header["created"] = "2026-01-02T00:05:00Z".into();
+            }
+            let entries = fs::read_to_string(self.root.join("docker-volume-containers"))?;
+            let rows = if mode == "detached" {
+                entries.lines().next_back().unwrap_or("")
+            } else {
+                &entries
+            };
+            let bytes = format!("{header}\n{rows}\n").into_bytes();
+            let release = self.root.join("docker-volume-release");
+            s.channel_success(c)?;
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(10), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, bytes).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(mode) = fs::read_to_string(self.root.join("docker-network-mode"))
             && let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("LC_ALL=C docker network inspect --format ")

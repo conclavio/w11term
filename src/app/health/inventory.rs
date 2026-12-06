@@ -1,24 +1,29 @@
 use super::*;
 use std::num::NonZeroU32;
 use w11term::ssh::health::{
-    CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerEvent, ContainerEventsWindow,
+    COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, CONTAINER_LOG_LINES, ComposeLogFailure,
+    ComposeLogSource, Container, ContainerDetails, ContainerEvent, ContainerEventsWindow,
     ContainerHealthCheck, ContainerHealthChecks, ContainerId, ContainerProcess, ContainerProcesses,
-    ContainerRestartChange, ContainerRestartPolicy, ContainerUsage, DockerNetworkDetails,
-    DockerNetworkId, HostJournal, InvocationId, JOURNAL_LINES, Journal, JournalBoot, JournalBootId,
-    JournalFilter, JournalServices, JournalSeverity, LogFollow, LogRange, ProcessDetails, Service,
-    ServiceDependency, ServiceDetails, ServiceEnablement, ServiceMainProcess, ServiceRunList,
-    ServiceUnit, SystemdTimer, SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget,
-    TimerUnit,
+    ContainerRestartChange, ContainerRestartPolicy, ContainerUsage, DockerImageConsumers,
+    DockerImageDetails, DockerImageId, DockerNetworkDetails, DockerNetworkId, DockerVolumeDetails,
+    DockerVolumeName, DockerVolumeTarget, HostJournal, InvocationId, JOURNAL_LINES, Journal,
+    JournalBoot, JournalBootId, JournalFilter, JournalServices, JournalSeverity, LogFollow,
+    LogFollowState, LogRange, ProcessDetails, Service, ServiceDependency, ServiceDetails,
+    ServiceEnablement, ServiceMainProcess, ServiceRunList, ServiceUnit, SystemdTimer,
+    SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget, TimerUnit,
 };
 
 mod boots;
 mod compose_projects;
+mod container_consumers;
 mod container_details;
 mod container_events;
 mod container_health;
+mod container_image;
 mod container_network;
 mod container_processes;
 mod container_restart;
+mod container_volume;
 mod history;
 mod inspection;
 mod log;
@@ -89,6 +94,14 @@ const INVOCATION_LOG_LABELS: LogLabels = LogLabels {
     loading: "Reading invocation journal…",
     empty: "No journal entries for this service invocation",
     lines: JOURNAL_LINES,
+};
+
+const COMPOSE_LOG_LABELS: LogLabels = LogLabels {
+    name: "Compose project logs",
+    refresh: "Refresh Compose logs",
+    loading: "Reading Compose project logs…",
+    empty: "No logs reported by the selected project containers",
+    lines: COMPOSE_LOG_LINES,
 };
 
 impl Kind {
@@ -170,6 +183,7 @@ enum LogSource {
     Target(InventoryTarget, JournalFilter),
     Timer(TimerUnit, JournalFilter),
     Invocation(ServiceUnit, InvocationId, JournalFilter),
+    Compose(Arc<[ComposeLogSource]>),
 }
 
 impl LogSource {
@@ -179,7 +193,7 @@ impl LogSource {
             | Self::Target(InventoryTarget::Service(_), filter)
             | Self::Timer(_, filter)
             | Self::Invocation(_, _, filter) => Some(filter),
-            Self::Target(InventoryTarget::Container(_), _) => None,
+            Self::Target(InventoryTarget::Container(_), _) | Self::Compose(_) => None,
         }
     }
 
@@ -196,6 +210,7 @@ impl LogSource {
             Self::Target(InventoryTarget::Container(id), _) => {
                 Ok(target.follow_container_logs(id.clone()))
             }
+            Self::Compose(sources) => target.follow_compose_logs(sources),
         }
     }
 
@@ -204,7 +219,14 @@ impl LogSource {
         target: Target,
         range: Option<LogRange>,
         mut cancel: oneshot::Receiver<()>,
-    ) -> anyhow::Result<log::Snapshot> {
+    ) -> anyhow::Result<(log::Snapshot, Vec<ComposeLogFailure>)> {
+        if let Self::Compose(sources) = self {
+            let batch = target.compose_logs_blocking(&sources, range, cancel)?;
+            return Ok((
+                log::Snapshot::from_compose(&batch.text, batch.shortened),
+                batch.failures,
+            ));
+        }
         if let Some(range) = range {
             let file = match self {
                 Self::Host(scope, filter) => {
@@ -225,8 +247,9 @@ impl LogSource {
                 Self::Target(InventoryTarget::Container(id), _) => {
                     target.container_log_range_blocking(id, range, &mut cancel)
                 }
+                Self::Compose(_) => unreachable!("Compose sources have their own bounded reader"),
             }?;
-            log::Snapshot::from_file(file, &mut cancel)
+            Ok((log::Snapshot::from_file(file, &mut cancel)?, Vec::new()))
         } else {
             let text = match self {
                 Self::Host(scope, filter) => {
@@ -244,8 +267,9 @@ impl LogSource {
                 Self::Target(InventoryTarget::Container(id), _) => {
                     target.container_logs_blocking(id, cancel)
                 }
+                Self::Compose(_) => unreachable!("Compose sources have their own bounded reader"),
             }?;
-            Ok(log::Snapshot::new(&text))
+            Ok((log::Snapshot::new(&text), Vec::new()))
         }
     }
 }
@@ -257,6 +281,7 @@ pub enum Action {
     Filter(String),
     Page(usize),
     ComposeProjects(Arc<()>, compose_projects::Action),
+    OpenComposeLogs(Arc<()>, String),
     Log(Arc<()>, InventoryTarget),
     Inspect(Arc<()>, InventoryTarget),
     OpenUnitFile(Arc<()>, String),
@@ -277,6 +302,10 @@ pub enum Action {
     ContainerProcesses(Arc<()>, container_processes::Edit),
     OpenContainerNetwork(Arc<()>, DockerNetworkId),
     ContainerNetwork(Arc<()>, container_network::Edit),
+    OpenContainerVolume(Arc<()>, DockerVolumeName),
+    OpenContainerImage(Arc<()>, DockerImageId),
+    OpenImageConsumers(Arc<()>),
+    ContainerConsumers(Arc<()>, container_consumers::Edit),
     OpenContainerRestartPolicy(Arc<()>),
     EditContainerRestartPolicy(Arc<()>, container_restart::Edit),
     ServiceListing(Arc<()>, bool),
@@ -303,7 +332,12 @@ pub enum Action {
 pub enum Data {
     List(Vec<Row>),
     JournalServices(JournalServices),
-    Log(log::Snapshot, Option<LogRange>, JournalFilter),
+    Log(
+        log::Snapshot,
+        Option<LogRange>,
+        JournalFilter,
+        Vec<ComposeLogFailure>,
+    ),
     JournalBoots(Vec<JournalBoot>),
     Timers(SystemdTimerList),
     TimerDetails(Box<SystemdTimerDetails>),
@@ -318,6 +352,9 @@ pub enum Data {
     ContainerEvents(Vec<ContainerEvent>),
     ContainerProcesses(Box<ContainerProcesses>),
     ContainerNetwork(Box<DockerNetworkDetails>),
+    ContainerVolume(Box<DockerVolumeDetails>),
+    ContainerImage(Box<DockerImageDetails>),
+    ImageConsumers(Box<DockerImageConsumers>),
 }
 
 pub struct Row {
@@ -373,6 +410,9 @@ enum Request {
     ContainerEvents(ContainerId, ContainerEventsWindow),
     ContainerProcesses(ContainerId),
     ContainerNetwork(DockerNetworkId),
+    ContainerVolume(DockerVolumeTarget),
+    ContainerImage(DockerImageId),
+    ImageConsumers(DockerImageId),
 }
 
 impl Request {
@@ -380,8 +420,8 @@ impl Request {
         match self {
             Self::Log(source, range) => {
                 let filter = source.journal_filter().cloned().unwrap_or_default();
-                let snapshot = source.log_snapshot(target, range, canceled)?;
-                Ok(Data::Log(snapshot, range, filter))
+                let (snapshot, failures) = source.log_snapshot(target, range, canceled)?;
+                Ok(Data::Log(snapshot, range, filter, failures))
             }
             Self::Inventory(Kind::Systemd) | Self::PeerServices(_) => target
                 .services_blocking(canceled)
@@ -437,6 +477,15 @@ impl Request {
             Self::ContainerNetwork(id) => target
                 .docker_network_blocking(id, canceled)
                 .map(|snapshot| Data::ContainerNetwork(Box::new(snapshot))),
+            Self::ContainerVolume(volume) => target
+                .docker_volume_blocking(volume, canceled)
+                .map(|snapshot| Data::ContainerVolume(Box::new(snapshot))),
+            Self::ContainerImage(id) => target
+                .docker_image_blocking(id, canceled)
+                .map(|snapshot| Data::ContainerImage(Box::new(snapshot))),
+            Self::ImageConsumers(id) => target
+                .docker_image_consumers_blocking(id, canceled)
+                .map(|snapshot| Data::ImageConsumers(Box::new(snapshot))),
         }
     }
 }
@@ -517,6 +566,7 @@ pub(super) struct Browser {
     page: usize,
     rows: Vec<Row>,
     compose_projects: Option<compose_projects::Projects>,
+    compose_log_failures: Vec<ComposeLogFailure>,
     matches: Vec<usize>,
     selected: Option<(LogSource, String)>,
     log: Option<log::Document>,
@@ -644,6 +694,7 @@ impl Browser {
             page: 0,
             rows: Vec::new(),
             compose_projects: None,
+            compose_log_failures: Vec::new(),
             matches: Vec::new(),
             selected: None,
             log: None,
@@ -692,6 +743,7 @@ impl Browser {
     fn select_log(&mut self, source: LogSource, name: String) {
         self.pending = None;
         self.selected = Some((source, name));
+        self.compose_log_failures.clear();
         self.history.requested = self.start_range;
         self.started = false;
         self.error = None;
@@ -857,10 +909,37 @@ impl Browser {
         }
     }
 
+    fn open_compose_logs(&mut self, project: String) {
+        if self.compose_project() != Some(project.as_str())
+            || !(1..=COMPOSE_LOG_CONTAINERS).contains(&self.matches.len())
+        {
+            return;
+        }
+        let sources = self
+            .matches
+            .iter()
+            .filter_map(|&index| {
+                let row = &self.rows[index];
+                match &row.target {
+                    InventoryTarget::Container(id) if self.includes_row(row) => {
+                        Some(ComposeLogSource::new(id.clone(), &row.name))
+                    }
+                    _ => None,
+                }
+            })
+            .collect::<Vec<_>>();
+        if !sources.is_empty() {
+            self.select_log(LogSource::Compose(sources.into()), project);
+        }
+    }
+
     pub(super) fn title(&self) -> &'static str {
         if matches!(
             self.selected,
-            Some((LogSource::Invocation(..) | LogSource::Timer(..), _))
+            Some((
+                LogSource::Invocation(..) | LogSource::Timer(..) | LogSource::Compose(_),
+                _
+            ))
         ) {
             self.log_labels().name
         } else if let Some(inspection) = &self.inspection {
@@ -932,6 +1011,7 @@ impl Browser {
 
     fn log_labels(&self) -> &LogLabels {
         match &self.selected {
+            Some((LogSource::Compose(_), _)) => &COMPOSE_LOG_LABELS,
             Some((LogSource::Invocation(..), _)) => &INVOCATION_LOG_LABELS,
             Some((LogSource::Timer(..), _)) => &TIMER_LOG_LABELS,
             Some((LogSource::Host(HostJournal::System, _), _)) => &SYSTEM_LOG_LABELS,
@@ -1030,12 +1110,25 @@ impl Browser {
             container_network::Edit::Page(page) => panel.set_page(page),
             container_network::Edit::Inspect(id) if can_open => {
                 if let Some(name) = panel.peer_name(&id) {
-                    let peer = inspection::Inspection::new(InventoryTarget::Container(id), name);
-                    self.inspection_path.extend(self.inspection.replace(peer));
+                    self.inspect_peer(id, name);
                 }
             }
             container_network::Edit::Inspect(_) => {}
         }
+    }
+
+    fn container_consumers(&mut self, visit: &Arc<()>, edit: container_consumers::Edit) {
+        let can_open = !self.pending() && self.inspection_path.len() < MAX_INSPECTION_DEPTH;
+        if let Some(inspection) = &mut self.inspection
+            && let Some((id, name)) = inspection.edit_container_consumers(visit, edit, can_open)
+        {
+            self.inspect_peer(id, name);
+        }
+    }
+
+    fn inspect_peer(&mut self, id: ContainerId, name: String) {
+        let peer = inspection::Inspection::new(InventoryTarget::Container(id), name);
+        self.inspection_path.extend(self.inspection.replace(peer));
     }
 
     fn selected_row(&self, target: &InventoryTarget) -> Option<&Row> {
@@ -1174,16 +1267,18 @@ impl Browser {
                 } else {
                     "Back to container details".into()
                 }
+            } else if inspection.showing_image_consumers() {
+                "Back to image details".into()
             } else if inspection.showing_container_diagnostics() {
                 "Back to container details".into()
             } else if self.action_review.is_some() || !inspection.showing_details() {
                 "Back to service details".into()
-            } else if self
+            } else if let Some(label) = self
                 .inspection_path
                 .last()
-                .is_some_and(inspection::Inspection::showing_container_network)
+                .and_then(inspection::Inspection::attachment_back_label)
             {
-                "Back to network details".into()
+                label.into()
             } else if !self.inspection_path.is_empty() {
                 "Back to dependencies".into()
             } else if self.listing() {
@@ -1263,7 +1358,13 @@ impl Browser {
         }
         if let Some((source, name)) = &self.selected {
             let name = diagnostics::safe_text(name);
-            let scope = if self.history.loaded.is_some()
+            let scope = if let LogSource::Compose(sources) = source {
+                format!(
+                    "{} containers · Up to {} entries each",
+                    sources.len(),
+                    log_labels.lines
+                )
+            } else if self.history.loaded.is_some()
                 || (self.log.is_none() && self.history.requested.is_some())
             {
                 "historical range".to_owned()
@@ -1312,6 +1413,9 @@ impl Browser {
             }
             match source {
                 LogSource::Host(..) | LogSource::Timer(..) => {}
+                LogSource::Compose(sources) => {
+                    body.extend(self.compose_log_source_fields(sources));
+                }
                 LogSource::Target(target, _) => {
                     self.selected_target_view(&mut body, target, change_allowed, ctx);
                     if target.available()
@@ -1386,6 +1490,9 @@ impl Browser {
                 | Request::ContainerEvents(..)
                 | Request::ContainerProcesses(_)
                 | Request::ContainerNetwork(_)
+                | Request::ContainerVolume(_)
+                | Request::ContainerImage(_)
+                | Request::ImageConsumers(_)
                 | Request::MainProcess(_)
                 | Request::ServiceRuns(_)
                 | Request::PeerServiceRuns(..)
@@ -1408,6 +1515,95 @@ impl Browser {
             ));
         }
         body
+    }
+
+    fn compose_log_source_fields(&self, sources: &[ComposeLogSource]) -> Vec<KeyedView> {
+        let mut fields = Vec::new();
+        let follow = self.log.as_ref().and_then(log::Document::follow_sources);
+        if let Some((states, active)) = follow {
+            if active {
+                let following = states
+                    .iter()
+                    .filter(|state| **state == LogFollowState::Following)
+                    .count();
+                fields.push(KeyedView::new(
+                    "compose-follow-coverage",
+                    caption(&format!(
+                        "Following {following} of {} containers",
+                        sources.len()
+                    )),
+                ));
+            }
+            for (source, state) in sources.iter().zip(states) {
+                if let LogFollowState::Failed(error) = state {
+                    fields.push(KeyedView::new(
+                        format!("compose-follow-failed:{}", source.id.full()),
+                        caption(&format!(
+                            "{} · {}",
+                            source.name(),
+                            triage::display_output(error)
+                        )),
+                    ));
+                }
+            }
+        } else if self.log.is_some() && !self.compose_log_failures.is_empty() {
+            fields.push(KeyedView::new(
+                "compose-log-coverage",
+                caption(&format!(
+                    "Received logs from {} of {} containers",
+                    sources.len() - self.compose_log_failures.len(),
+                    sources.len(),
+                )),
+            ));
+            fields.extend(self.compose_log_failures.iter().filter_map(|failure| {
+                let source = sources.iter().find(|source| source.id == failure.id)?;
+                Some(KeyedView::new(
+                    format!("compose-log-failed:{}", source.id.full()),
+                    caption(&format!(
+                        "{} · {}",
+                        source.name(),
+                        triage::display_output(&failure.diagnostic)
+                    )),
+                ))
+            }));
+        }
+        fields.push(KeyedView::new(
+            "compose-log-sources",
+            Expander::new()
+                .automation_name("Project log sources")
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .slots([
+                    SlotView::new(ExpanderSlot::Header, caption("Project log sources")),
+                    SlotView::new(
+                        ExpanderSlot::Content,
+                        StackPanel::new().spacing(4.0).keyed_children(
+                            sources.iter().enumerate().map(|(index, source)| {
+                                let status = follow
+                                    .and_then(|(states, active)| {
+                                        Some(match states.get(index)? {
+                                            LogFollowState::Starting => " · Starting",
+                                            LogFollowState::Following if active => " · Following",
+                                            LogFollowState::Following => " · Paused",
+                                            LogFollowState::Ended => " · Ended",
+                                            LogFollowState::Failed(_) => " · Failed",
+                                        })
+                                    })
+                                    .unwrap_or_default();
+                                KeyedView::new(
+                                    source.id.full(),
+                                    caption(&format!(
+                                        "{} · {}{status}",
+                                        source.name(),
+                                        source.id.full()
+                                    ))
+                                    .is_text_selection_enabled(true),
+                                )
+                            }),
+                        ),
+                    ),
+                ]),
+        ));
+        fields
     }
 
     fn severity_control(&self, severity: JournalSeverity, ctx: &ViewContext<TerminalApp>) -> View {
@@ -1481,6 +1677,31 @@ impl Browser {
                 "project-name",
                 detail(project, "Compose project"),
             ));
+            let count = self.matches.len();
+            let title = if count == 1 {
+                "Project logs (1 container)".to_owned()
+            } else {
+                format!("Project logs ({count} containers)")
+            };
+            let project = project.to_owned();
+            let visit = self.visit.clone();
+            body.push(KeyedView::new(
+                "project-logs",
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .automation_name("Project logs")
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .is_enabled(!self.pending() && (1..=COMPOSE_LOG_CONTAINERS).contains(&count))
+                    .on_click(ctx.callback(move |_| {
+                        message(Action::OpenComposeLogs(visit.clone(), project.clone()))
+                    }))
+                    .content(title),
+            ));
+            if count > COMPOSE_LOG_CONTAINERS {
+                body.push(KeyedView::new("project-logs-limit", caption(&format!(
+                    "Filter to {COMPOSE_LOG_CONTAINERS} or fewer containers to open project logs."
+                ))));
+            }
         } else if self.kind == Kind::Docker && self.list_loaded {
             let visit = self.visit.clone();
             body.push(KeyedView::new(
@@ -1807,7 +2028,7 @@ impl TerminalApp {
             Action::Back if let Some(inspection) = &mut browser.inspection => {
                 if inspection.showing_details() {
                     browser.inspection = browser.inspection_path.pop();
-                } else {
+                } else if !inspection.close_image_consumers() {
                     inspection.back_to_details();
                 }
                 browser.pending = None;
@@ -1863,6 +2084,30 @@ impl TerminalApp {
                 }
             }
             Action::ContainerNetwork(visit, edit) => browser.container_network(&visit, edit),
+            Action::OpenContainerVolume(visit, name)
+                if !browser.pending() && browser.action_review.is_none() =>
+            {
+                if let Some(inspection) = &mut browser.inspection {
+                    inspection.open_container_volume(&visit, name);
+                }
+            }
+            Action::ContainerConsumers(visit, edit) => {
+                browser.container_consumers(&visit, edit);
+            }
+            Action::OpenContainerImage(visit, id)
+                if !browser.pending() && browser.action_review.is_none() =>
+            {
+                if let Some(inspection) = &mut browser.inspection {
+                    inspection.open_container_image(&visit, id);
+                }
+            }
+            Action::OpenImageConsumers(visit)
+                if !browser.pending() && browser.action_review.is_none() =>
+            {
+                if let Some(inspection) = &mut browser.inspection {
+                    inspection.open_image_consumers(&visit);
+                }
+            }
             Action::EditContainerRestartPolicy(visit, edit)
                 if !browser.pending() && browser.action_review.is_none() =>
             {
@@ -1888,6 +2133,7 @@ impl TerminalApp {
                 browser.selected = None;
                 browser.visit = Arc::new(());
                 browser.log = None;
+                browser.compose_log_failures.clear();
                 browser.loaded_filter = JournalFilter::default();
                 browser.boots = boots::Picker::default();
                 browser.resume_follow_on_load = false;
@@ -1948,6 +2194,16 @@ impl TerminalApp {
                     && browser.action_review.is_none() =>
             {
                 browser.edit_compose_projects(action);
+            }
+            Action::OpenComposeLogs(visit, project)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && browser.kind == Kind::Docker
+                    && browser.listing()
+                    && browser.inspection.is_none()
+                    && browser.action_review.is_none()
+                    && !browser.pending() =>
+            {
+                browser.open_compose_logs(project);
             }
             Action::Log(visit, target)
                 if Arc::ptr_eq(&visit, &browser.visit)
@@ -2194,9 +2450,10 @@ impl TerminalApp {
                                 capped: services.capped,
                             })));
                     }
-                    Ok(Data::Log(snapshot, range, filter)) => {
+                    Ok(Data::Log(snapshot, range, filter, failures)) => {
                         browser.history.loaded = range;
                         browser.loaded_filter = filter;
+                        browser.compose_log_failures = failures;
                         if let Some(log) = &mut browser.log {
                             log.replace(snapshot);
                         } else {
@@ -2223,6 +2480,9 @@ impl TerminalApp {
                         | Data::ContainerEvents(_)
                         | Data::ContainerProcesses(_)
                         | Data::ContainerNetwork(_)
+                        | Data::ContainerVolume(_)
+                        | Data::ContainerImage(_)
+                        | Data::ImageConsumers(_)
                         | Data::MainProcess(_)
                         | Data::ServiceRuns(_)
                         | Data::ServiceDependencies(_),

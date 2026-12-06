@@ -144,7 +144,16 @@ impl Capture {
         }
         let (target, name) = browser.selected.as_ref()?;
         let content = browser.log.as_ref()?.capture(visit, kind)?;
-        let (source, container_id) = describe_source(target, name);
+        let (mut source, container_id) = describe_source(target, name);
+        if let LogSource::Compose(sources) = target
+            && !content.snapshot.from_follow
+        {
+            source.push_str(&format!(
+                " ({} of {} containers read)",
+                sources.len() - browser.compose_log_failures.len(),
+                sources.len(),
+            ));
+        }
         Some(Self {
             endpoint: diagnostics::safe_text(endpoint),
             source,
@@ -187,6 +196,7 @@ fn describe_source(target: &LogSource, name: &str) -> (String, Option<String>) {
             format!("Docker logs for {name}"),
             Some(id.full().to_owned()),
         ),
+        LogSource::Compose(_) => (format!("Docker Compose logs for {name}"), None),
     }
 }
 
