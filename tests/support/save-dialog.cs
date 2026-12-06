@@ -117,8 +117,10 @@ public static class FixtureDialog {
     private static string EditText(IntPtr hwnd) {
         var text = new StringBuilder(32768);
         IntPtr result;
+        // A visible Shell control can still be busy or be replaced. Let the
+        // caller's bounded wait try the editor again.
         if (SendMessageTimeout(hwnd, 0x000D, (IntPtr)text.Capacity, text, 2, 1000, out result) == IntPtr.Zero)
-            throw new IOException("Cannot read the file name");
+            return null;
         return text.ToString();
     }
 
@@ -129,7 +131,9 @@ public static class FixtureDialog {
     public static bool SetEditByValue(IntPtr dialog, string current, string value) {
         bool changed = false;
         EnumChildWindows(dialog, (hwnd, _) => {
-            if (!IsControl(hwnd, "Edit") || EditText(hwnd) != current) return true;
+            if (!IsControl(hwnd, "Edit")) return true;
+            string text = EditText(hwnd);
+            if (text == null || text != current) return true;
             changed = TypeFilename(dialog, hwnd, value);
             return false;
         }, IntPtr.Zero);
@@ -143,7 +147,8 @@ public static class FixtureDialog {
             // Only the File name combo contains the suggestion we supplied to
             // IFileSaveDialog. Never type into the path bar or folder search.
             string suggested = EditText(hwnd);
-            if (suggested != suggestedFilename && suggested != Path.GetFileNameWithoutExtension(suggestedFilename)) return true;
+            if (suggested == null ||
+                (suggested != suggestedFilename && suggested != Path.GetFileNameWithoutExtension(suggestedFilename))) return true;
             changed = TypeFilename(dialog, hwnd, path);
             return !changed;
         }, IntPtr.Zero);
@@ -159,7 +164,8 @@ public static class FixtureDialog {
         EnumChildWindows(dialog, (hwnd, _) => {
             if (GetDlgCtrlID(hwnd) != fileNameEdit ||
                 !IsControl(hwnd, "Edit") || !IsControl(GetParent(hwnd), "ComboBox")) return true;
-            changed = EditText(hwnd) == path || TypeFilename(dialog, hwnd, path);
+            string current = EditText(hwnd);
+            changed = current != null && (current == path || TypeFilename(dialog, hwnd, path));
             return false;
         }, IntPtr.Zero);
         return changed;
