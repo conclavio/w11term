@@ -33,7 +33,6 @@ pub(super) fn picker(
                     message(Action::OpenContainerNetwork(visit.clone(), id.clone()))
                 }))
                 .content("Inspect network")
-                .into()
         }
         _ => {
             let items = choices
