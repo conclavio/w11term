@@ -29,6 +29,7 @@ async fn native_openrouter_requires_an_explicit_review_and_never_submits_the_rep
     let state = tempfile::tempdir().unwrap();
     write_packet_capture(&state.path().join("private before.pcap"), &[10]);
     write_packet_capture(&state.path().join("private after.pcap"), &[900, 902]);
+    write_watch_review_archive(&state.path().join("private rollout comparison.json"));
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     fs::write(state.path().join("openrouter-port"), port.to_string()).unwrap();
@@ -38,6 +39,100 @@ async fn native_openrouter_requires_an_explicit_review_and_never_submits_the_rep
     provider.join().unwrap();
     assert!(fs::read(wire).unwrap().is_empty());
     ssh_server.abort();
+}
+
+fn write_watch_review_archive(path: &Path) {
+    use chrono::DateTime;
+    use std::sync::Arc;
+    use w11term::ssh::health::{
+        group::{
+            Reading,
+            comparison::{Comparison as RoundComparison, Limits},
+            report::{Host, Report, Sort},
+            watch::{
+                Schedule,
+                evidence::{Plan, Status, WatchDocument, comparison::Comparison},
+            },
+        },
+        saved::Outcome,
+    };
+
+    let time =
+        |second| DateTime::parse_from_rfc3339(&format!("2026-07-10T12:00:{second:02}Z")).unwrap();
+    let report = |second, breach| {
+        let at = time(second);
+        let hosts = [
+            ("Private amber", "ops@private-amber:2201"),
+            ("Private bronze", "ops@private-bronze:2202"),
+            ("Private cobalt", "ops@private-cobalt:2203"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (name, endpoint))| {
+            let load_one_minute = match (breach, index) {
+                (true, 0) => 9.0,
+                (true, 1) => 0.625,
+                _ => 0.5,
+            };
+            let reading = Reading {
+                cpu_percent: Some(10),
+                memory_used: 1024,
+                memory_total: 4096,
+                load_one_minute,
+                sampled_at: at,
+            };
+            let result = if breach && index == 2 {
+                Err("Private watch probe error")
+            } else {
+                Ok(&reading)
+            };
+            Host::new(index as u64 + 1, name, None, endpoint, result)
+        })
+        .collect();
+        Report::new("Private rollout cohort", at, at, Sort::Roster, hosts)
+    };
+    let baseline = report(0, false);
+    let past = RoundComparison::new(&baseline, &report(10, false)).unwrap();
+    let later = RoundComparison::new(&baseline, &report(30, false)).unwrap();
+    let breach = RoundComparison::new(&baseline, &report(35, true)).unwrap();
+    let watch = |label: &str, completed, rounds: &[(&RoundComparison, Outcome)]| {
+        Arc::new(
+            WatchDocument::capture(
+                label.into(),
+                Plan {
+                    group: "Private rollout cohort",
+                    policy: "Private policy",
+                    baseline: &baseline,
+                    limits: Limits {
+                        load_increase_thousandths: Some(500),
+                        ..Limits::default()
+                    },
+                    schedule: Schedule::new(2, 5).unwrap(),
+                    timeout_seconds: 8,
+                    captured_at: time(completed),
+                },
+                Status::Finished,
+                None,
+                rounds,
+            )
+            .unwrap(),
+        )
+    };
+    Comparison::from_documents([
+        watch(
+            "private before watch.json",
+            20,
+            &[(&past, Outcome::Passed); 2],
+        ),
+        watch(
+            "private after watch.json",
+            40,
+            &[(&later, Outcome::Passed), (&breach, Outcome::Exceeded)],
+        ),
+    ])
+    .unwrap()
+    .write_archive(fs::File::create(path).unwrap())
+    .unwrap();
 }
 
 fn write_packet_capture(path: &Path, timestamps: &[u32]) {
@@ -89,7 +184,7 @@ fn write_packet_capture(path: &Path, timestamps: &[u32]) {
 fn serve(listener: TcpListener, directory: &Path) {
     listener.set_nonblocking(true).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(90);
-    for index in 0..10 {
+    for index in 0..11 {
         let mut client = loop {
             match listener.accept() {
                 Ok((client, _)) => break client,
@@ -210,6 +305,24 @@ fn serve(listener: TcpListener, directory: &Path) {
                 assert!(prompt.contains("quoted diagnostic evidence"));
                 assert!(prompt.contains("first matching line number"));
                 assert!(request.get("tools").is_none());
+            } else if index == 10 {
+                let expected =
+                    fs::read_to_string(directory.join("approved-watch-comparison")).unwrap();
+                assert_eq!(text, expected);
+                assert!(text.contains("1 of 3 hosts shown · 1 included"));
+                assert!(text.contains(
+                    "Regression gate · Regressed · Verified pairs 2 · Regressions 1 · Unresolved 1"
+                ));
+                assert!(text.contains("Shown host 1 · Regressed · Before Passed · After Exceeded"));
+                assert!(text.contains("After peak · 1 min load [reviewed delta] · round 2"));
+                assert!(!text.contains("8.500"));
+                assert!(!text.to_ascii_lowercase().contains("private"));
+                assert!(!text.contains("2026-07-10"));
+                assert!(!text.contains("0.125"));
+                let prompt = request["messages"][0]["content"].as_str().unwrap();
+                assert!(prompt.contains("quoted diagnostic evidence"));
+                assert!(prompt.contains("shown host number, watch side, and round"));
+                assert!(request.get("tools").is_none());
             } else {
                 assert_eq!(
                     text,
@@ -272,9 +385,13 @@ fn serve(listener: TcpListener, directory: &Path) {
                 "200 OK",
                 json!({"choices": [{"message": {"content": "reviewed the packet capture changes"}}]}),
             ),
-            _ => (
+            9 => (
                 "200 OK",
                 json!({"choices": [{"message": {"content": "reviewed the SSH log comparison"}}]}),
+            ),
+            _ => (
+                "200 OK",
+                json!({"choices": [{"message": {"content": "reviewed the SSH rollout comparison"}}]}),
             ),
         };
         let body = serde_json::to_string(&reply).unwrap();

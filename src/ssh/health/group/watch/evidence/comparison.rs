@@ -22,6 +22,7 @@ use std::{
 };
 
 mod archive;
+mod assistance;
 mod filter;
 mod gate;
 mod peaks;
@@ -624,34 +625,41 @@ impl Host {
 
     pub fn peak_lines(&self, side: ArchiveSide) -> impl Iterator<Item = PeakLine> + '_ {
         let results = side.pick([&self.before, &self.after]);
-        results.peaks.lines(results.recorded_rounds())
+        results.peaks.lines(results.recorded_rounds(), true)
     }
 
     pub fn captions(&self) -> [String; 2] {
-        [("Before", &self.before), ("After", &self.after)].map(|(label, coverage)| {
-            if coverage.recorded_rounds() == 0 {
-                return format!("{label} · No recorded rounds");
-            }
-            let breach = coverage
-                .first_breach
-                .as_ref()
-                .map_or_else(String::new, |entry| {
-                    format!(
-                        " · First breach in round {} · {} · {}",
-                        entry.round,
-                        local_time(&entry.completed_at),
-                        entry.checks.caption()
-                    )
-                });
-            format!(
-                "{label} · {} passed · {} exceeded · {} inconclusive · {} absent{breach}",
-                coverage.passed, coverage.exceeded, coverage.inconclusive, coverage.absent
-            )
-        })
+        [("Before", &self.before), ("After", &self.after)]
+            .map(|(label, coverage)| coverage.caption(label, true))
     }
 }
 
 impl Coverage {
+    fn caption(&self, label: &str, include_time: bool) -> String {
+        if self.recorded_rounds() == 0 {
+            return format!("{label} · No recorded rounds");
+        }
+        let breach = self
+            .first_breach
+            .as_ref()
+            .map_or_else(String::new, |entry| {
+                let time = if include_time {
+                    format!(" · {}", local_time(&entry.completed_at))
+                } else {
+                    String::new()
+                };
+                format!(
+                    " · First breach in round {}{time} · {}",
+                    entry.round,
+                    entry.checks.caption()
+                )
+            });
+        format!(
+            "{label} · {} passed · {} exceeded · {} inconclusive · {} absent{breach}",
+            self.passed, self.exceeded, self.inconclusive, self.absent
+        )
+    }
+
     fn watch_outcome(&self, requested: u64) -> Outcome {
         if self.exceeded > 0 {
             Outcome::Exceeded

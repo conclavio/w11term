@@ -118,6 +118,7 @@ pub enum Action {
     WatchHistoryJournals(Arc<()>, watch_pair::JournalRequest),
     WatchHistoryFindServices(Arc<()>, watch_pair::JournalRequest),
     WatchHistoryChooseService(Arc<()>, watch_pair::JournalRequest, String),
+    WatchReview(Arc<()>, u64),
     WatchHostFilter(Arc<()>, HostFilterAction),
     WatchSetupReview(Arc<()>, String),
     WatchSetupBack(Arc<()>),
@@ -571,6 +572,20 @@ impl TerminalApp {
                     && Arc::ptr_eq(visit, &expected)
                 {
                     pair.filter_hosts(action);
+                }
+                return;
+            }
+            Action::WatchReview(expected, revision) => {
+                if self.health.open
+                    && self.export.pending.is_none()
+                    && let Some(ViewState::GroupHealth(State::Ready {
+                        visit,
+                        loaded: Loaded::WatchPair { pair, .. },
+                    })) = &self.health.saved
+                    && Arc::ptr_eq(visit, &expected)
+                    && let Some(evidence) = pair.review_evidence(revision)
+                {
+                    self.review_watch_comparison_with_openrouter(evidence, ctx);
                 }
                 return;
             }

@@ -168,6 +168,14 @@ impl TerminalApp {
         self.show_openrouter(Task::LogComparison, Evidence::Text(evidence), ctx);
     }
 
+    pub(super) fn review_watch_comparison_with_openrouter(
+        &mut self,
+        evidence: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.show_openrouter(Task::WatchComparison, Evidence::Text(evidence), ctx);
+    }
+
     fn show_openrouter(&mut self, task: Task, evidence: Evidence, ctx: &ComponentContext<Self>) {
         self.set_diagnostics_drawer(match task {
             Task::Triage | Task::TriageComparison => Some(diagnostics::Drawer::Triage),
@@ -622,6 +630,7 @@ impl PageState {
                     Task::CpuComparison => "Review CPU profile changes",
                     Task::PacketComparison => "Review packet capture changes",
                     Task::LogComparison => "Review SSH log changes",
+                    Task::WatchComparison => "Review SSH Health watch changes",
                 },
             ),
             KeyedView::new(

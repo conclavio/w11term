@@ -380,9 +380,59 @@ function Review-LogComparison {
     }
 }
 
+function Review-WatchComparison {
+    $archive = Join-Path $State 'private rollout comparison.json'
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','group-health-watch-comparison','--file',$archive)
+    Select-NativeComboItem 'Filter watch host evidence' 'Regressed' -Close
+    (Wait-CheckBox 'Show peak increases' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    $dot = ' ' + [char]0xb7 + ' '
+    $null = Wait-Until 'only the regressed rollout host is shown with its peaks' {
+        (Find-Element 'Showing 1 of 3 hosts') -and
+            (Find-Element "Inspect After 1 min load peak in round 2 for Private amber${dot}ops@private-amber:2201")
+    }
+    Click ('Review watch comparison with OpenRouter' + [char]0x2026)
+    $seed = Wait-Until 'the review separates the shown host from the full rollout gates' {
+        $field = Find-Element $preview $edit
+        if ($field -and $field.Current.IsEnabled -and (Find-Element 'Showing 1 of 3 hosts')) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            if ($text.Contains('SSH Health watch comparison') -and
+                $text.Contains("1 of 3 hosts shown${dot}1 included") -and
+                $text.Contains('Gates use the full comparison.') -and
+                $text.Contains("Regression gate${dot}Regressed${dot}Verified pairs 2${dot}Regressions 1${dot}Unresolved 1") -and
+                $text.Contains("Shown host 1${dot}Regressed${dot}Before Passed${dot}After Exceeded") -and
+                $text.Contains("After peak${dot}1 min load 8.500${dot}round 2")) { $text }
+        }
+    }
+    if ($seed -match 'private|2026-07-10|0\.125|Shown host 2') {
+        throw 'The rollout review unexpectedly included identities, absolute timestamps, or unshown host measurements'
+    }
+    Confirm-NoRequest 10
+    $edited = $seed.Replace("`r`n", "`r").Replace("`n", "`r").Replace('8.500', '[reviewed delta]')
+    Set-Field $preview $edited
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'the edited rollout evidence is ready to send' { Find-Element 'Send reviewed request' $button }
+    Confirm-NoRequest 10
+    [IO.File]::WriteAllText((Join-Path $State 'approved-watch-comparison'), $edited.Replace("`r", "`n"))
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the reply leaves the filtered rollout comparison visible' {
+        (Find-Element 'reviewed the SSH rollout comparison') -and (Find-Element 'Showing 1 of 3 hosts')
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile', '"Palette PowerShell"', '--cols', '120', '--rows', '24') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
+    if ([FixtureMessages]::GetForegroundWindow() -ne $window -and
+        ![FixtureMessages]::SetForegroundWindow($window)) {
+        # Restore the fixture on its GUI thread if Windows declines background activation.
+        $null = [FixtureMessages]::ShowWindowAsync($window, 7)
+        $null = Wait-Until 'OpenRouter fixture window to minimize' { [FixtureMessages]::IsIconic($window) }
+        $null = [FixtureMessages]::ShowWindowAsync($window, 9)
+    }
+    $null = Wait-Until 'OpenRouter fixture window to receive keyboard input' {
+        [FixtureMessages]::GetForegroundWindow() -eq $window -and ![FixtureMessages]::IsIconic($window)
+    }
     Run-Palette $draft
     Set-MaskedKey
     Click 'Save OpenRouter key'
@@ -446,6 +496,7 @@ try {
     Review-CpuCallerComparison
     Review-PacketComparison
     Review-LogComparison
+    Review-WatchComparison
     Click 'Remove OpenRouter key'
     $null = Wait-Until 'saved key is removed' { Find-Element 'Saved OpenRouter API key removed' }
     if ((Find-Element 'late fixture reply') -or (Test-Path -LiteralPath $credential)) {
