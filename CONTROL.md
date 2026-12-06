@@ -2461,6 +2461,20 @@ Use `--watch` for one saved watch or paired watch archive that supplies both rou
 
 The versioned `w11term-ssh-watch-journal-verification` JSON report has an overall `verified` field and a `before` and `after` result with the snapshot name, SSH endpoint, evidence path, recorded watch round, and any error. A readable snapshot without watch provenance fails verification. Exit `0` means both sides verified, and exit `1` means verification failed or an input could not be read. With `--output-file`, the report is saved to a new file and stdout contains a JSON receipt.
 
+#### Share journals with their source watches
+
+After comparing journals from one watch or a pair of saved watches in Windows, choose **Export log comparison → Save with source watches…**. The bundle uses the source watches held when the journals were captured and follows the displayed Before and After order.
+
+```powershell
+w11term-cli pack-ssh-watch-journals comparison.w11log --watch rollout-comparison.json --output-file incident.w11log
+w11term-cli verify-ssh-watch-journals incident.w11log
+w11term --open-health-log-comparison incident.w11log
+```
+
+Use `pack-ssh-watch-journals` with a comparison bundle or two exported snapshots. It verifies both sources before saving a new file with the original log snapshots and watch evidence. A shared source is stored once. Use `--before-watch` and `--after-watch` to attach separate sources. The new bundle preserves the saved order and any grouping rule.
+
+Choose **Open attached source watch** on either side to inspect its recorded round and host without selecting another file. Running `verify-ssh-watch-journals` without watch options checks the attachments offline. An attached result sets `watch_attached` to `true` and uses the comparison file as `watch_path`. Swapping and saving a comparison keeps each attachment with its snapshot. Unpacking also recovers the original evidence and returns a `watch_path` for each snapshot. Open bundles with attachments using a build that supports version 3 of the log comparison format.
+
 #### Check SSH log limits
 
 Use `w11term-cli check-ssh-logs BEFORE AFTER` or pass a `.w11log` bundle. Use `--max-new N` for the number of distinct matching messages that first appear in After and `--max-missing N` for those that disappear from After. Use `--max-increase N` or `--max-decrease N` for the largest change in occurrences of any one matching message in that direction. A message that disappears counts toward both the missing-message total and the largest decrease. Specify at least one limit. Each is inclusive and follows the same filter, grouping, swap, and output-file options as `compare-ssh-logs`.
@@ -2664,12 +2678,16 @@ To capture a comparison from a script, pass a saved watch comparison archive and
 w11term-cli compare-ssh-watch-journals --pane 4 --watch-comparison .\watch-comparison.json --before-round 2 --after-round 1 --window 30s --service worker.service --severity warning --output-file .\watch-logs.w11log
 w11term-cli compare-ssh-watch-journals --pane 4 --watch .\saved-watch.json --before-round 1 --after-round 2 --window 30s --kernel --output-file .\same-watch-logs.w11log
 w11term-cli compare-ssh-watch-journals --pane 4 --after-pane 7 --watch .\saved-watch.json --before-round 2 --after-round 2 --window 30s --severity warning --output-file .\same-round-hosts.w11log
+w11term-cli compare-ssh-watch-journals --pane 4 --watch-comparison .\watch-comparison.json --before-round 2 --after-round 1 --include-source-watches --output-file .\incident.w11log
+w11term-cli verify-ssh-watch-journals .\incident.w11log
 w11term-cli compare-ssh-logs .\watch-logs.w11log --category all
 ```
 
 Use `--watch PATH` to take both round numbers from one saved watch. Supply distinct endpoints when both sides select the same round.
 
-The control verb is `compare-ssh-watch-journals`. It accepts `pane`, optional `connection_generation`, `after_pane`, and `after_connection_generation`, an absolute path in either `watch_comparison` or `watch`, an absolute `output_file` path, positive `before_round` and `after_round` numbers, and a `source` with `kind` set to `system`, `kernel`, or `service`. A service source also requires `unit`. The optional `severity` defaults to `all`. The optional `window_seconds` is an integer from 1 to 900 and defaults to 300. The receipt includes `pane`, `connection_generation`, and `endpoint` for Before, plus `after_pane`, `after_connection_generation`, and `after_endpoint` for After. It also records the source, severity, both round numbers, both resolved ranges in Unix seconds, the window length, whether the time ranges overlap, and the bundle path.
+Use `--include-source-watches` to embed the exact watch or paired watch archive used to choose the journal windows. Verify the result offline with `verify-ssh-watch-journals` and no separate watch paths. This option creates a version 3 `.w11log`.
+
+The control verb is `compare-ssh-watch-journals`. It accepts `pane`, optional `connection_generation`, `after_pane`, and `after_connection_generation`, an absolute path in either `watch_comparison` or `watch`, an absolute `output_file` path, positive `before_round` and `after_round` numbers, and a `source` with `kind` set to `system`, `kernel`, or `service`. A service source also requires `unit`. The optional `severity` defaults to `all`. The optional `window_seconds` is an integer from 1 to 900 and defaults to 300. The optional boolean `include_source_watches` defaults to `false`. The receipt includes `pane`, `connection_generation`, and `endpoint` for Before, plus `after_pane`, `after_connection_generation`, and `after_endpoint` for After. It also records the source, severity, both round numbers, both resolved ranges in Unix seconds, the window length, whether the time ranges overlap, `source_watches_attached`, and the bundle path.
 
 With an embedded baseline, choose **Repeat with this policy…** from the recheck result to preview a fresh watch under the checked limits. Review the archived roster in an existing group or choose profiles for a new group. The repeat keeps the original baseline, sample count, interval, and round timeout. Closing the roster review returns to the recheck result.
 

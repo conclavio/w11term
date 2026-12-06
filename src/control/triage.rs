@@ -31,6 +31,7 @@ use crate::ssh::{
 };
 use chrono::{Local, SecondsFormat, TimeDelta};
 use std::{
+    fs::File,
     io::Write,
     num::{NonZeroU32, NonZeroU64},
 };
@@ -318,6 +319,7 @@ impl Registry {
             window_seconds,
             source,
             severity,
+            include_source_watches,
             output_file,
         } = request;
         let (path, single_watch) = match (watch_comparison, watch) {
@@ -366,9 +368,14 @@ impl Registry {
         let (_before_cancel, before_canceled) = oneshot::channel();
         let (_after_cancel, after_canceled) = oneshot::channel();
         tokio::task::spawn_blocking(move || {
+            let evidence_directory = include_source_watches.then(tempfile::tempdir).transpose()?;
+            let evidence_path = evidence_directory
+                .as_ref()
+                .map(|dir| dir.path().join("source-watch.json"));
+            let mut evidence_file = evidence_path.as_ref().map(File::create_new).transpose()?;
             let [before_capture, after_capture] = if single_watch {
                 let watch = WatchDocument::load(&path)?;
-                [
+                let captures = [
                     watch.journal_capture(
                         ArchiveSide::Before,
                         before_round,
@@ -381,15 +388,23 @@ impl Registry {
                         &after_endpoint,
                         window_seconds,
                     )?,
-                ]
+                ];
+                if let Some(file) = &mut evidence_file {
+                    watch
+                        .write_json(file)
+                        .context("Retaining the source watch for the journal comparison")?;
+                }
+                captures
             } else {
                 WatchComparison::archive_journal_captures(
                     &path,
                     [before_round, after_round],
                     [&endpoint, &after_endpoint],
                     window_seconds,
+                    evidence_file.as_mut().map(|file| file as &mut dyn Write),
                 )?
             };
+            drop(evidence_file);
             let [before_range, after_range] = [before_capture.range, after_capture.range];
             let requests = [
                 CaptureRequest {
@@ -409,7 +424,7 @@ impl Registry {
                     canceled: after_canceled,
                 },
             ];
-            save_journal_archive(requests, &output_file)?;
+            save_journal_archive(requests, &output_file, evidence_path.as_deref())?;
             Ok(json!({
                 "pane": pane,
                 "connection_generation": generation,
@@ -425,6 +440,7 @@ impl Registry {
                 "after_range": health_log::Bounds::from(after_range),
                 "source": source,
                 "severity": severity,
+                "source_watches_attached": include_source_watches,
                 "path": output_file,
             }))
         })
@@ -551,7 +567,7 @@ impl Registry {
                 canceled: after_canceled,
             },
         ];
-        tokio::task::spawn_blocking(move || save_journal_archive(requests, &output_file))
+        tokio::task::spawn_blocking(move || save_journal_archive(requests, &output_file, None))
             .await
             .context("Saving the SSH log comparison bundle")??;
         Ok(receipt)

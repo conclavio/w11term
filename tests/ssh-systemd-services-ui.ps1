@@ -38,10 +38,10 @@ function Has-JournalText([string]$Marker, [string]$Scope = 'Service journal') {
         $result.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1).Contains($Marker)
 }
 
-function Get-ServiceDetails([string]$Section) {
+function Get-ServiceDetails([string]$Section, [string]$Scope = 'systemd') {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
     $id = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, "systemd-details-$Section")
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, "$Scope-details-$Section")
     $element = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
     if ($element) { $element.Current.Name }
 }
@@ -125,12 +125,83 @@ try {
             !(Find-Element 'maintenance.timer')
     }
     Assert-LiveShell 'shell-during-timer-list/'
+    Click-Service 'Inspect timer cache-refresh.timer'
+    $null = Wait-Until 'timer details show effective rules, options, local dates and configuration files' {
+        $runtime = Get-ServiceDetails 'runtime' 'timer'
+        $schedule = Get-ServiceDetails 'schedule' 'timer'
+        $configuration = Get-ServiceDetails 'configuration' 'timer'
+        (Find-Element 'Refresh cache from the timer') -and
+            (Find-Element "Next scheduled${dot}$finished") -and (Find-Element "Last triggered${dot}$started") -and
+            $runtime -and $runtime.Contains("Substate${dot}waiting") -and $runtime.Contains("Timer result${dot}success") -and
+            $schedule -and $schedule.Contains("OnCalendar${dot}Mon *-*-* 02:00:00 America/Los_Angeles") -and
+            $schedule.Contains("OnCalendar${dot}Sat *-*-* 04:00:00") -and $schedule.Contains("OnBootSec${dot}5min") -and
+            $schedule.Contains("Persistent${dot}Yes") -and $schedule.Contains("Randomized delay${dot}5min") -and
+            $configuration -and $configuration.Contains("/etc/systemd/system/cache-refresh.timer.d/10 schedule.conf")
+    }
+    Assert-LiveShell 'shell-during-timer-details/'
+    $timerTrigger = [DateTimeOffset]::Parse('2026-01-01T00:05:00Z')
+    $triggerFrom = $timerTrigger.AddSeconds(-150).ToLocalTime().ToString(
+        'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    $triggerBefore = $timerTrigger.AddSeconds(150).ToLocalTime().ToString(
+        'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    $triggerBounds = "From $triggerFrom${dot}Before $triggerBefore"
+    Click-Service 'Journal around last trigger for cache.service'
+    $null = Wait-Until 'the timer action opens its service journal at the exact Windows-local range' {
+        (Find-Element $triggerBounds) -and (Has-JournalText 'cache: around scheduled trigger')
+    }
+    Assert-LiveShell 'shell-during-timer-trigger-journal/'
+    Click-Service 'Back to timer details'
+    $null = Wait-Until 'return to the timer after reading its last trigger journal' {
+        Get-ServiceDetails 'schedule' 'timer'
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'systemd-timer-details-mode'), 'reject')
+    Click-Service 'Refresh timer details'
+    $null = Wait-Until 'the inspector retains its timer details after refresh denial' {
+        (Find-Element "Previous result${dot}The server rejected the SSH exec request for SSH systemd timer details") -and
+            (Get-ServiceDetails 'schedule' 'timer') -and !(Find-Element 'Open unit file in Files' $button) -and
+            !(Find-Element 'Journal around last trigger for cache.service' $button)
+    }
     Click-Service 'Journal for timer service cache.service'
     $null = Wait-Until 'timer opens its service journal' { Has-JournalText 'timer service fixture' }
     Click-Service 'Inspect service cache.service'
     $null = Wait-Until 'the activated service has a normal service inspector' { Find-Element 'Fixture cache service' }
+    Click-Service 'Activating timers'
+    $null = Wait-Until 'only timers for the selected service are shown' {
+        (Find-Element 'Timers activating cache.service') -and (Find-Element '1 of 1 timers') -and
+            (Find-Element 'Inspect timer cache-refresh.timer' $button) -and !(Find-Element 'maintenance.timer')
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'systemd-timer-details-mode'), 'ok')
+    Click-Service 'Inspect timer cache-refresh.timer'
+    $null = Wait-Until 'the service timer opens the schedule inspector' { Get-ServiceDetails 'schedule' 'timer' }
+    Click-Service 'Journal around last trigger for cache.service'
+    $null = Wait-Until 'the service-scoped timer links to the same bounded journal' {
+        (Find-Element $triggerBounds) -and (Has-JournalText 'cache: around scheduled trigger')
+    }
+    Click-Service 'Back to timer details'
+    $null = Wait-Until 'Back restores the scoped timer inspector after the trigger journal' {
+        Get-ServiceDetails 'schedule' 'timer'
+    }
+    $timerDetailsPath = Join-Path $fixture 'systemd-timer-details-output'
+    $originalTimerDetails = [IO.File]::ReadAllText($timerDetailsPath)
+    try {
+        [IO.File]::WriteAllText($timerDetailsPath, $originalTimerDetails.Replace('"cache.service"', '"other.service"'))
+        Click-Service 'Refresh timer details'
+        $null = Wait-Until 'a retargeted timer reports that it no longer activates the service' {
+            (Find-Element "Previous result${dot}This timer no longer activates cache.service. Refresh the timer list.") -and
+                !(Find-Element 'Open unit file in Files' $button) -and
+                !(Find-Element 'Journal around last trigger for cache.service' $button)
+        }
+    } finally {
+        [IO.File]::WriteAllText($timerDetailsPath, $originalTimerDetails)
+    }
+    Click-Service 'Back to timers'
+    $null = Wait-Until 'Back restores the scoped timer list' { Find-Element 'Timers activating cache.service' }
+    Click-Service 'Back to service details'
+    $null = Wait-Until 'Back restores the original service inspection' { Find-Element 'Fixture cache service' }
     Click-Service 'Back to service journal'
     $null = Wait-Until 'Back restores the timer service journal' { Has-JournalText 'timer service fixture' }
+    Click-Service 'Back to timer details'
+    $null = Wait-Until 'Back restores the timer details' { Get-ServiceDetails 'schedule' 'timer' }
     Click-Service 'Back to timers'
     $null = Wait-Until 'Back restores the timer filter' { Find-Element '1 of 2 timers' }
     [IO.File]::WriteAllText((Join-Path $fixture 'systemd-timers-mode'), 'reject')
@@ -155,6 +226,30 @@ try {
             $resources.Contains("Memory${dot}32.0 MiB") -and $resources.Contains("Tasks${dot}4") -and
             $configuration -and $configuration.Contains("/etc/systemd/service units/worker's unit.service") -and
             $configuration.Contains("Restart policy${dot}on-failure")
+    }
+    $timerListPath = Join-Path $fixture 'systemd-timers-output'
+    $timerRows = @(([IO.File]::ReadAllText($timerListPath) | ConvertFrom-Json))
+    $timerRows += @(
+        @{ unit = 'worker-run.timer'; activates = 'worker@canonical.service' },
+        @{ unit = 'worker-other.timer'; activates = 'worker@canonical-extra.service' }
+    )
+    [IO.File]::WriteAllText($timerListPath, ($timerRows | ConvertTo-Json -Compress -Depth 4))
+    [IO.File]::WriteAllText((Join-Path $fixture 'systemd-timers-mode'), 'ok')
+    Click-Service 'Activating timers'
+    $null = Wait-Until 'an aliased service lists timers activating its canonical unit' {
+        (Find-Element 'Timers activating worker@canonical.service') -and
+            (Find-Element '1 of 1 timers') -and (Find-Element 'worker-run.timer') -and
+            !(Find-Element 'worker-other.timer')
+    }
+    Click-Service 'Refresh systemd timers'
+    $null = Wait-Until 'refresh keeps the exact canonical service scope' {
+        $action = Find-Element 'Inspect timer worker-run.timer' $button
+        $action -and $action.Current.IsEnabled -and
+            (Find-Element '1 of 1 timers') -and !(Find-Element 'worker-other.timer')
+    }
+    Click-Service 'Back to service details'
+    $null = Wait-Until 'Back restores the aliased service details' {
+        Find-Element "Canonical unit${dot}worker@canonical.service"
     }
     Assert-LiveShell 'shell-during-service-inspection/'
     Click-Service 'Inspect main process'
@@ -492,6 +587,41 @@ try {
             !(Find-Element 'Back to service details' $button)
     }
     Assert-LiveShell 'shell-after-service-process-directory/'
+    Click-Service 'Close files'
+    $null = Wait-Until 'close the service process folder' { !(Find-Element 'Close files' $button) }
+    [IO.File]::WriteAllText((Join-Path $fixture 'systemd-timers-mode'), 'ok')
+    [IO.File]::WriteAllText((Join-Path $fixture 'systemd-timer-details-mode'), 'ok')
+    function Open-CacheTimerInspection {
+        Invoke-Button (Get-NativeMenuAction 'Tab menu' 'SSH Health')
+        Click-Service 'Systemd services'
+        Click-Service 'Timers'
+        Click-Service 'Inspect timer cache-refresh.timer'
+    }
+    Open-CacheTimerInspection
+    Click-Service 'Open unit file in Files'
+    $null = Wait-Until 'the timer unit opens in the original SSH pane as a read-only preview' {
+        $field = Find-Element 'File contents'
+        if (!$field -or $field.Current.AutomationId -ne 'sftp-preview-text') { return }
+        $text = $field.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+        $text.Contains('Description=Exact inspected timer file') -and $text.Contains('OnBootSec=5min')
+    }
+    Assert-LiveShell 'shell-after-timer-file-preview/'
+    Click-Service 'Close preview'
+    $null = Wait-Until 'closing the timer preview leaves the containing folder visible' {
+        (Find-Element 'cache-refresh.timer') -and (Find-Element '/etc/systemd/system')
+    }
+    Click-Service 'Close files'
+    $null = Wait-Until 'close the timer configuration folder' { !(Find-Element 'Close files' $button) }
+    Open-CacheTimerInspection
+    $timerOverride = "/etc/systemd/system/cache-refresh.timer.d/90-operator's schedule.conf"
+    Invoke-Button (Get-ScrollableMenuAction 'Drop-ins' $timerOverride -VisibleItem)
+    $null = Wait-Until 'the chosen timer drop-in opens with its exact contents' {
+        $field = Find-Element 'File contents'
+        if (!$field -or $field.Current.AutomationId -ne 'sftp-preview-text') { return }
+        $text = $field.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+        $text.Contains('# Exact selected timer drop-in') -and $text.Contains('RandomizedDelaySec=7min')
+    }
+    Assert-LiveShell 'shell-after-timer-drop-in-preview/'
 } catch {
     $labels = (Get-NativeTextLabels) -join ' | '
     $preview = Find-Element 'File contents'

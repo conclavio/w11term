@@ -12,7 +12,7 @@ pub use dependencies::ServiceDependency;
 pub use inspect::{MainExit, ServiceDetails};
 pub use journal_units::JournalServices;
 pub use runs::ServiceRunList;
-pub use timers::SystemdTimer;
+pub use timers::{SystemdTimer, SystemdTimerDetails};
 
 const PROBE: &str = include_str!("../health-services.sh");
 const PROCESS_SERVICE_PROBE: &str = concat!(
@@ -24,6 +24,26 @@ const HEADER: &str = "w11term-systemd-services-v1";
 const MAX_SERVICES: usize = 4096;
 const QUERY_DEADLINE: Duration = Duration::from_secs(7);
 pub const JOURNAL_LINES: usize = 200;
+
+fn configuration_file_location<'a>(
+    path: &'a str,
+    load: Option<&str>,
+    unit_file: Option<&str>,
+    drop_in_paths: Option<&[String]>,
+) -> Option<(&'a str, &'a str)> {
+    if load == Some("masked")
+        || path == "/dev/null"
+        || path.contains('\\')
+        || crate::profiles::bookmark_directory(path)? != path
+        || !(unit_file == Some(path)
+            || drop_in_paths.is_some_and(|paths| paths.iter().any(|file| file == path)))
+    {
+        return None;
+    }
+    let (parent, name) = path.rsplit_once('/')?;
+    let parent = if parent.is_empty() { "/" } else { parent };
+    (!name.trim().is_empty()).then_some((parent, name))
+}
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct ServiceUnit(String);

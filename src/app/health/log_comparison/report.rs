@@ -6,6 +6,7 @@ const MENU: &str = "Export log comparison";
 const ALL: &str = "Export all changes…";
 const CURRENT: &str = "Export current results…";
 const ARCHIVE: &str = "Save reopenable log comparison…";
+const WITH_SOURCES: &str = "Save with source watches…";
 
 #[derive(Clone, Copy)]
 pub enum Export {
@@ -13,10 +14,16 @@ pub enum Export {
     Current,
 }
 
-pub(super) fn button(visit: &Arc<()>, enabled: bool, ctx: &ViewContext<TerminalApp>) -> View {
+pub(super) fn button(
+    visit: &Arc<()>,
+    enabled: bool,
+    source_watches: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
     View::component::<ExportMenu>(MenuInput {
         visit: visit.clone(),
         enabled,
+        source_watches,
         sender: ctx.sender(),
     })
 }
@@ -25,12 +32,15 @@ pub(super) fn button(visit: &Arc<()>, enabled: bool, ctx: &ViewContext<TerminalA
 struct MenuInput {
     visit: Arc<()>,
     enabled: bool,
+    source_watches: bool,
     sender: LocalSender<Message>,
 }
 
 impl PartialEq for MenuInput {
     fn eq(&self, other: &Self) -> bool {
-        self.enabled == other.enabled && Arc::ptr_eq(&self.visit, &other.visit)
+        self.enabled == other.enabled
+            && self.source_watches == other.source_watches
+            && Arc::ptr_eq(&self.visit, &other.visit)
     }
 }
 
@@ -46,6 +56,15 @@ impl Component for ExportMenu {
 
     fn view(&self, input: &MenuInput, _: &mut ViewContext<Self>) -> View {
         let visit = input.visit.clone();
+        let mut items = vec![
+            MenuItem::item("all", ALL),
+            MenuItem::item("current", CURRENT),
+            MenuItem::separator("reopenable"),
+            MenuItem::item("archive", ARCHIVE),
+        ];
+        if input.source_watches {
+            items.push(MenuItem::item("archive-with-sources", WITH_SOURCES));
+        }
         title_tools::button(MENU)
             .width(32.0)
             .height(32.0)
@@ -56,17 +75,17 @@ impl Component for ExportMenu {
                     .tooltip_with(title_tools::below(MENU)),
             )
             .menu(Menu::new(
-                [
-                    MenuItem::item("all", ALL),
-                    MenuItem::item("current", CURRENT),
-                    MenuItem::separator("reopenable"),
-                    MenuItem::item("archive", ARCHIVE),
-                ],
+                items,
                 input.sender.callback(move |label: String| {
                     let scope = match label.as_str() {
                         ALL => Export::All,
                         CURRENT => Export::Current,
-                        ARCHIVE => return message(Action::SaveArchive(visit.clone())),
+                        ARCHIVE | WITH_SOURCES => {
+                            return message(Action::SaveArchive {
+                                visit: visit.clone(),
+                                include_sources: label == WITH_SOURCES,
+                            });
+                        }
                         _ => return Message::ControlIdle,
                     };
                     message(Action::Export(visit.clone(), scope))
@@ -356,19 +375,27 @@ impl TerminalApp {
     pub(super) fn save_log_comparison_archive(
         &mut self,
         visit: &Arc<()>,
+        include_sources: bool,
         ctx: &ComponentContext<Self>,
     ) {
         let Some(browser) = self.log_comparison_for_export(visit) else {
             return;
         };
         let model = browser.model.clone();
+        if include_sources && !model.can_save_with_source_watches() {
+            return;
+        }
         let order = browser.page.selection.sides();
         self.begin_text_export(
             text_export::Subject::SshLogComparisonArchive,
             move |file| {
-                model
-                    .write_archive(&mut BufWriter::new(file), order)
-                    .map_err(io::Error::other)
+                let mut output = BufWriter::new(file);
+                if include_sources {
+                    model.write_archive_with_source_watches(&mut output, order)
+                } else {
+                    model.write_archive(&mut output, order)
+                }
+                .map_err(io::Error::other)
             },
             ctx,
         );

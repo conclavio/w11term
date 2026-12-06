@@ -96,6 +96,8 @@ pub struct WatchJournalComparison {
         skip_serializing_if = "crate::ssh::health::JournalSeverity::is_all"
     )]
     pub severity: crate::ssh::health::JournalSeverity,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_source_watches: bool,
     pub output_file: PathBuf,
 }
 

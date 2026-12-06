@@ -7,7 +7,9 @@ use crate::app::health::{
     saved_logs::{JournalEdit, JournalSourceKind},
 };
 use w11term::ssh::health::{
-    LogRange, Target, group::comparison::SavedHostReview, log_snapshot::comparison::CaptureSource,
+    LogRange, Target,
+    group::comparison::SavedHostReview,
+    log_snapshot::comparison::{CaptureSource, CaptureWatches},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -262,6 +264,14 @@ impl TerminalApp {
         let Some((history, session, rounds)) = self.matching_watch_rounds(visit, request) else {
             return;
         };
+        let Some(ViewState::GroupHealth(State::Ready {
+            loaded: Loaded::WatchPair { pair, .. },
+            ..
+        })) = &self.health.saved
+        else {
+            return;
+        };
+        let watches = CaptureWatches::Pair(pair.comparison());
         let severity = history.journal.severity;
         let choice = history.journal.choice();
         if choice.options(severity, None, None).validate().is_err() {
@@ -286,7 +296,13 @@ impl TerminalApp {
         if let Some(history) = self.watch_journal_history_mut(visit) {
             history.journal_services.cancel_pending();
         }
-        self.compare_saved_health_journals(JournalOrigin::WatchRounds, targets, sources, ctx);
+        self.compare_saved_health_journals(
+            JournalOrigin::WatchRounds,
+            targets,
+            sources,
+            Some(watches),
+            ctx,
+        );
     }
 
     pub(in crate::app::health::group_saved) fn find_selected_watch_journal_services(

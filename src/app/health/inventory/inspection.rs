@@ -163,6 +163,13 @@ impl Inspection {
         Some(details)
     }
 
+    pub fn timer_service(&self, visit: &Arc<()>) -> Option<ServiceUnit> {
+        if !Arc::ptr_eq(&self.visit, visit) {
+            return None;
+        }
+        Some(self.current_service()?.unit.clone())
+    }
+
     fn service_main_process(&self) -> Option<ServiceMainProcess> {
         self.current_service()?.main_process()
     }
@@ -377,60 +384,32 @@ impl Inspection {
                             }))
                             .content("Dependencies"),
                     ));
-                }
-                if let Some(path) = details.unit_file.as_deref()
-                    && self.configuration_location(path).is_some()
-                {
                     let visit = self.visit.clone();
-                    let path = path.to_owned();
                     fields.push(KeyedView::new(
-                        "unit-file",
+                        "service-timers",
                         Button::new()
                             .style(ButtonStyle::Subtle)
                             .horizontal_alignment(HorizontalAlignment::Left)
-                            .is_enabled(can_open_files)
+                            .is_enabled(pending.is_none())
                             .on_click(ctx.callback(move |_| {
-                                message(Action::OpenUnitFile(visit.clone(), path.clone()))
+                                message(Action::OpenServiceTimers(visit.clone()))
                             }))
-                            .content("Open unit file in Files"),
+                            .content("Activating timers"),
                     ));
                 }
-                match &details.drop_in_paths {
-                    Some(paths) if !paths.is_empty() => {
-                        fields.push(self.drop_in_menu(paths, can_open_files, ctx))
-                    }
-                    None => fields.push(KeyedView::new(
-                        "drop-ins",
-                        caption("Could not read systemd drop-in paths"),
-                    )),
-                    _ => {}
-                }
+                fields.extend(configuration_actions(
+                    &self.visit,
+                    details.unit_file.as_deref(),
+                    details.drop_in_paths.as_deref(),
+                    can_open_files,
+                    |path| self.configuration_location(path).is_some(),
+                    ctx,
+                ));
                 fields.extend(service_details::fields(details));
             }
             None => {}
         }
         fields
-    }
-
-    fn drop_in_menu(
-        &self,
-        paths: &[String],
-        enabled: bool,
-        ctx: &ViewContext<TerminalApp>,
-    ) -> KeyedView {
-        let choices = paths
-            .iter()
-            .map(|path| {
-                (
-                    diagnostics::safe_text(path),
-                    (enabled && self.configuration_location(path).is_some()).then(|| path.clone()),
-                )
-            })
-            .collect();
-        KeyedView::new(
-            "drop-ins",
-            service_details::drop_in_menu(self.visit.clone(), choices, ctx.sender()),
-        )
     }
 
     fn identity(&self) -> View {
@@ -496,6 +475,57 @@ pub(super) fn local_time(instant: DateTime<Utc>) -> String {
         .with_timezone(&Local)
         .format("%Y-%m-%d %H:%M:%S %:z")
         .to_string()
+}
+
+pub(super) fn configuration_actions(
+    visit: &Arc<()>,
+    unit_file: Option<&str>,
+    drop_in_paths: Option<&[String]>,
+    enabled: bool,
+    can_open: impl Fn(&str) -> bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> Vec<KeyedView> {
+    let mut fields = Vec::new();
+    if let Some(path) = unit_file.filter(|path| can_open(path)) {
+        let visit = visit.clone();
+        let path = path.to_owned();
+        fields.push(KeyedView::new(
+            "unit-file",
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .is_enabled(enabled)
+                .on_click(
+                    ctx.callback(move |_| {
+                        message(Action::OpenUnitFile(visit.clone(), path.clone()))
+                    }),
+                )
+                .content("Open unit file in Files"),
+        ));
+    }
+    match drop_in_paths {
+        Some(paths) if !paths.is_empty() => {
+            let choices = paths
+                .iter()
+                .map(|path| {
+                    (
+                        diagnostics::safe_text(path),
+                        (enabled && can_open(path)).then(|| path.clone()),
+                    )
+                })
+                .collect();
+            fields.push(KeyedView::new(
+                "drop-ins",
+                service_details::drop_in_menu(visit.clone(), choices, ctx.sender()),
+            ));
+        }
+        None => fields.push(KeyedView::new(
+            "drop-ins",
+            caption("Could not read systemd drop-in paths"),
+        )),
+        _ => {}
+    }
+    fields
 }
 
 pub(super) fn group(

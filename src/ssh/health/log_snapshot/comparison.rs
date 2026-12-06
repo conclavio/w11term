@@ -23,7 +23,7 @@ mod live;
 pub use check::{CheckReport, Limits};
 pub use json::JsonRows;
 pub(crate) use live::save_journal_archive;
-pub use live::{CaptureRequest, CaptureSource};
+pub use live::{CaptureRequest, CaptureSource, CaptureWatches};
 
 const SORT_BYTES: usize = 8 * 1024 * 1024;
 const SORT_GROUPS: usize = 32_768;
@@ -256,7 +256,13 @@ pub struct Comparison {
 
 struct TemporarySnapshots {
     archive: Option<PathBuf>,
+    watches: Option<SourceWatches>,
     _directory: TempDir,
+}
+
+enum SourceWatches {
+    Archived([PathBuf; 2]),
+    Captured(std::result::Result<[PathBuf; 2], String>),
 }
 
 struct Input {
@@ -300,6 +306,7 @@ impl Comparison {
             files,
             directory,
             grouping,
+            watches,
         } = archive::extract(file, cancel)?;
         let mut model = Self::compare(files, grouping, cancel, SORT_GROUPS)?;
         for (capture, name) in model.captures.iter_mut().zip(names) {
@@ -309,6 +316,7 @@ impl Comparison {
         }
         model.temporary = Some(Arc::new(TemporarySnapshots {
             archive: Some(path),
+            watches: watches.map(SourceWatches::Archived),
             _directory: directory,
         }));
         Ok(model)
@@ -330,15 +338,65 @@ impl Comparison {
         self.temporary.as_ref()?.archive.as_deref()
     }
 
+    pub fn source_watch_file(&self, index: usize) -> Option<&Path> {
+        self.archived_watches()?.get(index).map(PathBuf::as_path)
+    }
+
     pub fn write_archive(&self, output: &mut impl Write, order: [usize; 2]) -> Result<()> {
+        self.write_archive_with_watches(output, order, self.archived_watches())
+    }
+
+    pub fn can_save_with_source_watches(&self) -> bool {
+        self.captured_watches()
+            .is_some_and(std::result::Result::is_ok)
+    }
+
+    pub fn source_watch_error(&self) -> Option<&str> {
+        self.captured_watches()?.as_ref().err().map(String::as_str)
+    }
+
+    pub fn write_archive_with_source_watches(
+        &self,
+        output: &mut impl Write,
+        order: [usize; 2],
+    ) -> Result<()> {
+        let watches = self
+            .captured_watches()
+            .context("The comparison has no captured source watches")?
+            .as_ref()
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        self.write_archive_with_watches(output, order, Some(watches))
+    }
+
+    fn archived_watches(&self) -> Option<&[PathBuf; 2]> {
+        match self.temporary.as_ref()?.watches.as_ref()? {
+            SourceWatches::Archived(paths) => Some(paths),
+            SourceWatches::Captured(_) => None,
+        }
+    }
+
+    fn captured_watches(&self) -> Option<&std::result::Result<[PathBuf; 2], String>> {
+        match self.temporary.as_ref()?.watches.as_ref()? {
+            SourceWatches::Archived(_) => None,
+            SourceWatches::Captured(result) => Some(result),
+        }
+    }
+
+    fn write_archive_with_watches(
+        &self,
+        output: &mut impl Write,
+        order: [usize; 2],
+        watches: Option<&[PathBuf; 2]>,
+    ) -> Result<()> {
         let [before, after] = order.map(|side| &self.captures[side]);
-        archive::write(
+        archive::write_with_watches(
             output,
             [
                 (before.name(), reopen_snapshot_source(&before.file)?),
                 (after.name(), reopen_snapshot_source(&after.file)?),
             ],
             self.grouping.as_deref(),
+            watches.map(|paths| order.map(|side| paths[side].as_path())),
         )
     }
 

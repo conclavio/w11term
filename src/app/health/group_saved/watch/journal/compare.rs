@@ -6,8 +6,9 @@ use crate::app::health::{
     saved_logs::{JournalDraft, JournalEdit, JournalSourceKind},
 };
 use w11term::ssh::health::{
-    Target, group::watch::evidence::comparison::ArchiveSide,
-    log_snapshot::comparison::CaptureSource,
+    Target,
+    group::watch::evidence::comparison::ArchiveSide,
+    log_snapshot::comparison::{CaptureSource, CaptureWatches},
 };
 
 pub enum Action {
@@ -392,8 +393,15 @@ impl TerminalApp {
                 }
             });
         draft.cancel_service_scan();
+        let watches = CaptureWatches::Single(watch.document.clone());
         let targets = self.watch_round_targets(rounds);
-        self.compare_saved_health_journals(JournalOrigin::SingleWatch, targets, sources, ctx);
+        self.compare_saved_health_journals(
+            JournalOrigin::SingleWatch,
+            targets,
+            sources,
+            Some(watches),
+            ctx,
+        );
     }
 
     fn find_watch_round_services(

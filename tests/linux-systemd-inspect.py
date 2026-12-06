@@ -404,6 +404,23 @@ def check_timers():
             for (row, name) in ((calendar_row, calendar), (elapsed_row, elapsed)):
                 unit = name + ".service"
                 assert row["activates"] in (unit, [unit]), row
+                timer = name + ".timer"
+                details = probe.with_name("health-systemd-timer-details.sh")
+                output = subprocess.check_output(["sh", details, timer], text=True, timeout=12)
+                listing, properties = output.split("\n--w11term-timer-properties--\n", 1)
+                [selected] = json.loads(listing)
+                assert selected["unit"] == timer and selected["activates"] == row["activates"], selected
+                assert selected["last"] == row["last"], selected
+                lines = properties.splitlines()
+                assert f"Id={timer}" in lines and "LoadState=loaded" in lines, properties
+                assert any(line.startswith("AccuracyUSec=") for line in lines), properties
+                if name == calendar:
+                    assert selected["next"] == row["next"], selected
+                    assert any(line.startswith("TimersCalendar={ OnCalendar=") for line in lines), properties
+                else:
+                    assert abs(selected["next"] - row["next"]) < 1_000_000, selected
+                    assert any(line.startswith("TimersMonotonic={ OnActiveUSec=") for line in lines), properties
+                    assert any(line.startswith("TimersMonotonic={ OnUnitActiveUSec=") for line in lines), properties
         finally:
             root("systemctl", "stop", "--", elapsed + ".timer")
     finally:

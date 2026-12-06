@@ -46,21 +46,12 @@ impl ServiceDetails {
     }
 
     pub fn configuration_location<'a>(&self, path: &'a str) -> Option<(&'a str, &'a str)> {
-        if self.load.as_deref() == Some("masked")
-            || path == "/dev/null"
-            || path.contains('\\')
-            || crate::profiles::bookmark_directory(path)? != path
-            || !(self.unit_file.as_deref() == Some(path)
-                || self
-                    .drop_in_paths
-                    .as_ref()
-                    .is_some_and(|paths| paths.iter().any(|file| file == path)))
-        {
-            return None;
-        }
-        let (parent, name) = path.rsplit_once('/')?;
-        let parent = if parent.is_empty() { "/" } else { parent };
-        (!name.trim().is_empty()).then_some((parent, name))
+        super::configuration_file_location(
+            path,
+            self.load.as_deref(),
+            self.unit_file.as_deref(),
+            self.drop_in_paths.as_deref(),
+        )
     }
 }
 
@@ -174,7 +165,7 @@ fn parse(requested: &ServiceUnit, output: &[u8]) -> Result<ServiceDetails> {
     })
 }
 
-fn parse_drop_ins(value: &str) -> Option<Vec<String>> {
+pub(super) fn parse_drop_ins(value: &str) -> Option<Vec<String>> {
     // systemctl shell-quotes string arrays. Decode the reported words as text.
     let paths = shlex::split(value)?;
     let mut seen = HashSet::new();

@@ -7773,6 +7773,24 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
         "[Service]\nNice=9\n# Exact selected drop-in\n",
     )
     .unwrap();
+    let timer_units = root.join("etc/systemd/system");
+    let timer_drop_ins = timer_units.join("cache-refresh.timer.d");
+    fs::create_dir_all(&timer_drop_ins).unwrap();
+    fs::write(
+        timer_units.join("cache-refresh.timer"),
+        "[Unit]\nDescription=Exact inspected timer file\n[Timer]\nOnBootSec=5min\n",
+    )
+    .unwrap();
+    fs::write(
+        timer_drop_ins.join("10 schedule.conf"),
+        "[Timer]\nRandomizedDelaySec=3min\n",
+    )
+    .unwrap();
+    fs::write(
+        timer_drop_ins.join("90-operator's schedule.conf"),
+        "[Timer]\nRandomizedDelaySec=7min\n# Exact selected timer drop-in\n",
+    )
+    .unwrap();
     fs::write(root.join("services-mode"), "hold").unwrap();
     fs::write(root.join("service-details-mode"), "ok").unwrap();
     fs::write(root.join("service-main-process-mode"), "changed").unwrap();
@@ -7799,12 +7817,35 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     fs::write(root.join("pty-trace"), []).unwrap();
     fs::write(root.join("live-log-trace"), []).unwrap();
     fs::write(root.join("systemd-timers-mode"), "ok").unwrap();
+    fs::write(root.join("systemd-timer-details-mode"), "ok").unwrap();
     fs::write(
         root.join("systemd-timers-output"),
         json!([
             {"unit":"cache-refresh.timer","next":1782864300000000_u64,"last":1767225900000000_u64,"activates":"cache.service"},
             {"unit":"maintenance.timer","next":null,"last":0,"activates":["maintenance.target"]},
         ]).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("systemd-timer-details-output"),
+        format!(
+            "{}\n--w11term-timer-properties--\n{}",
+            json!([
+                {"unit":"cache-refresh.timer","next":1782864300000000_u64,"last":1767225900000000_u64,"activates":["cache.service"]}
+            ]),
+            concat!(
+                "Id=cache-refresh.timer\nDescription=Refresh cache from the timer\nLoadState=loaded\n",
+                "ActiveState=active\nSubState=waiting\nResult=success\nUnitFileState=enabled\n",
+                "TimersCalendar={ OnCalendar=Mon *-*-* 02:00:00 America/Los_Angeles ; next_elapse=n/a }\n",
+                "TimersCalendar={ OnCalendar=Sat *-*-* 04:00:00 ; next_elapse=n/a }\n",
+                "TimersMonotonic={ OnBootUSec=5min ; next_elapse=1h }\n",
+                "AccuracyUSec=1min\nRandomizedDelayUSec=5min\nPersistent=yes\nWakeSystem=no\n",
+                "OnClockChange=no\nOnTimezoneChange=yes\n",
+                "FragmentPath=/etc/systemd/system/cache-refresh.timer\n",
+                "DropInPaths='/etc/systemd/system/cache-refresh.timer.d/10 schedule.conf' ",
+                "\"/etc/systemd/system/cache-refresh.timer.d/90-operator's schedule.conf\"\n",
+            )
+        ),
     )
     .unwrap();
     fs::write(
@@ -7858,13 +7899,14 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     )
     .unwrap();
     let service_range = "--since=@1782864300 --until=@1782864599.999999 --unit='worker@demo.service' --priority=err";
+    let timer_range = "--since=@1767225750 --until=@1767226049.999999 --unit='cache.service'";
     let invocation_range = format!(
         "--since=@1782864300 --until=@1782864599.999999{}",
         INVOCATION_JOURNAL_FILTER.replacen(" -- ", " --priority=warning -- ", 1),
     );
     fs::write(
         root.join("log-history-journal-windows"),
-        format!("{service_range}\n{invocation_range}"),
+        format!("{service_range}\n{invocation_range}\n{timer_range}"),
     )
     .unwrap();
     for (name, body) in [
@@ -7897,6 +7939,10 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
         (
             "log-history-journal-window-1",
             "pinned invocation historical warning\n",
+        ),
+        (
+            "log-history-journal-window-2",
+            "2026-01-01T00:05:04+0000 cache: around scheduled trigger\n",
         ),
     ] {
         fs::write(root.join(name), body).unwrap();
@@ -7943,6 +7989,7 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
                     | "dependencies"
                     | "related-details"
                     | "timers"
+                    | "timer-details"
                     | "timer-journal"
             ))
             .all(|(_, channel)| channel != shell)
@@ -8009,11 +8056,13 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     );
     let history = fs::read_to_string(root.join("log-history-trace")).unwrap();
     let history: Vec<_> = history.lines().collect();
-    assert_eq!(history.len(), 2);
-    for (line, range) in history
-        .into_iter()
-        .zip([invocation_range.as_str(), service_range])
-    {
+    assert_eq!(history.len(), 4);
+    for (line, range) in history.into_iter().zip([
+        timer_range,
+        timer_range,
+        invocation_range.as_str(),
+        service_range,
+    ]) {
         let (channel, command) = line.split_once(' ').unwrap();
         assert_ne!(channel, shell);
         assert!(command.ends_with(range), "{command}");
@@ -8074,7 +8123,8 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     for (kind, expected) in [
         ("dependencies ", 1),
         ("related-details ", 2),
-        ("timers ", 2),
+        ("timers ", 7),
+        ("timer-details ", 6),
         ("timer-journal ", 1),
     ] {
         assert_eq!(

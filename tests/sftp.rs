@@ -1513,6 +1513,28 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-health-systemd-timer-details-v1")
+            && command.ends_with(b" w11term-health-systemd-timer-details 'cache-refresh.timer'")
+            && let Ok(mode) = fs::read_to_string(self.root.join("systemd-timer-details-mode"))
+        {
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("services-trace"))?,
+                "timer-details {c}"
+            )?;
+            if mode == "reject" {
+                s.channel_failure(c)?;
+            } else {
+                s.channel_success(c)?;
+                s.data(c, fs::read(self.root.join("systemd-timer-details-output"))?)?;
+                s.exit_status_request(c, 0)?;
+                s.eof(c)?;
+            }
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if command == b"LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --unit='cache.service'"
             && let Ok(body) = fs::read(self.root.join("timer-service-journal"))
         {
