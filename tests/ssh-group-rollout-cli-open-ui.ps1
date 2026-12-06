@@ -31,6 +31,13 @@ function Open-WatchProfileReview([string]$WindowId, [string]$Archive) {
     Invoke-RolloutButton "Open new watch group$ellipsis"
 }
 
+function Set-WatchHostSearch([string]$Query) {
+    $search = Wait-Until 'the watch comparison search field' {
+        Find-Element 'Find watch comparison hosts' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
+}
+
 function Read-RolloutTrace([string]$Path) {
     $reader = Open-PeerTraceReader $Path
     try { [Text.Encoding]::UTF8.GetString((Read-PeerTrace $reader)) }
@@ -327,6 +334,18 @@ try {
             (@($labels -like "Before $dot *1 of 2 rounds $dot moved-retained-watch.json").Count -eq 1) -and
             (@($labels -like "After $dot *2 of 2 rounds $dot Repeated watch").Count -eq 1)
     }
+    $originalArchive = $originalWatchBytes | ConvertFrom-Json
+    $originalHost = $originalArchive.rounds[0].hosts | Where-Object endpoint -eq $eastAddress
+    $otherHost = $originalArchive.rounds[0].hosts | Where-Object endpoint -eq $westAddress
+    $targetTitle = "$($originalHost.name) $dot $eastAddress"
+    $westTitle = "$($otherHost.name) $dot $westAddress"
+    $eastQuery = "$($originalHost.name.ToUpperInvariant()) $eastAddress"
+    Set-WatchHostSearch $eastQuery
+    $null = Wait-Until 'search combines the case-insensitive host label with the SSH endpoint' {
+        (@(Get-NativeTextLabels) -contains 'Showing 1 of 2 hosts') -and
+            (Find-Element "Compare watch history for $targetTitle") -and
+            !(Find-Element "Compare watch history for $westTitle")
+    }
     $sharedPolicyPath = Join-Path $State 'comparison-policy.json'
     $null = & $Cli save-ssh-group-health-policy --max-load-increase 0.010 --output-file $sharedPolicyPath
     if ($LASTEXITCODE -ne 0) { throw 'Could not create the shared comparison policy' }
@@ -343,14 +362,28 @@ try {
     $sharedDialog = Wait-OwnedDialog 'Open SSH group Health policy'
     Enter-OpenDialogPath $sharedDialog $sharedPolicyPath
     $null = Wait-Until 'apply the same policy to both watches' { [FixtureDialog]::ClickButton($sharedDialog, 1) }
-    $null = Wait-Until 'the same filter shows breaches under the shared policy' {
+    $null = Wait-Until 'the shared policy keeps the host search and reveals its breach' {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains "Shared policy $dot comparison-policy.json $dot 1 min load 0.010") -and
-            ($labels -contains "Repeat gate $dot Exceeded") -and ($labels -contains 'Showing 2 of 2 hosts')
+            ($labels -contains "Repeat gate $dot Exceeded") -and ($labels -contains 'Showing 1 of 2 hosts') -and
+            (Find-Element "Compare watch history for $targetTitle")
     }
-    $originalArchive = $originalWatchBytes | ConvertFrom-Json
-    $originalHost = $originalArchive.rounds[0].hosts | Where-Object endpoint -eq $eastAddress
-    $targetTitle = "$($originalHost.name) $dot $eastAddress"
+    Set-WatchHostSearch $westAddress
+    $null = Wait-Until 'a different one-host search replaces the visible history link' {
+        (@(Get-NativeTextLabels) -contains 'Showing 1 of 2 hosts') -and
+            (Find-Element "Compare watch history for $westTitle") -and
+            !(Find-Element "Compare watch history for $targetTitle")
+    }
+    Set-WatchHostSearch 'not-a-fixture-host'
+    $null = Wait-Until 'the search reports an empty result' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'Showing 0 of 2 hosts') -and ($labels -contains 'No hosts match these filters')
+    }
+    Set-WatchHostSearch '   '
+    $null = Wait-Until 'a blank query restores all breached hosts' {
+        @(Get-NativeTextLabels) -contains 'Showing 2 of 2 hosts'
+    }
+    Set-WatchHostSearch $eastQuery
     Invoke-RolloutButton "Compare watch history for $targetTitle" -Scroll
     $null = Wait-Until 'both host histories are plotted against the active shared limits' {
         $labels = @(Get-NativeTextLabels)
@@ -432,11 +465,13 @@ try {
         throw 'The Windows export lost a watch, its active policy, or its recorded verdict'
     }
     Invoke-RolloutButton 'Back to watch comparison'
-    $null = Wait-Until 'the host filter and shared verdicts survive the history review' {
+    $null = Wait-Until 'the host search, breach filter, and shared verdicts survive the history review' {
         $labels = @(Get-NativeTextLabels)
         $filter = Find-Element 'Hosts with breaches only' $filterType
+        $search = Find-Element 'Find watch comparison hosts' ([System.Windows.Automation.ControlType]::Edit)
         ($labels -contains "Shared policy $dot comparison-policy.json $dot 1 min load 0.010") -and
-            ($labels -contains 'Showing 2 of 2 hosts') -and
+            ($labels -contains 'Showing 1 of 2 hosts') -and
+            $search -and ($search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $eastQuery) -and
             $filter -and ($filter.GetCurrentPattern($filterPattern).Current.ToggleState -eq
                 [System.Windows.Automation.ToggleState]::On)
     }

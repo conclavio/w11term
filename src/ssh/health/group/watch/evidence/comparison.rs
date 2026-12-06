@@ -413,7 +413,7 @@ impl Host {
         &self.endpoint
     }
 
-    pub(super) fn name(&self) -> &str {
+    pub fn name(&self) -> &str {
         &self.name
     }
 

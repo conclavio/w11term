@@ -20,8 +20,8 @@ mod watch;
 use watch::Watch;
 mod watch_pair;
 use watch_pair::{
-    Export as WatchExport, InspectAction as WatchInspect, PolicyAction as WatchPolicyChange,
-    Source as WatchSource, WatchPair,
+    Export as WatchExport, HostFilterAction, InspectAction as WatchInspect,
+    PolicyAction as WatchPolicyChange, Source as WatchSource, WatchPair,
 };
 
 const REPORT_TITLE: &str = "Saved SSH group Health report";
@@ -97,7 +97,7 @@ pub enum Loaded {
     },
     WatchPair {
         source: WatchSource,
-        pair: WatchPair,
+        pair: Box<WatchPair>,
     },
 }
 
@@ -109,8 +109,7 @@ pub enum Action {
     WatchRound(Arc<()>, usize),
     WatchHostHistory(Arc<()>, watch::HistoryAction),
     WatchHostHistoryExport(Arc<()>),
-    WatchBreachesOnly(Arc<()>, bool),
-    WatchShowPeaks(Arc<()>, bool),
+    WatchHostFilter(Arc<()>, HostFilterAction),
     WatchSetupReview(Arc<()>, String),
     WatchSetupBack(Arc<()>),
     WatchSetupExport(Arc<()>),
@@ -173,7 +172,7 @@ impl Input {
                 Ok(Loaded::Watch { path, watch })
             }
             Self::WatchPair(source) => {
-                let pair = WatchPair::new(source.open()?);
+                let pair = Box::new(WatchPair::new(source.open()?));
                 Ok(Loaded::WatchPair { source, pair })
             }
             Self::RepeatedWatch {
@@ -541,25 +540,14 @@ impl TerminalApp {
                 }
                 return;
             }
-            Action::WatchBreachesOnly(expected, enabled) => {
+            Action::WatchHostFilter(expected, action) => {
                 if let Some(ViewState::GroupHealth(State::Ready {
                     visit,
                     loaded: Loaded::WatchPair { pair, .. },
                 })) = &mut self.health.saved
                     && Arc::ptr_eq(visit, &expected)
                 {
-                    pair.breaches_only(enabled);
-                }
-                return;
-            }
-            Action::WatchShowPeaks(expected, enabled) => {
-                if let Some(ViewState::GroupHealth(State::Ready {
-                    visit,
-                    loaded: Loaded::WatchPair { pair, .. },
-                })) = &mut self.health.saved
-                    && Arc::ptr_eq(visit, &expected)
-                {
-                    pair.show_peaks(enabled);
+                    pair.filter_hosts(action);
                 }
                 return;
             }

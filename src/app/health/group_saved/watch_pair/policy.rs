@@ -16,7 +16,6 @@ enum Work {
 pub(super) struct State {
     pub(super) override_comparison: Option<Arc<WatchComparison>>,
     pub(super) waiting: Option<Arc<()>>,
-    pub(super) revision: u64,
     error: Option<String>,
 }
 
@@ -107,7 +106,6 @@ impl WatchPair {
             _ => return,
         };
         self.policy.override_comparison = updated;
-        self.policy.revision = self.policy.revision.wrapping_add(1);
         self.refresh_rows();
     }
 
