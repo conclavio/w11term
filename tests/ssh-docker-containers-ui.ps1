@@ -13,9 +13,11 @@ $followOutput = Join-Path $fixture 'live-log-output'
 $dot = ' ' + [char]0xb7 + ' '
 
 function Click-Docker([string]$Name) {
+    $viewport = @{}
     Invoke-Button (Wait-Until "enabled '$Name'" {
         $item = Find-Element $Name $button -Visible
-        if ($item -and $item.Current.IsEnabled) { $item }
+        if ($item -and $item.Current.IsEnabled) { return $item }
+        Move-NativeControlIntoView (Find-Element $Name $button) $viewport
     })
 }
 
@@ -414,6 +416,43 @@ try {
     $null = Wait-Until 'a different Docker network ID leaves the last verified snapshot available' {
         ((Get-NativeTextLabels) -like "Previous result${dot}*selected network ID") -and
             (Find-Element '1 of 3 reported endpoints') -and (Find-Element 'web-shadow')
+    }
+    Click-Docker 'Back to container details'
+    $volumeTrace = Join-Path $fixture 'docker-volume-trace'
+    $volumeMode = Join-Path $fixture 'docker-volume-mode'
+    if (Read-LiveLogTrace $volumeTrace) { throw 'Ordinary Docker details read the attached volume' }
+    Click-Docker 'Inspect volume'
+    $null = Wait-Until 'volume inspection starts an independent tools channel' {
+        (Find-Element "Reading Docker volume$([char]0x2026)") -and (Read-LiveLogTrace $volumeTrace)
+    }
+    Assert-LiveShell 'shell-during-docker-volume/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-volume-release'), '')
+    $null = Wait-Until 'the volume shows both mount destinations and the stopped consumer' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -like "*Driver${dot}local*Mountpoint${dot}/var/lib/docker/volumes/edge_data/_data*Created${dot}$created*") -and
+            ($labels -like "*/srv/data${dot}Read/write*/srv/archive${dot}Read-only*") -and
+            (Find-Element '2 of 2 attached containers') -and ($labels -like "Exited (0)${dot}alpine*")
+    }
+    $volumeFilter = Wait-Until 'the local volume consumer filter is available' { Find-Element 'Filter Docker volume consumers' }
+    $volumeFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('exited shadow')
+    $null = Wait-Until 'the filter matches a stopped consumer by name and state' {
+        (Find-Element '1 of 2 attached containers') -and (Find-Element 'Inspect container web-shadow' $button)
+    }
+    Click-Docker 'Inspect container web-shadow'
+    $null = Wait-Until 'the stopped consumer opens by exact ID' { Find-Element 'canonical-peer' }
+    Click-Docker 'Back to volume details'
+    $null = Wait-Until 'returning to the volume keeps its consumer filter' { Find-Element '1 of 2 attached containers' }
+    [IO.File]::WriteAllText($volumeMode, 'replaced')
+    Click-Docker 'Refresh Docker volume'
+    $null = Wait-Until 'a same-name replacement leaves the last verified volume visible' {
+        ((Get-NativeTextLabels) -like "Previous result${dot}*selected volume identity") -and
+            (Find-Element '1 of 2 attached containers')
+    }
+    [IO.File]::WriteAllText($volumeMode, 'detached')
+    Click-Docker 'Refresh Docker volume'
+    $null = Wait-Until 'a detached source leaves the last verified volume visible' {
+        ((Get-NativeTextLabels) -like "Previous result${dot}*volume on the selected container") -and
+            (Find-Element '1 of 2 attached containers')
     }
     Click-Docker 'Back to container details'
     $inspectMode = Join-Path $fixture 'docker-inspect-mode'

@@ -144,6 +144,40 @@ def check_attached_network(container, peer):
         assert "private-fixture" not in output
 
 
+def check_volume_consumers(tag):
+    templates = Path(__file__).resolve().parents[1] / "src/ssh/health/docker"
+    def projection(name):
+        return "".join(line.strip() for line in (templates / name).read_text().splitlines())
+
+    name = f"w11term-data-{uuid.uuid4().hex}"
+    with ExitStack() as cleanup:
+        volume = docker("volume", "create", "--label=private-fixture=hidden", name)
+        cleanup.callback(docker, "volume", "rm", volume)
+        ids = []
+        for attributes in ("", ",readonly"):
+            container = docker("container", "create", "--mount",
+                               f"type=volume,source={volume},target=/data{attributes}", tag, "/fixture")
+            cleanup.callback(docker, "container", "rm", "--force", container)
+            ids.append(container)
+        running, stopped = ids
+        docker("container", "start", running, stopped)
+        docker("container", "stop", "--timeout=0", stopped)
+        output = docker("volume", "inspect", "--format", projection("volume.gotmpl"), "--", volume)
+        details = json.loads(output)
+        assert details["name"] == name and details["driver"] == "local" and details["scope"] == "local", details
+        assert details["mountpoint"].startswith("/") and details["created"], details
+        assert "private-fixture" not in output
+        inventory = docker("container", "ls", "--all", "--no-trunc",
+                           "--filter", f"volume={volume}", "--format", projection("list.gotmpl"))
+        rows = [json.loads(line) for line in inventory.splitlines()]
+        assert {row["ID"]: row["State"] for row in rows} == {running: "running", stopped: "exited"}, rows
+        consumer = json.loads(docker("container", "inspect", "--format", projection("inspect.gotmpl"), "--", stopped))
+        assert consumer["mounts"] == [{
+            "kind": "volume", "name": name, "driver": "local", "source": details["mountpoint"],
+            "destination": "/data", "read_write": False,
+        }], consumer
+
+
 def check_compose_inventory(directory, tag, standalone):
     template = Path(__file__).resolve().parents[1] / "src/ssh/health/docker/list.gotmpl"
     projection = "".join(line.strip() for line in template.read_text().splitlines())
@@ -302,7 +336,7 @@ def main():
                 assert details["restart_max_retries"] == 0 and details["auto_remove"] is False, details
                 assert details["logging_driver"] == "json-file", details
                 assert details["mounts"] == [{
-                    "kind": "bind", "source": directory,
+                    "kind": "bind", "name": None, "driver": None, "source": directory,
                     "destination": "/fixture-mount", "read_write": False,
                 }], details
                 assert isinstance(details["networks"], list), details
@@ -313,6 +347,7 @@ def main():
                 check_restart_policy(container, tag, projection)
                 check_container_events(container, tag, event_projection)
                 check_container_processes(container, tag, private_argument)
+                check_volume_consumers(tag)
             finally:
                 docker("container", "rm", "--force", container)
         finally:

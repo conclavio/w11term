@@ -28,6 +28,7 @@ pub use docker::{
     ContainerEventsWindow, ContainerHealthCheck, ContainerHealthChecks, ContainerId,
     ContainerProcess, ContainerProcesses, ContainerRestartChange, ContainerRestartPolicy,
     ContainerUsage, DockerNetworkDetails, DockerNetworkEndpoint, DockerNetworkId,
+    DockerVolumeDetails, DockerVolumeName, DockerVolumeTarget,
 };
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};
 pub use journal_boots::{JournalBoot, JournalBootId};

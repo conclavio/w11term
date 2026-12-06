@@ -8497,6 +8497,16 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-network-id"), &network_id).unwrap();
     fs::write(root.join("docker-network-mode"), "hold").unwrap();
     fs::write(root.join("docker-network-trace"), []).unwrap();
+    fs::write(root.join("docker-volume-mode"), "hold").unwrap();
+    fs::write(root.join("docker-volume-trace"), []).unwrap();
+    fs::write(root.join("docker-volume"), json!({
+        "name": "edge_data", "driver": "local", "scope": "local",
+        "mountpoint": "/var/lib/docker/volumes/edge_data/_data", "created": "2026-01-01T00:05:00Z",
+    }).to_string()).unwrap();
+    fs::write(root.join("docker-volume-containers"), [
+        json!({"ID": selected, "Names": "web", "Image": "nginx", "State": "restarting", "Status": "Restarting (1)", "ComposeProject": "edge-prod", "ComposeService": "gateway"}),
+        json!({"ID": sibling, "Names": "web-shadow", "Image": "alpine", "State": "exited", "Status": "Exited (0)", "ComposeProject": "edge-prod", "ComposeService": "worker"}),
+    ].map(|row| row.to_string()).join("\n")).unwrap();
     fs::write(root.join("docker-peer-id"), &sibling).unwrap();
     fs::write(root.join("docker-compose-logs-mode"), "hold").unwrap();
     fs::write(root.join("docker-compose-logs-trace"), []).unwrap();
@@ -8537,7 +8547,11 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
             "memory": 268435456, "nanocpus": 1500000000, "logging_driver": "json-file",
             "network_mode": "bridge", "networks": [{"name": "bridge", "ipv4": "172.17.0.2", "network_id": network_id}],
             "ports": {"80/tcp": [{"HostIp": "::1", "HostPort": "8080"}], "443/tcp": null},
-            "mounts": [{"kind": "bind", "source": "/srv/site files", "destination": "/usr/share/nginx/html", "read_write": false}]
+            "mounts": [
+                {"kind": "bind", "source": "/srv/site files", "destination": "/usr/share/nginx/html", "read_write": false},
+                {"kind": "volume", "name": "edge_data", "driver": "local", "source": "/var/lib/docker/volumes/edge_data/_data", "destination": "/srv/data", "read_write": true},
+                {"kind": "volume", "name": "edge_data", "driver": "local", "source": "/var/lib/docker/volumes/edge_data/_data", "destination": "/srv/archive", "read_write": false},
+            ]
         }).to_string(),
     )
     .unwrap();
@@ -8672,10 +8686,19 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         ]
     );
     let peer = fs::read_to_string(root.join("docker-peer-trace")).unwrap();
-    assert_eq!(peer.lines().count(), 1);
-    let (channel, command) = peer.lines().next().unwrap().split_once(' ').unwrap();
-    assert_ne!(channel, shell);
-    assert!(command.ends_with(&format!(" -- {sibling}")));
+    assert_eq!(peer.lines().count(), 2);
+    for line in peer.lines() {
+        let (channel, command) = line.split_once(' ').unwrap();
+        assert_ne!(channel, shell);
+        assert!(command.ends_with(&format!(" -- {sibling}")));
+    }
+    let volumes = fs::read_to_string(root.join("docker-volume-trace")).unwrap();
+    assert_eq!(volumes.lines().count(), 3);
+    for line in volumes.lines() {
+        let (channel, name) = line.split_once(' ').unwrap();
+        assert_ne!(channel, shell);
+        assert_eq!(name, "edge_data");
+    }
     assert!(
         trace
             .lines()

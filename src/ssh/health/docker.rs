@@ -12,6 +12,7 @@ mod network;
 mod processes;
 mod restart;
 mod usage;
+mod volume;
 pub use compose_logs::{
     COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, ComposeLogFailure, ComposeLogSnapshot,
     ComposeLogSource,
@@ -23,6 +24,7 @@ pub use network::{DockerNetworkDetails, DockerNetworkId, Endpoint as DockerNetwo
 pub use processes::{ContainerProcess, ContainerProcesses};
 pub use restart::{ContainerRestartChange, ContainerRestartPolicy};
 pub use usage::ContainerUsage;
+pub use volume::{DockerVolumeDetails, DockerVolumeName, DockerVolumeTarget};
 
 const DEADLINE: Duration = Duration::from_secs(7);
 const MAX_CONTAINERS: usize = 4096;

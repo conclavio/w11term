@@ -1542,6 +1542,59 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("docker-volume-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("LC_ALL=C docker volume inspect --format ")
+            && let Some((inspect, consumers)) = command.split_once('\n')
+        {
+            if !inspect.ends_with(" -- edge_data || exit $?")
+                || !consumers.starts_with("exec env LC_ALL=C docker container ls --all --no-trunc --filter 'volume=edge_data' --format ")
+                || command.contains(".Labels") || command.contains("\"Options\"")
+            {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-volume-trace"))?,
+                "{c} edge_data"
+            )?;
+            let mut header: serde_json::Value =
+                serde_json::from_slice(&fs::read(self.root.join("docker-volume"))?)?;
+            if mode == "replaced" {
+                header["created"] = "2026-01-02T00:05:00Z".into();
+            }
+            let entries = fs::read_to_string(self.root.join("docker-volume-containers"))?;
+            let rows = if mode == "detached" {
+                entries.lines().next_back().unwrap_or("")
+            } else {
+                &entries
+            };
+            let bytes = format!("{header}\n{rows}\n").into_bytes();
+            let release = self.root.join("docker-volume-release");
+            s.channel_success(c)?;
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(10), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, bytes).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(mode) = fs::read_to_string(self.root.join("docker-network-mode"))
             && let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("LC_ALL=C docker network inspect --format ")
