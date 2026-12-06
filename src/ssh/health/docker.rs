@@ -5,6 +5,7 @@ use std::{collections::HashSet, time::Duration};
 use tokio::sync::oneshot;
 
 mod compose_logs;
+mod disk_usage;
 mod events;
 mod health;
 mod image;
@@ -18,6 +19,7 @@ pub use compose_logs::{
     COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, ComposeLogFailure, ComposeLogSnapshot,
     ComposeLogSource,
 };
+pub use disk_usage::DockerDiskUsage;
 pub use events::{ContainerEvent, ContainerEventsWindow};
 pub use health::{ContainerHealthCheck, ContainerHealthChecks};
 pub use image::{DockerImageConsumers, DockerImageDetails, DockerImageId};

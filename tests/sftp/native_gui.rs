@@ -8499,6 +8499,14 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-network-trace"), []).unwrap();
     fs::write(root.join("docker-volume-mode"), "hold").unwrap();
     fs::write(root.join("docker-volume-trace"), []).unwrap();
+    fs::write(root.join("docker-disk-usage-mode"), "hold").unwrap();
+    fs::write(root.join("docker-disk-usage-trace"), []).unwrap();
+    fs::write(root.join("docker-disk-usage"), [
+        json!({"Type":"Images","TotalCount":"12","Active":"3","Size":"9.1GB","Reclaimable":"6.2GB (68%)"}),
+        json!({"Type":"Containers","TotalCount":"4","Active":"1","Size":"150MB","Reclaimable":"140MB (93%)"}),
+        json!({"Type":"Local Volumes","TotalCount":"2","Active":"2","Size":"10GB","Reclaimable":"0B (0%)"}),
+        json!({"Type":"Build Cache","TotalCount":"0","Active":"0","Size":"0B","Reclaimable":"0B"}),
+    ].map(|row| row.to_string()).join("\n")).unwrap();
     let image_id = format!("sha256:{}", "e".repeat(64));
     let derived_id = "d".repeat(64);
     fs::write(root.join("docker-image-id"), &image_id).unwrap();
@@ -8639,6 +8647,16 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
     let shell = pty.lines().next().unwrap();
     assert_eq!(pty.lines().count(), 1);
+    let disk_trace = fs::read_to_string(root.join("docker-disk-usage-trace")).unwrap();
+    let disk_calls: Vec<_> = disk_trace
+        .lines()
+        .map(|line| {
+            let (channel, mode) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            mode
+        })
+        .collect();
+    assert_eq!(disk_calls, ["hold", "incomplete", "cancel"]);
     let health_trace = fs::read_to_string(root.join("docker-health-trace")).unwrap();
     assert_eq!(health_trace.lines().count(), 4);
     for entry in health_trace.lines() {

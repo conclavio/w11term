@@ -178,6 +178,16 @@ def check_volume_consumers(tag):
         }], consumer
 
 
+def check_disk_usage():
+    output = docker("system", "df", "--format", "{{json .}}")
+    rows = {row["Type"]: row for row in map(json.loads, output.splitlines())}
+    assert {"Images", "Containers", "Local Volumes"} <= rows.keys(), rows
+    assert int(rows["Images"]["TotalCount"]) > 0 and int(rows["Containers"]["TotalCount"]) > 0, rows
+    for row in rows.values():
+        assert int(row["TotalCount"]) >= int(row["Active"]) >= 0, row
+        assert row["Size"] and row["Reclaimable"], row
+
+
 def check_image_consumers(tag, container):
     templates = Path(__file__).resolve().parents[1] / "src/ssh/health/docker"
 
@@ -374,6 +384,7 @@ def main():
                 assert isinstance(details["networks"], list), details
                 assert details["ports"] is None or isinstance(details["ports"], dict), details
                 assert secret not in output and "W11TERM_INSPECT_SECRET" not in output
+                check_disk_usage()
                 check_image_consumers(tag, container)
                 check_compose_inventory(directory, tag, container)
                 check_usage(container)

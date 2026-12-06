@@ -109,6 +109,39 @@ try {
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('nginx restarting')
     $null = Wait-Until 'container filter combines image and state' { Find-Element '1 of 4 containers' }
     $requestsBeforeProjects = @(Read-LiveLogTrace $trace).Count
+    $diskTrace = Join-Path $fixture 'docker-disk-usage-trace'
+    $diskMode = Join-Path $fixture 'docker-disk-usage-mode'
+    if (Read-LiveLogTrace $diskTrace) { throw 'The Docker inventory fetched disk usage before it was opened' }
+    Click-Docker 'Docker disk usage'
+    $null = Wait-Until 'docker disk usage starts on demand' {
+        (Find-Element "Reading Docker disk usage$([char]0x2026)") -and (Read-LiveLogTrace $diskTrace)
+    }
+    Assert-LiveShell 'shell-during-docker-disk-usage/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-disk-usage-release'), '')
+    $null = Wait-Until 'all Docker storage categories are visible' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'Images') -and ($labels -contains 'Containers') -and
+            ($labels -contains 'Local Volumes') -and ($labels -contains 'Build Cache') -and
+            ($labels -like "*12 total${dot}3 active*9.1GB used${dot}6.2GB (68%) reclaimable") -and
+            ($labels -like "Sampled${dot}* $([DateTimeOffset]::Now.ToString('zzz'))")
+    }
+    [IO.File]::WriteAllText($diskMode, 'incomplete')
+    Click-Docker 'Refresh Docker disk usage'
+    $null = Wait-Until 'an incomplete summary preserves the last reading' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -like "Previous result${dot}*complete disk usage summary") -and ($labels -contains 'Build Cache')
+    }
+    [IO.File]::WriteAllText($diskMode, 'cancel')
+    Click-Docker 'Refresh Docker disk usage'
+    $null = Wait-Until 'a second Docker usage refresh is in flight' {
+        @(Read-LiveLogTrace $diskTrace).Count -eq 3 -and (Find-Element "Reading Docker disk usage$([char]0x2026)")
+    }
+    Click-Docker 'Back to containers'
+    $null = Wait-Until 'back restores the container filter during a pending refresh' {
+        $filter = Find-Element 'Filter Docker containers'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'nginx restarting' -and
+            (Find-Element '1 of 4 containers')
+    }
     Click-Docker 'Compose projects'
     $null = Wait-Until 'Compose groups show running and attention counts from the inventory' {
         (Find-Element '2 of 2 projects') -and (Find-Element 'Open Compose project edge-prod' $button) -and

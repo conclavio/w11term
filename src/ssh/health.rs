@@ -27,9 +27,9 @@ pub use docker::{
     ComposeLogSnapshot, ComposeLogSource, Container, ContainerDetails, ContainerEvent,
     ContainerEventsWindow, ContainerHealthCheck, ContainerHealthChecks, ContainerId,
     ContainerProcess, ContainerProcesses, ContainerRestartChange, ContainerRestartPolicy,
-    ContainerUsage, DockerImageConsumers, DockerImageDetails, DockerImageId, DockerNetworkDetails,
-    DockerNetworkEndpoint, DockerNetworkId, DockerVolumeDetails, DockerVolumeName,
-    DockerVolumeTarget,
+    ContainerUsage, DockerDiskUsage, DockerImageConsumers, DockerImageDetails, DockerImageId,
+    DockerNetworkDetails, DockerNetworkEndpoint, DockerNetworkId, DockerVolumeDetails,
+    DockerVolumeName, DockerVolumeTarget,
 };
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};
 pub use journal_boots::{JournalBoot, JournalBootId};

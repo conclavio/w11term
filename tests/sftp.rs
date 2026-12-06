@@ -1542,6 +1542,47 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("docker-disk-usage-mode"))
+            && command == b"LC_ALL=C docker system df --format '{{json .}}'"
+        {
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-disk-usage-trace"))?,
+                "{c} {mode}"
+            )?;
+            s.channel_success(c)?;
+            if mode == "cancel" {
+                return Ok(());
+            }
+            let summary = fs::read_to_string(self.root.join("docker-disk-usage"))?;
+            let bytes = if mode == "incomplete" {
+                summary.lines().next().unwrap_or("").as_bytes().to_vec()
+            } else {
+                summary.into_bytes()
+            };
+            let release = self.root.join("docker-disk-usage-release");
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(10), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, bytes).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(id) = fs::read_to_string(self.root.join("docker-image-id"))
             && let Ok(command) = std::str::from_utf8(command)
             && let Some((name, arguments)) = if command
