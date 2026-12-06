@@ -10,11 +10,14 @@ $mode = Join-Path $fixture 'docker-mode'
 $release = Join-Path $fixture 'docker-release'
 $followTrace = Join-Path $fixture 'live-log-trace'
 $followOutput = Join-Path $fixture 'live-log-output'
+$dot = ' ' + [char]0xb7 + ' '
 
 function Click-Docker([string]$Name) {
+    $viewport = @{}
     Invoke-Button (Wait-Until "enabled '$Name'" {
         $item = Find-Element $Name $button -Visible
-        if ($item -and $item.Current.IsEnabled) { $item }
+        if ($item -and $item.Current.IsEnabled) { return $item }
+        Move-NativeControlIntoView (Find-Element $Name $button) $viewport
     })
 }
 
@@ -81,7 +84,7 @@ function Has-BothStreams {
 }
 
 function Get-UsageRequests {
-    Get-Content -LiteralPath $trace | Where-Object { $_ -like '*docker container stats *' }
+    Read-LiveLogTrace $trace | Where-Object { $_ -like '*docker container stats *' }
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -93,19 +96,141 @@ try {
     Invoke-Button (Get-NativeMenuAction 'Tab menu' 'SSH Health')
     Click-Docker 'Docker containers'
     $null = Wait-Until 'Docker inventory is waiting for the peer' {
-        Get-Content -LiteralPath $trace | Where-Object { $_ -like '*docker container ls *' } | Select-Object -First 1
+        Read-LiveLogTrace $trace | Where-Object { $_ -like '*docker container ls *' } | Select-Object -First 1
     }
     Assert-LiveShell 'shell-before-docker-list/'
     [IO.File]::WriteAllText($mode, 'ok')
     [IO.File]::WriteAllText($release, '')
     $null = Wait-Until 'running and stopped containers are both listed' {
-        (Find-Element '2 of 2 containers') -and (Find-Element 'Logs for web-shadow' $button)
+        (Find-Element '4 of 4 containers') -and (Find-Element 'Logs for web-shadow' $button) -and
+            (Find-Element 'Logs for plain' $button)
     }
     $field = Wait-Until 'Docker filter' { Find-Element 'Filter Docker containers' }
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('nginx restarting')
-    $null = Wait-Until 'container filter combines image and state' { Find-Element '1 of 2 containers' }
+    $null = Wait-Until 'container filter combines image and state' { Find-Element '1 of 4 containers' }
+    $requestsBeforeProjects = @(Read-LiveLogTrace $trace).Count
+    Click-Docker 'Compose projects'
+    $null = Wait-Until 'Compose groups show running and attention counts from the inventory' {
+        (Find-Element '2 of 2 projects') -and (Find-Element 'Open Compose project edge-prod' $button) -and
+            (Find-Element 'Open Compose project edge-staging' $button) -and
+            (Find-Element "2 services${dot}0 of 2 running${dot}1 needs attention") -and
+            !(Find-Element 'Logs for plain' $button)
+    }
+    $projectsFilter = Wait-Until 'the project filter is available' { Find-Element 'Filter Compose projects' }
+    $projectsFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('worker')
+    $null = Wait-Until 'a service search keeps only its Compose project' {
+        (Find-Element '1 of 2 projects') -and (Find-Element 'Open Compose project edge-prod' $button) -and
+            !(Find-Element 'Open Compose project edge-staging' $button)
+    }
+    Click-Docker 'Open Compose project edge-prod'
+    $null = Wait-Until 'the project shows only its own running and stopped containers' {
+        (Find-Element '2 of 2 containers') -and (Find-Element 'Logs for web-shadow' $button) -and
+            !(Find-Element 'Logs for staging-gateway' $button) -and !(Find-Element 'Logs for plain' $button)
+    }
+    $composeTrace = Join-Path $fixture 'docker-compose-logs-trace'
+    $composeMode = Join-Path $fixture 'docker-compose-logs-mode'
+    Click-Docker 'Project logs'
+    $null = Wait-Until 'both project logs start while the shell stays connected' {
+        @(Read-LiveLogTrace $composeTrace).Count -eq 2
+    }
+    Assert-LiveShell 'shell-during-compose-project-logs/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-compose-logs-release'), '')
+    $null = Wait-Until 'project entries are labeled and interleaved by nanosecond timestamp' {
+        $text = Get-ContainerLog
+        if (!$text) { return $false }
+        $first = $text.IndexOf('[web] gateway begin')
+        $second = $text.IndexOf('[web-shadow] worker saved')
+        $third = $text.IndexOf('[web] gateway error')
+        $first -ge 0 -and $second -gt $first -and $third -gt $second
+    }
+    $composeSearch = Wait-Until 'the combined log is searchable' { Find-Element 'Find in compose project logs' }
+    $composeSearch.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('web-shadow')
+    Click-Docker 'Find'
+    $null = Wait-Until 'search finds the source container label' { Find-Element "Match 1 of 1${dot}line 2" }
+
+    $projectLiveMode = Join-Path $fixture 'docker-compose-follow-mode'
+    $projectLiveOutput = Join-Path $fixture 'docker-compose-follow-output'
+    Click-Docker 'Follow log'
+    $projectChannels = @(Wait-Until 'both exact project follow streams start' {
+        $entries = @((Read-LiveLogTrace $followTrace) | Where-Object { $_ -like 'project-follow *' })
+        if ($entries.Count -eq 2) { $entries | ForEach-Object { $_.Split(' ')[1] } }
+    })
+    Assert-LiveShell 'shell-during-compose-project-follow/'
+    $null = Wait-Until 'both container streams contribute to the live log' {
+        $text = Get-ContainerLog
+        (Find-Element 'Following 2 of 2 containers') -and $text -and
+            $text.Contains('[web] follow gateway') -and $text.Contains('[web-shadow] follow worker stderr')
+    }
+    [IO.File]::AppendAllText($projectLiveOutput, "2026-07-01T00:04:00.000000003Z live marker before pause`n")
+    $null = Wait-Until 'later project entries appear with their source' {
+        $text = Get-ContainerLog
+        $text -and $text.Contains('[web] live marker before pause')
+    }
+    Click-Docker 'Pause follow'
+    foreach ($channel in $projectChannels) { Wait-LiveLogClose $followTrace $channel }
+    $null = Wait-Until 'pausing keeps the displayed project output' {
+        (Find-Element 'Live follow paused') -and (Get-ContainerLog).Contains('[web] live marker before pause')
+    }
+
+    [IO.File]::WriteAllText($projectLiveMode, 'partial')
+    Click-Docker 'Follow log'
+    $null = Wait-Until 'a failed source is identified while the other still follows' {
+        $text = Get-ContainerLog
+        (Find-Element 'Following 1 of 2 containers') -and
+            ((Get-NativeTextLabels) -like "web-shadow${dot}*project live access denied") -and
+            $text -and $text.Contains('[web] follow gateway') -and !$text.Contains('project live access denied')
+    }
+    $runningProjectChannel = @(Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'project-follow *' -and $_ -like "* $([IO.File]::ReadAllText((Join-Path $fixture 'docker-id')))" })[-1].Split(' ')[1]
+    [IO.File]::AppendAllText($projectLiveOutput, "2026-07-01T00:04:00.000000004Z live marker after failure`n")
+    $null = Wait-Until 'remaining container stays live after the other fails' {
+        $text = Get-ContainerLog
+        $text -and $text.Contains('[web] live marker after failure')
+    }
+    [IO.File]::WriteAllText($composeMode, 'ok')
+    Click-Docker "Time range$([char]0x2026)"
+    Wait-LiveLogClose $followTrace $runningProjectChannel
+    Assert-LiveShell 'shell-after-compose-project-follow/'
+    $from = Wait-Until 'Compose logs range lower bound' { Find-Element 'Log range from' }
+    $until = Wait-Until 'Compose logs range upper bound' { Find-Element 'Log range before' }
+    $from.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('2026-07-01T00:01:00Z')
+    $until.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('2026-07-01T00:03:00Z')
+    Click-Docker 'Load range'
+    $null = Wait-Until 'historical Compose logs use both exact range requests' {
+        @(Read-LiveLogTrace $composeTrace).Count -eq 4 -and
+            (Find-Element 'Recent logs' $button) -and (Get-ContainerLog).Contains('[web-shadow] worker saved')
+    }
+    [IO.File]::WriteAllText($composeMode, 'partial')
+    Click-Docker 'Refresh Compose logs'
+    $null = Wait-Until 'successful containers remain visible with per-container failure coverage' {
+        $text = Get-ContainerLog
+        $text -and $text.Contains('[web] gateway error') -and !$text.Contains('[web-shadow] worker saved') -and
+            (Find-Element 'Received logs from 1 of 2 containers') -and
+            ((Get-NativeTextLabels) -like "web-shadow${dot}*project log access denied")
+    }
+    [IO.File]::WriteAllText($composeMode, 'denied')
+    Click-Docker 'Refresh Compose logs'
+    $null = Wait-Until 'a totally failed refresh retains the last partial result' {
+        (Find-Element 'Received logs from 1 of 2 containers') -and (Get-ContainerLog).Contains('[web] gateway error') -and
+            ((Get-NativeTextLabels) -like "Previous result${dot}Could not read logs from any of the 2 project containers*")
+    }
+    Click-Docker 'Back to project containers'
+    [IO.File]::WriteAllText($composeMode, 'ok')
+    $projectFilter = Wait-Until 'the project container filter is available' { Find-Element 'Filter project containers' }
+    $projectFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('gateway')
+    $null = Wait-Until 'filtering the project by service keeps the matching container' {
+        (Find-Element '1 of 2 containers') -and (Find-Element 'Inspect container web' $button) -and
+            !(Find-Element 'Logs for web-shadow' $button)
+    }
+    if (@(Read-LiveLogTrace $trace).Count -ne $requestsBeforeProjects) {
+        throw 'Browsing Compose projects issued a remote request before inspection'
+    }
+    Click-Docker 'Project logs'
+    $null = Wait-Until 'the project log request uses the current filtered roster' {
+        $text = Get-ContainerLog
+        $text -and $text.Contains('[web] gateway error') -and !$text.Contains('[web-shadow]')
+    }
+    Click-Docker 'Back to project containers'
     Click-Docker 'Inspect container web'
-    $dot = ' ' + [char]0xb7 + ' '
     $created = [DateTimeOffset]::Parse('2026-01-01T00:05:00Z').ToLocalTime().ToString(
         'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
     $started = [DateTimeOffset]::Parse('2026-07-01T00:05:00Z').ToLocalTime().ToString(
@@ -128,10 +253,10 @@ try {
     }
     Assert-LiveShell 'shell-during-docker-inspection/'
     $healthTrace = Join-Path $fixture 'docker-health-trace'
-    if ([IO.File]::ReadAllText($healthTrace)) { throw 'Ordinary Docker details read probe output' }
+    if (Read-LiveLogTrace $healthTrace) { throw 'Ordinary Docker details read probe output' }
     Click-Docker 'Health checks'
     $null = Wait-Until 'the separate health check snapshot is waiting for Docker' {
-        (Find-Element "Reading Docker health checks$([char]0x2026)") -and [IO.File]::ReadAllText($healthTrace)
+        (Find-Element "Reading Docker health checks$([char]0x2026)") -and (Read-LiveLogTrace $healthTrace)
     }
     Assert-LiveShell 'shell-during-docker-health-checks/'
     [IO.File]::WriteAllText((Join-Path $fixture 'docker-health-release'), '')
@@ -151,7 +276,7 @@ try {
     $null = Wait-Until 'a previous health check can be read without a new SSH request' {
         (Get-SelectedHealthRun) -ceq $olderRun -and (Get-DockerHealthOutput) -like '*earlier probe passed*'
     }
-    if ([IO.File]::ReadAllLines($healthTrace).Count -ne 1) { throw 'Selecting a cached run contacted Docker' }
+    if (@(Read-LiveLogTrace $healthTrace).Count -ne 1) { throw 'Selecting a cached run contacted Docker' }
 
     $healthMode = Join-Path $fixture 'docker-health-mode'
     [IO.File]::WriteAllText($healthMode, 'replaced')
@@ -174,10 +299,10 @@ try {
     Click-Docker 'Back to container details'
 
     $eventTrace = Join-Path $fixture 'docker-events-trace'
-    if ([IO.File]::ReadAllText($eventTrace)) { throw 'Ordinary Docker details read container events' }
+    if (Read-LiveLogTrace $eventTrace) { throw 'Ordinary Docker details read container events' }
     Click-Docker 'Container events'
     $null = Wait-Until 'the on-demand event query is waiting for Docker' {
-        (Find-Element "Reading Docker events$([char]0x2026)") -and [IO.File]::ReadAllText($eventTrace)
+        (Find-Element "Reading Docker events$([char]0x2026)") -and (Read-LiveLogTrace $eventTrace)
     }
     Assert-LiveShell 'shell-during-docker-events/'
     [IO.File]::WriteAllText((Join-Path $fixture 'docker-events-release'), '')
@@ -212,10 +337,10 @@ try {
     Click-Docker 'Back to container details'
 
     $processTrace = Join-Path $fixture 'docker-processes-trace'
-    if ([IO.File]::ReadAllText($processTrace)) { throw 'Ordinary Docker details read the process table' }
+    if (Read-LiveLogTrace $processTrace) { throw 'Ordinary Docker details read the process table' }
     Click-Docker 'Container processes'
     $null = Wait-Until 'the process snapshot is using its own Docker tooling channel' {
-        (Find-Element "Reading Docker processes$([char]0x2026)") -and [IO.File]::ReadAllText($processTrace)
+        (Find-Element "Reading Docker processes$([char]0x2026)") -and (Read-LiveLogTrace $processTrace)
     }
     Assert-LiveShell 'shell-during-docker-processes/'
     [IO.File]::WriteAllText((Join-Path $fixture 'docker-processes-release'), '')
@@ -243,7 +368,7 @@ try {
         (Find-Element '2 of 23 processes') -and (Find-Element 'worker pool') -and (Find-Element 'cache') -and
             !(Find-Element 'supervisor')
     }
-    if ([IO.File]::ReadAllLines($processTrace).Count -ne 1) { throw 'Process sorting or filtering contacted Docker again' }
+    if (@(Read-LiveLogTrace $processTrace).Count -ne 1) { throw 'Process sorting or filtering contacted Docker again' }
 
     $processMode = Join-Path $fixture 'docker-processes-mode'
     [IO.File]::WriteAllText($processMode, 'changed')
@@ -260,10 +385,10 @@ try {
     }
     Click-Docker 'Back to container details'
     $networkTrace = Join-Path $fixture 'docker-network-trace'
-    if ([IO.File]::ReadAllText($networkTrace)) { throw 'Ordinary Docker details read the attached network' }
+    if (Read-LiveLogTrace $networkTrace) { throw 'Ordinary Docker details read the attached network' }
     Click-Docker 'Inspect network'
     $null = Wait-Until 'network inspection has a dedicated SSH channel' {
-        (Find-Element "Reading Docker network$([char]0x2026)") -and [IO.File]::ReadAllText($networkTrace)
+        (Find-Element "Reading Docker network$([char]0x2026)") -and (Read-LiveLogTrace $networkTrace)
     }
     Assert-LiveShell 'shell-during-docker-network/'
     [IO.File]::WriteAllText((Join-Path $fixture 'docker-network-release'), '')
@@ -293,7 +418,82 @@ try {
             (Find-Element '1 of 3 reported endpoints') -and (Find-Element 'web-shadow')
     }
     Click-Docker 'Back to container details'
+    $volumeTrace = Join-Path $fixture 'docker-volume-trace'
+    $volumeMode = Join-Path $fixture 'docker-volume-mode'
+    if (Read-LiveLogTrace $volumeTrace) { throw 'Ordinary Docker details read the attached volume' }
+    Click-Docker 'Inspect volume'
+    $null = Wait-Until 'volume inspection starts an independent tools channel' {
+        (Find-Element "Reading Docker volume$([char]0x2026)") -and (Read-LiveLogTrace $volumeTrace)
+    }
+    Assert-LiveShell 'shell-during-docker-volume/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-volume-release'), '')
+    $null = Wait-Until 'the volume shows both mount destinations and the stopped consumer' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -like "*Driver${dot}local*Mountpoint${dot}/var/lib/docker/volumes/edge_data/_data*Created${dot}$created*") -and
+            ($labels -like "*/srv/data${dot}Read/write*/srv/archive${dot}Read-only*") -and
+            (Find-Element '2 of 2 attached containers') -and ($labels -like "Exited (0)${dot}alpine*")
+    }
+    $volumeFilter = Wait-Until 'the local volume consumer filter is available' { Find-Element 'Filter Docker volume consumers' }
+    $volumeFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('exited shadow')
+    $null = Wait-Until 'the filter matches a stopped consumer by name and state' {
+        (Find-Element '1 of 2 attached containers') -and (Find-Element 'Inspect container web-shadow' $button)
+    }
+    Click-Docker 'Inspect container web-shadow'
+    $null = Wait-Until 'the stopped consumer opens by exact ID' { Find-Element 'canonical-peer' }
+    Click-Docker 'Back to volume details'
+    $null = Wait-Until 'returning to the volume keeps its consumer filter' { Find-Element '1 of 2 attached containers' }
+    [IO.File]::WriteAllText($volumeMode, 'replaced')
+    Click-Docker 'Refresh Docker volume'
+    $null = Wait-Until 'a same-name replacement leaves the last verified volume visible' {
+        ((Get-NativeTextLabels) -like "Previous result${dot}*selected volume identity") -and
+            (Find-Element '1 of 2 attached containers')
+    }
+    [IO.File]::WriteAllText($volumeMode, 'detached')
+    Click-Docker 'Refresh Docker volume'
+    $null = Wait-Until 'a detached source leaves the last verified volume visible' {
+        ((Get-NativeTextLabels) -like "Previous result${dot}*volume on the selected container") -and
+            (Find-Element '1 of 2 attached containers')
+    }
+    Click-Docker 'Back to container details'
     $inspectMode = Join-Path $fixture 'docker-inspect-mode'
+    $imageTrace = Join-Path $fixture 'docker-image-trace'
+    if (Read-LiveLogTrace $imageTrace) { throw 'Ordinary Docker details read the image' }
+    Click-Docker 'Inspect image'
+    $null = Wait-Until 'image inspection starts an independent tools channel' {
+        (Find-Element "Reading Docker image$([char]0x2026)") -and (Read-LiveLogTrace $imageTrace)
+    }
+    Assert-LiveShell 'shell-during-docker-image/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-image-release'), '')
+    $null = Wait-Until 'the pinned image shows local tags, digest, platform and filesystem layers' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -like "*Requested reference${dot}nginx:latest*Platform${dot}linux/amd64*Created${dot}$created*Filesystem layers${dot}1*") -and
+            ($labels -contains 'nginx:current') -and ($labels -contains 'nginx@sha256:registry-digest') -and
+            (Find-Element 'Filesystem layer IDs')
+    }
+    Click-Docker 'Containers using this image'
+    $null = Wait-Until 'only containers using the exact image are listed' {
+        (Find-Element '2 of 2 containers using this image') -and
+            (Find-Element 'Inspect container web-shadow' $button) -and
+            !(Find-Element 'Inspect container descendant' $button)
+    }
+    $imageFilter = Wait-Until 'the image container filter is available' { Find-Element 'Filter Docker image containers' }
+    $imageFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('exited shadow')
+    $null = Wait-Until 'the image container filter matches a stopped container' {
+        (Find-Element '1 of 2 containers using this image') -and (Find-Element 'Inspect container web-shadow' $button)
+    }
+    Click-Docker 'Inspect container web-shadow'
+    $null = Wait-Until 'the image consumer opens by exact ID' { Find-Element 'canonical-peer' }
+    Click-Docker 'Back to image containers'
+    $null = Wait-Until 'returning to the image containers keeps the filter' { Find-Element '1 of 2 containers using this image' }
+    Click-Docker 'Back to image details'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-image-mode'), 'replaced')
+    Click-Docker 'Refresh Docker image'
+    $null = Wait-Until 'an incorrect image ID leaves the previous provenance visible' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -like "Previous result${dot}*selected image ID") -and ($labels -contains 'nginx:current') -and
+            !($labels -contains 'other:latest')
+    }
+    Click-Docker 'Back to container details'
     [IO.File]::WriteAllText($inspectMode, 'replaced')
     Click-Docker 'Refresh container details'
     $null = Wait-Until 'a different returned Docker ID keeps the last successful inspection' {
@@ -323,7 +523,7 @@ try {
     $null = Wait-Until 'pause closes the running stats request and keeps the last reading' {
         $usage = Get-DockerDetails 'usage'
         $usage -and $usage.Contains("Paused${dot}") -and $usage.Contains('23.75%') -and
-            (Get-Content -LiteralPath (Join-Path $fixture 'health-trace') | Where-Object { $_ -ceq "close $held" })
+            (Read-LiveLogTrace (Join-Path $fixture 'health-trace') | Where-Object { $_ -ceq "close $held" })
     }
     [IO.File]::WriteAllText($usageMode, 'replaced')
     Click-Docker 'Resume live usage'
@@ -332,10 +532,10 @@ try {
         $usage -and $usage.Contains('Docker no longer reports the selected container ID') -and
             $usage.Contains('23.75%')
     }
-    Click-Docker 'Back to containers'
-    $null = Wait-Until 'return from inspection keeps the container filter' {
-        $filter = Find-Element 'Filter Docker containers'
-        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'nginx restarting'
+    Click-Docker 'Back to project containers'
+    $null = Wait-Until 'return from inspection keeps the project filter' {
+        $filter = Find-Element 'Filter project containers'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'gateway'
     }
     Click-Docker 'Logs for web'
     $null = Wait-Until 'stdout and stderr appear in SSH arrival order' { Has-BothStreams }
@@ -390,8 +590,18 @@ try {
         ($names -like '*daemon permission denied*') -and (Find-Element $stderrMatch) -and (Has-BothStreams)
     }
     Assert-LiveShell 'shell-after-docker-log-denial/'
+    Click-Docker 'Back to project containers'
+    $null = Wait-Until 'the same project filter returns from logs' { Find-Element '1 of 2 containers' }
+    Click-Docker 'Back to Compose projects'
+    $null = Wait-Until 'the Compose project search returns after drilling down' {
+        $filter = Find-Element 'Filter Compose projects'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'worker'
+    }
     Click-Docker 'Back to containers'
-    $null = Wait-Until 'the same filter returns from logs' { Find-Element '1 of 2 containers' }
+    $null = Wait-Until 'the all-containers filter returns from the Compose browser' {
+        $filter = Find-Element 'Filter Docker containers'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'nginx restarting'
+    }
     Click-Docker 'Back to Health'
     $null = Wait-Until 'systemd remains accessible from Health' { Find-Element 'Systemd services' $button }
     [IO.File]::WriteAllText($mode, 'ok')

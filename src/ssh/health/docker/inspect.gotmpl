@@ -26,6 +26,8 @@
   "mounts":[{{range $i, $mount := index . "Mounts"}}{{if $i}},{{end}}
     {
       "kind":{{json $mount.Type}},
+      "name":{{json (index $mount "Name")}},
+      "driver":{{json (index $mount "Driver")}},
       "source":{{json (index $mount "Source")}},
       "destination":{{json $mount.Destination}},
       "read_write":{{json (index $mount "RW")}}

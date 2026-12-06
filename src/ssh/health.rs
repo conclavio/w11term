@@ -23,10 +23,13 @@ pub use block_io::{
 pub use change::{ChangeOutcome, ControlAction, ControlAction as ServiceAction};
 pub use disk::{RemotePath, Usage as DiskUsage};
 pub use docker::{
-    CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerEvent, ContainerEventsWindow,
-    ContainerHealthCheck, ContainerHealthChecks, ContainerId, ContainerProcess, ContainerProcesses,
-    ContainerRestartChange, ContainerRestartPolicy, ContainerUsage, DockerNetworkDetails,
-    DockerNetworkEndpoint, DockerNetworkId,
+    COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, CONTAINER_LOG_LINES, ComposeLogFailure,
+    ComposeLogSnapshot, ComposeLogSource, Container, ContainerDetails, ContainerEvent,
+    ContainerEventsWindow, ContainerHealthCheck, ContainerHealthChecks, ContainerId,
+    ContainerProcess, ContainerProcesses, ContainerRestartChange, ContainerRestartPolicy,
+    ContainerUsage, DockerImageConsumers, DockerImageDetails, DockerImageId, DockerNetworkDetails,
+    DockerNetworkEndpoint, DockerNetworkId, DockerVolumeDetails, DockerVolumeName,
+    DockerVolumeTarget,
 };
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};
 pub use journal_boots::{JournalBoot, JournalBootId};

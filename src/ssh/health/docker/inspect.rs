@@ -1,5 +1,6 @@
 use super::{
-    ContainerId, ContainerRestartPolicy, DEADLINE, DockerNetworkId, Target, inspect_command,
+    ContainerId, ContainerRestartPolicy, DEADLINE, DockerImageId, DockerNetworkId,
+    DockerVolumeName, Target, inspect_command,
 };
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -52,9 +53,20 @@ pub struct PortBinding {
 #[derive(Debug, Deserialize)]
 pub struct Mount {
     pub kind: String,
+    name: Option<String>,
+    pub driver: Option<String>,
     pub source: Option<String>,
     pub destination: String,
     pub read_write: Option<bool>,
+}
+
+impl Mount {
+    pub fn volume_name(&self) -> Option<DockerVolumeName> {
+        if self.kind != "volume" {
+            return None;
+        }
+        DockerVolumeName::parse(self.name.as_deref()?)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -72,6 +84,10 @@ impl Network {
 }
 
 impl ContainerDetails {
+    pub fn pinned_image(&self) -> Option<DockerImageId> {
+        DockerImageId::parse(self.image_id.as_deref()?)
+    }
+
     pub fn restart_policy(&self) -> Option<ContainerRestartPolicy> {
         ContainerRestartPolicy::reported(self.restart_policy.as_deref()?, self.restart_max_retries?)
     }

@@ -1,0 +1,10 @@
+{
+  "ID":{{json .ID}},
+  "Names":{{json .Names}},
+  "Image":{{json .Image}},
+  "State":{{json .State}},
+  "Status":{{json .Status}},
+  "Ports":{{json .Ports}},
+  "ComposeProject":{{json (.Label "com.docker.compose.project")}},
+  "ComposeService":{{json (.Label "com.docker.compose.service")}}
+}
