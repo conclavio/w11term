@@ -1550,6 +1550,34 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if self.root.join("systemd-timer-details-mode").is_file()
+            && let Ok(command) = std::str::from_utf8(command)
+        {
+            let prefix = "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --system --unit='cache-refresh.timer'";
+            let record = match command.strip_prefix(prefix) {
+                Some("") => Some("systemd[1]: Cache refresh timer waiting"),
+                Some(" --priority=warning") => Some("systemd[1]: Cache refresh timer warning"),
+                _ => None,
+            };
+            if let Some(record) = record {
+                writeln!(
+                    fs::OpenOptions::new()
+                        .append(true)
+                        .open(self.root.join("services-trace"))?,
+                    "timer-unit-journal {c} {command}"
+                )?;
+                s.channel_success(c)?;
+                s.data(
+                    c,
+                    format!("2026-07-01T00:05:01+0000 {record}\n").into_bytes(),
+                )?;
+                s.exit_status_request(c, 0)?;
+                s.eof(c)?;
+                s.close(c)?;
+                return Ok(());
+            }
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(body) = fs::read(self.root.join("service-dependencies-output"))
             && let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("/bin/sh -c '# w11term-health-service-dependencies-v1")

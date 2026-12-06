@@ -441,12 +441,49 @@ impl TerminalApp {
         else {
             return;
         };
+        let name = unit.name().to_owned();
+        self.open_timer_log(
+            LogSource::Target(InventoryTarget::Service(unit), JournalFilter::default()),
+            name,
+            label,
+            range,
+        );
+    }
+
+    pub(super) fn open_timer_unit_journal(&mut self, visit: &Arc<()>) {
+        let Some(unit) = self
+            .health
+            .inventory
+            .as_ref()
+            .filter(|browser| !browser.pending())
+            .and_then(|browser| browser.timers.as_ref())
+            .and_then(|picker| picker.details.as_ref())
+            .filter(|details| !details.requested && Arc::ptr_eq(&details.visit, visit))
+            .and_then(details::Inspector::journal_unit)
+        else {
+            return;
+        };
+        let name = unit.name().to_owned();
+        self.open_timer_log(
+            LogSource::Timer(unit, JournalFilter::default()),
+            name,
+            "Back to timer details",
+            None,
+        );
+    }
+
+    fn open_timer_log(
+        &mut self,
+        source: LogSource,
+        name: String,
+        label: &'static str,
+        range: Option<LogRange>,
+    ) {
         let mut journal = Browser::new(Kind::Systemd);
         journal.direct = true;
         journal.return_label = label;
         journal.start_range = range;
-        let name = unit.name().to_owned();
-        journal.select_target_log(InventoryTarget::Service(unit), name);
+        journal.select_log(source, name);
         journal.return_browser = self.health.inventory.take().map(Box::new);
         self.health.inventory = Some(journal);
     }

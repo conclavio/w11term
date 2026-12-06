@@ -7900,13 +7900,14 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     .unwrap();
     let service_range = "--since=@1782864300 --until=@1782864599.999999 --unit='worker@demo.service' --priority=err";
     let timer_range = "--since=@1767225750 --until=@1767226049.999999 --unit='cache.service'";
+    let timer_unit_range = "--since=@1782864300 --until=@1782864599.999999 --system --unit='cache-refresh.timer' --priority=warning";
     let invocation_range = format!(
         "--since=@1782864300 --until=@1782864599.999999{}",
         INVOCATION_JOURNAL_FILTER.replacen(" -- ", " --priority=warning -- ", 1),
     );
     fs::write(
         root.join("log-history-journal-windows"),
-        format!("{service_range}\n{invocation_range}\n{timer_range}"),
+        format!("{service_range}\n{invocation_range}\n{timer_range}\n{timer_unit_range}"),
     )
     .unwrap();
     for (name, body) in [
@@ -7943,6 +7944,10 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
         (
             "log-history-journal-window-2",
             "2026-01-01T00:05:04+0000 cache: around scheduled trigger\n",
+        ),
+        (
+            "log-history-journal-window-3",
+            "2026-07-01T00:05:02+0000 systemd[1]: Cache refresh timer historical warning\n",
         ),
     ] {
         fs::write(root.join(name), body).unwrap();
@@ -7993,6 +7998,21 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
                     | "timer-journal"
             ))
             .all(|(_, channel)| channel != shell)
+    );
+    let timer_queries: Vec<_> = trace
+        .lines()
+        .filter_map(|line| line.strip_prefix("timer-unit-journal "))
+        .map(|line| {
+            let (channel, command) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            command
+        })
+        .collect();
+    assert_eq!(timer_queries.len(), 2);
+    assert!(timer_queries[0].ends_with("--lines=200 --system --unit='cache-refresh.timer'"));
+    assert!(
+        timer_queries[1]
+            .ends_with("--lines=200 --system --unit='cache-refresh.timer' --priority=warning")
     );
     assert!(
         trace
@@ -8056,8 +8076,9 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     );
     let history = fs::read_to_string(root.join("log-history-trace")).unwrap();
     let history: Vec<_> = history.lines().collect();
-    assert_eq!(history.len(), 4);
+    assert_eq!(history.len(), 5);
     for (line, range) in history.into_iter().zip([
+        timer_unit_range,
         timer_range,
         timer_range,
         invocation_range.as_str(),
@@ -8071,6 +8092,13 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
         JournalSeverity,
         log_snapshot::{Header, Scope},
     };
+    let mut reader = std::io::BufReader::new(
+        fs::File::open(state.path().join("filtered timer journal.txt")).unwrap(),
+    );
+    let saved = Header::read(&mut reader).unwrap();
+    assert_eq!(saved.source, "Systemd journal for cache-refresh.timer");
+    assert_eq!(saved.severity, JournalSeverity::Warning);
+    assert!(matches!(saved.scope, Scope::Range(_)));
     let mut reader = std::io::BufReader::new(
         fs::File::open(state.path().join("filtered service journal.txt")).unwrap(),
     );

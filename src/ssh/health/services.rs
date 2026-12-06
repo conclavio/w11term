@@ -12,7 +12,7 @@ pub use dependencies::ServiceDependency;
 pub use inspect::{MainExit, ServiceDetails};
 pub use journal_units::JournalServices;
 pub use runs::ServiceRunList;
-pub use timers::{SystemdTimer, SystemdTimerDetails};
+pub use timers::{SystemdTimer, SystemdTimerDetails, TimerUnit};
 
 const PROBE: &str = include_str!("../health-services.sh");
 const PROCESS_SERVICE_PROBE: &str = concat!(
@@ -123,6 +123,7 @@ pub enum Journal<'a> {
     System(&'a JournalFilter),
     Kernel(&'a JournalFilter),
     Service(&'a ServiceUnit, &'a JournalFilter),
+    Timer(&'a TimerUnit, &'a JournalFilter),
     Invocation(&'a ServiceUnit, &'a InvocationId, &'a JournalFilter),
 }
 
@@ -210,6 +211,7 @@ impl<'a> Journal<'a> {
             Self::System(filter)
             | Self::Kernel(filter)
             | Self::Service(_, filter)
+            | Self::Timer(_, filter)
             | Self::Invocation(_, _, filter) => filter,
         }
     }
@@ -230,6 +232,7 @@ impl<'a> Journal<'a> {
     fn query(self, exec: &str, options: &str) -> Result<String> {
         let mut restriction = match self {
             Self::System(_) | Self::Kernel(_) => "--system".to_owned(),
+            Self::Timer(unit, _) => format!("--system --unit={}", triage::quote(unit.name())),
             Self::Service(unit, _) | Self::Invocation(unit, ..) => {
                 ensure!(
                     unit.has_journal(),
@@ -273,6 +276,8 @@ impl<'a> Journal<'a> {
             (Self::Kernel(_), true) => "SSH kernel journal history",
             (Self::Service(..), false) => "SSH service journal",
             (Self::Service(..), true) => "SSH service journal history",
+            (Self::Timer(..), false) => "SSH timer journal",
+            (Self::Timer(..), true) => "SSH timer journal history",
             (Self::Invocation(..), false) => "SSH service invocation journal",
             (Self::Invocation(..), true) => "SSH service invocation journal history",
         }
@@ -595,6 +600,34 @@ mod tests {
             Journal::Service(&unit, &JournalFilter::default())
                 .command(false)?
                 .ends_with(r"--unit='worker@mount\x2dapp.service'")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn timer_journal_keeps_the_exact_system_unit_in_every_query() -> Result<()> {
+        for name in ["worker@.timer", "*.timer", "worker.service", "/tmp/a.timer"] {
+            assert!(TimerUnit::parse_instance(name).is_err());
+        }
+        let unit = TimerUnit::parse_instance(r"worker@mount\x2dapp.timer")?;
+        let filter = JournalFilter {
+            severity: JournalSeverity::Warning,
+            ..JournalFilter::default()
+        };
+        let journal = Journal::Timer(&unit, &filter);
+        let restriction = r"--system --unit='worker@mount\x2dapp.timer' --priority=warning";
+        assert!(
+            journal
+                .command(false)?
+                .ends_with(&format!("--lines=200 {restriction}"))
+        );
+        let follow = journal.command(true)?;
+        assert!(follow.starts_with("exec env "));
+        assert!(follow.ends_with(&format!("--lines=200 --follow {restriction}")));
+        assert!(
+            journal
+                .query("", "--since=@10 --until=@29.999999")?
+                .ends_with(&format!("--since=@10 --until=@29.999999 {restriction}"))
         );
         Ok(())
     }
