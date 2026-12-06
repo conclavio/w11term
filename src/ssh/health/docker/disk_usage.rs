@@ -104,6 +104,30 @@ fn parse(bytes: &[u8]) -> Result<Vec<DiskUsageRow>> {
     Ok(rows)
 }
 
+// Docker's sizes are rounded decimal quantities. Use them for order and keep the original text.
+pub(super) fn size_order(value: &str) -> Option<Option<f64>> {
+    let value = value.trim();
+    if value == "N/A" || value == "-1B" || value == "-1 B" {
+        return Some(None);
+    }
+    let split = value
+        .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+        .len();
+    let (number, unit) = value.split_at(split);
+    let scale = match unit {
+        "B" => 1.0,
+        "kB" | "KB" => 1e3,
+        "MB" => 1e6,
+        "GB" => 1e9,
+        "TB" => 1e12,
+        "PB" => 1e15,
+        "EB" => 1e18,
+        _ => return None,
+    };
+    let bytes = number.trim_end().parse::<f64>().ok()? * scale;
+    (bytes.is_finite() && bytes >= 0.0).then_some(Some(bytes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

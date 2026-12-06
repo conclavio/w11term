@@ -68,7 +68,7 @@ impl Panel {
             bindings,
             snapshot: None,
             error: None,
-            consumers: List::new(container),
+            consumers: List::new(Some(container)),
         })
     }
 

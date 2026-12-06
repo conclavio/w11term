@@ -672,6 +672,55 @@ try {
         $filter = Find-Element 'Filter Docker containers'
         $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'nginx restarting'
     }
+    [IO.File]::WriteAllText($diskMode, 'ready')
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-image-mode'), 'ready')
+    $imageDiskTrace = Join-Path $fixture 'docker-image-disk-trace'
+    if (Read-LiveLogTrace $imageDiskTrace) { throw 'The Docker inventory fetched ranked images before they were opened' }
+    Click-Docker 'Docker disk usage'
+    Click-Docker 'Image disk usage'
+    $null = Wait-Until 'image disk usage starts on demand' {
+        (Find-Element "Reading image disk usage$([char]0x2026)") -and (Read-LiveLogTrace $imageDiskTrace)
+    }
+    Assert-LiveShell 'shell-during-image-disk-usage/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-image-disk-release'), '')
+    $null = Wait-Until 'an untagged image ranks by unique space ahead of a larger image' {
+        $labels = @(Get-NativeTextLabels)
+        $untagged = [Array]::IndexOf($labels, 'Untagged image ffffffffffff')
+        $tagged = [Array]::IndexOf($labels, 'nginx:current')
+        $untagged -ge 0 -and $tagged -gt $untagged -and
+            ($labels -like "Unique${dot}900MB*Shared${dot}11.1GB${dot}Total${dot}12GB*Containers${dot}2")
+    }
+    $imageDiskFilter = Wait-Until 'image disk usage filter' { Find-Element 'Filter image disk usage' }
+    $imageId = [IO.File]::ReadAllText((Join-Path $fixture 'docker-image-id'))
+    $imageDiskFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($imageId)
+    $imageResult = "1 of 2 images${dot}Largest unique sizes first"
+    $null = Wait-Until 'filtering by full image ID keeps the tagged image' {
+        (Find-Element $imageResult) -and (Find-Element 'Inspect image nginx:current' $button)
+    }
+    Click-Docker 'Inspect image nginx:current'
+    $null = Wait-Until 'the disk view opens the existing inspector by full image ID' {
+        (Find-Element "Image ID${dot}$imageId") -and (Find-Element 'Containers using this image' $button) -and
+            !((Get-NativeTextLabels) -like '*Requested reference*')
+    }
+    Click-Docker 'Containers using this image'
+    $null = Wait-Until 'host image inspection lists both exact consumers as inspectable' {
+        (Find-Element '2 of 2 containers using this image') -and (Find-Element 'Inspect container web' $button) -and
+            (Find-Element 'Inspect container web-shadow' $button) -and !(Find-Element 'Inspect container descendant' $button)
+    }
+    Click-Docker 'Inspect container web-shadow'
+    $null = Wait-Until 'the host image consumer opens by full container ID' { Find-Element 'canonical-peer' }
+    Click-Docker 'Back to image containers'
+    Click-Docker 'Back to image details'
+    Click-Docker 'Back to image disk usage'
+    $null = Wait-Until 'returning to image storage restores the image filter' { Find-Element $imageResult }
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-image-disk-mode'), 'invalid')
+    Click-Docker 'Refresh image disk usage'
+    $null = Wait-Until 'a failed image refresh keeps the filtered results' {
+        ((Get-NativeTextLabels) -like "Previous result${dot}*image disk usage list") -and (Find-Element $imageResult)
+    }
+    Click-Docker 'Back to Docker disk usage'
+    Click-Docker 'Back to containers'
+    $null = Wait-Until 'the original container filter is still selected' { Find-Element '1 of 4 containers' }
     Click-Docker 'Back to Health'
     $null = Wait-Until 'systemd remains accessible from Health' { Find-Element 'Systemd services' $button }
     [IO.File]::WriteAllText($mode, 'ok')

@@ -368,17 +368,15 @@ impl Inspection {
         {
             self.view = Section::ContainerImage(container_image::Panel::new(
                 image,
-                id.clone(),
+                Some(id.clone()),
                 details.image.as_deref(),
             ));
         }
     }
 
     pub fn open_image_consumers(&mut self, visit: &Arc<()>) {
-        if let Section::ContainerImage(panel) = &mut self.view
-            && Arc::ptr_eq(&panel.visit, visit)
-        {
-            panel.open_consumers();
+        if let Section::ContainerImage(panel) = &mut self.view {
+            panel.open_consumers(visit);
         }
     }
 
@@ -398,14 +396,7 @@ impl Inspection {
                 }
                 Edit::Inspect(_) => {}
             },
-            Section::ContainerImage(panel) if Arc::ptr_eq(&panel.visit, visit) => match edit {
-                Edit::Filter(query) => panel.set_filter(query),
-                Edit::Page(page) => panel.set_page(page),
-                Edit::Inspect(id) if can_open => {
-                    return panel.peer_name(&id).map(|name| (id, name));
-                }
-                Edit::Inspect(_) => {}
-            },
+            Section::ContainerImage(panel) => return panel.edit_consumers(visit, edit, can_open),
             _ => {}
         }
         None
@@ -644,27 +635,10 @@ impl Inspection {
                     _ => {}
                 }
             }
-            (Request::ContainerImage(id), result)
-                if let Section::ContainerImage(panel) = &mut self.view
-                    && &panel.id == id
-                    && !panel.showing_consumers() =>
+            (request @ (Request::ContainerImage(_) | Request::ImageConsumers(_)), result)
+                if let Section::ContainerImage(panel) = &mut self.view =>
             {
-                match result {
-                    Ok(Data::ContainerImage(snapshot)) => panel.finish_image(Ok(*snapshot)),
-                    Err(error) => panel.finish_image(Err(error)),
-                    _ => {}
-                }
-            }
-            (Request::ImageConsumers(id), result)
-                if let Section::ContainerImage(panel) = &mut self.view
-                    && &panel.id == id
-                    && panel.showing_consumers() =>
-            {
-                match result {
-                    Ok(Data::ImageConsumers(snapshot)) => panel.finish_consumers(Ok(*snapshot)),
-                    Err(error) => panel.finish_consumers(Err(error)),
-                    _ => {}
-                }
+                panel.finish(request, result);
             }
             (Request::MainProcess(_), result) if let Section::Process(process) = &mut self.view => {
                 match result {

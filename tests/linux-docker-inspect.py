@@ -213,6 +213,24 @@ def check_container_disk_usage(directory, tag):
         assert set(written) == {"id", "name", "image", "state", "status", "size"}, written
 
 
+def check_image_disk_usage(tag, container):
+    template = Path(__file__).resolve().parents[1] / "src/ssh/health/docker/image_disk_usage.gotmpl"
+    projection = "".join(line.strip() for line in template.read_text().splitlines())
+    pinned = docker("container", "inspect", "--format", "{{.Image}}", "--", container)
+    output = docker("system", "df", "--verbose", "--format", projection)
+    header, *lines = output.splitlines()
+    assert header == "w11term-docker-image-disk-v1", output
+    rows = [json.loads(line) for line in lines]
+    selected = [row for row in rows if row["id"] == pinned]
+    assert len(selected) == 1 and pinned.startswith("sha256:") and len(pinned) == 71, selected
+    image = selected[0]
+    assert f"{image['repository']}:{image['tag']}" == tag, image
+    assert int(image["containers"]) >= 1, image
+    for field in ("size", "shared", "unique"):
+        assert image[field].endswith("B"), image
+    assert set(image) == {"id", "repository", "tag", "size", "shared", "unique", "containers"}, image
+
+
 def check_image_consumers(tag, container):
     templates = Path(__file__).resolve().parents[1] / "src/ssh/health/docker"
 
@@ -411,6 +429,7 @@ def main():
                 assert secret not in output and "W11TERM_INSPECT_SECRET" not in output
                 check_disk_usage()
                 check_container_disk_usage(directory, tag)
+                check_image_disk_usage(tag, container)
                 check_image_consumers(tag, container)
                 check_compose_inventory(directory, tag, container)
                 check_usage(container)
