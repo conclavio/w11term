@@ -429,7 +429,7 @@ def check_timers():
 
 def check_installed_timer():
     name = f"w11term-inactive-{uuid.uuid4().hex}.timer"
-    installed = Path("/run/systemd/system", name)
+    installed = Path("/etc/systemd/system", name)
     probe = PROBE.with_name("health-systemd-timers.sh")
     details = probe.with_name("health-systemd-timer-details.sh")
     with tempfile.TemporaryDirectory() as scratch:
@@ -468,6 +468,24 @@ def check_installed_timer():
             assert wrong.returncode != 0 and "The units activated by this timer changed" in wrong.stderr, wrong
             current = subprocess.check_output(["sh", details, name], text=True, timeout=12)
             assert "ActiveState=inactive" in current.splitlines(), current
+
+            root("sh", control, name, "enable", "systemd-journald.service")
+            current = subprocess.check_output(["sh", details, name], text=True, timeout=12)
+            assert "UnitFileState=enabled" in current.splitlines(), current
+            assert "ActiveState=inactive" in current.splitlines(), current
+            stale = subprocess.run(
+                ["sudo", "-n", "sh", control, name, "enable", "systemd-journald.service"],
+                capture_output=True, text=True, timeout=12,
+            )
+            assert stale.returncode != 0 and "The reviewed timer file state changed" in stale.stderr, stale
+
+            root("sh", control, name, "start", "systemd-journald.service")
+            root("sh", control, name, "disable", "systemd-journald.service")
+            current = subprocess.check_output(["sh", details, name], text=True, timeout=12)
+            assert "UnitFileState=disabled" in current.splitlines(), current
+            assert "ActiveState=active" in current.splitlines(), current
+            root("sh", control, name, "stop", "systemd-journald.service")
+
             for action, expected in (("start", "active"), ("restart", "active"), ("stop", "inactive")):
                 root("sh", control, name, action, "systemd-journald.service")
                 current = subprocess.check_output(["sh", details, name], text=True, timeout=12)
@@ -476,7 +494,62 @@ def check_installed_timer():
             try:
                 root("systemctl", "stop", "--", name)
             finally:
-                root("rm", "-f", "--", str(installed))
+                try:
+                    root("systemctl", "disable", "--", name)
+                finally:
+                    root("rm", "-f", "--", str(installed))
+                    root("systemctl", "daemon-reload")
+
+
+def check_service_enablement():
+    unit = f"w11term-service-enablement-{uuid.uuid4().hex}.service"
+    installed = Path("/etc/systemd/system", unit)
+    alias = installed.with_stem(installed.stem + "-alias")
+    probe = PROBE.with_name("health-systemd-service-enablement.sh")
+    with tempfile.TemporaryDirectory() as scratch:
+        fixture = Path(scratch, unit)
+        fixture.write_text(
+            "[Unit]\nDescription=Service enablement fixture\n"
+            "[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/true\n"
+            "[Install]\nWantedBy=multi-user.target\n",
+            encoding="utf-8",
+        )
+        root("install", "-m", "0644", "--", str(fixture), str(installed))
+        try:
+            root("systemctl", "daemon-reload")
+            state = properties(unit)
+            assert state["Id"] == unit and state["UnitFileState"] == "disabled", state
+            root("sh", probe, unit, unit, str(installed), "enable")
+            state = properties(unit)
+            assert state["UnitFileState"] == "enabled" and state["ActiveState"] == "inactive", state
+
+            root("ln", "-s", "--", unit, str(alias))
+            root("systemctl", "daemon-reload")
+            state = properties(alias.name)
+            assert state["Id"] == unit and state["UnitFileState"] == "enabled", state
+            for selected, canonical, fragment, verb, error in (
+                (alias.name, unit, str(installed), "enable", "file state changed"),
+                (alias.name, alias.name, str(installed), "disable", "identity changed"),
+                (alias.name, unit, str(alias), "disable", "identity changed"),
+            ):
+                rejected = subprocess.run(
+                    ["sudo", "-n", "sh", probe, selected, canonical, fragment, verb],
+                    capture_output=True, text=True, timeout=12,
+                )
+                assert rejected.returncode != 0 and error in rejected.stderr, rejected
+            assert properties(unit)["UnitFileState"] == "enabled"
+
+            root("systemctl", "start", "--", unit)
+            root("sh", probe, alias.name, unit, str(installed), "disable")
+            state = properties(unit)
+            assert state["UnitFileState"] == "disabled" and state["ActiveState"] == "active", state
+            assert not os.path.lexists(alias), alias
+        finally:
+            try:
+                root("systemctl", "stop", "--", unit)
+                root("systemctl", "disable", "--", unit)
+            finally:
+                root("rm", "-f", "--", str(alias), str(installed))
                 root("systemctl", "daemon-reload")
 
 
@@ -505,4 +578,5 @@ if __name__ == "__main__":
     check_invocation_journal()
     check_timers()
     check_installed_timer()
+    check_service_enablement()
     check_calendar_occurrences()

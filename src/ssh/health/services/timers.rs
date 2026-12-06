@@ -1,5 +1,6 @@
 use super::{
-    ChangeOutcome, ControlAction, QUERY_DEADLINE, ServiceUnit, Target, triage, unit_name_syntax,
+    ChangeOutcome, ControlAction, QUERY_DEADLINE, ServiceUnit, Target, UnitFileAction, triage,
+    unit_name_syntax,
 };
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
@@ -45,6 +46,29 @@ impl TimerUnit {
 pub struct TimerControlTarget {
     unit: TimerUnit,
     activates: Vec<String>,
+    enablement_action: Option<UnitFileAction>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TimerAction {
+    Runtime(ControlAction),
+    Enablement(UnitFileAction),
+}
+
+impl TimerAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Runtime(action) => action.label(),
+            Self::Enablement(action) => action.label(),
+        }
+    }
+
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Runtime(action) => action.verb(),
+            Self::Enablement(action) => action.verb(),
+        }
+    }
 }
 
 impl TimerControlTarget {
@@ -56,7 +80,18 @@ impl TimerControlTarget {
         &self.activates
     }
 
-    fn command(&self, action: ControlAction) -> String {
+    pub fn enablement_action(&self) -> Option<UnitFileAction> {
+        self.enablement_action
+    }
+
+    pub fn allows(&self, action: TimerAction) -> bool {
+        match action {
+            TimerAction::Runtime(_) => true,
+            TimerAction::Enablement(action) => self.enablement_action == Some(action),
+        }
+    }
+
+    fn command(&self, action: TimerAction) -> String {
         format!(
             "/bin/sh -c {} w11term-health-systemd-timer-control {} {} {}",
             triage::quote(CONTROL_PROBE),
@@ -113,8 +148,13 @@ impl Target {
     pub fn change_timer_blocking(
         self,
         timer: &TimerControlTarget,
-        action: ControlAction,
+        action: TimerAction,
     ) -> ChangeOutcome {
+        if !timer.allows(action) {
+            return ChangeOutcome::NotSent(
+                "The reviewed timer file state does not allow this change".into(),
+            );
+        }
         self.change_blocking(timer.command(action))
     }
 
@@ -313,8 +353,13 @@ mod tests {
         let timer = TimerControlTarget {
             unit: TimerUnit::parse_instance(r"worker@mount\x2dapp.timer")?,
             activates: vec!["cache.service".into(), "other.target".into()],
+            enablement_action: Some(UnitFileAction::Disable),
         };
-        for action in ControlAction::ALL {
+        for action in ControlAction::ALL
+            .into_iter()
+            .map(TimerAction::Runtime)
+            .chain([UnitFileAction::Enable, UnitFileAction::Disable].map(TimerAction::Enablement))
+        {
             let command = timer.command(action);
             assert!(command.starts_with("/bin/sh -c '# w11term-health-systemd-timer-control-v1"));
             assert!(command.ends_with(&format!(
@@ -322,6 +367,9 @@ mod tests {
                 action.verb(),
             )));
         }
+        assert!(timer.allows(TimerAction::Enablement(UnitFileAction::Disable)));
+        assert!(!timer.allows(TimerAction::Enablement(UnitFileAction::Enable)));
+        assert!(timer.allows(TimerAction::Runtime(ControlAction::Start)));
         assert!(TimerUnit::parse_instance("worker*.timer").is_err());
         assert!(TimerUnit::parse_instance("worker@.timer").is_err());
         Ok(())

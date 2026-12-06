@@ -7,6 +7,7 @@
   "exit_code":{{json (index .State "ExitCode")}},
   "oom_killed":{{json (index .State "OOMKilled")}},
   "health":{{with index .State "Health"}}{{json (index . "Status")}}{{else}}null{{end}},
+  "healthcheck_configured":{{with index .Config "Healthcheck"}}{{with index . "Test"}}{{ne (index . 0) "NONE"}}{{else}}false{{end}}{{else}}false{{end}},
   "restarts":{{json (index . "RestartCount")}},
   "created":{{json (index . "Created")}},
   "started":{{json (index .State "StartedAt")}},
@@ -17,6 +18,8 @@
   "cpu_period":{{json (index .HostConfig "CpuPeriod")}},
   "cpuset":{{json (index .HostConfig "CpusetCpus")}},
   "restart_policy":{{with index .HostConfig "RestartPolicy"}}{{json (index . "Name")}}{{else}}null{{end}},
+  "restart_max_retries":{{with index .HostConfig "RestartPolicy"}}{{json (index . "MaximumRetryCount")}}{{else}}null{{end}},
+  "auto_remove":{{json (index .HostConfig "AutoRemove")}},
   "logging_driver":{{with index .HostConfig "LogConfig"}}{{json (index . "Type")}}{{else}}null{{end}},
   "network_mode":{{json (index .HostConfig "NetworkMode")}},
   "ports":{{json (index .NetworkSettings "Ports")}},
@@ -33,6 +36,7 @@
       {{if $first}}{{$first = false}}{{else}},{{end}}
       {
         "name":{{json $name}},
+        "network_id":{{json (index $network "NetworkID")}},
         "ipv4":{{json (index $network "IPAddress")}},
         "ipv6":{{json (index $network "GlobalIPv6Address")}}
       }

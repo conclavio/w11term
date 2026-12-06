@@ -1,0 +1,28 @@
+{
+  "id":{{json .Id}},
+  "name":{{json .Name}},
+  "driver":{{json .Driver}},
+  "scope":{{json .Scope}},
+  "internal":{{json (index . "Internal")}},
+  "attachable":{{json (index . "Attachable")}},
+  "ipv4_enabled":{{json (index . "EnableIPv4")}},
+  "ipv6_enabled":{{json (index . "EnableIPv6")}},
+  "subnets":[{{with index . "IPAM"}}{{range $i, $config := index . "Config"}}{{if $i}},{{end}}
+    {
+      "subnet":{{json (index $config "Subnet")}},
+      "gateway":{{json (index $config "Gateway")}},
+      "range":{{json (index $config "IPRange")}}
+    }
+  {{end}}{{end}}],
+  "endpoints":[{{$first := true}}
+    {{range $id, $endpoint := index . "Containers"}}{{if $endpoint}}
+      {{if $first}}{{$first = false}}{{else}},{{end}}
+      {
+        "id":{{json $id}},
+        "name":{{json (index $endpoint "Name")}},
+        "ipv4":{{json (index $endpoint "IPv4Address")}},
+        "ipv6":{{json (index $endpoint "IPv6Address")}}
+      }
+    {{end}}{{end}}
+  ]
+}

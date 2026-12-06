@@ -793,8 +793,38 @@ try {
     Click-Service 'Back to timer details'
     if ([IO.File]::ReadAllText($timerControlTrace)) { throw 'An unconfirmed timer action reached SSH' }
 
+    [IO.File]::WriteAllText($timerControlMode, 'ok')
+    Review-Timer 'Disable'
+    $null = Wait-Until 'the disable review shows persistent scope' {
+        (Find-Element "Unit file state${dot}enabled") -and
+            (Find-Element "Remove the timer's persistent enablement links. Its install rules may also affect related units. Use Stop to end a running schedule.")
+    }
+    if ([IO.File]::ReadAllText($timerControlTrace)) { throw 'Opening an enablement review reached SSH' }
+    Click-Service 'Confirm Disable'
+    $null = Wait-Until 'disable refreshes persistent enablement and preserves the active schedule' {
+        $enable = Find-Element 'Enable timer' $button
+        $runtime = Get-ServiceDetails 'runtime' 'timer'
+        $enable -and $enable.Current.IsEnabled -and $runtime -and
+            $runtime.Contains("Unit file state${dot}disabled") -and $runtime.Contains("Active state${dot}active") -and
+            (Find-Element "Disable cache-refresh.timer on $endpoint${dot}Completed")
+    }
+    Review-Timer 'Enable'
+    $null = Wait-Until 'the enable review shows persistent scope' {
+        (Find-Element "Unit file state${dot}disabled") -and
+            (Find-Element 'Enable this timer persistently using its install rules, which may also enable related units. Use Start to activate it now.')
+    }
+    Click-Service 'Confirm Enable'
+    $null = Wait-Until 'enable refreshes persistent enablement' {
+        $disable = Find-Element 'Disable timer' $button
+        $runtime = Get-ServiceDetails 'runtime' 'timer'
+        $disable -and $disable.Current.IsEnabled -and $runtime -and
+            $runtime.Contains("Unit file state${dot}enabled") -and $runtime.Contains("Active state${dot}active") -and
+            (Find-Element "Enable cache-refresh.timer on $endpoint${dot}Completed")
+    }
+
+    [IO.File]::WriteAllText($timerControlMode, 'hold')
     Review-Timer 'Stop'
-    if ([IO.File]::ReadAllText($timerControlTrace)) { throw 'Opening a timer review reached SSH' }
+    if (@([IO.File]::ReadAllLines($timerControlTrace)).Count -ne 2) { throw 'Opening a timer review reached SSH' }
     Click-Service 'Confirm Stop'
     $null = Wait-Until 'the stop reaches SSH and other controls are disabled while pending' {
         $start = Find-Element 'Start timer' $button

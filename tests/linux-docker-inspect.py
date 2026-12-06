@@ -1,9 +1,11 @@
+from contextlib import ExitStack
 import io
 import json
 from pathlib import Path
 import subprocess
 import tarfile
 import tempfile
+import time
 import uuid
 
 
@@ -17,7 +19,15 @@ def fixture_image(directory):
     binary = Path(directory) / "fixture"
     subprocess.run(
         ["cc", "-static", "-x", "c", "-", "-o", str(binary)],
-        input=b"#include <unistd.h>\nint main(void) { for (;;) pause(); }\n",
+        input=(
+            b"#include <stdio.h>\n#include <string.h>\n#include <unistd.h>\n"
+            b"int main(int argc, char **argv) {\n"
+            b"  if (argc > 1 && strcmp(argv[1], \"--wait\") != 0) {\n"
+            b"    puts(\"probe stdout\"); fputs(\"probe stderr\\n\", stderr); return 1;\n"
+            b"  }\n"
+            b"  for (;;) pause();\n"
+            b"}\n"
+        ),
         check=True,
         timeout=20,
     )
@@ -43,22 +53,198 @@ def check_usage(container):
     assert stopped["MemUsage"] == "0B / 0B", stopped
 
 
+def check_restart_policy(container, tag, projection):
+    probe = Path(__file__).resolve().parents[1] / "src/ssh/health-docker-restart-policy.sh"
+    initial = f"{container} false on-failure 0"
+    rejected = subprocess.run(
+        ["sh", probe, container, f"{container} false on-failure 1", "always"],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert rejected.returncode != 0 and "restart policy changed" in rejected.stderr, rejected
+    expected = initial
+    for new, name, retries in (
+        ("on-failure:3", "on-failure", 3),
+        ("always", "always", 0),
+        ("unless-stopped", "unless-stopped", 0),
+        ("no", "no", 0),
+    ):
+        subprocess.run(["sh", probe, container, expected, new], check=True, timeout=15)
+        details = json.loads(docker("container", "inspect", "--format", projection, "--", container))
+        assert details["restart_policy"] == name and details["restart_max_retries"] == retries, details
+        assert details["status"] == "exited" and details["auto_remove"] is False, details
+        expected = f"{container} false {name} {retries}"
+
+    disposable = docker("container", "create", "--rm", tag, "/fixture")
+    try:
+        rejected = subprocess.run(
+            ["sh", probe, disposable, f"{disposable} false no 0", "always"],
+            capture_output=True, text=True, timeout=15,
+        )
+        assert rejected.returncode != 0 and "restart policy changed" in rejected.stderr, rejected
+        details = json.loads(docker("container", "inspect", "--format", projection, "--", disposable))
+        assert details["auto_remove"] is True and details["restart_policy"] in ("no", ""), details
+    finally:
+        docker("container", "rm", "--force", disposable)
+
+
+def container_events(container, projection):
+    output = docker(
+        "events", "--since=1h", "--until=-1s", "--filter=type=container",
+        f"--filter=container={container}", "--format", projection,
+    )
+    events = [json.loads(line) for line in output.splitlines()]
+    assert events and all(event["id"] == container and event["kind"] == "container" for event in events), events
+    assert all(event["time_nano"] > 0 for event in events), events
+    return output, events
+
+
+def check_container_events(container, tag, projection):
+    private_argument = "w11term-private-exec-argument"
+    shadow = docker("container", "create", tag, "/fixture")
+    try:
+        docker("container", "start", container)
+        result = subprocess.run(
+            ["docker", "container", "exec", container, "/fixture", private_argument],
+            capture_output=True, timeout=15,
+        )
+        assert result.returncode == 1, result
+        docker("container", "stop", "--timeout=0", container)
+        output, events = container_events(container, projection)
+        assert shadow not in output and private_argument not in output, output
+        actions = [event["action"] for event in events]
+        assert {"create", "start", "exec_start", "die", "stop"}.issubset(actions), events
+        assert any(event["action"] == "die" and event["exit_code"] == "137" for event in events), events
+        assert any(event["action"] == "kill" and event["signal"] == "9" for event in events), events
+    finally:
+        docker("container", "rm", "--force", shadow)
+
+
+def check_attached_network(container, peer):
+    templates = Path(__file__).resolve().parents[1] / "src/ssh/health/docker"
+    network_format = "".join(line.strip() for line in (templates / "network.gotmpl").read_text().splitlines())
+    container_format = "".join(line.strip() for line in (templates / "inspect.gotmpl").read_text().splitlines())
+    name = f"w11term-network-{uuid.uuid4().hex}"
+    with ExitStack() as cleanup:
+        network = docker("network", "create", "--driver=bridge", "--internal", "--label=private-fixture=hidden", name)
+        cleanup.callback(docker, "network", "rm", network)
+        for endpoint in (container, peer):
+            docker("network", "connect", network, endpoint)
+            cleanup.callback(docker, "network", "disconnect", network, endpoint)
+        output = docker("network", "inspect", "--format", network_format, "--", network)
+        details = json.loads(output)
+        assert details["id"] == network and details["name"] == name, details
+        assert details["driver"] == "bridge" and details["scope"] == "local" and details["internal"], details
+        assert details["subnets"] and details["subnets"][0]["subnet"], details
+        assert details["subnets"][0]["gateway"], details
+        addresses = {row["id"]: row["ipv4"] for row in details["endpoints"]}
+        assert {container, peer} == addresses.keys() and all(addresses.values()), details
+        inspected = json.loads(docker("container", "inspect", "--format", container_format, "--", container))
+        attached = next(row for row in inspected["networks"] if row["name"] == name)
+        assert attached["network_id"] == network and attached["ipv4"] == addresses[container].split("/")[0]
+        assert "private-fixture" not in output
+
+
+def check_container_processes(container, tag, private_argument):
+    probe = Path(__file__).resolve().parents[1] / "src/ssh/health-docker-processes.sh"
+
+    def snapshot():
+        return subprocess.check_output(["sh", probe, container], text=True, timeout=15)
+
+    shadow = docker("container", "create", tag, "/fixture")
+    try:
+        docker("container", "start", container, shadow)
+        pid = docker("container", "inspect", "--format", "{{.State.Pid}}", "--", container)
+        other_pid = docker("container", "inspect", "--format", "{{.State.Pid}}", "--", shadow)
+        output = snapshot()
+        rows = output.splitlines()
+        assert rows[0] == f"w11term-docker-processes-v1 {container} running", output
+        assert rows[1].split() == ["PID", "PPID", "CPU", "RSS", "STATE", "COMMAND"], output
+        processes = [line.split(None, 5) for line in rows[2:]]
+        assert {process[0] for process in processes} == {pid} and other_pid != pid, output
+        assert processes[0][5] == "fixture" and private_argument not in output, output
+        check_attached_network(container, shadow)
+
+        docker("container", "pause", container)
+        try:
+            paused = snapshot().splitlines()
+            assert paused[0] == f"w11term-docker-processes-v1 {container} paused", paused
+            assert paused[2].split()[0] == pid, paused
+        finally:
+            docker("container", "unpause", container)
+        docker("container", "stop", "--timeout=0", container)
+        assert snapshot().splitlines() == [f"w11term-docker-processes-v1 {container} exited"]
+    finally:
+        docker("container", "rm", "--force", shadow)
+
+
+def check_health_checks(contents, tag, projection, health_projection, event_projection):
+    probe_argument = "w11term-probe-command-argument"
+    docker(
+        "image", "import", "--change",
+        f'HEALTHCHECK --interval=1s --timeout=1s --retries=1 CMD ["/fixture","{probe_argument}"]',
+        "-", tag, data=contents,
+    )
+    try:
+        container = docker("container", "create", tag, "/fixture")
+        disabled = None
+        try:
+            details = json.loads(docker("container", "inspect", "--format", projection, "--", container))
+            assert details["healthcheck_configured"] is True, details
+            checks = json.loads(docker("container", "inspect", "--format", health_projection, "--", container))
+            assert checks["id"] == container and checks["configured"] is True, checks
+            assert checks["state"] is None or not checks["state"]["runs"], checks
+            disabled = docker("container", "create", "--no-healthcheck", tag, "/fixture")
+            checks = json.loads(docker("container", "inspect", "--format", health_projection, "--", disabled))
+            assert checks["id"] == disabled and checks["configured"] is False and checks["state"] is None, checks
+
+            docker("container", "start", container)
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                output = docker("container", "inspect", "--format", health_projection, "--", container)
+                checks = json.loads(output)
+                state = checks["state"]
+                if state and state["runs"]:
+                    break
+                time.sleep(0.1)
+            else:
+                raise AssertionError(f"Docker did not report a completed health check: {checks}")
+            assert checks["id"] == container and checks["configured"] is True, checks
+            assert state["status"] == "unhealthy" and state["failing_streak"] >= 1, state
+            run = state["runs"][-1]
+            assert run["started"] and run["finished"] and run["exit_code"] == 1, run
+            assert "probe stdout" in run["output"] and "probe stderr" in run["output"], run
+            assert probe_argument not in output, output
+            ordinary = docker("container", "inspect", "--format", projection, "--", container)
+            assert "probe stdout" not in ordinary and "probe stderr" not in ordinary, ordinary
+            assert probe_argument not in ordinary, ordinary
+            _, events = container_events(container, event_projection)
+            assert any(event["action"] == "health_status: unhealthy" for event in events), events
+        finally:
+            docker("container", "rm", "--force", container, *([disabled] if disabled else []))
+    finally:
+        docker("image", "rm", tag)
+
+
 def main():
     template = (
         Path(__file__).resolve().parents[1] / "src/ssh/health/docker/inspect.gotmpl"
     )
     projection = "".join(line.strip() for line in template.read_text().splitlines())
+    health_projection = "".join(line.strip() for line in template.with_name("health.gotmpl").read_text().splitlines())
+    event_projection = "".join(line.strip() for line in template.with_name("events.gotmpl").read_text().splitlines())
     tag = f"w11term-inspect-test:{uuid.uuid4().hex}"
     secret = "w11term-unrequested-environment-value"
+    private_argument = "w11term-private-process-argument"
     with tempfile.TemporaryDirectory(prefix="w11term Docker mount ") as directory:
-        docker("image", "import", "-", tag, data=fixture_image(directory))
+        contents = fixture_image(directory)
+        docker("image", "import", "-", tag, data=contents)
         try:
             container = docker(
                 "container", "create", "--memory=64m", "--cpus=1.5",
                 "--restart=on-failure", "--log-driver=json-file",
                 "--env", f"W11TERM_INSPECT_SECRET={secret}",
                 "--mount", f"type=bind,source={directory},target=/fixture-mount,readonly",
-                "--expose=8080/tcp", tag, "/fixture",
+                "--expose=8080/tcp", tag, "/fixture", "--wait", private_argument,
             )
             try:
                 output = docker("container", "inspect", "--format", projection, "--", container)
@@ -67,9 +253,11 @@ def main():
                 assert details["image"] == tag, details
                 assert details["status"] == "created", details
                 assert details["health"] is None, details
+                assert details["healthcheck_configured"] is False, details
                 assert details["memory"] == 64 * 1024 * 1024, details
                 assert details["nanocpus"] == 1_500_000_000, details
                 assert details["restart_policy"] == "on-failure", details
+                assert details["restart_max_retries"] == 0 and details["auto_remove"] is False, details
                 assert details["logging_driver"] == "json-file", details
                 assert details["mounts"] == [{
                     "kind": "bind", "source": directory,
@@ -79,10 +267,14 @@ def main():
                 assert details["ports"] is None or isinstance(details["ports"], dict), details
                 assert secret not in output and "W11TERM_INSPECT_SECRET" not in output
                 check_usage(container)
+                check_restart_policy(container, tag, projection)
+                check_container_events(container, tag, event_projection)
+                check_container_processes(container, tag, private_argument)
             finally:
                 docker("container", "rm", "--force", container)
         finally:
             docker("image", "rm", tag)
+        check_health_checks(contents, tag + "-health", projection, health_projection, event_projection)
 
 
 if __name__ == "__main__":

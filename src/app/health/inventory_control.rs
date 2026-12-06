@@ -1,18 +1,42 @@
 use super::inventory::InventoryTarget;
 use super::*;
-use w11term::ssh::health::{ChangeOutcome, ControlAction, TimerControlTarget};
+use w11term::ssh::health::{
+    ChangeOutcome, ContainerRestartChange, ControlAction, ServiceEnablement, TimerAction,
+    TimerControlTarget, UnitFileAction,
+};
 
 #[derive(Clone)]
-pub enum ControlTarget {
-    Inventory(InventoryTarget),
-    Timer(TimerControlTarget),
+pub enum Request {
+    Inventory(InventoryTarget, ControlAction),
+    ContainerRestartPolicy(ContainerRestartChange),
+    ServiceEnablement(ServiceEnablement),
+    Timer(TimerControlTarget, TimerAction),
 }
 
-impl ControlTarget {
+impl Request {
     fn noun(&self) -> &'static str {
         match self {
-            Self::Inventory(target) => target.noun(),
-            Self::Timer(_) => "timer",
+            Self::Inventory(target, _) => target.noun(),
+            Self::ContainerRestartPolicy(_) => "container",
+            Self::ServiceEnablement(_) => "service",
+            Self::Timer(..) => "timer",
+        }
+    }
+
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Inventory(_, action) => action.label(),
+            Self::ContainerRestartPolicy(_) => "Change restart policy",
+            Self::ServiceEnablement(change) => change.action().label(),
+            Self::Timer(_, action) => action.label(),
+        }
+    }
+
+    fn enablement(&self) -> Option<UnitFileAction> {
+        match self {
+            Self::ServiceEnablement(change) => Some(change.action()),
+            Self::Timer(_, TimerAction::Enablement(action)) => Some(*action),
+            _ => None,
         }
     }
 }
@@ -21,9 +45,8 @@ pub struct Review {
     visit: Arc<()>,
     connection: Connection,
     endpoint: String,
-    target: ControlTarget,
+    request: Request,
     name: String,
-    action: ControlAction,
 }
 
 #[derive(Default)]
@@ -33,7 +56,7 @@ pub(super) struct Operations {
 }
 
 pub enum Action {
-    Review(Arc<()>, ControlTarget, ControlAction),
+    Review(Arc<()>, Request),
     Cancel(Arc<Review>),
     Confirm(Arc<Review>),
     Finished(Arc<Review>, ChangeOutcome),
@@ -58,7 +81,17 @@ impl Operations {
 
 impl Review {
     fn description(&self) -> String {
-        format!("{} {} on {}", self.action.label(), self.name, self.endpoint)
+        let separator = if matches!(self.request, Request::ContainerRestartPolicy(_)) {
+            " for "
+        } else {
+            " "
+        };
+        format!(
+            "{}{separator}{} on {}",
+            self.request.label(),
+            self.name,
+            self.endpoint
+        )
     }
 
     fn report(&self, result: ChangeOutcome) -> String {
@@ -80,7 +113,7 @@ impl Review {
             }
             ChangeOutcome::Unconfirmed(reason) => format!(
                 "Outcome unconfirmed · {reason}. Check the {} state before trying again.",
-                self.target.noun(),
+                self.request.noun(),
             ),
         };
         triage::display_output(&format!("{title} · {outcome}"))
@@ -89,16 +122,52 @@ impl Review {
     pub(super) fn view(self: &Arc<Self>, enabled: bool, ctx: &ViewContext<TerminalApp>) -> View {
         let confirm = self.clone();
         let cancel = self.clone();
-        let action = self.action.label();
-        let noun = self.target.noun();
-        let command = format!("Confirm {action}");
-        let identity = match &self.target {
-            ControlTarget::Inventory(target @ InventoryTarget::Container(_)) => {
+        let action = self.request.label();
+        let noun = self.request.noun();
+        let (heading, subject, command) =
+            if matches!(self.request, Request::ContainerRestartPolicy(_)) {
+                (
+                    "Review restart policy".into(),
+                    format!("Container · {}", self.name),
+                    "Apply restart policy".into(),
+                )
+            } else {
+                (
+                    format!("Review {action} {noun}"),
+                    format!("{action} {}", self.name),
+                    format!("Confirm {action}"),
+                )
+            };
+        let identity = match &self.request {
+            Request::Inventory(target @ InventoryTarget::Container(_), _) => {
                 caption(&format!("Reviewed ID {}", target.id()))
                     .is_text_selection_enabled(true)
                     .into()
             }
-            ControlTarget::Timer(timer) if !timer.activates().is_empty() => caption(&format!(
+            Request::ContainerRestartPolicy(change) => StackPanel::new().spacing(6.0).children((
+                caption(&format!("Reviewed ID {}", change.id().full()))
+                    .is_text_selection_enabled(true),
+                caption(&format!("Current policy · {}", change.previous())),
+                caption(&format!("New policy · {}", change.next())),
+            )),
+            Request::ServiceEnablement(change) => {
+                let alias = if change.requested() == change.unit() {
+                    View::empty()
+                } else {
+                    caption(&format!("Selected alias · {}", change.requested().name()))
+                        .is_text_selection_enabled(true)
+                        .into()
+                };
+                StackPanel::new().spacing(6.0).children((
+                    alias,
+                    caption(&format!(
+                        "Unit file · {}",
+                        diagnostics::safe_text(change.file())
+                    ))
+                    .is_text_selection_enabled(true),
+                ))
+            }
+            Request::Timer(timer, _) if !timer.activates().is_empty() => caption(&format!(
                 "Configured to activate {}",
                 diagnostics::safe_text(&timer.activates().join(", "))
             ))
@@ -106,39 +175,64 @@ impl Review {
             .into(),
             _ => View::empty(),
         };
-        let impact = match (&self.target, self.action) {
-            (ControlTarget::Inventory(InventoryTarget::Service(_)), ControlAction::Start) => {
+        let file_state = self
+            .request
+            .enablement()
+            .map_or_else(View::empty, |action| {
+                caption(&format!("Unit file state · {}", action.prior_state())).into()
+            });
+        let impact = match &self.request {
+            Request::Inventory(InventoryTarget::Service(_), ControlAction::Start) => {
                 "Starting this service may also start its dependencies."
             }
-            (ControlTarget::Inventory(InventoryTarget::Service(_)), ControlAction::Stop) => {
+            Request::Inventory(InventoryTarget::Service(_), ControlAction::Stop) => {
                 "Stopping this service may interrupt clients and dependent services."
             }
-            (ControlTarget::Inventory(InventoryTarget::Service(_)), ControlAction::Restart) => {
+            Request::Inventory(InventoryTarget::Service(_), ControlAction::Restart) => {
                 "Restarting this service may interrupt clients and dependent services."
             }
-            (ControlTarget::Inventory(InventoryTarget::Container(_)), ControlAction::Start) => {
+            Request::Inventory(InventoryTarget::Container(_), ControlAction::Start) => {
                 "This starts the container using its current configuration."
             }
-            (ControlTarget::Inventory(InventoryTarget::Container(_)), ControlAction::Stop) => {
+            Request::Inventory(InventoryTarget::Container(_), ControlAction::Stop) => {
                 "Stopping this container may interrupt connected clients."
             }
-            (ControlTarget::Inventory(InventoryTarget::Container(_)), ControlAction::Restart) => {
+            Request::Inventory(InventoryTarget::Container(_), ControlAction::Restart) => {
                 "Restarting this container may interrupt connected clients."
             }
-            (ControlTarget::Timer(_), ControlAction::Start | ControlAction::Restart) => {
-                "An elapsed or missed trigger may activate the configured units immediately."
+            Request::ContainerRestartPolicy(_) => {
+                "Docker applies the new restart policy immediately."
             }
-            (ControlTarget::Timer(_), ControlAction::Stop) => {
+            Request::Timer(
+                _,
+                TimerAction::Runtime(ControlAction::Start | ControlAction::Restart),
+            ) => "An elapsed or missed trigger may activate the configured units immediately.",
+            Request::Timer(_, TimerAction::Runtime(ControlAction::Stop)) => {
                 "Stopping this timer stops its future triggers. Custom unit dependencies may also apply."
             }
+            Request::Timer(_, TimerAction::Enablement(UnitFileAction::Enable)) => {
+                "Enable this timer persistently using its install rules, which may also enable related units. Use Start to activate it now."
+            }
+            Request::Timer(_, TimerAction::Enablement(UnitFileAction::Disable)) => {
+                "Remove the timer's persistent enablement links. Its install rules may also affect related units. Use Stop to end a running schedule."
+            }
+            Request::ServiceEnablement(change) => match change.action() {
+                UnitFileAction::Enable => {
+                    "Enable this service persistently using its install rules, which may also enable related units. Use Start to run it now."
+                }
+                UnitFileAction::Disable => {
+                    "Remove the service's persistent enablement links, including any aliases linked from the configuration directory. Its install rules may also affect related units. Use Stop to end a running service."
+                }
+            },
         };
         StackPanel::new().spacing(6.0).children((
             TextBlock::new()
-                .text(format!("Review {action} {noun}"))
+                .text(heading)
                 .font_weight(FontWeight::SEMI_BOLD),
             caption(&format!("SSH {}", self.endpoint)).is_text_selection_enabled(true),
-            caption(&format!("{} {}", action, self.name)).is_text_selection_enabled(true),
+            caption(&subject).is_text_selection_enabled(true),
             identity,
+            file_state,
             caption(impact),
             StackPanel::new()
                 .spacing(6.0)
@@ -157,31 +251,112 @@ impl Review {
     }
 }
 
-pub(super) fn buttons(
+pub(super) fn inventory_buttons(
     visit: &Arc<()>,
-    target: &ControlTarget,
+    target: &InventoryTarget,
     enabled: bool,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
-    let noun = target.noun();
-    let buttons =
-        ControlAction::ALL.map(|action| {
-            let visit = visit.clone();
-            let target = target.clone();
-            let label = action.label();
-            Button::new()
-                .style(ButtonStyle::Subtle)
-                .automation_name(format!("{label} {noun}"))
-                .is_enabled(enabled)
-                .on_click(ctx.callback(move |_| {
-                    message(Action::Review(visit.clone(), target.clone(), action))
-                }))
-                .content(label)
-        });
+    runtime_buttons(visit, enabled, ctx, |action| {
+        Request::Inventory(target.clone(), action)
+    })
+}
+
+pub(super) fn timer_buttons(
+    visit: &Arc<()>,
+    target: &TimerControlTarget,
+    enabled: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let runtime = runtime_buttons(visit, enabled, ctx, |action| {
+        Request::Timer(target.clone(), TimerAction::Runtime(action))
+    });
+    let Some(action) = target.enablement_action() else {
+        return runtime;
+    };
+    StackPanel::new().spacing(4.0).children((
+        runtime,
+        control_button(
+            visit,
+            Request::Timer(target.clone(), TimerAction::Enablement(action)),
+            true,
+            enabled,
+            ctx,
+        ),
+    ))
+}
+
+pub(super) fn service_enablement_button(
+    visit: &Arc<()>,
+    change: ServiceEnablement,
+    enabled: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    control_button(
+        visit,
+        Request::ServiceEnablement(change),
+        true,
+        enabled,
+        ctx,
+    )
+}
+
+pub(super) fn restart_policy_review_button(
+    visit: &Arc<()>,
+    change: Option<ContainerRestartChange>,
+    enabled: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let visit = visit.clone();
+    Button::new()
+        .horizontal_alignment(HorizontalAlignment::Left)
+        .is_enabled(enabled && change.is_some())
+        .on_click(ctx.callback(move |_| {
+            change.clone().map_or(Message::ControlIdle, |change| {
+                message(Action::Review(
+                    visit.clone(),
+                    Request::ContainerRestartPolicy(change),
+                ))
+            })
+        }))
+        .content("Review restart policy")
+}
+
+fn runtime_buttons(
+    visit: &Arc<()>,
+    enabled: bool,
+    ctx: &ViewContext<TerminalApp>,
+    request: impl Fn(ControlAction) -> Request,
+) -> View {
+    let buttons = ControlAction::ALL
+        .map(|action| control_button(visit, request(action), false, enabled, ctx));
     StackPanel::new()
         .orientation(Orientation::Horizontal)
         .spacing(6.0)
         .children(buttons)
+}
+
+fn control_button(
+    visit: &Arc<()>,
+    request: Request,
+    show_noun: bool,
+    enabled: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let visit = visit.clone();
+    let name = format!("{} {}", request.label(), request.noun());
+    let label = if show_noun {
+        name.clone()
+    } else {
+        request.label().to_owned()
+    };
+    Button::new()
+        .style(ButtonStyle::Subtle)
+        .horizontal_alignment(HorizontalAlignment::Left)
+        .automation_name(name)
+        .is_enabled(enabled)
+        .on_click(ctx.callback(move |_| message(Action::Review(visit.clone(), request.clone()))))
+        .content(label)
 }
 
 impl TerminalApp {
@@ -203,7 +378,7 @@ impl TerminalApp {
 
     pub(super) fn health_control_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         match action {
-            Action::Review(visit, target, action) => {
+            Action::Review(visit, request) => {
                 if self.health.inventory_control.busy() {
                     return;
                 }
@@ -218,11 +393,19 @@ impl TerminalApp {
                 let Some(browser) = self.health.inventory.as_mut() else {
                     return;
                 };
-                let name = match &target {
-                    ControlTarget::Inventory(target) => browser.review_name(&visit, target),
-                    ControlTarget::Timer(timer) => browser
+                let name = match &request {
+                    Request::Inventory(target, _) => browser.review_name(&visit, target),
+                    Request::ContainerRestartPolicy(change) => browser
+                        .review_container_restart_policy(&visit)
+                        .filter(|(current, _)| current == change)
+                        .map(|(_, name)| name),
+                    Request::ServiceEnablement(change) => browser
+                        .review_service_enablement(&visit)
+                        .filter(|current| current == change)
+                        .map(|_| change.unit().name()),
+                    Request::Timer(timer, action) => browser
                         .review_timer(&visit)
-                        .filter(|current| current == timer)
+                        .filter(|current| current == timer && current.allows(*action))
                         .map(|_| timer.name()),
                 };
                 let Some(name) = name else {
@@ -233,8 +416,7 @@ impl TerminalApp {
                     connection,
                     endpoint,
                     name: diagnostics::safe_text(name),
-                    target,
-                    action,
+                    request,
                 });
             }
             Action::Cancel(review) => {
@@ -249,12 +431,30 @@ impl TerminalApp {
                 if !browser.take_action_review(&review) {
                     return;
                 }
-                if let ControlTarget::Timer(timer) = &review.target
-                    && browser.review_timer(&review.visit).as_ref() != Some(timer)
-                {
-                    self.health.inventory_control.outcome = Some(review.report(
-                        ChangeOutcome::NotSent("The reviewed timer details changed".into()),
-                    ));
+                let changed = match &review.request {
+                    Request::ContainerRestartPolicy(change)
+                        if !browser
+                            .review_container_restart_policy(&review.visit)
+                            .is_some_and(|(current, _)| &current == change) =>
+                    {
+                        Some("The reviewed container restart policy changed")
+                    }
+                    Request::ServiceEnablement(change)
+                        if browser.review_service_enablement(&review.visit).as_ref()
+                            != Some(change) =>
+                    {
+                        Some("The reviewed service details changed")
+                    }
+                    Request::Timer(timer, _)
+                        if browser.review_timer(&review.visit).as_ref() != Some(timer) =>
+                    {
+                        Some("The reviewed timer details changed")
+                    }
+                    _ => None,
+                };
+                if let Some(reason) = changed {
+                    self.health.inventory_control.outcome =
+                        Some(review.report(ChangeOutcome::NotSent(reason.into())));
                     return;
                 }
                 self.dispatch_inventory_change(review, ctx);
@@ -269,17 +469,24 @@ impl TerminalApp {
                     return;
                 }
                 let accepted = !matches!(result, ChangeOutcome::NotSent(_));
+                let completed = matches!(result, ChangeOutcome::Completed);
                 let needs_attention = matches!(result, ChangeOutcome::Unconfirmed(_));
                 let report = review.report(result);
                 if accepted
                     && self.health.connection == Some(review.connection)
                     && let Some(browser) = &mut self.health.inventory
                 {
-                    match &review.target {
-                        ControlTarget::Inventory(target) => {
+                    match &review.request {
+                        Request::Inventory(target, _) => {
                             browser.refresh_inventory_state(target.kind())
                         }
-                        ControlTarget::Timer(timer) => {
+                        Request::ContainerRestartPolicy(change) => {
+                            browser.refresh_container_after_restart_policy(change, &review.visit)
+                        }
+                        Request::ServiceEnablement(change) => {
+                            browser.refresh_service_after_enablement(change, completed)
+                        }
+                        Request::Timer(timer, _) => {
                             browser.refresh_timer_after_change(timer.name())
                         }
                     }
@@ -318,16 +525,20 @@ impl TerminalApp {
         ));
         ctx.spawn_background_with_rejection(
             move |_| {
-                let result = match &review.target {
-                    ControlTarget::Inventory(InventoryTarget::Service(unit)) => {
-                        target.change_service_blocking(unit.clone(), review.action)
+                let result = match &review.request {
+                    Request::Inventory(InventoryTarget::Service(unit), action) => {
+                        target.change_service_blocking(unit.clone(), *action)
                     }
-                    ControlTarget::Inventory(InventoryTarget::Container(id)) => {
-                        target.change_container_blocking(id.clone(), review.action)
+                    Request::Inventory(InventoryTarget::Container(id), action) => {
+                        target.change_container_blocking(id.clone(), *action)
                     }
-                    ControlTarget::Timer(timer) => {
-                        target.change_timer_blocking(timer, review.action)
+                    Request::ContainerRestartPolicy(change) => {
+                        target.change_container_restart_policy_blocking(change)
                     }
+                    Request::ServiceEnablement(change) => {
+                        target.change_service_enablement_blocking(change)
+                    }
+                    Request::Timer(timer, action) => target.change_timer_blocking(timer, *action),
                 };
                 message(Action::Finished(review, result))
             },

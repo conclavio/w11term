@@ -19,6 +19,11 @@ pub(super) struct Inspection {
 
 enum Section {
     Details,
+    ContainerRestart(container_restart::Draft),
+    ContainerHealth(container_health::History),
+    ContainerEvents(container_events::History),
+    ContainerProcesses(container_processes::Panel),
+    ContainerNetwork(container_network::Panel),
     Process(MainProcess),
     Runs(service_runs::Picker),
     Dependencies(service_dependencies::Picker),
@@ -47,6 +52,11 @@ impl Inspection {
 
     pub fn title(&self) -> &'static str {
         match (&self.view, &self.target) {
+            (Section::ContainerRestart(_), _) => "Container restart policy",
+            (Section::ContainerHealth(_), _) => "Docker health checks",
+            (Section::ContainerEvents(_), _) => "Docker container events",
+            (Section::ContainerProcesses(_), _) => "Docker container processes",
+            (Section::ContainerNetwork(_), _) => "Docker network details",
             (Section::Process(_), _) => "Main process",
             (Section::Runs(_), _) => "Service runs",
             (Section::Dependencies(_), _) => "Service dependencies",
@@ -57,6 +67,11 @@ impl Inspection {
 
     pub fn refresh_label(&self) -> &'static str {
         match (&self.view, &self.target) {
+            (Section::ContainerRestart(_), _) => "Refresh container details",
+            (Section::ContainerHealth(_), _) => "Refresh health checks",
+            (Section::ContainerEvents(_), _) => "Refresh container events",
+            (Section::ContainerProcesses(_), _) => "Refresh container processes",
+            (Section::ContainerNetwork(_), _) => "Refresh Docker network",
             (Section::Process(_), _) => "Refresh main process",
             (Section::Runs(_), _) => "Refresh service runs",
             (Section::Dependencies(_), _) => "Refresh service dependencies",
@@ -68,6 +83,14 @@ impl Inspection {
     pub fn refresh(&mut self) {
         match &mut self.view {
             Section::Details => self.requested = true,
+            Section::ContainerRestart(_) => {
+                self.back_to_details();
+                self.requested = true;
+            }
+            Section::ContainerHealth(history) => history.requested = true,
+            Section::ContainerEvents(history) => history.requested = true,
+            Section::ContainerProcesses(panel) => panel.requested = true,
+            Section::ContainerNetwork(panel) => panel.requested = true,
             Section::Process(process) => {
                 process.requested = true;
                 process.result = None;
@@ -81,8 +104,26 @@ impl Inspection {
         matches!(self.view, Section::Details)
     }
 
+    pub fn editing_container_restart_policy(&self) -> bool {
+        matches!(self.view, Section::ContainerRestart(_))
+    }
+
+    pub fn showing_container_diagnostics(&self) -> bool {
+        matches!(
+            self.view,
+            Section::ContainerHealth(_)
+                | Section::ContainerEvents(_)
+                | Section::ContainerProcesses(_)
+                | Section::ContainerNetwork(_)
+        )
+    }
+
     pub fn back_to_details(&mut self) {
         self.view = Section::Details;
+    }
+
+    pub fn showing_container_network(&self) -> bool {
+        matches!(self.view, Section::ContainerNetwork(_))
     }
 
     pub fn showing_service_runs(&self) -> bool {
@@ -140,6 +181,8 @@ impl Inspection {
     pub fn has_search_field(&self, app: &TerminalApp) -> bool {
         matches!(&self.view, Section::Dependencies(picker) if picker.has_filter())
             || matches!(&self.view, Section::Runs(picker) if picker.has_peer_service_filter(app))
+            || matches!(&self.view, Section::ContainerProcesses(panel) if panel.has_filter())
+            || matches!(&self.view, Section::ContainerNetwork(panel) if panel.has_filter())
     }
 
     pub fn open_main_process(&mut self, target: ServiceMainProcess) {
@@ -168,6 +211,192 @@ impl Inspection {
             return None;
         }
         Some(self.current_service()?.unit.clone())
+    }
+
+    pub fn service_enablement(&self, visit: &Arc<()>) -> Option<ServiceEnablement> {
+        let InventoryTarget::Service(requested) = &self.target else {
+            return None;
+        };
+        if !Arc::ptr_eq(&self.visit, visit) {
+            return None;
+        }
+        self.current_service()?.enablement(requested)
+    }
+
+    pub fn open_container_restart_policy(&mut self, visit: &Arc<()>) {
+        if Arc::ptr_eq(&self.visit, visit)
+            && self.showing_details()
+            && let Some((_, _, current)) = self.container_restart_policy()
+        {
+            self.view = Section::ContainerRestart(container_restart::Draft::new(current));
+        }
+    }
+
+    fn can_open_container_health_checks(&self) -> bool {
+        self.showing_details()
+            && self.current_container().is_some_and(|(_, details)| {
+                details.healthcheck_configured
+                    || details
+                        .health
+                        .as_deref()
+                        .is_some_and(|state| !state.is_empty() && state != "none")
+            })
+    }
+
+    pub fn open_container_health_checks(&mut self, visit: &Arc<()>) {
+        if Arc::ptr_eq(&self.visit, visit) && self.can_open_container_health_checks() {
+            self.view = Section::ContainerHealth(container_health::History::new());
+        }
+    }
+
+    pub fn select_container_health_check(&mut self, visit: &Arc<()>, index: usize) {
+        if let Section::ContainerHealth(history) = &mut self.view {
+            history.select(visit, index);
+        }
+    }
+
+    pub fn open_container_events(&mut self, visit: &Arc<()>) {
+        if Arc::ptr_eq(&self.visit, visit)
+            && self.showing_details()
+            && self.current_container().is_some()
+        {
+            self.view = Section::ContainerEvents(container_events::History::new());
+        }
+    }
+
+    pub fn select_container_events_window(
+        &mut self,
+        visit: &Arc<()>,
+        window: ContainerEventsWindow,
+    ) {
+        if let Section::ContainerEvents(history) = &mut self.view {
+            history.select(visit, window);
+        }
+    }
+
+    pub fn edit_container_restart_policy(
+        &mut self,
+        visit: &Arc<()>,
+        edit: container_restart::Edit,
+    ) {
+        if let Section::ContainerRestart(draft) = &mut self.view
+            && Arc::ptr_eq(&draft.visit, visit)
+        {
+            draft.edit(edit);
+        }
+    }
+
+    pub fn open_container_processes(&mut self, visit: &Arc<()>) {
+        if Arc::ptr_eq(&self.visit, visit)
+            && self.showing_details()
+            && self.current_container().is_some()
+        {
+            self.view = Section::ContainerProcesses(container_processes::Panel::new());
+        }
+    }
+
+    pub fn open_container_network(&mut self, visit: &Arc<()>, id: DockerNetworkId) {
+        if Arc::ptr_eq(&self.visit, visit)
+            && self.showing_details()
+            && let Some((container, details)) = self.current_container()
+            && let Some(network) = details
+                .networks
+                .iter()
+                .find(|network| network.id().as_ref() == Some(&id))
+        {
+            self.view = Section::ContainerNetwork(container_network::Panel::new(
+                id,
+                network.name.clone(),
+                container.clone(),
+            ));
+        }
+    }
+
+    pub fn container_network(&mut self, visit: &Arc<()>) -> Option<&mut container_network::Panel> {
+        match &mut self.view {
+            Section::ContainerNetwork(panel) if Arc::ptr_eq(&panel.visit, visit) => Some(panel),
+            _ => None,
+        }
+    }
+
+    pub fn edit_container_processes(&mut self, visit: &Arc<()>, edit: container_processes::Edit) {
+        if let Section::ContainerProcesses(panel) = &mut self.view {
+            panel.edit(visit, edit);
+        }
+    }
+
+    pub fn reviewed_container_restart_policy(
+        &self,
+        visit: &Arc<()>,
+    ) -> Option<(ContainerRestartChange, &str)> {
+        let Section::ContainerRestart(draft) = &self.view else {
+            return None;
+        };
+        if !Arc::ptr_eq(&draft.visit, visit) {
+            return None;
+        }
+        let (id, details, current) = self.container_restart_policy()?;
+        let name = details.name.trim_start_matches('/');
+        let name = if name.is_empty() { &self.name } else { name };
+        Some((draft.change(id, current)?, name))
+    }
+
+    fn container_restart_policy(
+        &self,
+    ) -> Option<(&ContainerId, &ContainerDetails, ContainerRestartPolicy)> {
+        let (id, details) = self.current_container()?;
+        Some((id, details, details.editable_restart_policy()?))
+    }
+
+    fn current_container(&self) -> Option<(&ContainerId, &ContainerDetails)> {
+        if self.requested || self.error.is_some() {
+            return None;
+        }
+        let (InventoryTarget::Container(id), Some(Details::Container(details))) =
+            (&self.target, &self.details)
+        else {
+            return None;
+        };
+        Some((id, details))
+    }
+
+    pub fn refresh_container_after_restart_policy(
+        &mut self,
+        change: &ContainerRestartChange,
+        visit: &Arc<()>,
+    ) {
+        if !matches!(&self.target, InventoryTarget::Container(id) if id == change.id()) {
+            return;
+        }
+        if let Section::ContainerRestart(draft) = &self.view
+            && Arc::ptr_eq(&draft.visit, visit)
+        {
+            self.back_to_details();
+        }
+        self.requested = true;
+    }
+
+    pub fn refresh_service_after_enablement(
+        &mut self,
+        change: &ServiceEnablement,
+        completed: bool,
+    ) {
+        let Some(Details::Service(details)) = &self.details else {
+            return;
+        };
+        if &details.unit != change.unit() {
+            return;
+        }
+        self.requested = true;
+        // Disable can remove the very alias used to open this inspection.
+        if completed
+            && change.requested() != change.unit()
+            && matches!(&self.target, InventoryTarget::Service(requested) if requested == change.requested())
+        {
+            self.target = InventoryTarget::Service(change.unit().clone());
+            self.name = change.unit().name().to_owned();
+            self.visit = Arc::new(());
+        }
     }
 
     fn service_main_process(&self) -> Option<ServiceMainProcess> {
@@ -205,6 +434,32 @@ impl Inspection {
     pub fn next_request(&mut self) -> Option<Request> {
         match &mut self.view {
             Section::Details => {}
+            Section::ContainerRestart(_) => return None,
+            Section::ContainerHealth(history) => {
+                let InventoryTarget::Container(id) = &self.target else {
+                    return None;
+                };
+                return std::mem::take(&mut history.requested)
+                    .then(|| Request::ContainerHealthChecks(id.clone()));
+            }
+            Section::ContainerEvents(history) => {
+                let InventoryTarget::Container(id) = &self.target else {
+                    return None;
+                };
+                return std::mem::take(&mut history.requested)
+                    .then(|| Request::ContainerEvents(id.clone(), history.window));
+            }
+            Section::ContainerNetwork(panel) => {
+                return std::mem::take(&mut panel.requested)
+                    .then(|| Request::ContainerNetwork(panel.id.clone()));
+            }
+            Section::ContainerProcesses(panel) => {
+                let InventoryTarget::Container(id) = &self.target else {
+                    return None;
+                };
+                return std::mem::take(&mut panel.requested)
+                    .then(|| Request::ContainerProcesses(id.clone()));
+            }
             Section::Runs(runs) => return runs.next_request(),
             Section::Process(process) => {
                 return std::mem::take(&mut process.requested)
@@ -245,6 +500,43 @@ impl Inspection {
                 self.usage.finish(Ok(usage));
             }
             (Request::ContainerUsage(_), Err(error)) => self.usage.finish(Err(error)),
+            (Request::ContainerHealthChecks(_), result)
+                if let Section::ContainerHealth(history) = &mut self.view =>
+            {
+                match result {
+                    Ok(Data::ContainerHealthChecks(checks)) => history.finish(Ok(*checks)),
+                    Err(error) => history.finish(Err(error)),
+                    _ => {}
+                }
+            }
+            (Request::ContainerEvents(_, window), result)
+                if let Section::ContainerEvents(history) = &mut self.view =>
+            {
+                match result {
+                    Ok(Data::ContainerEvents(events)) => history.finish(*window, Ok(events)),
+                    Err(error) => history.finish(*window, Err(error)),
+                    _ => {}
+                }
+            }
+            (Request::ContainerProcesses(_), result)
+                if let Section::ContainerProcesses(panel) = &mut self.view =>
+            {
+                match result {
+                    Ok(Data::ContainerProcesses(snapshot)) => panel.finish(Ok(*snapshot)),
+                    Err(error) => panel.finish(Err(error)),
+                    _ => {}
+                }
+            }
+            (Request::ContainerNetwork(id), result)
+                if let Section::ContainerNetwork(panel) = &mut self.view
+                    && &panel.id == id =>
+            {
+                match result {
+                    Ok(Data::ContainerNetwork(snapshot)) => panel.finish(Ok(*snapshot)),
+                    Err(error) => panel.finish(Err(error)),
+                    _ => {}
+                }
+            }
             (Request::MainProcess(_), result) if let Section::Process(process) = &mut self.view => {
                 match result {
                     Ok(Data::MainProcess(details)) => process.result = Some(Ok(details)),
@@ -286,6 +578,7 @@ impl Inspection {
         &self,
         pending: Option<&Request>,
         files_allowed: bool,
+        change_allowed: bool,
         can_navigate: bool,
         app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
@@ -293,6 +586,15 @@ impl Inspection {
         let mut fields = vec![KeyedView::new("identity", self.identity())];
         let section = match &self.view {
             Section::Details => None,
+            Section::ContainerRestart(draft) => self
+                .container_restart_policy()
+                .map(|(id, _, _)| draft.fields(id, change_allowed && pending.is_none(), ctx)),
+            Section::ContainerHealth(history) => Some(history.fields(pending.is_some(), ctx)),
+            Section::ContainerEvents(history) => Some(history.fields(pending.is_some(), ctx)),
+            Section::ContainerProcesses(panel) => Some(panel.fields(pending.is_some(), ctx)),
+            Section::ContainerNetwork(panel) => {
+                Some(panel.fields(pending.is_some(), can_navigate, ctx))
+            }
             Section::Runs(runs) => Some(runs.fields(&self.visit, pending, app, ctx)),
             Section::Process(process) => Some(process.fields(files_allowed, ctx)),
             Section::Dependencies(dependencies) => {
@@ -320,11 +622,82 @@ impl Inspection {
         }
         match &self.details {
             Some(Details::Container(details)) => {
+                if self.can_open_container_health_checks() {
+                    let visit = self.visit.clone();
+                    fields.push(KeyedView::new(
+                        "inspect-health-checks",
+                        Button::new()
+                            .style(ButtonStyle::Subtle)
+                            .horizontal_alignment(HorizontalAlignment::Left)
+                            .is_enabled(pending.is_none())
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::OpenContainerHealthChecks(visit.clone()))
+                            }))
+                            .content("Health checks"),
+                    ));
+                }
+                if self.showing_details() && self.current_container().is_some() {
+                    let events = self.visit.clone();
+                    let processes = self.visit.clone();
+                    fields.push(KeyedView::new(
+                        "container-diagnostics",
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(6.0)
+                            .children((
+                                Button::new()
+                                    .style(ButtonStyle::Subtle)
+                                    .automation_name("Container events")
+                                    .is_enabled(pending.is_none())
+                                    .on_click(ctx.callback(move |_| {
+                                        message(Action::OpenContainerEvents(events.clone()))
+                                    }))
+                                    .content("Events"),
+                                Button::new()
+                                    .style(ButtonStyle::Subtle)
+                                    .automation_name("Container processes")
+                                    .is_enabled(pending.is_none())
+                                    .on_click(ctx.callback(move |_| {
+                                        message(Action::OpenContainerProcesses(processes.clone()))
+                                    }))
+                                    .content("Processes"),
+                            )),
+                    ));
+                }
+                if self.showing_details() && self.container_restart_policy().is_some() {
+                    let visit = self.visit.clone();
+                    fields.push(KeyedView::new(
+                        "edit-restart-policy",
+                        Button::new()
+                            .style(ButtonStyle::Subtle)
+                            .horizontal_alignment(HorizontalAlignment::Left)
+                            .automation_name("Change restart policy")
+                            .is_enabled(change_allowed && pending.is_none())
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::OpenContainerRestartPolicy(visit.clone()))
+                            }))
+                            .content("Change restart policy…"),
+                    ));
+                }
                 self.usage.fields(&mut fields, &self.visit, ctx);
-                fields.extend(container_details::fields(details));
+                let network_picker = self.current_container().and_then(|_| {
+                    container_network::picker(details, &self.visit, pending.is_none(), ctx)
+                });
+                fields.extend(container_details::fields(details, network_picker));
             }
             Some(Details::Service(details)) => {
                 let can_open_files = files_allowed && pending.is_none();
+                if let Some(change) = self.service_enablement(&self.visit) {
+                    fields.push(KeyedView::new(
+                        "service-enablement",
+                        inventory_control::service_enablement_button(
+                            &self.visit,
+                            change,
+                            change_allowed && pending.is_none(),
+                            ctx,
+                        ),
+                    ));
+                }
                 if let Some(process) = self.service_main_process() {
                     let visit = self.visit.clone();
                     fields.push(KeyedView::new(

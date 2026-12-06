@@ -8193,12 +8193,13 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
         ("dependencies ", 1),
         ("related-details ", 2),
         ("timers ", 14),
-        ("timer-details ", 14),
+        ("timer-details ", 16),
         ("timer-journal ", 1),
     ] {
         assert_eq!(
             trace.lines().filter(|line| line.starts_with(kind)).count(),
-            expected
+            expected,
+            "Unexpected number of {kind}queries",
         );
     }
     let mutations = fs::read_to_string(root.join("timer-control-trace")).unwrap();
@@ -8210,7 +8211,7 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
             verb
         })
         .collect();
-    assert_eq!(verbs, ["stop", "start", "restart"]);
+    assert_eq!(verbs, ["disable", "enable", "stop", "start", "restart"]);
     let calendar = fs::read_to_string(root.join("timer-calendar-trace")).unwrap();
     let rules: Vec<_> = calendar
         .lines()
@@ -8484,23 +8485,94 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     .unwrap();
     fs::write(root.join("docker-mode"), "hold").unwrap();
     fs::write(root.join("docker-inspect-mode"), "ok").unwrap();
+    fs::write(root.join("docker-health-mode"), "hold").unwrap();
+    fs::write(root.join("docker-health-trace"), []).unwrap();
+    fs::write(root.join("docker-events-mode"), "hold").unwrap();
+    fs::write(root.join("docker-events-trace"), []).unwrap();
+    fs::write(root.join("docker-processes-mode"), "hold").unwrap();
+    fs::write(root.join("docker-processes-trace"), []).unwrap();
+    let network_id = "b".repeat(64);
+    fs::write(root.join("docker-network-id"), &network_id).unwrap();
+    fs::write(root.join("docker-network-mode"), "hold").unwrap();
+    fs::write(root.join("docker-network-trace"), []).unwrap();
+    fs::write(root.join("docker-peer-id"), &sibling).unwrap();
+    fs::write(root.join("docker-peer-trace"), []).unwrap();
+    fs::write(root.join("docker-peer-inspect"), json!({
+        "id": sibling, "name": "/canonical-peer", "status": "running", "mounts": [], "networks": [],
+    }).to_string()).unwrap();
+    fs::write(
+        root.join("docker-network"),
+        json!({
+            "id": network_id, "name": "bridge", "driver": "bridge", "scope": "local",
+            "internal": true, "ipv4_enabled": true, "ipv6_enabled": true,
+            "subnets": [
+                {"subnet": "172.17.0.0/16", "gateway": "172.17.0.1"},
+                {"subnet": "fd00::/64", "gateway": "fd00::1"},
+            ],
+            "endpoints": [
+                {"id": selected, "name": "web", "ipv4": "172.17.0.2/16"},
+                {"id": sibling, "name": "web-shadow", "ipv6": "fd00::3/64"},
+                {"id": "lb-test", "name": "reported-load-balancer"},
+            ],
+        })
+        .to_string(),
+    )
+    .unwrap();
     fs::write(root.join("docker-usage-mode"), "ok").unwrap();
     fs::write(root.join("health-trace"), []).unwrap();
     fs::write(
         root.join("docker-inspect"),
         json!({
             "id": selected, "name": "/web", "status": "restarting", "image": "nginx:latest",
-            "image_id": "sha256:fixture-image", "health": "unhealthy", "restarts": 3,
+            "image_id": "sha256:fixture-image", "health": "unhealthy", "healthcheck_configured": true, "restarts": 3,
             "exit_code": 137, "oom_killed": true, "restart_policy": "on-failure",
             "created": "2026-01-01T00:05:00Z", "started": "2026-07-01T00:05:00Z",
             "finished": "0001-01-01T00:00:00Z",
             "memory": 268435456, "nanocpus": 1500000000, "logging_driver": "json-file",
-            "network_mode": "bridge", "networks": [{"name": "bridge", "ipv4": "172.17.0.2"}],
+            "network_mode": "bridge", "networks": [{"name": "bridge", "ipv4": "172.17.0.2", "network_id": network_id}],
             "ports": {"80/tcp": [{"HostIp": "::1", "HostPort": "8080"}], "443/tcp": null},
             "mounts": [{"kind": "bind", "source": "/srv/site files", "destination": "/usr/share/nginx/html", "read_write": false}]
         }).to_string(),
     )
     .unwrap();
+    let mut health = json!({
+        "id": selected, "configured": true,
+        "state": { "status": "unhealthy", "failing_streak": 3, "runs": [
+            {"started": "2026-01-01T00:04:59.900Z", "finished": "2026-01-01T00:05:00Z",
+             "exit_code": 0, "output": "earlier probe passed\n"},
+            {"started": "2026-07-01T00:04:59.880Z", "finished": "2026-07-01T00:05:00Z",
+             "exit_code": 1, "output": "Probe failed 雪\n  detail: escaped\u{1b} control\n"},
+        ]},
+    });
+    fs::write(root.join("docker-health"), health.to_string()).unwrap();
+    health["state"]["status"] = "healthy".into();
+    health["state"]["failing_streak"] = 0.into();
+    health["state"]["runs"].as_array_mut().unwrap().push(json!({
+        "started": "2026-07-01T00:05:01.950Z", "finished": "2026-07-01T00:05:02Z",
+        "exit_code": 0, "output": "latest probe recovered\n",
+    }));
+    fs::write(root.join("docker-health-newer"), health.to_string()).unwrap();
+    let events = [
+        json!({"id": selected, "kind": "container", "action": "start", "time_nano": 0,
+               "time": 1767225900, "exit_code": "", "signal": ""}),
+        json!({"id": selected, "kind": "container", "action": "oom", "time_nano": 1782864300001020300i64,
+               "time": 1782864300, "exit_code": "", "signal": ""}),
+        json!({"id": selected, "kind": "container", "action": "die", "time_nano": 1782864300001020301i64,
+               "time": 1782864300, "exit_code": "137", "signal": ""}),
+    ];
+    fs::write(
+        root.join("docker-events"),
+        events.map(|event| event.to_string()).join("\n"),
+    )
+    .unwrap();
+    let mut processes = format!(
+        "w11term-docker-processes-v1 {selected} running\nPID PPID CPU RSS STATE COMMAND\n45 10 37.5 4096 Ss worker pool\n94 45 3.2 12288 Sl cache\n11 1 1.0 1024 S supervisor\n"
+    );
+    for pid in 1000..1020 {
+        use std::fmt::Write as _;
+        writeln!(processes, "{pid} 11 0.0 512 S idle-{pid}").unwrap();
+    }
+    fs::write(root.join("docker-processes"), processes).unwrap();
     fs::write(root.join("docker-trace"), []).unwrap();
     fs::write(root.join("pty-trace"), []).unwrap();
     fs::write(root.join("live-log-trace"), []).unwrap();
@@ -8516,6 +8588,45 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
     let shell = pty.lines().next().unwrap();
     assert_eq!(pty.lines().count(), 1);
+    let health_trace = fs::read_to_string(root.join("docker-health-trace")).unwrap();
+    assert_eq!(health_trace.lines().count(), 4);
+    for entry in health_trace.lines() {
+        let (channel, id) = entry.split_once(' ').unwrap();
+        assert_ne!(channel, shell);
+        assert_eq!(id, selected);
+    }
+    let events_trace = fs::read_to_string(root.join("docker-events-trace")).unwrap();
+    let queries: Vec<_> = events_trace
+        .lines()
+        .map(|line| {
+            let (channel, query) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            query
+        })
+        .collect();
+    assert_eq!(
+        queries,
+        ["1h", "15m", "15m", "24h"].map(|window| format!("{window} {selected}"))
+    );
+    let process_trace = fs::read_to_string(root.join("docker-processes-trace")).unwrap();
+    assert_eq!(process_trace.lines().count(), 3);
+    for entry in process_trace.lines() {
+        let (channel, id) = entry.split_once(' ').unwrap();
+        assert_ne!(channel, shell);
+        assert_eq!(id, selected);
+    }
+    let network_trace = fs::read_to_string(root.join("docker-network-trace")).unwrap();
+    assert_eq!(network_trace.lines().count(), 2);
+    for entry in network_trace.lines() {
+        let (channel, id) = entry.split_once(' ').unwrap();
+        assert_ne!(channel, shell);
+        assert_eq!(id, network_id);
+    }
+    let peer = fs::read_to_string(root.join("docker-peer-trace")).unwrap();
+    assert_eq!(peer.lines().count(), 1);
+    let (channel, command) = peer.lines().next().unwrap().split_once(' ').unwrap();
+    assert_ne!(channel, shell);
+    assert!(command.ends_with(&format!(" -- {sibling}")));
     assert!(
         trace
             .lines()
@@ -9505,9 +9616,22 @@ async fn native_ssh_docker_controls_require_review_and_report_remote_outcomes() 
         ("pty-trace", ""),
         ("docker-control-mode", "hold"),
         ("docker-control-trace", ""),
+        ("docker-inspect-mode", "ok"),
+        ("docker-restart-mode", "stale"),
+        ("docker-restart-trace", ""),
     ] {
         fs::write(root.join(name), value).unwrap();
     }
+    fs::write(
+        root.join("docker-inspect"),
+        json!({
+            "id": selected, "name": "/web", "status": "exited", "image": "nginx:latest",
+            "restart_policy": "no", "restart_max_retries": 0, "auto_remove": false,
+            "mounts": [], "networks": [],
+        })
+        .to_string(),
+    )
+    .unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     drive_mixed_gui("ssh-docker-controls-ui.ps1", &ssh, state.path());
@@ -9526,6 +9650,19 @@ async fn native_ssh_docker_controls_require_review_and_report_remote_outcomes() 
     assert_eq!(
         actions,
         ["restart", "start", "stop"].map(|verb| format!("{verb} {selected}"))
+    );
+    let policy_trace = fs::read_to_string(root.join("docker-restart-trace")).unwrap();
+    let policy_actions: Vec<_> = policy_trace
+        .lines()
+        .map(|line| {
+            let (channel, command) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell.trim());
+            command
+        })
+        .collect();
+    assert_eq!(
+        policy_actions,
+        ["no", "unless-stopped"].map(|previous| format!("{selected} {previous} 0 on-failure:3")),
     );
     let inventory = fs::read_to_string(root.join("docker-list")).unwrap();
     let first: serde_json::Value = serde_json::from_str(inventory.lines().next().unwrap()).unwrap();
@@ -9562,6 +9699,17 @@ async fn native_ssh_systemd_controls_require_review_and_report_remote_outcomes()
         ("pty-trace", ""),
         ("service-control-mode", "hold"),
         ("service-control-trace", ""),
+        ("service-enablement-mode", "retargeted"),
+        ("service-enablement-trace", ""),
+        ("service-details-mode", "ok"),
+        (
+            "service-details-output",
+            concat!(
+                "Id=worker@canonical.service\nNames=worker@canonical.service worker@demo.service\n",
+                "Description=Demo worker\nLoadState=loaded\nActiveState=inactive\nSubState=dead\n",
+                "UnitFileState=enabled\nFragmentPath=/etc/systemd/system/worker@.service\n",
+            ),
+        ),
         (
             "services-output",
             "w11term-systemd-services-v1\nloaded\nworker@demo.service loaded failed failed Demo worker\nsshd.service loaded active running SSH server\ninstalled\nworker@demo.service enabled enabled\nend\n",
@@ -9590,6 +9738,23 @@ async fn native_ssh_systemd_controls_require_review_and_report_remote_outcomes()
         ["restart", "start", "stop"].map(|verb| format!(
             "LC_ALL=C SYSTEMD_COLORS=0 systemctl --system --no-ask-password --no-pager {verb} -- 'worker@demo.service'"
         ))
+    );
+    let enablement = fs::read_to_string(root.join("service-enablement-trace")).unwrap();
+    let reviewed: Vec<_> = enablement
+        .lines()
+        .map(|line| {
+            let (channel, command) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell.trim());
+            command
+        })
+        .collect();
+    assert_eq!(
+        reviewed,
+        [
+            "'worker@demo.service' 'worker@canonical.service' '/etc/systemd/system/worker@.service' disable",
+            "'worker@demo.service' 'worker@canonical.service' '/etc/systemd/system/worker@.service' disable",
+            "'worker@canonical.service' 'worker@canonical.service' '/etc/systemd/system/worker@.service' enable",
+        ],
     );
     server.abort();
 }

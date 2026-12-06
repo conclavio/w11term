@@ -4,16 +4,18 @@ use std::{collections::BTreeMap, num::NonZeroU32, time::Duration};
 use tokio::sync::oneshot;
 
 mod dependencies;
+mod enablement;
 mod inspect;
 mod journal_units;
 mod runs;
 mod timers;
 pub use dependencies::ServiceDependency;
+pub use enablement::{ServiceEnablement, UnitFileAction};
 pub use inspect::{MainExit, ServiceDetails};
 pub use journal_units::JournalServices;
 pub use runs::ServiceRunList;
 pub use timers::{
-    SystemdTimer, SystemdTimerDetails, SystemdTimerList, TimerControlTarget, TimerUnit,
+    SystemdTimer, SystemdTimerDetails, SystemdTimerList, TimerAction, TimerControlTarget, TimerUnit,
 };
 
 const PROBE: &str = include_str!("../health-services.sh");

@@ -22,7 +22,12 @@ pub use block_io::{
 };
 pub use change::{ChangeOutcome, ControlAction, ControlAction as ServiceAction};
 pub use disk::{RemotePath, Usage as DiskUsage};
-pub use docker::{CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerId, ContainerUsage};
+pub use docker::{
+    CONTAINER_LOG_LINES, Container, ContainerDetails, ContainerEvent, ContainerEventsWindow,
+    ContainerHealthCheck, ContainerHealthChecks, ContainerId, ContainerProcess, ContainerProcesses,
+    ContainerRestartChange, ContainerRestartPolicy, ContainerUsage, DockerNetworkDetails,
+    DockerNetworkEndpoint, DockerNetworkId,
+};
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};
 pub use journal_boots::{JournalBoot, JournalBootId};
 pub use log_range::{LOG_RANGE_MAX_BYTES, LogRange, parse_time as parse_log_time};
@@ -49,9 +54,9 @@ pub use record::{
 pub use report::{Report, ReportSample};
 pub use services::{
     HostJournal, InvocationId, JOURNAL_LINES, Journal, JournalFilter, JournalServices,
-    JournalSeverity, MainExit, Service, ServiceDependency, ServiceDetails, ServiceRunList,
-    ServiceUnit, SystemdTimer, SystemdTimerDetails, SystemdTimerList, TimerControlTarget,
-    TimerUnit,
+    JournalSeverity, MainExit, Service, ServiceDependency, ServiceDetails, ServiceEnablement,
+    ServiceRunList, ServiceUnit, SystemdTimer, SystemdTimerDetails, SystemdTimerList, TimerAction,
+    TimerControlTarget, TimerUnit, UnitFileAction,
 };
 
 const PROBE: &str = include_str!("health-probe.sh");

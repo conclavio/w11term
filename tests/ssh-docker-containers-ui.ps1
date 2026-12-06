@@ -47,6 +47,30 @@ function Get-DockerDetails([string]$Section) {
     if ($element) { $element.Current.Name }
 }
 
+function Get-DockerHealthOutput {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $id = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'docker-health-check-output')
+    $element = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
+    Read-NativeDocumentText $element
+}
+
+function Get-DockerEventHistory {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $id = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'docker-container-events')
+    Read-NativeDocumentText ($root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id))
+}
+
+function Get-SelectedHealthRun {
+    $selector = Find-Element 'Health check run' ([System.Windows.Automation.ControlType]::ComboBox)
+    if ($selector) {
+        $selection = $selector.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern)
+        $items = @($selection.Current.GetSelection())
+        if ($items.Count) { $items[0].Current.Name }
+    }
+}
+
 function Has-BothStreams {
     $text = Get-ContainerLog
     if (!$text) { return $false }
@@ -103,6 +127,172 @@ try {
             $networks -and $networks.Contains("bridge${dot}172.17.0.2")
     }
     Assert-LiveShell 'shell-during-docker-inspection/'
+    $healthTrace = Join-Path $fixture 'docker-health-trace'
+    if ([IO.File]::ReadAllText($healthTrace)) { throw 'Ordinary Docker details read probe output' }
+    Click-Docker 'Health checks'
+    $null = Wait-Until 'the separate health check snapshot is waiting for Docker' {
+        (Find-Element "Reading Docker health checks$([char]0x2026)") -and [IO.File]::ReadAllText($healthTrace)
+    }
+    Assert-LiveShell 'shell-during-docker-health-checks/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-health-release'), '')
+    $olderRun = "$created${dot}Exit 0"
+    $failedRun = "$started${dot}Exit 1"
+    $null = Wait-Until 'the newest check shows its local timestamp, exit code, duration and output' {
+        $output = Get-DockerHealthOutput
+        (Find-Element "Health${dot}unhealthy") -and
+            (Find-Element "Consecutive failures${dot}3") -and
+            (Get-SelectedHealthRun) -ceq $failedRun -and
+            (Find-Element "Duration${dot}120 ms") -and
+            $output -and $output.Contains("Probe failed $([char]0x96ea)") -and
+            $output.Contains('  detail: escaped\u{1b} control') -and
+            $output -match '[\r\n\v\u2028]' -and !$output.Contains([string][char]27)
+    }
+    Select-NativeComboItem 'Health check run' $olderRun -Close
+    $null = Wait-Until 'a previous health check can be read without a new SSH request' {
+        (Get-SelectedHealthRun) -ceq $olderRun -and (Get-DockerHealthOutput) -like '*earlier probe passed*'
+    }
+    if ([IO.File]::ReadAllLines($healthTrace).Count -ne 1) { throw 'Selecting a cached run contacted Docker' }
+
+    $healthMode = Join-Path $fixture 'docker-health-mode'
+    [IO.File]::WriteAllText($healthMode, 'replaced')
+    Click-Docker 'Refresh health checks'
+    $null = Wait-Until 'a different container ID cannot replace the selected check' {
+        (Find-Element "Previous result${dot}Docker no longer reports the selected container ID") -and
+            (Get-SelectedHealthRun) -ceq $olderRun -and (Get-DockerHealthOutput) -like '*earlier probe passed*'
+    }
+    [IO.File]::WriteAllText($healthMode, 'newer')
+    Click-Docker 'Refresh health checks'
+    $null = Wait-Until 'a good refresh keeps the chosen older check while updating the status' {
+        (Find-Element "Health${dot}healthy") -and (Find-Element "Consecutive failures${dot}0") -and
+            (Get-SelectedHealthRun) -ceq $olderRun -and (Get-DockerHealthOutput) -like '*earlier probe passed*'
+    }
+    [IO.File]::WriteAllText($healthMode, 'empty')
+    Click-Docker 'Refresh health checks'
+    $null = Wait-Until 'a configured health check can have no completed runs yet' {
+        (Find-Element 'Docker has not reported any completed health checks.') -and !(Get-DockerHealthOutput)
+    }
+    Click-Docker 'Back to container details'
+
+    $eventTrace = Join-Path $fixture 'docker-events-trace'
+    if ([IO.File]::ReadAllText($eventTrace)) { throw 'Ordinary Docker details read container events' }
+    Click-Docker 'Container events'
+    $null = Wait-Until 'the on-demand event query is waiting for Docker' {
+        (Find-Element "Reading Docker events$([char]0x2026)") -and [IO.File]::ReadAllText($eventTrace)
+    }
+    Assert-LiveShell 'shell-during-docker-events/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-events-release'), '')
+    $fraction = $started.LastIndexOf(' ')
+    $death = $started.Insert($fraction, '.001020301')
+    $oom = $started.Insert($fraction, '.001020300')
+    $null = Wait-Until 'the history shows the selected container events newest first in Windows time' {
+        $events = Get-DockerEventHistory
+        $events -and (Find-Element "3 retained events${dot}Last hour") -and
+            $events.Contains("$death${dot}die${dot}Exit 137") -and
+            $events.Contains("$oom${dot}oom") -and $events.Contains("$created${dot}start") -and
+            $events.IndexOf("$death${dot}die") -lt $events.IndexOf("$oom${dot}oom")
+    }
+
+    $eventMode = Join-Path $fixture 'docker-events-mode'
+    [IO.File]::WriteAllText($eventMode, 'replaced')
+    Select-NativeComboItem 'Container event window' 'Last 15 minutes' -Close
+    $null = Wait-Until 'a mismatched event preserves the last verified window' {
+        (Find-Element "Previous result${dot}Docker returned an event for a different container") -and
+            (Find-Element "3 retained events${dot}Last hour") -and (Get-DockerEventHistory) -like '*Exit 137*'
+    }
+    [IO.File]::WriteAllText($eventMode, 'empty')
+    Click-Docker 'Refresh container events'
+    $null = Wait-Until 'an empty refresh describes the newly selected window' {
+        (Find-Element "No retained events${dot}Last 15 minutes") -and !(Get-DockerEventHistory)
+    }
+    [IO.File]::WriteAllText($eventMode, 'ok')
+    Select-NativeComboItem 'Container event window' 'Last 24 hours' -Close
+    $null = Wait-Until 'the day window loads its own history' {
+        (Find-Element "3 retained events${dot}Last 24 hours") -and (Get-DockerEventHistory) -like '*Exit 137*'
+    }
+    Click-Docker 'Back to container details'
+
+    $processTrace = Join-Path $fixture 'docker-processes-trace'
+    if ([IO.File]::ReadAllText($processTrace)) { throw 'Ordinary Docker details read the process table' }
+    Click-Docker 'Container processes'
+    $null = Wait-Until 'the process snapshot is using its own Docker tooling channel' {
+        (Find-Element "Reading Docker processes$([char]0x2026)") -and [IO.File]::ReadAllText($processTrace)
+    }
+    Assert-LiveShell 'shell-during-docker-processes/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-processes-release'), '')
+    $null = Wait-Until 'the first process page is ranked by lifetime CPU' {
+        $labels = @(Get-NativeTextLabels)
+        $worker = [Array]::IndexOf($labels, 'worker pool')
+        $cache = [Array]::IndexOf($labels, 'cache')
+        (Find-Element '23 of 23 processes') -and $worker -ge 0 -and $cache -gt $worker -and
+            ($labels -like "*CPU 37.5%${dot}RSS 4.0 MiB*")
+    }
+    Click-Docker 'Next'
+    $null = Wait-Until 'the second page has the remaining processes' {
+        (Find-Element '2 / 2') -and (Find-Element 'idle-1019') -and !(Find-Element 'worker pool')
+    }
+    Select-NativeComboItem 'Sort container processes' 'Resident memory' -Close
+    $null = Wait-Until 'sorting by RSS returns to the first page' {
+        $labels = @(Get-NativeTextLabels)
+        $cache = [Array]::IndexOf($labels, 'cache')
+        $worker = [Array]::IndexOf($labels, 'worker pool')
+        (Find-Element '1 / 2') -and $cache -ge 0 -and $worker -gt $cache
+    }
+    $processFilter = Wait-Until 'the local process filter is available' { Find-Element 'Filter container processes' }
+    $processFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('45')
+    $null = Wait-Until 'a numeric filter matches process and parent IDs' {
+        (Find-Element '2 of 23 processes') -and (Find-Element 'worker pool') -and (Find-Element 'cache') -and
+            !(Find-Element 'supervisor')
+    }
+    if ([IO.File]::ReadAllLines($processTrace).Count -ne 1) { throw 'Process sorting or filtering contacted Docker again' }
+
+    $processMode = Join-Path $fixture 'docker-processes-mode'
+    [IO.File]::WriteAllText($processMode, 'changed')
+    Click-Docker 'Refresh container processes'
+    $null = Wait-Until 'a container restart keeps the previous process snapshot and filter' {
+        ((Get-NativeTextLabels) -like "Previous result${dot}*The container changed while reading its processes. Refresh the process list.") -and
+            (Find-Element '2 of 23 processes') -and (Find-Element 'worker pool')
+    }
+    [IO.File]::WriteAllText($processMode, 'inactive')
+    Click-Docker 'Refresh container processes'
+    $null = Wait-Until 'an exited container shows an empty process table' {
+        (Find-Element "Container state${dot}exited") -and (Find-Element 'Docker reports no running processes.') -and
+            !(Find-Element 'worker pool')
+    }
+    Click-Docker 'Back to container details'
+    $networkTrace = Join-Path $fixture 'docker-network-trace'
+    if ([IO.File]::ReadAllText($networkTrace)) { throw 'Ordinary Docker details read the attached network' }
+    Click-Docker 'Inspect network'
+    $null = Wait-Until 'network inspection has a dedicated SSH channel' {
+        (Find-Element "Reading Docker network$([char]0x2026)") -and [IO.File]::ReadAllText($networkTrace)
+    }
+    Assert-LiveShell 'shell-during-docker-network/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-network-release'), '')
+    $null = Wait-Until 'network configuration, subnet, and endpoints identify the attached network' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -like "*Driver${dot}bridge*Internal${dot}Yes*") -and
+            ($labels -like "*172.17.0.0/16*Gateway${dot}fd00::1*") -and
+            (Find-Element '3 of 3 reported endpoints') -and (Find-Element 'reported-load-balancer') -and
+            !(Find-Element 'Inspect container reported-load-balancer')
+    }
+    $networkFilter = Wait-Until 'the local endpoints filter is available' { Find-Element 'Filter Docker network endpoints' }
+    $networkFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('fd00::3')
+    $null = Wait-Until 'the endpoint filter matches IPv6 addresses' {
+        (Find-Element '1 of 3 reported endpoints') -and (Find-Element 'web-shadow') -and
+            !(Find-Element 'reported-load-balancer')
+    }
+    Click-Docker 'Inspect container web-shadow'
+    $null = Wait-Until 'the selected endpoint opens that exact container' { Find-Element 'canonical-peer' }
+    Click-Docker 'Back to network details'
+    $null = Wait-Until 'returning from the peer restores the local endpoint filter' {
+        (Find-Element '1 of 3 reported endpoints') -and (Find-Element 'web-shadow')
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-network-mode'), 'replaced')
+    Click-Docker 'Refresh Docker network'
+    $null = Wait-Until 'a different Docker network ID leaves the last verified snapshot available' {
+        ((Get-NativeTextLabels) -like "Previous result${dot}*selected network ID") -and
+            (Find-Element '1 of 3 reported endpoints') -and (Find-Element 'web-shadow')
+    }
+    Click-Docker 'Back to container details'
     $inspectMode = Join-Path $fixture 'docker-inspect-mode'
     [IO.File]::WriteAllText($inspectMode, 'replaced')
     Click-Docker 'Refresh container details'
@@ -232,7 +422,9 @@ try {
     if (Find-Element 'Container logs') { throw 'The old container log survived switching to PowerShell' }
     Click-Docker 'Close SSH Health'
 } catch {
-    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
+    $labels = (Get-NativeTextLabels) -join ' | '
+    $events = Get-DockerEventHistory
+    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Labels: $labels$([char]10)Events: $events"
 } finally {
     Close-FixtureApp $app
 }

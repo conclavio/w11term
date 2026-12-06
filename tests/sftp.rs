@@ -412,7 +412,7 @@ impl server::Handler for Peer {
         if command.starts_with(b"/bin/sh -c '# w11term-health-systemd-timer-control-v1")
             && let Ok(mode) = fs::read_to_string(self.root.join("timer-control-mode"))
         {
-            let Some(verb) = ["start", "stop", "restart"].into_iter().find(|verb| {
+            let Some(verb) = ["start", "stop", "restart", "enable", "disable"].into_iter().find(|verb| {
                 command.ends_with(format!(
                     " w11term-health-systemd-timer-control 'cache-refresh.timer' {verb} 'cache.service'"
                 ).as_bytes())
@@ -458,6 +458,30 @@ impl server::Handler for Peer {
                     let marker = "\n--w11term-timer-properties--\n";
                     let changed = (|| -> anyhow::Result<()> {
                         let before = fs::read_to_string(&details)?;
+                        if matches!(verb, "enable" | "disable") {
+                            let (previous, selected) = if verb == "enable" {
+                                ("disabled", "enabled")
+                            } else {
+                                ("enabled", "disabled")
+                            };
+                            let files = root.join("systemd-timer-files-output");
+                            let listing = fs::read_to_string(&files)?;
+                            fs::write(
+                                details,
+                                before.replace(
+                                    &format!("UnitFileState={previous}\n"),
+                                    &format!("UnitFileState={selected}\n"),
+                                ),
+                            )?;
+                            fs::write(
+                                files,
+                                listing.replace(
+                                    &format!("cache-refresh.timer {previous} "),
+                                    &format!("cache-refresh.timer {selected} "),
+                                ),
+                            )?;
+                            return Ok(());
+                        }
                         let (_, properties) = before.split_once(marker).unwrap();
                         let after = properties.replace(
                             "ActiveState=active\nSubState=waiting",
@@ -480,6 +504,64 @@ impl server::Handler for Peer {
                 let _ = handle.eof(c).await;
                 let _ = handle.close(c).await;
             });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-health-systemd-service-enablement-v1")
+            && let Ok(mode) = fs::read_to_string(self.root.join("service-enablement-mode"))
+        {
+            let scope = "w11term-health-systemd-service-enablement";
+            let canonical = "'worker@canonical.service'";
+            let file = "'/etc/systemd/system/worker@.service'";
+            let Some((selected, verb)) =
+                [("'worker@demo.service'", "disable"), (canonical, "enable")]
+                    .into_iter()
+                    .find(|(selected, verb)| {
+                        command.ends_with(
+                            format!(" {scope} {selected} {canonical} {file} {verb}").as_bytes(),
+                        )
+                    })
+            else {
+                s.channel_failure(c)?;
+                return Ok(());
+            };
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("service-enablement-trace"))?,
+                "{c} {selected} {canonical} {file} {verb}"
+            )?;
+            s.channel_success(c)?;
+            if mode == "retargeted" {
+                s.extended_data(
+                    c,
+                    1,
+                    b"The reviewed service identity changed. Refresh service details.\n".to_vec(),
+                )?;
+                s.exit_status_request(c, 1)?;
+            } else {
+                let state = if verb == "disable" {
+                    fs::write(self.root.join("service-enablement-alias-removed"), [])?;
+                    "disabled"
+                } else {
+                    "enabled"
+                };
+                fs::write(
+                    self.root.join("service-details-output"),
+                    format!(
+                        "Id=worker@canonical.service\nNames=worker@canonical.service\nDescription=Demo worker\nLoadState=loaded\nActiveState=inactive\nSubState=dead\nUnitFileState={state}\nFragmentPath=/etc/systemd/system/worker@.service\n"
+                    ),
+                )?;
+                fs::write(
+                    self.root.join("services-output"),
+                    format!(
+                        "w11term-systemd-services-v1\nloaded\nworker@canonical.service loaded inactive dead Demo worker\nsshd.service loaded active running SSH server\ninstalled\nworker@canonical.service {state} enabled\nend\n"
+                    ),
+                )?;
+                s.exit_status_request(c, 0)?;
+            }
+            s.eof(c)?;
+            s.close(c)?;
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
@@ -990,6 +1072,51 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-health-docker-restart-policy-v1")
+            && let Ok(mode) = fs::read_to_string(self.root.join("docker-restart-mode"))
+        {
+            let id = fs::read_to_string(self.root.join("docker-id"))?;
+            let scope = "w11term-health-docker-restart-policy";
+            let expected = if mode == "stale" {
+                "no"
+            } else {
+                "unless-stopped"
+            };
+            let suffix = format!(" {scope} {id} '{id} false {expected} 0' on-failure:3");
+            if !command.ends_with(suffix.as_bytes()) {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-restart-trace"))?,
+                "{c} {id} {expected} 0 on-failure:3"
+            )?;
+            let path = self.root.join("docker-inspect");
+            let mut details: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+            s.channel_success(c)?;
+            if mode == "stale" {
+                details["restart_policy"] = "unless-stopped".into();
+                fs::write(path, serde_json::to_vec(&details)?)?;
+                s.extended_data(
+                    c,
+                    1,
+                    b"The container or its restart policy changed. Refresh container details.\n"
+                        .to_vec(),
+                )?;
+                s.exit_status_request(c, 1)?;
+            } else {
+                details["restart_policy"] = "on-failure".into();
+                details["restart_max_retries"] = 3.into();
+                fs::write(path, serde_json::to_vec(&details)?)?;
+                s.exit_status_request(c, 0)?;
+            }
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(mode) = fs::read_to_string(self.root.join("docker-control-mode"))
             && let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("actual=$(LC_ALL=C docker container inspect ")
@@ -1111,24 +1238,244 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
-        if let Ok(mode) = fs::read_to_string(self.root.join("docker-inspect-mode"))
-            && let Ok(command) = std::str::from_utf8(command)
-            && command.starts_with("LC_ALL=C docker container inspect --format ")
+        if command.starts_with(b"/bin/sh -c '# w11term-health-docker-processes-v1")
+            && let Ok(mode) = fs::read_to_string(self.root.join("docker-processes-mode"))
         {
-            let selected = fs::read_to_string(self.root.join("docker-id"))?;
-            if !command.ends_with(&format!(" -- {selected}")) || command.contains("Env") {
+            let id = fs::read_to_string(self.root.join("docker-id"))?;
+            if !command.ends_with(format!(" w11term-docker-processes-v1 {id}").as_bytes())
+                || !command
+                    .windows(b"comm=COMMAND".len())
+                    .any(|window| window == b"comm=COMMAND")
+            {
                 s.channel_failure(c)?;
                 return Ok(());
             }
             writeln!(
                 fs::OpenOptions::new()
                     .append(true)
-                    .open(self.root.join("docker-trace"))?,
+                    .open(self.root.join("docker-processes-trace"))?,
+                "{c} {id}"
+            )?;
+            s.channel_success(c)?;
+            if mode == "changed" {
+                s.extended_data(
+                    c,
+                    1,
+                    b"The container changed while reading its processes. Refresh the process list.\n".to_vec(),
+                )?;
+                s.exit_status_request(c, 1)?;
+                s.eof(c)?;
+                s.close(c)?;
+                return Ok(());
+            }
+            let bytes = if mode == "inactive" {
+                format!("w11term-docker-processes-v1 {id} exited\n").into_bytes()
+            } else {
+                fs::read(self.root.join("docker-processes"))?
+            };
+            let release = self.root.join("docker-processes-release");
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(10), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, bytes).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("docker-events-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("LC_ALL=C docker events --since=")
+        {
+            let id = fs::read_to_string(self.root.join("docker-id"))?;
+            let window = ["15m", "1h", "24h"].into_iter().find(|window| {
+                command.starts_with(&format!(
+                    "LC_ALL=C docker events --since={window} --until=-1s --filter=type=container --filter=container={id} --format "
+                ))
+            });
+            let Some(window) = window.filter(|_| {
+                command.contains(r#"index .Actor.Attributes "exitCode""#)
+                    && !command.contains("{{json .Actor}}")
+            }) else {
+                s.channel_failure(c)?;
+                return Ok(());
+            };
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-events-trace"))?,
+                "{c} {window} {id}"
+            )?;
+            let events = match mode.as_str() {
+                "empty" => String::new(),
+                "replaced" => fs::read_to_string(self.root.join("docker-events"))?
+                    .replace(&id, &format!("{}2", "a".repeat(63))),
+                _ => fs::read_to_string(self.root.join("docker-events"))?,
+            };
+            s.channel_success(c)?;
+            let release = self.root.join("docker-events-release");
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(10), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, events.into_bytes()).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("docker-health-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("LC_ALL=C docker container inspect --format ")
+            && command.contains("\"failing_streak\"")
+        {
+            let selected = fs::read_to_string(self.root.join("docker-id"))?;
+            if !command.ends_with(&format!(" -- {selected}"))
+                || command.contains("Env")
+                || !command.contains(r#"index . "Output""#)
+            {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-health-trace"))?,
+                "{c} {selected}"
+            )?;
+            let source = if mode == "newer" {
+                "docker-health-newer"
+            } else {
+                "docker-health"
+            };
+            let mut result: serde_json::Value =
+                serde_json::from_slice(&fs::read(self.root.join(source))?)?;
+            if mode == "replaced" {
+                result["id"] = format!("{}2", "a".repeat(63)).into();
+                result["state"]["status"] = "wrong container".into();
+            } else if mode == "empty" {
+                result["state"] = serde_json::Value::Null;
+            }
+            s.channel_success(c)?;
+            let result = serde_json::to_vec(&result)?;
+            let release = self.root.join("docker-health-release");
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(10), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, result).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("docker-network-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("LC_ALL=C docker network inspect --format ")
+        {
+            let id = fs::read_to_string(self.root.join("docker-network-id"))?;
+            if !command.ends_with(&format!(" -- {id}")) || command.contains("Labels") {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-network-trace"))?,
+                "{c} {id}"
+            )?;
+            let mut reply: serde_json::Value =
+                serde_json::from_slice(&fs::read(self.root.join("docker-network"))?)?;
+            if mode == "replaced" {
+                reply["id"] = "an-unrelated-network".into();
+                reply["driver"] = "unrelated-driver".into();
+            }
+            let bytes = serde_json::to_vec(&reply)?;
+            let release = self.root.join("docker-network-release");
+            s.channel_success(c)?;
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(10), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, bytes).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("docker-inspect-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("LC_ALL=C docker container inspect --format ")
+        {
+            let selected = fs::read_to_string(self.root.join("docker-id"))?;
+            let (fixture, trace) = if command.ends_with(&format!(" -- {selected}")) {
+                ("docker-inspect", "docker-trace")
+            } else if fs::read_to_string(self.root.join("docker-peer-id"))
+                .is_ok_and(|id| command.ends_with(&format!(" -- {id}")))
+            {
+                ("docker-peer-inspect", "docker-peer-trace")
+            } else {
+                s.channel_failure(c)?;
+                return Ok(());
+            };
+            if command.contains("Env") {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join(trace))?,
                 "{c} {command}"
             )?;
             let mut reply: serde_json::Value =
-                serde_json::from_slice(&fs::read(self.root.join("docker-inspect"))?)?;
-            if mode == "replaced" {
+                serde_json::from_slice(&fs::read(self.root.join(fixture))?)?;
+            if fixture == "docker-inspect" && mode == "replaced" {
                 reply["id"] = format!("{}2", "a".repeat(63)).into();
                 reply["restarts"] = 999.into();
             }
@@ -1571,8 +1918,16 @@ impl server::Handler for Peer {
                 } else {
                     ("details", "service-details-output")
                 };
+            let alias_removed = self.root.join("service-enablement-alias-removed").is_file();
+            let selected_worker = if alias_removed {
+                "'worker@canonical.service'"
+            } else {
+                "'worker@demo.service'"
+            };
             if (kind == "details"
-                && !command.ends_with(" w11term-health-service-details 'worker@demo.service'"))
+                && !command.ends_with(&format!(
+                    " w11term-health-service-details {selected_worker}"
+                )))
                 || !command.contains("TZ=UTC0")
                 || command.contains("Environment")
             {

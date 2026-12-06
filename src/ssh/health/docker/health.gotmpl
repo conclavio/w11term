@@ -1,0 +1,18 @@
+{
+  "id":{{json .Id}},
+  "configured":{{with index .Config "Healthcheck"}}{{with index . "Test"}}{{ne (index . 0) "NONE"}}{{else}}false{{end}}{{else}}false{{end}},
+  "state":{{with index .State "Health"}}{
+    "status":{{json (index . "Status")}},
+    "failing_streak":{{json (index . "FailingStreak")}},
+    "runs":[{{$first := true}}
+      {{range index . "Log"}}{{if .}}{{if $first}}{{$first = false}}{{else}},{{end}}
+        {
+          "started":{{json (index . "Start")}},
+          "finished":{{json (index . "End")}},
+          "exit_code":{{json (index . "ExitCode")}},
+          "output":{{json (index . "Output")}}
+        }
+      {{end}}{{end}}
+    ]
+  }{{else}}null{{end}}
+}

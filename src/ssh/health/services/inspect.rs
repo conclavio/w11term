@@ -1,4 +1,6 @@
-use super::{InvocationId, QUERY_DEADLINE, ServiceUnit, Target, triage};
+use super::{
+    InvocationId, QUERY_DEADLINE, ServiceEnablement, ServiceUnit, Target, UnitFileAction, triage,
+};
 use crate::ssh::health::ServiceMainProcess;
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -37,6 +39,24 @@ pub struct ServiceDetails {
 }
 
 impl ServiceDetails {
+    pub fn enablement(&self, requested: &ServiceUnit) -> Option<ServiceEnablement> {
+        let action = UnitFileAction::for_state(self.load.as_deref(), self.unit_state.as_deref())?;
+        let file = self.unit_file.as_deref()?;
+        if !requested.has_journal()
+            || !self.unit.has_journal()
+            || !file.starts_with('/')
+            || file == "/dev/null"
+        {
+            return None;
+        }
+        Some(ServiceEnablement {
+            requested: requested.clone(),
+            unit: self.unit.clone(),
+            file: file.to_owned(),
+            action,
+        })
+    }
+
     pub fn main_process(&self) -> Option<ServiceMainProcess> {
         Some(ServiceMainProcess::new(
             &self.unit,
@@ -191,6 +211,31 @@ mod tests {
         assert!(!PROBE.contains("Environment"));
         assert!(!PROBE.contains("ExecStart"));
         assert!(super::command(&ServiceUnit::parse("worker@.service")?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn enablement_requires_a_supported_file_state_and_a_concrete_canonical_unit() -> Result<()> {
+        let requested = ServiceUnit::parse_instance("worker@demo.service")?;
+        let output = b"Id=worker@canonical.service\nNames=worker@canonical.service worker@demo.service\n\
+            LoadState=loaded\nUnitFileState=disabled\nFragmentPath=/etc/systemd/system/worker@.service\n";
+        let mut details = parse(&requested, output)?;
+        let change = details.enablement(&requested).unwrap();
+        assert_eq!(change.requested(), &requested);
+        assert_eq!(change.unit().name(), "worker@canonical.service");
+        assert_eq!(change.action(), UnitFileAction::Enable);
+        details.unit_state = Some("enabled".into());
+        assert_eq!(
+            details.enablement(&requested).unwrap().action(),
+            UnitFileAction::Disable
+        );
+        for invalid in ["static", "enabled-runtime", "alias", "masked"] {
+            details.unit_state = Some(invalid.into());
+            assert!(details.enablement(&requested).is_none(), "{invalid}");
+        }
+        details.unit_state = Some("enabled".into());
+        details.unit_file = None;
+        assert!(details.enablement(&requested).is_none());
         Ok(())
     }
 
