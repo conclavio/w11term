@@ -47,6 +47,13 @@ impl Default for JournalDraft {
 }
 
 impl JournalDraft {
+    pub(super) fn valid(&self) -> bool {
+        self.choice()
+            .options(self.severity, None, None)
+            .validate()
+            .is_ok()
+    }
+
     pub(super) fn edit(&mut self, edit: JournalEdit) {
         match edit {
             JournalEdit::Source(index) => {

@@ -67,6 +67,7 @@ enum Source {
 pub enum JournalOrigin {
     HealthPeaks,
     WatchRounds,
+    SingleWatch,
     ServiceRuns,
 }
 
@@ -75,6 +76,7 @@ impl JournalOrigin {
         match self {
             Self::HealthPeaks => "Back to history comparison",
             Self::WatchRounds => "Back to watch host history",
+            Self::SingleWatch => "Back to watch round",
             Self::ServiceRuns => "Back to service runs",
         }
     }
@@ -82,7 +84,9 @@ impl JournalOrigin {
     fn loading(self) -> &'static str {
         match self {
             Self::HealthPeaks => "Capturing journals around SSH Health peaks…",
-            Self::WatchRounds => "Capturing journals around the selected watch rounds…",
+            Self::WatchRounds | Self::SingleWatch => {
+                "Capturing journals around the selected watch rounds…"
+            }
             Self::ServiceRuns => "Capturing the selected service run journals…",
         }
     }
@@ -1091,7 +1095,9 @@ impl TerminalApp {
                 {
                     self.health.journal_comparison = None;
                     match origin {
-                        JournalOrigin::HealthPeaks | JournalOrigin::WatchRounds => {
+                        JournalOrigin::HealthPeaks
+                        | JournalOrigin::WatchRounds
+                        | JournalOrigin::SingleWatch => {
                             self.return_from_saved_health_logs();
                         }
                         JournalOrigin::ServiceRuns => self.health.saved = None,

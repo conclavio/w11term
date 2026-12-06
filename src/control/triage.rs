@@ -9,7 +9,11 @@ use crate::ssh::{
             report::Report as GroupHealthReport,
             rollout_setup::NamedPolicy,
             watch::{
-                evidence::comparison::Comparison as WatchComparison, validate_connection_wait,
+                evidence::{
+                    Evidence as WatchEvidence,
+                    comparison::{ArchiveSide, Comparison as WatchComparison},
+                },
+                validate_connection_wait,
             },
         },
         log_snapshot::{
@@ -306,6 +310,7 @@ impl Registry {
             pane,
             connection_generation,
             watch_comparison,
+            watch,
             before_round,
             after_round,
             window_seconds,
@@ -313,9 +318,20 @@ impl Registry {
             severity,
             output_file,
         } = request;
+        let (path, single_watch) = match (watch_comparison, watch) {
+            (Some(path), None) => (path, false),
+            (None, Some(path)) => {
+                ensure!(
+                    before_round != after_round,
+                    "Choose two distinct rounds from the saved watch"
+                );
+                (path, true)
+            }
+            _ => anyhow::bail!("Choose one saved SSH Health watch or watch comparison"),
+        };
         ensure!(
-            watch_comparison.is_absolute(),
-            "Choose an absolute path to the saved SSH Health watch comparison"
+            path.is_absolute(),
+            "Choose an absolute path to the saved watch evidence"
         );
         source.options(severity, None, None).validate()?;
         diagnostic_destination(&output_file, "SSH log comparison bundle")?;
@@ -328,12 +344,30 @@ impl Registry {
         let (_before_cancel, before_canceled) = oneshot::channel();
         let (_after_cancel, after_canceled) = oneshot::channel();
         tokio::task::spawn_blocking(move || {
-            let [before_range, after_range] = WatchComparison::archive_journal_windows(
-                &watch_comparison,
-                [before_round, after_round],
-                &endpoint,
-                window_seconds,
-            )?;
+            let [before_range, after_range] = if single_watch {
+                let watch = WatchEvidence::load(&path)?;
+                [
+                    watch.journal_window(
+                        ArchiveSide::Before,
+                        before_round.get(),
+                        &endpoint,
+                        window_seconds,
+                    )?,
+                    watch.journal_window(
+                        ArchiveSide::After,
+                        after_round.get(),
+                        &endpoint,
+                        window_seconds,
+                    )?,
+                ]
+            } else {
+                WatchComparison::archive_journal_windows(
+                    &path,
+                    [before_round, after_round],
+                    &endpoint,
+                    window_seconds,
+                )?
+            };
             let requests = [
                 CaptureRequest {
                     target: before,

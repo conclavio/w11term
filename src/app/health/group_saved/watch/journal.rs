@@ -1,6 +1,10 @@
 use super::{Action, Verdict, Watch, *};
 use w11term::ssh::health::{HostJournal, LogRange, group::comparison::SavedCheck};
 
+mod compare;
+pub use compare::Action as ComparisonAction;
+pub(super) use compare::Draft as ComparisonDraft;
+
 #[derive(Clone)]
 pub struct PaneRequest {
     report: Arc<SavedCheck>,
@@ -15,7 +19,7 @@ pub struct Request {
 }
 
 impl Watch {
-    fn journal_verdict(&self) -> Option<&Verdict> {
+    fn journal_round(&self) -> Option<(usize, &Verdict)> {
         if self.history.is_some() || self.opens_repeat_review() {
             return None;
         }
@@ -25,7 +29,9 @@ impl Watch {
             }
             review.selected_verdict()
         } else {
-            self.selected.as_ref().map(|(_, verdict)| verdict)
+            self.selected
+                .as_ref()
+                .map(|(round, verdict)| (*round, verdict))
         }
     }
 
@@ -36,7 +42,7 @@ impl Watch {
         enabled: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        let Some(verdict) = self.journal_verdict() else {
+        let Some((round, verdict)) = self.journal_round() else {
             return View::empty();
         };
         let report = verdict.report();
@@ -74,7 +80,7 @@ impl Watch {
                 })
                 .into()
             },
-            |index| self.journal_controls(visit, &choices[index].1, enabled, ctx),
+            |index| self.journal_controls(visit, round + 1, &choices[index].1, enabled, ctx),
         );
         let expected = Arc::clone(visit);
         StackPanel::new().spacing(2.0).children((
@@ -98,6 +104,7 @@ impl Watch {
     fn journal_controls(
         &self,
         visit: &Arc<()>,
+        round: usize,
         pane: &PaneRequest,
         enabled: bool,
         ctx: &ViewContext<TerminalApp>,
@@ -153,11 +160,12 @@ impl Watch {
                 .orientation(Orientation::Horizontal)
                 .spacing(4.0)
                 .children(buttons),
+            self.compare_round_controls(visit, round, pane, enabled, ctx),
         ))
     }
 
     fn matching_pane(&self, request: &PaneRequest, endpoint: &str) -> bool {
-        let Some(verdict) = self.journal_verdict() else {
+        let Some((_, verdict)) = self.journal_round() else {
             return false;
         };
         let report = verdict.report();

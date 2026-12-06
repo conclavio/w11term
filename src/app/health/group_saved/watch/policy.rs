@@ -110,12 +110,12 @@ impl Results {
 }
 
 impl Review {
-    pub(super) fn selected_verdict(&self) -> Option<&Verdict> {
+    pub(super) fn selected_verdict(&self) -> Option<(usize, &Verdict)> {
         self.result
             .as_ref()?
             .selected
             .as_ref()
-            .map(|(_, verdict)| verdict)
+            .map(|(round, verdict)| (*round, verdict))
     }
 
     pub(super) fn history_rounds(&self) -> Option<(&str, &[Arc<SavedCheck>])> {

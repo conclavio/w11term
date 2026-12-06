@@ -17,6 +17,7 @@ mod verdict;
 use verdict::Verdict;
 mod verdict_pair;
 use verdict_pair::VerdictPair;
+mod journal_fields;
 mod journal_pane;
 mod journal_window;
 mod launch;
@@ -114,6 +115,7 @@ pub enum Action {
     WatchRound(Arc<()>, usize),
     WatchJournalWindow(Arc<()>, JournalWindow),
     WatchSelectJournalPane(Arc<()>, watch::JournalPaneRequest),
+    WatchRoundJournalCompare(Arc<()>, watch::JournalComparisonAction),
     WatchJournal(Arc<()>, watch::JournalRequest),
     WatchHostHistory(Arc<()>, watch::HistoryAction),
     WatchHostHistoryExport(Arc<()>),
@@ -553,6 +555,10 @@ impl TerminalApp {
             }
             Action::WatchSelectJournalPane(expected, request) => {
                 self.select_saved_watch_journal_pane(&expected, request);
+                return;
+            }
+            Action::WatchRoundJournalCompare(expected, action) => {
+                self.saved_watch_journal_comparison(&expected, action, ctx);
                 return;
             }
             Action::WatchJournalWindow(expected, window) => {

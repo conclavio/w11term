@@ -24,6 +24,7 @@ use std::{
 
 pub mod comparison;
 mod history;
+mod journal;
 mod review;
 pub use history::{ComparedHostHistory, HostHistory, HostHistoryComparison, HostHistoryRound};
 pub use review::PolicyReview;

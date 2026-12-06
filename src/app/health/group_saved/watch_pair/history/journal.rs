@@ -1,6 +1,6 @@
 use super::{GroupAction, Pair, inspect, *};
 use crate::app::health::{
-    group_saved::{Loaded, State, journal_pane, journal_window},
+    group_saved::{Loaded, State, journal_fields, journal_pane, journal_window},
     journal_services::{ViewState as ServiceView, Window},
     log_comparison::JournalOrigin,
     saved::ViewState,
@@ -112,37 +112,12 @@ fn journal_controls(
     enabled: bool,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
-    let source_visit = Arc::clone(visit);
-    let severity_visit = Arc::clone(visit);
-    let unit_visit = Arc::clone(visit);
+    let edit_visit = Arc::clone(visit);
     let window_visit = Arc::clone(visit);
     let expected = Arc::clone(visit);
     let draft = &pair.journal;
-    let valid = draft
-        .choice()
-        .options(draft.severity, None, None)
-        .validate()
-        .is_ok();
     let service = if draft.source == JournalSourceKind::Service {
-        StackPanel::new().spacing(2.0).children((
-            TextBox::new()
-                .automation_name("Watch journal service unit")
-                .placeholder_text("Service unit, e.g. worker.service")
-                .text(&draft.unit)
-                .is_enabled(enabled)
-                .on_text_changed(ctx.callback(move |unit| {
-                    inspect::message(inspect::Action::HistoryJournal(
-                        Arc::clone(&unit_visit),
-                        JournalEdit::Unit(unit),
-                    ))
-                })),
-            discovery_controls(pair, visit, request, enabled, ctx),
-            if !valid && !draft.unit.trim().is_empty() {
-                caption("Enter an exact systemd service instance.").into()
-            } else {
-                View::empty()
-            },
-        ))
+        discovery_controls(pair, visit, request, enabled, ctx)
     } else {
         View::empty()
     };
@@ -159,42 +134,28 @@ fn journal_controls(
             },
             ctx,
         ),
-        window_notice(before.range, after.range),
-        Grid::new()
-            .columns([GridLength::Star(1.0), GridLength::Star(1.0)])
-            .column_spacing(8.0)
-            .children((
-                ComboBox::new()
-                    .automation_name("Watch journal source")
-                    .items_source(JournalSourceKind::OPTIONS.map(JournalSourceKind::label))
-                    .selected_index(
-                        JournalSourceKind::OPTIONS
-                            .iter()
-                            .position(|source| *source == draft.source),
-                    )
-                    .is_enabled(enabled)
-                    .on_selection_changed(ctx.callback(move |index| {
-                        inspect::message(inspect::Action::HistoryJournal(
-                            Arc::clone(&source_visit),
-                            JournalEdit::Source(index),
-                        ))
-                    })),
-                journal_severity_combo(draft.severity)
-                    .grid_column(1)
-                    .automation_name("Watch journal severity")
-                    .is_enabled(enabled)
-                    .on_selection_changed(ctx.callback(move |index| {
-                        inspect::message(inspect::Action::HistoryJournal(
-                            Arc::clone(&severity_visit),
-                            JournalEdit::Severity(index),
-                        ))
-                    })),
-            )),
-        service,
+        journal_window::overlap_notice(before.range, after.range),
+        journal_fields::controls(
+            draft,
+            journal_fields::Names {
+                source: "Watch journal source",
+                severity: "Watch journal severity",
+                unit: "Watch journal service unit",
+            },
+            service,
+            enabled,
+            move |edit| {
+                inspect::message(inspect::Action::HistoryJournal(
+                    Arc::clone(&edit_visit),
+                    edit,
+                ))
+            },
+            ctx,
+        ),
         Button::new()
             .style(ButtonStyle::Subtle)
             .horizontal_alignment(HorizontalAlignment::Left)
-            .is_enabled(enabled && valid)
+            .is_enabled(enabled && draft.valid())
             .on_click(ctx.callback(move |_| {
                 Message::Health(crate::app::health::Action::GroupSaved(
                     GroupAction::WatchHistoryJournals(Arc::clone(&expected), request),
@@ -202,16 +163,6 @@ fn journal_controls(
             }))
             .content("Compare watch journals"),
     ))
-}
-
-fn window_notice(before: LogRange, after: LogRange) -> View {
-    if before == after {
-        caption("Both rounds have the same journal window.").into()
-    } else if before.overlaps(after) {
-        caption("The journal windows overlap and may contain the same entries.").into()
-    } else {
-        View::empty()
-    }
 }
 
 fn discovery_controls(

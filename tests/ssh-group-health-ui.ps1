@@ -1799,6 +1799,66 @@ try {
     }
 
     $null = Control @('focus-pane', '--pane', "$witnessPane")
+    $singleWatch = Join-Path $State 'moved-watch.json'
+    $null = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)", '--kind', 'group-health-watch',
+        '--file', $singleWatch)
+    $sameBeforeWindow = "$beforeShortWindow$serviceRestriction"
+    $sameAfterWindow = "--since=@$($beforeTwoSecond - 15) --until=@$($beforeTwoSecond + 14).999999$serviceRestriction"
+    [IO.File]::WriteAllText($journalTrace, '')
+    [IO.File]::WriteAllLines((Join-Path $south 'log-history-journal-windows'),
+        [string[]]@($sameBeforeWindow, $sameAfterWindow))
+    [IO.File]::WriteAllText((Join-Path $south 'log-history-journal-window-0'), "same watch Before warning`n")
+    [IO.File]::WriteAllText((Join-Path $south 'log-history-journal-window-1'), "same watch After warning`n")
+    Select-NativeComboItem $singleJournalPane $savedSouthPane -Close
+    Select-NativeComboItem 'Saved round journal window' '30 seconds' -Close
+    Set-NativeExpansion 'Compare with earlier round' $true
+    $null = Wait-Until 'the saved watch compares its current round with the previous one' {
+        $earlier = Find-Element 'Earlier watch journal round' ([System.Windows.Automation.ControlType]::ComboBox)
+        $selection = [System.Windows.Automation.SelectionPattern]::Pattern
+        (Find-Element "After $dot Round 2" $text) -and $earlier -and
+            $earlier.GetCurrentPattern($selection).Current.GetSelection()[0].Current.Name -ceq 'Round 1'
+    }
+    Select-NativeComboItem 'Earlier watch journal source' 'Service journal' -Close
+    Select-NativeComboItem 'Earlier watch journal severity' 'Warnings and above' -Close
+    $sameUnit = Wait-Until 'the same-watch comparison has an exact service field' {
+        Find-Element 'Earlier watch journal service unit' $edit
+    }
+    $sameUnit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($unitName)
+    if (@(Get-Content -LiteralPath $journalTrace).Count -ne 0) { throw 'Editing the single-watch scope started a journal query' }
+    Click 'Compare round journals' -Scroll
+    Select-NativeComboItem 'Log change category' 'All changes' -Close
+    $null = Wait-Until 'the GUI compares two journal windows from the same watch' {
+        (Find-Element 'same watch Before warning' $text) -and (Find-Element 'same watch After warning' $text) -and
+            (((Control @('list')).sessions | Where-Object active).id -eq $witnessPane)
+    }
+    $sameGui = Join-Path $State 'same-watch-gui.w11log'
+    Save-WatchJournalComparison $sameGui
+    Click 'Back to watch round'
+    $null = Wait-Until 'Back restores the saved round and its same-watch comparison scope' {
+        (Find-Element 'Saved SSH group Health watch' $text) -and
+            (Find-Element "After $dot Round 2" $text) -and (Find-Element 'Compare round journals' $button)
+    }
+    $sameCli = Join-Path $State 'same-watch-cli.w11log'
+    $singleArgs = @('--watch', $singleWatch, '--before-round', '1', '--after-round', '2', '--window', '30s',
+        '--service', $unitName, '--severity', 'warning', '--output-file', $sameCli)
+    $same = & $Cli --pid $app.Id compare-ssh-watch-journals @southArgs @singleArgs | ConvertFrom-Json
+    $sameRequests = @(Get-Content -LiteralPath $journalTrace)
+    if ($LASTEXITCODE -ne 0 -or !$same.ok -or $same.result.before_round -ne 1 -or $same.result.after_round -ne 2 -or
+        $same.result.before_range.from -ne ($beforeSecond - 15) -or $same.result.after_range.before -ne ($beforeTwoSecond + 15) -or
+        $sameRequests.Count -ne 4 -or !$sameRequests[0].EndsWith(" $sameBeforeWindow") -or
+        !$sameRequests[1].EndsWith(" $sameAfterWindow") -or !$sameRequests[2].EndsWith(" $sameBeforeWindow") -or
+        !$sameRequests[3].EndsWith(" $sameAfterWindow")) {
+        throw "The GUI and CLI used different same-watch journal scopes: $($same.error) / $sameRequests"
+    }
+    foreach ($archive in $sameGui, $sameCli) {
+        $offline = & $Cli compare-ssh-logs $archive --category all | Out-String
+        if ($LASTEXITCODE -ne 0 -or !$offline.Contains('Before watch round 1 journal.txt') -or
+            !$offline.Contains('After watch round 2 journal.txt') -or !$offline.Contains('same watch Before warning') -or
+            !$offline.Contains('same watch After warning')) {
+            throw "The portable same-watch comparison did not preserve both round labels and messages: $archive"
+        }
+    }
+
     $null = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)", '--kind', 'group-health-watch',
         '--file', (Join-Path $State 'moved-full-roster-watch.json'))
     [IO.File]::WriteAllText($journalTrace, '')

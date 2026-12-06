@@ -7,7 +7,10 @@ mod journal;
 mod policy;
 mod repeat;
 pub use history::Action as HistoryAction;
-pub use journal::{PaneRequest as JournalPaneRequest, Request as JournalRequest};
+pub use journal::{
+    ComparisonAction as JournalComparisonAction, PaneRequest as JournalPaneRequest,
+    Request as JournalRequest,
+};
 pub use policy::Action as PolicyAction;
 pub use repeat::Action as RepeatAction;
 
@@ -31,6 +34,7 @@ pub struct Watch {
     selected: Option<(usize, Verdict)>,
     pub(super) journal_window: JournalWindow,
     journal_pane: Option<Connection>,
+    journal_comparison: journal::ComparisonDraft,
     setup_issue: Option<String>,
     history: Option<history::Selection>,
     repeat_review: Option<Result<repeat::Review, String>>,
@@ -52,6 +56,7 @@ impl Watch {
             selected,
             journal_window: JournalWindow::default(),
             journal_pane: None,
+            journal_comparison: journal::ComparisonDraft::default(),
             setup_issue: None,
             history: None,
             repeat_review: None,
@@ -98,6 +103,7 @@ impl Watch {
             selected: Some((target.round_index, verdict)),
             journal_window: JournalWindow::default(),
             journal_pane: None,
+            journal_comparison: journal::ComparisonDraft::default(),
             setup_issue: None,
             history: None,
             repeat_review: None,

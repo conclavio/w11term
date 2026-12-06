@@ -22,7 +22,7 @@ pub(super) const SERVICE_RUNS_HELP: &str = "w11term-cli [--pid PID] ssh-health-s
 pub(super) const COMPARE_SERVICE_RUNS_VERB: &str = "compare-ssh-service-runs";
 pub(super) const COMPARE_WATCH_JOURNALS_VERB: &str = "compare-ssh-watch-journals";
 pub(super) const COMPARE_WATCH_JOURNALS_HELP: &str = concat!(
-    "w11term-cli [--pid PID] compare-ssh-watch-journals --pane ID --watch-comparison PATH ",
+    "w11term-cli [--pid PID] compare-ssh-watch-journals --pane ID (--watch-comparison PATH | --watch PATH) ",
     "--before-round N --after-round N --output-file PATH ",
     "[--connection-generation N] [--window DURATION] [--journal | --kernel | --service UNIT] ",
     "[--severity all|notice|warning|error|critical]\n",
@@ -188,6 +188,7 @@ pub(super) fn parse_watch_journals(
     let mut seen = HashSet::new();
     let mut generation = None;
     let mut comparison = None;
+    let mut watch = None;
     let mut before_round = None;
     let mut after_round = None;
     let mut window_seconds = JournalWindow::default();
@@ -209,6 +210,7 @@ pub(super) fn parse_watch_journals(
                 generation = Some(value()?.parse().context("Invalid connection generation")?);
             }
             "--watch-comparison" => comparison = Some(path::absolute(value()?)?),
+            "--watch" => watch = Some(path::absolute(value()?)?),
             "--output-file" => output_file = Some(path::absolute(value()?)?),
             "--before-round" => {
                 before_round = Some(value()?.parse().context("Invalid Before round number")?);
@@ -234,14 +236,25 @@ pub(super) fn parse_watch_journals(
     }
     let source = source.unwrap_or(JournalChoice::System);
     source.options(severity, None, None).validate()?;
+    ensure!(
+        comparison.is_some() != watch.is_some(),
+        "Specify either --watch PATH or --watch-comparison PATH"
+    );
+    let before_round = before_round.context("Specify --before-round N")?;
+    let after_round = after_round.context("Specify --after-round N")?;
+    ensure!(
+        watch.is_none() || before_round != after_round,
+        "Choose two distinct rounds from the saved watch"
+    );
     Ok(Request::CompareSshWatchJournals(WatchJournalComparison {
         pane: pane
             .filter(|&pane| pane > 0)
             .context("Provide a positive --pane ID")?,
         connection_generation: generation,
-        watch_comparison: comparison.context("Specify --watch-comparison PATH")?,
-        before_round: before_round.context("Specify --before-round N")?,
-        after_round: after_round.context("Specify --after-round N")?,
+        watch_comparison: comparison,
+        watch,
+        before_round,
+        after_round,
         window_seconds,
         source,
         severity,
@@ -528,7 +541,7 @@ mod tests {
         let Request::CompareSshWatchJournals(decoded) = serde_json::from_value(wire)? else {
             panic!("Expected a watch journal comparison request");
         };
-        assert!(decoded.watch_comparison.is_absolute());
+        assert!(decoded.watch_comparison.unwrap().is_absolute());
         assert!(decoded.output_file.is_absolute());
         assert_eq!(u64::from(decoded.window_seconds), 7);
         assert!(
@@ -538,10 +551,26 @@ mod tests {
         );
         assert!(parse(&["--kernel", "--journal"]).is_err());
         assert!(parse(&["--window", "16m"]).is_err());
+        assert!(parse(&["--watch", "also-a-watch.json"]).is_err());
         assert!(parse(&["--service", "worker*.service"]).is_err());
         assert!(parse(&["--before-round", "0"]).is_err());
         let invalid = base.map(|part| if part == "2" { "0" } else { part });
         assert!(parse_watch_journals(invalid.into_iter().map(str::to_owned), Some(7)).is_err());
+        let single = base.map(|part| {
+            if part == "--watch-comparison" {
+                "--watch"
+            } else {
+                part
+            }
+        });
+        let wire = serde_json::to_value(parse_watch_journals(
+            single.into_iter().map(str::to_owned),
+            Some(7),
+        )?)?;
+        assert!(wire.get("watch").is_some());
+        assert!(wire.get("watch_comparison").is_none());
+        let duplicate = single.map(|part| if part == "2" { "1" } else { part });
+        assert!(parse_watch_journals(duplicate.into_iter().map(str::to_owned), Some(7)).is_err());
         Ok(())
     }
 

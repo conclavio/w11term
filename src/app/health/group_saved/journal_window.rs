@@ -1,5 +1,16 @@
 use super::*;
+use w11term::ssh::health::LogRange;
 use w11term::ssh::health::group::watch::JournalWindow;
+
+pub(super) fn overlap_notice(before: LogRange, after: LogRange) -> View {
+    if before == after {
+        caption("Both rounds have the same journal window.").into()
+    } else if before.overlaps(after) {
+        caption("The journal windows overlap and may contain the same entries.").into()
+    } else {
+        View::empty()
+    }
+}
 
 const PRESETS: [(u64, &str); 6] = [
     (1, "1 second"),
