@@ -2678,12 +2678,16 @@ To capture a comparison from a script, pass a saved watch comparison archive and
 w11term-cli compare-ssh-watch-journals --pane 4 --watch-comparison .\watch-comparison.json --before-round 2 --after-round 1 --window 30s --service worker.service --severity warning --output-file .\watch-logs.w11log
 w11term-cli compare-ssh-watch-journals --pane 4 --watch .\saved-watch.json --before-round 1 --after-round 2 --window 30s --kernel --output-file .\same-watch-logs.w11log
 w11term-cli compare-ssh-watch-journals --pane 4 --after-pane 7 --watch .\saved-watch.json --before-round 2 --after-round 2 --window 30s --severity warning --output-file .\same-round-hosts.w11log
+w11term-cli compare-ssh-watch-journals --pane 4 --watch-comparison .\watch-comparison.json --before-round 2 --after-round 1 --include-source-watches --output-file .\incident.w11log
+w11term-cli verify-ssh-watch-journals .\incident.w11log
 w11term-cli compare-ssh-logs .\watch-logs.w11log --category all
 ```
 
 Use `--watch PATH` to take both round numbers from one saved watch. Supply distinct endpoints when both sides select the same round.
 
-The control verb is `compare-ssh-watch-journals`. It accepts `pane`, optional `connection_generation`, `after_pane`, and `after_connection_generation`, an absolute path in either `watch_comparison` or `watch`, an absolute `output_file` path, positive `before_round` and `after_round` numbers, and a `source` with `kind` set to `system`, `kernel`, or `service`. A service source also requires `unit`. The optional `severity` defaults to `all`. The optional `window_seconds` is an integer from 1 to 900 and defaults to 300. The receipt includes `pane`, `connection_generation`, and `endpoint` for Before, plus `after_pane`, `after_connection_generation`, and `after_endpoint` for After. It also records the source, severity, both round numbers, both resolved ranges in Unix seconds, the window length, whether the time ranges overlap, and the bundle path.
+Use `--include-source-watches` to embed the exact watch or paired watch archive used to choose the journal windows. Verify the result offline with `verify-ssh-watch-journals` and no separate watch paths. This option creates a version 3 `.w11log`.
+
+The control verb is `compare-ssh-watch-journals`. It accepts `pane`, optional `connection_generation`, `after_pane`, and `after_connection_generation`, an absolute path in either `watch_comparison` or `watch`, an absolute `output_file` path, positive `before_round` and `after_round` numbers, and a `source` with `kind` set to `system`, `kernel`, or `service`. A service source also requires `unit`. The optional `severity` defaults to `all`. The optional `window_seconds` is an integer from 1 to 900 and defaults to 300. The optional boolean `include_source_watches` defaults to `false`. The receipt includes `pane`, `connection_generation`, and `endpoint` for Before, plus `after_pane`, `after_connection_generation`, and `after_endpoint` for After. It also records the source, severity, both round numbers, both resolved ranges in Unix seconds, the window length, whether the time ranges overlap, `source_watches_attached`, and the bundle path.
 
 With an embedded baseline, choose **Repeat with this policy…** from the recheck result to preview a fresh watch under the checked limits. Review the archived roster in an existing group or choose profiles for a new group. The repeat keeps the original baseline, sample count, interval, and round timeout. Closing the roster review returns to the recheck result.
 

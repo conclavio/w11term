@@ -139,18 +139,21 @@ impl Comparison {
     }
 }
 
-pub(crate) fn save_journal_archive(requests: [CaptureRequest; 2], output: &Path) -> Result<()> {
+pub(crate) fn save_journal_archive(
+    requests: [CaptureRequest; 2],
+    output: &Path,
+    source_watches: Option<&Path>,
+) -> Result<()> {
     let cancel = TransferCancel::default();
     let directory = tempfile::tempdir()?;
     let paths = capture_journal_files(requests, directory.path(), &cancel)?;
     crate::transcript::save_with(output, false, |file| {
-        archive::pack(
-            &mut BufWriter::new(file),
-            archive::PackInput::Snapshots(paths.each_ref().map(PathBuf::as_path)),
-            archive::Grouping::Keep,
-            false,
-            &cancel,
-        )
+        let mut output = BufWriter::new(file);
+        let source = archive::PackInput::Snapshots(paths.each_ref().map(PathBuf::as_path));
+        match source_watches {
+            Some(path) => archive::attach_watches(&mut output, source, [path; 2], &cancel),
+            None => archive::pack(&mut output, source, archive::Grouping::Keep, false, &cancel),
+        }
         .map_err(io::Error::other)
     })
 }

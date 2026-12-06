@@ -26,8 +26,9 @@ pub(super) const COMPARE_WATCH_JOURNALS_HELP: &str = concat!(
     "--before-round N --after-round N --output-file PATH ",
     "[--connection-generation N] [--after-pane ID] [--after-connection-generation N] ",
     "[--window DURATION] [--journal | --kernel | --service UNIT] ",
-    "[--severity all|notice|warning|error|critical]\n",
-    "Center each journal window on its recorded round completion. The default is 5m."
+    "[--severity all|notice|warning|error|critical] [--include-source-watches]\n",
+    "Center each journal window on its recorded round completion. The default is 5m. ",
+    "Use --include-source-watches to make the saved comparison self-contained."
 );
 pub(super) const COMPARE_SERVICE_RUNS_HELP: &str = concat!(
     "w11term-cli [--pid PID] compare-ssh-service-runs --pane ID --service UNIT ",
@@ -198,6 +199,7 @@ pub(super) fn parse_watch_journals(
     let mut output_file = None;
     let mut source = None;
     let mut severity = JournalSeverity::All;
+    let mut include_source_watches = false;
     while let Some(flag) = args.next() {
         ensure!(seen.insert(flag.clone()), "Specify {flag} only once");
         let mut value = || {
@@ -244,6 +246,7 @@ pub(super) fn parse_watch_journals(
                 });
             }
             "--severity" => severity = parse_severity(value()?)?,
+            "--include-source-watches" => include_source_watches = true,
             _ => bail!("Unknown option {flag} for {COMPARE_WATCH_JOURNALS_VERB}"),
         }
     }
@@ -276,6 +279,7 @@ pub(super) fn parse_watch_journals(
         window_seconds,
         source,
         severity,
+        include_source_watches,
         output_file: output_file.context("Specify --output-file PATH")?,
     }))
 }
@@ -545,6 +549,7 @@ mod tests {
             "worker@demo.service",
             "--severity",
             "warning",
+            "--include-source-watches",
         ])?;
         let wire = serde_json::to_value(request)?;
         assert_eq!(wire["verb"], COMPARE_WATCH_JOURNALS_VERB);
@@ -556,18 +561,29 @@ mod tests {
         assert_eq!(wire["source"]["kind"], "service");
         assert_eq!(wire["source"]["unit"], "worker@demo.service");
         assert_eq!(wire["severity"], "warning");
+        assert_eq!(wire["include_source_watches"], true);
         let Request::CompareSshWatchJournals(decoded) = serde_json::from_value(wire)? else {
             panic!("Expected a watch journal comparison request");
         };
         assert!(decoded.watch_comparison.unwrap().is_absolute());
         assert!(decoded.output_file.is_absolute());
         assert_eq!(u64::from(decoded.window_seconds), 7);
+        assert!(decoded.include_source_watches);
+        let default_wire = serde_json::to_value(parse(&[])?)?;
+        assert!(default_wire.get("include_source_watches").is_none());
+        let Request::CompareSshWatchJournals(default_request) =
+            serde_json::from_value(default_wire)?
+        else {
+            panic!("Expected a watch journal comparison request");
+        };
+        assert!(!default_request.include_source_watches);
         assert!(
             serde_json::to_value(parse(&[])?)?
                 .get("window_seconds")
                 .is_none()
         );
         assert!(parse(&["--kernel", "--journal"]).is_err());
+        assert!(parse(&["--include-source-watches", "--include-source-watches"]).is_err());
         assert!(parse(&["--window", "16m"]).is_err());
         assert!(parse(&["--watch", "also-a-watch.json"]).is_err());
         assert!(parse(&["--service", "worker*.service"]).is_err());

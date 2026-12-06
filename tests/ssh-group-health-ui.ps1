@@ -1692,7 +1692,8 @@ try {
     $afterOneService = "--since=@$($completeSecond - 3) --until=@$($completeSecond + 3).999999$serviceRestriction"
     $cliWatchLogs = Join-Path $State 'cli-watch-round-journals.w11log'
     $watchArgs = @('--pid', "$($app.Id)", 'compare-ssh-watch-journals', '--watch-comparison', $comparisonArchive,
-        '--before-round', '2', '--window', '7s', '--service', $unitName, '--severity', 'warning', '--output-file', $cliWatchLogs)
+        '--before-round', '2', '--window', '7s', '--service', $unitName, '--severity', 'warning',
+        '--include-source-watches', '--output-file', $cliWatchLogs)
     $southArgs = @('--pane', "$($southSession.id)", '--connection-generation', "$($southSession.connection_generation)")
     [IO.File]::WriteAllText($journalTrace, '')
     $wrongHost = & $Cli @watchArgs --pane "$witnessPane" --after-round 1 | ConvertFrom-Json
@@ -1717,7 +1718,8 @@ try {
     [IO.File]::WriteAllText((Join-Path $south 'log-history-journal-window-1'), "After round 1 warning`n")
     $cliCapture = & $Cli @watchArgs @southArgs --after-round 1 | ConvertFrom-Json
     $requests = @(Get-Content -LiteralPath $journalTrace)
-    if ($LASTEXITCODE -ne 0 -or !$cliCapture.ok -or $cliCapture.result.pane -ne $southSession.id -or
+    if ($LASTEXITCODE -ne 0 -or !$cliCapture.ok -or !$cliCapture.result.source_watches_attached -or
+        $cliCapture.result.pane -ne $southSession.id -or
         $cliCapture.result.connection_generation -ne $southSession.connection_generation -or
         $cliCapture.result.endpoint -cne $southEndpoint -or $cliCapture.result.before_round -ne 2 -or
         $cliCapture.result.after_round -ne 1 -or $cliCapture.result.window_seconds -ne 7 -or
@@ -1735,6 +1737,21 @@ try {
         ((Control @('list')).sessions | Where-Object active).id -ne $witnessPane -or
         !(Find-Element 'SSH group Health watch comparison' $text)) {
         throw 'The CLI bundle lost its contents or changed the active pane or Diagnostics view'
+    }
+    $verifiedCapture = & $Cli verify-ssh-watch-journals $cliWatchLogs | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$verifiedCapture.verified -or
+        $verifiedCapture.before.watch_round.watch_sha256 -cne $beforeWatchHash -or
+        $verifiedCapture.after.watch_round.watch_sha256 -cne $afterWatchHash -or
+        $verifiedCapture.before.watch_round.round -ne 2 -or $verifiedCapture.after.watch_round.round -ne 1) {
+        throw 'The scripted comparison did not attach both verified watch sources'
+    }
+    $pairedCaptureDir = Join-Path $State 'unpacked-cli-watch-rounds'
+    $pairedCapture = & $Cli unpack-ssh-logs $cliWatchLogs --output-dir $pairedCaptureDir | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$pairedCapture.ok -or
+        $pairedCapture.result.before.watch_path -cne $pairedCapture.result.after.watch_path -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($pairedCapture.result.before.watch_path)) -cne
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($comparisonArchive))) {
+        throw 'The scripted capture did not preserve the original paired watch file byte for byte'
     }
     Select-NativeComboItem $evidenceFilter 'Gaps in Before' -Close
     Select-NativeComboItem 'Sort watch comparison hosts' 'Most After gaps' -Close
@@ -1910,15 +1927,23 @@ try {
     }
     $sameCli = Join-Path $State 'same-watch-cli.w11log'
     $singleArgs = @('--watch', $singleWatch, '--before-round', '1', '--after-round', '2', '--window', '30s',
-        '--service', $unitName, '--severity', 'warning', '--output-file', $sameCli)
+        '--service', $unitName, '--severity', 'warning', '--include-source-watches', '--output-file', $sameCli)
     $same = & $Cli --pid $app.Id compare-ssh-watch-journals @southArgs @singleArgs | ConvertFrom-Json
     $sameRequests = @(Get-Content -LiteralPath $journalTrace)
-    if ($LASTEXITCODE -ne 0 -or !$same.ok -or $same.result.before_round -ne 1 -or $same.result.after_round -ne 2 -or
+    if ($LASTEXITCODE -ne 0 -or !$same.ok -or !$same.result.source_watches_attached -or
+        $same.result.before_round -ne 1 -or $same.result.after_round -ne 2 -or
         $same.result.before_range.from -ne ($beforeSecond - 15) -or $same.result.after_range.before -ne ($beforeTwoSecond + 15) -or
         $sameRequests.Count -ne 4 -or !$sameRequests[0].EndsWith(" $sameBeforeWindow") -or
         !$sameRequests[1].EndsWith(" $sameAfterWindow") -or !$sameRequests[2].EndsWith(" $sameBeforeWindow") -or
         !$sameRequests[3].EndsWith(" $sameAfterWindow")) {
         throw "The GUI and CLI used different same-watch journal scopes: $($same.error) / $sameRequests"
+    }
+    $verifiedSingleCapture = & $Cli verify-ssh-watch-journals $sameCli | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$verifiedSingleCapture.verified -or
+        $verifiedSingleCapture.before.watch_round.watch_sha256 -cne $beforeWatchHash -or
+        $verifiedSingleCapture.after.watch_round.watch_sha256 -cne $beforeWatchHash -or
+        $verifiedSingleCapture.before.watch_round.round -ne 1 -or $verifiedSingleCapture.after.watch_round.round -ne 2) {
+        throw 'The scripted comparison could not verify both rounds from its attached watch'
     }
     foreach ($archive in $sameGui, $sameCli) {
         $offline = & $Cli compare-ssh-logs $archive --category all | Out-String
@@ -1937,7 +1962,7 @@ try {
         }
     }
     $swappedWatchLogs = Join-Path $State 'reversed-same-watch.w11log'
-    $null = & $Cli compare-ssh-logs $sameCli --archive --swap --output-file $swappedWatchLogs
+    $null = & $Cli compare-ssh-logs $sameGui --archive --swap --output-file $swappedWatchLogs
     if ($LASTEXITCODE -ne 0) { throw 'Could not swap the portable watch logs' }
     $watchLogFiles = Join-Path $State 'unpacked-watch-journals'
     $unpacked = & $Cli unpack-ssh-logs $swappedWatchLogs --output-dir $watchLogFiles | ConvertFrom-Json
@@ -2191,7 +2216,8 @@ try {
     }
     $peer = & $Cli --pid $app.Id compare-ssh-watch-journals @peerFlags --after-pane "$($southSession.id)" `
         --after-connection-generation "$($southSession.connection_generation)" | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0 -or !$peer.ok -or $peer.result.endpoint -cne $westEndpoint -or
+    if ($LASTEXITCODE -ne 0 -or !$peer.ok -or $peer.result.source_watches_attached -ne $false -or
+        $peer.result.endpoint -cne $westEndpoint -or
         $peer.result.after_endpoint -cne $southEndpoint -or $peer.result.after_pane -ne $southSession.id -or
         $peer.result.after_connection_generation -ne $southSession.connection_generation -or
         $peer.result.before_range.from -ne ($peerSecond - 15) -or $peer.result.after_range.before -ne ($peerSecond + 15)) {

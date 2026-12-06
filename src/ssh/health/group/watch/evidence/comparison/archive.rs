@@ -435,6 +435,7 @@ impl Comparison {
         [before, after]: [NonZeroUsize; 2],
         [before_endpoint, after_endpoint]: [&str; 2],
         duration: JournalWindow,
+        retained: Option<&mut dyn Write>,
     ) -> Result<[JournalCapture; 2]> {
         let data = read_bounded(path, ARCHIVE_MAX_BYTES, ARCHIVE_TOO_LARGE)?;
         let archive = Archive::read(&data)?;
@@ -451,10 +452,16 @@ impl Comparison {
                 duration,
             )
         };
-        Ok([
+        let captures = [
             window(ArchiveSide::Before, before, before_endpoint)?,
             window(ArchiveSide::After, after, after_endpoint)?,
-        ])
+        ];
+        if let Some(output) = retained {
+            output
+                .write_all(&data)
+                .context("Retaining the source watch comparison for the journal comparison")?;
+        }
+        Ok(captures)
     }
 
     pub fn read_archive_document(
