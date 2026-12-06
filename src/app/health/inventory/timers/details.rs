@@ -6,6 +6,7 @@ pub(super) struct Inspector {
     pub(super) requested: bool,
     pub(super) reading: Option<Box<SystemdTimerDetails>>,
     pub(super) error: Option<String>,
+    pub(super) calendar: Option<calendar::Preview>,
 }
 
 impl Inspector {
@@ -16,6 +17,7 @@ impl Inspector {
             requested: true,
             reading: None,
             error: None,
+            calendar: None,
         }
     }
 
@@ -26,10 +28,25 @@ impl Inspector {
         self.reading.as_ref()?.configuration_location(path)
     }
 
+    pub(super) fn journal_unit(&self) -> Option<TimerUnit> {
+        if self.error.is_some() {
+            return None;
+        }
+        TimerUnit::parse_instance(&self.reading.as_ref()?.timer.name).ok()
+    }
+
+    pub(super) fn control_target(&self) -> Option<TimerControlTarget> {
+        if self.error.is_some() {
+            return None;
+        }
+        self.reading.as_ref()?.control_target()
+    }
+
     pub(super) fn fields(
         &self,
         pending: bool,
         files_allowed: bool,
+        change_allowed: bool,
         service: Option<&ServiceUnit>,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
@@ -68,6 +85,20 @@ impl Inspector {
             KeyedView::new("next", caption(&next)),
             KeyedView::new("last", caption(&last)),
         ]);
+        if self.journal_unit().is_some() {
+            let visit = self.visit.clone();
+            body.push(KeyedView::new(
+                "timer-journal",
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .is_enabled(!loading)
+                    .on_click(ctx.callback(move |_| {
+                        message(super::super::Action::OpenTimerUnitJournal(visit.clone()))
+                    }))
+                    .content("Timer journal"),
+            ));
+        }
         body.extend(activations(
             &reading.timer,
             &self.visit,
@@ -122,6 +153,17 @@ impl Inspector {
             runtime,
             "No runtime information reported",
         ));
+        if let Some(timer) = self.control_target() {
+            body.push(KeyedView::new(
+                "timer-controls",
+                inventory_control::buttons(
+                    &self.visit,
+                    &inventory_control::ControlTarget::Timer(timer),
+                    change_allowed && !loading,
+                    ctx,
+                ),
+            ));
+        }
         let yes_no = |value: Option<bool>| value.map(|value| if value { "Yes" } else { "No" });
         let schedule = reading
             .rules
@@ -146,6 +188,23 @@ impl Inspector {
             schedule,
             "No scheduling rules reported",
         ));
+        if self.error.is_none() && reading.calendar_rules().next().is_some() {
+            let visit = self.visit.clone();
+            body.push(KeyedView::new(
+                "timer-calendar-preview",
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .is_enabled(!loading)
+                    .on_click(ctx.callback(move |_| {
+                        message(super::super::Action::TimerCalendar(
+                            visit.clone(),
+                            CalendarAction::Open,
+                        ))
+                    }))
+                    .content("Preview calendar"),
+            ));
+        }
         let files = reading
             .unit_file
             .iter()

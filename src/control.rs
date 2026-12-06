@@ -166,6 +166,21 @@ pub enum Request {
         connection_generation: Option<std::num::NonZeroU64>,
         unit: String,
     },
+    SshHealthTimers {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<NonZeroU64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        loaded_only: bool,
+    },
+    SshHealthTimer {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<NonZeroU64>,
+        unit: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        calendar_rule: Option<NonZeroUsize>,
+    },
     CompareSshWatchJournals(WatchJournalComparison),
     CompareSshServiceRuns {
         pane: u64,
@@ -1972,6 +1987,23 @@ impl Registry {
                 self.ssh_health_service_runs(pane, connection_generation, &unit)
                     .await
             }
+            Request::SshHealthTimers {
+                pane,
+                connection_generation,
+                loaded_only,
+            } => {
+                self.ssh_health_timers(pane, connection_generation, loaded_only)
+                    .await
+            }
+            Request::SshHealthTimer {
+                pane,
+                connection_generation,
+                unit,
+                calendar_rule,
+            } => {
+                self.ssh_health_timer(pane, connection_generation, &unit, calendar_rule)
+                    .await
+            }
             Request::CompareSshWatchJournals(request) => {
                 self.compare_ssh_watch_journals(request).await
             }
@@ -3343,6 +3375,8 @@ async fn serve(
                         | Request::SshHealthLog { .. }
                         | Request::SshHealthOomLog { .. }
                         | Request::SshHealthServiceRuns { .. }
+                        | Request::SshHealthTimers { .. }
+                        | Request::SshHealthTimer { .. }
                         | Request::CompareSshWatchJournals(_)
                         | Request::CompareSshServiceRuns { .. }
                         | Request::CheckSftpDeployment { .. }
@@ -3745,7 +3779,9 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
             Request::SshHealthSnapshot { .. }
             | Request::SshProcessMemorySnapshot { .. }
             | Request::SshHealthHistory { .. }
-            | Request::SshHealthServiceRuns { .. } => TIMEOUT.as_secs() + 20,
+            | Request::SshHealthServiceRuns { .. }
+            | Request::SshHealthTimers { .. }
+            | Request::SshHealthTimer { .. } => TIMEOUT.as_secs() + 20,
             Request::SshGroupHealthSnapshot {
                 timeout_seconds,
                 wait_connected_seconds,

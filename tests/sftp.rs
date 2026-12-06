@@ -409,6 +409,80 @@ impl server::Handler for Peer {
         s: &mut server::Session,
     ) -> anyhow::Result<()> {
         #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-health-systemd-timer-control-v1")
+            && let Ok(mode) = fs::read_to_string(self.root.join("timer-control-mode"))
+        {
+            let Some(verb) = ["start", "stop", "restart"].into_iter().find(|verb| {
+                command.ends_with(format!(
+                    " w11term-health-systemd-timer-control 'cache-refresh.timer' {verb} 'cache.service'"
+                ).as_bytes())
+            }) else {
+                s.channel_failure(c)?;
+                return Ok(());
+            };
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("timer-control-trace"))?,
+                "{c} {verb}"
+            )?;
+            s.channel_success(c)?;
+            if mode == "retarget" {
+                s.extended_data(
+                    c,
+                    1,
+                    b"The units activated by this timer changed. Refresh timer details.\n".to_vec(),
+                )?;
+                s.exit_status_request(c, 1)?;
+                s.eof(c)?;
+                s.close(c)?;
+                return Ok(());
+            }
+            let root = self.root.clone();
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(12), async {
+                        while !root.join("timer-control-release").is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                if mode != "no-status" {
+                    let details = root.join("systemd-timer-details-output");
+                    let inventory = root.join("systemd-timers-output");
+                    let marker = "\n--w11term-timer-properties--\n";
+                    let changed = (|| -> anyhow::Result<()> {
+                        let before = fs::read_to_string(&details)?;
+                        let (_, properties) = before.split_once(marker).unwrap();
+                        let after = properties.replace(
+                            "ActiveState=active\nSubState=waiting",
+                            "ActiveState=inactive\nSubState=dead",
+                        );
+                        fs::write(
+                            details,
+                            format!("[]{marker}{after}Triggers=cache.service\n"),
+                        )?;
+                        let mut rows: Vec<serde_json::Value> =
+                            serde_json::from_slice(&fs::read(&inventory)?)?;
+                        rows.retain(|row| row["unit"] != "cache-refresh.timer");
+                        fs::write(inventory, serde_json::to_vec(&rows)?)?;
+                        Ok(())
+                    })();
+                    if changed.is_ok() {
+                        let _ = handle.exit_status_request(c, 0).await;
+                    }
+                }
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(mode) = fs::read_to_string(self.root.join("service-control-mode"))
             && let Some(command) = std::str::from_utf8(command)
                 .ok()
@@ -678,6 +752,39 @@ impl server::Handler for Peer {
             };
             s.channel_success(c)?;
             s.data(c, format!("2026-07-01T00:05:01+0000 {record}\n").into_bytes())?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if self.root.join("timer-capture-trace").is_file()
+            && let Ok(command) = std::str::from_utf8(command)
+            && let Some(query) = command.strip_prefix(
+                "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso ",
+            )
+            && let Some((window, filter)) = query.split_once(" --system --unit='cache-refresh.timer'")
+        {
+            let record = match (window, filter) {
+                ("--lines=200", suffix) if suffix == format!(" --priority=warning --boot={PREVIOUS_JOURNAL_BOOT}") => {
+                    "2026-11-01T08:55:00+0000 timer entered waiting state\n"
+                }
+                ("--since=@1793521800 --until=@1793525399.999999", suffix)
+                    if suffix == format!(" --priority=err --boot={PREVIOUS_JOURNAL_BOOT}") =>
+                {
+                    "2026-11-01T08:50:00+0000 timer failed to schedule\n"
+                }
+                _ => {
+                    s.channel_failure(c)?;
+                    return Ok(());
+                }
+            };
+            writeln!(
+                fs::OpenOptions::new().append(true).open(self.root.join("timer-capture-trace"))?,
+                "{c} {query}"
+            )?;
+            s.channel_success(c)?;
+            s.data(c, record.as_bytes().to_vec())?;
             s.exit_status_request(c, 0)?;
             s.eof(c)?;
             s.close(c)?;
@@ -1492,20 +1599,72 @@ impl server::Handler for Peer {
         }
         #[cfg(feature = "ui-smoke")]
         if command.starts_with(b"/bin/sh -c '# w11term-health-systemd-timers-v1")
-            && command.ends_with(b" w11term-health-systemd-timers")
+            && (command.ends_with(b" w11term-health-systemd-timers")
+                || command.ends_with(b" w11term-health-systemd-timers installed"))
             && let Ok(mode) = fs::read_to_string(self.root.join("systemd-timers-mode"))
         {
+            let global = command.ends_with(b" installed");
+            let mut trace = fs::OpenOptions::new()
+                .append(true)
+                .open(self.root.join("services-trace"))?;
+            writeln!(trace, "timers {c}")?;
             writeln!(
-                fs::OpenOptions::new()
-                    .append(true)
-                    .open(self.root.join("services-trace"))?,
-                "timers {c}"
+                trace,
+                "timer-scope {c} {}",
+                if global { "installed" } else { "loaded" }
+            )?;
+            if mode == "reject" {
+                s.channel_failure(c)?;
+            } else {
+                let mut output = fs::read(self.root.join("systemd-timers-output"))?;
+                if global {
+                    output.extend_from_slice(b"\n--w11term-installed-timers--\n");
+                    if mode == "installed-denied" {
+                        output.extend_from_slice(b"\n--w11term-installed-timers-unavailable--\n");
+                    } else {
+                        output.extend_from_slice(&fs::read(
+                            self.root.join("systemd-timer-files-output"),
+                        )?);
+                        output.extend_from_slice(b"\n--w11term-installed-timers-end--\n");
+                    }
+                }
+                s.channel_success(c)?;
+                s.data(c, output)?;
+                s.exit_status_request(c, 0)?;
+                s.eof(c)?;
+            }
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("timer-calendar-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && let Some(expression) = command.strip_prefix(
+                "exec env -u TZ LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 systemd-analyze --no-pager --iterations=5 -- calendar "
+            )
+        {
+            let body = match expression {
+                "'Mon *-*-* 02:00:00 America/Los_Angeles'" => concat!(
+                    "Next elapse: Mon 2026-03-02 02:00:00 PST\n",
+                    "(in UTC): Mon 2026-03-02 10:00:00 UTC\n",
+                    "Iter. #2: Mon 2026-03-09 02:00:00 PDT\n",
+                    "(in UTC): Mon 2026-03-09 09:00:00 UTC\n",
+                ),
+                "'Sat *-*-* 04:00:00'" => "Next elapse: Sat 2026-03-07 04:00:00 UTC\n",
+                _ => {
+                    s.channel_failure(c)?;
+                    return Ok(());
+                }
+            };
+            writeln!(
+                fs::OpenOptions::new().append(true).open(self.root.join("timer-calendar-trace"))?,
+                "{c} {expression}"
             )?;
             if mode == "reject" {
                 s.channel_failure(c)?;
             } else {
                 s.channel_success(c)?;
-                s.data(c, fs::read(self.root.join("systemd-timers-output"))?)?;
+                s.data(c, body.as_bytes().to_vec())?;
                 s.exit_status_request(c, 0)?;
                 s.eof(c)?;
             }
@@ -1514,7 +1673,19 @@ impl server::Handler for Peer {
         }
         #[cfg(feature = "ui-smoke")]
         if command.starts_with(b"/bin/sh -c '# w11term-health-systemd-timer-details-v1")
-            && command.ends_with(b" w11term-health-systemd-timer-details 'cache-refresh.timer'")
+            && let Some(output) = [
+                ("cache-refresh.timer", "systemd-timer-details-output"),
+                (
+                    "backup-inactive.timer",
+                    "systemd-inactive-timer-details-output",
+                ),
+            ]
+            .into_iter()
+            .find_map(|(name, output)| {
+                command
+                    .ends_with(format!(" w11term-health-systemd-timer-details '{name}'").as_bytes())
+                    .then_some(output)
+            })
             && let Ok(mode) = fs::read_to_string(self.root.join("systemd-timer-details-mode"))
         {
             writeln!(
@@ -1527,7 +1698,7 @@ impl server::Handler for Peer {
                 s.channel_failure(c)?;
             } else {
                 s.channel_success(c)?;
-                s.data(c, fs::read(self.root.join("systemd-timer-details-output"))?)?;
+                s.data(c, fs::read(self.root.join(output))?)?;
                 s.exit_status_request(c, 0)?;
                 s.eof(c)?;
             }
@@ -1548,6 +1719,34 @@ impl server::Handler for Peer {
             s.eof(c)?;
             s.close(c)?;
             return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if self.root.join("systemd-timer-details-mode").is_file()
+            && let Ok(command) = std::str::from_utf8(command)
+        {
+            let prefix = "LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --system --unit='cache-refresh.timer'";
+            let record = match command.strip_prefix(prefix) {
+                Some("") => Some("systemd[1]: Cache refresh timer waiting"),
+                Some(" --priority=warning") => Some("systemd[1]: Cache refresh timer warning"),
+                _ => None,
+            };
+            if let Some(record) = record {
+                writeln!(
+                    fs::OpenOptions::new()
+                        .append(true)
+                        .open(self.root.join("services-trace"))?,
+                    "timer-unit-journal {c} {command}"
+                )?;
+                s.channel_success(c)?;
+                s.data(
+                    c,
+                    format!("2026-07-01T00:05:01+0000 {record}\n").into_bytes(),
+                )?;
+                s.exit_status_request(c, 0)?;
+                s.eof(c)?;
+                s.close(c)?;
+                return Ok(());
+            }
         }
         #[cfg(feature = "ui-smoke")]
         if let Ok(body) = fs::read(self.root.join("service-dependencies-output"))

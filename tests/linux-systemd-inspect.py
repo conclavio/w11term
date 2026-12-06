@@ -427,6 +427,74 @@ def check_timers():
         root("systemctl", "stop", "--", calendar + ".timer")
 
 
+def check_installed_timer():
+    name = f"w11term-inactive-{uuid.uuid4().hex}.timer"
+    installed = Path("/run/systemd/system", name)
+    probe = PROBE.with_name("health-systemd-timers.sh")
+    details = probe.with_name("health-systemd-timer-details.sh")
+    with tempfile.TemporaryDirectory() as scratch:
+        fixture = Path(scratch, name)
+        fixture.write_text(
+            "[Unit]\nDescription=Inactive timer fixture\n"
+            "[Timer]\nOnCalendar=2099-07-01 00:05:00 UTC\nUnit=systemd-journald.service\n"
+            "[Install]\nWantedBy=timers.target\n",
+            encoding="utf-8",
+        )
+        root("install", "-m", "0644", "--", str(fixture), str(installed))
+        try:
+            root("systemctl", "daemon-reload")
+            output = subprocess.check_output(["sh", probe, "installed"], text=True, timeout=12)
+            schedule, files = output.split("\n--w11term-installed-timers--\n", 1)
+            assert name not in {row["unit"] for row in json.loads(schedule)}, schedule
+            unit_files, end = files.split("\n--w11term-installed-timers-end--\n", 1)
+            assert not end, files
+            states = dict(row.split()[:2] for row in unit_files.splitlines() if row.strip())
+            assert states[name] == "disabled", files
+
+            output = subprocess.check_output(["sh", details, name], text=True, timeout=12)
+            schedule, lines = output.split("\n--w11term-timer-properties--\n", 1)
+            assert json.loads(schedule) == [], schedule
+            properties = lines.splitlines()
+            assert f"Id={name}" in properties, lines
+            assert "ActiveState=inactive" in properties, lines
+            assert "Triggers=systemd-journald.service" in properties, lines
+            assert any(line.startswith("TimersCalendar={ OnCalendar=") for line in properties), lines
+
+            control = probe.with_name("health-systemd-timer-control.sh")
+            wrong = subprocess.run(
+                ["sudo", "-n", "sh", control, name, "start", "unreviewed.service"],
+                capture_output=True, text=True, timeout=12,
+            )
+            assert wrong.returncode != 0 and "The units activated by this timer changed" in wrong.stderr, wrong
+            current = subprocess.check_output(["sh", details, name], text=True, timeout=12)
+            assert "ActiveState=inactive" in current.splitlines(), current
+            for action, expected in (("start", "active"), ("restart", "active"), ("stop", "inactive")):
+                root("sh", control, name, action, "systemd-journald.service")
+                current = subprocess.check_output(["sh", details, name], text=True, timeout=12)
+                assert f"ActiveState={expected}" in current.splitlines(), current
+        finally:
+            try:
+                root("systemctl", "stop", "--", name)
+            finally:
+                root("rm", "-f", "--", str(installed))
+                root("systemctl", "daemon-reload")
+
+
+def check_calendar_occurrences():
+    command = [
+        "env", "-u", "TZ", "LC_ALL=C", "SYSTEMD_COLORS=0", "SYSTEMD_URLIFY=0",
+        "systemd-analyze", "--no-pager", "--iterations=5", "--", "calendar",
+    ]
+    output = subprocess.check_output(
+        [*command, "2099-07-01..02 00:30:00 America/Los_Angeles"], text=True, timeout=8
+    )
+    assert "Wed 2099-07-01 07:30:00 UTC" in output, output
+    assert "Thu 2099-07-02 07:30:00 UTC" in output, output
+    assert "#3:" not in output, output
+    output = subprocess.check_output([*command, "2000-01-01 00:00:00 UTC"], text=True, timeout=8)
+    assert "Next elapse: never" in output, output
+
+
 if __name__ == "__main__":
     if "--journal-and-timers-only" not in sys.argv[1:]:
         check_live_service()
@@ -436,3 +504,5 @@ if __name__ == "__main__":
         check_process_handle_path()
     check_invocation_journal()
     check_timers()
+    check_installed_timer()
+    check_calendar_occurrences()

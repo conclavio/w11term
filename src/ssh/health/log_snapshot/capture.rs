@@ -7,7 +7,7 @@ use crate::{
     diagnostic_text::{safe_text, ssh_endpoint},
     ssh::health::{
         ContainerId, HostJournal, InvocationId, Journal, JournalBootId, JournalFilter,
-        JournalSeverity, LogRange, ServiceUnit, Target, parse_log_time,
+        JournalSeverity, LogRange, ServiceUnit, Target, TimerUnit, parse_log_time,
     },
 };
 use anyhow::{Context, Result};
@@ -54,6 +54,13 @@ pub enum Source {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         boot: Option<String>,
     },
+    Timer {
+        unit: String,
+        #[serde(default, skip_serializing_if = "JournalSeverity::is_all")]
+        severity: JournalSeverity,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        boot: Option<String>,
+    },
     Container {
         id: String,
     },
@@ -65,6 +72,7 @@ pub enum JournalChoice {
     System,
     Kernel,
     Service { unit: String },
+    Timer { unit: String },
 }
 
 impl From<HostJournal> for JournalChoice {
@@ -90,6 +98,11 @@ impl JournalChoice {
             Self::Service { unit } => Source::Service {
                 unit: unit.clone(),
                 invocation: None,
+                severity,
+                boot,
+            },
+            Self::Timer { unit } => Source::Timer {
+                unit: unit.clone(),
                 severity,
                 boot,
             },
@@ -142,6 +155,7 @@ enum Destination {
     Host(HostJournal, JournalFilter),
     Service(ServiceUnit, JournalFilter),
     Invocation(ServiceUnit, InvocationId, JournalFilter),
+    Timer(TimerUnit, JournalFilter),
     Container(ContainerId),
 }
 
@@ -183,6 +197,17 @@ impl Source {
                     Destination::Service(unit, filter)
                 }
             }
+            Self::Timer {
+                unit,
+                severity,
+                boot,
+            } => Destination::Timer(
+                TimerUnit::parse_instance(unit)?,
+                JournalFilter {
+                    severity: *severity,
+                    boot: boot_id(boot)?,
+                },
+            ),
             Self::Container { id } => Destination::Container(ContainerId::parse(id.clone())?),
         })
     }
@@ -266,6 +291,11 @@ impl Snapshot {
             Destination::Invocation(unit, id, filter) => {
                 (super::invocation_source(unit, id), None, filter.clone())
             }
+            Destination::Timer(unit, filter) => (
+                format!("Systemd journal for {}", safe_text(unit.name())),
+                None,
+                filter.clone(),
+            ),
             Destination::Container(id) => (
                 format!("Docker logs for {}", id.full()),
                 Some(id.full().into()),
@@ -287,6 +317,11 @@ impl Snapshot {
                     range,
                     &mut cancel,
                 )?,
+                Destination::Timer(unit, filter) => target.journal_range_blocking(
+                    Journal::Timer(&unit, &filter),
+                    range,
+                    &mut cancel,
+                )?,
                 Destination::Container(id) => {
                     target.container_log_range_blocking(id, range, &mut cancel)?
                 }
@@ -301,6 +336,9 @@ impl Snapshot {
                 }
                 Destination::Invocation(unit, id, filter) => {
                     target.journal_blocking(Journal::Invocation(&unit, &id, &filter), cancel)?
+                }
+                Destination::Timer(unit, filter) => {
+                    target.journal_blocking(Journal::Timer(&unit, &filter), cancel)?
                 }
                 Destination::Container(id) => target.container_logs_blocking(id, cancel)?,
             })
@@ -396,6 +434,40 @@ mod tests {
         assert!(
             serde_json::from_value::<Options>(json!({
                 "source": {"kind": "container", "id": "a".repeat(64), "severity": "warning"}
+            }))
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn timer_snapshots_validate_a_concrete_unit_and_normalize_boot_ids() -> Result<()> {
+        let unit = r"cache@north\x2dwest.timer";
+        let options: Options = serde_json::from_value(json!({
+            "source": {
+                "kind": "timer",
+                "unit": unit,
+                "severity": "warning",
+                "boot": "9BAD41F7-3825-4CC5-B7E9-28EBA53A1615",
+            }
+        }))?;
+        assert!(matches!(
+            options.source.destination()?,
+            Destination::Timer(timer, JournalFilter {
+                severity: JournalSeverity::Warning, boot: Some(boot),
+            }) if timer.name() == unit && boot.as_str() == "9bad41f738254cc5b7e928eba53a1615"
+        ));
+        for invalid in ["*.timer", "cache@.timer", "cache.service"] {
+            let options: Options = serde_json::from_value(json!({
+                "source": {"kind": "timer", "unit": invalid}
+            }))?;
+            assert!(options.validate().is_err(), "{invalid}");
+        }
+        assert!(
+            serde_json::from_value::<Options>(json!({
+                "source": {
+                    "kind": "timer", "unit": unit, "invocation": "abcdef0123456789abcdef0123456789"
+                }
             }))
             .is_err()
         );

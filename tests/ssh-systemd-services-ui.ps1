@@ -73,12 +73,76 @@ function Save-FixtureJournal([string]$Path) {
     $null = Wait-Until 'the filtered snapshot was written' { [IO.File]::Exists($Path) }
 }
 
+function Assert-TimerCli([string]$Generation) {
+    $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
+    $source = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'palette-ssh'
+    $endpoint = "$($source.user)@$($source.host):$($source.port)"
+    $connection = @('--pane',"$remote",'--connection-generation',$Generation)
+    $inventory = Control (@('ssh-health-timers') + $connection)
+    $installed = $inventory.timers | Where-Object unit -CEQ 'backup-inactive.timer'
+    $alias = $inventory.timers | Where-Object unit -CEQ 'cache-alias.timer'
+    $loaded = $inventory.timers | Where-Object unit -CEQ 'cache-refresh.timer'
+    if ($inventory.pane -ne $remote -or $inventory.connection_generation -ne $Generation -or
+        $inventory.endpoint -cne $endpoint -or !$inventory.installed_complete -or $inventory.timers.Count -ne 5 -or
+        $installed.unit_file_state -cne 'disabled' -or $installed.listed_in_schedule -or $null -ne $installed.next -or
+        !$alias -or $alias.inspectable -or !$loaded.listed_in_schedule -or $loaded.activates[0] -cne 'cache.service') {
+        throw 'The CLI inventory lost the schedule, installed state, activation, or SSH connection identity'
+    }
+    $running = Control (@('ssh-health-timers','--loaded-only') + $connection)
+    if ($null -ne $running.installed_complete -or $running.timers.Count -ne 2 -or
+        ($running.timers | Where-Object { !$_.listed_in_schedule })) {
+        throw 'The loaded-only CLI inventory included installed-file metadata'
+    }
+    $listMode = Join-Path $fixture 'systemd-timers-mode'
+    try {
+        [IO.File]::WriteAllText($listMode, 'installed-denied')
+        $partial = Control (@('ssh-health-timers') + $connection)
+        if ($null -eq $partial.installed_complete -or $partial.installed_complete -or $partial.timers.Count -ne 2) {
+            throw 'The CLI inventory did not report partial installed-file coverage'
+        }
+    } finally {
+        [IO.File]::WriteAllText($listMode, 'ok')
+    }
+
+    $details = Control (@('ssh-health-timer','--timer','cache-refresh.timer','--calendar-rule','2') + $connection)
+    $calendar = [DateTimeOffset]::Parse($details.calendar_preview.occurrences[0])
+    $expected = [DateTimeOffset]::Parse('2026-03-07T04:00:00Z').ToLocalTime()
+    if ($details.pane -ne $remote -or $details.connection_generation -ne $Generation -or
+        $details.endpoint -cne $endpoint -or $details.timer.unit -cne 'cache-refresh.timer' -or
+        $details.runtime.substate -cne 'waiting' -or $details.timer.unit_file_state -cne 'enabled' -or
+        $details.settings.randomized_delay -cne '5min' -or $details.rules.Count -ne 3 -or
+        $details.calendar_rules.Count -ne 2 -or $details.calendar_preview.rule -ne 2 -or
+        $details.calendar_preview.expression -cne 'Sat *-*-* 04:00:00' -or
+        $details.calendar_preview.occurrences.Count -ne 1 -or $calendar -ne $expected -or $calendar.Offset -ne $expected.Offset) {
+        throw 'The CLI inspection selected the wrong calendar rule or lost schedule metadata'
+    }
+    $inactive = Control (@('ssh-health-timer','--timer','backup-inactive.timer') + $connection)
+    if ($inactive.timer.listed_in_schedule -or $inactive.runtime.active_state -cne 'inactive' -or
+        $inactive.timer.unit_file_state -cne 'disabled' -or $null -ne $inactive.calendar_preview) {
+        throw 'The CLI inspection expected the disabled timer to have a loaded schedule'
+    }
+    $missing = & $Cli --pid $app.Id ssh-health-timer --timer backup-inactive.timer --calendar-rule 2 @connection | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $missing.ok -or $missing.error -notlike '*no calendar rule with that number*') {
+        throw 'The CLI accepted an out-of-range calendar rule'
+    }
+    $stale = & $Cli --pid $app.Id ssh-health-timers --pane $remote --connection-generation ([long]$Generation + 1) | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $stale.ok -or $stale.error -notlike '*no longer has that authenticated SSH connection*') {
+        throw 'The timer CLI accepted a stale connection generation'
+    }
+    if (!(Sessions | Where-Object { $_.id -eq $local -and $_.active }) -or (Find-Element 'SSH Health panel')) {
+        throw 'Timer inspection changed focus or opened the sidebar'
+    }
+    Assert-LiveShell 'shell-after-cli-timer-queries/'
+    $null = Control @('focus-pane','--pane',"$remote")
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $remote = (Control @('list')).sessions[0].id
-    $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    $generation = (Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')).connection_generation
+    Assert-TimerCli "$generation"
     Invoke-Button (Get-NativeMenuAction 'Tab menu' 'SSH Health')
     Click-Service 'Systemd services'
     $null = Wait-Until 'service inventory request reaches the peer' {
@@ -112,16 +176,38 @@ try {
     $finished = [DateTimeOffset]::Parse('2026-07-01T00:05:00Z').ToLocalTime().ToString(
         'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
     Click-Service 'Timers'
-    $timerFilter = Wait-Until 'two timers show next and previous Windows-local trigger times' {
-        if ((Find-Element '2 of 2 timers') -and (Find-Element "Next scheduled${dot}$finished") -and
+    $timerFilter = Wait-Until 'loaded and installed timers show their available metadata' {
+        if ((Find-Element '5 of 5 timers') -and (Find-Element "Next scheduled${dot}$finished") -and
             (Find-Element "Last triggered${dot}$started") -and (Find-Element 'No next trigger reported') -and
-            (Find-Element 'Activates maintenance.target')) {
+            (Find-Element 'Activates maintenance.target') -and (Find-Element 'cache-alias.timer') -and
+            (Find-Element "Unit file state${dot}enabled") -and !(Find-Element 'Inspect timer cache-alias.timer' $button)) {
             Find-Element 'Filter systemd timers'
         }
     }
+    $timerFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('disabled')
+    $null = Wait-Until 'the state filter finds the disabled timer and template' {
+        (Find-Element '2 of 5 timers') -and (Find-Element 'backup-inactive.timer') -and
+            (Find-Element 'recovery@.timer') -and (Find-Element 'No loaded schedule') -and
+            !(Find-Element 'Inspect timer recovery@.timer' $button)
+    }
+    Click-Service 'Inspect timer backup-inactive.timer'
+    $null = Wait-Until 'inactive timer details report configuration without a loaded schedule' {
+        $runtime = Get-ServiceDetails 'runtime' 'timer'
+        $schedule = Get-ServiceDetails 'schedule' 'timer'
+        (Find-Element 'Fixture inactive backup') -and (Find-Element 'No loaded schedule') -and
+            (Find-Element 'Journal for timer service backup-inactive.service' $button) -and
+            $runtime -and $runtime.Contains("Active state${dot}inactive") -and
+            $runtime.Contains("Unit file state${dot}disabled") -and
+            $schedule -and $schedule.Contains("OnCalendar${dot}Mon *-*-* 04:00:00 UTC")
+    }
+    Assert-LiveShell 'shell-during-inactive-timer-inspection/'
+    Click-Service 'Back to timers'
+    $timerFilter = Wait-Until 'Back restores the disabled timer file filter' {
+        if (Find-Element '2 of 5 timers') { Find-Element 'Filter systemd timers' }
+    }
     $timerFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('cache.service')
     $null = Wait-Until 'filter by activated service finds its timer' {
-        (Find-Element '1 of 2 timers') -and (Find-Element 'cache-refresh.timer') -and
+        (Find-Element '1 of 5 timers') -and (Find-Element 'cache-refresh.timer') -and
             !(Find-Element 'maintenance.timer')
     }
     Assert-LiveShell 'shell-during-timer-list/'
@@ -139,6 +225,51 @@ try {
             $configuration -and $configuration.Contains("/etc/systemd/system/cache-refresh.timer.d/10 schedule.conf")
     }
     Assert-LiveShell 'shell-during-timer-details/'
+    function Get-CalendarLocalTime([string]$Utc) {
+        [DateTimeOffset]::Parse($Utc).ToLocalTime().ToString(
+            'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    }
+    $firstCalendar = Get-CalendarLocalTime '2026-03-02T10:00:00Z'
+    $secondCalendar = Get-CalendarLocalTime '2026-03-09T09:00:00Z'
+    $otherCalendar = Get-CalendarLocalTime '2026-03-07T04:00:00Z'
+    Click-Service 'Preview calendar'
+    $null = Wait-Until 'the inspected calendar rule shows its occurrences in Windows local time' {
+        (Get-JournalSelection 'Calendar rule') -ceq 'Mon *-*-* 02:00:00 America/Los_Angeles' -and
+            (Find-Element $firstCalendar) -and (Find-Element $secondCalendar)
+    }
+    Assert-LiveShell 'shell-during-calendar-preview/'
+    Select-NativeComboItem 'Calendar rule' 'Sat *-*-* 04:00:00' -Close
+    $null = Wait-Until 'choosing another rule replaces the occurrences' {
+        (Find-Element $otherCalendar) -and !(Find-Element $firstCalendar) -and !(Find-Element $secondCalendar)
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'timer-calendar-mode'), 'reject')
+    Click-Service 'Refresh calendar preview'
+    $null = Wait-Until 'refresh refusal leaves the previous result labelled' {
+        (Find-Element $otherCalendar) -and
+            (Find-Element "Previous preview${dot}The server rejected the SSH exec request for SSH systemd calendar preview")
+    }
+    Click-Service 'Back to timer details'
+    $null = Wait-Until 'Back restores the inspected schedule' { Get-ServiceDetails 'schedule' 'timer' }
+    Click-Service 'Timer journal'
+    $null = Wait-Until 'the timer journal opens without switching the terminal feed' {
+        (Find-Element 'Find in timer journal') -and
+            (Has-JournalText 'Cache refresh timer waiting' 'Timer journal')
+    }
+    Assert-LiveShell 'shell-during-timer-unit-journal/'
+    Select-NativeComboItem 'Journal severity' 'Warnings and above' -Close
+    $null = Wait-Until 'timer journal uses its own unit and severity filter' {
+        (Has-JournalText 'Cache refresh timer warning' 'Timer journal') -and
+            !(Has-JournalText 'Cache refresh timer waiting' 'Timer journal')
+    }
+    Load-FixtureJournalRange
+    $null = Wait-Until 'custom range stays on the same timer at the same severity' {
+        Has-JournalText 'Cache refresh timer historical warning' 'Timer journal'
+    }
+    Save-FixtureJournal (Join-Path $State 'filtered timer journal.txt')
+    Click-Service 'Back to timer details'
+    $null = Wait-Until 'Back restores the inspected schedule after reading the timer journal' {
+        Get-ServiceDetails 'schedule' 'timer'
+    }
     $timerTrigger = [DateTimeOffset]::Parse('2026-01-01T00:05:00Z')
     $triggerFrom = $timerTrigger.AddSeconds(-150).ToLocalTime().ToString(
         'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
@@ -159,6 +290,7 @@ try {
     $null = Wait-Until 'the inspector retains its timer details after refresh denial' {
         (Find-Element "Previous result${dot}The server rejected the SSH exec request for SSH systemd timer details") -and
             (Get-ServiceDetails 'schedule' 'timer') -and !(Find-Element 'Open unit file in Files' $button) -and
+            !(Find-Element 'Timer journal' $button) -and
             !(Find-Element 'Journal around last trigger for cache.service' $button)
     }
     Click-Service 'Journal for timer service cache.service'
@@ -203,11 +335,23 @@ try {
     Click-Service 'Back to timer details'
     $null = Wait-Until 'Back restores the timer details' { Get-ServiceDetails 'schedule' 'timer' }
     Click-Service 'Back to timers'
-    $null = Wait-Until 'Back restores the timer filter' { Find-Element '1 of 2 timers' }
+    $null = Wait-Until 'Back restores the timer filter' { Find-Element '1 of 5 timers' }
+    [IO.File]::WriteAllText((Join-Path $fixture 'systemd-timers-mode'), 'installed-denied')
+    Click-Service 'Refresh systemd timers'
+    $null = Wait-Until 'file-list failure shows the loaded timers and a coverage notice' {
+        (Find-Element '1 of 2 timers') -and
+            (Find-Element "Installed timer files unavailable${dot}Showing loaded timers") -and
+            (Find-Element 'cache-refresh.timer')
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'systemd-timers-mode'), 'ok')
+    Click-Service 'Refresh systemd timers'
+    $null = Wait-Until 'refresh restores installed file coverage without clearing the filter' {
+        (Find-Element '1 of 5 timers') -and !(Find-Element "Installed timer files unavailable${dot}Showing loaded timers")
+    }
     [IO.File]::WriteAllText((Join-Path $fixture 'systemd-timers-mode'), 'reject')
     Click-Service 'Refresh systemd timers'
     $null = Wait-Until 'timer refresh denial preserves the filtered list' {
-        (Find-Element '1 of 2 timers') -and
+        (Find-Element '1 of 5 timers') -and
             (Find-Element "Previous result${dot}The server rejected the SSH exec request for SSH systemd timers")
     }
     Click-Service 'Back to services'
@@ -622,6 +766,71 @@ try {
         $text.Contains('# Exact selected timer drop-in') -and $text.Contains('RandomizedDelaySec=7min')
     }
     Assert-LiveShell 'shell-after-timer-drop-in-preview/'
+    Click-Service 'Close preview'
+    $null = Wait-Until 'close the timer drop-in preview' { !(Find-Element 'Close preview' $button) }
+    Click-Service 'Close files'
+    $null = Wait-Until 'close the timer drop-in folder' { !(Find-Element 'Close files' $button) }
+    Open-CacheTimerInspection
+
+    $ssh = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'palette-ssh'
+    $endpoint = "$($ssh.user)@$($ssh.host):$($ssh.port)"
+    $timerControlTrace = Join-Path $fixture 'timer-control-trace'
+    $timerControlMode = Join-Path $fixture 'timer-control-mode'
+    function Review-Timer([string]$Action) {
+        Click-Service "$Action timer"
+        $null = Wait-Until 'review shows the exact timer, endpoint and configured activation' {
+            (Find-Element "Review $Action timer") -and
+                (Find-Element "SSH $endpoint") -and
+                (Find-Element "$Action cache-refresh.timer") -and
+                (Find-Element 'Configured to activate cache.service') -and
+                (Find-Element "Confirm $Action" $button)
+        }
+    }
+    Review-Timer 'Restart'
+    $null = Wait-Until 'the restart review calls out an immediate trigger' {
+        Find-Element 'An elapsed or missed trigger may activate the configured units immediately.'
+    }
+    Click-Service 'Back to timer details'
+    if ([IO.File]::ReadAllText($timerControlTrace)) { throw 'An unconfirmed timer action reached SSH' }
+
+    Review-Timer 'Stop'
+    if ([IO.File]::ReadAllText($timerControlTrace)) { throw 'Opening a timer review reached SSH' }
+    Click-Service 'Confirm Stop'
+    $null = Wait-Until 'the stop reaches SSH and other controls are disabled while pending' {
+        $start = Find-Element 'Start timer' $button
+        $start -and !$start.Current.IsEnabled -and ([IO.File]::ReadAllText($timerControlTrace) -match ' stop')
+    }
+    Assert-LiveShell 'shell-during-reviewed-timer-stop/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'timer-control-release'), '')
+    $null = Wait-Until 'the acknowledged stop refreshes the exact timer inspector' {
+        $runtime = Get-ServiceDetails 'runtime' 'timer'
+        (Find-Element "Stop cache-refresh.timer on $endpoint${dot}Completed") -and
+            (Find-Element 'No loaded schedule') -and
+            $runtime -and $runtime.Contains("Active state${dot}inactive")
+    }
+
+    [IO.File]::WriteAllText($timerControlMode, 'retarget')
+    Review-Timer 'Start'
+    Click-Service 'Confirm Start'
+    $null = Wait-Until 'a remote timer retarget refuses the reviewed start' {
+        Find-Element "Start cache-refresh.timer on $endpoint${dot}Failed (exit 1)${dot}The units activated by this timer changed. Refresh timer details."
+    }
+
+    [IO.File]::WriteAllText($timerControlMode, 'no-status')
+    Review-Timer 'Restart'
+    Click-Service 'Confirm Restart'
+    $null = Wait-Until 'a missing exit status stays unconfirmed' {
+        $start = Find-Element 'Start timer' $button
+        $start -and $start.Current.IsEnabled -and
+            (Find-Element "Restart cache-refresh.timer on $endpoint${dot}Outcome unconfirmed${dot}The action channel ended without an exit status. Check the timer state before trying again.")
+    }
+    Click-Service 'Back to timers'
+    $timerFilter = Wait-Until 'return to the timer filter after the action' { Find-Element 'Filter systemd timers' }
+    $timerFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('cache-refresh')
+    $null = Wait-Until 'the timer list refreshes the stopped schedule' {
+        (Find-Element '1 of 7 timers') -and (Find-Element 'No loaded schedule') -and
+            !(Find-Element "Next scheduled${dot}$finished")
+    }
 } catch {
     $labels = (Get-NativeTextLabels) -join ' | '
     $preview = Find-Element 'File contents'
