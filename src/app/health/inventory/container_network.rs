@@ -20,41 +20,14 @@ pub(super) fn picker(
         .collect();
     choices.sort_unstable_by(|left, right| left.0.cmp(&right.0));
     let visit = visit.clone();
-    let button = Button::new()
-        .style(ButtonStyle::Subtle)
-        .horizontal_alignment(HorizontalAlignment::Left)
-        .is_enabled(enabled);
-    let view: View = match choices.as_slice() {
-        [] => return None,
-        [(_, id)] => {
-            let id = id.clone();
-            button
-                .on_click(ctx.callback(move |_| {
-                    message(Action::OpenContainerNetwork(visit.clone(), id.clone()))
-                }))
-                .content("Inspect network")
-        }
-        _ => {
-            let items = choices
-                .iter()
-                .map(|(name, _)| name.clone())
-                .collect::<Vec<_>>();
-            ComboBox::new()
-                .automation_name("Inspect network")
-                .placeholder_text("Inspect network…")
-                .is_enabled(enabled)
-                .items_source(items)
-                .on_selection_changed(ctx.callback(move |index: Option<usize>| {
-                    index
-                        .and_then(|index| choices.get(index))
-                        .map_or(Message::ControlIdle, |(_, id)| {
-                            message(Action::OpenContainerNetwork(visit.clone(), id.clone()))
-                        })
-                }))
-                .into()
-        }
-    };
-    Some(KeyedView::new("inspect-network", view))
+    container_details::attachment_picker(
+        "inspect-network",
+        "Inspect network",
+        choices,
+        enabled,
+        move |id| Action::OpenContainerNetwork(visit.clone(), id),
+        ctx,
+    )
 }
 
 pub(super) struct Panel {

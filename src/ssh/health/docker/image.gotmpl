@@ -1,0 +1,11 @@
+{
+  "id":{{json .Id}},
+  "tags":{{json (index . "RepoTags")}},
+  "digests":{{json (index . "RepoDigests")}},
+  "os":{{json (index . "Os")}},
+  "architecture":{{json (index . "Architecture")}},
+  "variant":{{json (index . "Variant")}},
+  "size":{{json (index . "Size")}},
+  "created":{{json (index . "Created")}},
+  "layers":{{with index . "RootFS"}}{{json (index . "Layers")}}{{else}}null{{end}}
+}
