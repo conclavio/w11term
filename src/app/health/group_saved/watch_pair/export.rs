@@ -1,6 +1,7 @@
 use super::{GroupAction, WatchPair, *};
 use crate::app::title_tools;
 use std::io;
+use w11term::ssh::health::group::watch::evidence::comparison::HostSelection;
 
 const MENU: &str = "Export watch comparison";
 const FULL: &str = "Export full comparison as Markdown…";
@@ -100,7 +101,8 @@ enum Report {
     ShownHosts {
         rows: Arc<[usize]>,
         query: String,
-        filter: &'static str,
+        evidence: HostEvidenceFilter,
+        sort: HostSort,
     },
 }
 
@@ -120,7 +122,8 @@ impl WatchPair {
             Export::ShownHosts => Report::ShownHosts {
                 rows: Arc::clone(&self.rows),
                 query: self.host_query.clone(),
-                filter: self.evidence_filter.label(),
+                evidence: self.evidence_filter,
+                sort: self.host_sort,
             },
         };
         Some(ExportRequest { comparison, report })
@@ -151,10 +154,17 @@ impl ExportRequest {
                 Report::ShownHosts {
                     rows,
                     query,
-                    filter,
-                } => self
-                    .comparison
-                    .write_shown_hosts_markdown(file, &rows, &query, filter),
+                    evidence,
+                    sort,
+                } => self.comparison.write_shown_hosts_markdown(
+                    file,
+                    HostSelection {
+                        indices: &rows,
+                        query: &query,
+                        evidence,
+                        sort,
+                    },
+                ),
             },
             ctx,
         );

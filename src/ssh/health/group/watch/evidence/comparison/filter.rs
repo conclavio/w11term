@@ -1,5 +1,5 @@
 use super::{ArchiveSide, Comparison, Host};
-use std::str::FromStr;
+use std::{cmp::Reverse, str::FromStr};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum HostEvidenceFilter {
@@ -90,7 +90,79 @@ impl FromStr for HostEvidenceFilter {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum HostSort {
+    #[default]
+    SshAddress,
+    HostName,
+    AfterBreaches,
+    AfterGaps,
+}
+
+impl HostSort {
+    pub const OPTIONS: [Self; 4] = [
+        Self::SshAddress,
+        Self::HostName,
+        Self::AfterBreaches,
+        Self::AfterGaps,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SshAddress => "SSH address",
+            Self::HostName => "Host name",
+            Self::AfterBreaches => "Most After breaches",
+            Self::AfterGaps => "Most After gaps",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SshAddress => "ssh-address",
+            Self::HostName => "host-name",
+            Self::AfterBreaches => "after-breaches",
+            Self::AfterGaps => "after-gaps",
+        }
+    }
+}
+
+impl FromStr for HostSort {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::OPTIONS
+            .into_iter()
+            .find(|sort| sort.as_str() == value)
+            .ok_or_else(|| anyhow::anyhow!("Unknown watch host sort '{value}'"))
+    }
+}
+
 impl Comparison {
+    pub fn selected_host_indices(
+        &self,
+        query: &str,
+        filter: HostEvidenceFilter,
+        sort: HostSort,
+    ) -> Vec<usize> {
+        let mut rows: Vec<_> = self.matching_host_indices(query, filter).collect();
+        match sort {
+            HostSort::SshAddress => {}
+            HostSort::HostName => {
+                rows.sort_by_cached_key(|&index| self.hosts()[index].name().to_lowercase());
+            }
+            HostSort::AfterBreaches => {
+                rows.sort_by_key(|&index| Reverse(self.hosts()[index].after.exceeded));
+            }
+            HostSort::AfterGaps => {
+                rows.sort_by_key(|&index| {
+                    let after = &self.hosts()[index].after;
+                    Reverse(after.inconclusive + after.absent)
+                });
+            }
+        }
+        rows
+    }
+
     pub fn matching_host_indices<'a>(
         &'a self,
         query: &str,

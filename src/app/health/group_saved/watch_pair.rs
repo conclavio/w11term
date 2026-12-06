@@ -1,6 +1,8 @@
 use super::{Action as GroupAction, WatchComparison, *};
 use w11term::ssh::health::group::watch::evidence::HostHistoryComparison;
-use w11term::ssh::health::group::watch::evidence::comparison::{ArchiveSide, HostEvidenceFilter};
+use w11term::ssh::health::group::watch::evidence::comparison::{
+    ArchiveSide, HostEvidenceFilter, HostSort,
+};
 
 mod export;
 mod history;
@@ -32,6 +34,7 @@ impl Source {
 pub enum HostFilterAction {
     Search(String),
     Evidence(HostEvidenceFilter),
+    Sort(HostSort),
     ShowPeaks(bool),
 }
 
@@ -41,6 +44,7 @@ pub struct WatchPair {
     rows_revision: u64,
     host_query: String,
     evidence_filter: HostEvidenceFilter,
+    host_sort: HostSort,
     show_peaks: bool,
     inspection: Inspection,
     policy: policy::State,
@@ -55,6 +59,7 @@ impl WatchPair {
             rows_revision: 0,
             host_query: String::new(),
             evidence_filter: HostEvidenceFilter::default(),
+            host_sort: HostSort::default(),
             show_peaks: false,
             inspection: Inspection::default(),
             policy: policy::State::default(),
@@ -67,6 +72,7 @@ impl WatchPair {
             HostFilterAction::Evidence(filter) if filter != self.evidence_filter => {
                 self.evidence_filter = filter;
             }
+            HostFilterAction::Sort(sort) if sort != self.host_sort => self.host_sort = sort,
             HostFilterAction::ShowPeaks(enabled) if enabled != self.show_peaks => {
                 self.show_peaks = enabled;
                 self.rows_revision = self.rows_revision.wrapping_add(1);
@@ -80,8 +86,8 @@ impl WatchPair {
     fn refresh_rows(&mut self) {
         self.rows = self
             .active_comparison()
-            .matching_host_indices(&self.host_query, self.evidence_filter)
-            .collect();
+            .selected_host_indices(&self.host_query, self.evidence_filter, self.host_sort)
+            .into();
         self.rows_revision = self.rows_revision.wrapping_add(1);
     }
 
@@ -300,16 +306,41 @@ impl WatchPair {
             ))
         };
         let search = filter.clone();
+        let sort = filter.clone();
         let evidence = filter.clone();
         let total = self.active_comparison().hosts().len();
         StackPanel::new().spacing(6.0).children((
-            TextBox::new()
-                .automation_name("Find watch comparison hosts")
-                .placeholder_text("Search by host name or SSH address")
-                .text(&self.host_query)
-                .on_text_changed(
-                    ctx.callback(move |query| search(HostFilterAction::Search(query))),
-                ),
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(8.0)
+                .children((
+                    TextBox::new()
+                        .vertical_alignment(VerticalAlignment::Bottom)
+                        .automation_name("Find watch comparison hosts")
+                        .placeholder_text("Search by host name or SSH address")
+                        .text(&self.host_query)
+                        .on_text_changed(
+                            ctx.callback(move |query| search(HostFilterAction::Search(query))),
+                        ),
+                    StackPanel::new().grid_column(1).spacing(4.0).children((
+                        caption("Host order"),
+                        ComboBox::new()
+                            .automation_name("Sort watch comparison hosts")
+                            .items_source(HostSort::OPTIONS.map(HostSort::label))
+                            .selected_index(
+                                HostSort::OPTIONS
+                                    .iter()
+                                    .position(|option| *option == self.host_sort),
+                            )
+                            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                                index
+                                    .and_then(|index| HostSort::OPTIONS.get(index))
+                                    .map_or(Message::ControlIdle, |order| {
+                                        sort(HostFilterAction::Sort(*order))
+                                    })
+                            })),
+                    )),
+                )),
             Grid::new()
                 .columns([GridLength::Star(1.0), GridLength::Star(1.0)])
                 .column_spacing(8.0)

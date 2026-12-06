@@ -7,7 +7,9 @@ use w11term::ssh::health::{
         comparison::{Comparison as GroupComparison, Limits as GroupLimits, VerdictComparison},
         report::Report as GroupReport,
         rollout_setup::NamedPolicy,
-        watch::evidence::comparison::{Comparison as WatchComparison, HostEvidenceFilter},
+        watch::evidence::comparison::{
+            Comparison as WatchComparison, HostEvidenceFilter, HostSelection, HostSort,
+        },
     },
     memory_activity::Metric as MemoryMetric,
     saved::{Archive, Budget, Document, Metric, Outcome, StorageDirection, history},
@@ -40,11 +42,12 @@ pub(super) const COMPARE_GROUP_WATCHES_VERB: &str = "compare-ssh-group-health-wa
 pub(super) const COMPARE_GROUP_WATCHES_HELP: &str = concat!(
     "w11term-cli compare-ssh-group-health-watches (BEFORE_WATCH AFTER_WATCH | COMPARISON_ARCHIVE) ",
     "[--policy PATH | LIMITS | --recorded-policies] [--host USER@HOST:PORT | --require-passing-repeat] ",
-    "[--swap] [--host-query TEXT] [--host-evidence FILTER] ",
+    "[--swap] [--host-query TEXT] [--host-evidence FILTER] [--sort ORDER] ",
     "[--format json|markdown|archive] [--output-file PATH]\n",
     "Apply the same policy to both watches. LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N.\n",
     "--host exports both histories for one endpoint as JSON. ",
     "--host-query matches names and SSH addresses. Host evidence filters: all, any-breach, after-only, before-only, both-breached, no-breach, either-gap, after-gap, before-gap.\n",
+    "Host orders: ssh-address, host-name, after-breaches, after-gaps.\n",
     "--swap exchanges Before and After for the report, repeat gate, and any archive export.\n",
     "An archive restores its saved shared policy. Use --recorded-policies to compare the recorded verdicts. With --require-passing-repeat, ",
     "the full comparison determines the exit code. Exit 0 passes, exit 2 records a comparable breach, and exit 1 is inconclusive or an error."
@@ -177,6 +180,7 @@ struct GroupComparisonFlags<'a> {
     host: Option<&'a str>,
     host_query: Option<&'a str>,
     host_evidence: Option<HostEvidenceFilter>,
+    host_sort: Option<HostSort>,
     swap: bool,
     changes_only: bool,
     require_passing_repeat: bool,
@@ -191,6 +195,7 @@ fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupCo
     let mut host = None;
     let mut host_query = None;
     let mut host_evidence = None;
+    let mut host_sort = None;
     let mut swap = false;
     let mut changes_only = false;
     let mut require_passing_repeat = false;
@@ -209,6 +214,7 @@ fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupCo
             "--host" if verb == COMPARE_GROUP_WATCHES_VERB => &mut host,
             "--host-query" if verb == COMPARE_GROUP_WATCHES_VERB => &mut host_query,
             "--host-evidence" if verb == COMPARE_GROUP_WATCHES_VERB => &mut host_evidence,
+            "--sort" if verb == COMPARE_GROUP_WATCHES_VERB => &mut host_sort,
             "--swap" if verb == COMPARE_GROUP_WATCHES_VERB => {
                 ensure!(!swap, "specify {flag} only once");
                 swap = true;
@@ -259,6 +265,7 @@ fn group_comparison_flags<'a>(flags: &'a [String], verb: &str) -> Result<GroupCo
         host,
         host_query,
         host_evidence: host_evidence.map(str::parse).transpose()?,
+        host_sort: host_sort.map(str::parse).transpose()?,
         swap,
         changes_only,
         require_passing_repeat,
@@ -296,10 +303,12 @@ pub(super) fn compare_group_checks(args: &[String], stdout: &mut dyn Write) -> R
 pub(super) fn compare_group_watches(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
     let (Inputs { before, after }, flags) = inputs(args)?;
     let options = group_comparison_flags(flags, COMPARE_GROUP_WATCHES_VERB)?;
-    let filtered = options.host_query.is_some() || options.host_evidence.is_some();
+    let selected = options.host_query.is_some()
+        || options.host_evidence.is_some()
+        || options.host_sort.is_some();
     ensure!(
-        !filtered || (options.host.is_none() && !options.archive),
-        "--host-query and --host-evidence require comparison JSON or Markdown without --host"
+        !selected || (options.host.is_none() && !options.archive),
+        "--host-query, --host-evidence, and --sort require comparison JSON or Markdown without --host"
     );
     ensure!(
         options.host.is_none()
@@ -342,17 +351,20 @@ pub(super) fn compare_group_watches(args: &[String], stdout: &mut dyn Write) -> 
     );
     let query = options.host_query.unwrap_or_default();
     let evidence = options.host_evidence.unwrap_or_default();
-    let shown = filtered.then(|| {
-        comparison
-            .matching_host_indices(query, evidence)
-            .collect::<Vec<_>>()
-    });
+    let sort = options.host_sort.unwrap_or_default();
+    let shown = selected.then(|| comparison.selected_host_indices(query, evidence, sort));
     offline::write_report(stdout, options.output_file, |dest| {
         if let Some(shown) = shown.as_deref() {
+            let selection = HostSelection {
+                indices: shown,
+                query,
+                evidence,
+                sort,
+            };
             if options.markdown {
-                comparison.write_shown_hosts_markdown(dest, shown, query, evidence.label())
+                comparison.write_shown_hosts_markdown(dest, selection)
             } else {
-                comparison.write_shown_hosts_json(dest, shown, query, evidence)
+                comparison.write_shown_hosts_json(dest, selection)
             }
         } else if options.archive {
             comparison

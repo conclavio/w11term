@@ -28,7 +28,7 @@ mod peaks;
 pub use archive::ArchiveSide;
 pub(in crate::ssh::health) use archive::{ARCHIVE_KIND, ARCHIVE_MAX_BYTES};
 use archive::{Originals, Source};
-pub use filter::HostEvidenceFilter;
+pub use filter::{HostEvidenceFilter, HostSort};
 use gate::RecordedInputs;
 pub use gate::RepeatGate;
 pub use peaks::PeakLine;
@@ -66,11 +66,19 @@ struct JsonComparison<'a, Hosts> {
 struct JsonHostSelection<'a> {
     query: &'a str,
     evidence: &'static str,
+    sort: &'static str,
     shown_hosts: usize,
     total_hosts: usize,
     before_source: &'a str,
     after_source: &'a str,
     repeat_gate_scope: &'static str,
+}
+
+pub struct HostSelection<'a> {
+    pub indices: &'a [usize],
+    pub query: &'a str,
+    pub evidence: HostEvidenceFilter,
+    pub sort: HostSort,
 }
 
 impl Serialize for Comparison {
@@ -344,15 +352,14 @@ impl Comparison {
     pub fn write_shown_hosts_json(
         &self,
         output: impl Write,
-        shown: &[usize],
-        query: &str,
-        evidence: HostEvidenceFilter,
+        selection: HostSelection<'_>,
     ) -> io::Result<()> {
-        let hosts = self.selected_hosts(shown)?;
+        let hosts = self.selected_hosts(selection.indices)?;
         let [before_source, after_source] = self.source_labels();
         let selection = JsonHostSelection {
-            query: query.trim(),
-            evidence: evidence.as_str(),
+            query: selection.query.trim(),
+            evidence: selection.evidence.as_str(),
+            sort: selection.sort.as_str(),
             shown_hosts: hosts.len(),
             total_hosts: self.hosts.len(),
             before_source,
@@ -396,20 +403,20 @@ impl Comparison {
     pub fn write_shown_hosts_markdown(
         &self,
         mut output: impl Write,
-        shown: &[usize],
-        query: &str,
-        filter: &str,
+        selection: HostSelection<'_>,
     ) -> io::Result<()> {
-        let hosts = self.selected_hosts(shown)?;
+        let hosts = self.selected_hosts(selection.indices)?;
         writeln!(
             output,
             "# SSH group Health watch comparison · Shown hosts\n"
         )?;
-        let scope = format!("Shown hosts · {} of {}", shown.len(), self.hosts.len());
+        let scope = format!("Shown hosts · {} of {}", hosts.len(), self.hosts.len());
         writeln!(output, "- {}", markdown_literal(&scope))?;
-        let filter = format!("Host evidence · {}", safe_text(filter));
-        writeln!(output, "- {}", markdown_literal(&filter))?;
-        let query = query.trim();
+        let evidence = format!("Host evidence · {}", selection.evidence.label());
+        writeln!(output, "- {}", markdown_literal(&evidence))?;
+        let order = format!("Host order · {}", selection.sort.label());
+        writeln!(output, "- {}", markdown_literal(&order))?;
+        let query = selection.query.trim();
         if !query.is_empty() {
             let search = format!("Host search · {}", safe_text(query));
             writeln!(output, "- {}", markdown_literal(&search))?;
@@ -421,7 +428,7 @@ impl Comparison {
         writeln!(output, "- Repeat gate scope · Full comparison")?;
         self.write_markdown_summary(&mut output)?;
 
-        if shown.is_empty() {
+        if hosts.is_empty() {
             writeln!(output, "\nNo hosts match the selected filters.")?;
         }
         for host in hosts {

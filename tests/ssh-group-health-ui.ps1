@@ -1272,14 +1272,16 @@ try {
             (Find-Element "Policy result $dot Exceeded" $text)
     }
     Click 'Back to watch comparison'
-    Select-NativeComboItem $evidenceFilter 'Gaps in After' -Close
+    Select-NativeComboItem $evidenceFilter 'Gaps in Before' -Close
+    Select-NativeComboItem 'Sort watch comparison hosts' 'Most After gaps' -Close
     $hostSearch = Wait-Until 'the archived comparison host search is available' {
         Find-Element 'Find watch comparison hosts' ([System.Windows.Automation.ControlType]::Edit)
     }
-    $hostSearch.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Fleet East')
-    $null = Wait-Until 'the archive narrows the shortlist to the inconclusive East host' {
-        (Find-Element 'Showing 1 of 3 hosts' $text) -and
-            (Find-Element "Compare watch history for Fleet East $dot $($cliEast.endpoint)" $button)
+    $hostSearch.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Fleet')
+    $null = Wait-Until 'the archive shows the two hosts with gaps in Before' {
+        (Find-Element 'Showing 2 of 3 hosts' $text) -and
+            (Find-Element "Compare watch history for Fleet East $dot $($cliEast.endpoint)" $button) -and
+            (Find-Element "Compare watch history for Fleet West $dot $($cliWest.endpoint)" $button)
     }
     $shownMarkdown = Join-Path $State 'ssh-group-health-watch-shown-hosts.md'
     Invoke-NativeMenuAction 'Export watch comparison' "Export shown hosts as Markdown$ellipsis"
@@ -1288,18 +1290,20 @@ try {
     Wait-HealthSave 'Shown SSH group Health watch hosts Markdown' $shownMarkdown
     $shownText = [IO.File]::ReadAllText($shownMarkdown)
     $shownHeadings = @($shownText -split '\r?\n' | Where-Object { $_ -like '## *' })
-    if ($shownHeadings.Count -ne 1 -or $shownHeadings[0] -notlike "*Fleet East $dot $($cliEast.endpoint)*" -or
-        !$shownText.Contains("Shown hosts $dot 1 of 3") -or
-        !$shownText.Contains("Host evidence $dot Gaps in After") -or
-        !$shownText.Contains("Host search $dot Fleet East") -or
+    if ($shownHeadings.Count -ne 2 -or $shownHeadings[0] -notlike "*Fleet East $dot $($cliEast.endpoint)*" -or
+        $shownHeadings[1] -notlike "*Fleet West $dot $($cliWest.endpoint)*" -or
+        !$shownText.Contains("Shown hosts $dot 2 of 3") -or
+        !$shownText.Contains("Host evidence $dot Gaps in Before") -or
+        !$shownText.Contains("Host order $dot Most After gaps") -or
+        !$shownText.Contains("Host search $dot Fleet") -or
         !$shownText.Contains("Before source $dot ssh-group-health-watch.json") -or
         !$shownText.Contains("After source $dot full-roster-watch.json") -or
         !$shownText.Contains("Repeat gate scope $dot Full comparison")) {
         throw "The shown-host report lost the selected row or its scope and provenance:`n$shownText"
     }
     $cliShownMarkdown = Join-Path $State 'cli-watch-shown-hosts.md'
-    $null = & $Cli compare-ssh-group-health-watches $comparisonArchive --host-query 'Fleet East' `
-        --host-evidence after-gap --format markdown --output-file $cliShownMarkdown
+    $null = & $Cli compare-ssh-group-health-watches $comparisonArchive --host-query 'Fleet' `
+        --host-evidence before-gap --sort after-gaps --format markdown --output-file $cliShownMarkdown
     if ($LASTEXITCODE -ne 0 -or [IO.File]::ReadAllText($cliShownMarkdown) -cne $shownText) {
         throw 'The CLI and Windows shown-host exports differ for the same saved comparison and filters'
     }

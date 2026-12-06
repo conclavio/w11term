@@ -1249,6 +1249,7 @@ fn compares_watch_breaches_and_counts_unobserved_rounds_separately() {
         json!({
             "query": "EXTRA :22",
             "evidence": "after-gap",
+            "sort": "ssh-address",
             "shown_hosts": 1,
             "total_hosts": 3,
             "before_source": "before.json",
@@ -1256,6 +1257,16 @@ fn compares_watch_breaches_and_counts_unobserved_rounds_separately() {
             "repeat_gate_scope": "full_comparison"
         })
     );
+
+    let ordered = [additional, edge, find("ops@stable:22")];
+    for sort in ["host-name", "after-gaps"] {
+        let sorted = compare("after.json", &["--sort", sort]);
+        assert!(sorted.status.success(), "{sorted:?}");
+        let sorted: Value = serde_json::from_slice(&sorted.stdout).unwrap();
+        assert_eq!(sorted["hosts"], json!(ordered), "{sort}");
+        assert_eq!(sorted["host_selection"]["sort"], sort);
+        assert_eq!(sorted["repeat_gate"], result["repeat_gate"]);
+    }
 
     let empty = compare("after.json", &["--host-query", "nonexistent host"]);
     assert!(empty.status.success(), "{empty:?}");
@@ -1273,15 +1284,30 @@ fn compares_watch_breaches_and_counts_unobserved_rounds_separately() {
                 "--output-file",
                 "filtered.json",
             ][..],
-            "--host-query and --host-evidence require comparison JSON or Markdown",
+            "--host-query, --host-evidence, and --sort require comparison JSON or Markdown",
         ),
         (
             &["--host-query", "edge", "--host", "ops@edge:22"][..],
-            "--host-query and --host-evidence require comparison JSON or Markdown",
+            "--host-query, --host-evidence, and --sort require comparison JSON or Markdown",
         ),
         (
             &["--host-evidence", "passed"][..],
             "Unknown host evidence filter 'passed'",
+        ),
+        (
+            &["--sort", "unavailable"][..],
+            "Unknown watch host sort 'unavailable'",
+        ),
+        (
+            &[
+                "--sort",
+                "after-gaps",
+                "--format",
+                "archive",
+                "--output-file",
+                "filtered.json",
+            ][..],
+            "--host-query, --host-evidence, and --sort require comparison JSON or Markdown",
         ),
         (
             &["--host-query", "edge", "--host-query", "stable"][..],
@@ -1349,7 +1375,15 @@ fn compares_watch_breaches_and_counts_unobserved_rounds_separately() {
     let shown = [2, 0];
     let mut shortlist = Vec::new();
     report
-        .write_shown_hosts_markdown(&mut shortlist, &shown, "fleet\n## extra", "Gaps in After")
+        .write_shown_hosts_markdown(
+            &mut shortlist,
+            evidence::comparison::HostSelection {
+                indices: &shown,
+                query: "fleet\n## extra",
+                evidence: evidence::comparison::HostEvidenceFilter::AfterGap,
+                sort: evidence::comparison::HostSort::SshAddress,
+            },
+        )
         .unwrap();
     let shortlist = String::from_utf8(shortlist).unwrap();
     let headings: Vec<_> = shortlist
@@ -1368,7 +1402,15 @@ fn compares_watch_breaches_and_counts_unobserved_rounds_separately() {
 
     let mut empty = Vec::new();
     report
-        .write_shown_hosts_markdown(&mut empty, &[], " ", "No observed breach")
+        .write_shown_hosts_markdown(
+            &mut empty,
+            evidence::comparison::HostSelection {
+                indices: &[],
+                query: " ",
+                evidence: evidence::comparison::HostEvidenceFilter::NoBreach,
+                sort: evidence::comparison::HostSort::SshAddress,
+            },
+        )
         .unwrap();
     let empty = String::from_utf8(empty).unwrap();
     assert!(empty.contains("Shown hosts · 0 of 3"));
@@ -2106,6 +2148,29 @@ fn watch_repeat_gate_requires_a_later_complete_watch_with_the_same_inputs() {
 
     let ordinary = gate(&["before.json", "breach.json"]);
     assert!(ordinary.status.success(), "{ordinary:?}");
+    let ranked = gate(&[
+        "before.json",
+        "breach.json",
+        "--sort",
+        "after-breaches",
+        "--require-passing-repeat",
+    ]);
+    assert_eq!(ranked.status.code(), Some(2), "{ranked:?}");
+    let ranked: Value = serde_json::from_slice(&ranked.stdout).unwrap();
+    assert_eq!(ranked["hosts"][0]["endpoint"], "ops@west:22");
+    assert_eq!(ranked["hosts"][1]["endpoint"], "ops@east:22");
+    assert_eq!(ranked["host_selection"]["sort"], "after-breaches");
+    let swapped_ranked = gate(&[
+        "before.json",
+        "breach.json",
+        "--swap",
+        "--sort",
+        "after-breaches",
+    ]);
+    assert!(swapped_ranked.status.success(), "{swapped_ranked:?}");
+    let swapped_ranked: Value = serde_json::from_slice(&swapped_ranked.stdout).unwrap();
+    assert_eq!(swapped_ranked["hosts"][0]["endpoint"], "ops@east:22");
+    assert_eq!(swapped_ranked["hosts"][1]["endpoint"], "ops@west:22");
     let reversed_gate = gate(&[
         "before.json",
         "after.json",
