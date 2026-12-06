@@ -115,6 +115,7 @@ pub enum Action {
     WatchJournal(Arc<()>, watch::JournalRequest),
     WatchHostHistory(Arc<()>, watch::HistoryAction),
     WatchHostHistoryExport(Arc<()>),
+    WatchHistorySelectJournalPane(Arc<()>, watch_pair::JournalRequest),
     WatchHistoryJournals(Arc<()>, watch_pair::JournalRequest),
     WatchHistoryFindServices(Arc<()>, watch_pair::JournalRequest),
     WatchHistoryChooseService(Arc<()>, watch_pair::JournalRequest, String),
@@ -331,7 +332,7 @@ impl State {
                 ),
                 Loaded::WatchPair { source, pair } => {
                     if let Some((inspection, label, go_back)) =
-                        pair.inspection_view(!export_busy, app.triage_session(), ctx)
+                        pair.inspection_view(!export_busy, app, ctx)
                     {
                         body_key = label;
                         back = Some((label, go_back));
@@ -656,6 +657,10 @@ impl TerminalApp {
                         ctx,
                     );
                 }
+                return;
+            }
+            Action::WatchHistorySelectJournalPane(expected, request) => {
+                self.select_watch_journal_pane(&expected, request);
                 return;
             }
             Action::WatchHistoryJournals(expected, request) => {

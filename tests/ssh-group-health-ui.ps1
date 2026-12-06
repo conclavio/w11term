@@ -1432,12 +1432,27 @@ try {
     $compareJournals = 'Compare watch journals'
     $journalSource = 'Watch journal source'
     $journalSeverity = 'Watch journal severity'
+    $journalPane = 'Watch journal SSH pane'
+    $southJournalPane = "Fleet South $dot pane $($southSession.id)"
     if (Find-Element $compareJournals $button) {
         throw 'An unrelated active SSH pane can start a paired watch journal comparison'
     }
     $null = Control @('focus-pane', '--pane', "$($southSession.id)")
-    $null = Wait-Until 'the matching SSH pane offers a comparison of the paired rounds' {
+    $null = Wait-Until 'the matching active SSH pane remains the default' {
         Find-Element $compareJournals $button
+    }
+    $null = Control @('focus-pane', '--pane', "$witnessPane")
+    $null = Wait-Until 'the default follows focus until a source is explicitly chosen' {
+        !(Find-Element $compareJournals $button)
+    }
+    $queriesBeforePanePick = @(Get-Content -LiteralPath $journalTrace).Count
+    Select-NativeComboItem $journalPane $southJournalPane -Close
+    $null = Wait-Until 'the selected background SSH pane enables the paired journal comparison' {
+        (Find-Element $compareJournals $button) -and
+            (((Control @('list')).sessions | Where-Object active).id -eq $witnessPane)
+    }
+    if (@(Get-Content -LiteralPath $journalTrace).Count -ne $queriesBeforePanePick) {
+        throw 'Selecting a background pane started a journal query before Compare'
     }
     Select-NativeComboItem 'Compared watch history round' 'Round 2' -Close
     $null = Wait-Until 'an unpaired selection has no journal comparison action' {
@@ -1574,8 +1589,8 @@ try {
         $scopeAfter.source -cne "Systemd journal for $unitName") {
         throw "The service archive lost the exact service or warning cutoff: $($serviceReport.metadata | ConvertTo-Json -Compress -Depth 5)"
     }
-    if (((Control @('list')).sessions | Where-Object active).id -ne $southSession.id) {
-        throw 'Comparing the watch journals changed the active pane'
+    if (((Control @('list')).sessions | Where-Object active).id -ne $witnessPane) {
+        throw 'Finding services and comparing journals on a background pane moved focus'
     }
     $requests = @(Get-Content -LiteralPath $journalTrace)
     if ($requests.Count -ne $pairedWindows.Length) {
@@ -1597,13 +1612,15 @@ try {
         $source = Find-Element $journalSource ([System.Windows.Automation.ControlType]::ComboBox)
         $severity = Find-Element $journalSeverity ([System.Windows.Automation.ControlType]::ComboBox)
         $windowPicker = Find-Element $pairedWindowPicker ([System.Windows.Automation.ControlType]::ComboBox)
+        $panePicker = Find-Element $journalPane ([System.Windows.Automation.ControlType]::ComboBox)
         $unit = Find-Element 'Watch journal service unit' $edit
         $selection = [System.Windows.Automation.SelectionPattern]::Pattern
         $value = [System.Windows.Automation.ValuePattern]::Pattern
-        $source -and $severity -and $windowPicker -and $unit -and
+        $source -and $severity -and $windowPicker -and $panePicker -and $unit -and
             $source.GetCurrentPattern($selection).Current.GetSelection()[0].Current.Name -ceq 'Service journal' -and
             $severity.GetCurrentPattern($selection).Current.GetSelection()[0].Current.Name -ceq 'Warnings and above' -and
             $windowPicker.GetCurrentPattern($selection).Current.GetSelection()[0].Current.Name -ceq '30 seconds' -and
+            $panePicker.GetCurrentPattern($selection).Current.GetSelection()[0].Current.Name -ceq $southJournalPane -and
             $unit.GetCurrentPattern($value).Current.Value -ceq $unitName
     }
     Click 'Back to watch comparison'

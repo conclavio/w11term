@@ -49,6 +49,7 @@ pub struct Pair {
     selected: usize,
     journal: JournalDraft,
     journal_window: JournalWindow,
+    journal_pane: Option<Connection>,
     pub(super) journal_services: Discovery<journal::Request>,
 }
 
@@ -75,6 +76,7 @@ impl Pair {
             selected: 0,
             journal: JournalDraft::default(),
             journal_window: JournalWindow::default(),
+            journal_pane: None,
             journal_services: Discovery::default(),
         };
         pair.metric = Metric::initial_pair(pair.series());
@@ -176,7 +178,7 @@ impl Pair {
         &self,
         visit: &Arc<()>,
         export_idle: bool,
-        session: Option<&Session>,
+        app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let metric = visit.clone();
@@ -277,7 +279,7 @@ impl Pair {
                     View::empty()
                 },
             )),
-            journal::actions(self, visit, session, export_idle, ctx),
+            journal::actions(self, visit, app, export_idle, ctx),
             Grid::new()
                 .columns([GridLength::Star(1.0), GridLength::Star(1.0)])
                 .rows([GridLength::Auto, GridLength::Auto, GridLength::Auto])

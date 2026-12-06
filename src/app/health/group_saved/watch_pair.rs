@@ -145,11 +145,11 @@ impl WatchPair {
     pub(super) fn inspection_view(
         &self,
         export_idle: bool,
-        session: Option<&Session>,
+        app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<(View, &'static str, Callback<()>)> {
         self.inspection
-            .view(self.active_comparison(), export_idle, session, ctx)
+            .view(self.active_comparison(), export_idle, app, ctx)
     }
 
     pub(super) fn actions(
