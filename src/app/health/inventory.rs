@@ -4,20 +4,22 @@ use w11term::ssh::health::{
     COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, CONTAINER_LOG_LINES, ComposeLogFailure,
     ComposeLogSource, Container, ContainerDetails, ContainerEvent, ContainerEventsWindow,
     ContainerHealthCheck, ContainerHealthChecks, ContainerId, ContainerProcess, ContainerProcesses,
-    ContainerRestartChange, ContainerRestartPolicy, ContainerUsage, DockerNetworkDetails,
-    DockerNetworkId, DockerVolumeDetails, DockerVolumeName, DockerVolumeTarget, HostJournal,
-    InvocationId, JOURNAL_LINES, Journal, JournalBoot, JournalBootId, JournalFilter,
-    JournalServices, JournalSeverity, LogFollow, LogFollowState, LogRange, ProcessDetails, Service,
-    ServiceDependency, ServiceDetails, ServiceEnablement, ServiceMainProcess, ServiceRunList,
-    ServiceUnit, SystemdTimer, SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget,
-    TimerUnit,
+    ContainerRestartChange, ContainerRestartPolicy, ContainerUsage, DockerImageConsumers,
+    DockerImageDetails, DockerImageId, DockerNetworkDetails, DockerNetworkId, DockerVolumeDetails,
+    DockerVolumeName, DockerVolumeTarget, HostJournal, InvocationId, JOURNAL_LINES, Journal,
+    JournalBoot, JournalBootId, JournalFilter, JournalServices, JournalSeverity, LogFollow,
+    LogFollowState, LogRange, ProcessDetails, Service, ServiceDependency, ServiceDetails,
+    ServiceEnablement, ServiceMainProcess, ServiceRunList, ServiceUnit, SystemdTimer,
+    SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget, TimerUnit,
 };
 
 mod boots;
 mod compose_projects;
+mod container_consumers;
 mod container_details;
 mod container_events;
 mod container_health;
+mod container_image;
 mod container_network;
 mod container_processes;
 mod container_restart;
@@ -301,7 +303,9 @@ pub enum Action {
     OpenContainerNetwork(Arc<()>, DockerNetworkId),
     ContainerNetwork(Arc<()>, container_network::Edit),
     OpenContainerVolume(Arc<()>, DockerVolumeName),
-    ContainerVolume(Arc<()>, container_volume::Edit),
+    OpenContainerImage(Arc<()>, DockerImageId),
+    OpenImageConsumers(Arc<()>),
+    ContainerConsumers(Arc<()>, container_consumers::Edit),
     OpenContainerRestartPolicy(Arc<()>),
     EditContainerRestartPolicy(Arc<()>, container_restart::Edit),
     ServiceListing(Arc<()>, bool),
@@ -349,6 +353,8 @@ pub enum Data {
     ContainerProcesses(Box<ContainerProcesses>),
     ContainerNetwork(Box<DockerNetworkDetails>),
     ContainerVolume(Box<DockerVolumeDetails>),
+    ContainerImage(Box<DockerImageDetails>),
+    ImageConsumers(Box<DockerImageConsumers>),
 }
 
 pub struct Row {
@@ -405,6 +411,8 @@ enum Request {
     ContainerProcesses(ContainerId),
     ContainerNetwork(DockerNetworkId),
     ContainerVolume(DockerVolumeTarget),
+    ContainerImage(DockerImageId),
+    ImageConsumers(DockerImageId),
 }
 
 impl Request {
@@ -472,6 +480,12 @@ impl Request {
             Self::ContainerVolume(volume) => target
                 .docker_volume_blocking(volume, canceled)
                 .map(|snapshot| Data::ContainerVolume(Box::new(snapshot))),
+            Self::ContainerImage(id) => target
+                .docker_image_blocking(id, canceled)
+                .map(|snapshot| Data::ContainerImage(Box::new(snapshot))),
+            Self::ImageConsumers(id) => target
+                .docker_image_consumers_blocking(id, canceled)
+                .map(|snapshot| Data::ImageConsumers(Box::new(snapshot))),
         }
     }
 }
@@ -1103,24 +1117,12 @@ impl Browser {
         }
     }
 
-    fn container_volume(&mut self, visit: &Arc<()>, edit: container_volume::Edit) {
+    fn container_consumers(&mut self, visit: &Arc<()>, edit: container_consumers::Edit) {
         let can_open = !self.pending() && self.inspection_path.len() < MAX_INSPECTION_DEPTH;
-        let Some(panel) = self
-            .inspection
-            .as_mut()
-            .and_then(|inspection| inspection.container_volume(visit))
-        else {
-            return;
-        };
-        match edit {
-            container_volume::Edit::Filter(query) => panel.set_filter(query),
-            container_volume::Edit::Page(page) => panel.set_page(page),
-            container_volume::Edit::Inspect(id) if can_open => {
-                if let Some(name) = panel.peer_name(&id) {
-                    self.inspect_peer(id, name);
-                }
-            }
-            container_volume::Edit::Inspect(_) => {}
+        if let Some(inspection) = &mut self.inspection
+            && let Some((id, name)) = inspection.edit_container_consumers(visit, edit, can_open)
+        {
+            self.inspect_peer(id, name);
         }
     }
 
@@ -1265,6 +1267,8 @@ impl Browser {
                 } else {
                     "Back to container details".into()
                 }
+            } else if inspection.showing_image_consumers() {
+                "Back to image details".into()
             } else if inspection.showing_container_diagnostics() {
                 "Back to container details".into()
             } else if self.action_review.is_some() || !inspection.showing_details() {
@@ -1487,6 +1491,8 @@ impl Browser {
                 | Request::ContainerProcesses(_)
                 | Request::ContainerNetwork(_)
                 | Request::ContainerVolume(_)
+                | Request::ContainerImage(_)
+                | Request::ImageConsumers(_)
                 | Request::MainProcess(_)
                 | Request::ServiceRuns(_)
                 | Request::PeerServiceRuns(..)
@@ -2022,7 +2028,7 @@ impl TerminalApp {
             Action::Back if let Some(inspection) = &mut browser.inspection => {
                 if inspection.showing_details() {
                     browser.inspection = browser.inspection_path.pop();
-                } else {
+                } else if !inspection.close_image_consumers() {
                     inspection.back_to_details();
                 }
                 browser.pending = None;
@@ -2085,7 +2091,23 @@ impl TerminalApp {
                     inspection.open_container_volume(&visit, name);
                 }
             }
-            Action::ContainerVolume(visit, edit) => browser.container_volume(&visit, edit),
+            Action::ContainerConsumers(visit, edit) => {
+                browser.container_consumers(&visit, edit);
+            }
+            Action::OpenContainerImage(visit, id)
+                if !browser.pending() && browser.action_review.is_none() =>
+            {
+                if let Some(inspection) = &mut browser.inspection {
+                    inspection.open_container_image(&visit, id);
+                }
+            }
+            Action::OpenImageConsumers(visit)
+                if !browser.pending() && browser.action_review.is_none() =>
+            {
+                if let Some(inspection) = &mut browser.inspection {
+                    inspection.open_image_consumers(&visit);
+                }
+            }
             Action::EditContainerRestartPolicy(visit, edit)
                 if !browser.pending() && browser.action_review.is_none() =>
             {
@@ -2459,6 +2481,8 @@ impl TerminalApp {
                         | Data::ContainerProcesses(_)
                         | Data::ContainerNetwork(_)
                         | Data::ContainerVolume(_)
+                        | Data::ContainerImage(_)
+                        | Data::ImageConsumers(_)
                         | Data::MainProcess(_)
                         | Data::ServiceRuns(_)
                         | Data::ServiceDependencies(_),

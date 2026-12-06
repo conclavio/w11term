@@ -456,6 +456,44 @@ try {
     }
     Click-Docker 'Back to container details'
     $inspectMode = Join-Path $fixture 'docker-inspect-mode'
+    $imageTrace = Join-Path $fixture 'docker-image-trace'
+    if (Read-LiveLogTrace $imageTrace) { throw 'Ordinary Docker details read the image' }
+    Click-Docker 'Inspect image'
+    $null = Wait-Until 'image inspection starts an independent tools channel' {
+        (Find-Element "Reading Docker image$([char]0x2026)") -and (Read-LiveLogTrace $imageTrace)
+    }
+    Assert-LiveShell 'shell-during-docker-image/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-image-release'), '')
+    $null = Wait-Until 'the pinned image shows local tags, digest, platform and filesystem layers' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -like "*Requested reference${dot}nginx:latest*Platform${dot}linux/amd64*Created${dot}$created*Filesystem layers${dot}1*") -and
+            ($labels -contains 'nginx:current') -and ($labels -contains 'nginx@sha256:registry-digest') -and
+            (Find-Element 'Filesystem layer IDs')
+    }
+    Click-Docker 'Containers using this image'
+    $null = Wait-Until 'only containers using the exact image are listed' {
+        (Find-Element '2 of 2 containers using this image') -and
+            (Find-Element 'Inspect container web-shadow' $button) -and
+            !(Find-Element 'Inspect container descendant' $button)
+    }
+    $imageFilter = Wait-Until 'the image container filter is available' { Find-Element 'Filter Docker image containers' }
+    $imageFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('exited shadow')
+    $null = Wait-Until 'the image container filter matches a stopped container' {
+        (Find-Element '1 of 2 containers using this image') -and (Find-Element 'Inspect container web-shadow' $button)
+    }
+    Click-Docker 'Inspect container web-shadow'
+    $null = Wait-Until 'the image consumer opens by exact ID' { Find-Element 'canonical-peer' }
+    Click-Docker 'Back to image containers'
+    $null = Wait-Until 'returning to the image containers keeps the filter' { Find-Element '1 of 2 containers using this image' }
+    Click-Docker 'Back to image details'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-image-mode'), 'replaced')
+    Click-Docker 'Refresh Docker image'
+    $null = Wait-Until 'an incorrect image ID leaves the previous provenance visible' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -like "Previous result${dot}*selected image ID") -and ($labels -contains 'nginx:current') -and
+            !($labels -contains 'other:latest')
+    }
+    Click-Docker 'Back to container details'
     [IO.File]::WriteAllText($inspectMode, 'replaced')
     Click-Docker 'Refresh container details'
     $null = Wait-Until 'a different returned Docker ID keeps the last successful inspection' {

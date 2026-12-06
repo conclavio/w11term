@@ -7,6 +7,7 @@ use tokio::sync::oneshot;
 mod compose_logs;
 mod events;
 mod health;
+mod image;
 mod inspect;
 mod network;
 mod processes;
@@ -19,6 +20,7 @@ pub use compose_logs::{
 };
 pub use events::{ContainerEvent, ContainerEventsWindow};
 pub use health::{ContainerHealthCheck, ContainerHealthChecks};
+pub use image::{DockerImageConsumers, DockerImageDetails, DockerImageId};
 pub use inspect::ContainerDetails;
 pub use network::{DockerNetworkDetails, DockerNetworkId, Endpoint as DockerNetworkEndpoint};
 pub use processes::{ContainerProcess, ContainerProcesses};
