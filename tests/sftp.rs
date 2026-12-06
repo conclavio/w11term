@@ -1554,8 +1554,8 @@ impl server::Handler for Peer {
             )) {
                 Some(("docker-image-candidates", id.clone()))
             } else if let Some((projection, ids)) = command.split_once(" -- ")
-                && projection.starts_with("LC_ALL=C docker container inspect --format ")
-                && projection.contains(r#"{{json (index . "Image")}}"#)
+                && projection
+                    == r#"LC_ALL=C docker container inspect --format '{"id":{{json .Id}},"image":{{json (index . "Image")}}}'"#
             {
                 Some(("docker-image-identities", ids.to_owned()))
             } else {
