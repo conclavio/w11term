@@ -161,9 +161,26 @@ impl Picker {
             .collect()
     }
 
-    pub fn fields(&self, pending: bool, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
+    pub fn configuration_location<'a>(
+        &self,
+        visit: &Arc<()>,
+        path: &'a str,
+    ) -> Option<(&'a str, &'a str)> {
+        let details = self.details.as_ref()?;
+        if !Arc::ptr_eq(visit, &details.visit) {
+            return None;
+        }
+        details.configuration_location(path)
+    }
+
+    pub fn fields(
+        &self,
+        pending: bool,
+        files_allowed: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Vec<KeyedView> {
         if let Some(details) = &self.details {
-            return details.fields(pending, ctx);
+            return details.fields(pending, files_allowed, ctx);
         }
         let mut body = Vec::new();
         let loading = self.requested || pending;

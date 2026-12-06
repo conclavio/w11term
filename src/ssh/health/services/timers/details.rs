@@ -28,6 +28,17 @@ pub struct SystemdTimerDetails {
     pub drop_in_paths: Option<Vec<String>>,
 }
 
+impl SystemdTimerDetails {
+    pub fn configuration_location<'a>(&self, path: &'a str) -> Option<(&'a str, &'a str)> {
+        super::super::configuration_file_location(
+            path,
+            self.load.as_deref(),
+            self.unit_file.as_deref(),
+            self.drop_in_paths.as_deref(),
+        )
+    }
+}
+
 impl Target {
     pub fn systemd_timer_details_blocking(
         self,
@@ -204,5 +215,33 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn resolves_only_configuration_paths_reported_for_the_timer() -> Result<()> {
+        let input = format!("{INPUT}FragmentPath=/etc/systemd/system/cache.timer\n");
+        let mut details = parse("cache.timer", input.as_bytes())?;
+        assert_eq!(
+            details.configuration_location("/etc/systemd/system/cache.timer"),
+            Some(("/etc/systemd/system", "cache.timer")),
+        );
+        assert_eq!(
+            details.configuration_location("/etc/systemd/system/cache.timer.d/10 schedule.conf"),
+            Some(("/etc/systemd/system/cache.timer.d", "10 schedule.conf")),
+        );
+        assert_eq!(
+            details.configuration_location("/etc/systemd/system/cache.service"),
+            None
+        );
+        assert_eq!(
+            details.configuration_location("/etc/systemd/system/../system/cache.timer"),
+            None
+        );
+        details.load = Some("masked".into());
+        assert_eq!(
+            details.configuration_location("/etc/systemd/system/cache.timer"),
+            None
+        );
+        Ok(())
     }
 }

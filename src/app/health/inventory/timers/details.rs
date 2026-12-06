@@ -19,7 +19,19 @@ impl Inspector {
         }
     }
 
-    pub(super) fn fields(&self, pending: bool, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
+    pub(super) fn configuration_location<'a>(&self, path: &'a str) -> Option<(&'a str, &'a str)> {
+        if self.requested || self.error.is_some() {
+            return None;
+        }
+        self.reading.as_ref()?.configuration_location(path)
+    }
+
+    pub(super) fn fields(
+        &self,
+        pending: bool,
+        files_allowed: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Vec<KeyedView> {
         let description = self
             .reading
             .as_ref()
@@ -113,6 +125,14 @@ impl Inspector {
             "Configuration",
             files,
             "No configuration files reported",
+        ));
+        body.extend(inspection::configuration_actions(
+            &self.visit,
+            reading.unit_file.as_deref(),
+            reading.drop_in_paths.as_deref(),
+            !loading && files_allowed,
+            |path| self.configuration_location(path).is_some(),
+            ctx,
         ));
         body
     }

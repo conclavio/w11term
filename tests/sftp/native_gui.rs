@@ -7773,6 +7773,24 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
         "[Service]\nNice=9\n# Exact selected drop-in\n",
     )
     .unwrap();
+    let timer_units = root.join("etc/systemd/system");
+    let timer_drop_ins = timer_units.join("cache-refresh.timer.d");
+    fs::create_dir_all(&timer_drop_ins).unwrap();
+    fs::write(
+        timer_units.join("cache-refresh.timer"),
+        "[Unit]\nDescription=Exact inspected timer file\n[Timer]\nOnBootSec=5min\n",
+    )
+    .unwrap();
+    fs::write(
+        timer_drop_ins.join("10 schedule.conf"),
+        "[Timer]\nRandomizedDelaySec=3min\n",
+    )
+    .unwrap();
+    fs::write(
+        timer_drop_ins.join("90-operator's schedule.conf"),
+        "[Timer]\nRandomizedDelaySec=7min\n# Exact selected timer drop-in\n",
+    )
+    .unwrap();
     fs::write(root.join("services-mode"), "hold").unwrap();
     fs::write(root.join("service-details-mode"), "ok").unwrap();
     fs::write(root.join("service-main-process-mode"), "changed").unwrap();
@@ -7824,7 +7842,8 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
                 "AccuracyUSec=1min\nRandomizedDelayUSec=5min\nPersistent=yes\nWakeSystem=no\n",
                 "OnClockChange=no\nOnTimezoneChange=yes\n",
                 "FragmentPath=/etc/systemd/system/cache-refresh.timer\n",
-                "DropInPaths='/etc/systemd/system/cache-refresh.timer.d/10 schedule.conf'\n",
+                "DropInPaths='/etc/systemd/system/cache-refresh.timer.d/10 schedule.conf' ",
+                "\"/etc/systemd/system/cache-refresh.timer.d/90-operator's schedule.conf\"\n",
             )
         ),
     )
@@ -8097,8 +8116,8 @@ async fn native_ssh_systemd_services_read_the_selected_journal_without_a_pty() {
     for (kind, expected) in [
         ("dependencies ", 1),
         ("related-details ", 2),
-        ("timers ", 2),
-        ("timer-details ", 2),
+        ("timers ", 4),
+        ("timer-details ", 4),
         ("timer-journal ", 1),
     ] {
         assert_eq!(

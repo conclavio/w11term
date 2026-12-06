@@ -143,7 +143,7 @@ try {
     Click-Service 'Refresh timer details'
     $null = Wait-Until 'the inspector retains its timer details after refresh denial' {
         (Find-Element "Previous result${dot}The server rejected the SSH exec request for SSH systemd timer details") -and
-            (Get-ServiceDetails 'schedule' 'timer')
+            (Get-ServiceDetails 'schedule' 'timer') -and !(Find-Element 'Open unit file in Files' $button)
     }
     Click-Service 'Journal for timer service cache.service'
     $null = Wait-Until 'timer opens its service journal' { Has-JournalText 'timer service fixture' }
@@ -514,6 +514,41 @@ try {
             !(Find-Element 'Back to service details' $button)
     }
     Assert-LiveShell 'shell-after-service-process-directory/'
+    Click-Service 'Close files'
+    $null = Wait-Until 'close the service process folder' { !(Find-Element 'Close files' $button) }
+    [IO.File]::WriteAllText((Join-Path $fixture 'systemd-timers-mode'), 'ok')
+    [IO.File]::WriteAllText((Join-Path $fixture 'systemd-timer-details-mode'), 'ok')
+    function Open-CacheTimerInspection {
+        Invoke-Button (Get-NativeMenuAction 'Tab menu' 'SSH Health')
+        Click-Service 'Systemd services'
+        Click-Service 'Timers'
+        Click-Service 'Inspect timer cache-refresh.timer'
+    }
+    Open-CacheTimerInspection
+    Click-Service 'Open unit file in Files'
+    $null = Wait-Until 'the timer unit opens in the original SSH pane as a read-only preview' {
+        $field = Find-Element 'File contents'
+        if (!$field -or $field.Current.AutomationId -ne 'sftp-preview-text') { return }
+        $text = $field.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+        $text.Contains('Description=Exact inspected timer file') -and $text.Contains('OnBootSec=5min')
+    }
+    Assert-LiveShell 'shell-after-timer-file-preview/'
+    Click-Service 'Close preview'
+    $null = Wait-Until 'closing the timer preview leaves the containing folder visible' {
+        (Find-Element 'cache-refresh.timer') -and (Find-Element '/etc/systemd/system')
+    }
+    Click-Service 'Close files'
+    $null = Wait-Until 'close the timer configuration folder' { !(Find-Element 'Close files' $button) }
+    Open-CacheTimerInspection
+    $timerOverride = "/etc/systemd/system/cache-refresh.timer.d/90-operator's schedule.conf"
+    Invoke-Button (Get-NativeMenuAction 'Drop-ins' $timerOverride)
+    $null = Wait-Until 'the chosen timer drop-in opens with its exact contents' {
+        $field = Find-Element 'File contents'
+        if (!$field -or $field.Current.AutomationId -ne 'sftp-preview-text') { return }
+        $text = $field.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+        $text.Contains('# Exact selected timer drop-in') -and $text.Contains('RandomizedDelaySec=7min')
+    }
+    Assert-LiveShell 'shell-after-timer-drop-in-preview/'
 } catch {
     $labels = (Get-NativeTextLabels) -join ' | '
     $preview = Find-Element 'File contents'

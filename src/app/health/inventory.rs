@@ -956,7 +956,7 @@ impl Browser {
             return body;
         }
         if let Some(timers) = &self.timers {
-            body.extend(timers.fields(self.pending(), ctx));
+            body.extend(timers.fields(self.pending(), files_allowed, ctx));
             return body;
         }
         if let Some((pid, _)) = self.process {
@@ -1886,9 +1886,14 @@ impl TerminalApp {
             .inventory
             .as_ref()
             .filter(|browser| !browser.pending())
-            .and_then(|browser| browser.inspection.as_ref())
-            .filter(|inspection| Arc::ptr_eq(&inspection.visit, visit))
-            .and_then(|inspection| inspection.configuration_location(path));
+            .and_then(|browser| {
+                browser
+                    .inspection
+                    .as_ref()
+                    .filter(|inspection| Arc::ptr_eq(&inspection.visit, visit))
+                    .and_then(|inspection| inspection.configuration_location(path))
+                    .or_else(|| browser.timers.as_ref()?.configuration_location(visit, path))
+            });
         if let Some((directory, name)) = location {
             let action = FileAction::RevealText(
                 source.pane,
