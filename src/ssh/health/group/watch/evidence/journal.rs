@@ -26,18 +26,22 @@ enum JournalEvidenceKind {
 }
 
 fn read_journal_evidence(path: &Path) -> Result<(JournalEvidenceKind, Vec<u8>)> {
-    #[derive(serde::Deserialize)]
-    struct Marker {
-        kind: String,
-    }
-
     let data = read_bounded(
         path,
         comparison::ARCHIVE_MAX_BYTES,
         "Saved watch evidence is too large",
     )?;
+    Ok((journal_evidence_kind(&data)?, data))
+}
+
+fn journal_evidence_kind(data: &[u8]) -> Result<JournalEvidenceKind> {
+    #[derive(serde::Deserialize)]
+    struct Marker {
+        kind: String,
+    }
+
     let marker: Marker =
-        serde_json::from_slice(&data).context("Reading the selected watch evidence")?;
+        serde_json::from_slice(data).context("Reading the selected watch evidence")?;
     let kind = match marker.kind.as_str() {
         KIND => {
             ensure!(data.len() as u64 <= MAX_BYTES, "{TOO_LARGE}");
@@ -46,7 +50,7 @@ fn read_journal_evidence(path: &Path) -> Result<(JournalEvidenceKind, Vec<u8>)> 
         comparison::ARCHIVE_KIND => JournalEvidenceKind::Comparison,
         _ => anyhow::bail!("Choose a saved SSH Health watch or watch comparison archive"),
     };
-    Ok((kind, data))
+    Ok(kind)
 }
 
 /// Saved watch evidence loaded once for verifying one or more journal headers.
@@ -56,11 +60,20 @@ pub struct JournalSourceEvidence {
 
 impl JournalSourceEvidence {
     pub fn load(path: &Path) -> Result<Self> {
-        let (kind, data) = read_journal_evidence(path)?;
+        let data = read_bounded(
+            path,
+            comparison::ARCHIVE_MAX_BYTES,
+            "Saved watch evidence is too large",
+        )?;
+        Self::parse(&data)
+    }
+
+    pub(in crate::ssh::health) fn parse(data: &[u8]) -> Result<Self> {
+        let kind = journal_evidence_kind(data)?;
         let watches = match kind {
-            JournalEvidenceKind::Watch => vec![Evidence::parse(&data)?],
+            JournalEvidenceKind::Watch => vec![Evidence::parse(data)?],
             JournalEvidenceKind::Comparison => {
-                comparison::Comparison::read_journal_source_evidence(&data)?.into()
+                comparison::Comparison::read_journal_source_evidence(data)?.into()
             }
         };
         Ok(Self { watches })
@@ -180,14 +193,35 @@ impl WatchDocument {
         provenance: &WatchRound,
         endpoint: &str,
     ) -> Result<JournalSource> {
+        Self::open_journal_source_labeled(path, provenance, endpoint, None)
+    }
+
+    pub fn open_attached_journal_source(
+        path: &Path,
+        provenance: &WatchRound,
+        endpoint: &str,
+    ) -> Result<JournalSource> {
+        Self::open_journal_source_labeled(path, provenance, endpoint, Some(&provenance.watch_name))
+    }
+
+    fn open_journal_source_labeled(
+        path: &Path,
+        provenance: &WatchRound,
+        endpoint: &str,
+        label: Option<&str>,
+    ) -> Result<JournalSource> {
         let (kind, data) = read_journal_evidence(path)?;
         let (document, from_comparison) = match kind {
             JournalEvidenceKind::Watch => {
-                let label = path
-                    .file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy()
-                    .into_owned();
+                let label = label.map_or_else(
+                    || {
+                        path.file_name()
+                            .unwrap_or(path.as_os_str())
+                            .to_string_lossy()
+                            .into_owned()
+                    },
+                    str::to_owned,
+                );
                 (Self::from_data(label, data)?, false)
             }
             JournalEvidenceKind::Comparison => (

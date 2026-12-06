@@ -256,6 +256,7 @@ pub struct Comparison {
 
 struct TemporarySnapshots {
     archive: Option<PathBuf>,
+    watches: Option<[PathBuf; 2]>,
     _directory: TempDir,
 }
 
@@ -300,6 +301,7 @@ impl Comparison {
             files,
             directory,
             grouping,
+            watches,
         } = archive::extract(file, cancel)?;
         let mut model = Self::compare(files, grouping, cancel, SORT_GROUPS)?;
         for (capture, name) in model.captures.iter_mut().zip(names) {
@@ -309,6 +311,7 @@ impl Comparison {
         }
         model.temporary = Some(Arc::new(TemporarySnapshots {
             archive: Some(path),
+            watches,
             _directory: directory,
         }));
         Ok(model)
@@ -330,15 +333,28 @@ impl Comparison {
         self.temporary.as_ref()?.archive.as_deref()
     }
 
+    pub fn source_watch_file(&self, index: usize) -> Option<&Path> {
+        self.temporary
+            .as_ref()?
+            .watches
+            .as_ref()?
+            .get(index)
+            .map(PathBuf::as_path)
+    }
+
     pub fn write_archive(&self, output: &mut impl Write, order: [usize; 2]) -> Result<()> {
         let [before, after] = order.map(|side| &self.captures[side]);
-        archive::write(
+        let [before_watch, after_watch] = order.map(|side| self.source_watch_file(side));
+        archive::write_with_watches(
             output,
             [
                 (before.name(), reopen_snapshot_source(&before.file)?),
                 (after.name(), reopen_snapshot_source(&after.file)?),
             ],
             self.grouping.as_deref(),
+            before_watch
+                .zip(after_watch)
+                .map(|(before, after)| [before, after]),
         )
     }
 

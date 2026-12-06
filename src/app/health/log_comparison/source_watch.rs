@@ -5,6 +5,7 @@ pub(super) fn button(
     side: &str,
     index: usize,
     visit: &Arc<()>,
+    attached: bool,
     enabled: bool,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
@@ -17,7 +18,11 @@ pub(super) fn button(
         .on_click(
             ctx.callback(move |_| message(Action::OpenSourceWatch(Arc::clone(&visit), index))),
         )
-        .content("Open source watch…")
+        .content(if attached {
+            "Open attached source watch"
+        } else {
+            "Open source watch…"
+        })
 }
 
 impl TerminalApp {
@@ -50,6 +55,7 @@ impl TerminalApp {
             return;
         };
         let endpoint = capture.header.endpoint.clone();
+        let model = Arc::clone(&browser.model);
         let pending = Pending::new();
         let ticket = Arc::clone(&pending.ticket);
         let expected = Arc::clone(visit);
@@ -67,6 +73,17 @@ impl TerminalApp {
                     if scope.is_cancelled() || cancel.is_cancelled() {
                         return Ok(None);
                     }
+                    if let Some((archive, evidence)) =
+                        model.archive_path().zip(model.source_watch_file(index))
+                    {
+                        return group_saved::JournalWatch::open(
+                            archive.to_owned(),
+                            Some(evidence),
+                            &provenance,
+                            &endpoint,
+                        )
+                        .map(Some);
+                    }
                     let Some(selection) =
                         file_picker::pick(owner, file_picker::Purpose::OpenWatchJournalSource)?
                     else {
@@ -75,7 +92,7 @@ impl TerminalApp {
                     if scope.is_cancelled() || cancel.is_cancelled() {
                         return Ok(None);
                     }
-                    group_saved::JournalWatch::open(selection.path, &provenance, &endpoint)
+                    group_saved::JournalWatch::open(selection.path, None, &provenance, &endpoint)
                         .map(Some)
                 })()
                 .map_err(|error| format!("{error:#}"));

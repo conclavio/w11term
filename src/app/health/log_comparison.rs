@@ -476,7 +476,14 @@ impl Browser {
         let card = |side, index: usize| {
             let capture = &self.model.captures[index];
             let action = if source_watch_available && capture.header.watch_round.is_some() {
-                source_watch::button(side, index, &self.visit, idle && export_idle, ctx)
+                source_watch::button(
+                    side,
+                    index,
+                    &self.visit,
+                    self.model.source_watch_file(index).is_some(),
+                    idle && export_idle,
+                    ctx,
+                )
             } else {
                 View::empty()
             };

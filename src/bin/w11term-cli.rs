@@ -525,6 +525,7 @@ async fn main() -> ExitCode {
         println!("{}", logs::CHECK_HELP);
         println!("{}", logs::UNPACK_HELP);
         println!("{}", logs::watch_verification::HELP);
+        println!("{}", logs::watch_verification::PACK_HELP);
         println!("{}", logs::bookmarks::LIST_HELP);
         println!("{}", logs::bookmarks::EXPORT_HELP);
         println!("{}", logs::bookmarks::IMPORT_HELP);

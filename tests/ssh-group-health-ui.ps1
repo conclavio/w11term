@@ -1949,6 +1949,45 @@ try {
         $mismatch.after.error -notlike '*source watch SHA-256*') {
         throw 'Verification did not distinguish the matching and mismatched sources'
     }
+    $sharedEvidence = Join-Path $State 'shared-watch-evidence.w11log'
+    $packed = & $Cli pack-ssh-watch-journals $sameGui --watch $singleWatch --output-file $sharedEvidence |
+        ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $packed.result.path -ne $sharedEvidence) {
+        throw 'Could not attach one source watch for both journal captures'
+    }
+    $sharedDestination = Join-Path $State 'unpacked-shared-watch-evidence'
+    $sharedFiles = & $Cli unpack-ssh-logs $sharedEvidence --output-dir $sharedDestination | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$sharedFiles.ok -or
+        $sharedFiles.result.before.watch_path -cne $sharedFiles.result.after.watch_path -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($sharedFiles.result.before.watch_path)) -cne
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($singleWatch))) {
+        throw 'The attached shared watch was not recovered once with the original bytes'
+    }
+    $separateEvidence = Join-Path $State 'separate-watch-evidence.w11log'
+    $originalAfterWatch = Join-Path $State 'moved-full-roster-watch.json'
+    $packSources = @($serviceArchive, '--before-watch', $singleWatch,
+        '--after-watch', $originalAfterWatch, '--output-file', $separateEvidence)
+    $packed = & $Cli pack-ssh-watch-journals @packSources | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$packed.ok) { throw 'Could not attach separate watch sources' }
+    $swappedEvidence = Join-Path $State 'swapped-watch-evidence.w11log'
+    $null = & $Cli compare-ssh-logs $separateEvidence --archive --swap --group-regex '[0-9]+' --output-file $swappedEvidence
+    if ($LASTEXITCODE -ne 0) { throw 'Could not repack the attached watches in the new order' }
+    $verifiedAttached = & $Cli verify-ssh-watch-journals $swappedEvidence | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$verifiedAttached.verified -or !$verifiedAttached.before.watch_attached -or
+        !$verifiedAttached.after.watch_attached -or $verifiedAttached.before.watch_path -ne $swappedEvidence -or
+        $verifiedAttached.before.watch_round.watch_sha256 -cne $afterWatchHash -or
+        $verifiedAttached.after.watch_round.watch_sha256 -cne $beforeWatchHash) {
+        throw 'Offline verification did not keep the attached evidence with each swapped capture'
+    }
+    $invalidEvidence = Join-Path $State 'invalid-watch-evidence.w11log'
+    $tampered = [IO.File]::ReadAllBytes($swappedEvidence)
+    $tampered[-1] = [byte][char]'x'
+    [IO.File]::WriteAllBytes($invalidEvidence, $tampered)
+    $verifiedInvalid = & $Cli verify-ssh-watch-journals $invalidEvidence | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $verifiedInvalid.verified -or !$verifiedInvalid.before.verified -or
+        $verifiedInvalid.after.verified -or !$verifiedInvalid.after.error) {
+        throw 'The verifier did not identify the unreadable After attachment'
+    }
     $null = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)", '--kind', 'health-log-comparison',
         '--file', $sameGui)
     $null = Wait-Until 'the offline comparison shows each source watch and completion' {
@@ -2001,6 +2040,26 @@ try {
     $null = Wait-Until 'walking back to the comparison kept terminal focus' {
         (Find-Element "Before $dot After watch round 2 journal.txt" $text) -and
             (((Control @('list')).sessions | Where-Object active).id -eq $witnessPane)
+    }
+    $null = Control @('open-diagnostic', '--window', "$($windowGroups.window_id)", '--kind', 'health-log-comparison',
+        '--file', $sharedEvidence)
+    $null = Wait-Until 'the portable comparison opened with attached watches' {
+        (Find-Element "Before $dot Before watch round 1 journal.txt" $text) -and
+            (Find-Element 'Open After source watch' $button)
+    }
+    Click 'Open After source watch' -Scroll
+    $null = Wait-Until 'the attached watch opens at the recorded round without a picker' {
+        $round = Find-Element 'Saved Health watch round' $combo
+        if ($round) {
+            $selected = @($round.GetCurrentPattern($selection).Current.GetSelection())
+            $selected.Count -eq 1 -and $selected[0].Current.Name -ceq "Round 2 $dot Exceeded" -and
+                (Find-Element "Fleet South $dot $southEndpoint" $text) -and
+                (Find-Element 'Back to SSH log comparison' $button)
+        }
+    }
+    Click 'Back to SSH log comparison'
+    $null = Wait-Until 'Back restores the archived journal display with attachments' {
+        Find-Element "Before $dot Before watch round 1 journal.txt" $text
     }
     if (@(Get-Content -LiteralPath $journalTrace).Count -ne 4) {
         throw 'Opening the archived journals or source watches started new SSH journal queries'

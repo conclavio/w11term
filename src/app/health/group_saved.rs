@@ -114,16 +114,25 @@ pub enum Loaded {
 pub struct JournalWatch {
     path: PathBuf,
     watch: Box<Watch>,
-    from_comparison: bool,
+    recent_kind: Option<Kind>,
 }
 
 impl JournalWatch {
     pub(super) fn open(
         path: PathBuf,
+        attachment: Option<&Path>,
         provenance: &WatchRound,
         endpoint: &str,
     ) -> anyhow::Result<Self> {
-        let source = WatchDocument::open_journal_source(&path, provenance, endpoint)?;
+        let source = match attachment {
+            Some(file) => WatchDocument::open_attached_journal_source(file, provenance, endpoint)?,
+            None => WatchDocument::open_journal_source(&path, provenance, endpoint)?,
+        };
+        let recent_kind = attachment.is_none().then_some(if source.from_comparison {
+            Kind::GroupHealthWatchComparison
+        } else {
+            Kind::GroupHealthWatch
+        });
         let target = watch::RoundFocus {
             round_index: source.round_index,
             host_index: Some(source.host_index),
@@ -131,7 +140,7 @@ impl JournalWatch {
         Ok(Self {
             path,
             watch: Box::new(Watch::at_round(Arc::new(source.document), target)?),
-            from_comparison: source.from_comparison,
+            recent_kind,
         })
     }
 }
@@ -444,12 +453,9 @@ impl TerminalApp {
         comparison: Box<log_comparison::Browser>,
         ctx: &ComponentContext<Self>,
     ) {
-        let kind = if source.from_comparison {
-            Kind::GroupHealthWatchComparison
-        } else {
-            Kind::GroupHealthWatch
-        };
-        self.remember_diagnostic(kind, [source.path.clone()], ctx);
+        if let Some(kind) = source.recent_kind {
+            self.remember_diagnostic(kind, [source.path.clone()], ctx);
+        }
         self.health.saved = Some(ViewState::GroupHealth(State::Ready {
             visit: Arc::new(()),
             loaded: Loaded::Watch {

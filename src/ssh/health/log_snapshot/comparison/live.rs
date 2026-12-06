@@ -70,6 +70,7 @@ impl Comparison {
         }
         model.temporary = Some(Arc::new(TemporarySnapshots {
             archive: None,
+            watches: None,
             _directory: directory,
         }));
         Ok(model)

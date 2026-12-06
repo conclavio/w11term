@@ -323,6 +323,10 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         ),
         logs::VERB => (logs::HELP, logs::compare_files),
         logs::UNPACK_VERB => (logs::UNPACK_HELP, logs::unpack),
+        logs::watch_verification::PACK_VERB => (
+            logs::watch_verification::PACK_HELP,
+            logs::watch_verification::pack,
+        ),
         logs::bookmarks::LIST_VERB => (logs::bookmarks::LIST_HELP, logs::bookmarks::list),
         logs::bookmarks::EXPORT_VERB => (logs::bookmarks::EXPORT_HELP, logs::bookmarks::export),
         logs::bookmarks::IMPORT_VERB => (logs::bookmarks::IMPORT_HELP, logs::bookmarks::import),

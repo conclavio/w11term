@@ -1,4 +1,4 @@
-//! A versioned container for two byte-for-byte SSH log snapshots.
+//! A versioned container for two SSH log snapshots and their optional source watches.
 use super::{
     Header, MAX_BYTES,
     file::{open_read_only, open_snapshot_file},
@@ -14,6 +14,8 @@ use std::{
 };
 use tempfile::TempDir;
 
+mod watch_evidence;
+
 const MAGIC: &[u8] = b"w11term SSH log comparison\n";
 const HEADER_LIMIT: u64 = 8192;
 const NAME_LIMIT: usize = 1024;
@@ -27,6 +29,8 @@ struct Manifest {
     sources: [Source; 2],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     grouping: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    watch_bytes: Option<[u64; 2]>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -40,13 +44,16 @@ impl Manifest {
     fn validate(&self) -> Result<()> {
         ensure!(
             matches!(
-                (self.version, self.grouping.as_ref()),
-                (1, None) | (2, Some(_))
+                (self.version, self.grouping.as_ref(), self.watch_bytes),
+                (1, None, None) | (2, Some(_), None) | (3, _, Some(_))
             ),
             "Unsupported SSH log comparison version"
         );
         if let Some(pattern) = &self.grouping {
             grouping::compile(pattern)?;
+        }
+        if let Some(lengths) = self.watch_bytes {
+            watch_evidence::validate_lengths(lengths)?;
         }
         for source in &self.sources {
             ensure!(
@@ -71,6 +78,7 @@ pub struct Contents {
     pub files: [PathBuf; 2],
     pub directory: TempDir,
     pub grouping: Option<String>,
+    pub watches: Option<[PathBuf; 2]>,
 }
 
 #[derive(Serialize)]
@@ -85,6 +93,8 @@ pub struct UnpackedBundle {
 struct UnpackedSnapshot {
     name: String,
     path: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    watch_path: Option<PathBuf>,
 }
 
 /// Publishes both validated snapshots in a new directory on the destination volume.
@@ -117,6 +127,7 @@ pub fn unpack(
         files,
         directory,
         grouping,
+        watches,
     } = extract_into(archive, cancel, stage)?;
     for (path, side) in files.iter().zip(["Before", "After"]) {
         open_snapshot_file(path).with_context(|| format!("Validating the {side} log"))?;
@@ -132,6 +143,10 @@ pub fn unpack(
     let [before, after] = std::array::from_fn(|side| UnpackedSnapshot {
         path: destination.join(NAMES[side]),
         name: names[side].clone(),
+        watch_path: watches
+            .as_ref()
+            .and_then(|files| files[side].file_name())
+            .map(|name| destination.join(name)),
     });
     Ok(UnpackedBundle {
         path: destination.to_owned(),
@@ -166,10 +181,32 @@ pub fn pack(
     swapped: bool,
     cancel: &TransferCancel,
 ) -> Result<()> {
-    let (paths, names, original_grouping, _directory) = match source {
+    pack_with_watches(output, source, grouping, swapped, None, cancel)
+}
+
+/// Attaches the supplied original watch files after verifying both captured rounds.
+pub fn attach_watches(
+    output: &mut impl Write,
+    source: PackInput<'_>,
+    watches: [&Path; 2],
+    cancel: &TransferCancel,
+) -> Result<()> {
+    pack_with_watches(output, source, Grouping::Keep, false, Some(watches), cancel)
+}
+
+fn pack_with_watches(
+    output: &mut impl Write,
+    source: PackInput<'_>,
+    grouping: Grouping<'_>,
+    swapped: bool,
+    replacement_watches: Option<[&Path; 2]>,
+    cancel: &TransferCancel,
+) -> Result<()> {
+    let (paths, names, original_grouping, original_watches, _directory) = match source {
         PackInput::Snapshots(paths) => (
             paths.map(Path::to_owned),
             paths.map(snapshot_name),
+            None,
             None,
             None,
         ),
@@ -180,6 +217,7 @@ pub fn pack(
                 contents.files,
                 contents.names,
                 contents.grouping,
+                contents.watches,
                 Some(contents.directory),
             )
         }
@@ -189,14 +227,22 @@ pub fn pack(
     let (before, _) = open_snapshot_file(&before).context("Reading the Before log")?;
     let (after, _) = open_snapshot_file(&after).context("Reading the After log")?;
     let mut snapshots = [(before_name, before), (after_name, after)];
+    let mut watches = replacement_watches.or_else(|| {
+        original_watches
+            .as_ref()
+            .map(|paths| paths.each_ref().map(PathBuf::as_path))
+    });
     if swapped {
         snapshots.swap(0, 1);
+        if let Some(watches) = &mut watches {
+            watches.swap(0, 1);
+        }
     }
     let pattern = match grouping {
         Grouping::Keep => original_grouping.as_deref(),
         Grouping::Replace(pattern) => pattern,
     };
-    write(output, snapshots, pattern)
+    write_with_watches(output, snapshots, pattern, watches)
 }
 
 pub fn has_magic(path: &Path) -> io::Result<bool> {
@@ -214,9 +260,32 @@ pub fn write(
     inputs: [(String, File); 2],
     grouping: Option<&str>,
 ) -> Result<()> {
+    write_with_watches(output, inputs, grouping, None)
+}
+
+pub(super) fn write_with_watches(
+    output: &mut impl Write,
+    inputs: [(String, File); 2],
+    grouping: Option<&str>,
+    watches: Option<[&Path; 2]>,
+) -> Result<()> {
     let [(before, mut a), (after, mut b)] = inputs;
+    let mut watches = watches.map(watch_evidence::Inputs::open).transpose()?;
+    if let Some(watches) = &mut watches {
+        let header = |file: &mut File| -> Result<Header> {
+            file.rewind()?;
+            Header::read(&mut BufReader::new(file))
+        };
+        watches.validate([&header(&mut a)?, &header(&mut b)?])?;
+    }
     let manifest = Manifest {
-        version: if grouping.is_some() { 2 } else { 1 },
+        version: if watches.is_some() {
+            3
+        } else if grouping.is_some() {
+            2
+        } else {
+            1
+        },
         sources: [
             Source {
                 name: before,
@@ -228,6 +297,7 @@ pub fn write(
             },
         ],
         grouping: grouping.map(str::to_owned),
+        watch_bytes: watches.as_ref().map(watch_evidence::Inputs::lengths),
     };
     manifest.validate()?;
     let header = serde_json::to_vec(&manifest)?;
@@ -245,11 +315,14 @@ pub fn write(
             "An SSH log snapshot ended while writing the comparison"
         );
     }
+    if let Some(watches) = &mut watches {
+        watches.write(output)?;
+    }
     output.flush()?;
     Ok(())
 }
 
-/// Extracts into private temporary files and bounds disk use to two snapshots.
+/// Extracts the bounded, validated members into private temporary files.
 pub fn extract(file: File, cancel: &TransferCancel) -> Result<Contents> {
     let directory = tempfile::Builder::new().prefix(STAGING_PREFIX).tempdir()?;
     extract_into(file, cancel, directory)
@@ -278,7 +351,13 @@ fn read_manifest(file: File) -> Result<(BufReader<File>, Manifest)> {
     let manifest: Manifest =
         serde_json::from_slice(&header).context("Reading the SSH log comparison manifest")?;
     manifest.validate()?;
-    let total = manifest.sources[0].bytes + manifest.sources[1].bytes;
+    let total = manifest.sources[0].bytes
+        + manifest.sources[1].bytes
+        + manifest
+            .watch_bytes
+            .unwrap_or_default()
+            .into_iter()
+            .sum::<u64>();
     ensure!(
         metadata.len() == MAGIC.len() as u64 + header.len() as u64 + total,
         "SSH log comparison length does not match its manifest"
@@ -290,42 +369,87 @@ fn read_manifest(file: File) -> Result<(BufReader<File>, Manifest)> {
 pub fn snapshot_headers(path: &Path) -> Result<[(String, Header); 2]> {
     let file = open_read_only(path).context("Opening the SSH log comparison file")?;
     let (mut input, manifest) = read_manifest(file)?;
+    read_snapshot_headers(&mut input, manifest.sources)
+}
+
+fn read_snapshot_headers(
+    input: &mut BufReader<File>,
+    [before, after]: [Source; 2],
+) -> Result<[(String, Header); 2]> {
     let mut read = |source: Source, side: &str| -> Result<(String, Header)> {
         let start = input.stream_position()?;
-        let header = Header::read(&mut (&mut input).take(source.bytes))
+        let header = Header::read(&mut (&mut *input).take(source.bytes))
             .with_context(|| format!("Reading the {side} log header"))?;
         input.seek(SeekFrom::Start(start + source.bytes))?;
         Ok((source.name, header))
     };
-    let [before, after] = manifest.sources;
     Ok([read(before, "Before")?, read(after, "After")?])
+}
+
+/// Checks the embedded watches against the stored log order without copying journal bodies.
+pub fn verify_attached_watches(path: &Path) -> Result<[(String, Header, Result<()>); 2]> {
+    let file = open_read_only(path).context("Opening the SSH log comparison file")?;
+    let (mut input, manifest) = read_manifest(file)?;
+    let lengths = manifest
+        .watch_bytes
+        .context("This SSH log comparison has no attached source watches")?;
+    let [(before_name, before), (after_name, after)] =
+        read_snapshot_headers(&mut input, manifest.sources)?;
+    let [before_result, after_result] =
+        watch_evidence::check_archive(&mut input, lengths, [&before, &after]);
+    Ok([
+        (before_name, before, before_result),
+        (after_name, after, after_result),
+    ])
 }
 
 fn extract_into(file: File, cancel: &TransferCancel, directory: TempDir) -> Result<Contents> {
     let (mut input, manifest) = read_manifest(file)?;
     let files = NAMES.map(|name| directory.path().join(name));
     for (path, source) in files.iter().zip(&manifest.sources) {
-        let mut output = BufWriter::new(File::create_new(path)?);
-        let mut remaining = source.bytes;
-        let mut buffer = [0; 64 * 1024];
-        while remaining > 0 {
-            ensure!(
-                !cancel.is_cancelled(),
-                "Opening the SSH log comparison was canceled"
-            );
-            let size = remaining.min(buffer.len() as u64) as usize;
-            input.read_exact(&mut buffer[..size])?;
-            output.write_all(&buffer[..size])?;
-            remaining -= size as u64;
-        }
-        output.flush()?;
+        extract_member(&mut input, path, source.bytes, cancel)?;
     }
+    let watches = manifest
+        .watch_bytes
+        .map(|lengths| {
+            watch_evidence::extract(
+                &mut input,
+                directory.path(),
+                lengths,
+                files.each_ref().map(PathBuf::as_path),
+                cancel,
+            )
+        })
+        .transpose()?;
     Ok(Contents {
         names: manifest.sources.map(|source| source.name),
         files,
         directory,
         grouping: manifest.grouping,
+        watches,
     })
+}
+
+fn extract_member(
+    input: &mut impl Read,
+    path: &Path,
+    mut remaining: u64,
+    cancel: &TransferCancel,
+) -> Result<()> {
+    let mut output = BufWriter::new(File::create_new(path)?);
+    let mut buffer = [0; 64 * 1024];
+    while remaining > 0 {
+        ensure!(
+            !cancel.is_cancelled(),
+            "Opening the SSH log comparison was canceled"
+        );
+        let size = remaining.min(buffer.len() as u64) as usize;
+        input.read_exact(&mut buffer[..size])?;
+        output.write_all(&buffer[..size])?;
+        remaining -= size as u64;
+    }
+    output.flush()?;
+    Ok(())
 }
 
 #[cfg(test)]
