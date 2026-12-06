@@ -251,7 +251,6 @@ fn control_button(
         .is_enabled(enabled)
         .on_click(ctx.callback(move |_| message(Action::Review(visit.clone(), request.clone()))))
         .content(label)
-        .into()
 }
 
 impl TerminalApp {
