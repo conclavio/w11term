@@ -23,7 +23,7 @@ const DEADLINE: Duration = Duration::from_secs(7);
 const MAX_CONTAINERS: usize = 4096;
 pub const CONTAINER_LOG_LINES: usize = 200;
 
-const FORMAT: &str = r#"{"ID":{{json .ID}},"Names":{{json .Names}},"Image":{{json .Image}},"State":{{json .State}},"Status":{{json .Status}},"Ports":{{json .Ports}}}"#;
+const LIST_FORMAT: &str = include_str!("docker/list.gotmpl");
 
 fn inspect_command(id: &ContainerId, format: &str) -> String {
     let format: String = format.lines().map(str::trim).collect();
@@ -88,11 +88,34 @@ pub struct Container {
     pub state: String,
     pub status: String,
     pub ports: String,
+    pub compose: Option<ComposeMembership>,
 }
 
 impl Container {
-    fn attention(&self) -> bool {
+    pub fn needs_attention(&self) -> bool {
         matches!(self.state.as_str(), "dead" | "restarting") || self.status.contains("(unhealthy)")
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ComposeMembership {
+    pub project: String,
+    pub service: Option<String>,
+}
+
+impl ComposeMembership {
+    fn from_labels(project: String, service: String) -> Option<Self> {
+        let mut bytes = project.bytes();
+        let alnum = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+        if !bytes.next().is_some_and(alnum)
+            || !bytes.all(|byte| alnum(byte) || matches!(byte, b'-' | b'_'))
+        {
+            return None;
+        }
+        Some(Self {
+            project,
+            service: (!service.is_empty()).then_some(service),
+        })
     }
 }
 
@@ -107,13 +130,18 @@ struct Record {
     status: String,
     #[serde(default)]
     ports: String,
+    #[serde(default)]
+    compose_project: String,
+    #[serde(default)]
+    compose_service: String,
 }
 
 impl Target {
     pub fn containers_blocking(self, cancel: oneshot::Receiver<()>) -> Result<Vec<Container>> {
+        let format: String = LIST_FORMAT.lines().map(str::trim).collect();
         let command = format!(
             "LC_ALL=C docker container ls --all --no-trunc --format {}",
-            triage::quote(FORMAT)
+            triage::quote(&format)
         );
         let bytes = self.read_blocking(
             "SSH Docker container list",
@@ -193,11 +221,12 @@ fn parse(bytes: &[u8]) -> Result<Vec<Container>> {
             state: wire.state,
             status: wire.status,
             ports: wire.ports,
+            compose: ComposeMembership::from_labels(wire.compose_project, wire.compose_service),
         });
     }
     rows.sort_by(|left, right| {
-        (!left.attention())
-            .cmp(&!right.attention())
+        (!left.needs_attention())
+            .cmp(&!right.needs_attention())
             .then_with(|| left.name.cmp(&right.name))
             .then_with(|| left.id.full().cmp(right.id.full()))
     });
@@ -214,7 +243,7 @@ mod tests {
         let restart = "b".repeat(64);
         let output = [
             serde_json::json!({"ID":active,"Names":"alpha","Image":"alpine","State":"exited","Status":"Exited (0)","Ports":""}),
-            serde_json::json!({"ID":restart,"Names":"beta","Image":"nginx","State":"restarting","Status":"Restarting (1)","Ports":"80/tcp"}),
+            serde_json::json!({"ID":restart,"Names":"beta","Image":"nginx","State":"restarting","Status":"Restarting (1)","Ports":"80/tcp","ComposeProject":"edge-prod","ComposeService":"gateway"}),
         ].map(|value| value.to_string()).join("\n");
         let rows = parse(output.as_bytes())?;
         assert_eq!(
@@ -247,6 +276,22 @@ mod tests {
             )));
         }
         assert_eq!(rows[1].state, "exited");
+        assert_eq!(
+            rows[0].compose,
+            Some(ComposeMembership {
+                project: "edge-prod".into(),
+                service: Some("gateway".into()),
+            })
+        );
+        assert!(rows[1].compose.is_none());
+        assert!(ComposeMembership::from_labels("-invalid".into(), "web".into()).is_none());
+        assert_eq!(
+            ComposeMembership::from_labels("a_project".into(), String::new()),
+            Some(ComposeMembership {
+                project: "a_project".into(),
+                service: None,
+            })
+        );
         assert!(ContainerId::parse("a".repeat(12)).is_err());
         assert!(ContainerId::parse("a; ls".repeat(16)).is_err());
         assert!(parse(format!("{output}\n{output}").as_bytes()).is_err());

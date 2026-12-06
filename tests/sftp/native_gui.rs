@@ -8475,8 +8475,10 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     let sibling = format!("{}2", "a".repeat(63));
     fs::write(root.join("docker-id"), &selected).unwrap();
     let rows = [
-        json!({"ID":sibling,"Names":"web-shadow","Image":"alpine:latest","State":"exited","Status":"Exited (0)","Ports":""}),
-        json!({"ID":selected,"Names":"web","Image":"nginx:latest","State":"restarting","Status":"Restarting (1)","Ports":"127.0.0.1:8080->80/tcp"}),
+        json!({"ID":sibling,"Names":"web-shadow","Image":"alpine:latest","State":"exited","Status":"Exited (0)","Ports":"","ComposeProject":"edge-prod","ComposeService":"worker"}),
+        json!({"ID":selected,"Names":"web","Image":"nginx:latest","State":"restarting","Status":"Restarting (1)","Ports":"127.0.0.1:8080->80/tcp","ComposeProject":"edge-prod","ComposeService":"gateway"}),
+        json!({"ID":"b".repeat(64),"Names":"staging-gateway","Image":"nginx:latest","State":"running","Status":"Up 4 minutes","Ports":"","ComposeProject":"edge-staging","ComposeService":"gateway"}),
+        json!({"ID":"c".repeat(64),"Names":"plain","Image":"alpine:latest","State":"running","Status":"Up 2 minutes","Ports":""}),
     ];
     fs::write(
         root.join("docker-list"),

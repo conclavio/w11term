@@ -144,6 +144,38 @@ def check_attached_network(container, peer):
         assert "private-fixture" not in output
 
 
+def check_compose_inventory(directory, tag, standalone):
+    template = Path(__file__).resolve().parents[1] / "src/ssh/health/docker/list.gotmpl"
+    projection = "".join(line.strip() for line in template.read_text().splitlines())
+    compose_file = Path(directory) / "compose.yaml"
+    compose_file.write_text(json.dumps({
+        "services": {
+            "gateway": {
+                "image": tag, "command": ["/fixture"],
+                "labels": {"private-fixture": "w11term-unrequested-compose-label"},
+            },
+            "worker": {"image": tag, "command": ["/fixture"]},
+        },
+    }), encoding="utf-8")
+    project = f"w11term-compose-{uuid.uuid4().hex}"
+    compose = ("compose", "-f", str(compose_file), "-p", project)
+    try:
+        docker(*compose, "create", "--scale", "gateway=2")
+        docker(*compose, "start", "gateway")
+        output = docker("container", "ls", "--all", "--no-trunc", "--format", projection)
+        rows = [json.loads(line) for line in output.splitlines()]
+        members = [row for row in rows if row["ComposeProject"] == project]
+        assert sorted((row["ComposeService"], row["State"]) for row in members) == [
+            ("gateway", "running"), ("gateway", "running"), ("worker", "created"),
+        ], members
+        assert all(len(row["ID"]) == 64 for row in members), members
+        separate = next(row for row in rows if row["ID"] == standalone)
+        assert not separate["ComposeProject"] and not separate["ComposeService"], separate
+        assert "w11term-unrequested-compose-label" not in output
+    finally:
+        docker(*compose, "down", "--timeout", "0")
+
+
 def check_container_processes(container, tag, private_argument):
     probe = Path(__file__).resolve().parents[1] / "src/ssh/health-docker-processes.sh"
 
@@ -266,6 +298,7 @@ def main():
                 assert isinstance(details["networks"], list), details
                 assert details["ports"] is None or isinstance(details["ports"], dict), details
                 assert secret not in output and "W11TERM_INSPECT_SECRET" not in output
+                check_compose_inventory(directory, tag, container)
                 check_usage(container)
                 check_restart_policy(container, tag, projection)
                 check_container_events(container, tag, event_projection)

@@ -10,6 +10,7 @@ $mode = Join-Path $fixture 'docker-mode'
 $release = Join-Path $fixture 'docker-release'
 $followTrace = Join-Path $fixture 'live-log-trace'
 $followOutput = Join-Path $fixture 'live-log-output'
+$dot = ' ' + [char]0xb7 + ' '
 
 function Click-Docker([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
@@ -99,13 +100,41 @@ try {
     [IO.File]::WriteAllText($mode, 'ok')
     [IO.File]::WriteAllText($release, '')
     $null = Wait-Until 'running and stopped containers are both listed' {
-        (Find-Element '2 of 2 containers') -and (Find-Element 'Logs for web-shadow' $button)
+        (Find-Element '4 of 4 containers') -and (Find-Element 'Logs for web-shadow' $button) -and
+            (Find-Element 'Logs for plain' $button)
     }
     $field = Wait-Until 'Docker filter' { Find-Element 'Filter Docker containers' }
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('nginx restarting')
-    $null = Wait-Until 'container filter combines image and state' { Find-Element '1 of 2 containers' }
+    $null = Wait-Until 'container filter combines image and state' { Find-Element '1 of 4 containers' }
+    $requestsBeforeProjects = [IO.File]::ReadAllLines($trace).Count
+    Click-Docker 'Compose projects'
+    $null = Wait-Until 'Compose groups show running and attention counts from the inventory' {
+        (Find-Element '2 of 2 projects') -and (Find-Element 'Open Compose project edge-prod' $button) -and
+            (Find-Element 'Open Compose project edge-staging' $button) -and
+            (Find-Element "2 services${dot}0 of 2 running${dot}1 needs attention") -and
+            !(Find-Element 'Logs for plain' $button)
+    }
+    $projectsFilter = Wait-Until 'the project filter is available' { Find-Element 'Filter Compose projects' }
+    $projectsFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('worker')
+    $null = Wait-Until 'a service search keeps only its Compose project' {
+        (Find-Element '1 of 2 projects') -and (Find-Element 'Open Compose project edge-prod' $button) -and
+            !(Find-Element 'Open Compose project edge-staging' $button)
+    }
+    Click-Docker 'Open Compose project edge-prod'
+    $null = Wait-Until 'the project shows only its own running and stopped containers' {
+        (Find-Element '2 of 2 containers') -and (Find-Element 'Logs for web-shadow' $button) -and
+            !(Find-Element 'Logs for staging-gateway' $button) -and !(Find-Element 'Logs for plain' $button)
+    }
+    $projectFilter = Wait-Until 'the project container filter is available' { Find-Element 'Filter project containers' }
+    $projectFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('gateway')
+    $null = Wait-Until 'filtering the project by service keeps the matching container' {
+        (Find-Element '1 of 2 containers') -and (Find-Element 'Inspect container web' $button) -and
+            !(Find-Element 'Logs for web-shadow' $button)
+    }
+    if ([IO.File]::ReadAllLines($trace).Count -ne $requestsBeforeProjects) {
+        throw 'Browsing Compose projects issued a remote request before inspection'
+    }
     Click-Docker 'Inspect container web'
-    $dot = ' ' + [char]0xb7 + ' '
     $created = [DateTimeOffset]::Parse('2026-01-01T00:05:00Z').ToLocalTime().ToString(
         'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
     $started = [DateTimeOffset]::Parse('2026-07-01T00:05:00Z').ToLocalTime().ToString(
@@ -332,10 +361,10 @@ try {
         $usage -and $usage.Contains('Docker no longer reports the selected container ID') -and
             $usage.Contains('23.75%')
     }
-    Click-Docker 'Back to containers'
-    $null = Wait-Until 'return from inspection keeps the container filter' {
-        $filter = Find-Element 'Filter Docker containers'
-        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'nginx restarting'
+    Click-Docker 'Back to project containers'
+    $null = Wait-Until 'return from inspection keeps the project filter' {
+        $filter = Find-Element 'Filter project containers'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'gateway'
     }
     Click-Docker 'Logs for web'
     $null = Wait-Until 'stdout and stderr appear in SSH arrival order' { Has-BothStreams }
@@ -390,8 +419,18 @@ try {
         ($names -like '*daemon permission denied*') -and (Find-Element $stderrMatch) -and (Has-BothStreams)
     }
     Assert-LiveShell 'shell-after-docker-log-denial/'
+    Click-Docker 'Back to project containers'
+    $null = Wait-Until 'the same project filter returns from logs' { Find-Element '1 of 2 containers' }
+    Click-Docker 'Back to Compose projects'
+    $null = Wait-Until 'the Compose project search returns after drilling down' {
+        $filter = Find-Element 'Filter Compose projects'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'worker'
+    }
     Click-Docker 'Back to containers'
-    $null = Wait-Until 'the same filter returns from logs' { Find-Element '1 of 2 containers' }
+    $null = Wait-Until 'the all-containers filter returns from the Compose browser' {
+        $filter = Find-Element 'Filter Docker containers'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'nginx restarting'
+    }
     Click-Docker 'Back to Health'
     $null = Wait-Until 'systemd remains accessible from Health' { Find-Element 'Systemd services' $button }
     [IO.File]::WriteAllText($mode, 'ok')

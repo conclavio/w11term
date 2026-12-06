@@ -12,6 +12,7 @@ use w11term::ssh::health::{
 };
 
 mod boots;
+mod compose_projects;
 mod container_details;
 mod container_events;
 mod container_health;
@@ -255,6 +256,7 @@ pub enum Action {
     Refresh,
     Filter(String),
     Page(usize),
+    ComposeProjects(Arc<()>, compose_projects::Action),
     Log(Arc<()>, InventoryTarget),
     Inspect(Arc<()>, InventoryTarget),
     OpenUnitFile(Arc<()>, String),
@@ -323,19 +325,22 @@ pub struct Row {
     name: String,
     status: String,
     description: String,
+    compose: Option<compose_projects::Member>,
 }
 
 impl Row {
     fn matches_terms(&self, terms: &[String]) -> bool {
         terms.is_empty() || {
-            let haystack = format!(
-                "{} {} {} {}",
-                self.name,
+            let fields = [
+                self.name.as_str(),
                 self.target.id(),
-                self.status,
-                self.description
-            )
-            .to_lowercase();
+                &self.status,
+                &self.description,
+                self.compose
+                    .as_ref()
+                    .map_or("", |member| member.project.as_str()),
+            ];
+            let haystack = fields.join(" ").to_lowercase();
             terms.iter().all(|term| haystack.contains(term))
         }
     }
@@ -456,22 +461,41 @@ impl From<Service> for Row {
             target: InventoryTarget::Service(service.unit),
             status,
             description,
+            compose: None,
         }
     }
 }
 
 impl From<Container> for Row {
     fn from(container: Container) -> Self {
+        let running = container.state == "running";
+        let needs_attention = container.needs_attention();
+        let compose = container
+            .compose
+            .map(|membership| compose_projects::Member {
+                project: membership.project,
+                service: membership.service,
+                running,
+                needs_attention,
+            });
         let mut description = container.image;
         if !container.ports.is_empty() {
             description.push_str(" · ");
             description.push_str(&container.ports);
+        }
+        if let Some(service) = compose
+            .as_ref()
+            .and_then(|member| member.service.as_deref())
+        {
+            description.push_str(" · Compose service ");
+            description.push_str(service);
         }
         Self {
             name: container.name,
             target: InventoryTarget::Container(container.id),
             status: format!("{} · {}", container.state, container.status),
             description,
+            compose,
         }
     }
 }
@@ -492,6 +516,7 @@ pub(super) struct Browser {
     query: String,
     page: usize,
     rows: Vec<Row>,
+    compose_projects: Option<compose_projects::Projects>,
     matches: Vec<usize>,
     selected: Option<(LogSource, String)>,
     log: Option<log::Document>,
@@ -618,6 +643,7 @@ impl Browser {
             query: String::new(),
             page: 0,
             rows: Vec::new(),
+            compose_projects: None,
             matches: Vec::new(),
             selected: None,
             log: None,
@@ -773,10 +799,62 @@ impl Browser {
             .rows
             .iter()
             .enumerate()
-            .filter(|(_, row)| row.matches_terms(&terms))
+            .filter(|(_, row)| self.includes_row(row) && row.matches_terms(&terms))
             .map(|(index, _)| index)
             .collect();
         self.page = self.page.min(self.matches.len().saturating_sub(1) / PAGE);
+    }
+
+    fn compose_project(&self) -> Option<&str> {
+        self.compose_projects
+            .as_ref()
+            .and_then(compose_projects::Projects::project)
+    }
+
+    fn shows_compose_index(&self) -> bool {
+        self.compose_projects.is_some() && self.compose_project().is_none()
+    }
+
+    fn includes_row(&self, row: &Row) -> bool {
+        self.compose_project().is_none_or(|project| {
+            row.compose
+                .as_ref()
+                .is_some_and(|member| member.project == project)
+        })
+    }
+
+    fn edit_compose_projects(&mut self, action: compose_projects::Action) {
+        if matches!(action, compose_projects::Action::Open) {
+            if self.compose_projects.is_none() && !self.pending() && self.list_loaded {
+                self.compose_projects = Some(compose_projects::Projects::default());
+            }
+            return;
+        }
+        let pending = self.pending();
+        if let Some(projects) = &mut self.compose_projects
+            && let Some(project) = projects.edit(&self.rows, action, pending)
+        {
+            projects.select(
+                project,
+                std::mem::take(&mut self.query),
+                std::mem::take(&mut self.page),
+            );
+            self.update_matches();
+        }
+    }
+
+    fn leave_compose_view(&mut self) {
+        if let Some((query, page)) = self
+            .compose_projects
+            .as_mut()
+            .and_then(compose_projects::Projects::back_to_index)
+        {
+            self.query = query;
+            self.page = page;
+            self.update_matches();
+        } else {
+            self.compose_projects = None;
+        }
     }
 
     pub(super) fn title(&self) -> &'static str {
@@ -799,6 +877,10 @@ impl Browser {
             scope.label()
         } else if self.is_process_service() {
             "Process service"
+        } else if self.listing() && self.shows_compose_index() {
+            "Compose projects"
+        } else if self.listing() && self.compose_project().is_some() {
+            "Compose project containers"
         } else {
             self.kind.labels().title
         }
@@ -819,6 +901,10 @@ impl Browser {
         } else if self.listing() {
             if self.lists_journal_services() {
                 "Refresh services in interval"
+            } else if self.shows_compose_index() {
+                "Refresh Compose projects"
+            } else if self.compose_project().is_some() {
+                "Refresh project containers"
             } else {
                 labels.refresh_list
             }
@@ -1101,7 +1187,11 @@ impl Browser {
             } else if !self.inspection_path.is_empty() {
                 "Back to dependencies".into()
             } else if self.listing() {
-                format!("Back to {}", labels.plural)
+                if self.compose_project().is_some() {
+                    "Back to project containers".into()
+                } else {
+                    format!("Back to {}", labels.plural)
+                }
             } else {
                 match self.kind {
                     Kind::Systemd => "Back to service journal".into(),
@@ -1114,6 +1204,12 @@ impl Browser {
             } else {
                 timers.back_label().into()
             }
+        } else if self.listing() && self.shows_compose_index() {
+            "Back to containers".into()
+        } else if self.listing() && self.compose_project().is_some() {
+            "Back to Compose projects".into()
+        } else if !self.direct && self.compose_project().is_some() {
+            "Back to project containers".into()
         } else if self.listing() || self.direct {
             self.return_label.into()
         } else {
@@ -1373,6 +1469,35 @@ impl Browser {
                 history::range_caption(range),
             ));
         }
+        if self.shows_compose_index()
+            && let Some(projects) = &self.compose_projects
+        {
+            body.extend(projects.fields(&self.rows, self.pending(), &self.visit, ctx));
+            return;
+        }
+        let project = self.compose_project();
+        if let Some(project) = project {
+            body.push(KeyedView::new(
+                "project-name",
+                detail(project, "Compose project"),
+            ));
+        } else if self.kind == Kind::Docker && self.list_loaded {
+            let visit = self.visit.clone();
+            body.push(KeyedView::new(
+                "compose-projects",
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .is_enabled(!self.pending())
+                    .on_click(ctx.callback(move |_| {
+                        message(Action::ComposeProjects(
+                            visit.clone(),
+                            compose_projects::Action::Open,
+                        ))
+                    }))
+                    .content("Compose projects"),
+            ));
+        }
         if self.kind == Kind::Systemd {
             let journal = |scope: HostJournal| {
                 let visit = self.visit.clone();
@@ -1441,7 +1566,11 @@ impl Browser {
         body.push(KeyedView::new(
             "filter",
             TextBox::new()
-                .automation_name(labels.filter)
+                .automation_name(if project.is_some() {
+                    "Filter project containers"
+                } else {
+                    labels.filter
+                })
                 .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
                 .placeholder_text(format!("Filter {}", labels.plural))
                 .on_text_changed(ctx.callback(|query| message(Action::Filter(query))))
@@ -1453,7 +1582,10 @@ impl Browser {
             caption(&format!(
                 "{} of {} {}",
                 self.matches.len(),
-                self.rows.len(),
+                self.rows
+                    .iter()
+                    .filter(|row| self.includes_row(row))
+                    .count(),
                 labels.plural
             )),
         ));
@@ -1764,6 +1896,7 @@ impl TerminalApp {
                 browser.started = browser.list_loaded;
                 browser.action_review = None;
             }
+            Action::Back if browser.compose_projects.is_some() => browser.leave_compose_view(),
             Action::Back => {
                 if self.health.command_logs.is_some() {
                     self.close_health();
@@ -1792,6 +1925,7 @@ impl TerminalApp {
                 if browser.inspection.is_none()
                     && browser.timers.is_none()
                     && browser.listing()
+                    && !browser.shows_compose_index()
                     && browser.query != query =>
             {
                 browser.query = query;
@@ -1801,19 +1935,34 @@ impl TerminalApp {
             Action::Page(page)
                 if browser.inspection.is_none()
                     && browser.timers.is_none()
-                    && browser.listing() =>
+                    && browser.listing()
+                    && !browser.shows_compose_index() =>
             {
                 browser.page = page.min(browser.matches.len().saturating_sub(1) / PAGE)
+            }
+            Action::ComposeProjects(visit, action)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && browser.kind == Kind::Docker
+                    && browser.listing()
+                    && browser.inspection.is_none()
+                    && browser.action_review.is_none() =>
+            {
+                browser.edit_compose_projects(action);
             }
             Action::Log(visit, target)
                 if Arc::ptr_eq(&visit, &browser.visit)
                     && browser.inspection.is_none()
                     && browser.timers.is_none()
                     && browser.listing()
+                    && !browser.shows_compose_index()
                     && !browser.pending()
                     && target.available() =>
             {
-                if let Some(row) = browser.rows.iter().find(|row| row.target == target) {
+                if let Some(row) = browser
+                    .rows
+                    .iter()
+                    .find(|row| row.target == target && browser.includes_row(row))
+                {
                     browser.select_target_log(target, row.name.clone());
                 }
             }
@@ -1824,13 +1973,14 @@ impl TerminalApp {
                     && browser.action_review.is_none()
                     && browser.can_refresh()
                     && !browser.lists_journal_services()
+                    && !browser.shows_compose_index()
                     && target.available() =>
             {
                 let name = if browser.listing() {
                     browser
                         .rows
                         .iter()
-                        .find(|row| row.target == target)
+                        .find(|row| row.target == target && browser.includes_row(row))
                         .map(|row| row.name.as_str())
                 } else {
                     browser
@@ -2034,6 +2184,7 @@ impl TerminalApp {
                                     target: InventoryTarget::Service(unit),
                                     status: String::new(),
                                     description: String::new(),
+                                    compose: None,
                                 })
                                 .collect(),
                         );
