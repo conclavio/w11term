@@ -20,6 +20,7 @@ use crate::ssh::{
             capture as health_log,
             comparison::{CaptureRequest, CaptureSource, save_journal_archive},
         },
+        saved::docker_usage::{Scope as DockerUsageScope, Sort as DockerUsageSort},
         saved::history::{
             SavedHistory, SavedOomIncrease,
             oom::{latest_increase, select_increase},
@@ -824,6 +825,63 @@ impl Registry {
                 json!({ "pane": pane, "connection_generation": connection_generation, "snapshot": report.document() }),
             )
         }
+    }
+
+    pub(super) async fn ssh_docker_usage_snapshot(
+        &self,
+        pane: u64,
+        generation: Option<NonZeroU64>,
+        scope: DockerUsageScope,
+        sort: DockerUsageSort,
+        output_file: Option<PathBuf>,
+    ) -> Result<Value> {
+        if let Some(path) = &output_file {
+            diagnostic_destination(path, "Docker usage snapshot")?;
+        }
+        let target = self.ssh_health_target(pane, generation).await?;
+        let connection_generation = target.connection_generation();
+        let report = target.capture_docker_usage(scope, sort).await?;
+        if let Some(path) = output_file {
+            let path = tokio::task::spawn_blocking(move || -> Result<_> {
+                crate::transcript::save_with(&path, false, |file| report.write(file))?;
+                Ok(path)
+            })
+            .await??;
+            Ok(
+                json!({ "pane": pane, "connection_generation": connection_generation, "snapshot_path": path }),
+            )
+        } else {
+            Ok(
+                json!({ "pane": pane, "connection_generation": connection_generation, "snapshot": report }),
+            )
+        }
+    }
+
+    pub(super) async fn ssh_docker_usage_record(
+        &self,
+        pane: u64,
+        generation: Option<NonZeroU64>,
+        scope: DockerUsageScope,
+        sort: DockerUsageSort,
+        seconds: u64,
+        output_file: PathBuf,
+    ) -> Result<Value> {
+        validate_record_duration(seconds)?;
+        diagnostic_destination(&output_file, "Docker usage recording")?;
+        let target = self.ssh_health_target(pane, generation).await?;
+        let connection_generation = target.connection_generation();
+        let recording = target.record_docker_usage(scope, sort, seconds).await?;
+        tokio::task::spawn_blocking(move || {
+            crate::transcript::save_with(&output_file, false, |file| recording.write(file))?;
+            Ok(json!({
+                "pane": pane,
+                "connection_generation": connection_generation,
+                "recording_path": output_file,
+                "scheduled_samples": recording.scheduled_samples(),
+                "captured_samples": recording.captured_samples(),
+            }))
+        })
+        .await?
     }
 
     pub(super) async fn get_retained_group_rollout(
