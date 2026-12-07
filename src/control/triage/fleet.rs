@@ -3,12 +3,25 @@ use crate::{
     diagnostic_text::safe_text,
     local_files::publish_new_directory,
     ssh::triage::{
-        BATCH_SUMMARY_NAME, TriageBatch, TriageBatchStatus, TriageBatchTarget, batch_report_name,
+        BATCH_SUMMARY_NAME, TriageBatch, TriageBatchOutcome, TriageBatchStatus, TriageBatchTarget,
+        batch_report_name,
     },
 };
 use anyhow::{Context, Result, ensure};
-use serde_json::{Value, json};
-use std::{fs::File, io::Write, path::Path};
+use serde::Serialize;
+use std::{
+    fs::File,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug, Serialize)]
+pub struct LinuxTriageBatchReceipt {
+    pub path: PathBuf,
+    pub summary_path: PathBuf,
+    pub outcome: TriageBatchOutcome,
+    pub targets: Vec<TriageBatchTarget>,
+}
 
 pub(super) struct Capture {
     pub target: LinuxTriageTarget,
@@ -20,8 +33,11 @@ pub(super) fn publish(
     output_directory: &Path,
     captures: Vec<Capture>,
     cancel: &TransferCancel,
-) -> Result<Value> {
+) -> Result<LinuxTriageBatchReceipt> {
     let parent = diagnostic_destination(output_directory, "Linux triage batch")?;
+    output_directory
+        .to_str()
+        .context("The Linux triage output path cannot be encoded as JSON")?;
     ensure!(
         !captures.is_empty(),
         "Choose at least one Linux triage target"
@@ -62,12 +78,12 @@ pub(super) fn publish(
         writeln!(output)?;
         output.sync_all()?;
     }
-    let receipt = json!({
-        "path": serde_json::to_value(output_directory)?,
-        "summary_path": serde_json::to_value(summary.path())?,
-        "outcome": summary.outcome(),
-        "targets": summary.targets(),
-    });
+    let receipt = LinuxTriageBatchReceipt {
+        path: output_directory.to_owned(),
+        summary_path: summary.path().to_owned(),
+        outcome: summary.outcome(),
+        targets: summary.into_targets(),
+    };
     check_cancel(cancel)?;
     publish_new_directory(stage.path(), output_directory)
         .with_context(|| format!("Publishing Linux triage in {}", output_directory.display()))?;
@@ -87,7 +103,8 @@ fn check_cancel(cancel: &TransferCancel) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ssh::TriageBatchOutcome;
+    use crate::control::validate_linux_triage_endpoints;
+    use serde_json::{Value, json};
     use std::{fs, num::NonZeroU64};
 
     fn capture(pane: u64, result: Result<TriageReport>) -> Capture {
@@ -147,10 +164,15 @@ mod tests {
         assert_eq!(manifest["kind"], "w11term-linux-triage-batch");
         assert_eq!(manifest["schema_version"], 1);
         assert_eq!(manifest["outcome"], "partial");
-        assert_eq!(receipt["outcome"], manifest["outcome"]);
-        assert_eq!(receipt["path"], json!(output));
-        assert_eq!(receipt["summary_path"], json!(summary_path));
-        assert_eq!(receipt["targets"], manifest["targets"]);
+        assert_eq!(receipt.outcome, TriageBatchOutcome::Partial);
+        assert_eq!(receipt.targets[0].pane.get(), 31);
+        assert_eq!(
+            serde_json::to_value(receipt)?,
+            json!({
+                "path": output, "summary_path": summary_path,
+                "outcome": "partial", "targets": manifest["targets"],
+            })
+        );
         let targets = manifest["targets"].as_array().unwrap();
         assert_eq!(targets.len(), 3);
         assert_eq!(targets[0]["pane"], 31);
@@ -226,12 +248,25 @@ mod tests {
             &TransferCancel::default(),
         )?;
         let manifest: Value = serde_json::from_slice(&fs::read(output.join(BATCH_SUMMARY_NAME))?)?;
+        assert_eq!(receipt.outcome, TriageBatchOutcome::Failed);
+        let receipt = serde_json::to_value(receipt)?;
         assert_eq!(receipt["outcome"], "failed");
         assert_eq!(manifest["outcome"], "failed");
         assert_eq!(manifest["targets"], receipt["targets"]);
         assert_eq!(manifest["targets"][0]["error"], "Exec refused");
         assert_eq!(manifest["targets"][1]["error"], "Connection closed");
         assert_eq!(fs::read_dir(output)?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn endpoint_preflight_treats_host_case_as_insignificant() -> Result<()> {
+        let first = report(9)?.target;
+        let mut same = report(9)?.target;
+        same.host.make_ascii_uppercase();
+        assert!(validate_linux_triage_endpoints([&first, &same]).is_err());
+        same.user.make_ascii_uppercase();
+        assert!(validate_linux_triage_endpoints([&first, &same]).is_ok());
         Ok(())
     }
 

@@ -3669,6 +3669,8 @@ The collector uses a sibling SSH channel with a 60-second client deadline and a 
 
 ### Collect Linux triage across SSH panes
 
+In an SSH group, check two to four connected hosts shown by the current roster filter and choose **Roster actions → Collect Linux triage…**. Review the endpoints and host keys in roster order, select an existing parent, and enter a name for the new batch folder. **Run triage** rechecks the reviewed hosts before opening separate SSH channels. You can switch back to a shell while the collection runs. Choose **Open saved batch** when it finishes to see reports and failures in Diagnostics.
+
 Use `preview-linux-triage` on each of two to four authenticated SSH panes to review the endpoint and get its connection generation. Pass each selection as `--target PANE:GENERATION` and choose a new local directory under an existing parent.
 
 ```powershell

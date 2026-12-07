@@ -89,6 +89,7 @@ pub(super) enum Purpose {
     Folder,
     SftpStartFolder(SftpStartFolder),
     DownloadFolder,
+    GroupTriageParent(PathBuf),
     DeploymentEvidenceFolder,
     DeploymentSettingsParent,
     Save(String),
@@ -484,6 +485,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::Folder
                 | Purpose::SftpStartFolder(_)
                 | Purpose::DownloadFolder
+                | Purpose::GroupTriageParent(_)
                 | Purpose::DeploymentEvidenceFolder
                 | Purpose::DeploymentSettingsParent
         ) {
@@ -508,6 +510,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
         );
         let setting_sftp_folder = matches!(purpose, Purpose::SftpStartFolder(_));
+        let choosing_group_triage_parent = matches!(purpose, Purpose::GroupTriageParent(_));
         let log_comparison = matches!(purpose, Purpose::SshLogComparison);
         let log_timeline_bundle = matches!(purpose, Purpose::SshLogTimelineBundle);
         let bookmark_line = match &purpose {
@@ -522,6 +525,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             );
         #[cfg(feature = "ui-smoke")]
         let fixture_start_folder = match &purpose {
+            Purpose::GroupTriageParent(_) => Some("W11TERM_GROUP_TRIAGE_PICKER_SMOKE_DIR"),
             Purpose::RestoreLogTimelineBundle(_) => Some("W11TERM_TIMELINE_RESTORE_SMOKE_DIR"),
             Purpose::OpenDiagnostic { .. }
             | Purpose::OpenLogTimelineSources(_)
@@ -788,6 +792,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 if let Some(folder) = path.parent() {
                     local_folder(&dialog, folder);
                 }
+                None
+            }
+            Purpose::GroupTriageParent(folder) => {
+                dialog.SetTitle(w!("Choose a parent folder for Linux triage"))?;
+                dialog.SetOkButtonLabel(w!("Choose folder"))?;
+                options |= FOS_PICKFOLDERS | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                local_folder(&dialog, &folder);
                 None
             }
             Purpose::RestoreLogTimelineBundle(path) => {
@@ -2308,6 +2319,12 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             anyhow::ensure!(
                 is_local_folder(&path),
                 "Choose a folder on a local Windows drive"
+            );
+        }
+        if choosing_group_triage_parent {
+            anyhow::ensure!(
+                path.is_dir(),
+                "Choose an existing parent folder for Linux triage"
             );
         }
         let overwrite = confirmed.borrow().as_ref() == Some(&path);

@@ -156,6 +156,10 @@ impl TriageBatch {
         &self.summary.targets
     }
 
+    pub(crate) fn into_targets(self) -> Vec<TriageBatchTarget> {
+        self.summary.targets
+    }
+
     pub fn outcome(&self) -> TriageBatchOutcome {
         self.summary.outcome
     }

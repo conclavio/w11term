@@ -58,7 +58,7 @@ pub use sftp_folder_comparison::{
 };
 pub use sftp_transfers::{SftpCancelState, SftpTransferStatus};
 pub use ssh_groups::{SshGroupHealthLaunch, SshGroupHealthLaunchSource};
-pub use triage::RetainedGroupRollout;
+pub use triage::{LinuxTriageBatchReceipt, RetainedGroupRollout};
 
 pub const VERSION: u32 = 1;
 pub const MAX_BYTES: usize = 1024 * 1024;
@@ -85,6 +85,21 @@ pub fn validate_linux_triage_targets(targets: &[LinuxTriageTarget]) -> Result<()
     ensure!(
         targets.iter().all(|target| panes.insert(target.pane)),
         "Choose distinct SSH pane IDs for Linux triage"
+    );
+    Ok(())
+}
+
+pub fn validate_linux_triage_endpoints<'a>(
+    plans: impl IntoIterator<Item = &'a crate::ssh::TriagePlan>,
+) -> Result<()> {
+    let mut endpoints = BTreeSet::new();
+    ensure!(
+        plans.into_iter().all(|plan| endpoints.insert((
+            plan.host.to_ascii_lowercase(),
+            plan.user.as_str(),
+            plan.port
+        ))),
+        "Choose distinct SSH endpoints for Linux triage"
     );
     Ok(())
 }
@@ -2264,7 +2279,9 @@ impl Registry {
             Request::LinuxTriageMany {
                 targets,
                 output_directory,
-            } => self.linux_triage_many(targets, output_directory).await,
+            } => Ok(serde_json::to_value(
+                self.collect_linux_triage(targets, output_directory).await?,
+            )?),
             Request::PreviewCpuProfile { pane, options } => {
                 self.preview_cpu_profile(pane, options).await
             }

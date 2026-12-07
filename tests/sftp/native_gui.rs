@@ -1520,6 +1520,72 @@ async fn native_fleet_linux_triage_keeps_partial_reports_without_focus_changes()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "collects reviewed Linux triage for the checked, shown SSH roster"]
+async fn native_ssh_group_collects_reviewed_linux_triage_without_changing_the_roster() {
+    let state = tempfile::tempdir().unwrap();
+    let mut profiles = serde_json::Map::new();
+    let mut peers = Vec::new();
+    for (name, expected_connections, expected_channels) in [
+        ("Fleet West", 1, 2),
+        ("Fleet East", 2, 3),
+        ("Witness", 1, 1),
+    ] {
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let (Source::Ssh(ssh), root, channels, server) =
+            fixture_counting_accepts(false, expected_connections + 1, accepted.clone()).await
+        else {
+            unreachable!()
+        };
+        if name == "Fleet West" {
+            let response = TRIAGE_RESPONSE
+                .replacen("\t124\n", "\t0\n", 1)
+                .replace("sar-tcp\t1000\t-\t-\t\t\n", "sar-tcp\t1000\t1010\t0\t\t\n");
+            fs::write(root.path().join("triage-response"), response).unwrap();
+            fs::write(
+                state.path().join("triage-command-path"),
+                root.path().join("triage-command").to_str().unwrap(),
+            )
+            .unwrap();
+        } else if name == "Fleet East" {
+            fs::write(root.path().join("exit-on-eot"), []).unwrap();
+        }
+        profiles.insert(name.into(), serde_json::to_value(ssh).unwrap());
+        peers.push((
+            name,
+            root,
+            accepted,
+            channels,
+            server,
+            expected_connections,
+            expected_channels,
+        ));
+    }
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({"profiles": profiles})).unwrap(),
+    )
+    .unwrap();
+    drive_gui("ssh-group-linux-triage-ui.ps1", state.path());
+    for (name, root, accepted, channels, server, expected_connections, expected_channels) in peers {
+        assert_eq!(
+            root.path().join("triage-command").is_file(),
+            name == "Fleet West"
+        );
+        assert_eq!(
+            accepted.load(Ordering::Relaxed),
+            expected_connections,
+            "{name}"
+        );
+        assert_eq!(
+            channels.load(Ordering::Relaxed),
+            expected_channels,
+            "{name}"
+        );
+        server.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "edits a profile's jump route and authenticates with a browsed key and certificate"]
 async fn native_profile_jump_editor_saves_and_connects_the_ordered_route() {
     use russh::keys::{Algorithm, PrivateKey, ssh_key::LineEnding};
