@@ -308,6 +308,10 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             health::docker_usage::EXTRACT_HELP,
             health::docker_usage::extract,
         ),
+        health::docker_usage::EXTRACT_ARCHIVE_VERB => (
+            health::docker_usage::EXTRACT_ARCHIVE_HELP,
+            health::docker_usage::extract_archive,
+        ),
         health::COMPARE_GROUP_VERB => (health::COMPARE_GROUP_HELP, health::compare_group_files),
         health::COMPARE_GROUP_CHECKS_VERB => (
             health::COMPARE_GROUP_CHECKS_HELP,

@@ -600,6 +600,58 @@ try {
             (Find-Element "0 matched by ID${dot}1 by name${dot}0 Before only${dot}0 After only") -and
             (Find-Element "Replacement matched by name${dot}Observed change 0 B${dot}Partial evidence")
     }
+    $savedAfterPath = Join-Path $State 'docker-recording-exported-after.json'
+    $saveAfter = Get-NativeMenuAction 'Export Docker recording comparison' ('Save After recording' + [char]0x2026)
+    $menuItem = [System.Windows.Automation.ControlType]::MenuItem
+    $null = Wait-Until 'the same export menu offers the Before source recording' {
+        $item = Find-Element ('Save Before recording' + [char]0x2026) $menuItem
+        $item -and $item.Current.IsEnabled
+    }
+    Invoke-Button $saveAfter
+    $save = Wait-OwnedDialog 'Save Docker usage recording'
+    $null = Wait-Until 'enter the extracted After recording filename' {
+        [FixtureDialog]::SetCommonDialogFilename($save, $savedAfterPath) -or
+            [FixtureDialog]::SetFilename($save, $savedAfterPath, 'docker-usage-recording.json')
+    }
+    $null = Wait-Until 'confirm the extracted recording save' { [FixtureDialog]::ClickButton($save, 1) }
+    $null = Wait-Until 'the extracted After recording is saved' { [IO.File]::Exists($savedAfterPath) }
+    $exported = [IO.File]::ReadAllText($savedAfterPath) | ConvertFrom-Json
+    if ($exported.kind -cne 'w11term-docker-usage-recording' -or $exported.schema_version -ne 1 -or
+        $exported.endpoint.host -cne $baseline.endpoint.host -or $exported.endpoint.user -cne $baseline.endpoint.user -or
+        $exported.endpoint.port -ne $baseline.endpoint.port -or $exported.scope.compose_project -cne 'edge' -or
+        $exported.scope.compose_service -cne 'worker' -or $exported.scope.filter -cne $captureFilter -or
+        $exported.sort -cne 'cpu' -or $exported.duration_seconds -ne 5 -or $exported.interval_seconds -ne 5 -or
+        [DateTimeOffset]$exported.started_at -ne [DateTimeOffset]$afterStamp -or $exported.samples.Count -ne 2) {
+        throw 'The extracted recording lost the original After endpoint, scope, sort, or capture schedule'
+    }
+    $sampleTimes = @([DateTimeOffset]$afterStamp, $deployedEnd)
+    $cpuValues = @(15000, 25000)
+    $memoryValues = @(96MB, 128MB)
+    for ($slot = 0; $slot -lt 2; $slot++) {
+        $sample = $exported.samples[$slot]
+        $replacement = $sample.containers | Where-Object id -ceq $replacementId
+        $stable = $sample.containers | Where-Object id -ceq $stableId
+        if ($sample.offset_seconds -ne (5 * $slot) -or $sample.status -cne 'captured' -or
+            [DateTimeOffset]$sample.sampled_at -ne $sampleTimes[$slot] -or $sample.containers.Count -ne 2 -or
+            $replacement.name -cne 'cpu-heavy renamed' -or $replacement.usage.cpu_basis_points -ne $cpuValues[$slot] -or
+            $replacement.usage.memory_used_bytes -ne $memoryValues[$slot] -or $stable.name -cne 'stable app' -or
+            $stable.usage.cpu_basis_points -ne 1000 -or $stable.usage.memory_used_bytes -ne 16MB) {
+            throw 'The extracted recording lost an original sample or a container excluded by the comparison filter'
+        }
+    }
+    $null = Wait-CheckBox 'Match Docker replacements by name' ([System.Windows.Automation.ToggleState]::On)
+    $null = Wait-Until 'saving a source leaves the archive filter and memory comparison in place' {
+        $filter = Find-Element 'Filter compared Docker recordings' $editType
+        $metric = Find-Element 'Docker recording comparison metric' ([System.Windows.Automation.ControlType]::ComboBox)
+        $selected = if ($metric) {
+            $metric.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection() |
+                ForEach-Object { $_.Current.Name }
+        }
+        (Find-Element 'Docker recording comparison') -and
+            (Find-Element "Replacement matched by name${dot}Observed change 0 B${dot}Partial evidence") -and
+            $selected -ceq 'Memory peak change' -and $filter -and
+            $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'bbbbb fffff'
+    }
     Click 'Compare trends for cpu-heavy renamed'
     $null = Wait-Until 'both trend tracks can use the archived recording samples' {
         (Find-Element 'Docker usage trends') -and (Find-Element "Before sampled${dot}$localStamp") -and
@@ -612,6 +664,16 @@ try {
             !(Find-Element 'stable app')
     }
     Click 'Back to recording comparison'
+    $exportReply = Control @('open-diagnostic', '--window', "$windowId", '--kind', 'docker-usage-recording', '--file', $savedAfterPath)
+    if ($exportReply.comparison) { throw 'The extracted recording opened as a comparison instead of a standalone recording' }
+    $null = Wait-Until 'the exported recording opens offline with the previously filtered container' {
+        (Find-Element 'Saved Docker usage recording') -and (Find-Element '2 of 2 samples captured') -and
+            (Find-Element "Sampled${dot}$afterLocal") -and (Find-Element "ID $replacementId") -and
+            (Find-Element 'stable app') -and (Find-Element "ID $stableId")
+    }
+    if ((@((Control @('list')).sessions | ForEach-Object { $_.id }) -join ',') -ne $demoPanes) {
+        throw 'Saving and reopening the extracted Docker recording opened an additional terminal pane'
+    }
     $archiveReply = Control @('open-diagnostic', '--window', "$windowId", '--kind', 'docker-usage-recording-archive', '--file', $pairArchive)
     if (!$archiveReply.comparison) { throw 'The control plane did not identify the portable archive as a comparison' }
     $null = Wait-Until 'control opens the complete portable comparison without the original files' {
