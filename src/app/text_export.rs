@@ -69,6 +69,7 @@ pub enum Subject {
     DockerUsageRecording,
     DockerUsageRecordingCheck,
     DockerUsageRecordingComparison,
+    DockerUsageRecordingArchive,
     DockerUsageArchive,
     DockerUsageComparisonMarkdown,
     Scrollback(u64),
@@ -177,6 +178,7 @@ impl Subject {
             Self::DockerUsageRecording => "Docker usage recording".into(),
             Self::DockerUsageRecordingCheck => "Docker budget report".into(),
             Self::DockerUsageRecordingComparison => "Docker recording comparison".into(),
+            Self::DockerUsageRecordingArchive => "Docker recording comparison archive".into(),
             Self::DockerUsageArchive => "Docker usage comparison archive".into(),
             Self::DockerUsageComparisonMarkdown => "Docker usage comparison Markdown".into(),
             Self::Scrollback(pane) => format!("scrollback for pane {pane}"),
@@ -298,6 +300,7 @@ impl Subject {
             Self::DockerUsageRecordingComparison => {
                 file_picker::Purpose::DockerUsageRecordingComparison
             }
+            Self::DockerUsageRecordingArchive => file_picker::Purpose::DockerUsageRecordingArchive,
             Self::DockerUsageArchive => file_picker::Purpose::DockerUsageArchive,
             Self::DockerUsageComparisonMarkdown => {
                 file_picker::Purpose::DockerUsageComparisonMarkdown
@@ -635,6 +638,7 @@ impl TerminalApp {
                 let artifact = match subject {
                     Subject::DockerUsageSnapshot => Some(Kind::DockerUsageSnapshot),
                     Subject::DockerUsageRecording => Some(Kind::DockerUsageRecording),
+                    Subject::DockerUsageRecordingArchive => Some(Kind::DockerUsageRecordingArchive),
                     Subject::DockerUsageArchive => Some(Kind::DockerUsageArchive),
                     Subject::SshHealthSnapshot => Some(Kind::HealthSnapshot),
                     Subject::SshGroupHealth => Some(Kind::GroupHealthReport),

@@ -432,7 +432,7 @@ try {
     }
     Select-NativeComboItem 'Docker recording comparison metric' 'CPU peak change' -Close
     $pairOutput = Join-Path $State 'docker-recording-comparison.json'
-    Click ('Save Docker recording comparison' + [char]0x2026)
+    Invoke-NativeMenuAction 'Export Docker recording comparison' ('Save Docker recording comparison' + [char]0x2026)
     $save = Wait-OwnedDialog 'Save Docker recording comparison'
     $null = Wait-Until 'enter the recording comparison output filename' {
         [FixtureDialog]::SetCommonDialogFilename($save, $pairOutput) -or
@@ -445,6 +445,17 @@ try {
     if ($LASTEXITCODE -ne 0 -or $nativePair -cne ($cliPair -join "`n").Trim()) {
         throw 'The native recording comparison differed from the CLI JSON'
     }
+    Select-NativeComboItem 'Docker recording comparison metric' 'Memory peak change' -Close
+    $pairArchive = Join-Path $State 'docker-recording-comparison-archive.json'
+    Invoke-NativeMenuAction 'Export Docker recording comparison' ('Save reopenable Docker recording comparison' + [char]0x2026)
+    $save = Wait-OwnedDialog 'Save reopenable Docker recording comparison'
+    $null = Wait-Until 'enter the portable recording comparison filename' {
+        [FixtureDialog]::SetCommonDialogFilename($save, $pairArchive) -or
+            [FixtureDialog]::SetFilename($save, $pairArchive, 'docker-recording-comparison-archive.json')
+    }
+    $null = Wait-Until 'confirm the portable recording comparison save' { [FixtureDialog]::ClickButton($save, 1) }
+    $null = Wait-Until 'the portable recording comparison was saved' { [IO.File]::Exists($pairArchive) }
+    Select-NativeComboItem 'Docker recording comparison metric' 'CPU peak change' -Close
     Click 'Open After peak for cpu-heavy renamed'
     $null = Wait-Until 'opening the After peak reveals the actual sample and replacement ID' {
         (Find-Element 'Saved Docker usage recording') -and (Find-Element "Sampled${dot}$deployedEndLocal") -and
@@ -461,6 +472,26 @@ try {
     $null = Wait-Until 'recent Diagnostics reopen the pair in the original order' {
         (Find-Element 'Docker recording comparison') -and
             (Find-Element "1 matched by ID${dot}0 by name${dot}4 Before only${dot}1 After only")
+    }
+    [IO.File]::Move($recording, "$recording.moved")
+    [IO.File]::Move($deployedRecording, "$deployedRecording.moved")
+    Click 'Return to diagnostics overview'
+    Click 'Reopen docker-recording-comparison-archive.json'
+    $null = Wait-Until 'the archive restores the metric, filter, and replacement match without its originals' {
+        (Find-Element 'Docker recording comparison') -and
+            (Find-Element "0 matched by ID${dot}1 by name${dot}0 Before only${dot}0 After only") -and
+            (Find-Element "Replacement matched by name${dot}Observed change 0 B${dot}Partial evidence")
+    }
+    Click 'Open After peak for cpu-heavy renamed'
+    $null = Wait-Until 'opening a peak uses the archived sample and exact replacement identity' {
+        (Find-Element "Sampled${dot}$deployedEndLocal") -and (Find-Element "ID $replacementId") -and
+            !(Find-Element 'stable app')
+    }
+    Click 'Back to recording comparison'
+    $archiveReply = Control @('open-diagnostic', '--window', "$windowId", '--kind', 'docker-usage-recording-archive', '--file', $pairArchive)
+    if (!$archiveReply.comparison) { throw 'The control plane did not identify the portable archive as a comparison' }
+    $null = Wait-Until 'control opens the complete portable comparison without the original files' {
+        Find-Element "Replacement matched by name${dot}Observed change 0 B${dot}Partial evidence"
     }
     if ((@((Control @('list')).sessions | ForEach-Object { $_.id }) -join ',') -ne $demoPanes) {
         throw 'An offline report opened an additional terminal pane'

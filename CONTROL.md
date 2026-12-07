@@ -2571,6 +2571,14 @@ The versioned `w11term-docker-usage-recording-comparison` JSON reports observed 
 
 The default sort ranks the largest absolute observed CPU changes first. `--sort memory` and `--sort memory-limit` rank the other metrics. Each term in `--filter` must occur in a recorded name or full ID on either side, ignoring case. The command writes JSON to stdout or saves it to a new file and prints a JSON receipt with `--output-file`.
 
+Use `--archive` or **Save reopenable Docker recording comparison…** to embed both complete recordings alongside the filter, sort, and matching mode. Diagnostics can reopen the archive and navigate to either peak after the source files move. The CLI also accepts a single archive as input and restores its saved settings. Override them with `--sort`, `--filter`, or either matching flag, including `--match-by-id` to restore strict ID matching.
+
+```powershell
+w11term-cli compare-docker-usage-recordings before.json after.json --sort memory --archive --output-file portable.json
+w11term-cli compare-docker-usage-recordings portable.json
+w11term-cli open-diagnostic --window 1 --kind docker-usage-recording-archive --file portable.json
+```
+
 ### Check Docker usage budgets
 
 Run `check-docker-usage` with two snapshots or one portable archive and at least one limit. Each limit applies to the increase of every selected, recorded container matched by full ID. Decreases count as zero. CPU and memory-limit increases are percentage points with up to two decimal places. CPU budgets can exceed 100 points on multicore hosts. Memory used is measured in bytes.

@@ -19,13 +19,16 @@ pub(super) use archive::ARCHIVE_KIND;
 pub use archive::{Archive, ArchiveView};
 pub use check::{Budget, CheckReport};
 pub use comparison::{Change, Selection, format_points};
+pub(super) use recording::{
+    ARCHIVE_KIND as RECORDING_ARCHIVE_KIND, KIND as RECORDING_KIND,
+    MAX_ARCHIVE_BYTES as MAX_RECORDING_ARCHIVE_BYTES, MAX_RECORDING_BYTES,
+};
 pub use recording::{
     ContainerSummary as RecordingContainer, GapReason, MetricSummary as RecordingMetric,
-    Peak as RecordingPeak, PeakCheckReport, Recording, RecordingChangeDirection,
-    RecordingComparison, RecordingComparisonOptions, RecordingComparisonRow, RecordingMatchKind,
-    Sample as RecordingSample, Slot as RecordingSlot,
+    Peak as RecordingPeak, PeakCheckReport, Recording, RecordingArchive, RecordingArchiveView,
+    RecordingChangeDirection, RecordingComparison, RecordingComparisonOptions,
+    RecordingComparisonRow, RecordingMatchKind, Sample as RecordingSample, Slot as RecordingSlot,
 };
-pub(super) use recording::{KIND as RECORDING_KIND, MAX_RECORDING_BYTES};
 
 pub(super) const KIND: &str = "w11term-docker-usage";
 const SCHEMA_VERSION: u8 = 1;

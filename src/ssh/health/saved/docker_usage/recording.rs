@@ -11,8 +11,11 @@ use std::{
     path::Path,
 };
 
+mod archive;
 mod check;
 mod comparison;
+pub(in crate::ssh::health::saved) use archive::{ARCHIVE_KIND, MAX_ARCHIVE_BYTES};
+pub use archive::{Archive as RecordingArchive, View as RecordingArchiveView};
 pub use check::PeakCheckReport;
 pub use comparison::{
     Comparison as RecordingComparison, Direction as RecordingChangeDirection,
@@ -177,6 +180,14 @@ impl Recording {
 
     pub fn endpoint(&self) -> &Endpoint {
         &self.endpoint
+    }
+
+    fn ensure_same_endpoint(&self, after: &Self) -> Result<()> {
+        ensure!(
+            self.endpoint() == after.endpoint(),
+            "Docker usage recordings must have the same SSH endpoint"
+        );
+        Ok(())
     }
 
     pub fn scope(&self) -> &Scope {

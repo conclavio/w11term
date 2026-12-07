@@ -484,6 +484,7 @@ fn artifact_kind(artifact: &Artifact) -> &'static str {
         Kind::DockerUsageSnapshot => "Docker usage snapshot",
         Kind::DockerUsageArchive => "Docker usage comparison archive",
         Kind::DockerUsageRecording => "Docker usage recording",
+        Kind::DockerUsageRecordingArchive => "Docker recording comparison archive",
         Kind::GroupHealthReport => "SSH group Health report",
         Kind::GroupHealthRolloutSetup => "SSH group Health rollout setup",
         Kind::GroupHealthCheck => "SSH group Health check report",
@@ -696,6 +697,7 @@ impl TerminalApp {
             | Kind::DockerUsageSnapshot
             | Kind::DockerUsageArchive
             | Kind::DockerUsageRecording
+            | Kind::DockerUsageRecordingArchive
             | Kind::GroupHealthReport
             | Kind::GroupHealthRolloutSetup
             | Kind::GroupHealthCheck
@@ -981,6 +983,7 @@ impl TerminalApp {
             Kind::DeploymentComparisonBundle
             | Kind::TriageComparisonBundle
             | Kind::DockerUsageArchive
+            | Kind::DockerUsageRecordingArchive
             | Kind::GroupHealthRolloutSetup
             | Kind::GroupHealthWatchComparison
             | Kind::HealthComparison
@@ -1089,6 +1092,9 @@ impl TerminalApp {
             }
             (Kind::DockerUsageRecording, [path]) => {
                 self.open_saved_docker_recording(path.clone(), ctx)
+            }
+            (Kind::DockerUsageRecordingArchive, [path]) => {
+                self.open_archived_docker_recordings(path.clone(), ctx)
             }
             (Kind::GroupHealthReport, [path]) => {
                 self.open_saved_group_health_report(path.clone(), ctx)
@@ -1499,6 +1505,7 @@ impl TerminalApp {
                 Kind::DockerUsageSnapshot => "Docker usage snapshots",
                 Kind::DockerUsageArchive => "Docker usage comparison archives",
                 Kind::DockerUsageRecording => "Docker usage recordings",
+                Kind::DockerUsageRecordingArchive => "Docker recording comparison archives",
                 Kind::GroupHealthReport => "SSH group Health reports",
                 Kind::GroupHealthRolloutSetup => "SSH group Health rollout setups",
                 Kind::GroupHealthCheck => "SSH group Health check reports",
