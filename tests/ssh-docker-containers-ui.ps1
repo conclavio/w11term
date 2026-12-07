@@ -434,6 +434,21 @@ function Test-BackgroundRecordingSampleTools([int]$LocalPane) {
     Click-Docker 'Close saved Docker usage'
 }
 
+function Assert-RecordingEvidenceRequests([string]$Trace, [string[]]$Expected) {
+    $requests = @(Read-LiveLogTrace $Trace)
+    $commands = @($requests | ForEach-Object { $_.Split(' ', 2)[1] } | Sort-Object)
+    $newline = [Environment]::NewLine
+    if ($requests.Count -ne $Expected.Count -or ($commands -join $newline) -cne (($Expected | Sort-Object) -join $newline)) {
+        throw "The comparison issued unexpected requests in '$Trace': $($requests -join ' | ')"
+    }
+    $shellChannels = [IO.File]::ReadAllLines((Join-Path $fixture 'pty-trace'))
+    foreach ($request in $requests) {
+        if ($shellChannels -ccontains $request.Split(' ', 2)[0]) {
+            throw "The paired Docker capture used a shell channel: $request"
+        }
+    }
+}
+
 function Test-RecordingTrendEvidence([int]$LocalPane) {
     $sshProfile = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'
     $endpoint = @{ host = $sshProfile.host; user = $sshProfile.user; port = $sshProfile.port }
@@ -443,78 +458,87 @@ function Test-RecordingTrendEvidence([int]$LocalPane) {
         [DateTimeOffset]::Parse('2026-01-01T00:07:41.456Z', $invariant),
         [DateTimeOffset]::Parse('2026-07-01T00:07:52.789Z', $invariant)
     )
-    $prefix = 'LC_ALL=C docker container logs --timestamps'
-    $expected = @(for ($i = 0; $i -lt 2; $i++) {
-        $since = $actual[$i].AddSeconds(-150).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", $invariant)
-        $until = $actual[$i].AddSeconds(149).ToString("yyyy-MM-dd'T'HH:mm:ss'.999999999Z'", $invariant)
-        "$prefix --since=$since --until=$until -- $($ids[$i])"
-    })
     $paths = @((Join-Path $State 'docker-trend-before.json'), (Join-Path $State 'docker-trend-after.json'))
+    $cpu = @(@(1000, 2500, 1500), @(6000, 4000, $null))
+    $starts = @($actual[0].AddSeconds(-11), $actual[1].AddSeconds(-11))
     for ($i = 0; $i -lt 2; $i++) {
-        $started = $actual[$i].AddSeconds(-11)
-        $containers = @(@{
-            id = $ids[$i]; name = 'paired-web'
-            usage = @{
-                cpu_basis_points = 2500; memory_used_bytes = 64MB; memory_limit_basis_points = 5000
-                memory_display = '64MiB / 128MiB'; network_display = '0B / 0B'
-                block_io_display = '0B / 0B'; tasks = 1
+        $sampleTimes = @($starts[$i], $actual[$i], $actual[$i].AddSeconds(5))
+        $samples = @(for ($slot = 0; $slot -lt $sampleTimes.Count; $slot++) {
+            $offset = 5 * $slot
+            $reading = $cpu[$i][$slot]
+            if ($null -eq $reading) {
+                @{ offset_seconds = $offset; status = 'gap'; reason = 'capture-failed' }
+            } else {
+                @{
+                    offset_seconds = $offset; status = 'captured'; sampled_at = $sampleTimes[$slot].ToString('o')
+                    containers = @(@{
+                        id = $ids[$i]; name = 'paired-web'
+                        usage = @{
+                            cpu_basis_points = $reading; memory_used_bytes = 64MB; memory_limit_basis_points = 5000
+                            memory_display = '64MiB / 128MiB'; network_display = '0B / 0B'
+                            block_io_display = '0B / 0B'; tasks = 1
+                        }
+                    })
+                }
             }
         })
-        $samples = @(
-            @{ offset_seconds = 0; status = 'captured'; sampled_at = $started.ToString('o'); containers = $containers },
-            @{ offset_seconds = 5; status = 'captured'; sampled_at = $actual[$i].ToString('o'); containers = $containers }
-        )
-        $samples += if ($i -eq 0) {
-            @{ offset_seconds = 10; status = 'gap'; reason = 'capture-failed' }
-        } else {
-            @{ offset_seconds = 10; status = 'captured'; sampled_at = $actual[$i].AddSeconds(5).ToString('o'); containers = $containers }
-        }
         $recording = @{
             kind = 'w11term-docker-usage-recording'; schema_version = 1
             endpoint = $endpoint; scope = @{ filter = '' }; sort = 'cpu'
-            started_at = $started.ToString('o'); duration_seconds = 10; interval_seconds = 5; samples = $samples
+            started_at = $starts[$i].ToString('o'); duration_seconds = 10; interval_seconds = 5; samples = $samples
         }
         [IO.File]::WriteAllText($paths[$i], ($recording | ConvertTo-Json -Depth 7))
     }
     $beforeOnly = 'before-only docker event'
     $afterOnly = 'after-only docker event'
     $messages = @($beforeOnly, $afterOnly)
-    [IO.File]::WriteAllLines((Join-Path $fixture 'log-history-docker-windows'), [string[]]$expected)
-    $eventWindows = Join-Path $fixture 'docker-events-paired-windows'
-    $eventTrace = Join-Path $fixture 'docker-events-paired-trace'
-    $expectedEvents = @(for ($i = 0; $i -lt 2; $i++) {
-        $seconds = $actual[$i].ToUnixTimeSeconds()
-        "$($seconds - 150) $($seconds + 149) $($ids[$i])"
-    })
-    for ($i = 0; $i -lt 2; $i++) {
-        $stamp = $actual[$i].ToString('o')
-        [IO.File]::WriteAllLines((Join-Path $fixture "log-history-docker-$i-stdout"), [string[]]@("$stamp shared docker event"))
-        [IO.File]::WriteAllLines((Join-Path $fixture "log-history-docker-$i-stderr"), [string[]]@("$stamp $($messages[$i])"))
-        $seconds = $actual[$i].ToUnixTimeSeconds()
-        $entries = @(
-            @{ action = 'outside-before'; time = $seconds - 151; time_nano = 0 },
-            @{ action = 'start'; time = $seconds - 150; time_nano = 0 }
-        )
-        $entries += @{
-            action = @('die', 'restart')[$i]
-            time = $seconds; time_nano = $actual[$i].ToUnixTimeMilliseconds() * 1000000
-            exit_code = @('137', '')[$i]
-        }
-        $entries += @{ action = 'outside-after'; time = $seconds + 150; time_nano = 0 }
-        $lines = foreach ($entry in $entries) {
-            $entry.id = $ids[$i]
-            $entry.kind = 'container'
-            $entry | ConvertTo-Json -Compress
-        }
-        [IO.File]::WriteAllLines((Join-Path $fixture "docker-events-paired-$i"), [string[]]$lines)
-    }
+    $logWindows = Join-Path $fixture 'log-history-docker-windows'
     $logTrace = Join-Path $fixture 'log-history-trace'
     $logMode = Join-Path $fixture 'log-history-mode'
-    [IO.File]::WriteAllText($logTrace, '')
-    [IO.File]::WriteAllText($eventTrace, '')
-    [IO.File]::WriteAllLines($eventWindows, [string[]]$expectedEvents)
-    [IO.File]::WriteAllText($logMode, 'docker-windows')
+    $eventWindows = Join-Path $fixture 'docker-events-paired-windows'
+    $eventTrace = Join-Path $fixture 'docker-events-paired-trace'
+    $setWindows = {
+        param([DateTimeOffset[]]$Times)
+        $logs = @(for ($i = 0; $i -lt $Times.Count; $i++) {
+            $since = $Times[$i].AddSeconds(-150).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", $invariant)
+            $until = $Times[$i].AddSeconds(149).ToString("yyyy-MM-dd'T'HH:mm:ss'.999999999Z'", $invariant)
+            "LC_ALL=C docker container logs --timestamps --since=$since --until=$until -- $($ids[$i])"
+        })
+        $events = @(for ($i = 0; $i -lt $Times.Count; $i++) {
+            $seconds = $Times[$i].ToUnixTimeSeconds()
+            "$($seconds - 150) $($seconds + 149) $($ids[$i])"
+        })
+        for ($i = 0; $i -lt $Times.Count; $i++) {
+            $stamp = $Times[$i].ToString('o')
+            [IO.File]::WriteAllLines((Join-Path $fixture "log-history-docker-$i-stdout"), [string[]]@("$stamp shared docker event"))
+            [IO.File]::WriteAllLines((Join-Path $fixture "log-history-docker-$i-stderr"), [string[]]@("$stamp $($messages[$i])"))
+            $seconds = $Times[$i].ToUnixTimeSeconds()
+            $entries = @(
+                @{ action = 'outside-before'; time = $seconds - 151; time_nano = 0 },
+                @{ action = 'start'; time = $seconds - 150; time_nano = 0 }
+            )
+            $entries += @{
+                action = @('die', 'restart')[$i]
+                time = $seconds; time_nano = $Times[$i].ToUnixTimeMilliseconds() * 1000000
+                exit_code = @('137', '')[$i]
+            }
+            $entries += @{ action = 'outside-after'; time = $seconds + 150; time_nano = 0 }
+            $lines = foreach ($entry in $entries) {
+                $entry.id = $ids[$i]
+                $entry.kind = 'container'
+                $entry | ConvertTo-Json -Compress
+            }
+            [IO.File]::WriteAllLines((Join-Path $fixture "docker-events-paired-$i"), [string[]]$lines)
+        }
+        [IO.File]::WriteAllLines($logWindows, [string[]]$logs)
+        [IO.File]::WriteAllLines($eventWindows, [string[]]$events)
+        [IO.File]::WriteAllText($logTrace, '')
+        [IO.File]::WriteAllText($eventTrace, '')
+        [IO.File]::WriteAllText($logMode, 'docker-windows')
+        @{ Logs = $logs; Events = $events }
+    }
     try {
+        $expected = & $setWindows $actual
         $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
         $receipt = Control @('open-diagnostic','--window',"$windowId",'--kind','docker-usage-recording',
             '--file',$paths[0],'--compare-with',$paths[1])
@@ -522,10 +546,10 @@ function Test-RecordingTrendEvidence([int]$LocalPane) {
         (Wait-CheckBox 'Match Docker replacements by name' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
         Click-Docker 'Compare trends for paired-web'
         Select-NativeComboItem 'Docker paired trend offset' '+10 s' -Close
-        $null = Wait-Until 'a missing Before sample disables both paired comparisons' {
+        $null = Wait-Until 'a missing After sample disables both paired comparisons' {
             $compareLogs = Find-Element 'Compare logs around samples' $button
             $compareEvents = Find-Element 'Compare events around samples' $button
-            (Find-Element "Before${dot}Capture failed") -and $compareLogs -and !$compareLogs.Current.IsEnabled -and
+            (Find-Element "After${dot}Capture failed") -and $compareLogs -and !$compareLogs.Current.IsEnabled -and
                 $compareEvents -and !$compareEvents.Current.IsEnabled
         }
         if ((Read-LiveLogTrace $logTrace) -or (Read-LiveLogTrace $eventTrace)) {
@@ -543,18 +567,7 @@ function Test-RecordingTrendEvidence([int]$LocalPane) {
         $null = Wait-Until 'exact Before and After Docker messages appear in the comparison' {
             (Find-Element $beforeOnly) -and (Find-Element $afterOnly)
         }
-        $requests = @(Read-LiveLogTrace $logTrace)
-        $commands = @($requests | ForEach-Object { $_.Split(' ', 2)[1] } | Sort-Object)
-        $newline = [Environment]::NewLine
-        if ($requests.Count -ne 2 -or ($commands -join $newline) -cne (($expected | Sort-Object) -join $newline)) {
-            throw "The comparison issued unexpected Docker log commands: $($requests -join ' | ')"
-        }
-        $shellChannels = [IO.File]::ReadAllLines((Join-Path $fixture 'pty-trace'))
-        foreach ($request in $requests) {
-            if ($shellChannels -ccontains $request.Split(' ', 2)[0]) {
-                throw "The paired Docker capture used a shell channel: $request"
-            }
-        }
+        Assert-RecordingEvidenceRequests $logTrace $expected.Logs
         if (!(Sessions | Where-Object { $_.id -eq $LocalPane -and $_.active })) {
             throw 'Comparing recorded Docker logs changed the active PowerShell pane'
         }
@@ -598,16 +611,7 @@ function Test-RecordingTrendEvidence([int]$LocalPane) {
         $null = Wait-Until 'the original exit and replacement restart both appear' {
             (Find-Element $die) -and (Find-Element 'restart')
         }
-        $requests = @(Read-LiveLogTrace $eventTrace)
-        $windows = @($requests | ForEach-Object { $_.Split(' ', 2)[1] } | Sort-Object)
-        if ($requests.Count -ne 2 -or ($windows -join $newline) -cne (($expectedEvents | Sort-Object) -join $newline)) {
-            throw "The comparison issued unexpected Docker event windows: $($requests -join ' | ')"
-        }
-        foreach ($request in $requests) {
-            if ($shellChannels -ccontains $request.Split(' ', 2)[0]) {
-                throw "The paired Docker event capture used a shell channel: $request"
-            }
-        }
+        Assert-RecordingEvidenceRequests $eventTrace $expected.Events
         if (!(Sessions | Where-Object { $_.id -eq $LocalPane -and $_.active })) {
             throw 'Comparing recorded Docker events changed the active PowerShell pane'
         }
@@ -624,6 +628,54 @@ function Test-RecordingTrendEvidence([int]$LocalPane) {
         Click-Docker 'Return to SSH log comparison'
         Click-Docker 'Back to trend comparison'
         $null = Wait-Until 'Back from the events restores the selected recording offset and metric' $selectionRestored
+
+        Click-Docker 'Back to recording comparison'
+        $edit = [System.Windows.Automation.ControlType]::Edit
+        $filter = Wait-Until 'the peak comparison filter' { Find-Element 'Filter compared Docker recordings' $edit }
+        $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('paired-web')
+        Select-NativeComboItem 'Docker recording comparison metric' 'Memory peak change' -Close
+        Set-NativeExpansion 'Docker peak increase budgets' $true
+        $limit = Wait-Until 'the CPU peak increase budget' { Find-Element 'Max CPU peak increase (pp)' $edit }
+        $limit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('34.99')
+        $peakAfterLocal = $starts[1].ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+        $verdict = "CPU${dot}Exceeded${dot}Limit 34.99 pp"
+        $example = "paired-web${dot}Observed increase 35.00 pp"
+        $null = Wait-Until 'the CPU verdict names peaks at different offsets across replacements' {
+            (Find-Element $verdict) -and (Find-Element $example) -and
+                (Find-Element "Before observed peak 25.00%${dot}+5 s${dot}$beforeTime") -and
+                (Find-Element "After observed peak 60.00%${dot}+0 s${dot}$peakAfterLocal")
+        }
+        $expected = & $setWindows @($actual[0], $starts[1])
+        $captures = @(
+            @{ Kind = 'logs'; Title = 'SSH log comparison'; Trace = $logTrace; Commands = $expected.Logs },
+            @{ Kind = 'events'; Title = 'Docker event comparison'; Trace = $eventTrace; Commands = $expected.Events }
+        )
+        foreach ($capture in $captures) {
+            if ($capture.Kind -eq 'events') { [IO.File]::Delete($logMode) }
+            Click-Docker "Compare CPU peak $($capture.Kind)"
+            $null = Wait-Until "peak $($capture.Kind) load for both exact container IDs" {
+                (Find-Element $capture.Title) -and (Find-Element $summary) -and
+                    (Find-Element "Docker $($capture.Kind) for $($ids[0])") -and
+                    (Find-Element "Docker $($capture.Kind) for $($ids[1])")
+            }
+            Assert-RecordingEvidenceRequests $capture.Trace $capture.Commands
+            if (!(Sessions | Where-Object { $_.id -eq $LocalPane -and $_.active })) {
+                throw "Comparing Docker peak $($capture.Kind) changed the active PowerShell pane"
+            }
+            Assert-LiveShell "shell-during-docker-peak-$($capture.Kind)-comparison/"
+            Click-Docker 'Back to regression verdict'
+            $null = Wait-CheckBox 'Match Docker replacements by name' ([System.Windows.Automation.ToggleState]::On)
+            $null = Wait-Until "Back from peak $($capture.Kind) restores the verdict, filter, and comparator metric" {
+                $field = Find-Element 'Filter compared Docker recordings' $edit
+                $metric = Find-Element 'Docker recording comparison metric' ([System.Windows.Automation.ControlType]::ComboBox)
+                $selected = if ($metric) {
+                    $metric.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection() |
+                        ForEach-Object { $_.Current.Name }
+                }
+                $field -and $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'paired-web' -and
+                    $selected -ceq 'Memory peak change' -and (Find-Element $verdict) -and (Find-Element $example)
+            }
+        }
     } finally {
         [IO.File]::Delete($eventWindows)
         [IO.File]::Delete($logMode)

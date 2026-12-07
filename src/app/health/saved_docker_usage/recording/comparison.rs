@@ -1,8 +1,10 @@
 use super::*;
+use crate::app::health::log_comparison::Origin;
 use w11term::ssh::health::saved::docker_usage::{
     RecordingArchive, RecordingArchiveView, RecordingChangeDirection, RecordingComparison,
     RecordingComparisonOptions, RecordingComparisonRow, RecordingMatchKind, format_points,
 };
+use w11term::ssh::health::{ContainerId, LogRange, log_snapshot::comparison::CaptureSource};
 mod regression;
 mod trend;
 
@@ -29,6 +31,26 @@ pub enum Action {
     SaveBudget(Arc<()>),
     Trend(Arc<()>, trend::Edit),
     CompareEvidence(Arc<()>, trend::EvidenceRequest),
+    ComparePeakEvidence(Arc<()>, regression::EvidenceRequest),
+}
+
+#[derive(Clone, Copy)]
+enum Evidence {
+    Logs,
+    Events,
+}
+
+type EvidenceRanges = [(ContainerId, LogRange); 2];
+
+fn matching_connection(recording: &Recording, app: &TerminalApp) -> Option<Connection> {
+    let endpoint = recording.endpoint();
+    app.saved_log_connection((&endpoint.host, &endpoint.user, endpoint.port))
+}
+
+fn sample_range(id: &str, sampled_at: &str) -> Option<(ContainerId, LogRange)> {
+    let id = ContainerId::parse(id.into()).ok()?;
+    let time = DateTime::parse_from_rfc3339(sampled_at).ok()?;
+    Some((id, saved_logs::range_around(time)?))
 }
 
 pub enum Export {
@@ -300,7 +322,7 @@ impl Browser {
             .collect();
         fields.push(KeyedView::new(
             "regression-budget",
-            regression::view(self, report, export_idle, ctx),
+            regression::view(self, report, app, export_idle, ctx),
         ));
         fields.extend(rows);
         StackPanel::new().spacing(8.0).keyed_children(fields)
@@ -601,6 +623,9 @@ impl TerminalApp {
         if let Action::CompareEvidence(visit, request) = action {
             return self.compare_docker_recording_evidence(&visit, request, ctx);
         }
+        if let Action::ComparePeakEvidence(visit, request) = action {
+            return self.compare_docker_peak_evidence(&visit, request, ctx);
+        }
         let Some(saved::ViewState::DockerUsage(super::super::State::Recording(
             super::State::Comparison(State::Ready(browser)),
         ))) = &mut self.health.saved
@@ -617,7 +642,9 @@ impl TerminalApp {
             | Action::Budget(visit, _)
             | Action::Trend(visit, _)
             | Action::SaveBudget(visit) => visit,
-            Action::Loaded(..) | Action::CompareEvidence(..) => return,
+            Action::Loaded(..) | Action::CompareEvidence(..) | Action::ComparePeakEvidence(..) => {
+                return;
+            }
         };
         if !Arc::ptr_eq(&browser.visit, visit) {
             return;
@@ -730,5 +757,44 @@ impl TerminalApp {
             }
             _ => {}
         }
+    }
+
+    fn docker_evidence_browser(&self, visit: &Arc<()>, source: Connection) -> Option<&Browser> {
+        if !self.health.open || self.export.pending.is_some() {
+            return None;
+        }
+        let Some(saved::ViewState::DockerUsage(super::super::State::Recording(
+            super::State::Comparison(State::Ready(browser)),
+        ))) = &self.health.saved
+        else {
+            return None;
+        };
+        (Arc::ptr_eq(visit, &browser.visit)
+            && matching_connection(&browser.loaded.recordings[0], self) == Some(source))
+        .then_some(browser.as_ref())
+    }
+
+    fn compare_docker_evidence(
+        &mut self,
+        source: Connection,
+        ranges: EvidenceRanges,
+        evidence: Evidence,
+        origin: Origin,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let targets = self
+            .history_log_session(source.pane, source.generation)
+            .context("The matching SSH pane changed")
+            .and_then(|session| {
+                Ok([
+                    session.health_target(source.generation)?,
+                    session.health_target(source.generation)?,
+                ])
+            });
+        let sources = ranges.map(|(id, range)| match evidence {
+            Evidence::Logs => CaptureSource::DockerSample { id, range },
+            Evidence::Events => CaptureSource::DockerSampleEvents { id, range },
+        });
+        self.compare_logs_from_saved_view(origin, targets, sources, None, ctx);
     }
 }

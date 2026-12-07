@@ -1,18 +1,10 @@
 use super::super::trend::{Point, paired_charts};
 use super::*;
-use crate::app::health::log_comparison::Origin;
-use w11term::ssh::health::{ContainerId, LogRange, log_snapshot::comparison::CaptureSource};
 
 const SIDE_NAMES: [&str; 2] = ["Before", "After"];
 
-#[derive(Clone, Copy)]
-enum Evidence {
-    Logs,
-    Events,
-}
-
 impl Evidence {
-    fn button(
+    fn trend_button(
         self,
         visit: &Arc<()>,
         source: Option<Connection>,
@@ -44,14 +36,7 @@ impl Evidence {
             .content(label)
     }
 
-    fn capture_source(self, id: ContainerId, range: LogRange) -> CaptureSource {
-        match self {
-            Self::Logs => CaptureSource::DockerSample { id, range },
-            Self::Events => CaptureSource::DockerSampleEvents { id, range },
-        }
-    }
-
-    fn origin(self) -> Origin {
+    fn trend_origin(self) -> Origin {
         match self {
             Self::Logs => Origin::DockerSamples,
             Self::Events => Origin::DockerEventSamples,
@@ -109,7 +94,7 @@ impl Trend {
         let source = matching_connection(&recordings[0], app);
         let comparable = [before, after]
             .into_iter()
-            .all(|point| sample_range(point).is_some());
+            .all(|point| point_range(point).is_some());
         let enabled = comparable && source.is_some() && app.export.pending.is_none();
         let evidence_note = if comparable && source.is_none() {
             caption("Use a matching SSH pane to compare logs or events").into()
@@ -170,27 +155,23 @@ impl Trend {
                 .horizontal_alignment(HorizontalAlignment::Left)
                 .spacing(4.0)
                 .children((
-                    Evidence::Logs.button(visit, source, offset, enabled, ctx),
-                    Evidence::Events.button(visit, source, offset, enabled, ctx),
+                    Evidence::Logs.trend_button(visit, source, offset, enabled, ctx),
+                    Evidence::Events.trend_button(visit, source, offset, enabled, ctx),
                 )),
             evidence_note,
         ))
     }
 
-    fn capture_sources(
+    fn evidence_ranges(
         &self,
         recordings: &[Arc<Recording>; 2],
         offset: u64,
-        evidence: Evidence,
-    ) -> Option<[CaptureSource; 2]> {
+    ) -> Option<EvidenceRanges> {
         if self.offsets.get(self.selected) != Some(&offset) {
             return None;
         }
-        let [before, after] = [0, 1].map(|side| {
-            let point = point_at(recordings[side].slots(), offset, &self.ids[side]);
-            let (id, range) = sample_range(&point)?;
-            Some(evidence.capture_source(id, range))
-        });
+        let [before, after] = [0, 1]
+            .map(|side| point_range(&point_at(recordings[side].slots(), offset, &self.ids[side])));
         Some([before?, after?])
     }
 
@@ -326,51 +307,28 @@ impl TerminalApp {
         request: EvidenceRequest,
         ctx: &ComponentContext<Self>,
     ) {
-        if !self.health.open || self.export.pending.is_some() {
-            return;
-        }
-        let Some(saved::ViewState::DockerUsage(super::super::super::State::Recording(
-            super::super::State::Comparison(State::Ready(browser)),
-        ))) = &self.health.saved
-        else {
+        let Some(browser) = self.docker_evidence_browser(visit, request.source) else {
             return;
         };
-        let recordings = &browser.loaded.recordings;
-        if !Arc::ptr_eq(visit, &browser.visit)
-            || matching_connection(&recordings[0], self) != Some(request.source)
-        {
-            return;
-        }
-        let Some(sources) = browser
+        let Some(ranges) = browser
             .trend
             .as_ref()
-            .and_then(|trend| trend.capture_sources(recordings, request.offset, request.evidence))
+            .and_then(|trend| trend.evidence_ranges(&browser.loaded.recordings, request.offset))
         else {
             return;
         };
-        let source = request.source;
-        let targets = self
-            .history_log_session(source.pane, source.generation)
-            .context("The matching SSH pane changed")
-            .and_then(|session| {
-                Ok([
-                    session.health_target(source.generation)?,
-                    session.health_target(source.generation)?,
-                ])
-            });
-        self.compare_logs_from_saved_view(request.evidence.origin(), targets, sources, None, ctx);
+        self.compare_docker_evidence(
+            request.source,
+            ranges,
+            request.evidence,
+            request.evidence.trend_origin(),
+            ctx,
+        );
     }
 }
 
-fn matching_connection(recording: &Recording, app: &TerminalApp) -> Option<Connection> {
-    let endpoint = recording.endpoint();
-    app.saved_log_connection((&endpoint.host, &endpoint.user, endpoint.port))
-}
-
-fn sample_range(point: &Point<'_>) -> Option<(ContainerId, LogRange)> {
-    let id = ContainerId::parse(point.row()?.id.clone()).ok()?;
-    let time = DateTime::parse_from_rfc3339(point.sampled_at()?).ok()?;
-    Some((id, saved_logs::range_around(time)?))
+fn point_range(point: &Point<'_>) -> Option<(ContainerId, LogRange)> {
+    sample_range(&point.row()?.id, point.sampled_at()?)
 }
 
 fn aligned_offsets(slots: [&[RecordingSlot]; 2]) -> Vec<u64> {
@@ -391,7 +349,7 @@ fn aligned_points<'a>(slots: &'a [RecordingSlot], offsets: &[u64], id: &str) -> 
         .collect()
 }
 
-fn point_at<'a>(slots: &'a [RecordingSlot], offset: u64, id: &str) -> Point<'a> {
+pub(super) fn point_at<'a>(slots: &'a [RecordingSlot], offset: u64, id: &str) -> Point<'a> {
     match slots.binary_search_by_key(&offset, |slot| slot.offset_seconds) {
         Ok(index) => Point::for_slot(&slots[index], id),
         Err(_) => Point::outside(offset),

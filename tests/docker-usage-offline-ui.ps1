@@ -663,7 +663,8 @@ try {
         $afterPeak = Find-Element 'Open After CPU peak for memory-heavy app' $button
         (Find-Element "memory-heavy app${dot}No matching container in the other run") -and
             (Find-Element "Before observed peak 20.00%${dot}+10 s${dot}$recordedEndLocal") -and
-            $beforePeak -and $beforePeak.Current.IsEnabled -and !$afterPeak
+            $beforePeak -and $beforePeak.Current.IsEnabled -and !$afterPeak -and
+            !(Find-Element 'Compare CPU peak logs' $button) -and !(Find-Element 'Compare CPU peak events' $button)
     }
 
     Click 'Return to diagnostics overview'
@@ -684,10 +685,13 @@ try {
             (Find-Element "cpu-heavy renamed${dot}Incomplete After readings")
     }
     $limit.SetValue('29.99')
-    $null = Wait-Until 'the measured breach is decisive despite the After gap' {
+    $null = Wait-Until 'the measured breach is decisive and peak capture is disabled offline' {
+        $compareLogs = Find-Element 'Compare CPU peak logs' $button
+        $compareEvents = Find-Element 'Compare CPU peak events' $button
         (Find-Element 'Docker regression budget exceeded') -and
             (Find-Element "CPU${dot}Exceeded${dot}Limit 29.99 pp") -and
-            (Find-Element "cpu-heavy renamed${dot}Observed increase 30.00 pp")
+            (Find-Element "cpu-heavy renamed${dot}Observed increase 30.00 pp") -and
+            $compareLogs -and !$compareLogs.Current.IsEnabled -and $compareEvents -and !$compareEvents.Current.IsEnabled
     }
     $peaks = @(
         @{ Side = 'Before'; Offset = '+5 s'; Time = $deployedEndLocal; Cpu = '250.00%' },
