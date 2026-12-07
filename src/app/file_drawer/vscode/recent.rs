@@ -1,5 +1,5 @@
 use super::*;
-use std::{collections::BTreeMap, ffi::OsStr};
+use std::{borrow::Cow, collections::BTreeMap, ffi::OsStr};
 
 const VERSION: u8 = 1;
 const MAX_RECORDS: usize = 1024;
@@ -86,6 +86,7 @@ pub(in crate::app::file_drawer) struct LocalTarget {
 pub struct LocalReview {
     pub(in crate::app::file_drawer) text: String,
     pub(in crate::app::file_drawer) difference: Result<Difference, String>,
+    format: CopyFormat,
     original: Arc<CapturedOriginal>,
 }
 
@@ -93,6 +94,7 @@ pub struct LocalComparison {
     pub(in crate::app::file_drawer) baseline: CopyEntry,
     pub(in crate::app::file_drawer) difference: Difference,
     text: String,
+    format: CopyFormat,
     original: Arc<CapturedOriginal>,
 }
 
@@ -119,7 +121,7 @@ impl CapturedOriginal {
 }
 
 impl LocalReview {
-    fn new(text: String, original: Arc<CapturedOriginal>) -> Self {
+    fn new(text: String, format: CopyFormat, original: Arc<CapturedOriginal>) -> Self {
         let difference = original
             .text
             .as_ref()
@@ -128,6 +130,7 @@ impl LocalReview {
         Self {
             text,
             difference,
+            format,
             original,
         }
     }
@@ -151,6 +154,7 @@ impl LocalReview {
     pub(in crate::app::file_drawer) fn for_restore_test(text: String) -> Self {
         Self::new(
             text,
+            CopyFormat::Exact,
             Arc::new(CapturedOriginal {
                 text: Ok(String::new()),
                 sha256: sha256(b""),
@@ -192,7 +196,11 @@ impl LocalMerge {
             text.len() <= w11term::sftp::TEXT_PREVIEW_MAX_BYTES && !text.contains('\0'),
             "The merged text exceeds the working-copy limit of 256 KiB"
         );
-        Ok(LocalReview::new(text, self.original.clone()))
+        Ok(LocalReview::new(
+            text,
+            CopyFormat::Exact,
+            self.original.clone(),
+        ))
     }
 }
 
@@ -218,12 +226,19 @@ impl LocalComparison {
             anyhow!("The common original is unavailable for these saved copies. {error}")
         })?;
         let format = TextDraft::new(base);
-        let selected = saved_copy_draft(format.clone(), &selected.text).contents();
-        let other = saved_copy_draft(format, &self.text).contents();
+        let selected = merge_text(&selected.text, selected.format, &format);
+        let other = merge_text(&self.text, self.format, &format);
         Ok(LocalMerge {
             plan: Arc::new(plan_file_merge(base, &other, &selected)?),
             original: original.clone(),
         })
+    }
+}
+
+fn merge_text<'a>(text: &'a str, format: CopyFormat, original: &TextDraft) -> Cow<'a, str> {
+    match format {
+        CopyFormat::Editor => Cow::Owned(saved_copy_draft(original.clone(), text).contents()),
+        CopyFormat::Exact => Cow::Borrowed(text),
     }
 }
 
@@ -280,9 +295,10 @@ impl LocalTarget {
 
     pub(in crate::app::file_drawer) fn review(&self, path: &Path) -> Result<LocalReview> {
         let (draft, record) = self.validate(path)?;
-        let text = deployment::saved_text(draft, path)?;
+        let (text, format) = read_version(draft, path, &record)?;
         Ok(LocalReview::new(
             text,
+            format,
             CapturedOriginal::load(draft, &record),
         ))
     }
@@ -297,13 +313,14 @@ impl LocalTarget {
             baseline != selected_path,
             "Choose two distinct saved copies"
         );
-        let (baseline, text, original) = self
+        let (baseline, text, format, original) = self
             .read_snapshot(baseline, false)
             .context("Could not read the comparison baseline")?;
         Ok(LocalComparison {
             difference: Difference::compare_files(&text, &selected.text),
             baseline,
             text,
+            format,
             original,
         })
     }
@@ -313,19 +330,19 @@ impl LocalTarget {
         path: &Path,
         archived: bool,
     ) -> Result<(CopyEntry, LocalReview)> {
-        let (entry, text, original) = self.read_snapshot(path, archived)?;
-        Ok((entry, LocalReview::new(text, original)))
+        let (entry, text, format, original) = self.read_snapshot(path, archived)?;
+        Ok((entry, LocalReview::new(text, format, original)))
     }
 
     fn read_snapshot(
         &self,
         path: &Path,
         archived: bool,
-    ) -> Result<(CopyEntry, String, Arc<CapturedOriginal>)> {
+    ) -> Result<(CopyEntry, String, CopyFormat, Arc<CapturedOriginal>)> {
         let (draft, record) = self.validate(path)?;
         let entry = snapshot_entry(path, draft, &record, archived)?;
-        let text = deployment::saved_text(draft, path)?;
-        Ok((entry, text, CapturedOriginal::load(draft, &record)))
+        let (text, format) = read_version(draft, path, &record)?;
+        Ok((entry, text, format, CapturedOriginal::load(draft, &record)))
     }
 
     pub(in crate::app::file_drawer) fn save_merge(
@@ -359,7 +376,7 @@ impl LocalTarget {
         Ok((
             entry,
             catalog,
-            LocalReview::new(text, source.original.clone()),
+            LocalReview::new(text, CopyFormat::Exact, source.original.clone()),
         ))
     }
 
@@ -377,7 +394,11 @@ impl LocalTarget {
         working_metadata(&deployment::stored_path(folder, baseline, receipt.as_ref()))?;
         let original = CapturedOriginal::load(folder, &record);
         let (entry, catalog) = self.save_version(&original, &text, None)?;
-        Ok((entry, catalog, LocalReview::new(text, original)))
+        Ok((
+            entry,
+            catalog,
+            LocalReview::new(text, CopyFormat::Exact, original),
+        ))
     }
 
     pub(in crate::app::file_drawer) fn create_rollback(
@@ -412,7 +433,7 @@ impl LocalTarget {
         Ok((
             entry,
             catalog,
-            LocalReview::new(original.to_owned(), baseline),
+            LocalReview::new(original.to_owned(), CopyFormat::Exact, baseline),
         ))
     }
 
@@ -435,6 +456,7 @@ impl LocalTarget {
             target_sha256: self.digest.clone(),
             original_sha256: original.sha256.clone(),
             filename: self.names.current.clone(),
+            format: CopyFormat::Exact,
             rollback: original.rollback,
             name,
         };
@@ -624,6 +646,7 @@ pub(in crate::app::file_drawer) fn save_ssh_snapshot(
     let registration = index.context("The working-copy index is unavailable")?;
     let target = LocalTarget::new(data, peer, path)?;
     record.name = Some("SSH snapshot".into());
+    record.format = CopyFormat::Exact;
     let baseline = Arc::new(CapturedOriginal {
         text: Ok(original),
         sha256: record.original_sha256.clone(),
@@ -632,7 +655,11 @@ pub(in crate::app::file_drawer) fn save_ssh_snapshot(
     let (entry, catalog) = target.publish_version(record, Some(&text), &text, |folder| {
         registration.publish(&target.digest, folder)
     })?;
-    Ok((entry, catalog, LocalReview::new(text, baseline)))
+    Ok((
+        entry,
+        catalog,
+        LocalReview::new(text, CopyFormat::Exact, baseline),
+    ))
 }
 
 fn publish_marker(directory: &Path, path: &str, target: &str, folder: &Path) -> Result<()> {
@@ -864,7 +891,7 @@ mod tests {
     fn save(data: &Path, peer: &BookmarkPeer, path: &str) -> Result<(tempfile::TempDir, PathBuf)> {
         let (_, name) = split_remote_file(path).context("Expected a canonical remote path")?;
         let recovery = Recovery::new(data, peer, path, name, "original")?;
-        let (folder, copy) = recovery.create("modified")?;
+        let (folder, copy) = recovery.create("modified", CopyFormat::Editor)?;
         recovery
             .index
             .as_ref()
@@ -973,7 +1000,7 @@ mod tests {
         let endpoint = peer(22, "SHA256:host")?;
         let remote = "/work/start.sh";
         let recovery = Recovery::new(data.path(), &endpoint, remote, "start.sh", "original")?;
-        let (_old, legacy) = recovery.create("legacy")?;
+        let (_old, legacy) = recovery.create("legacy", CopyFormat::Editor)?;
         fs::OpenOptions::new()
             .write(true)
             .open(&legacy)?
@@ -1101,7 +1128,7 @@ mod tests {
         assert_eq!(target.review(&copy)?.text, uploaded);
         assert_eq!(target.edit_source(&copy)?.text, uploaded);
         assert!(target.reopen(copy.clone()).is_err());
-        let MergeCandidate::Ready(review) = recovery.read(&copy)? else {
+        let MergeCandidate::Ready(review) = recovery.read(&copy, None)? else {
             panic!("the deployed copy still belongs to its captured original");
         };
         assert_eq!(review.draft.contents(), uploaded);
@@ -1287,14 +1314,16 @@ mod tests {
             let source = recovery(&before)?.save_local_copy(&deployed)?;
             let target = list(data.path(), &endpoint)?.paths.remove(0).target;
             let (entry, _, rollback) = target.create_rollback(&source, &target.review(&source)?)?;
-            let MergeCandidate::Ready(direct) = recovery(&deployed)?.read(&entry.path)? else {
+            let MergeCandidate::Ready(direct) = recovery(&deployed)?.read(&entry.path, None)?
+            else {
                 panic!("the rollback should be directly reviewable");
             };
             assert_eq!(direct.draft.contents(), before);
 
             let current = format!("{deployed_bom}start\r\nserver edit\n");
             let expected = format!("{before_bom}start\r\nserver edit\n");
-            let MergeCandidate::Ready(recovered) = recovery(&current)?.read(&entry.path)? else {
+            let MergeCandidate::Ready(recovered) = recovery(&current)?.read(&entry.path, None)?
+            else {
                 panic!("a BOM change and an independent text edit should merge");
             };
             assert_eq!(recovered.draft.contents(), expected);
@@ -1337,7 +1366,7 @@ mod tests {
         let other_endpoint = peer(22, "SHA256:other")?;
         let remote = "/work/start.sh";
         let recovery = Recovery::new(data.path(), &endpoint, remote, "start.sh", "original")?;
-        let (legacy, selected) = recovery.create("archived edits")?;
+        let (legacy, selected) = recovery.create("archived edits", CopyFormat::Editor)?;
         let (_sibling, sibling) = save(data.path(), &endpoint, remote)?;
         let (_foreign, foreign) = save(data.path(), &other_endpoint, remote)?;
         let target = list(data.path(), &endpoint)?.paths.remove(0).target;
@@ -1347,7 +1376,7 @@ mod tests {
         assert!(target.set_archived(selected.clone(), true)?.archived);
         assert!(target.set_archived(selected.clone(), true)?.archived);
         assert_eq!(recovery.catalog()?.copies[0].path, sibling);
-        assert!(recovery.read(&selected).is_err());
+        assert!(recovery.read(&selected, None).is_err());
         assert!(target.catalog_with(selected.clone(), false).is_err());
 
         let offline = list_offline(data.path())?;
@@ -1372,7 +1401,7 @@ mod tests {
 
         assert!(!file.target.set_archived(selected.clone(), false)?.archived);
         assert!(!file.target.set_archived(selected.clone(), false)?.archived);
-        assert!(recovery.read(&selected).is_ok());
+        assert!(recovery.read(&selected, None).is_ok());
         assert_eq!(recovery.catalog()?.copies.len(), 2);
         assert_eq!(working_metadata(&selected)?.modified()?, modified);
         assert_eq!(fs::read_to_string(&selected)?, "archived edits");
@@ -1471,7 +1500,7 @@ mod tests {
         let remote = "/file.txt";
         let original = "\u{feff}same text\r\nold line\r\n";
         let recovery = Recovery::new(data.path(), &peer, remote, "file.txt", original)?;
-        let (draft, copy) = recovery.create("same text\nnew line\n")?;
+        let (draft, copy) = recovery.create("same text\nnew line\n", CopyFormat::Editor)?;
         let target = LocalTarget::new(data.path(), &peer, remote)?;
         let review = target.review(&copy)?;
         assert_eq!(review.text, "same text\nnew line\n");
@@ -1602,7 +1631,7 @@ mod tests {
         let original = "\u{feff}first\r\nsecond\nthird\r\n";
         let create = |original, text| -> Result<(tempfile::TempDir, PathBuf)> {
             let recovery = Recovery::new(data.path(), &endpoint, remote, "file.txt", original)?;
-            let (draft, path) = recovery.create(text)?;
+            let (draft, path) = recovery.create(text, CopyFormat::Editor)?;
             recovery
                 .index
                 .as_ref()
@@ -1663,6 +1692,50 @@ mod tests {
     }
 
     #[test]
+    fn offline_merge_keeps_an_imported_format_change_beside_a_legacy_editor_edit() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let endpoint = peer(22, "SHA256:host")?;
+        let remote = "/work/file.txt";
+        let original = "first\nsecond\r\nthird\r\n";
+        let imported = "\u{feff}first\r\nsecond\r\nthird\r\n";
+        let edited = "first\nsecond\nnew third\n";
+        let recovery = Recovery::new(data.path(), &endpoint, remote, "file.txt", original)?;
+        let Update::Reviewed {
+            copy: imported_path,
+            ..
+        } = recovery.import(imported)?
+        else {
+            panic!("expected a reviewed import");
+        };
+        let (editor_folder, editor_path) = recovery.create(edited, CopyFormat::Editor)?;
+        recovery
+            .index
+            .as_ref()
+            .unwrap()
+            .publish(&recovery.record.target_sha256, editor_folder.path())?;
+
+        let target = list_offline(data.path())?.paths.remove(0).target;
+        let imported_review = target.review(&imported_path)?;
+        let editor_review = target.review(&editor_path)?;
+        assert_eq!(imported_review.text, imported);
+        assert_eq!(editor_review.text, edited);
+        for (other, selected, review) in [
+            (&imported_path, &editor_path, &editor_review),
+            (&editor_path, &imported_path, &imported_review),
+        ] {
+            let merge = target
+                .compare(other, selected, review)?
+                .plan_merge(review)?;
+            assert!(merge.plan.conflicts.is_empty());
+            assert_eq!(
+                merge.plan.render(&[])?,
+                "\u{feff}first\r\nsecond\r\nnew third\r\n"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn editing_without_the_captured_original_keeps_the_existing_lineage() -> Result<()> {
         let data = tempfile::tempdir()?;
         let endpoint = peer(22, "SHA256:host")?;
@@ -1705,7 +1778,7 @@ mod tests {
         let snapshot = "\u{feff}header\r\nsaved entry\nold tail\r\n";
         let current = "\u{feff}header\r\nold entry\ncurrent tail\r\n";
         let recovery = Recovery::new(data.path(), &endpoint, path, "deploy.txt", original)?;
-        let (draft, copy) = recovery.create(snapshot)?;
+        let (draft, copy) = recovery.create(snapshot, CopyFormat::Editor)?;
         let target = LocalTarget::new(data.path(), &endpoint, path)?;
         let reviewed = target.review(&copy)?;
         fs::write(&copy, "edited after local review")?;
@@ -1757,7 +1830,8 @@ mod tests {
         assert!(split_remote_file("/var/..").is_none());
         let (_folder, _copy) = save(data.path(), &original, "/var/file.txt")?;
         let legacy = Recovery::new(data.path(), &original, "/legacy", "legacy", "original")?;
-        let (_legacy, _copy) = legacy.create("older working copy without index")?;
+        let (_legacy, _copy) =
+            legacy.create("older working copy without index", CopyFormat::Editor)?;
         assert_eq!(list(data.path(), &original)?.paths.len(), 1);
         for separate in [changed, peer(2222, "SHA256:original")?] {
             let directory = index_directory(data.path(), &separate)?;

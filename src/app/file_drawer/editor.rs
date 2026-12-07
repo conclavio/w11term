@@ -1007,16 +1007,14 @@ impl FileDrawer {
                 let Some(copy) = editor.working_copy.clone() else {
                     return;
                 };
-                let original = original.to_owned();
+                // A saved copy remains reviewable after its SSH connection closes.
+                let recovery = editor
+                    .peer
+                    .as_ref()
+                    .context("The saved SSH identity is unavailable")
+                    .and_then(|peer| editor.recovery_for(peer, original));
                 let base = editor.draft.clone();
-                Box::new(move || {
-                    let review = vscode::Review::read(&copy, base, &original)?;
-                    Ok(vscode::Update::Reviewed {
-                        can_reopen: vscode::deployment::confirmed_draft(&copy)?.is_none(),
-                        copy,
-                        review: Arc::new(review),
-                    })
-                })
+                Box::new(move || recovery?.review(copy, Some(base)))
             }
             Action::ReviewCode if editor.generation == self.generation => {
                 let Mode::Recovery {
@@ -1035,7 +1033,7 @@ impl FileDrawer {
                 };
                 let path = copy.path.clone();
                 let recovery = editor.recovery(session, original);
-                Box::new(move || recovery?.review(path))
+                Box::new(move || recovery?.review(path, None))
             }
             Action::SaveReviewLocally => {
                 let (Mode::Review(review), Some(peer)) = (&editor.mode, &editor.peer) else {

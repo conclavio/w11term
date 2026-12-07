@@ -32,13 +32,6 @@ pub struct Review {
 }
 
 impl Review {
-    pub(super) fn read(path: &Path, base: TextDraft, original: &str) -> Result<Self> {
-        if let Some(draft) = deployment::confirmed_draft(path)? {
-            return Self::snapshot(original, &deployment::saved_text(draft, path)?);
-        }
-        Self::from_draft(read_saved_copy(path, base)?, original, false)
-    }
-
     #[cfg(test)]
     pub(super) fn merge(original: &str, current: &str, draft: &str) -> Result<Self> {
         Self::resolved(
@@ -133,11 +126,6 @@ impl MergeCandidate {
             Ok(Self::Conflicts(plan))
         }
     }
-}
-
-fn read_saved_copy(path: &Path, base: TextDraft) -> Result<TextDraft> {
-    let saved = w11term::sftp::local_preview_text(path, &TransferCancel::default())?;
-    Ok(saved_copy_draft(base, &saved))
 }
 
 fn saved_copy_draft(mut base: TextDraft, saved: &str) -> TextDraft {
@@ -274,12 +262,23 @@ impl CopyEntry {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CopyFormat {
+    #[default]
+    Editor,
+    Exact,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 struct RecoveryRecord {
     version: u8,
     target_sha256: String,
     original_sha256: String,
     filename: String,
+    // Older recovery records used the original file's format for VS Code edits.
+    #[serde(default)]
+    format: CopyFormat,
     #[serde(default)]
     rollback: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -305,6 +304,7 @@ impl Recovery {
                 target_sha256,
                 original_sha256: sha256(original.as_bytes()),
                 filename: names.current.clone(),
+                format: CopyFormat::Editor,
                 rollback: false,
                 name: None,
             },
@@ -313,7 +313,7 @@ impl Recovery {
     }
 
     pub(super) fn open(self, text: &str) -> Result<PathBuf> {
-        let (folder, path) = self.create(text)?;
+        let (folder, path) = self.create(text, CopyFormat::Editor)?;
         launch(&path)?;
         if let Some(index) = &self.index
             && let Err(error) = index.publish(&self.record.target_sha256, folder.path())
@@ -325,8 +325,12 @@ impl Recovery {
         Ok(path)
     }
 
-    fn create(&self, text: &str) -> Result<(tempfile::TempDir, PathBuf)> {
-        create_working_copy(&self.directory, &self.record, Some(&self.original), text)
+    fn create(&self, text: &str, format: CopyFormat) -> Result<(tempfile::TempDir, PathBuf)> {
+        let record = RecoveryRecord {
+            format,
+            ..self.record.clone()
+        };
+        create_working_copy(&self.directory, &record, Some(&self.original), text)
     }
 
     pub(super) fn pick(self, owner: usize) -> Result<Update> {
@@ -341,7 +345,7 @@ impl Recovery {
         else {
             return Ok(Update::Cancelled);
         };
-        self.review(copy.path)
+        self.review(copy.path, None)
     }
 
     pub(super) fn import(&self, text: &str) -> Result<Update> {
@@ -359,7 +363,7 @@ impl Recovery {
             .index
             .as_ref()
             .context("The working-copy index is unavailable")?;
-        let (folder, copy) = self.create(text)?;
+        let (folder, copy) = self.create(text, CopyFormat::Exact)?;
         index.publish(&self.record.target_sha256, folder.path())?;
         let _ = folder.keep();
         Ok(copy)
@@ -370,15 +374,15 @@ impl Recovery {
             .index
             .as_ref()
             .context("The working-copy index is unavailable")?;
-        let (folder, _) = self.create(text)?;
+        let (folder, _) = self.create(text, CopyFormat::Exact)?;
         let prepared = deployment::Prepared::stage(folder.path(), text)?;
         index.publish(&self.record.target_sha256, folder.path())?;
         let _ = folder.keep();
         Ok(prepared)
     }
 
-    pub(super) fn review(self, copy: PathBuf) -> Result<Update> {
-        Ok(match self.read(&copy)? {
+    pub(super) fn review(self, copy: PathBuf, editor_draft: Option<TextDraft>) -> Result<Update> {
+        Ok(match self.read(&copy, editor_draft)? {
             MergeCandidate::Ready(review) => Update::Reviewed {
                 can_reopen: !is_workspace_copy(&copy)
                     && deployment::confirmed_draft(&copy)?.is_none(),
@@ -402,7 +406,7 @@ impl Recovery {
         )
     }
 
-    fn read(&self, path: &Path) -> Result<MergeCandidate> {
+    fn read(&self, path: &Path, editor_draft: Option<TextDraft>) -> Result<MergeCandidate> {
         let draft = path
             .parent()
             .filter(|work| work.ends_with(WORK_DIRECTORY))
@@ -426,29 +430,43 @@ impl Recovery {
             !archived_copy(draft)?,
             "Return this version to active copies from Archived versions before recovering it"
         );
-        let same_baseline = record.original_sha256 == self.record.original_sha256;
-        if record.rollback || deployment::receipt(draft)?.is_some() {
-            let saved = deployment::saved_text(draft, path)?;
-            return if same_baseline {
-                Review::snapshot(&self.original, &saved).map(MergeCandidate::Ready)
+        let (saved, format) = read_version(draft, path, &record)?;
+        if record.original_sha256 == self.record.original_sha256 {
+            let review = if format == CopyFormat::Exact {
+                Review::snapshot(&self.original, &saved)
             } else {
-                let base = read_original(draft, &record)?;
-                MergeCandidate::prepare(&base, &self.original, &saved)
+                let base = editor_draft.unwrap_or_else(|| TextDraft::new(&self.original));
+                Review::from_draft(saved_copy_draft(base, &saved), &self.original, false)
             };
-        }
-        if same_baseline {
-            return Review::read(path, TextDraft::new(&self.original), &self.original)
-                .map(MergeCandidate::Ready);
+            return review.map(MergeCandidate::Ready);
         }
         let base = read_original(draft, &record)?;
-        let saved = read_saved_copy(path, TextDraft::new(&base))?;
-        MergeCandidate::prepare(&base, &self.original, &saved.contents())
+        let saved = if format == CopyFormat::Exact {
+            saved
+        } else {
+            saved_copy_draft(TextDraft::new(&base), &saved).contents()
+        };
+        MergeCandidate::prepare(&base, &self.original, &saved)
             .context("Open the local copy in VS Code if the edits need a manual merge")
     }
 
     fn registered_record(&self, draft: &Path) -> Result<RecoveryRecord> {
         registered_record(draft, &self.record.target_sha256, &self.names)
     }
+}
+
+fn read_version(
+    draft: &Path,
+    work: &Path,
+    record: &RecoveryRecord,
+) -> Result<(String, CopyFormat)> {
+    let (text, deployed) = deployment::saved_content(draft, work)?;
+    let format = if deployed || record.rollback {
+        CopyFormat::Exact
+    } else {
+        record.format
+    };
+    Ok((text, format))
 }
 
 fn create_working_copy(
@@ -781,10 +799,18 @@ mod tests {
     #[test]
     fn reads_a_saved_copy_and_preserves_the_remote_bom_and_mixed_endings() -> Result<()> {
         let original = "\u{feff}keep\r\nold\nlast\r\n";
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("readme.txt");
-        std::fs::write(&path, "keep\nnew\nlast\n")?;
-        let review = Review::read(&path, TextDraft::new(original), original)?;
+        let data = tempfile::tempdir()?;
+        let peer = peer("server", "alice", 22, "SHA256:key")?;
+        let recovery = Recovery::new(data.path(), &peer, "/readme.txt", "readme.txt", original)?;
+        let (folder, path) = recovery.create("keep\nnew\nlast\n", CopyFormat::Editor)?;
+        let record_path = folder.path().join(RECOVERY_RECORD);
+        let mut legacy: Value = serde_json::from_slice(&fs::read(&record_path)?)?;
+        legacy.as_object_mut().unwrap().remove("format");
+        fs::write(record_path, serde_json::to_vec(&legacy)?)?;
+        let MergeCandidate::Ready(review) = recovery.read(&path, Some(TextDraft::new(original)))?
+        else {
+            panic!("expected a review of the legacy working copy");
+        };
         assert!(review.changed);
         assert_eq!(review.draft.contents(), "\u{feff}keep\r\nnew\nlast\r\n");
         assert_eq!(WorkingNames::new("bad:name.rs").current, "remote-file.rs");
@@ -793,7 +819,7 @@ mod tests {
             "quoted name [雪].md"
         );
         std::fs::write(&path, b"not\0text")?;
-        assert!(Review::read(&path, TextDraft::new(original), original).is_err());
+        assert!(recovery.read(&path, None).is_err());
         Ok(())
     }
 
@@ -829,6 +855,7 @@ mod tests {
             target_sha256: recovery.record.target_sha256.clone(),
             original_sha256: recovery.record.original_sha256.clone(),
             filename: name.into(),
+            format: CopyFormat::Editor,
             rollback: false,
             name: None,
         };
@@ -861,7 +888,7 @@ mod tests {
         );
         let Update::Reviewed {
             can_reopen, review, ..
-        } = recovery.review(old_copy.clone())?
+        } = recovery.review(old_copy.clone(), None)?
         else {
             panic!("expected a review of the original-version working copy");
         };
@@ -883,9 +910,11 @@ mod tests {
         let data = tempfile::tempdir()?;
         let peer = peer("server", "alice", 22, "SHA256:key")?;
         let remote = "/project/deploy.sh";
-        let original = "old command\n";
-        let imported = "\u{feff}first\r\n雪\nlast\r\n";
-        let recovery = Recovery::new(data.path(), &peer, remote, "deploy.sh", original)?;
+        let original = "first 雪\nseparator\nlast\n";
+        let imported = "\u{feff}first 雪\r\nseparator\nlast\n";
+        let recovery_for =
+            |current| Recovery::new(data.path(), &peer, remote, "deploy.sh", current);
+        let recovery = recovery_for(original)?;
         assert!(recovery.import("contains\0binary").is_err());
         assert!(recovery.catalog()?.copies.is_empty());
 
@@ -903,6 +932,25 @@ mod tests {
         let reopened = files.paths[0].target.review(&copy)?;
         assert_eq!(reopened.text, imported);
         assert!(!reopened.difference.unwrap().changes.is_empty());
+        for editor_draft in [Some(TextDraft::new(original)), None] {
+            let Update::Reviewed { review, .. } =
+                recovery_for(original)?.review(copy.clone(), editor_draft)?
+            else {
+                panic!("expected another review of the formatting-only import");
+            };
+            assert!(review.changed);
+            assert_eq!(review.draft.contents(), imported);
+        }
+        let current = "first 雪\nseparator\nnew remote tail\n";
+        let Update::Reviewed { review, .. } = recovery_for(current)?.review(copy, None)? else {
+            panic!("expected a clean merge with a separate remote edit");
+        };
+        assert!(review.changed);
+        assert!(review.merged);
+        assert_eq!(
+            review.draft.contents(),
+            "\u{feff}first 雪\r\nseparator\nnew remote tail\n"
+        );
         Ok(())
     }
 
@@ -920,21 +968,22 @@ mod tests {
                 base,
             )
         };
-        let (folder, path) = target(original)?.create("keep\r\nunsaved in editor\nlast\r\n")?;
+        let (folder, path) =
+            target(original)?.create("keep\r\nunsaved in editor\nlast\r\n", CopyFormat::Editor)?;
         assert_eq!(path.file_name().unwrap(), "recovery.json");
         assert_eq!(
             fs::read_to_string(&path)?,
             "keep\r\nunsaved in editor\nlast\r\n"
         );
         fs::write(&path, "keep\nnew\nlast\n")?;
-        let MergeCandidate::Ready(review) = target(original)?.read(&path)? else {
+        let MergeCandidate::Ready(review) = target(original)?.read(&path, None)? else {
             panic!("expected a direct review");
         };
         assert_eq!(review.draft.contents(), "\u{feff}keep\r\nnew\nlast\r\n");
         assert!(review.changed);
         assert!(!review.merged);
         let competing = original.replace("\r\n", "\n");
-        let MergeCandidate::Ready(merged) = target(&competing)?.read(&path)? else {
+        let MergeCandidate::Ready(merged) = target(&competing)?.read(&path, None)? else {
             panic!("expected a clean merge");
         };
         assert!(merged.merged);
@@ -942,18 +991,18 @@ mod tests {
         assert_eq!(fs::read_to_string(&path)?, "keep\nnew\nlast\n");
         let base = folder.path().join(ORIGINAL_FILE);
         fs::write(&base, "tampered")?;
-        let error = target(&competing)?.read(&path).err().unwrap();
+        let error = target(&competing)?.read(&path, None).err().unwrap();
         assert!(error.to_string().contains("does not match"));
         fs::remove_file(base)?;
-        let error = target(&competing)?.read(&path).err().unwrap();
+        let error = target(&competing)?.read(&path, None).err().unwrap();
         assert!(
             error
                 .to_string()
                 .contains("original remote text is unavailable")
         );
-        assert!(target(original)?.read(&path).is_ok());
+        assert!(target(original)?.read(&path, None).is_ok());
         fs::remove_file(folder.path().join(RECOVERY_RECORD))?;
-        assert!(target(original)?.read(&path).is_err());
+        assert!(target(original)?.read(&path, None).is_err());
         Ok(())
     }
 
@@ -966,7 +1015,7 @@ mod tests {
             Recovery::new(data.path(), peer, path, "file.txt", original)
         };
         let target = root(&original_peer, "/project/file.txt")?;
-        let (_folder, path) = target.create("draft")?;
+        let (_folder, path) = target.create("draft", CopyFormat::Editor)?;
         for other in [
             peer("other", "alice", 22, "SHA256:key")?,
             peer("server", "bob", 22, "SHA256:key")?,
@@ -975,14 +1024,14 @@ mod tests {
         ] {
             let other_target = root(&other, "/project/file.txt")?;
             fs::create_dir_all(&other_target.directory)?;
-            assert!(other_target.read(&path).is_err());
+            assert!(other_target.read(&path, None).is_err());
         }
         let other_path = root(&original_peer, "/other/file.txt")?;
         fs::create_dir_all(&other_path.directory)?;
-        assert!(other_path.read(&path).is_err());
+        assert!(other_path.read(&path, None).is_err());
         let wrong_filename = path.with_file_name("other.txt");
         fs::copy(&path, &wrong_filename)?;
-        assert!(target.read(&wrong_filename).is_err());
+        assert!(target.read(&wrong_filename, None).is_err());
         Ok(())
     }
 
@@ -1001,8 +1050,9 @@ mod tests {
         };
         let current = target("current")?;
         assert!(current.catalog()?.copies.is_empty());
-        let (_older, older) = current.create("older edit")?;
-        let (newer_folder, newer) = target("earlier baseline")?.create("newer edit")?;
+        let (_older, older) = current.create("older edit", CopyFormat::Editor)?;
+        let (newer_folder, newer) =
+            target("earlier baseline")?.create("newer edit", CopyFormat::Editor)?;
         let earlier = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
         for (path, time) in [
             (&older, earlier),
@@ -1013,9 +1063,9 @@ mod tests {
                 .open(path)?
                 .set_modified(time)?;
         }
-        let (unregistered, _) = current.create("unregistered edit")?;
+        let (unregistered, _) = current.create("unregistered edit", CopyFormat::Editor)?;
         fs::remove_file(unregistered.path().join(RECOVERY_RECORD))?;
-        let (_missing, missing) = current.create("deleted copy")?;
+        let (_missing, missing) = current.create("deleted copy", CopyFormat::Editor)?;
         fs::remove_file(missing)?;
 
         let catalog = current.catalog()?;

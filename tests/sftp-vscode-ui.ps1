@@ -139,6 +139,23 @@ function Complete-LocalVersionImport([string]$Path) {
     $null = Wait-Until 'import the selected local file' { [FixtureDialog]::ClickButton($picker, 1) }
 }
 
+function Wait-ImportedFormatReview([string]$Description) {
+    $separator = [char]0xb7
+    Wait-Until $Description {
+        $upload = Find-Element 'Upload reviewed changes' $button
+        if ($upload -and $upload.Current.IsEnabled -and
+            (Text-In 'Reviewed text differences' "Removed line 1 $separator [UTF-8 BOM] #!/bin/sh [CRLF]") -and
+            (Text-In 'Reviewed text differences' "Added line 1 $separator #!/bin/sh [LF]") -and
+            (Text-In 'Reviewed text differences' "Added line 3 $separator last [LF]")) {
+            $local = Find-Element 'VS Code working copy'
+            if ($local) {
+                $path = $local.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+                if ([IO.File]::Exists($path)) { $path }
+            }
+        }
+    }
+}
+
 function Click-VersionAction([string]$Name) {
     $toggle = Wait-Until 'version actions can be expanded' {
         $item = Find-Element 'Version actions'
@@ -266,7 +283,7 @@ try {
     Click-Work 'Discard draft'
     Open-RemoteEditor
     $connectedSource = Join-Path $State 'existing Windows file.txt'
-    $connectedText = ([char]0xfeff).ToString() + "#!/bin/sh`r`nconnected import from Windows`nlast`r`n"
+    $connectedText = $utf8.GetString($original).TrimStart([char]0xfeff).Replace("`r`n", "`n")
     $connectedBytes = $utf8.GetBytes($connectedText)
     [IO.File]::WriteAllBytes($connectedSource, $connectedBytes)
     Click-Work ('Recover VS Code copy' + [char]0x2026)
@@ -275,14 +292,19 @@ try {
     }
     Click-Work ('Import local version' + [char]0x2026)
     Complete-LocalVersionImport $connectedSource
-    $connectedImport = Wait-Until 'the existing Windows file opens in SSH review as a new copy' {
-        if (Text-In 'Reviewed text differences' 'connected import from Windows') {
-            $local = Find-Element 'VS Code working copy'
-            if ($local) {
-                $path = $local.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
-                if ([IO.File]::Exists($path)) { $path }
-            }
-        }
+    $connectedImport = Wait-ImportedFormatReview 'the initial import offers to upload the BOM and line-ending changes'
+    Click-Work 'Back'
+    Click-Work 'Review saved changes'
+    if ((Wait-ImportedFormatReview 're-review preserves the imported byte-format changes') -cne $connectedImport) {
+        throw 'Re-review opened a different working copy'
+    }
+    Click-Work 'Back'
+    Click-Work 'Back to editor'
+    Click-Work ('Recover VS Code copy' + [char]0x2026)
+    Select-WorkingCopy $connectedImport
+    Click-Work 'Review copy'
+    if ((Wait-ImportedFormatReview 'recovery preserves the imported byte-format changes') -cne $connectedImport) {
+        throw 'Recovery opened a different working copy'
     }
     $connected64 = [Convert]::ToBase64String($connectedBytes)
     if ($connectedImport -ceq $connectedSource -or [IO.Path]::GetFileName($connectedImport) -cne $name -or
