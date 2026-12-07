@@ -15,7 +15,7 @@ const MAX_CANDIDATES: usize = 256;
 const BATCH_SIZE: usize = 64;
 const CONSUMER_DEADLINE: Duration = Duration::from_secs(14);
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct DockerImageId(String);
 
 impl DockerImageId {

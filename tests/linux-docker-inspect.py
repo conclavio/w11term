@@ -22,6 +22,15 @@ def fixture_image(directory):
         input=(
             b"#include <stdio.h>\n#include <string.h>\n#include <unistd.h>\n"
             b"int main(int argc, char **argv) {\n"
+            b"  if (argc > 1 && strcmp(argv[1], \"--write-volume\") == 0) {\n"
+            b"    char block[4096]; memset(block, 'x', sizeof(block));\n"
+            b"    FILE *file = fopen(\"/data/fixture-volume-payload\", \"wb\");\n"
+            b"    if (!file) return 2;\n"
+            b"    for (int i = 0; i < 64; ++i) {\n"
+            b"      if (fwrite(block, sizeof(block), 1, file) != 1) return 2;\n"
+            b"    }\n"
+            b"    return fclose(file) == EOF ? 2 : 0;\n"
+            b"  }\n"
             b"  if (argc > 1 && strcmp(argv[1], \"--wait\") != 0) {\n"
             b"    puts(\"probe stdout\"); fputs(\"probe stderr\\n\", stderr); return 1;\n"
             b"  }\n"
@@ -153,6 +162,8 @@ def check_volume_consumers(tag):
     with ExitStack() as cleanup:
         volume = docker("volume", "create", "--label=private-fixture=hidden", name)
         cleanup.callback(docker, "volume", "rm", volume)
+        spare = docker("volume", "create", f"{name}-spare")
+        cleanup.callback(docker, "volume", "rm", spare)
         ids = []
         for attributes in ("", ",readonly"):
             container = docker("container", "create", "--mount",
@@ -162,6 +173,16 @@ def check_volume_consumers(tag):
         running, stopped = ids
         docker("container", "start", running, stopped)
         docker("container", "stop", "--timeout=0", stopped)
+        docker("container", "exec", running, "/fixture", "--write-volume")
+        usage = docker("system", "df", "--verbose", "--format", projection("volume_disk_usage.gotmpl"))
+        header, *lines = usage.splitlines()
+        assert header == "w11term-docker-volume-disk-v1", usage
+        listed = {row["name"]: row for row in map(json.loads, lines)}
+        attached = listed[volume]
+        assert attached["driver"] == "local" and attached["references"] == "2", attached
+        assert attached["size"].endswith("kB") and abs(float(attached["size"][:-2]) * 1000 - 262144) < 5000, attached
+        assert listed[spare]["references"] == "0", listed[spare]
+        assert set(attached) == {"name", "driver", "size", "references"} and "private-fixture" not in usage, usage
         output = docker("volume", "inspect", "--format", projection("volume.gotmpl"), "--", volume)
         details = json.loads(output)
         assert details["name"] == name and details["driver"] == "local" and details["scope"] == "local", details
@@ -171,6 +192,8 @@ def check_volume_consumers(tag):
                            "--filter", f"volume={volume}", "--format", projection("list.gotmpl"))
         rows = [json.loads(line) for line in inventory.splitlines()]
         assert {row["ID"]: row["State"] for row in rows} == {running: "running", stopped: "exited"}, rows
+        assert not docker("container", "ls", "--all", "--no-trunc",
+                          "--filter", f"volume={spare}", "--format", projection("list.gotmpl"))
         consumer = json.loads(docker("container", "inspect", "--format", projection("inspect.gotmpl"), "--", stopped))
         assert consumer["mounts"] == [{
             "kind": "volume", "name": name, "driver": "local", "source": details["mountpoint"],
@@ -186,6 +209,41 @@ def check_disk_usage():
     for row in rows.values():
         assert int(row["TotalCount"]) >= int(row["Active"]) >= 0, row
         assert row["Size"] and row["Reclaimable"], row
+
+
+def check_build_cache_disk_usage(directory):
+    template = Path(__file__).resolve().parents[1] / "src/ssh/health/docker/build_cache_disk_usage.gotmpl"
+    projection = "".join(line.strip() for line in template.read_text().splitlines())
+
+    def records():
+        output = docker("system", "df", "--verbose", "--format", projection)
+        header, *lines = output.splitlines()
+        assert header == "w11term-docker-build-cache-disk-v1", output
+        rows = [json.loads(line) for line in lines]
+        ids = {row["id"].removesuffix("*"): row for row in rows}
+        assert len(ids) == len(rows), rows
+        return ids
+
+    before = records()
+    context = Path(directory) / "build-cache-context"
+    context.mkdir()
+    suffix = uuid.uuid4().hex
+    tag = f"w11term-build-cache-{suffix}:fixture"
+    (context / "payload").write_text(suffix * 2048, encoding="ascii")
+    (context / "Dockerfile").write_text("FROM scratch\nCOPY payload /payload\n", encoding="ascii")
+    docker("build", "--no-cache", "--network=none", "--tag", tag, str(context))
+    try:
+        after = records()
+        new = [after[key] for key in after.keys() - before.keys()]
+        assert new, after
+        assert any(row["last_used_at"] for row in new), new
+        for row in new:
+            assert set(row) == {"id", "kind", "size", "in_use", "shared", "uses", "last_used_at"}, row
+            assert row["kind"] and row["size"].endswith("B") and int(row["uses"]) >= 0, row
+            assert row["in_use"] in ("true", "false") and row["shared"] in ("true", "false"), row
+            assert row["id"].endswith("*") == (row["in_use"] == "true"), row
+    finally:
+        docker("image", "rm", tag)
 
 
 def check_container_disk_usage(directory, tag):
@@ -211,6 +269,24 @@ def check_container_disk_usage(directory, tag):
         assert written["size"].endswith("kB") and "virtual" not in written["size"], written
         assert abs(float(written["size"][:-2]) * 1000 - payload.stat().st_size) < 5000, written
         assert set(written) == {"id", "name", "image", "state", "status", "size"}, written
+
+
+def check_image_disk_usage(tag, container):
+    template = Path(__file__).resolve().parents[1] / "src/ssh/health/docker/image_disk_usage.gotmpl"
+    projection = "".join(line.strip() for line in template.read_text().splitlines())
+    pinned = docker("container", "inspect", "--format", "{{.Image}}", "--", container)
+    output = docker("system", "df", "--verbose", "--format", projection)
+    header, *lines = output.splitlines()
+    assert header == "w11term-docker-image-disk-v1", output
+    rows = [json.loads(line) for line in lines]
+    selected = [row for row in rows if row["id"] == pinned]
+    assert len(selected) == 1 and pinned.startswith("sha256:") and len(pinned) == 71, selected
+    image = selected[0]
+    assert f"{image['repository']}:{image['tag']}" == tag, image
+    assert int(image["containers"]) >= 1, image
+    for field in ("size", "shared", "unique"):
+        assert image[field].endswith("B"), image
+    assert set(image) == {"id", "repository", "tag", "size", "shared", "unique", "containers"}, image
 
 
 def check_image_consumers(tag, container):
@@ -258,21 +334,40 @@ def check_compose_inventory(directory, tag, standalone):
             "worker": {"image": tag, "command": ["/fixture", "emit"]},
         },
     }), encoding="utf-8")
+    override_file = Path(directory) / "compose.override.yaml"
+    override_file.write_text("services: {}\n", encoding="utf-8")
     project = f"w11term-compose-{uuid.uuid4().hex}"
-    compose = ("compose", "-f", str(compose_file), "-p", project)
+    compose = ("compose", "-f", str(compose_file), "-f", str(override_file), "-p", project)
     try:
         docker(*compose, "create", "--scale", "gateway=2")
         docker(*compose, "start", "gateway")
+        one_off_name = f"{project}-gateway-job"
+        docker(*compose, "run", "--detach", "--no-deps", "--name", one_off_name, "gateway")
         output = docker("container", "ls", "--all", "--no-trunc", "--format", projection)
         rows = [json.loads(line) for line in output.splitlines()]
         members = [row for row in rows if row["ComposeProject"] == project]
-        assert sorted((row["ComposeService"], row["State"]) for row in members) == [
+        one_off = next(row for row in members if row["Names"] == one_off_name)
+        assert one_off["ComposeService"] == "gateway" and one_off["ComposeOneOff"].lower() == "true", one_off
+        assert sorted((row["ComposeService"], row["State"]) for row in members if row is not one_off) == [
             ("gateway", "running"), ("gateway", "running"), ("worker", "created"),
         ], members
+        assert all(row["ComposeOneOff"].lower() == "false" for row in members if row is not one_off), members
         assert all(len(row["ID"]) == 64 for row in members), members
         separate = next(row for row in rows if row["ID"] == standalone)
-        assert not separate["ComposeProject"] and not separate["ComposeService"], separate
+        assert not any(separate[name] for name in ("ComposeProject", "ComposeService", "ComposeOneOff")), separate
         assert "w11term-unrequested-compose-label" not in output
+        config_projection = "".join(line.strip() for line in template.with_name("compose_configuration.gotmpl").read_text().splitlines())
+        ids = docker("container", "ls", "--all", "--no-trunc",
+                     "--filter", f"label=com.docker.compose.project={project}", "--format", "{{.ID}}").splitlines()
+        assert set(ids) == {row["ID"] for row in members}, ids
+        config_output = docker("container", "inspect", "--format", config_projection, "--", *ids)
+        configurations = [json.loads(line) for line in config_output.splitlines()]
+        assert {row["id"] for row in configurations} == set(ids), configurations
+        for source in configurations:
+            assert source["project"] == project and source["directory"] == directory, source
+            assert source["files"] == f"{compose_file},{override_file}", source
+            assert set(source) == {"id", "name", "project", "directory", "files"}, source
+        assert "w11term-unrequested-compose-label" not in config_output
         worker = next(row["ID"] for row in members if row["ComposeService"] == "worker")
         docker(*compose, "start", "worker")
         assert docker("container", "wait", worker) == "1"
@@ -284,7 +379,7 @@ def check_compose_inventory(directory, tag, standalone):
             timestamp, message = stream.strip().split(" ", 1)
             assert "T" in timestamp and timestamp.endswith("Z") and message == expected, stream
     finally:
-        docker(*compose, "down", "--timeout", "0")
+        docker(*compose, "down", "--timeout", "0", "--remove-orphans")
 
 
 def check_container_processes(container, tag, private_argument):
@@ -410,7 +505,9 @@ def main():
                 assert details["ports"] is None or isinstance(details["ports"], dict), details
                 assert secret not in output and "W11TERM_INSPECT_SECRET" not in output
                 check_disk_usage()
+                check_build_cache_disk_usage(directory)
                 check_container_disk_usage(directory, tag)
+                check_image_disk_usage(tag, container)
                 check_image_consumers(tag, container)
                 check_compose_inventory(directory, tag, container)
                 check_usage(container)

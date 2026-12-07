@@ -25,8 +25,8 @@ pub(super) fn picker(
 }
 
 pub(super) struct Panel {
-    pub visit: Arc<()>,
-    pub id: DockerImageId,
+    visit: Arc<()>,
+    id: DockerImageId,
     reference: Option<String>,
     requested: bool,
     show_consumers: bool,
@@ -38,7 +38,7 @@ pub(super) struct Panel {
 }
 
 impl Panel {
-    pub fn new(id: DockerImageId, container: ContainerId, reference: Option<&str>) -> Self {
+    pub fn new(id: DockerImageId, container: Option<ContainerId>, reference: Option<&str>) -> Self {
         Self {
             visit: Arc::new(()),
             id,
@@ -75,8 +75,12 @@ impl Panel {
         self.show_consumers
     }
 
-    pub fn open_consumers(&mut self) {
-        if !self.show_consumers && self.snapshot.is_some() && self.error.is_none() {
+    pub fn open_consumers(&mut self, visit: &Arc<()>) {
+        if Arc::ptr_eq(&self.visit, visit)
+            && !self.show_consumers
+            && self.snapshot.is_some()
+            && self.error.is_none()
+        {
             self.show_consumers = true;
             self.requested = self.consumers.is_none();
         }
@@ -105,24 +109,28 @@ impl Panel {
         })
     }
 
-    pub fn finish_image(&mut self, result: Result<DockerImageDetails, String>) {
-        match result {
-            Ok(snapshot) => {
-                self.snapshot = Some(snapshot);
+    pub fn finish(&mut self, request: &Request, result: Result<Data, String>) {
+        match (request, result) {
+            (Request::ContainerImage(id), Ok(Data::ContainerImage(snapshot)))
+                if id == &self.id && !self.show_consumers =>
+            {
+                self.snapshot = Some(*snapshot);
                 self.error = None;
             }
-            Err(error) => self.error = Some(error),
-        }
-    }
-
-    pub fn finish_consumers(&mut self, result: Result<DockerImageConsumers, String>) {
-        match result {
-            Ok(snapshot) => {
+            (Request::ContainerImage(id), Err(error)) if id == &self.id && !self.show_consumers => {
+                self.error = Some(error);
+            }
+            (Request::ImageConsumers(id), Ok(Data::ImageConsumers(snapshot)))
+                if id == &self.id && self.show_consumers =>
+            {
                 self.list.clamp_page(&snapshot.rows);
-                self.consumers = Some(snapshot);
+                self.consumers = Some(*snapshot);
                 self.consumers_error = None;
             }
-            Err(error) => self.consumers_error = Some(error),
+            (Request::ImageConsumers(id), Err(error)) if id == &self.id && self.show_consumers => {
+                self.consumers_error = Some(error);
+            }
+            _ => {}
         }
     }
 
@@ -130,25 +138,29 @@ impl Panel {
         self.show_consumers && self.consumers.is_some()
     }
 
-    pub fn set_filter(&mut self, query: String) {
-        if self.show_consumers {
-            self.list.set_filter(query);
-        }
-    }
-
-    pub fn set_page(&mut self, page: usize) {
-        if self.show_consumers
-            && let Some(consumers) = &self.consumers
-        {
-            self.list.set_page(page, &consumers.rows);
-        }
-    }
-
-    pub fn peer_name(&self, id: &ContainerId) -> Option<String> {
-        if !self.show_consumers || self.consumers_error.is_some() {
+    pub fn edit_consumers(
+        &mut self,
+        visit: &Arc<()>,
+        edit: container_consumers::Edit,
+        can_open: bool,
+    ) -> Option<(ContainerId, String)> {
+        let consumers = self.consumers.as_ref()?;
+        if !self.show_consumers || !Arc::ptr_eq(&self.visit, visit) {
             return None;
         }
-        self.list.peer_name(&self.consumers.as_ref()?.rows, id)
+        use container_consumers::Edit;
+        match edit {
+            Edit::Filter(query) => self.list.set_filter(query),
+            Edit::Page(page) => self.list.set_page(page, &consumers.rows),
+            Edit::Inspect(id) if can_open && self.consumers_error.is_none() => {
+                return self
+                    .list
+                    .peer_name(&consumers.rows, &id)
+                    .map(|name| (id, name));
+            }
+            Edit::Inspect(_) => {}
+        }
+        None
     }
 
     pub fn fields(
