@@ -255,14 +255,36 @@ try {
     Wait-Focus $remote
     Run-Palette 'Command history'
     Search 'echo first'
+    $multilineRow = 'Selected, ' + ($multiline -replace '\s', ' ') + $dot + 'exit 0'
+    if ((Control @('inspect','--pane',"$remote")).bracketed_paste) {
+        throw 'Expected ordinary paste for the first history check'
+    }
     $null = Wait-Until 'unbracketed multiline insertion is disabled' {
         $candidate = Find-Element 'Insert command' $button
-        $candidate -and !$candidate.Current.IsEnabled
+        (Find-Element $multilineRow $button) -and $candidate -and !$candidate.Current.IsEnabled
     }
     $mode = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(([char]27 + "[?2004hhistory-paste-ready`r`n")))
     $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',$mode)
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','history-paste-ready')
     Click 'Refresh history'
+    if (-not (Control @('inspect','--pane',"$remote")).bracketed_paste) {
+        throw 'Expected bracketed paste for the second history check'
+    }
+    $null = Wait-Until 'bracketed multiline insertion is disabled' {
+        $candidate = Find-Element 'Insert command' $button
+        (Find-Element $multilineRow $button) -and $candidate -and !$candidate.Current.IsEnabled
+    }
+    if ($verifyClipboard) {
+        $before = [FixtureClipboard]::GetClipboardSequenceNumber()
+        Click 'Copy command'
+        $null = Wait-Until 'multiline history command can still be copied' {
+            [FixtureClipboard]::ContainsNewText($before, $multiline)
+        }
+    }
+    Search 'deploy retry'
+    $null = Wait-Until 'single-line command selected in bracketed mode' {
+        Find-Element "Selected, $retry" $button
+    }
     Click 'Insert command'
     Wait-Focus $remote
     foreach ($char in 'history-resumed'.ToCharArray()) { Post-Key 0x102 ([uint32]$char) }

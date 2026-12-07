@@ -1,4 +1,5 @@
 use crate::interaction::{Interaction, PasteWarning};
+use crate::saved_commands::valid_command_text;
 use crate::terminal::{ScopedInput, TransportInput};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
@@ -19,18 +20,6 @@ pub enum ClipboardPaste {
         command: u64,
     },
     Confirm(PendingPaste),
-}
-
-pub fn history_text_allowed(text: &str, bracketed: bool) -> bool {
-    if !bracketed {
-        return crate::saved_commands::valid_command_text(text);
-    }
-    text.len() <= 4096
-        && !text.trim().is_empty()
-        && text.chars().all(|c| {
-            matches!(c, '\r' | '\n' | '\t')
-                || (!c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}'))
-        })
 }
 
 // No Clone: the confirmation consumes the exact payload that was offered.
@@ -78,8 +67,8 @@ impl ClipboardPaste {
         }
         match self {
             Self::InsertHistory { text, .. } => {
-                if !history_text_allowed(&text, bracketed) {
-                    return Err("The current paste mode cannot insert this command.".into());
+                if !valid_command_text(&text) {
+                    return Err("History insertion requires one line of up to 4096 bytes.".into());
                 }
                 Ok(Decision::Send { text, raw: false })
             }
@@ -211,30 +200,34 @@ mod tests {
     }
 
     #[test]
-    fn history_insertion_checks_the_current_mode_and_preserves_accepted_text() {
+    fn history_insertion_requires_one_line_in_both_paste_modes() {
         let pane = Arc::new(());
         let request = |text: &str| ClipboardPaste::InsertHistory {
             text: text.into(),
             connection: 4,
             command: 9,
         };
-        for (text, bracketed) in [("echo snow ", false), ("echo 雪\r\n  echo two\t", true)] {
-            let result = request(text).evaluate(&pane, 4, bracketed).unwrap();
-            assert!(matches!(result, Decision::Send { text: sent, raw: false } if sent == text));
+        for bracketed in [false, true] {
+            for text in ["echo 雪 ", &"x".repeat(4096)] {
+                let result = request(text).evaluate(&pane, 4, bracketed).unwrap();
+                assert!(
+                    matches!(result, Decision::Send { text: sent, raw: false } if sent == text)
+                );
+            }
+            for text in [
+                "",
+                " ",
+                "first\nsecond",
+                "first\rsecond",
+                "first\r\nsecond",
+                "first\tsecond",
+                "first\u{2028}second",
+                "first\u{2029}second",
+                &"x".repeat(4097),
+            ] {
+                assert!(request(text).evaluate(&pane, 4, bracketed).is_err());
+            }
+            assert!(request("echo x").evaluate(&pane, 5, bracketed).is_err());
         }
-        for text in ["a\nb", "a\rb", "a\tb"] {
-            assert!(request(text).evaluate(&pane, 4, false).is_err());
-        }
-        for text in [
-            "",
-            " \r\n",
-            "a\x1b[201~",
-            "a\x00",
-            "a\u{2028}b",
-            &"x".repeat(4097),
-        ] {
-            assert!(request(text).evaluate(&pane, 4, true).is_err());
-        }
-        assert!(request("echo x").evaluate(&pane, 5, true).is_err());
     }
 }

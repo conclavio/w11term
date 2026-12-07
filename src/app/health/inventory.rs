@@ -57,6 +57,53 @@ use w11term::ssh::health::log_snapshot::{
 const PAGE: usize = 20;
 const MAX_INSPECTION_DEPTH: usize = 8;
 
+#[derive(Clone, Copy)]
+enum DockerRow {
+    ComposeProject,
+    DiskUsageCategory,
+}
+
+impl DockerRow {
+    fn key(self, name: &str) -> Key {
+        let namespace = match self {
+            Self::ComposeProject => "compose-project",
+            Self::DiskUsageCategory => "docker-disk-category",
+        };
+        format!("{namespace}:{name}").into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DockerRow, Key};
+    use std::collections::HashSet;
+
+    #[test]
+    fn docker_row_keys_are_stable_and_distinct_from_controls() {
+        let controls = [
+            "back",
+            "pending",
+            "error",
+            "starting-range",
+            "compose-filter",
+            "compose-empty",
+            "compose-count",
+            "compose-pages",
+            "docker-disk-loading",
+            "docker-disk-error",
+            "docker-disk-time",
+        ];
+        let mut keys: HashSet<_> = controls.into_iter().map(Key::from).collect();
+        for kind in [DockerRow::ComposeProject, DockerRow::DiskUsageCategory] {
+            for name in controls {
+                let key = kind.key(name);
+                assert_eq!(key, kind.key(name));
+                assert!(keys.insert(key), "Duplicate row key for {name}");
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Systemd,

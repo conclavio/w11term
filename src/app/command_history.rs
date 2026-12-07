@@ -4,7 +4,6 @@ use std::{cmp::Reverse, collections::HashMap, ops::Range, sync::Weak};
 use w11term::control::CommandStatus;
 use w11term::events::CommandLink;
 use w11term::saved_commands::{Entry, valid_command_text};
-use w11term::session::history_text_allowed;
 use w11term::terminal::Snapshot;
 use wezterm_term::CompletedCommand;
 
@@ -502,7 +501,7 @@ fn selected_command(frame: &Snapshot, selected: Option<(u64, u64)>) -> Option<&C
         .map(AsRef::as_ref)
 }
 
-fn saveable_command(frame: &Snapshot, target: (u64, u64)) -> Option<&str> {
+fn single_line_command(frame: &Snapshot, target: (u64, u64)) -> Option<&str> {
     selected_command(frame, Some(target))?
         .command
         .as_deref()
@@ -995,22 +994,19 @@ impl TerminalApp {
                 if page.selected != Some(target) {
                     return;
                 }
-                let Some(text) = selected_command(&frame, Some(target))
-                    .and_then(|entry| entry.command.as_ref())
-                    .filter(|text| history_text_allowed(text, frame.bracketed_paste))
-                else {
+                let Some(text) = single_line_command(&frame, target) else {
                     return;
                 };
                 if let Some((source, origin)) = self.history_insert_target(pane, &frame) {
                     self.tabs.select(source);
                     self.sync_selection(ctx);
                     self.activate(ctx);
-                    self.paste_history_text(origin, target.1, text.clone(), ctx);
+                    self.paste_history_text(origin, target.1, text.to_owned(), ctx);
                 }
                 return;
             }
             HistoryAction::BeginSave(target) => {
-                if page.selected == Some(target) && saveable_command(&frame, target).is_some() {
+                if page.selected == Some(target) && single_line_command(&frame, target).is_some() {
                     page.save = Some(SaveDraft {
                         target,
                         name: String::new(),
@@ -1063,7 +1059,7 @@ impl TerminalApp {
                 if let Some(draft) = &page.save
                     && draft.target == target
                     && page.selected == Some(target)
-                    && let Some(text) = saveable_command(&frame, target)
+                    && let Some(text) = single_line_command(&frame, target)
                 {
                     let entry = Entry {
                         name: draft.name.clone(),
@@ -1229,9 +1225,9 @@ impl TerminalApp {
                 }))
                 .content(label)
         };
-        let save_target = page
+        let single_line_target = page
             .selected
-            .filter(|&target| saveable_command(&frame, target).is_some());
+            .filter(|&target| single_line_command(&frame, target).is_some());
         let manual_target = selected
             .filter(|entry| {
                 entry
@@ -1240,12 +1236,8 @@ impl TerminalApp {
                     .is_some_and(|text| self.recorded_reference_query(pane, text).is_some())
             })
             .map(|entry| (generation, entry.id));
-        let insert_target = page.selected.filter(|_| {
-            selected
-                .and_then(|entry| entry.command.as_deref())
-                .is_some_and(|text| history_text_allowed(text, frame.bracketed_paste))
-                && self.history_insert_target(pane, &frame).is_some()
-        });
+        let insert_target = single_line_target
+            .filter(|_| selected.is_some() && self.history_insert_target(pane, &frame).is_some());
         let export_target = page.selected.filter(|_| {
             selected.is_some_and(|entry| entry.output.is_ok()) && self.export.pending.is_none()
         });
@@ -1294,7 +1286,7 @@ impl TerminalApp {
                 })
             });
         let comparison = self.history_reference_view(pane, generation, selected, ctx);
-        let save = match (&page.save, save_target) {
+        let save = match (&page.save, single_line_target) {
             (Some(draft), Some(target)) if draft.target == target => saved_commands::name_form(
                 &draft.name,
                 ctx.callback(move |name| action(HistoryAction::SaveName(target, name))),

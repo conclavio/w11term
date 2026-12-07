@@ -2406,7 +2406,7 @@ async fn native_ssh_command_history_searches_and_copies_the_full_command() {
     stream.push_str("history-search-ready\r\n");
     run_palette_fixture(
         "search-command-history-ui.ps1",
-        b"deploy auditdeploy retry\x1b[?2004hhistory-paste-ready\r\n\x1b[200~echo first\n  echo second\x1b[201~history-resumed",
+        b"deploy auditdeploy retry\x1b[?2004hhistory-paste-ready\r\n\x1b[200~deploy retry\x1b[201~history-resumed",
         Some(&stream),
     )
     .await;
