@@ -350,6 +350,29 @@ impl TerminalApp {
             source_label(&tab.source),
             ticket.origin.pane
         );
+        let preview = pending.preview();
+        let lines = if preview.lines == 1 { "line" } else { "lines" };
+        let bytes = if preview.bytes == 1 { "byte" } else { "bytes" };
+        let summary = format!(
+            "{} {lines} · {} UTF-8 {bytes}",
+            preview.lines, preview.bytes
+        );
+        let excerpt = |text: &str| {
+            TextBlock::new()
+                .text(text)
+                .text_wrapping(TextWrapping::Wrap)
+        };
+        let tail = if preview.omitted_bytes == 0 {
+            View::empty()
+        } else {
+            StackPanel::new().spacing(4.0).children((
+                TextBlock::new().text(format!(
+                    "Preview omits {} UTF-8 bytes",
+                    preview.omitted_bytes
+                )),
+                excerpt(&preview.tail),
+            ))
+        };
         Some(KeyedView::new(
             format!("confirm-paste-{}", ticket.serial),
             ContentDialog::new()
@@ -370,6 +393,13 @@ impl TerminalApp {
                         TextBlock::new()
                             .text(reason)
                             .text_wrapping(TextWrapping::Wrap),
+                        TextBlock::new().text("Clipboard preview"),
+                        TextBlock::new().text(summary),
+                        ScrollViewer::new().max_height(200.0).content(
+                            StackPanel::new()
+                                .spacing(4.0)
+                                .children((excerpt(&preview.text), tail)),
+                        ),
                     )),
                 ),
         ))

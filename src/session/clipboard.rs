@@ -1,3 +1,4 @@
+use crate::diagnostic_text::approval_text;
 use crate::interaction::{Interaction, PasteWarning};
 use crate::saved_commands::valid_command_text;
 use crate::terminal::{ScopedInput, TransportInput};
@@ -26,6 +27,7 @@ pub enum ClipboardPaste {
 #[derive(Debug)]
 pub struct PendingPaste {
     text: String,
+    preview: PastePreview,
     raw: bool,
     connection: u64,
     origin: Arc<()>,
@@ -40,6 +42,82 @@ impl PendingPaste {
     pub fn is_raw(&self) -> bool {
         self.raw
     }
+
+    pub fn preview(&self) -> &PastePreview {
+        &self.preview
+    }
+}
+
+const PREVIEW_SIDE_BYTES: usize = 128;
+const PREVIEW_SIDE_LINES: usize = 3;
+
+#[derive(Debug)]
+pub struct PastePreview {
+    pub bytes: usize,
+    pub lines: usize,
+    pub text: String,
+    pub omitted_bytes: usize,
+    pub tail: String,
+}
+
+impl PastePreview {
+    fn new(text: &str) -> Self {
+        let bytes = text.len();
+        // A final line break includes its empty following line. CRLF is one
+        // separator, even though the preview exposes CR and LF separately.
+        let mut lines = usize::from(!text.is_empty());
+        let mut input = text.bytes().peekable();
+        while let Some(byte) = input.next() {
+            match byte {
+                b'\r' => {
+                    let _ = input.next_if_eq(&b'\n');
+                    lines += 1;
+                }
+                b'\n' => lines += 1,
+                _ => {}
+            }
+        }
+        if bytes <= PREVIEW_SIDE_BYTES * 2
+            && text
+                .match_indices('\n')
+                .nth(PREVIEW_SIDE_LINES * 2 - 1)
+                .is_none()
+        {
+            return Self {
+                bytes,
+                lines,
+                text: escaped_preview_text(text),
+                omitted_bytes: 0,
+                tail: String::new(),
+            };
+        }
+        let head = &text[..text.floor_char_boundary(PREVIEW_SIDE_BYTES)];
+        let head_end = head
+            .match_indices('\n')
+            .nth(PREVIEW_SIDE_LINES - 1)
+            .map_or(head.len(), |(index, _)| index);
+        let tail_start = text.ceil_char_boundary(bytes.saturating_sub(PREVIEW_SIDE_BYTES));
+        let tail_start = text[tail_start..]
+            .rmatch_indices('\n')
+            .nth(PREVIEW_SIDE_LINES - 1)
+            .map_or(tail_start, |(index, _)| tail_start + index + 1);
+        Self {
+            bytes,
+            lines,
+            text: escaped_preview_text(&text[..head_end]),
+            omitted_bytes: tail_start - head_end,
+            tail: escaped_preview_text(&text[tail_start..]),
+        }
+    }
+}
+
+fn escaped_preview_text(text: &str) -> String {
+    // Escape literal backslashes before rendering controls, so their visual
+    // escape spellings can never be mistaken for actual clipboard controls.
+    text.split('\n')
+        .map(|line| approval_text(&line.replace('\\', "\\\\")))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 type PasteResult = Result<Option<PendingPaste>, String>;
@@ -82,6 +160,7 @@ impl ClipboardPaste {
                 text.truncate(prepared.len());
                 Ok(match warning {
                     Some(warning) => Decision::Confirm(PendingPaste {
+                        preview: PastePreview::new(&text),
                         text,
                         raw,
                         connection,
@@ -183,7 +262,18 @@ mod tests {
             (false, false, "one\r\ntwo"),
             (true, true, "one\r\ntwo \r\n"),
         ] {
-            let confirmed = ClipboardPaste::Confirm(offer(&pane, raw))
+            let pending = offer(&pane, raw);
+            assert_eq!(pending.preview().bytes, expected.len());
+            assert_eq!(pending.preview().lines, if raw { 3 } else { 2 });
+            assert_eq!(
+                pending.preview().text,
+                if raw {
+                    "one\\r\ntwo \\r\n"
+                } else {
+                    "one\\r\ntwo"
+                }
+            );
+            let confirmed = ClipboardPaste::Confirm(pending)
                 .evaluate(&pane, 4, bracketed)
                 .unwrap();
             assert!(
@@ -197,6 +287,64 @@ mod tests {
             preferences: Interaction::default(),
         };
         assert!(stale.evaluate(&pane, 5, false).is_err());
+    }
+
+    #[test]
+    fn preview_distinguishes_literal_escapes_from_controls_and_hidden_formatting() {
+        let text = "plan\\r\r\n雪\t\u{1b} \u{202e}\u{2066}👩\u{200d}💻\u{e0061}\\u{1b}\r";
+        let preview = PastePreview::new(text);
+        assert_eq!(preview.bytes, text.len());
+        assert_eq!(preview.lines, 3);
+        assert_eq!(
+            preview.text,
+            concat!(
+                r"plan\\r\r",
+                "\n",
+                r"雪\t\u{1b} \u{202e}\u{2066}👩\u{200d}💻\u{e0061}\\u{1b}\r",
+            ),
+        );
+    }
+
+    #[test]
+    fn preview_counts_mixed_line_endings_and_the_empty_final_line() {
+        for (text, lines) in [
+            ("", 0),
+            ("text", 1),
+            ("\r\n", 2),
+            ("a\rb\nc\r\nd", 4),
+            ("\n\n", 3),
+        ] {
+            assert_eq!(PastePreview::new(text).lines, lines, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn preview_keeps_utf8_complete_on_both_sides_of_an_omission() {
+        let head = format!("first{}", "a".repeat(PREVIEW_SIDE_BYTES - 6));
+        let tail = format!("{}last", "b".repeat(PREVIEW_SIDE_BYTES - 5));
+        let middle = format!("雪{}界", "x".repeat(PREVIEW_SIDE_BYTES));
+        let text = format!("{head}{middle}{tail}");
+        let preview = PastePreview::new(&text);
+        assert_eq!(preview.bytes, text.len());
+        assert_eq!(preview.lines, 1);
+        assert_eq!(preview.text, head);
+        assert_eq!(preview.omitted_bytes, middle.len());
+        assert_eq!(preview.tail, tail);
+    }
+
+    #[test]
+    fn preview_bounds_the_displayed_rows_and_keeps_both_ends() {
+        let full = "1\n2\n3\n4\n5\n6";
+        let complete = PastePreview::new(full);
+        assert_eq!(complete.text, full);
+        assert_eq!(complete.omitted_bytes, 0);
+        assert!(complete.tail.is_empty());
+        let text = "first\n2\n3\nmiddle\n5\n6\nlast\n";
+        let preview = PastePreview::new(text);
+        assert_eq!(preview.lines, 8);
+        assert_eq!(preview.text, "first\n2\n3");
+        assert_eq!(preview.omitted_bytes, "\nmiddle\n5\n".len());
+        assert_eq!(preview.tail, "6\nlast\n");
     }
 
     #[test]
