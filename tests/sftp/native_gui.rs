@@ -8536,6 +8536,24 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-health-trace"), []).unwrap();
     fs::write(root.join("docker-events-mode"), "hold").unwrap();
     fs::write(root.join("docker-events-trace"), []).unwrap();
+    fs::write(root.join("docker-activity-mode"), "hold").unwrap();
+    fs::write(root.join("docker-activity-trace"), []).unwrap();
+    let mut activity = vec![json!({
+        "id":"edge_data","kind":"volume","scope":"local","action":"mount",
+        "time":1782864300,"time_nano":1782864300001020299i64,
+    })];
+    activity.extend((0..25).map(|index| json!({
+        "id":format!("spare-{index}"),"kind":"volume","scope":"local","action":"create",
+        "time":1782864300,"time_nano":1782864300001020300i64 + index,
+    })));
+    activity.extend([
+        json!({"id":sibling,"name":"web-shadow","kind":"container","scope":"local","action":"die",
+            "time":1782864300,"time_nano":1782864300001020330i64,"exit_code":"137"}),
+        json!({"id":"b".repeat(64),"name":"edge-front","kind":"network","scope":"swarm","action":"connect",
+            "time":1782864300,"time_nano":1782864300001020331i64}),
+    ]);
+    fs::write(root.join("docker-activity"), activity.iter().map(ToString::to_string)
+        .collect::<Vec<_>>().join("\n")).unwrap();
     fs::write(root.join("docker-processes-mode"), "hold").unwrap();
     fs::write(root.join("docker-processes-trace"), []).unwrap();
     let network_id = "b".repeat(64);
@@ -8927,12 +8945,22 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         ]
     );
     let peer = fs::read_to_string(root.join("docker-peer-trace")).unwrap();
-    assert_eq!(peer.lines().count(), 7);
+    assert_eq!(peer.lines().count(), 8);
     for line in peer.lines() {
         let (channel, command) = line.split_once(' ').unwrap();
         assert_ne!(channel, shell);
         assert!(command.ends_with(&format!(" -- {sibling}")));
     }
+    let activity_trace = fs::read_to_string(root.join("docker-activity-trace")).unwrap();
+    let activity_queries: Vec<_> = activity_trace
+        .lines()
+        .map(|line| {
+            let (channel, query) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            query
+        })
+        .collect();
+    assert_eq!(activity_queries, ["1h hold", "24h invalid", "24h empty"]);
     let volumes = fs::read_to_string(root.join("docker-volume-trace")).unwrap();
     let volume_calls: Vec<_> = volumes
         .lines()

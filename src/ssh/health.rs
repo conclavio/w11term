@@ -28,10 +28,10 @@ pub use docker::{
     ContainerDetails, ContainerDiskRow, ContainerEvent, ContainerEventsWindow,
     ContainerHealthCheck, ContainerHealthChecks, ContainerId, ContainerProcess, ContainerProcesses,
     ContainerRestartChange, ContainerRestartPolicy, ContainerUsage, DockerBuildCacheDiskUsage,
-    DockerContainerDiskUsage, DockerDiskUsage, DockerImageConsumers, DockerImageDetails,
-    DockerImageDiskUsage, DockerImageId, DockerNetworkDetails, DockerNetworkEndpoint,
-    DockerNetworkId, DockerNetworkRow, DockerVolumeDetails, DockerVolumeDiskUsage,
-    DockerVolumeName, DockerVolumeTarget, ImageDiskRow,
+    DockerContainerDiskUsage, DockerDiskUsage, DockerEvent, DockerImageConsumers,
+    DockerImageDetails, DockerImageDiskUsage, DockerImageId, DockerNetworkDetails,
+    DockerNetworkEndpoint, DockerNetworkId, DockerNetworkRow, DockerVolumeDetails,
+    DockerVolumeDiskUsage, DockerVolumeName, DockerVolumeTarget, ImageDiskRow,
 };
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};
 pub use journal_boots::{JournalBoot, JournalBootId};

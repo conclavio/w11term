@@ -2,6 +2,8 @@
 {
   "id":{{json .Actor.ID}},
   "kind":{{json .Type}},
+  "name":{{json (index .Actor.Attributes "name")}},
+  "scope":{{json .Scope}},
   "action":{{if or (eq $action "health_status: starting") (eq $action "health_status: healthy") (eq $action "health_status: unhealthy")}}{{json $action}}{{else}}{{json (index (split $action ":") 0)}}{{end}},
   "time_nano":{{json .TimeNano}},
   "time":{{json .Time}},

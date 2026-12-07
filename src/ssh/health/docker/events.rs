@@ -45,15 +45,60 @@ pub struct ContainerEvent {
     pub signal: Option<String>,
 }
 
+#[derive(Debug)]
+pub struct DockerEvent {
+    pub id: String,
+    pub kind: String,
+    pub name: Option<String>,
+    pub scope: Option<String>,
+    pub event: ContainerEvent,
+}
+
+impl DockerEvent {
+    pub fn container_id(&self) -> Option<ContainerId> {
+        if self.kind == "container" && self.event.action != "destroy" {
+            ContainerId::parse(self.id.clone()).ok()
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Record {
     id: String,
     kind: String,
+    name: Option<String>,
+    scope: Option<String>,
+    #[serde(flatten)]
+    event: EventRecord,
+}
+
+#[derive(Deserialize)]
+struct EventRecord {
     action: String,
     time_nano: i64,
     time: i64,
     exit_code: Option<String>,
     signal: Option<String>,
+}
+
+impl From<EventRecord> for ContainerEvent {
+    fn from(record: EventRecord) -> Self {
+        let time = if record.time_nano > 0 {
+            Some(DateTime::from_timestamp_nanos(record.time_nano))
+        } else if record.time > 0 {
+            DateTime::from_timestamp(record.time, 0)
+        } else {
+            None
+        };
+        Self {
+            time,
+            action: record.action,
+            exit_code: record.exit_code.and_then(|code| code.parse().ok()),
+            signal: record.signal.filter(|signal| !signal.is_empty()),
+        }
+    }
 }
 
 impl Target {
@@ -65,55 +110,83 @@ impl Target {
     ) -> Result<Vec<ContainerEvent>> {
         let bytes = self.read_blocking(
             "SSH Docker container events",
-            command(&id, window),
+            command(Some(&id), window),
             DEADLINE,
             MAX_OUTPUT,
             cancel,
         )?;
         parse(&id, &bytes)
     }
+
+    pub fn docker_activity_blocking(
+        self,
+        window: ContainerEventsWindow,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<Vec<DockerEvent>> {
+        let bytes = self.read_blocking(
+            "SSH Docker activity",
+            command(None, window),
+            DEADLINE,
+            MAX_OUTPUT,
+            cancel,
+        )?;
+        parse_activity(&bytes)
+    }
 }
 
-fn command(id: &ContainerId, window: ContainerEventsWindow) -> String {
+fn command(id: Option<&ContainerId>, window: ContainerEventsWindow) -> String {
     let format: String = FORMAT.lines().map(str::trim).collect();
+    let filters = id.map_or_else(String::new, |id| {
+        format!(" --filter=type=container --filter=container={}", id.full())
+    });
     // Docker rounds relative bounds to seconds. End at the next second boundary
     // so an event recorded in the current second can appear in this snapshot.
     format!(
-        "LC_ALL=C docker events --since={} --until=-1s --filter=type=container --filter=container={} --format {}",
+        "LC_ALL=C docker events --since={} --until=-1s{filters} --format {}",
         window.duration(),
-        id.full(),
         triage::quote(&format)
     )
 }
 
 fn parse(id: &ContainerId, bytes: &[u8]) -> Result<Vec<ContainerEvent>> {
-    let output = std::str::from_utf8(bytes).context("Docker container events are not UTF-8")?;
-    let mut events = VecDeque::new();
-    for line in output.lines().filter(|line| !line.trim().is_empty()) {
-        let record: Record =
-            serde_json::from_str(line).context("Invalid Docker container event")?;
+    Ok(parse_records(bytes, |record| {
         ensure!(
             record.id == id.full() && record.kind == "container",
             "Docker returned an event for a different container"
         );
-        let time = if record.time_nano > 0 {
-            Some(DateTime::from_timestamp_nanos(record.time_nano))
-        } else if record.time > 0 {
-            DateTime::from_timestamp(record.time, 0)
-        } else {
-            None
-        };
+        Ok(())
+    })?
+    .map(|record| record.event.into())
+    .collect())
+}
+
+fn parse_activity(bytes: &[u8]) -> Result<Vec<DockerEvent>> {
+    Ok(parse_records(bytes, |_| Ok(()))?
+        .map(|record| DockerEvent {
+            id: record.id,
+            kind: record.kind,
+            name: record.name.filter(|name| !name.is_empty()),
+            scope: record.scope.filter(|scope| !scope.is_empty()),
+            event: record.event.into(),
+        })
+        .collect())
+}
+
+fn parse_records(
+    bytes: &[u8],
+    check: impl Fn(&Record) -> Result<()>,
+) -> Result<impl Iterator<Item = Record>> {
+    let output = std::str::from_utf8(bytes).context("Docker events are not UTF-8")?;
+    let mut events = VecDeque::new();
+    for line in output.lines().filter(|line| !line.trim().is_empty()) {
+        let record: Record = serde_json::from_str(line).context("Invalid Docker event")?;
+        check(&record)?;
         if events.len() == MAX_EVENTS {
             events.pop_front();
         }
-        events.push_back(ContainerEvent {
-            time,
-            action: record.action,
-            exit_code: record.exit_code.and_then(|code| code.parse().ok()),
-            signal: record.signal.filter(|signal| !signal.is_empty()),
-        });
+        events.push_back(record);
     }
-    Ok(events.into_iter().rev().collect())
+    Ok(events.into_iter().rev())
 }
 
 #[cfg(test)]
@@ -128,7 +201,7 @@ mod tests {
             .into_iter()
             .zip(["15m", "1h", "24h"])
         {
-            let command = command(&id, window);
+            let command = command(Some(&id), window);
             assert!(command.starts_with(&format!(
                 "LC_ALL=C docker events --since={duration} --until=-1s --filter=type=container --filter=container={} --format ",
                 id.full(),
@@ -136,6 +209,37 @@ mod tests {
             assert!(command.contains(r#"index .Actor.Attributes "exitCode""#));
             assert!(!command.contains("{{json .Actor}}"));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn daemon_activity_preserves_object_scope_and_only_links_full_container_ids() -> Result<()> {
+        let command = command(None, ContainerEventsWindow::Hour);
+        assert!(command.starts_with("LC_ALL=C docker events --since=1h --until=-1s --format "));
+        assert!(!command.contains("--filter"));
+        assert!(!command.contains("{{json .Actor.Attributes}}"));
+        let id = "a".repeat(64);
+        let record = |kind, actor: &str, name: Option<&str>, action| {
+            json!({"id": actor, "name": name, "kind": kind, "action": action,
+                   "scope":"local", "time_nano":0, "time": 1782864300})
+        };
+        let stopped = record("container", &id, Some("work"), "die");
+        let destroyed = record("container", &id, Some("work"), "destroy");
+        let network = record("network", &id, Some("internal-net"), "connect");
+        let volume = record("volume", "data", None, "unmount");
+        let short = record("container", &id[..12], None, "start");
+        let events = parse_activity(
+            format!("{stopped}\n{destroyed}\n{network}\n{volume}\n{short}").as_bytes(),
+        )?;
+        assert!(
+            events[..4]
+                .iter()
+                .all(|event| event.container_id().is_none())
+        );
+        assert_eq!(events[1].id, "data");
+        assert_eq!(events[2].name.as_deref(), Some("internal-net"));
+        assert_eq!(events[2].scope.as_deref(), Some("local"));
+        assert_eq!(events[4].container_id().unwrap().full(), id);
         Ok(())
     }
 

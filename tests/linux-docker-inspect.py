@@ -110,7 +110,9 @@ def container_events(container, projection):
 def check_container_events(container, tag, projection):
     private_argument = "w11term-private-exec-argument"
     shadow = docker("container", "create", tag, "/fixture")
+    volume = f"w11term-activity-{uuid.uuid4().hex}"
     try:
+        docker("volume", "create", "--label", "private-activity-fixture=hidden", volume)
         docker("container", "start", container)
         result = subprocess.run(
             ["docker", "container", "exec", container, "/fixture", private_argument],
@@ -124,7 +126,13 @@ def check_container_events(container, tag, projection):
         assert {"create", "start", "exec_start", "die", "stop"}.issubset(actions), events
         assert any(event["action"] == "die" and event["exit_code"] == "137" for event in events), events
         assert any(event["action"] == "kill" and event["signal"] == "9" for event in events), events
+        activity = docker("events", "--since=1h", "--until=-1s", "--format", projection)
+        rows = [json.loads(line) for line in activity.splitlines()]
+        assert any(row["id"] == shadow and row["kind"] == "container" and row["name"] for row in rows), rows
+        assert any(row["id"] == volume and row["kind"] == "volume" and row["scope"] == "local" for row in rows), rows
+        assert private_argument not in activity and "private-activity-fixture" not in activity, activity
     finally:
+        docker("volume", "rm", volume)
         docker("container", "rm", "--force", shadow)
 
 

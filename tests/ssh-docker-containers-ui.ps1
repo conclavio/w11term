@@ -987,6 +987,54 @@ try {
     }
     Click-Docker 'Back to containers'
     $null = Wait-Until 'leaving network inventory preserves the original container filter' { Find-Element '1 of 5 containers' }
+    $activityTrace = Join-Path $fixture 'docker-activity-trace'
+    $activityMode = Join-Path $fixture 'docker-activity-mode'
+    if (Read-LiveLogTrace $activityTrace) { throw 'Docker activity was fetched before opening it' }
+    Click-Docker 'Docker activity'
+    $null = Wait-Until 'Docker activity starts a separate bounded request' {
+        (Find-Element "Reading Docker activity$([char]0x2026)") -and (Read-LiveLogTrace $activityTrace)
+    }
+    Assert-LiveShell 'shell-during-docker-activity/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-activity-release'), '')
+    $null = Wait-Until 'the latest page lists network activity and the container exit' {
+        (Find-Element "28 of 28 retained events${dot}Last hour") -and
+            (Find-Element "network${dot}edge-front") -and (Find-Element 'Inspect container web-shadow' $button) -and
+            ((Get-NativeTextLabels) -like "*${dot}die${dot}Exit 137${dot}local*")
+    }
+    Click-Docker 'Older events'
+    $null = Wait-Until 'older events show the volume mount' {
+        (Find-Element "volume${dot}edge_data") -and !(Find-Element "network${dot}edge-front")
+    }
+    $activityFilter = Wait-Until 'the Docker activity filter is available' { Find-Element 'Filter Docker activity' }
+    $activityFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('swarm connect edge-front')
+    $null = Wait-Until 'filtering resets the page and matches scope, action and name' {
+        (Find-Element "1 of 28 retained events${dot}Last hour") -and (Find-Element "network${dot}edge-front")
+    }
+    $peerId = [IO.File]::ReadAllText((Join-Path $fixture 'docker-peer-id'))
+    $activityFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue("container die $peerId")
+    $null = Wait-Until 'filtering by full ID finds the exact container event' {
+        (Find-Element "1 of 28 retained events${dot}Last hour") -and (Find-Element 'Inspect container web-shadow' $button)
+    }
+    Click-Docker 'Inspect container web-shadow'
+    $null = Wait-Until 'container activity opens the container by full ID' { Find-Element 'canonical-peer' }
+    Click-Docker 'Back to Docker activity'
+    $null = Wait-Until 'returning from container details restores the activity filter' {
+        $filter = Find-Element 'Filter Docker activity'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq "container die $peerId"
+    }
+    [IO.File]::WriteAllText($activityMode, 'invalid')
+    Select-NativeComboItem 'Docker activity window' 'Last 24 hours' -Close
+    $null = Wait-Until 'a failed request keeps the earlier retained window and its filter' {
+        (Find-Element "1 of 28 retained events${dot}Last hour") -and
+            ((Get-NativeTextLabels) -like "Previous result${dot}*Invalid Docker event*")
+    }
+    [IO.File]::WriteAllText($activityMode, 'empty')
+    Click-Docker 'Refresh Docker activity'
+    $null = Wait-Until 'refresh obtains the newly selected time window' {
+        Find-Element "0 of 0 retained events${dot}Last 24 hours"
+    }
+    Click-Docker 'Back to containers'
+    $null = Wait-Until 'leaving activity preserves the original container filter' { Find-Element '1 of 5 containers' }
     Click-Docker 'Back to Health'
     $null = Wait-Until 'systemd remains accessible from Health' { Find-Element 'Systemd services' $button }
     [IO.File]::WriteAllText($mode, 'ok')

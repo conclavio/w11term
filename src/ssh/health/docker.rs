@@ -28,7 +28,7 @@ pub use compose_logs::{
 };
 pub use container_disk_usage::{ContainerDiskRow, DockerContainerDiskUsage};
 pub use disk_usage::DockerDiskUsage;
-pub use events::{ContainerEvent, ContainerEventsWindow};
+pub use events::{ContainerEvent, ContainerEventsWindow, DockerEvent};
 pub use health::{ContainerHealthCheck, ContainerHealthChecks};
 pub use image::{DockerImageConsumers, DockerImageDetails, DockerImageId};
 pub use image_disk_usage::{DockerImageDiskUsage, ImageDiskRow};

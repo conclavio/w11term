@@ -1295,37 +1295,47 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
-        if let Ok(mode) = fs::read_to_string(self.root.join("docker-events-mode"))
+        if self.root.join("docker-events-mode").is_file()
             && let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("LC_ALL=C docker events --since=")
         {
             let id = fs::read_to_string(self.root.join("docker-id"))?;
-            let window = ["15m", "1h", "24h"].into_iter().find(|window| {
-                command.starts_with(&format!(
-                    "LC_ALL=C docker events --since={window} --until=-1s --filter=type=container --filter=container={id} --format "
-                ))
+            let query = ["15m", "1h", "24h"].into_iter().find_map(|window| {
+                let bounds = format!("LC_ALL=C docker events --since={window} --until=-1s ");
+                let options = command.strip_prefix(&bounds)?;
+                if options.starts_with(&format!("--filter=type=container --filter=container={id} --format ")) {
+                    Some((window, "docker-events", false))
+                } else if options.starts_with("--format ") && options.contains(r#"index .Actor.Attributes "name""#) {
+                    Some((window, "docker-activity", true))
+                } else {
+                    None
+                }
             });
-            let Some(window) = window.filter(|_| {
+            let Some((window, fixture, activity)) = query.filter(|_| {
                 command.contains(r#"index .Actor.Attributes "exitCode""#)
                     && !command.contains("{{json .Actor}}")
+                    && !command.contains("{{json .Actor.Attributes}}")
             }) else {
                 s.channel_failure(c)?;
                 return Ok(());
             };
+            let mode = fs::read_to_string(self.root.join(format!("{fixture}-mode")))?;
+            let target = if activity { &mode } else { &id };
             writeln!(
                 fs::OpenOptions::new()
                     .append(true)
-                    .open(self.root.join("docker-events-trace"))?,
-                "{c} {window} {id}"
+                    .open(self.root.join(format!("{fixture}-trace")))?,
+                "{c} {window} {target}"
             )?;
             let events = match mode.as_str() {
                 "empty" => String::new(),
+                "invalid" => "invalid event data\n".to_owned(),
                 "replaced" => fs::read_to_string(self.root.join("docker-events"))?
                     .replace(&id, &format!("{}2", "a".repeat(63))),
-                _ => fs::read_to_string(self.root.join("docker-events"))?,
+                _ => fs::read_to_string(self.root.join(fixture))?,
             };
             s.channel_success(c)?;
-            let release = self.root.join("docker-events-release");
+            let release = self.root.join(format!("{fixture}-release"));
             let handle = s.handle();
             tokio::spawn(async move {
                 if mode == "hold"
