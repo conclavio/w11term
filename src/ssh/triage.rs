@@ -13,6 +13,7 @@ pub(super) mod capture_job;
 pub(crate) mod capture_settings;
 pub(crate) mod cpu_profile;
 mod findings;
+mod log_streams;
 pub(crate) mod packet_capture;
 pub(super) mod pidstat;
 pub(crate) mod syscall_capture;
@@ -453,6 +454,7 @@ pub(super) async fn read_diagnostic_streams(
         channel.data(input.as_bytes()).await?;
     }
     let mut received = 0;
+    let mut logs = combined.then(|| log_streams::LogStreams::new(operation, stdout_limit));
     let mut stderr = Vec::new();
     let mut result = None;
     let mut eof = false;
@@ -477,32 +479,31 @@ pub(super) async fn read_diagnostic_streams(
         let Some(message) = message else { break };
         match message {
             ChannelMsg::Data { data } => {
-                received += data.len();
-                ensure!(
-                    received <= stdout_limit,
-                    "Remote {operation} output exceeds its byte limit"
-                );
-                stdout.write(&data).await?;
-            }
-            ChannelMsg::ExtendedData { data, .. } if combined => {
-                received += data.len();
-                ensure!(
-                    received <= stdout_limit,
-                    "Remote {operation} output exceeds its byte limit"
-                );
-                stdout.write(&data).await?;
-                // Retain a short diagnostic for failed commands, while successful
-                // Docker logs keep both streams in the order received over SSH.
-                stderr.extend_from_slice(
-                    &data[..data.len().min(STREAM_BYTES.saturating_sub(stderr.len()))],
-                );
+                if let Some(logs) = &mut logs {
+                    logs.write(log_streams::Stream::Stdout, &data, stdout)
+                        .await?;
+                } else {
+                    received += data.len();
+                    ensure!(
+                        received <= stdout_limit,
+                        "Remote {operation} output exceeds its byte limit"
+                    );
+                    stdout.write(&data).await?;
+                }
             }
             ChannelMsg::ExtendedData { data, .. } => {
-                ensure!(
-                    stderr.len() + data.len() <= STREAM_BYTES,
-                    "Remote {operation} diagnostic messages exceed their byte limit"
-                );
-                stderr.extend_from_slice(&data);
+                if let Some(logs) = &mut logs {
+                    // Keep the failed-exit diagnostic independent of the merged log.
+                    stderr.extend_from_slice(&data[..data.len().min(STREAM_BYTES - stderr.len())]);
+                    logs.write(log_streams::Stream::Stderr, &data, stdout)
+                        .await?;
+                } else {
+                    ensure!(
+                        stderr.len() + data.len() <= STREAM_BYTES,
+                        "Remote {operation} diagnostic messages exceed their byte limit"
+                    );
+                    stderr.extend_from_slice(&data);
+                }
             }
             ChannelMsg::Failure => {
                 bail!("The server rejected the SSH exec request for {operation}")
@@ -521,6 +522,9 @@ pub(super) async fn read_diagnostic_streams(
         "Remote {operation} failed ({result:?}): {}",
         crate::events::display_field(&String::from_utf8_lossy(&stderr))
     );
+    if let Some(logs) = logs {
+        logs.finish(stdout).await?;
+    }
     Ok(stderr)
 }
 

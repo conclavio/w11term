@@ -408,6 +408,35 @@ impl server::Handler for Peer {
         command: &[u8],
         s: &mut server::Session,
     ) -> anyhow::Result<()> {
+        if command.starts_with(b"LC_ALL=C docker container logs --timestamps ")
+            && let Ok(id) = fs::read_to_string(self.root.join("docker-log-streams-id"))
+        {
+            if command == format!(
+                "LC_ALL=C docker container logs --timestamps --since=2026-01-01T00:05:00Z --until=2026-01-01T00:09:59.999999999Z -- {id}"
+            ).as_bytes() {
+                s.channel_success(c)?;
+                s.data(c, b"first stdout line\nlast stdout ".to_vec())?;
+                s.extended_data(c, 1, b"middle stderr line\n".to_vec())?;
+                s.data(c, b"line\nstdout tail".to_vec())?;
+                s.extended_data(c, 1, b"stderr tail".to_vec())?;
+                s.exit_status_request(c, 0)?;
+            } else if command
+                == format!("LC_ALL=C docker container logs --timestamps --tail=200 -- {id}")
+                    .as_bytes()
+            {
+                s.channel_success(c)?;
+                s.extended_data(c, 1, b"fixture Docker ".to_vec())?;
+                s.data(c, b"unrelated stdout\n".to_vec())?;
+                s.extended_data(c, 1, b"permission denied".to_vec())?;
+                s.exit_status_request(c, 7)?;
+            } else {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
         #[cfg(feature = "ui-smoke")]
         if command.starts_with(b"/bin/sh -c '# w11term-health-systemd-timer-control-v1")
             && let Ok(mode) = fs::read_to_string(self.root.join("timer-control-mode"))
@@ -2470,7 +2499,8 @@ impl server::Handler for Peer {
                     let _ = handle
                         .data(
                             c,
-                            b"2026-01-01T00:05:00.001020300Z first docker stdout\n".to_vec(),
+                            b"2026-01-01T00:05:00.001020300Z first docker stdout\nlast docker "
+                                .to_vec(),
                         )
                         .await;
                     let _ = handle
@@ -2480,7 +2510,7 @@ impl server::Handler for Peer {
                             b"2026-07-01T00:05:00.000000010Z middle docker stderr\n".to_vec(),
                         )
                         .await;
-                    let _ = handle.data(c, b"last docker stdout\n".to_vec()).await;
+                    let _ = handle.data(c, b"stdout\n".to_vec()).await;
                     0
                 };
                 let _ = handle.exit_status_request(c, status).await;
@@ -6246,6 +6276,50 @@ async fn cpu_profile_reuses_the_verified_ssh_transport_and_saves_only_complete_s
     );
     assert_eq!(opens.load(Ordering::SeqCst), prior);
     assert_eq!(fs::read_to_string(&destination).unwrap(), saved);
+    drop(pane);
+    server.abort();
+}
+
+#[tokio::test]
+async fn docker_log_snapshots_preserve_ssh_stream_lines_and_failure_diagnostics() {
+    use w11term::ssh::health::{ContainerId, LogRange};
+
+    let (pane, _, remote, _, server) = fixture(false).await;
+    let id = ContainerId::parse("a".repeat(64)).unwrap();
+    fs::write(remote.path().join("docker-log-streams-id"), id.full()).unwrap();
+    let generation = pane.health_connection_generation().unwrap();
+    let history = pane.health_target(generation).unwrap();
+    let recent = pane.health_target(generation).unwrap();
+    let (output, error) = tokio::task::spawn_blocking(move || {
+        let range = LogRange::new(
+            "2026-01-01T00:05:00Z".parse().unwrap(),
+            "2026-01-01T00:10:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        let (_keep_reading, mut cancel) = tokio::sync::oneshot::channel();
+        let mut file = history
+            .container_log_range_blocking(id.clone(), range, &mut cancel)
+            .unwrap();
+        file.rewind().unwrap();
+        let mut output = String::new();
+        file.read_to_string(&mut output).unwrap();
+
+        let (_keep_reading, cancel) = tokio::sync::oneshot::channel();
+        let error = recent.container_logs_blocking(id, cancel).unwrap_err();
+        (output, error)
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        output,
+        "first stdout line\nmiddle stderr line\nlast stdout line\nstdout tail\nstderr tail"
+    );
+    let error = error.to_string();
+    assert!(
+        error.contains("fixture Docker permission denied"),
+        "{error}"
+    );
+    assert!(!error.contains("unrelated stdout"), "{error}");
     drop(pane);
     server.abort();
 }
