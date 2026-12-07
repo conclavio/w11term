@@ -6,12 +6,32 @@ use w11term::{
     ssh::health::saved::docker_usage::{Report, Row, Sort, format_percent},
 };
 
-pub(super) const TITLE: &str = "Saved Docker usage snapshot";
+mod comparison;
 
-pub struct Loaded {
+const TITLE: &str = "Saved Docker usage snapshot";
+const COMPARISON_TITLE: &str = "Docker usage snapshot comparison";
+
+struct Snapshot {
     path: PathBuf,
     sampled_at: DateTime<FixedOffset>,
     report: Report,
+}
+
+impl Snapshot {
+    fn open(path: PathBuf) -> anyhow::Result<Self> {
+        let report = Report::open(&path)?;
+        let sampled_at = report.sampled_at()?;
+        Ok(Self { path, sampled_at, report })
+    }
+
+    fn captured(&self) -> String {
+        self.sampled_at.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S %:z").to_string()
+    }
+}
+
+pub struct Loaded {
+    before: Snapshot,
+    after: Option<Snapshot>,
 }
 
 pub enum Action {
@@ -21,40 +41,51 @@ pub enum Action {
 }
 
 pub(super) enum State {
-    Loading(Arc<()>),
+    Loading(Arc<()>, bool),
     Ready {
         visit: Arc<()>,
         loaded: Box<Loaded>,
         query: String,
         sort: Sort,
     },
-    Failed(String),
+    Failed(String, bool),
 }
 
 impl State {
     pub(super) fn pending(&self) -> Option<Arc<()>> {
         match self {
-            Self::Loading(ticket) => Some(ticket.clone()),
+            Self::Loading(ticket, _) => Some(ticket.clone()),
             _ => None,
         }
     }
 
+    pub(super) fn title(&self) -> &'static str {
+        let comparison = match self {
+            Self::Loading(_, comparison) | Self::Failed(_, comparison) => *comparison,
+            Self::Ready { loaded, .. } => loaded.after.is_some(),
+        };
+        if comparison { COMPARISON_TITLE } else { TITLE }
+    }
+
     pub(super) fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
         let body = match self {
-            Self::Loading(_) => caption("Opening saved Docker usage…").into(),
-            Self::Failed(error) => caption(&diagnostics::safe_text(error)).into(),
+            Self::Loading(..) => caption("Opening saved Docker usage…").into(),
+            Self::Failed(error, _) => caption(&diagnostics::safe_text(error)).into(),
             Self::Ready {
                 visit,
                 loaded,
                 query,
                 sort,
-            } => report_view(visit, loaded, query, *sort, ctx),
+            } => match &loaded.after {
+                Some(after) => comparison::view(visit, &loaded.before, after, query, *sort, ctx),
+                None => report_view(visit, &loaded.before, query, *sort, ctx),
+            },
         };
         Grid::new()
             .rows([GridLength::Auto, GridLength::STAR])
             .children((
                 Border::new().margin(10.0).content(diagnostics::header(
-                    TITLE,
+                    self.title(),
                     "Close saved Docker usage",
                     ctx.callback(|_| Message::Health(super::Action::Close)),
                     ctx,
@@ -102,24 +133,19 @@ fn matching_rows<'a>(report: &'a Report, query: &str, sort: Sort) -> Vec<&'a Row
 
 fn report_view(
     visit: &Arc<()>,
-    loaded: &Loaded,
+    loaded: &Snapshot,
     query: &str,
     sort: Sort,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     let report = &loaded.report;
     let endpoint = &report.endpoint;
-    let captured = loaded
-        .sampled_at
-        .with_timezone(&Local)
-        .format("%Y-%m-%d %H:%M:%S %:z");
+    let captured = loaded.captured();
     let sample_label = if report.stale {
         "Stale sample"
     } else {
         "Sampled"
     };
-    let filter_visit = visit.clone();
-    let sort_visit = visit.clone();
     let mut fields = vec![
         KeyedView::new(
             "source",
@@ -161,7 +187,58 @@ fn report_view(
             ),
         ));
     }
-    fields.extend([
+    fields.extend(controls(visit, query, sort, false, ctx));
+    let rows = matching_rows(report, query, sort);
+    if rows.is_empty() {
+        fields.push(KeyedView::new("empty", caption("No matching containers")));
+    }
+    fields.extend(rows.into_iter().map(|row| {
+        let io = row.usage.as_ref().map_or_else(View::empty, |reading| {
+            let tasks = reading.tasks.map_or_else(|| "Unavailable".into(), |tasks| tasks.to_string());
+            caption(&format!(
+                "Network received / sent · {}\nBlock I/O read / written · {}\nProcesses and threads · {tasks}",
+                diagnostics::safe_text(&reading.network_display),
+                diagnostics::safe_text(&reading.block_io_display),
+            )).into()
+        });
+        KeyedView::new(
+            row.id.as_str(),
+            StackPanel::new().spacing(2.0).children((
+                detail(&diagnostics::safe_text(&row.name), &usage_summary(row)),
+                caption(&format!("ID {}", row.id)).is_text_selection_enabled(true),
+                io,
+            )),
+        )
+    }));
+    StackPanel::new().spacing(8.0).keyed_children(fields)
+}
+
+fn usage_summary(row: &Row) -> String {
+    row.usage.as_ref().map_or_else(
+        || "No usage reported".into(),
+        |reading| {
+            let cpu = reading.cpu_basis_points.map_or_else(|| "Unavailable".into(), format_percent);
+            let memory = reading.memory_limit_basis_points.map_or_else(|| "Unavailable".into(), format_percent);
+            format!("CPU {cpu} · Memory {} ({memory})", diagnostics::safe_text(&reading.memory_display))
+        },
+    )
+}
+
+fn controls(
+    visit: &Arc<()>,
+    query: &str,
+    sort: Sort,
+    compare: bool,
+    ctx: &ViewContext<TerminalApp>,
+) -> [KeyedView; 2] {
+    let filter_visit = visit.clone();
+    let sort_visit = visit.clone();
+    let labels = if compare {
+        ["Largest CPU change", "Largest memory change", "Largest memory limit change"]
+    } else {
+        Sort::OPTIONS.map(|(_, label)| label)
+    };
+    [
         KeyedView::new(
             "filter",
             TextBox::new()
@@ -178,7 +255,7 @@ fn report_view(
             ComboBox::new()
                 .automation_name("Sort saved Docker usage")
                 .horizontal_alignment(HorizontalAlignment::Left)
-                .items_source(Sort::OPTIONS.map(|(_, label)| label))
+                    .items_source(labels)
                 .selected_index(Sort::OPTIONS.iter().position(|(option, _)| *option == sort))
                 .on_selection_changed(ctx.callback(move |index: Option<usize>| {
                     index.map_or(Message::ControlIdle, |index| {
@@ -186,44 +263,34 @@ fn report_view(
                     })
                 })),
         ),
-    ]);
-    let rows = matching_rows(report, query, sort);
-    if rows.is_empty() {
-        fields.push(KeyedView::new("empty", caption("No matching containers")));
-    }
-    fields.extend(rows.into_iter().map(|row| {
-        let summary = row.usage.as_ref().map_or_else(
-            || "No usage reported".into(),
-            |reading| {
-                let cpu = reading.cpu_basis_points.map_or_else(|| "Unavailable".into(), format_percent);
-                let memory = reading.memory_limit_basis_points.map_or_else(|| "Unavailable".into(), format_percent);
-                format!("CPU {cpu} · Memory {} ({memory})", diagnostics::safe_text(&reading.memory_display))
-            },
-        );
-        let io = row.usage.as_ref().map_or_else(View::empty, |reading| {
-            let tasks = reading.tasks.map_or_else(|| "Unavailable".into(), |tasks| tasks.to_string());
-            caption(&format!(
-                "Network received / sent · {}\nBlock I/O read / written · {}\nProcesses and threads · {tasks}",
-                diagnostics::safe_text(&reading.network_display),
-                diagnostics::safe_text(&reading.block_io_display),
-            )).into()
-        });
-        KeyedView::new(
-            row.id.as_str(),
-            StackPanel::new().spacing(2.0).children((
-                detail(&diagnostics::safe_text(&row.name), &summary),
-                caption(&format!("ID {}", row.id)).is_text_selection_enabled(true),
-                io,
-            )),
-        )
-    }));
-    StackPanel::new().spacing(8.0).keyed_children(fields)
+    ]
 }
 
 impl TerminalApp {
     pub(in crate::app) fn open_saved_docker_usage(
         &mut self,
         path: PathBuf,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.begin_saved_docker_usage(path, None, ctx);
+    }
+
+    pub(in crate::app) fn compare_saved_docker_usage(
+        &mut self,
+        [before, after]: [PathBuf; 2],
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        if self.health.snapshot_ticket().is_some() {
+            return false;
+        }
+        self.begin_saved_docker_usage(before, Some(after), ctx);
+        true
+    }
+
+    fn begin_saved_docker_usage(
+        &mut self,
+        path: PathBuf,
+        after: Option<PathBuf>,
         ctx: &ComponentContext<Self>,
     ) {
         self.close_health();
@@ -233,6 +300,7 @@ impl TerminalApp {
         self.health.open = true;
         self.health.saved = Some(saved::ViewState::DockerUsage(State::Loading(
             ticket.clone(),
+            after.is_some(),
         )));
         let rejected = message(Action::Loaded(
             ticket.clone(),
@@ -243,16 +311,15 @@ impl TerminalApp {
                 let result = if scope.is_cancelled() {
                     Ok(None)
                 } else {
-                    Report::open(&path)
-                        .and_then(|report| {
-                            let sampled_at = report.sampled_at()?;
-                            Ok(Some(Box::new(Loaded {
-                                path,
-                                sampled_at,
-                                report,
-                            })))
-                        })
-                        .map_err(|error| format!("{error:#}"))
+                    let open = || -> anyhow::Result<_> {
+                        let before = Snapshot::open(path)?;
+                        let after = after.map(Snapshot::open).transpose()?;
+                        if let Some(after) = &after {
+                            before.report.compare(&after.report)?;
+                        }
+                        Ok(Some(Box::new(Loaded { before, after })))
+                    };
+                    open().map_err(|error| format!("{error:#}"))
                 };
                 message(Action::Loaded(ticket, result))
             },
@@ -267,8 +334,11 @@ impl TerminalApp {
     ) {
         match action {
             Action::Loaded(ticket, result) => {
+                if let Ok(Some(loaded)) = &result {
+                    self.diagnostic_control.set_comparison(&ticket, loaded.after.is_some());
+                }
                 self.diagnostic_control.finish(&ticket, &result);
-                let Some(saved::ViewState::DockerUsage(State::Loading(pending))) =
+                let Some(saved::ViewState::DockerUsage(State::Loading(pending, comparison))) =
                     &self.health.saved
                 else {
                     return;
@@ -280,17 +350,25 @@ impl TerminalApp {
                     Ok(Some(loaded)) => {
                         self.remember_diagnostic(
                             Kind::DockerUsageSnapshot,
-                            [loaded.path.clone()],
+                            [loaded.before.path.clone()],
                             ctx,
                         );
+                        if let Some(after) = &loaded.after {
+                            self.remember_diagnostic(Kind::DockerUsageSnapshot, [after.path.clone()], ctx);
+                            self.remember_diagnostic_comparison(
+                                Kind::DockerUsageSnapshot,
+                                [vec![loaded.before.path.clone()], vec![after.path.clone()]],
+                                ctx,
+                            );
+                        }
                         Some(saved::ViewState::DockerUsage(State::Ready {
                             visit: ticket,
-                            sort: loaded.report.sort,
+                            sort: if loaded.after.is_some() { Sort::Cpu } else { loaded.before.report.sort },
                             loaded,
                             query: String::new(),
                         }))
                     }
-                    Err(error) => Some(saved::ViewState::DockerUsage(State::Failed(error))),
+                    Err(error) => Some(saved::ViewState::DockerUsage(State::Failed(error, *comparison))),
                     Ok(None) => None,
                 };
             }

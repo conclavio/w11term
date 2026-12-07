@@ -13,6 +13,8 @@ $stamp = '2026-07-01T12:02:03.000-04:00'
 $localStamp = [DateTimeOffset]::Parse($stamp).ToLocalTime().ToString(
     'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
 $report = Join-Path $State 'docker-usage-offline.json'
+$after = Join-Path $State 'docker-usage-after.json'
+$differentHost = Join-Path $State 'docker-usage-other-host.json'
 $future = Join-Path $State 'future-docker-usage.json'
 $profiles = Join-Path $State 'profiles.json'
 $workerId = 'c' * 64
@@ -39,6 +41,23 @@ $document = @{
 [IO.File]::WriteAllText($report, ($document | ConvertTo-Json -Depth 6))
 $document.schema_version = 2
 [IO.File]::WriteAllText($future, ($document | ConvertTo-Json -Depth 6))
+$document.schema_version = 1
+$document.stale = $false
+$document.scope.compose_service = $null
+$afterStamp = '2026-07-01T14:02:03.000-04:00'
+$document.sampled_at = $afterStamp
+$afterLocal = [DateTimeOffset]::Parse($afterStamp).ToLocalTime().ToString(
+    'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+$renamedUsage = Reading 1250 128MB 5000 '128MiB / 256MiB'
+$renamedUsage.memory_limit_basis_points = $null
+$document.containers = @(
+    @{ id = 'a' * 64; name = 'memory-heavy app'; usage = (Reading 2000 2GB 10000 '2GiB / 2GiB') },
+    @{ id = 'b' * 64; name = 'cpu-heavy renamed'; usage = $renamedUsage },
+    @{ id = 'd' * 64; name = 'missing worker app'; usage = $null }
+)
+[IO.File]::WriteAllText($after, ($document | ConvertTo-Json -Depth 6))
+$document.endpoint.host = 'other.example'
+[IO.File]::WriteAllText($differentHost, ($document | ConvertTo-Json -Depth 6))
 [IO.File]::WriteAllText($profiles, '{"profiles":{}}')
 
 function Click([string]$Name) {
@@ -50,7 +69,11 @@ function Click([string]$Name) {
 
 function Pick-Report([string]$Path) {
     Click ('Open saved diagnostic' + [char]0x2026)
-    $picker = Wait-OwnedDialog 'Open saved diagnostic'
+    Pick-File 'Open saved diagnostic' $Path
+}
+
+function Pick-File([string]$Title, [string]$Path) {
+    $picker = Wait-OwnedDialog $Title
     Enter-OpenDialogPath $picker $Path
     $null = Wait-Until 'the diagnostic picker accepts the report' { [FixtureDialog]::ClickButton($picker, 1) }
 }
@@ -94,6 +117,46 @@ try {
     Click 'Return to diagnostics overview'
     Click 'Reopen docker-usage-offline.json'
     $null = Wait-Until 'Diagnostics reopens the recorded sample' { Find-Element 'Usage reported for 2 of 3 containers' }
+    Click 'Return to diagnostics overview'
+    Invoke-NativeMenuAction 'More diagnostic file actions' ('Compare saved diagnostics' + [char]0x2026)
+    Pick-File 'Choose baseline diagnostic' $report
+    Pick-File 'Choose after Docker usage snapshot' $after
+    $renamed = 'cpu-heavy app ' + [char]0x2192 + ' cpu-heavy renamed'
+    $renamedChange = "CPU $([char]0x2212)206.25 pp${dot}Memory +64.0 MiB${dot}Memory limit Unavailable"
+    $null = Wait-Until 'the paired snapshots show scope, one-sided rows, and signed matched-ID changes' {
+        (Find-Element 'Docker usage snapshot comparison') -and (Find-Element 'Capture scopes differ') -and
+            (Find-Element "Stale sample${dot}$localStamp") -and (Find-Element "Sampled${dot}$afterLocal") -and
+            (Find-Element "2 in both${dot}1 Before only${dot}1 After only") -and
+            (Find-Element 'Only in Before snapshot') -and (Find-Element 'Only in After snapshot') -and
+            (Find-Element $renamed) -and (Find-Element $renamedChange)
+    }
+    $labels = @(Get-NativeTextLabels)
+    if ([Array]::IndexOf($labels, $renamed) -lt 0 -or
+        [Array]::IndexOf($labels, 'memory-heavy app') -le [Array]::IndexOf($labels, $renamed)) {
+        throw 'CPU change did not determine the default row order'
+    }
+    Select-NativeComboItem 'Sort saved Docker usage' 'Largest memory change' -Close
+    $null = Wait-Until 'largest absolute memory changes can be sorted independently' {
+        $labels = @(Get-NativeTextLabels)
+        $memoryIndex = [Array]::IndexOf($labels, 'memory-heavy app')
+        $memoryIndex -ge 0 -and [Array]::IndexOf($labels, $renamed) -gt $memoryIndex
+    }
+    $filter = Wait-Until 'compared container filter' { Find-Element 'Filter saved Docker containers' }
+    $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('cpu-heavy app bbbbb')
+    $null = Wait-Until 'the comparison still finds a container by its earlier name and full ID' {
+        (Find-Element $renamed) -and !(Find-Element 'memory-heavy app')
+    }
+    Click 'Return to diagnostics overview'
+    $pair = "Docker usage snapshots${dot}docker-usage-offline.json $([char]0x2192) docker-usage-after.json"
+    Click "Reopen comparison $pair"
+    $null = Wait-Until 'Diagnostics reopens the Before and After pair in order' { Find-Element $renamedChange }
+    Click 'Return to diagnostics overview'
+    Invoke-NativeMenuAction 'More diagnostic file actions' ('Compare saved diagnostics' + [char]0x2026)
+    Pick-File 'Choose baseline diagnostic' $report
+    Pick-File 'Choose after Docker usage snapshot' $differentHost
+    $null = Wait-Until 'files from different SSH endpoints are rejected as a comparison' {
+        Find-Element 'Docker usage snapshots must have the same SSH endpoint'
+    }
     if ((@((Control @('list')).sessions | ForEach-Object { $_.id }) -join ',') -ne $demoPanes) {
         throw 'An offline report opened an additional terminal pane'
     }

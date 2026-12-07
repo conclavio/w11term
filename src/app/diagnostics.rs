@@ -959,6 +959,7 @@ impl TerminalApp {
             | Kind::DeploymentSettingsPackage
             | Kind::TriageReport
             | Kind::HealthSnapshot
+            | Kind::DockerUsageSnapshot
             | Kind::GroupHealthReport
             | Kind::GroupHealthCheck
             | Kind::GroupHealthWatch
@@ -976,7 +977,6 @@ impl TerminalApp {
             | Kind::TriageComparisonBundle
             | Kind::GroupHealthRolloutSetup
             | Kind::GroupHealthWatchComparison
-            | Kind::DockerUsageSnapshot
             | Kind::HealthComparison
             | Kind::HealthHistoryComparison
             | Kind::HealthProcessMemoryComparison
@@ -1204,6 +1204,9 @@ impl TerminalApp {
             }
             (Kind::HealthSnapshot, [before], [after]) => {
                 self.compare_saved_health_snapshots([before.clone(), after.clone()], ctx)
+            }
+            (Kind::DockerUsageSnapshot, [before], [after]) => {
+                self.compare_saved_docker_usage([before.clone(), after.clone()], ctx)
             }
             (Kind::GroupHealthReport, [before], [after]) => {
                 self.compare_saved_group_health_reports([before.clone(), after.clone()], ctx)

@@ -11,6 +11,9 @@ use std::{
     path::Path,
 };
 
+mod comparison;
+pub use comparison::Change;
+
 pub(super) const KIND: &str = "w11term-docker-usage";
 const SCHEMA_VERSION: u8 = 1;
 const MAX_BYTES: u64 = 1024 * 1024;
@@ -28,14 +31,14 @@ pub struct Report {
     pub containers: Vec<Row>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
 pub struct Endpoint {
     pub host: String,
     pub user: String,
     pub port: u16,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scope {
     pub compose_project: Option<String>,
     pub compose_service: Option<String>,
