@@ -1,7 +1,7 @@
 use super::Manifest;
 use crate::{
     options::{SshOptions, ToolSync},
-    profiles::{CatalogEdit, ProfileStore},
+    profiles::{CatalogEdit, ProfileStore, receipt},
     sftp::{
         ToolArchitectureAudit, UtilityArchitecture, UtilityBundle, digest_hex, normalize_sha256,
     },
@@ -27,6 +27,8 @@ pub struct ToolRolloutReport {
     pub changed_profiles: usize,
     pub applied: bool,
     pub review: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) receipt_authentication: Option<receipt::Seal>,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -218,6 +220,27 @@ impl<'a> Plan<'a> {
         }
         Ok(())
     }
+
+    fn into_report(
+        self,
+        review: String,
+        applied: bool,
+        candidate_builds: Option<ToolRolloutBuildReport>,
+    ) -> ToolRolloutReport {
+        let changed_profiles = self.profiles.iter().filter(|entry| entry.changed).count();
+        ToolRolloutReport {
+            profiles_path: self.catalog.to_owned(),
+            candidate_path: self.candidate.to_owned(),
+            candidate_manifest_sha256: self.candidate_manifest_sha256,
+            candidate_commands: self.candidate_commands,
+            candidate_builds,
+            profiles: self.profiles,
+            changed_profiles,
+            applied,
+            review,
+            receipt_authentication: None,
+        }
+    }
 }
 
 pub(super) fn write_binding(
@@ -344,7 +367,6 @@ impl ProfileStore {
         );
         let plan = Plan::build(self.path(), candidate, &selected, &self.load()?)?;
         let token = plan.review(policy)?;
-        let changed = plan.profiles.iter().filter(|entry| entry.changed).count();
         let candidate_builds = if let Some(review) = review {
             let stale = if policy.is_some() {
                 "The candidate, baseline, profile approvals, or build policy changed. Preview the rollout again."
@@ -353,33 +375,25 @@ impl ProfileStore {
             };
             let review = normalize_sha256(review)?;
             ensure!(token == review, stale);
-            if changed > 0 {
-                let mut checks = None;
+            if plan.profiles.iter().any(|entry| entry.changed) {
+                let mut report = None;
                 self.modify(|entries, catalog| {
                     let current =
                         Plan::build(self.path(), candidate, &selected, &catalog.profiles)?;
                     ensure!(current.review(policy)? == review, stale);
-                    checks = current.check_builds(policy, true)?;
+                    let checks = current.check_builds(policy, true)?;
                     current.apply(entries)?;
+                    let mut applied = current.into_report(token, true, checks);
+                    applied.authenticate_rollback_receipt()?;
+                    report = Some(applied);
                     Ok(CatalogEdit::default())
                 })?;
-                checks
-            } else {
-                plan.check_builds(policy, true)?
+                return report.context("Missing applied SSH tool rollout report");
             }
+            plan.check_builds(policy, true)?
         } else {
             plan.check_builds(policy, false)?
         };
-        Ok(ToolRolloutReport {
-            profiles_path: plan.catalog.to_owned(),
-            candidate_path: plan.candidate.to_owned(),
-            candidate_manifest_sha256: plan.candidate_manifest_sha256,
-            candidate_commands: plan.candidate_commands,
-            candidate_builds,
-            profiles: plan.profiles,
-            changed_profiles: changed,
-            applied: review.is_some(),
-            review: token,
-        })
+        Ok(plan.into_report(token, review.is_some(), candidate_builds))
     }
 }

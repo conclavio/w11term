@@ -250,11 +250,11 @@ try {
     $otherReply.result.profiles_path = $otherCatalog
     [IO.File]::WriteAllText($otherReceipt, ($otherReply | ConvertTo-Json -Depth 25))
     Open-ToolReceipt $otherReceipt
-    $null = Wait-Until 'the audit rejects a receipt for a different profile catalog' {
-        Find-Element 'This rollout receipt is for a different profile catalog'
+    $null = Wait-Until 'the audit rejects an edited receipt catalog' {
+        Get-NativeTextLabels | Where-Object { $_ -like '*Rollout receipt authentication failed.*' }
     }
     if ([IO.File]::ReadAllText($profiles) -cne $rolledOut -or [IO.File]::ReadAllText($otherCatalog) -cne $rolledOut) {
-        throw 'Opening a receipt for another catalog changed a catalog'
+        throw 'Opening a receipt with an edited catalog path changed a catalog'
     }
     Click 'Close tool rollback'
     Open-ToolReceipt $receipt

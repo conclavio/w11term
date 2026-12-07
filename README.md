@@ -101,6 +101,8 @@ In a connected SSH pane, **Installed SSH tools** lists active commands from w11t
 
 Use **Settings → Edit profile → SSH tools** to sync an approved bundle of Linux utilities before login or reconnect. The profile can append its launcher directory to Bash or Zsh's `PATH`. The control CLI can preview, install, and roll back bundles on an existing SSH connection. [SSH tool bundle setup](CONTROL.md#sync-a-tool-bundle-on-ssh-connect)
 
+Saved dotfile and SSH tool profile rollout receipts can authorize rollback in the w11term data directory and Windows account that created them. Reopen a receipt to start a fresh rollback review. Earlier unauthenticated receipts and receipts from other data directories or Windows accounts remain readable as JSON. To restore the previous approvals in those cases, select the original bundle or manifest and affected profiles, then review and apply a new rollout. [Dotfile setup](CONTROL.md#sync-dotfiles-on-ssh-connect), [SSH tool setup](CONTROL.md#sync-a-tool-bundle-on-ssh-connect)
+
 If a managed PATH edit is skipped at login, **Install SSH tools → Review PATH repair** shows the proposed startup-file changes before you apply them on the connected pane. The repaired PATH takes effect in new shells. [SSH tool bundle setup](CONTROL.md#sync-a-tool-bundle-on-ssh-connect)
 
 Choose **Linux essentials** in the profile editor to prepare `rg`, `jq`, `dust`, and `hyperfine` for Linux x86-64 and ARM64. **Linux admin tools** adds `bandwhich`, `diskwatch`, `mdd` (mddog), `ncdu`, and `netwatch`. Use **Custom tools** to select just the commands a profile needs. All built-in selections share the same managed bundle and rollback history. [Download a pinned SSH tool bundle](CONTROL.md#download-a-pinned-ssh-tool-bundle)

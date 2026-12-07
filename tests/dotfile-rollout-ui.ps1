@@ -146,12 +146,12 @@ try {
     $otherReply.result.profiles_path = $otherCatalog
     [IO.File]::WriteAllText($otherReceipt, ($otherReply | ConvertTo-Json -Depth 25))
     Open-RolloutReceipt $otherReceipt
-    $null = Wait-Until 'the window rejects a receipt for a different catalog' {
-        Find-Element 'This rollout receipt is for a different profile catalog'
+    $null = Wait-Until 'the window rejects an edited receipt catalog' {
+        Get-NativeTextLabels | Where-Object { $_ -like '*Rollout receipt authentication failed.*' }
     }
     if ([IO.File]::ReadAllText($profiles) -cne $rolledOut -or
         [IO.File]::ReadAllText($otherCatalog) -cne $rolledOut) {
-        throw 'Reviewing a receipt for a different catalog changed a catalog'
+        throw 'Reviewing a receipt with an edited catalog path changed a catalog'
     }
     Click 'Close rollout receipt'
 
@@ -170,7 +170,7 @@ try {
     [IO.File]::WriteAllText($receipt, ($editedReceipt | ConvertTo-Json -Depth 25))
     Click 'Apply reviewed rollback'
     $null = Wait-Until 'apply rejects a receipt changed after review' {
-        Find-Element 'The rollback files or approvals changed. Preview the rollback again.'
+        Get-NativeTextLabels | Where-Object { $_ -like '*Rollout receipt authentication failed.*' }
     }
     if ([IO.File]::ReadAllText($profiles) -cne $rolledOut) { throw 'An edited receipt changed the catalog' }
     [IO.File]::WriteAllText($receipt, $savedReceipt)
