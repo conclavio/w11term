@@ -33,7 +33,7 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         if !self.health.open
-            || self.health.journal_comparison.is_some()
+            || self.health.log_comparison_origin.is_some()
             || self.export.pending.is_some()
         {
             return;

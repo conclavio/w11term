@@ -1,7 +1,15 @@
 use super::super::trend::{Point, paired_charts};
 use super::*;
+use crate::app::health::log_comparison::Origin;
+use w11term::ssh::health::{ContainerId, log_snapshot::comparison::CaptureSource};
 
 const SIDE_NAMES: [&str; 2] = ["Before", "After"];
+const COMPARE_LOGS: &str = "Compare logs around samples";
+
+pub struct LogComparisonRequest {
+    source: Connection,
+    offset: u64,
+}
 
 pub enum Edit {
     Open([String; 2]),
@@ -29,6 +37,7 @@ impl Trend {
     pub(super) fn view(
         &self,
         recordings: &[Arc<Recording>; 2],
+        app: &TerminalApp,
         visit: &Arc<()>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
@@ -42,6 +51,17 @@ impl Trend {
         );
         let metric = visit.clone();
         let select = visit.clone();
+        let compare = visit.clone();
+        let offset = self.offsets[self.selected];
+        let source = log_connection(&recordings[0], app);
+        let comparable = [before, after]
+            .into_iter()
+            .all(|point| log_source(point).is_some());
+        let log_note = if comparable && source.is_none() {
+            caption("Use a matching SSH pane to compare these logs").into()
+        } else {
+            View::empty()
+        };
         let matching = if self.ids[0] == self.ids[1] {
             View::empty()
         } else {
@@ -91,7 +111,34 @@ impl Trend {
             )),
             self.sample(0, before, visit, ctx),
             self.sample(1, after, visit, ctx),
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .is_enabled(comparable && source.is_some() && app.export.pending.is_none())
+                .on_click(ctx.callback(move |_| {
+                    source.map_or(Message::ControlIdle, |source| {
+                        message(Action::CompareLogs(
+                            compare.clone(),
+                            LogComparisonRequest { source, offset },
+                        ))
+                    })
+                }))
+                .content(COMPARE_LOGS),
+            log_note,
         ))
+    }
+
+    fn capture_sources(
+        &self,
+        recordings: &[Arc<Recording>; 2],
+        offset: u64,
+    ) -> Option<[CaptureSource; 2]> {
+        if self.offsets.get(self.selected) != Some(&offset) {
+            return None;
+        }
+        let [before, after] = [0, 1]
+            .map(|side| log_source(&point_at(recordings[side].slots(), offset, &self.ids[side])));
+        Some([before?, after?])
     }
 
     fn sample(
@@ -219,6 +266,63 @@ impl Browser {
     }
 }
 
+impl TerminalApp {
+    pub(super) fn compare_docker_recording_logs(
+        &mut self,
+        visit: &Arc<()>,
+        request: LogComparisonRequest,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if !self.health.open || self.export.pending.is_some() {
+            return;
+        }
+        let Some(saved::ViewState::DockerUsage(super::super::super::State::Recording(
+            super::super::State::Comparison(State::Ready(browser)),
+        ))) = &self.health.saved
+        else {
+            return;
+        };
+        let recordings = &browser.loaded.recordings;
+        if !Arc::ptr_eq(visit, &browser.visit)
+            || log_connection(&recordings[0], self) != Some(request.source)
+        {
+            return;
+        }
+        let Some(sources) = browser
+            .trend
+            .as_ref()
+            .and_then(|trend| trend.capture_sources(recordings, request.offset))
+        else {
+            return;
+        };
+        let source = request.source;
+        let targets = self
+            .history_log_session(source.pane, source.generation)
+            .context("The matching SSH pane changed")
+            .and_then(|session| {
+                Ok([
+                    session.health_target(source.generation)?,
+                    session.health_target(source.generation)?,
+                ])
+            });
+        self.compare_logs_from_saved_view(Origin::DockerSamples, targets, sources, None, ctx);
+    }
+}
+
+fn log_connection(recording: &Recording, app: &TerminalApp) -> Option<Connection> {
+    let endpoint = recording.endpoint();
+    app.saved_log_connection((&endpoint.host, &endpoint.user, endpoint.port))
+}
+
+fn log_source(point: &Point<'_>) -> Option<CaptureSource> {
+    let id = ContainerId::parse(point.row()?.id.clone()).ok()?;
+    let time = DateTime::parse_from_rfc3339(point.sampled_at()?).ok()?;
+    Some(CaptureSource::DockerSample {
+        id,
+        range: saved_logs::range_around(time)?,
+    })
+}
+
 fn aligned_offsets(slots: [&[RecordingSlot]; 2]) -> Vec<u64> {
     let mut offsets: Vec<_> = slots
         .into_iter()
@@ -233,13 +337,15 @@ fn aligned_offsets(slots: [&[RecordingSlot]; 2]) -> Vec<u64> {
 fn aligned_points<'a>(slots: &'a [RecordingSlot], offsets: &[u64], id: &str) -> Vec<Point<'a>> {
     offsets
         .iter()
-        .map(
-            |&offset| match slots.binary_search_by_key(&offset, |slot| slot.offset_seconds) {
-                Ok(index) => Point::for_slot(&slots[index], id),
-                Err(_) => Point::outside(offset),
-            },
-        )
+        .map(|&offset| point_at(slots, offset, id))
         .collect()
+}
+
+fn point_at<'a>(slots: &'a [RecordingSlot], offset: u64, id: &str) -> Point<'a> {
+    match slots.binary_search_by_key(&offset, |slot| slot.offset_seconds) {
+        Ok(index) => Point::for_slot(&slots[index], id),
+        Err(_) => Point::outside(offset),
+    }
 }
 
 fn change_label(metric: Sort, before: Option<u64>, after: Option<u64>) -> String {

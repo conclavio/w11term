@@ -272,6 +272,21 @@ impl Snapshot {
         )
     }
 
+    pub(crate) fn collect_container_range(
+        target: Target,
+        id: ContainerId,
+        range: LogRange,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<Self> {
+        Self::collect_destination(
+            target,
+            Destination::Container(id),
+            Some(range),
+            false,
+            cancel,
+        )
+    }
+
     fn collect_destination(
         target: Target,
         destination: Destination,

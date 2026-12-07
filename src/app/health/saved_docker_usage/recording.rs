@@ -86,7 +86,7 @@ impl State {
             Self::Loading(_) => caption("Opening Docker usage recording…").into(),
             Self::Ready(browser) => browser.view(app, export_idle, ctx),
             Self::Failed(error) => caption(&diagnostics::safe_text(error)).into(),
-            Self::Comparison(state) => state.view(export_idle, ctx),
+            Self::Comparison(state) => state.view(app, export_idle, ctx),
         }
     }
 }

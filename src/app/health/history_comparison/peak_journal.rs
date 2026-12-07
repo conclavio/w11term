@@ -2,7 +2,7 @@ use super::*;
 pub use crate::app::health::saved_logs::JournalChoice as CaptureChoice;
 pub(super) use crate::app::health::saved_logs::JournalDraft as Draft;
 use crate::app::health::{
-    log_comparison::JournalOrigin,
+    log_comparison::Origin,
     saved_logs::{JournalEdit as Edit, JournalSourceKind as SourceKind},
 };
 use w11term::ssh::health::{
@@ -229,8 +229,8 @@ impl TerminalApp {
         }
         let targets = self.peak_journal_targets(request.connections);
         self.cancel_peak_service_discovery();
-        self.compare_saved_health_journals(
-            JournalOrigin::HealthPeaks,
+        self.compare_logs_from_saved_view(
+            Origin::HealthPeaks,
             targets,
             windows.map(CaptureSource::PeakJournal),
             None,

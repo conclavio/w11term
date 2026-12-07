@@ -160,7 +160,7 @@ pub(super) struct Panel {
     saved: Option<saved::ViewState>,
     log_inspection: Option<saved::ViewState>,
     pinned_saved_log: Option<Connection>,
-    journal_comparison: Option<log_comparison::JournalOrigin>,
+    log_comparison_origin: Option<log_comparison::Origin>,
     command_logs: Option<command_logs::Context>,
     compose_files_return: Option<Connection>,
     baseline_picker: Option<Arc<()>>,
@@ -248,7 +248,7 @@ impl Panel {
         self.saved = None;
         self.log_inspection = None;
         self.pinned_saved_log = None;
-        self.journal_comparison = None;
+        self.log_comparison_origin = None;
         self.command_logs = None;
         self.compose_files_return = None;
         self.resize.close();

@@ -42,7 +42,7 @@ pub enum Action {
         Arc<()>,
         Result<Option<group_saved::JournalWatch>, String>,
     ),
-    ReturnToJournals(JournalOrigin),
+    ReturnToSource(Origin),
 }
 
 #[derive(Clone)]
@@ -70,27 +70,29 @@ pub(super) enum State {
 enum Source {
     Snapshots([PathBuf; 2]),
     Archive(PathBuf),
-    Journals {
+    Live {
         requests: Box<[CaptureRequest; 2]>,
         watches: Option<CaptureWatches>,
     },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum JournalOrigin {
+pub enum Origin {
     HealthPeaks,
     WatchRounds,
     SingleWatch,
     ServiceRuns,
+    DockerSamples,
 }
 
-impl JournalOrigin {
+impl Origin {
     fn back_label(self) -> &'static str {
         match self {
             Self::HealthPeaks => "Back to history comparison",
             Self::WatchRounds => "Back to watch host history",
             Self::SingleWatch => "Back to watch round",
             Self::ServiceRuns => "Back to service runs",
+            Self::DockerSamples => "Back to trend comparison",
         }
     }
 
@@ -101,6 +103,7 @@ impl JournalOrigin {
                 "Capturing journals around the selected watch rounds…"
             }
             Self::ServiceRuns => "Capturing the selected service run journals…",
+            Self::DockerSamples => "Capturing logs around the selected Docker samples…",
         }
     }
 }
@@ -108,7 +111,7 @@ impl JournalOrigin {
 pub(super) struct Pending {
     ticket: Arc<()>,
     cancel: TransferCancel,
-    _journal_cancel: Option<[oneshot::Sender<()>; 2]>,
+    _capture_cancel: Option<[oneshot::Sender<()>; 2]>,
 }
 
 impl Pending {
@@ -116,7 +119,7 @@ impl Pending {
         Self {
             ticket: Arc::new(()),
             cancel: TransferCancel::default(),
-            _journal_cancel: None,
+            _capture_cancel: None,
         }
     }
 }
@@ -138,19 +141,18 @@ impl State {
     pub(super) fn view(
         &self,
         export_idle: bool,
-        origin: Option<JournalOrigin>,
+        origin: Option<Origin>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let back = origin.map(|origin| {
             (
                 origin.back_label(),
-                ctx.callback(move |_| message(Action::ReturnToJournals(origin))),
+                ctx.callback(move |_| message(Action::ReturnToSource(origin))),
             )
         });
         let (body, action) = match self {
             Self::Loading(_) => (
-                caption(origin.map_or("Comparing SSH log snapshots…", JournalOrigin::loading))
-                    .into(),
+                caption(origin.map_or("Comparing SSH log snapshots…", Origin::loading)).into(),
                 None,
             ),
             Self::Failed(error) => (caption(&safe_text(error)).into(), None),
@@ -281,8 +283,8 @@ impl Browser {
         let model = Arc::new(match source {
             Source::Snapshots(paths) => Comparison::open(paths, cancel)?,
             Source::Archive(path) => Comparison::open_archive(path, cancel)?,
-            Source::Journals { requests, watches } => {
-                Comparison::capture_journals_with_watches(*requests, watches, cancel)?
+            Source::Live { requests, watches } => {
+                Comparison::capture_live_with_watches(*requests, watches, cancel)?
             }
         });
         let category = Category::ALL
@@ -973,27 +975,27 @@ impl TerminalApp {
         true
     }
 
-    pub(super) fn compare_saved_health_journals(
+    pub(super) fn compare_logs_from_saved_view(
         &mut self,
-        origin: JournalOrigin,
+        origin: Origin,
         targets: anyhow::Result<[Target; 2]>,
         sources: [CaptureSource; 2],
         watches: Option<CaptureWatches>,
         ctx: &ComponentContext<Self>,
     ) {
         self.health.log_inspection = self.health.saved.take();
-        self.compare_health_journals(origin, targets, sources, watches, ctx);
+        self.compare_health_logs(origin, targets, sources, watches, ctx);
     }
 
-    pub(super) fn compare_health_journals(
+    pub(super) fn compare_health_logs(
         &mut self,
-        origin: JournalOrigin,
+        origin: Origin,
         targets: anyhow::Result<[Target; 2]>,
         sources: [CaptureSource; 2],
         watches: Option<CaptureWatches>,
         ctx: &ComponentContext<Self>,
     ) {
-        self.health.journal_comparison = Some(origin);
+        self.health.log_comparison_origin = Some(origin);
         let [before_target, after_target] = match targets {
             Ok(targets) => targets,
             Err(error) => {
@@ -1006,7 +1008,7 @@ impl TerminalApp {
         let [(before, before_canceled), (after, after_canceled)] =
             [oneshot::channel(), oneshot::channel()];
         let mut pending = Pending::new();
-        pending._journal_cancel = Some([before, after]);
+        pending._capture_cancel = Some([before, after]);
         let [before_source, after_source] = sources;
         let requests = [
             CaptureRequest {
@@ -1021,7 +1023,7 @@ impl TerminalApp {
             },
         ];
         self.load_health_log_comparison(
-            Source::Journals {
+            Source::Live {
                 requests: Box::new(requests),
                 watches,
             },
@@ -1072,7 +1074,7 @@ impl TerminalApp {
                     return;
                 }
                 let state = match result {
-                    Ok(Some(browser)) if self.health.journal_comparison.is_some() => {
+                    Ok(Some(browser)) if self.health.log_comparison_origin.is_some() => {
                         State::Ready(browser)
                     }
                     Ok(Some(browser)) => {
@@ -1164,18 +1166,19 @@ impl TerminalApp {
             Action::SourceWatchReady(visit, ticket, result) => {
                 self.finish_log_source_watch(&visit, &ticket, result, ctx);
             }
-            Action::ReturnToJournals(origin) => {
-                if self.health.journal_comparison == Some(origin)
+            Action::ReturnToSource(origin) => {
+                if self.health.log_comparison_origin == Some(origin)
                     && matches!(&self.health.saved, Some(saved::ViewState::LogComparison(_)))
                 {
-                    self.health.journal_comparison = None;
+                    self.health.log_comparison_origin = None;
                     match origin {
-                        JournalOrigin::HealthPeaks
-                        | JournalOrigin::WatchRounds
-                        | JournalOrigin::SingleWatch => {
+                        Origin::HealthPeaks
+                        | Origin::WatchRounds
+                        | Origin::SingleWatch
+                        | Origin::DockerSamples => {
                             self.return_from_saved_health_logs();
                         }
-                        JournalOrigin::ServiceRuns => self.health.saved = None,
+                        Origin::ServiceRuns => self.health.saved = None,
                     }
                 }
             }
