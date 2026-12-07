@@ -2286,13 +2286,13 @@ The direct request uses `verb: "compare-ssh-service-runs"`, `pane`, `unit`, `bef
 
 Run `w11term-cli ssh-health-log --pane ID --output-file PATH` against an already connected Linux SSH pane. It reads through a separate SSH channel and leaves focus and the sidebar alone. Use `--connection-generation N` to pin the request to the authenticated connection from `wait-ssh-connected`. The command writes a new UTF-8 snapshot atomically and returns `pane`, `connection_generation`, `endpoint`, `source`, and `snapshot_path`. Existing files are protected.
 
-A recent SSH journal snapshot retains up to 256 KiB of the newest complete lines. The saved header records omissions so searches and comparisons can account for the reduced coverage. When lines were omitted, the reply also includes `dropped_lines` for earlier lines and `some_lines_shortened` for incomplete or oversized final lines. An interrupted or failed journal command still returns an error.
+A recent SSH journal or Docker container snapshot retains up to 256 KiB from the newest lines within a 16 MiB transfer limit. The saved header records omissions so searches and comparisons can account for the reduced coverage. When lines were omitted, the reply also includes `dropped_lines` for earlier lines and `some_lines_shortened` for omissions at the end. A failed or interrupted command still returns an error.
 
 The default source is the system journal. Use `--kernel` for kernel records, `--service UNIT` for a specific systemd service, `--timer UNIT` for a concrete systemd timer, or `--container FULL_ID` for Docker. All journal sources accept `--boot BOOT_ID` and `--severity all|notice|warning|error|critical`. Supply the 32-digit hexadecimal ID from the journal or the hyphenated `boot_id` from an SSH Health capture. The snapshot records the ID in hexadecimal without hyphens.
 
 Add `--invocation ID` to `--service UNIT` to capture one systemd service run. Use the nonzero 32-digit hexadecimal invocation ID from SSH Health service details. Boot, severity, and time or command ranges also apply to an invocation capture. The saved snapshot and its receipt identify the unit and invocation.
 
-The default query asks for the latest 200 entries with a 256 KiB output limit. Supply both `--from` and `--before` for an inclusive start and exclusive end. A range has a 30-second deadline and a 128 MiB output limit. Plain dates and times use the Windows client's time zone. Include an offset for an hour that occurs twice. Recognized log timestamps and both range bounds carry the offset Windows applied at each instant. Use `--original-timestamps` to keep the server's log entry timestamps.
+The default query asks for the latest 200 entries. Supply both `--from` and `--before` for an inclusive start and exclusive end. A range has a 30-second deadline and a 128 MiB output limit. Plain dates and times use the Windows client's time zone. Include an offset for an hour that occurs twice. Recognized log timestamps and both range bounds carry the offset Windows applied at each instant. Use `--original-timestamps` to keep the server's log entry timestamps.
 
 Use `--last DURATION` for an elapsed window such as `30s`, `15m`, `2h`, or `1d`. Days are 24 elapsed hours. Use `--today` to start at the beginning of the Windows client's local calendar day. Both options include the current second and save the resolved range in the snapshot. Choose one range option per capture.
 
@@ -2314,7 +2314,7 @@ The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connecti
 
 #### Search a saved SSH log
 
-`w11term-cli search-ssh-log SNAPSHOT [--regex] [--match-case] [--original-timestamps] [--from TIME] [--before TIME] [--after-line N] [--limit N] [--context N] [--] TEXT` reads one saved SSH log offline, including snapshots from the SFTP full-log viewer. It searches the same text as the viewer, using case-insensitive literal matching and the Windows client's local time zone by default. Use `--original-timestamps` to search the timestamps as saved in the file. Use `--` before search text that starts with `--`.
+`w11term-cli search-ssh-log SNAPSHOT [--regex] [--match-case] [--original-timestamps] [--from TIME] [--before TIME] [--after-line N] [--limit N] [--context N] [--] TEXT` reads one saved SSH log offline, including Compose snapshots and snapshots from the SFTP full-log viewer. It searches the same text as the viewer, using case-insensitive literal matching and the Windows client's local time zone by default. Use `--original-timestamps` to search the timestamps as saved in the file. Use `--` before search text that starts with `--`.
 
 ```powershell
 $search = w11term-cli search-ssh-log journal.txt --regex 'request .* failed' | ConvertFrom-Json
@@ -2323,7 +2323,7 @@ if ($search.result.match_count -gt 0) {
 }
 ```
 
-The JSON reply's `result` gives the source `endpoint` and `source`, `retained_lines`, `dropped_lines`, and `shortened` from the saved capture. `oversized_lines` counts the retained lines over the viewer's 64 KiB search limit. Those lines are skipped. Each row in `matches` has `line` and `text`. Line numbers include any earlier dropped live lines. The rows run in original file order.
+The JSON reply's `result` gives the source `endpoint` and `source`, `retained_lines`, `dropped_lines`, and `shortened` from the saved capture. `oversized_lines` counts the retained lines over the viewer's 64 KiB search limit. Those lines are skipped. Each row in `matches` has `line` and `text`. Line numbers include earlier omitted lines when the snapshot has an exact dropped count. The rows run in original file order.
 
 `match_count` counts all matching lines after the optional exclusive `--after-line` cursor. The response returns up to 50 rows by default. Set `--limit` between 1 and 200. If more rows remain, pass `next_after_line` as `--after-line` with the same file and search options. Otherwise the cursor is null. A search with zero matches exits successfully. Input and read errors exit with code 1 and a JSON error on stderr.
 

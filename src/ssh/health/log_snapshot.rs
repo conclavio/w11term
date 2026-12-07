@@ -43,11 +43,17 @@ const MAX_DOCKER_SAMPLE_BYTES: usize = 4096;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const SFTP_SOURCE_PREFIX: &str = "SFTP log ";
 const DOCKER_LOGS_SOURCE_PREFIX: &str = "Docker logs for ";
+const COMPOSE_LOGS_SOURCE_PREFIX: &str = "Docker Compose logs for ";
 const DOCKER_EVENTS_SOURCE_PREFIX: &str = "Docker events for ";
 const DROPPED_LIVE_LINES: &str = " earlier live lines dropped";
 const SHORTENED_LIVE_LINES: &str = "Some live lines were shortened";
 const OMITTED_JOURNAL_LINES: &str = " earlier journal lines omitted";
 const OMITTED_JOURNAL_TAIL: &str = "Incomplete or oversized final journal lines omitted";
+const OMITTED_DOCKER_LINES: &str = " earlier Docker log lines omitted";
+const OMITTED_DOCKER_TAIL: &str = "Incomplete or oversized final Docker log lines omitted";
+const OMITTED_COMPOSE_OUTPUT: &str = "Some Docker Compose log output was omitted";
+const COMPOSE_OFFSET_ERROR: &str =
+    "Merged Docker Compose snapshots cannot have a global line offset";
 // Display escapes can expand otherwise single-byte control characters sixfold.
 pub const MAX_BYTES: u64 = super::LOG_RANGE_MAX_BYTES as u64 * 6 + MAX_HEADER_BYTES as u64 + 1;
 
@@ -312,16 +318,8 @@ impl Header {
         self.source.starts_with(DOCKER_EVENTS_SOURCE_PREFIX)
     }
 
-    fn is_recent_journal(&self) -> bool {
-        self.scope == Scope::Recent && is_journal(&self.source)
-    }
-
     pub fn shortened_label(&self) -> &'static str {
-        if self.is_recent_journal() {
-            OMITTED_JOURNAL_TAIL
-        } else {
-            SHORTENED_LIVE_LINES
-        }
+        retention_labels(self.scope, &self.source).1
     }
 
     /// Writes the shared metadata between the document title and its body.
@@ -364,16 +362,13 @@ impl Header {
             Scope::SftpFile => writeln!(output, "{SFTP_FILE_SCOPE}")?,
         }
         writeln!(output, "{clock_label}")?;
+        let (drop_suffix, shortened_label) = retention_labels(self.scope, &self.source);
         if self.dropped != 0 {
-            let suffix = if self.is_recent_journal() {
-                OMITTED_JOURNAL_LINES
-            } else {
-                DROPPED_LIVE_LINES
-            };
+            let suffix = drop_suffix.ok_or_else(|| io::Error::other(COMPOSE_OFFSET_ERROR))?;
             writeln!(output, "{}{suffix}", self.dropped)?;
         }
         if self.shortened {
-            writeln!(output, "{}", self.shortened_label())?;
+            writeln!(output, "{shortened_label}")?;
         }
         Ok(())
     }
@@ -426,12 +421,13 @@ impl Header {
         let source = line()?;
         let journal = is_journal(&source);
         let docker_logs = source.starts_with(DOCKER_LOGS_SOURCE_PREFIX);
+        let compose_logs = is_compose_logs(&source);
         let docker_events = source.strip_prefix(DOCKER_EVENTS_SOURCE_PREFIX);
         let sftp = source
             .strip_prefix(SFTP_SOURCE_PREFIX)
             .is_some_and(|path| !path.is_empty());
         ensure!(
-            journal || docker_logs || docker_events.is_some() || sftp,
+            journal || docker_logs || compose_logs || docker_events.is_some() || sftp,
             "Invalid SSH log source"
         );
 
@@ -533,22 +529,17 @@ impl Header {
 
         let mut label = line()?;
         let mut dropped = 0;
-        let recent_journal = scope == Scope::Recent && journal;
-        let omitted = label.strip_suffix(DROPPED_LIVE_LINES).or_else(|| {
-            if recent_journal {
-                label.strip_suffix(OMITTED_JOURNAL_LINES)
-            } else {
-                None
-            }
-        });
+        let (drop_suffix, shortened_label) = retention_labels(scope, &source);
+        let omitted = label
+            .strip_suffix(DROPPED_LIVE_LINES)
+            .or_else(|| label.strip_suffix(drop_suffix?));
         if let Some(number) = omitted {
             dropped = number
                 .parse()
                 .context("Invalid dropped SSH log line count")?;
             label = line()?;
         }
-        let shortened =
-            label == SHORTENED_LIVE_LINES || recent_journal && label == OMITTED_JOURNAL_TAIL;
+        let shortened = label == SHORTENED_LIVE_LINES || label == shortened_label;
         if shortened {
             label = line()?;
         }
@@ -556,6 +547,10 @@ impl Header {
         ensure!(
             !sftp || (dropped == 0 && !shortened),
             "Unexpected SFTP log retention metadata"
+        );
+        ensure!(
+            drop_suffix.is_some() || dropped == 0,
+            "{COMPOSE_OFFSET_ERROR}"
         );
 
         Ok(Self {
@@ -580,6 +575,25 @@ fn is_journal(source: &str) -> bool {
         || source.starts_with("Systemd journal for ")
 }
 
+fn is_compose_logs(source: &str) -> bool {
+    source
+        .strip_prefix(COMPOSE_LOGS_SOURCE_PREFIX)
+        .is_some_and(|name| !name.trim().is_empty())
+}
+
+fn retention_labels(scope: Scope, source: &str) -> (Option<&'static str>, &'static str) {
+    match scope {
+        Scope::Recent if is_journal(source) => (Some(OMITTED_JOURNAL_LINES), OMITTED_JOURNAL_TAIL),
+        Scope::Recent if source.starts_with(DOCKER_LOGS_SOURCE_PREFIX) => {
+            (Some(OMITTED_DOCKER_LINES), OMITTED_DOCKER_TAIL)
+        }
+        Scope::Recent | Scope::Range(_) if is_compose_logs(source) => {
+            (None, OMITTED_COMPOSE_OUTPUT)
+        }
+        _ => (Some(DROPPED_LIVE_LINES), SHORTENED_LIVE_LINES),
+    }
+}
+
 fn read_line(input: &mut impl BufRead, offset: &mut usize) -> Result<String> {
     let mut bytes = Vec::new();
     let left = MAX_HEADER_BYTES - *offset;
@@ -599,6 +613,71 @@ fn read_line(input: &mut impl BufRead, offset: &mut usize) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merged_compose_log_headers_reopen_with_coverage_and_without_a_global_offset() -> Result<()> {
+        let range = LogRange::new(
+            DateTime::parse_from_rfc3339("2026-07-10T12:00:00Z")?.to_utc(),
+            DateTime::parse_from_rfc3339("2026-07-10T12:02:00Z")?.to_utc(),
+        )?;
+        let write = |header: &Header| -> Result<String> {
+            let mut bytes = Vec::new();
+            writeln!(bytes, "{MAGIC}")?;
+            header.write_metadata(&mut bytes, header.clock.label())?;
+            writeln!(bytes, "\n[web] retained entry")?;
+            Ok(String::from_utf8(bytes)?)
+        };
+        for (scope, name) in [
+            (Scope::Recent, "edge-prod (2 of 2 containers read)"),
+            (
+                Scope::Range(range),
+                "edge-prod · web (1 of 2 containers read)",
+            ),
+        ] {
+            let header = Header {
+                endpoint: "dev@example:22".into(),
+                source: format!("{COMPOSE_LOGS_SOURCE_PREFIX}{name}"),
+                container_id: None,
+                severity: JournalSeverity::All,
+                boot: None,
+                watch_round: None,
+                docker_sample: None,
+                scope,
+                clock: Clock::Original,
+                dropped: 0,
+                shortened: true,
+                body_offset: 0,
+            };
+            let saved = write(&header)?;
+            assert!(saved.contains("Some Docker Compose log output was omitted\n\n"));
+            let mut input = saved.as_bytes();
+            let reopened = Header::read(&mut input)?;
+            assert_eq!(reopened.scope, scope);
+            assert_eq!(reopened.source, header.source);
+            assert_eq!(reopened.dropped, 0);
+            assert!(reopened.shortened);
+            assert_eq!(input, b"[web] retained entry\n");
+
+            let legacy = saved.replace(OMITTED_COMPOSE_OUTPUT, SHORTENED_LIVE_LINES);
+            assert!(Header::read(&mut legacy.as_bytes())?.shortened);
+            let bad_offset = saved.replace(
+                OMITTED_COMPOSE_OUTPUT,
+                "3 earlier live lines dropped\nSome live lines were shortened",
+            );
+            assert!(Header::read(&mut bad_offset.as_bytes()).is_err());
+
+            let live = write(&Header {
+                scope: Scope::Retained,
+                dropped: 3,
+                ..header
+            })?;
+            assert!(
+                live.contains("3 earlier live lines dropped\nSome live lines were shortened\n")
+            );
+            assert_eq!(Header::read(&mut live.as_bytes())?.dropped, 3);
+        }
+        Ok(())
+    }
 
     #[test]
     fn watch_round_provenance_round_trips_and_requires_a_matching_journal_range() -> Result<()> {

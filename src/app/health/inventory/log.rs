@@ -3,7 +3,7 @@ use crate::app::log_text::{self, Query, TimestampFormat};
 use chrono::{DateTime, Utc};
 use std::{borrow::Cow, cell::OnceCell, num::NonZeroUsize, path::Path};
 use w11term::sftp::TransferCancel;
-use w11term::ssh::health::{JournalSnapshot, LogFollowState};
+use w11term::ssh::health::{LogFollowState, RecentLogSnapshot};
 
 mod bookmark_report;
 mod bookmarks;
@@ -55,7 +55,7 @@ impl Snapshot {
         }
     }
 
-    pub(super) fn from_journal(snapshot: JournalSnapshot) -> Self {
+    pub(super) fn from_recent(snapshot: RecentLogSnapshot) -> Self {
         Self {
             first: snapshot.dropped,
             shortened: snapshot.shortened,
@@ -1223,8 +1223,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recent_journal_uses_the_original_line_numbers_after_omitting_a_prefix() {
-        let snapshot = Snapshot::from_journal(JournalSnapshot {
+    fn recent_log_uses_the_original_line_numbers_after_omitting_a_prefix() {
+        let snapshot = Snapshot::from_recent(RecentLogSnapshot {
             text: "retained first\nretained second\n".into(),
             dropped: 17,
             shortened: true,

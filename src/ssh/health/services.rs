@@ -1,4 +1,7 @@
-use super::{ChangeOutcome, ControlAction, JournalBootId, LogFollow, LogRange, Target, triage};
+use super::{
+    ChangeOutcome, ControlAction, JournalBootId, JournalSnapshot, LogFollow, LogRange, Target,
+    snapshot_tail, triage,
+};
 use anyhow::{Context, Result, bail, ensure};
 use std::{collections::BTreeMap, num::NonZeroU32, time::Duration};
 use tokio::sync::oneshot;
@@ -6,14 +9,12 @@ use tokio::sync::oneshot;
 mod dependencies;
 mod enablement;
 mod inspect;
-mod journal_snapshot;
 mod journal_units;
 mod runs;
 mod timers;
 pub use dependencies::ServiceDependency;
 pub use enablement::{ServiceEnablement, UnitFileAction};
 pub use inspect::{MainExit, ServiceDetails};
-pub use journal_snapshot::JournalSnapshot;
 pub use journal_units::JournalServices;
 pub use runs::ServiceRunList;
 pub use timers::{
@@ -370,12 +371,12 @@ impl Target {
         let operation = journal.operation(false);
         let command = journal.command(false)?;
         crate::ssh::NETWORK.block_on(async move {
-            let mut output = journal_snapshot::Tail::new(journal_snapshot::RETAINED_BYTES);
+            let mut output = snapshot_tail::Tail::new(snapshot_tail::RETAINED_BYTES, None, false);
             let read = self.read_on_connection_into(
                 operation,
                 command,
                 QUERY_DEADLINE,
-                journal_snapshot::WIRE_BYTES,
+                snapshot_tail::WIRE_BYTES,
                 false,
                 &mut output,
             );

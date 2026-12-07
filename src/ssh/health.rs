@@ -54,6 +54,7 @@ mod record;
 mod report;
 pub mod saved;
 mod services;
+mod snapshot_tail;
 pub use pressure::{PressureStalls, ResourceStalls};
 pub use process_details::{ProcessDetails, ServiceMainProcess};
 pub use process_handles::{HandleChange, HandleRow, ProcessHandle, ProcessHandles, SocketDetails};
@@ -65,10 +66,12 @@ pub use record::{
 pub use report::{Report, ReportSample};
 pub use services::{
     HostJournal, InvocationId, JOURNAL_LINES, Journal, JournalFilter, JournalServices,
-    JournalSeverity, JournalSnapshot, MainExit, Service, ServiceDependency, ServiceDetails,
-    ServiceEnablement, ServiceRunList, ServiceUnit, SystemdTimer, SystemdTimerDetails,
-    SystemdTimerList, TimerAction, TimerControlTarget, TimerUnit, UnitFileAction,
+    JournalSeverity, MainExit, Service, ServiceDependency, ServiceDetails, ServiceEnablement,
+    ServiceRunList, ServiceUnit, SystemdTimer, SystemdTimerDetails, SystemdTimerList, TimerAction,
+    TimerControlTarget, TimerUnit, UnitFileAction,
 };
+pub use snapshot_tail::RecentLogSnapshot;
+pub type JournalSnapshot = RecentLogSnapshot;
 
 const PROBE: &str = concat!(
     "# w11term-health-v1\n",
