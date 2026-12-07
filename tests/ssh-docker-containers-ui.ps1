@@ -216,6 +216,89 @@ function Test-UsageRecording([int]$LocalPane) {
     }
 }
 
+function Test-NativeUsageRecording {
+    $rankingMode = Join-Path $fixture 'docker-ranking-mode'
+    $rankingTrace = Join-Path $fixture 'docker-ranking-trace'
+    $healthTrace = Join-Path $fixture 'health-trace'
+    $priorMode = [IO.File]::ReadAllText($rankingMode)
+    $id = [IO.File]::ReadAllText((Join-Path $fixture 'docker-id'))
+    $previous = @(Read-LiveLogTrace $rankingTrace).Count
+    try {
+        Select-NativeComboItem 'Sort Docker usage' 'Memory used' -Close
+        [IO.File]::WriteAllText($rankingMode, 'hold')
+        Invoke-NativeMenuAction 'Record Docker usage' 'Record for 30 seconds'
+        $held = Wait-Until 'the recording opens a tools channel for only the matching container' {
+            $requests = @(Read-LiveLogTrace $rankingTrace)
+            if ($requests.Count -gt $previous -and $requests[$previous] -like "* hold $id") {
+                $requests[$previous].Split(' ')[0]
+            }
+        }
+        Assert-LiveShell 'shell-during-native-docker-recording/'
+        Click-Docker 'Cancel Docker usage recording'
+        $null = Wait-Until 'cancel drops the tools channel and releases the recording slot' {
+            (Read-LiveLogTrace $healthTrace | Where-Object { $_ -ceq "close $held" }) -and
+                (Find-Element 'Docker usage recording canceled') -and
+                !(Find-Element 'Inspect Docker usage recording' $button)
+        }
+
+        [IO.File]::WriteAllText($rankingMode, 'ok')
+        $previous = @(Read-LiveLogTrace $rankingTrace).Count
+        Invoke-NativeMenuAction 'Record Docker usage' 'Record for 5 seconds'
+        $null = Wait-Until 'the restarted recording takes its first scoped sample' {
+            $requests = @(Read-LiveLogTrace $rankingTrace)
+            $requests.Count -gt $previous -and $requests[$previous] -like "* ok $id"
+        }
+        [IO.File]::WriteAllText($rankingMode, 'live')
+        $null = Wait-Until 'the timed recording is complete with both samples' {
+            (Find-Element 'Docker usage recording ready') -and
+                (Find-Element '2 of 2 Docker samples captured')
+        }
+        Click-Docker 'Inspect Docker usage recording'
+        $null = Wait-Until 'the captured recording opens without saving' {
+            (Find-Element 'Captured in SSH Health') -and (Find-Element '2 of 2 samples captured') -and
+                (Find-Element 'Capture filter') -and (Find-Element 'gateway') -and !(Find-Element 'web-shadow')
+        }
+        Click-Docker 'Set baseline'
+        Select-NativeComboItem 'Docker recording sample' "+5 s${dot}Captured" -Close
+        Click-Docker 'Compare with baseline'
+        $null = Wait-Until 'the live capture can compare its two samples in memory' {
+            (Find-Element 'Docker usage snapshot comparison') -and
+                (Find-Element 'Docker usage recording (+0 s)') -and
+                (Find-Element 'Docker usage recording (+5 s)')
+        }
+        Click-Docker 'Back to recording'
+        Click-Docker ('Save Docker usage recording' + [char]0x2026)
+        $dialog = Wait-OwnedDialog 'Save Docker usage recording'
+        $path = Join-Path $State 'docker-native-usage-recording.json'
+        $null = Wait-Until 'enter the recording output filename' {
+            [FixtureDialog]::SetCommonDialogFilename($dialog, $path) -or
+                [FixtureDialog]::SetFilename($dialog, $path, 'docker-usage-recording.json')
+        }
+        $null = Wait-Until 'confirm the recording save' { [FixtureDialog]::ClickButton($dialog, 1) }
+        $null = Wait-Until 'the recording is written' { [IO.File]::Exists($path) }
+        $saved = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+        if ($saved.kind -cne 'w11term-docker-usage-recording' -or
+            $saved.sort -cne 'memory_used' -or $saved.duration_seconds -ne 5 -or
+            $saved.scope.compose_project -cne 'edge-prod' -or $saved.scope.filter -cne 'gateway' -or
+            $saved.samples.Count -ne 2 -or $saved.samples[0].offset_seconds -ne 0 -or
+            $saved.samples[1].offset_seconds -ne 5 -or
+            @($saved.samples | Where-Object { $_.status -cne 'captured' -or
+                $_.containers.Count -ne 1 -or $_.containers[0].id -cne $id }).Count -ne 0 -or
+            $saved.samples[0].containers[0].usage.cpu_basis_points -ne 21875 -or
+            $saved.samples[1].containers[0].usage.cpu_basis_points -ne 12850) {
+            throw 'The saved recording lost its original scope, schedule, or readings'
+        }
+        Click-Docker 'Return to SSH Health'
+        $null = Wait-Until 'returning to Health restores the live Docker ranking and completed recording' {
+            (Find-Element 'Record Docker usage' $button) -and (Find-Element 'Docker usage recording ready') -and
+                (Find-Element 'Sort Docker usage') -and !(Find-Element 'web-shadow')
+        }
+        Click-Docker 'Dismiss Docker usage recording'
+    } finally {
+        [IO.File]::WriteAllText($rankingMode, $priorMode)
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -692,6 +775,7 @@ try {
         ((Get-NativeTextLabels) -like 'Usage reported for 1 of 1 containers*') -and
             (Find-Element $gatewayUsage) -and !(Find-Element 'Inspect container web-shadow' $button)
     }
+    Test-NativeUsageRecording
     Click-Docker 'Back to project containers'
     $null = Wait-Until 'closing the usage comparison restores the container filter' {
         $filter = Find-Element 'Filter project containers'

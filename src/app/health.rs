@@ -1266,7 +1266,14 @@ impl TerminalApp {
                                         ctx,
                                     )
                                 },
-                                |view| view.follow_button(ctx),
+                                |view| {
+                                    health
+                                        .connection
+                                        .and_then(|_| {
+                                            view.docker_recording_button(&health.recording, ctx)
+                                        })
+                                        .unwrap_or_else(|| view.follow_button(ctx))
+                                },
                             )
                         },
                         if let Some(tool) = process_tool {

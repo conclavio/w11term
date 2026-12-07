@@ -23,6 +23,7 @@ pub enum Edit {
     Baseline,
     Compare,
     Save,
+    SaveRecording,
 }
 
 pub(in crate::app::health) enum State {
@@ -32,6 +33,10 @@ pub(in crate::app::health) enum State {
 }
 
 impl State {
+    pub(super) fn captured(recording: Arc<Recording>) -> Self {
+        Self::Ready(Box::new(Browser::new(Arc::new(()), None, recording)))
+    }
+
     pub(super) fn pending(&self) -> Option<Arc<()>> {
         match self {
             Self::Loading(ticket) => Some(ticket.clone()),
@@ -50,7 +55,7 @@ impl State {
 
 pub(in crate::app::health) struct Browser {
     visit: Arc<()>,
-    path: PathBuf,
+    path: Option<PathBuf>,
     recording: Arc<Recording>,
     labels: Vec<String>,
     selected: usize,
@@ -62,7 +67,7 @@ pub(in crate::app::health) struct Browser {
 }
 
 impl Browser {
-    fn new(visit: Arc<()>, path: PathBuf, recording: Arc<Recording>) -> Self {
+    fn new(visit: Arc<()>, path: Option<PathBuf>, recording: Arc<Recording>) -> Self {
         let labels = recording
             .slots()
             .iter()
@@ -88,6 +93,10 @@ impl Browser {
         }
     }
 
+    pub(super) fn captured_visit(&self) -> Option<&Arc<()>> {
+        self.path.is_none().then_some(&self.visit)
+    }
+
     fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
         let endpoint = self.recording.endpoint();
         let scope = self.recording.scope();
@@ -104,7 +113,10 @@ impl Browser {
                         &endpoint.host,
                         endpoint.port,
                     )),
-                    &diagnostics::safe_text(&self.path.to_string_lossy()),
+                    &self.path.as_ref().map_or_else(
+                        || "Captured in SSH Health".into(),
+                        |path| diagnostics::safe_text(&path.to_string_lossy()),
+                    ),
                 ),
             ),
             KeyedView::new(
@@ -278,11 +290,14 @@ impl Browser {
     fn comparison(&self) -> Option<Loaded> {
         let before = self.baseline?;
         let after = self.selected_capture().filter(|offset| *offset != before)?;
-        let name = self
-            .path
-            .file_name()
-            .unwrap_or(self.path.as_os_str())
-            .to_string_lossy();
+        let name = self.path.as_ref().map_or_else(
+            || "Docker usage recording".into(),
+            |path| {
+                path.file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+            },
+        );
         let snapshot = |offset| {
             Snapshot::from_report(
                 PathBuf::from(format!("{name} (+{offset} s)")),
@@ -475,7 +490,7 @@ impl TerminalApp {
                 let ready = match result {
                     Ok(Some((path, recording))) => {
                         self.remember_diagnostic(Kind::DockerUsageRecording, [path.clone()], ctx);
-                        State::Ready(Box::new(Browser::new(ticket, path, recording)))
+                        State::Ready(Box::new(Browser::new(ticket, Some(path), recording)))
                     }
                     Err(error) => State::Failed(error),
                     Ok(None) => {
@@ -573,6 +588,10 @@ impl TerminalApp {
                             },
                             ctx,
                         );
+                    }
+                    Edit::SaveRecording if browser.captured_visit().is_some() => {
+                        let recording = browser.recording.clone();
+                        self.save_docker_usage_recording(recording, ctx);
                     }
                     _ => (),
                 }

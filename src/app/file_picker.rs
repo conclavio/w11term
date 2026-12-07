@@ -94,6 +94,7 @@ pub(super) enum Purpose {
     Save(String),
     SaveDockerFile(String),
     DockerUsageSnapshot,
+    DockerUsageRecording,
     DockerUsageArchive,
     DockerUsageComparisonMarkdown,
     SaveWindowsZip(String),
@@ -1713,6 +1714,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshLogTimelineBundle
             | Purpose::SshOomEvidence
             | Purpose::DockerUsageSnapshot
+            | Purpose::DockerUsageRecording
             | Purpose::DockerUsageArchive
             | Purpose::DockerUsageComparisonMarkdown
             | Purpose::SshHealthSnapshot
@@ -1854,6 +1856,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::DockerUsageSnapshot => (
                         w!("Save Docker usage snapshot"),
                         "docker-usage.json",
+                        w!("json"),
+                    ),
+                    Purpose::DockerUsageRecording => (
+                        w!("Save Docker usage recording"),
+                        "docker-usage-recording.json",
                         w!("json"),
                     ),
                     Purpose::DockerUsageArchive => (
