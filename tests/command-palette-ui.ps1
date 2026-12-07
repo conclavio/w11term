@@ -136,6 +136,42 @@ try {
         throw "$_ PowerShell screen: $((Control @('get-text','--pane',"$local")).text)"
     }
 
+    $button = [System.Windows.Automation.ControlType]::Button
+    $inspectorOff = 'Terminal inspector: Off'
+    $inspectorOn = 'Terminal inspector: On'
+    $field = Open-Palette $inspectorOff
+    $null = Search-Command $field '^terminal\ inspector' $inspectorOff
+    Invoke-Button (Wait-Until 'pin the selected inspector toggle' {
+        Find-Element 'Pin selected action' $button
+    })
+    $null = Wait-PickerEditor 'Search commands' 'pinning the inspector toggle'
+    $null = Wait-Until 'the inspector is pinned while off' {
+        Find-Element 'Unpin selected action' $button
+    }
+    Invoke-PaletteResult $inspectorOff
+    $null = Wait-Until 'the inspector opens' { Find-Element 'Close terminal inspector' $button }
+
+    $field = Open-Palette 'Pinned terminal inspector after turning it on'
+    $null = Wait-Until 'the pinned action now shows the running inspector' {
+        (Find-Element 'Pinned actions') -and (Find-Element $inspectorOn $button) -and
+            (Find-Element 'Unpin selected action' $button) -and !(Find-Element $inspectorOff $button)
+    }
+    Invoke-PaletteResult $inspectorOn -Enter
+    $null = Wait-Until 'rerunning the pin closes the inspector' { !(Find-Element 'Close terminal inspector') }
+
+    $field = Open-Palette 'Pinned terminal inspector after turning it off'
+    $unpin = Wait-Until 'the original name returns and the same action can be unpinned' {
+        if ((Find-Element 'Pinned actions') -and (Find-Element $inspectorOff $button)) {
+            Find-Element 'Unpin selected action' $button
+        }
+    }
+    Invoke-Button $unpin
+    $null = Wait-PickerEditor 'Search commands' 'unpinning the inspector toggle'
+    $null = Wait-Until 'the temporary inspector pin is gone' { !(Find-Element 'Pinned actions') }
+    Press-Key 0x1b
+    $null = Wait-Until 'the palette closes before testing tab rename' { !(Find-Element 'Search commands') }
+    Wait-PowerShellTerminal $local
+
     $field = Open-Palette 'Rename tab'
     $renameAction = 'Rename tab' + [char]0x2026
     $rename = Search-Command $field 'rnmtb' $renameAction

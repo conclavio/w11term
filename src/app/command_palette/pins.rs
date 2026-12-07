@@ -1,5 +1,5 @@
 use super::*;
-use w11term::palette_pins::{Entry, Kind, Store};
+use w11term::palette_pins::{Entry, Kind, Store, menu_toggle_identity};
 
 #[derive(Default)]
 pub(in crate::app) struct PinnedActions {
@@ -8,7 +8,21 @@ pub(in crate::app) struct PinnedActions {
 }
 
 impl Row {
+    pub(super) fn toggle_identity(&self) -> Option<(Kind, &'static str)> {
+        match &self.id {
+            CommandId::Menu(label) => menu_toggle_identity(label),
+            CommandId::LongCommands(..) => Some((Kind::Menu, attention::LONG_COMMANDS)),
+            CommandId::Shortcut(Shortcut::Fullscreen) => Some((Kind::Action, "fullscreen")),
+            CommandId::Shortcut(Shortcut::FocusMode) => Some((Kind::Action, "focus_mode")),
+            CommandId::Shortcut(Shortcut::AlwaysOnTop) => Some((Kind::Action, "always_on_top")),
+            _ => None,
+        }
+    }
+
     fn pin_identity(&self) -> Option<(Kind, &str)> {
+        if let Some(identity) = self.toggle_identity() {
+            return Some(identity);
+        }
         let action = match &self.id {
             CommandId::Menu(label) => return Some((Kind::Menu, label)),
             CommandId::Profile(label) => return Some((Kind::Profile, label)),
@@ -252,5 +266,95 @@ mod tests {
         assert_eq!((filtered.pinned_count, filtered.recent_count), (0, 0));
         assert_eq!(filtered.rows.len(), 1);
         assert_eq!(filtered.rows[0].id, rename(8).id);
+    }
+
+    #[test]
+    fn stateful_pins_keep_the_live_label_id_and_enabled_state() {
+        let pins = PinnedActions {
+            entries: vec![
+                Entry {
+                    kind: Kind::Menu,
+                    key: "Mute: Off".into(),
+                    label: "Mute: Off".into(),
+                },
+                Entry {
+                    kind: Kind::Menu,
+                    key: "Notify for long commands".into(),
+                    label: "Notify for long commands".into(),
+                },
+            ],
+            error: None,
+        };
+        for (mute, long_label, long_id, enabled) in [
+            (
+                "Mute: On",
+                "Notify for long commands: Off",
+                CommandId::LongCommands(None, true),
+                true,
+            ),
+            (
+                "Mute: Off",
+                "Notify for long commands: On",
+                CommandId::LongCommands(None, false),
+                true,
+            ),
+            (
+                "Mute (select a terminal tab)",
+                attention::LONG_COMMANDS,
+                CommandId::Menu(attention::LONG_COMMANDS.into()),
+                false,
+            ),
+        ] {
+            let mute_id = CommandId::Menu(mute.into());
+            let mut rows = vec![
+                settings(),
+                Row {
+                    label: long_label.into(),
+                    id: long_id.clone(),
+                    enabled,
+                    chord: String::new(),
+                },
+                Row {
+                    label: mute.into(),
+                    id: mute_id.clone(),
+                    enabled,
+                    chord: String::new(),
+                },
+            ];
+            pins.add_unavailable(&mut rows);
+            assert_eq!(pins.promote(&mut rows), 2);
+            assert_eq!(rows.len(), 3);
+            assert_eq!(rows[0].id, mute_id);
+            assert_eq!(rows[0].label, mute);
+            assert_eq!(rows[1].id, long_id);
+            assert_eq!(rows[1].label, long_label);
+            assert_eq!(rows[1].enabled, enabled);
+            assert_eq!(pins.selected_state(&rows[1]), Some(true));
+        }
+    }
+
+    #[test]
+    fn ambiguous_toggle_rows_still_get_an_unavailable_pin() {
+        let pins = PinnedActions {
+            entries: vec![Entry {
+                kind: Kind::Menu,
+                key: "Mute".into(),
+                label: "Mute".into(),
+            }],
+            error: None,
+        };
+        let mut rows: Vec<_> = ["Mute: On", "Mute: Off"]
+            .into_iter()
+            .map(|label| Row {
+                id: CommandId::Menu(label.into()),
+                label: label.into(),
+                chord: String::new(),
+                enabled: true,
+            })
+            .collect();
+        pins.add_unavailable(&mut rows);
+        assert_eq!(pins.promote(&mut rows), 1);
+        assert!(matches!(rows[0].id, CommandId::UnavailablePin(_)));
+        assert!(!rows[0].enabled);
     }
 }
