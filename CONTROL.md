@@ -2556,6 +2556,21 @@ The versioned summary reports captured and scheduled counts, gap reasons, and pe
 
 Open a recording with **Diagnostics → Open saved diagnostic…** or `w11term-cli open-diagnostic --window ID --kind docker-usage-recording --file incident.json`. Select a scheduled sample, jump to a container’s peak, or save the selected capture as a standard Docker usage snapshot. A gap shows its reason in the sample selector.
 
+### Compare peaks across Docker recordings
+
+Use `compare-docker-usage-recordings` with two saved recordings from the same SSH endpoint. The report compares each container’s peak CPU, memory used, and memory-limit usage across the two recordings and includes the offset and actual capture time of each peak.
+
+```powershell
+w11term-cli compare-docker-usage-recordings before.json after.json --sort memory --filter worker --output-file comparison.json
+w11term-cli compare-docker-usage-recordings before.json after.json --match-replacements-by-name
+```
+
+Containers match by full ID, including across renames. With `--match-replacements-by-name`, an unmatched Before container can pair with an unmatched After container that has the same latest name and a different ID. The name must identify only one recorded ID on each side, including earlier aliases. The report identifies name matches explicitly and includes both IDs. Unpaired containers appear on their recorded side.
+
+The versioned `w11term-docker-usage-recording-comparison` JSON reports observed change as a direction and an exact magnitude. CPU and memory-limit changes use hundredths of a percentage point. Memory changes use bytes. The `comparable` flag requires matching capture scopes and schedules, every scheduled sample captured, and readings for the metric whenever each paired container was present. Observed changes from partial evidence remain visible with that flag cleared. A metric lacking a measured peak on either side has no change.
+
+The default sort ranks the largest absolute observed CPU changes first. `--sort memory` and `--sort memory-limit` rank the other metrics. Each term in `--filter` must occur in a recorded name or full ID on either side, ignoring case. The command writes JSON to stdout or saves it to a new file and prints a JSON receipt with `--output-file`.
+
 ### Check Docker usage budgets
 
 Run `check-docker-usage` with two snapshots or one portable archive and at least one limit. Each limit applies to the increase of every selected, recorded container matched by full ID. Decreases count as zero. CPU and memory-limit increases are percentage points with up to two decimal places. CPU budgets can exceed 100 points on multicore hosts. Memory used is measured in bytes.

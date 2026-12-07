@@ -317,6 +317,200 @@ fn docker_recording_budgets_reject_bad_options_before_creating_a_file() {
     }
 }
 
+const COMPARE_DOCKER_RECORDINGS: &str = "compare-docker-usage-recordings";
+
+#[test]
+fn docker_recording_comparison_ranks_peaks_across_both_recordings() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let before = docker_recording_with_middle_peak();
+    let mut after = before.clone();
+    for slot in [0, 1] {
+        after["samples"][slot]["containers"][0]["name"] = json!("worker promoted");
+    }
+    after["samples"][1]["containers"][0]["usage"]["cpu_basis_points"] = json!(20025);
+    after["samples"][1]["containers"][0]["usage"]["memory_used_bytes"] = json!(7000);
+    after["samples"][2]["containers"][1]["usage"]["memory_used_bytes"] = json!(8192);
+    after["samples"][2]["containers"][0]["id"] = json!("d".repeat(64));
+    fs::write(dir.join("before.json"), before.to_string()).unwrap();
+    fs::write(dir.join("after.json"), after.to_string()).unwrap();
+
+    let output = run(
+        dir,
+        COMPARE_DOCKER_RECORDINGS,
+        &["before.json", "after.json", "--sort", "memory"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["kind"], "w11term-docker-usage-recording-comparison");
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["endpoint"], before["endpoint"]);
+    assert_eq!(report["before"]["recording"], "before.json");
+    assert_eq!(report["after"]["recording"], "after.json");
+    assert_eq!(report["scope_matches"], true);
+    assert_eq!(report["schedule_matches"], true);
+    assert_eq!(
+        report["counts"],
+        json!({"matched_by_id": 2, "matched_by_name": 0, "before_only": 1, "after_only": 1})
+    );
+    assert_eq!(report["containers"][0]["after"]["id"], "b".repeat(64));
+    let changed = &report["containers"][1];
+    assert_eq!(changed["matched_by"], "id");
+    assert_eq!(changed["before"]["name"], "worker live");
+    assert_eq!(changed["after"]["name"], "worker promoted");
+    assert_eq!(changed["metrics"][0]["before"]["measured_samples"], 2);
+    assert_eq!(
+        changed["metrics"][0]["after"]["peak"],
+        json!({"value": 20025, "offset_seconds": 5, "sampled_at": "2026-11-01T10:22:39+02:00"})
+    );
+    assert_eq!(
+        changed["metrics"][0]["observed_change"],
+        json!({"direction": "increase", "magnitude": 2500})
+    );
+    assert_eq!(changed["metrics"][0]["comparable"], true);
+    assert_eq!(
+        changed["metrics"][2]["observed_change"],
+        json!({"direction": "unchanged", "magnitude": 0})
+    );
+    assert_eq!(changed["metrics"][2]["comparable"], false);
+    assert_eq!(
+        report["containers"][2]["metrics"][0]["observed_change"],
+        Value::Null
+    );
+    assert_eq!(
+        report["containers"][3]["metrics"][0]["observed_change"],
+        Value::Null
+    );
+
+    let args = [
+        "before.json",
+        "after.json",
+        "--filter",
+        "BEFORE PROmoted aaaaa",
+        "--output-file",
+        "comparison.json",
+    ];
+    let export = run(dir, COMPARE_DOCKER_RECORDINGS, &args);
+    assert!(export.status.success(), "{export:?}");
+    let receipt: Value = serde_json::from_slice(&export.stdout).unwrap();
+    assert_eq!(receipt["ok"], true);
+    let bytes = fs::read(dir.join("comparison.json")).unwrap();
+    let filtered: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(filtered["containers"], json!([changed]));
+    assert_eq!(
+        run(dir, COMPARE_DOCKER_RECORDINGS, &args).status.code(),
+        Some(1)
+    );
+    assert_eq!(fs::read(dir.join("comparison.json")).unwrap(), bytes);
+}
+
+#[test]
+fn docker_recording_comparison_pairs_only_unambiguous_named_replacements() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let mut before = docker_recording_with_middle_peak();
+    before["samples"][0]["containers"][0]["name"] = json!("api");
+    before["samples"][1]["containers"][0]["name"] = json!("api temporary");
+    let restored = before["samples"][0]["containers"][0].clone();
+    before["samples"][2]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .push(restored);
+    before["samples"][0]["containers"][1]["name"] = json!("cache");
+    before["samples"][2]["containers"][0]["name"] = json!("cache");
+    let mut after = before.clone();
+    for slot in [0, 1] {
+        after["samples"][slot]["containers"][0]["id"] = json!("d".repeat(64));
+    }
+    after["samples"][2]["containers"][2]["id"] = json!("d".repeat(64));
+    after["samples"][0]["containers"][1]["name"] = json!("stable");
+    after["samples"][2]["containers"][0]["id"] = json!("e".repeat(64));
+    fs::write(dir.join("before.json"), before.to_string()).unwrap();
+    fs::write(dir.join("after.json"), after.to_string()).unwrap();
+
+    let output = run(
+        dir,
+        COMPARE_DOCKER_RECORDINGS,
+        &["before.json", "after.json", "--match-replacements-by-name"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["match_replacements_by_name"], true);
+    assert_eq!(
+        report["counts"],
+        json!({"matched_by_id": 1, "matched_by_name": 1, "before_only": 1, "after_only": 1})
+    );
+    let rows = report["containers"].as_array().unwrap();
+    let replacement = rows.iter().find(|row| row["matched_by"] == "name").unwrap();
+    assert_eq!(replacement["before"]["id"], "a".repeat(64));
+    assert_eq!(replacement["after"]["id"], "d".repeat(64));
+    assert_eq!(replacement["metrics"][0]["comparable"], true);
+    let old_cache = rows
+        .iter()
+        .find(|row| row["before"]["id"] == "c".repeat(64))
+        .unwrap();
+    let new_cache = rows
+        .iter()
+        .find(|row| row["after"]["id"] == "e".repeat(64))
+        .unwrap();
+    assert_eq!(old_cache["matched_by"], "before-only");
+    assert_eq!(new_cache["matched_by"], "after-only");
+    assert_eq!(old_cache["metrics"][1]["observed_change"], Value::Null);
+}
+
+#[test]
+fn docker_recording_comparison_keeps_observed_changes_when_evidence_is_partial() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let mut before = docker_recording_with_middle_peak();
+    before["samples"][1]["containers"][0]["usage"]["memory_used_bytes"] = json!(u64::MAX);
+    let mut after = before.clone();
+    after["scope"]["filter"] = json!("worker");
+    after["duration_seconds"] = json!(5);
+    after["samples"].as_array_mut().unwrap().truncate(2);
+    after["samples"][0]["containers"][0]["usage"]["memory_used_bytes"] = json!(0);
+    after["samples"][1] = json!({"offset_seconds": 5, "status": "gap", "reason": "capture-failed"});
+    fs::write(dir.join("before.json"), before.to_string()).unwrap();
+    fs::write(dir.join("after.json"), after.to_string()).unwrap();
+
+    let output = run(
+        dir,
+        COMPARE_DOCKER_RECORDINGS,
+        &["before.json", "after.json", "--filter", "aaaaa"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["scope_matches"], false);
+    assert_eq!(report["schedule_matches"], false);
+    assert_eq!(report["after"]["captured_samples"], 1);
+    assert_eq!(report["after"]["scheduled_samples"], 2);
+    assert_eq!(
+        report["after"]["gaps"],
+        json!([{"offset_seconds": 5, "reason": "capture-failed"}])
+    );
+    assert_eq!(
+        report["containers"][0]["metrics"][1]["observed_change"],
+        json!({"direction": "decrease", "magnitude": u64::MAX})
+    );
+    assert_eq!(report["containers"][0]["metrics"][1]["comparable"], false);
+
+    after["endpoint"]["host"] = json!("other.example");
+    fs::write(dir.join("after.json"), after.to_string()).unwrap();
+    let mismatch = run(
+        dir,
+        COMPARE_DOCKER_RECORDINGS,
+        &[
+            "before.json",
+            "after.json",
+            "--output-file",
+            "mismatch.json",
+        ],
+    );
+    assert_eq!(mismatch.status.code(), Some(1), "{mismatch:?}");
+    assert!(String::from_utf8_lossy(&mismatch.stderr).contains("same SSH endpoint"));
+    assert!(!dir.join("mismatch.json").exists());
+}
+
 #[test]
 fn docker_usage_check_applies_inclusive_limits_and_saves_an_exact_verdict() {
     let directory = tempfile::tempdir().unwrap();

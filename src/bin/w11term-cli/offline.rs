@@ -289,6 +289,10 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         triage::SAVE_SETTINGS_VERB => (triage::SAVE_SETTINGS_HELP, triage::save_settings),
         health::COMPARE_VERB => (health::COMPARE_HELP, health::compare_files),
         health::docker_usage::VERB => (health::docker_usage::HELP, health::docker_usage::compare),
+        health::docker_usage::COMPARE_RECORDINGS_VERB => (
+            health::docker_usage::COMPARE_RECORDINGS_HELP,
+            health::docker_usage::compare_recordings,
+        ),
         health::docker_usage::SUMMARY_VERB => (
             health::docker_usage::SUMMARY_HELP,
             health::docker_usage::summarize,
