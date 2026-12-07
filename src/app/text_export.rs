@@ -66,6 +66,7 @@ pub struct FolderComparisonTarget {
 pub enum Subject {
     DockerFile,
     DockerUsageSnapshot,
+    DockerUsageComparisonMarkdown,
     Scrollback(u64),
     PaneImage(u64),
     PaneText(u64),
@@ -169,6 +170,7 @@ impl Subject {
         match self {
             Self::DockerFile => "Docker container file".into(),
             Self::DockerUsageSnapshot => "Docker usage snapshot".into(),
+            Self::DockerUsageComparisonMarkdown => "Docker usage comparison Markdown".into(),
             Self::Scrollback(pane) => format!("scrollback for pane {pane}"),
             Self::PaneImage(pane) => format!("image of pane {pane}"),
             Self::PaneText(pane) => format!("visible text from pane {pane}"),
@@ -283,6 +285,9 @@ impl Subject {
         Some(match self {
             Self::DockerFile => return None,
             Self::DockerUsageSnapshot => file_picker::Purpose::DockerUsageSnapshot,
+            Self::DockerUsageComparisonMarkdown => {
+                file_picker::Purpose::DockerUsageComparisonMarkdown
+            }
             Self::Scrollback(_) => file_picker::Purpose::Scrollback,
             Self::PaneImage(_) => file_picker::Purpose::PaneImage,
             Self::PaneText(_) => return None,

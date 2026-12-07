@@ -94,6 +94,7 @@ pub(super) enum Purpose {
     Save(String),
     SaveDockerFile(String),
     DockerUsageSnapshot,
+    DockerUsageComparisonMarkdown,
     SaveWindowsZip(String),
     SaveSearchResults,
     Scrollback,
@@ -1697,6 +1698,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshLogTimelineBundle
             | Purpose::SshOomEvidence
             | Purpose::DockerUsageSnapshot
+            | Purpose::DockerUsageComparisonMarkdown
             | Purpose::SshHealthSnapshot
             | Purpose::SshGroupHealth
             | Purpose::SshGroupHealthRolloutSetup
@@ -1837,6 +1839,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         w!("Save Docker usage snapshot"),
                         "docker-usage.json",
                         w!("json"),
+                    ),
+                    Purpose::DockerUsageComparisonMarkdown => (
+                        w!("Export Docker usage comparison as Markdown"),
+                        "docker-usage-comparison.md",
+                        w!("md"),
                     ),
                     Purpose::SshHealthSnapshot => (
                         w!("Save SSH Health snapshot"),
@@ -2055,6 +2062,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 if matches!(
                     purpose,
                     Purpose::SavePrivatePageMarkdown(_)
+                        | Purpose::DockerUsageComparisonMarkdown
                         | Purpose::SshHealthComparison
                         | Purpose::SshHealthIntervalComparison
                         | Purpose::SshHealthHistoryComparisonMarkdown

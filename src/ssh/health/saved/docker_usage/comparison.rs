@@ -32,6 +32,22 @@ impl<'a> Change<'a> {
         let (before, after) = self.readings(metric)?;
         Some(i128::from(after) - i128::from(before))
     }
+
+    pub fn has_changes(&self) -> bool {
+        let (Some(before), Some(after)) = (self.before, self.after) else {
+            return true;
+        };
+        if before.name != after.name {
+            return true;
+        }
+        match (&before.usage, &after.usage) {
+            (Some(before), Some(after)) => Sort::OPTIONS
+                .into_iter()
+                .any(|(metric, _)| metric.saved_value(before) != metric.saved_value(after)),
+            (None, None) => false,
+            _ => true,
+        }
+    }
 }
 
 impl Report {
@@ -120,6 +136,41 @@ mod tests {
         assert_eq!(rows[2].delta(Sort::Memory), None);
         assert!(rows[3].before.is_none());
         assert!(before.compare(&report(2222, after_rows)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn only_changes_keeps_renames_and_coverage_transitions() -> Result<()> {
+        let before = report(
+            22,
+            json!([
+                {"id": "a".repeat(64), "name": "stable", "usage": reading(None, 7)},
+                {"id": "b".repeat(64), "name": "unavailable", "usage": null},
+                {"id": "c".repeat(64), "name": "metric", "usage": reading(None, 7)},
+                {"id": "d".repeat(64), "name": "name", "usage": null},
+                {"id": "e".repeat(64), "name": "sample", "usage": null},
+                {"id": "f".repeat(64), "name": "gone", "usage": null}
+            ]),
+        );
+        let after = report(
+            22,
+            json!([
+                {"id": "a".repeat(64), "name": "stable", "usage": reading(None, 7)},
+                {"id": "b".repeat(64), "name": "unavailable", "usage": null},
+                {"id": "c".repeat(64), "name": "metric", "usage": reading(Some(0), 7)},
+                {"id": "d".repeat(64), "name": "renamed", "usage": null},
+                {"id": "e".repeat(64), "name": "sample", "usage": reading(None, 7)},
+                {"id": "0".repeat(64), "name": "new", "usage": null}
+            ]),
+        );
+        let changes: Vec<_> = before
+            .compare(&after)?
+            .into_iter()
+            .filter(Change::has_changes)
+            .map(|row| row.row().name.as_str())
+            .collect();
+
+        assert_eq!(changes, ["metric", "renamed", "sample", "gone", "new"]);
         Ok(())
     }
 }

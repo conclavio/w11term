@@ -18,6 +18,8 @@ $differentHost = Join-Path $State 'docker-usage-other-host.json'
 $future = Join-Path $State 'future-docker-usage.json'
 $profiles = Join-Path $State 'profiles.json'
 $workerId = 'c' * 64
+$stableId = 'e' * 64
+$captureFilter = 'app `[tag](notes)`' + [char]10 + 'unexpected line'
 
 function Reading([long]$Cpu, [long]$Bytes, [long]$Memory, [string]$Display) {
     @{
@@ -30,11 +32,12 @@ $document = @{
     kind = 'w11term-docker-usage'; schema_version = 1
     endpoint = @{ host = 'docker.example'; user = 'ops'; port = 2222 }
     sampled_at = $stamp; stale = $true
-    scope = @{ compose_project = 'edge'; compose_service = 'worker'; filter = 'app' }
-    sort = 'memory_used'; reported_containers = 2
+    scope = @{ compose_project = 'edge'; compose_service = 'worker'; filter = $captureFilter }
+    sort = 'memory_used'; reported_containers = 3
     containers = @(
         @{ id = 'a' * 64; name = 'memory-heavy app'; usage = (Reading 1175 1GB 5000 '1GiB / 2GiB') },
         @{ id = 'b' * 64; name = 'cpu-heavy app'; usage = (Reading 21875 64MB 2500 '64MiB / 256MiB') },
+        @{ id = $stableId; name = 'stable app'; usage = (Reading 1000 16MB 2000 '16MiB / 80MiB') },
         @{ id = $workerId; name = 'missing worker app'; usage = $null }
     )
 }
@@ -53,6 +56,7 @@ $renamedUsage.memory_limit_basis_points = $null
 $document.containers = @(
     @{ id = 'a' * 64; name = 'memory-heavy app'; usage = (Reading 2000 2GB 10000 '2GiB / 2GiB') },
     @{ id = 'b' * 64; name = 'cpu-heavy renamed'; usage = $renamedUsage },
+    @{ id = $stableId; name = 'stable app'; usage = (Reading 1000 16MB 2000 '16MiB / 80MiB') },
     @{ id = 'd' * 64; name = 'missing worker app'; usage = $null }
 )
 [IO.File]::WriteAllText($after, ($document | ConvertTo-Json -Depth 6))
@@ -89,7 +93,7 @@ try {
     $null = Wait-Until 'the saved Docker report shows its scope, missing row, and local sample time' {
         (Find-Element 'Saved Docker usage snapshot') -and (Find-Element "Stale sample${dot}$localStamp") -and
             (Find-Element 'ops@docker.example:2222') -and (Find-Element 'edge / worker') -and
-            (Find-Element 'Usage reported for 2 of 3 containers') -and (Find-Element 'No usage reported')
+            (Find-Element 'Usage reported for 3 of 4 containers') -and (Find-Element 'No usage reported')
     }
     $cpu = "CPU 218.75%${dot}Memory 64MiB / 256MiB (25.00%)"
     $memory = "CPU 11.75%${dot}Memory 1GiB / 2GiB (50.00%)"
@@ -116,7 +120,7 @@ try {
     }
     Click 'Return to diagnostics overview'
     Click 'Reopen docker-usage-offline.json'
-    $null = Wait-Until 'Diagnostics reopens the recorded sample' { Find-Element 'Usage reported for 2 of 3 containers' }
+    $null = Wait-Until 'Diagnostics reopens the recorded sample' { Find-Element 'Usage reported for 3 of 4 containers' }
     Click 'Return to diagnostics overview'
     Invoke-NativeMenuAction 'More diagnostic file actions' ('Compare saved diagnostics' + [char]0x2026)
     Pick-File 'Choose baseline diagnostic' $report
@@ -126,14 +130,20 @@ try {
     $null = Wait-Until 'the paired snapshots show scope, one-sided rows, and signed matched-ID changes' {
         (Find-Element 'Docker usage snapshot comparison') -and (Find-Element 'Capture scopes differ') -and
             (Find-Element "Stale sample${dot}$localStamp") -and (Find-Element "Sampled${dot}$afterLocal") -and
-            (Find-Element "2 in both${dot}1 Before only${dot}1 After only") -and
+            (Find-Element "3 in both${dot}1 Before only${dot}1 After only") -and
             (Find-Element 'Only in Before snapshot') -and (Find-Element 'Only in After snapshot') -and
+            (Find-Element "ID $stableId") -and
             (Find-Element $renamed) -and (Find-Element $renamedChange)
     }
     $labels = @(Get-NativeTextLabels)
     if ([Array]::IndexOf($labels, $renamed) -lt 0 -or
         [Array]::IndexOf($labels, 'memory-heavy app') -le [Array]::IndexOf($labels, $renamed)) {
         throw 'CPU change did not determine the default row order'
+    }
+    (Wait-CheckBox 'Changes only' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    $null = Wait-Until 'Changes only excludes identical readings and retains one-sided rows' {
+        !(Find-Element "ID $stableId") -and (Find-Element $renamed) -and
+            (Find-Element 'Only in Before snapshot') -and (Find-Element 'Only in After snapshot')
     }
     Select-NativeComboItem 'Sort saved Docker usage' 'Largest memory change' -Close
     $null = Wait-Until 'largest absolute memory changes can be sorted independently' {
@@ -145,6 +155,33 @@ try {
     $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('cpu-heavy app bbbbb')
     $null = Wait-Until 'the comparison still finds a container by its earlier name and full ID' {
         (Find-Element $renamed) -and !(Find-Element 'memory-heavy app')
+    }
+    $comparisonFile = Join-Path $State 'docker-usage-selected-comparison.md'
+    Click ('Export comparison as Markdown' + [char]0x2026)
+    $save = Wait-OwnedDialog 'Export Docker usage comparison as Markdown'
+    $null = Wait-Until 'enter a name for the Docker comparison export' {
+        [FixtureDialog]::SetCommonDialogFilename($save, $comparisonFile) -or
+            [FixtureDialog]::SetFilename($save, $comparisonFile, 'docker-usage-comparison.md')
+    }
+    $null = Wait-Until 'confirm the Docker comparison export' { [FixtureDialog]::ClickButton($save, 1) }
+    $null = Wait-Until 'the Docker comparison Markdown is saved' { [IO.File]::Exists($comparisonFile) }
+    $markdown = [IO.File]::ReadAllText($comparisonFile)
+    $cpuDelta = "$([char]0x2212)206.25 pp"
+    foreach ($expected in @(
+        'ops@docker.example:2222', 'docker-usage-offline.json', 'docker-usage-after.json',
+        "**Stale sample** $localStamp", "**Sampled** $afterLocal", 'Capture scopes differ',
+        'edge / worker', 'cpu-heavy app bbbbb', 'Largest memory change', '1 of 5',
+        'Changes only', $renamed, ('b' * 64),
+        '`` app `[tag](notes)`\nunexpected line ``',
+        "| CPU usage | 218.75% | 12.50% | $cpuDelta |",
+        '| Memory used | 67108864 B | 134217728 B | +67108864 B |',
+        '| Memory limit usage | 25.00% | Unavailable | Unavailable |'
+    )) {
+        if (!$markdown.Contains($expected)) { throw "Missing from the export: $expected" }
+    }
+    if ($markdown.Contains($stableId) -or $markdown.Contains('memory-heavy app') -or
+        $markdown.Contains($workerId)) {
+        throw 'The export included containers outside the selected comparison view'
     }
     Click 'Return to diagnostics overview'
     $pair = "Docker usage snapshots${dot}docker-usage-offline.json $([char]0x2192) docker-usage-after.json"

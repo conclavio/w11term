@@ -2,12 +2,24 @@ use super::*;
 use w11term::diagnostic_text::signed_delta;
 use w11term::ssh::health::saved::docker_usage::Change;
 
+mod markdown;
+pub(super) use markdown::write_markdown;
+
+const EXPORT: &str = "Export comparison as Markdown…";
+const CHANGES_ONLY: &str = "Changes only";
+
+#[derive(Clone, Copy)]
+pub(super) struct Selection<'a> {
+    pub query: &'a str,
+    pub sort: Sort,
+    pub changes_only: bool,
+}
+
 pub(super) fn view(
     visit: &Arc<()>,
     before: &Snapshot,
     after: &Snapshot,
-    query: &str,
-    sort: Sort,
+    selection: Selection<'_>,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     let mut changes = match before.report.compare(&after.report) {
@@ -48,10 +60,53 @@ pub(super) fn view(
             caption("Capture scopes differ"),
         ));
     }
-    fields.extend(controls(visit, query, sort, true, ctx));
+    fields.extend(controls(visit, selection.query, selection.sort, true, ctx));
+    let toggle = visit.clone();
+    let export = visit.clone();
+    fields.push(KeyedView::new(
+        "comparison-actions",
+        StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(8.0)
+            .children((
+                CheckBox::new()
+                    .automation_name(CHANGES_ONLY)
+                    .is_checked(selection.changes_only)
+                    .on_is_checked_changed(ctx.callback(move |enabled| {
+                        message(Action::ChangesOnly(toggle.clone(), enabled))
+                    }))
+                    .content(CHANGES_ONLY),
+                Button::new()
+                    .automation_name(EXPORT)
+                    .on_click(
+                        ctx.callback(move |_| message(Action::ExportMarkdown(export.clone()))),
+                    )
+                    .content(EXPORT),
+            )),
+    ));
+    select_changes(&mut changes, selection);
+    if changes.is_empty() {
+        let empty = if selection.changes_only {
+            "No matching changes"
+        } else {
+            "No matching containers"
+        };
+        fields.push(KeyedView::new("empty", caption(empty)));
+    }
+    fields.extend(changes.iter().map(change_row));
+    StackPanel::new().spacing(8.0).keyed_children(fields)
+}
 
-    let terms: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
+fn select_changes(changes: &mut Vec<Change<'_>>, selection: Selection<'_>) {
+    let terms: Vec<_> = selection
+        .query
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .collect();
     changes.retain(|change| {
+        if selection.changes_only && !change.has_changes() {
+            return false;
+        }
         let row = change.row();
         let name = row.name.to_lowercase();
         let former = change.before().map(|before| before.name.to_lowercase());
@@ -61,31 +116,25 @@ pub(super) fn view(
                 || former.as_ref().is_some_and(|name| name.contains(term))
         })
     });
-    let magnitude = |change: &Change<'_>| change.delta(sort).map(i128::unsigned_abs);
+    let magnitude = |change: &Change<'_>| change.delta(selection.sort).map(i128::unsigned_abs);
     changes.sort_unstable_by(|left, right| {
         magnitude(right)
             .cmp(&magnitude(left))
             .then_with(|| left.row().name.cmp(&right.row().name))
             .then_with(|| left.row().id.cmp(&right.row().id))
     });
-    if changes.is_empty() {
-        fields.push(KeyedView::new("empty", caption("No matching containers")));
+}
+
+pub(super) fn sort_label(sort: Sort) -> &'static str {
+    match sort {
+        Sort::Cpu => "Largest CPU change",
+        Sort::Memory => "Largest memory change",
+        Sort::MemoryLimit => "Largest memory limit change",
     }
-    fields.extend(changes.iter().map(change_row));
-    StackPanel::new().spacing(8.0).keyed_children(fields)
 }
 
 fn snapshot(label: &str, snapshot: &Snapshot) -> View {
     let scope = &snapshot.report.scope;
-    let source = scope.compose_project.as_deref().map_or_else(
-        || "Docker container list".into(),
-        |project| {
-            scope.compose_service.as_ref().map_or_else(
-                || format!("Compose · {project}"),
-                |service| format!("Compose · {project} / {service}"),
-            )
-        },
-    );
     let filter: View = if scope.filter.is_empty() {
         View::empty()
     } else {
@@ -106,17 +155,31 @@ fn snapshot(label: &str, snapshot: &Snapshot) -> View {
             &diagnostics::safe_text(&snapshot.path.to_string_lossy()),
         ),
         caption(&format!("{sample_label} · {}", snapshot.captured())),
-        caption(&diagnostics::safe_text(&source)),
+        caption(&diagnostics::safe_text(&capture_scope(snapshot))),
         filter,
     ))
 }
 
-fn change_row(change: &Change<'_>) -> KeyedView {
+fn capture_scope(snapshot: &Snapshot) -> String {
+    let scope = &snapshot.report.scope;
+    match (&scope.compose_project, &scope.compose_service) {
+        (Some(project), Some(service)) => format!("Compose · {project} / {service}"),
+        (Some(project), None) => format!("Compose · {project}"),
+        _ => "Docker container list".into(),
+    }
+}
+
+fn change_name(change: &Change<'_>) -> String {
     let row = change.row();
-    let name = match change.before() {
+    match change.before() {
         Some(before) if before.name != row.name => format!("{} → {}", before.name, row.name),
         _ => row.name.clone(),
-    };
+    }
+}
+
+fn change_row(change: &Change<'_>) -> KeyedView {
+    let row = change.row();
+    let name = change_name(change);
     let summary = match (change.before(), change.after()) {
         (Some(_), Some(_)) => format!(
             "CPU {} · Memory {} · Memory limit {}",

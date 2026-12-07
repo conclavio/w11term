@@ -42,18 +42,21 @@ pub struct Loaded {
 }
 
 pub enum Action {
-    Loaded(Arc<()>, Result<Option<Box<Loaded>>, String>),
+    Loaded(Arc<()>, Result<Option<Arc<Loaded>>, String>),
     Filter(Arc<()>, String),
     Sort(Arc<()>, usize),
+    ChangesOnly(Arc<()>, bool),
+    ExportMarkdown(Arc<()>),
 }
 
 pub(super) enum State {
     Loading(Arc<()>, bool),
     Ready {
         visit: Arc<()>,
-        loaded: Box<Loaded>,
+        loaded: Arc<Loaded>,
         query: String,
         sort: Sort,
+        changes_only: bool,
     },
     Failed(String, bool),
 }
@@ -83,8 +86,19 @@ impl State {
                 loaded,
                 query,
                 sort,
+                changes_only,
             } => match &loaded.after {
-                Some(after) => comparison::view(visit, &loaded.before, after, query, *sort, ctx),
+                Some(after) => comparison::view(
+                    visit,
+                    &loaded.before,
+                    after,
+                    comparison::Selection {
+                        query,
+                        sort: *sort,
+                        changes_only: *changes_only,
+                    },
+                    ctx,
+                ),
                 None => report_view(visit, &loaded.before, query, *sort, ctx),
             },
         };
@@ -248,11 +262,7 @@ fn controls(
     let filter_visit = visit.clone();
     let sort_visit = visit.clone();
     let labels = if compare {
-        [
-            "Largest CPU change",
-            "Largest memory change",
-            "Largest memory limit change",
-        ]
+        Sort::OPTIONS.map(|(sort, _)| comparison::sort_label(sort))
     } else {
         Sort::OPTIONS.map(|(_, label)| label)
     };
@@ -335,7 +345,7 @@ impl TerminalApp {
                         if let Some(after) = &after {
                             before.report.compare(&after.report)?;
                         }
-                        Ok(Some(Box::new(Loaded { before, after })))
+                        Ok(Some(Arc::new(Loaded { before, after })))
                     };
                     open().map_err(|error| format!("{error:#}"))
                 };
@@ -393,6 +403,7 @@ impl TerminalApp {
                             },
                             loaded,
                             query: String::new(),
+                            changes_only: false,
                         }))
                     }
                     Err(error) => Some(saved::ViewState::DockerUsage(State::Failed(
@@ -424,6 +435,51 @@ impl TerminalApp {
                 {
                     *sort = *selected;
                 }
+            }
+            Action::ChangesOnly(visit, enabled) => {
+                if let Some(saved::ViewState::DockerUsage(State::Ready {
+                    visit: current,
+                    loaded,
+                    changes_only,
+                    ..
+                })) = &mut self.health.saved
+                    && Arc::ptr_eq(&visit, current)
+                    && loaded.after.is_some()
+                {
+                    *changes_only = enabled;
+                }
+            }
+            Action::ExportMarkdown(visit) => {
+                let Some(saved::ViewState::DockerUsage(State::Ready {
+                    visit: current,
+                    loaded,
+                    query,
+                    sort,
+                    changes_only,
+                })) = &self.health.saved
+                else {
+                    return;
+                };
+                if !Arc::ptr_eq(&visit, current) || loaded.after.is_none() {
+                    return;
+                }
+                let (loaded, query, sort, changes_only) =
+                    (loaded.clone(), query.clone(), *sort, *changes_only);
+                self.begin_text_export(
+                    text_export::Subject::DockerUsageComparisonMarkdown,
+                    move |file| {
+                        comparison::write_markdown(
+                            file,
+                            &loaded,
+                            comparison::Selection {
+                                query: &query,
+                                sort,
+                                changes_only,
+                            },
+                        )
+                    },
+                    ctx,
+                );
             }
         }
     }
