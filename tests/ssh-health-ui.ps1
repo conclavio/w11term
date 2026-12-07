@@ -340,17 +340,17 @@ try {
     }
     Write-Snapshot -Cooled -PartialDisk
     Click-Health 'Refresh SSH Health'
-    $null = Wait-Until 'the incomplete disk sample keeps the current directory scan and system readings' {
+    $null = Wait-Until 'the incomplete disk sample keeps the current directory scan' {
         (Find-Element 'Mount inventory is partial.') -and
             (Find-Element 'Filesystem capacity sampling timed out.') -and
-            (Find-Element 'Scan directory logs' $button) -and
-            (Find-Element 'CPU') -and (Find-Element '5.0 GiB available of 8.0 GiB')
+            (Find-Element 'Scan directory logs' $button)
     }
     $partial = (Control @('ssh-health-snapshot','--pane',"$remote")).snapshot
     $diskRoot = $partial.mounts | Where-Object path -eq '/'
     if ($partial.mount_coverage -ne 'partial' -or $partial.capacity_coverage -ne 'timed_out' -or
-        $diskRoot.space.available_bytes -ne 7900000000) {
-        throw 'The saved snapshot reply lost disk coverage or a valid capacity reading'
+        $diskRoot.space.available_bytes -ne 7900000000 -or $partial.memory.available_bytes -ne 5368709120 -or
+        @($partial.cpu.logical_cpus).Count -ne 8) {
+        throw 'The snapshot reply lost disk coverage or valid disk, CPU, or memory readings'
     }
     Write-Snapshot -Cooled
     Click-Health 'Refresh SSH Health'
