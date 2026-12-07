@@ -130,7 +130,17 @@ impl Browser {
         }
     }
 
+    fn has_descriptor_rows(&self) -> bool {
+        self.result
+            .iter()
+            .chain(&self.baseline)
+            .all(|snapshot| snapshot.has_descriptor_details())
+    }
+
     fn rows<'a>(&'a self, result: &'a ProcessHandles) -> Vec<HandleRow<'a>> {
+        if !self.has_descriptor_rows() {
+            return Vec::new();
+        }
         if let Some(baseline) = &self.baseline {
             result.compare_to(&baseline.handles)
         } else {
@@ -312,9 +322,12 @@ impl Browser {
                     .content("Back to process details"),
             ));
         }
-        body.extend([
-            KeyedView::new("pid", caption(&format!("PID {}", self.identity.0))),
-            KeyedView::new(
+        body.push(KeyedView::new(
+            "pid",
+            caption(&format!("PID {}", self.identity.0)),
+        ));
+        if self.has_descriptor_rows() {
+            body.push(KeyedView::new(
                 "filter",
                 TextBox::new()
                     .automation_name("Filter open files and handles")
@@ -324,8 +337,8 @@ impl Browser {
                     .on_text_changed(
                         ctx.callback(move |text| dispatch(Action::Filter(filter.clone(), text))),
                     ),
-            ),
-        ]);
+            ));
+        }
         if self.pending.is_some() {
             body.push(KeyedView::new(
                 "loading",
@@ -348,13 +361,22 @@ impl Browser {
             return body;
         };
         let result = &snapshot.handles;
-        let rows = self.rows(result);
         body.extend(usage::rows(result, self.baseline.as_deref()));
         if self.live.is_some() {
             body.extend(self.watch.view(&self.visit, ctx));
         } else {
             body.extend(watch::saved_rows(self.baseline.as_deref(), snapshot));
         }
+        if !self.has_descriptor_rows() {
+            let label = if self.baseline.is_some() {
+                "Descriptor comparison unavailable for count-only samples"
+            } else {
+                "Descriptor details unavailable for this recording"
+            };
+            body.push(KeyedView::new("details-unavailable", caption(label)));
+            return body;
+        }
+        let rows = self.rows(result);
         body.extend(self.comparison_controls(snapshot, &rows, ctx));
         let total = rows.len();
         let matches = self.matches(rows);

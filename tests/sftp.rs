@@ -2618,6 +2618,9 @@ impl server::Handler for Peer {
             s.close(c)?;
             return Ok(());
         }
+        if process_recordings::reply(&self.root, command, c, s)? {
+            return Ok(());
+        }
         #[cfg(feature = "ui-smoke")]
         if command.starts_with(b"/bin/sh -c '# w11term-health-process-io-v1")
             && command.ends_with(b" w11term-health-process-io 42 7 watch")
@@ -5196,6 +5199,8 @@ mod local_forward;
 #[cfg(feature = "ui-smoke")]
 #[path = "sftp/native_gui.rs"]
 mod native_gui;
+#[path = "sftp/process_recordings.rs"]
+mod process_recordings;
 #[path = "sftp/properties.rs"]
 mod properties;
 #[path = "sftp/remote_copy.rs"]

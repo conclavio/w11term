@@ -1255,6 +1255,14 @@ impl Registry {
             .await?;
         let generation = target.connection_generation();
         let mut receipt = json!({"pane": pane, "connection_generation": generation});
+        if let Some(end) = report
+            .current
+            .descriptor_history
+            .as_ref()
+            .and_then(|history| history.termination)
+        {
+            receipt["termination"] = json!(end);
+        }
         if let Some(path) = output_file {
             let path = tokio::task::spawn_blocking(move || -> Result<_> {
                 crate::transcript::save_with(&path, false, |file| {
@@ -1292,6 +1300,9 @@ impl Registry {
             "pane": pane,
             "connection_generation": target.connection_generation(),
         });
+        if let Some(end) = report.termination {
+            receipt["termination"] = json!(end);
+        }
         if let Some(path) = output_file {
             let path = tokio::task::spawn_blocking(move || -> Result<_> {
                 crate::transcript::save_with(&path, false, |file| report.write(file))?;
@@ -1342,13 +1353,18 @@ impl Registry {
         let history = target
             .record_process_memory_history(pid, started, seconds)
             .await?;
-        process_memory_receipt(
+        let termination = history.termination();
+        let mut receipt = process_memory_receipt(
             pane,
             target.connection_generation(),
             output_file,
             move |output| history.write(output),
         )
-        .await
+        .await?;
+        if let Some(end) = termination {
+            receipt["termination"] = json!(end);
+        }
+        Ok(receipt)
     }
 
     async fn ssh_health_target(

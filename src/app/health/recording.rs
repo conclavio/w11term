@@ -280,8 +280,8 @@ impl State {
                 result: Ok(report),
             } => {
                 let labels = subject.labels();
-                let (endpoint, summary) = match report {
-                    Completed::Health(report) => (report.endpoint(), report.sample_summary()),
+                let (endpoint, mut summary, termination) = match report {
+                    Completed::Health(report) => (report.endpoint(), report.sample_summary(), None),
                     Completed::Storage(report) => {
                         let (host, user, port) = report.endpoint();
                         let pid = report.identity().0;
@@ -291,6 +291,7 @@ impl State {
                         (
                             format!("{endpoint} · PID {pid}"),
                             format!("Measured intervals · Read {read} · Write {write}"),
+                            report.termination,
                         )
                     }
                     Completed::Memory(history) => {
@@ -304,7 +305,11 @@ impl State {
                         if let Some(peak) = history.summary().resident.peak_bytes() {
                             summary.push_str(&format!(" · Peak RSS {}", bytes(peak)));
                         }
-                        (format!("{endpoint} · PID {pid}"), summary)
+                        (
+                            format!("{endpoint} · PID {pid}"),
+                            summary,
+                            history.termination(),
+                        )
                     }
                     Completed::Docker(recording) => {
                         let endpoint = recording.endpoint();
@@ -319,9 +324,13 @@ impl State {
                                 recording.captured_samples(),
                                 recording.scheduled_samples()
                             ),
+                            None,
                         )
                     }
                 };
+                if let Some(end) = termination {
+                    summary.push_str(&format!(" · {}", end.label()));
+                }
                 row(
                     StackPanel::new().spacing(3.0).children((
                         TextBlock::new()

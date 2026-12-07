@@ -47,6 +47,7 @@ mod process_details;
 pub mod process_handles;
 pub mod process_io;
 pub mod process_memory;
+mod process_recording;
 pub mod process_threads;
 mod processes;
 mod record;
@@ -56,6 +57,7 @@ mod services;
 pub use pressure::{PressureStalls, ResourceStalls};
 pub use process_details::{ProcessDetails, ServiceMainProcess};
 pub use process_handles::{HandleChange, HandleRow, ProcessHandle, ProcessHandles, SocketDetails};
+pub use process_recording::{ProcessRecordingEnd, ProcessRecordingEndReason};
 pub use processes::{Process, ProcessSample, ProcessScope, Processes, StorageRates};
 pub use record::{
     HISTORY_INTERVAL, HISTORY_SLOTS, RECORD_MAX_SECONDS, Recording, validate_record_duration,

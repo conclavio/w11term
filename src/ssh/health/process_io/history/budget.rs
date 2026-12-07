@@ -1,7 +1,7 @@
 use super::{
     Coverage, Endpoint, HISTORY_INTERVAL, HISTORY_SLOTS, Process, Report, Status, StorageDirection,
 };
-use crate::ssh::health::saved::Outcome;
+use crate::ssh::health::{ProcessRecordingEnd, saved::Outcome};
 use anyhow::{Result, ensure};
 use chrono::{DateTime, FixedOffset, Local, SecondsFormat};
 use serde::Serialize;
@@ -73,6 +73,8 @@ struct Source {
     status: Status,
     #[serde(skip_serializing_if = "Option::is_none")]
     recording_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    termination: Option<ProcessRecordingEnd>,
 }
 
 impl Source {
@@ -83,6 +85,7 @@ impl Source {
             saved_at: local_stamp(report.saved_at()?),
             status: report.status,
             recording_seconds: report.recording_seconds,
+            termination: report.termination,
         })
     }
 }

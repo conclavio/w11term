@@ -8,9 +8,12 @@ sample_io() {
             sub(/:$/, "", $1)
             printf "%s\t%s\n", $1, $2
         }
-    ' "$process/io" 2>/dev/null) || fail 'Process I/O counters are unavailable to this SSH account.'
-    [ -n "$counters" ] || fail 'Linux did not report process I/O counters.'
+    ' "$process/io" 2>/dev/null) || {
+        check_process
+        fail 'Process I/O counters are unavailable to this SSH account.'
+    }
     check_process
+    [ -n "$counters" ] || fail 'Linux did not report process I/O counters.'
     printf 'sample\t%s\t%s\n%s\nsample-end\n' "$1" "$uptime" "$counters"
 }
 

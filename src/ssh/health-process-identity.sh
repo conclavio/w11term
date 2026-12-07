@@ -5,18 +5,25 @@ started=$2
 process=/proc/$pid
 
 fail() { printf '%s\n' "$1" >&2; exit 1; }
+identity_lost() { printf '%s\n' "$2" >&2; exit "$1"; }
 
 read_process_stat() {
-    entry=$(cat "$process/stat" 2>/dev/null) ||
-        fail 'The selected process is no longer visible.'
+    if ! entry=$(cat "$process/stat" 2>/dev/null); then
+        if [ -x /proc ] && [ -r /proc/self/stat ] && [ ! -e "$process/stat" ] &&
+            { [ ! -d "$process" ] || [ -x "$process" ]; }; then
+            identity_lost 81 'The selected process is no longer visible.'
+        fi
+        fail 'The selected process identity is unavailable.'
+    fi
     set -- ${entry##*) }
     [ "$#" -ge 20 ] || fail 'The selected process identity is unavailable.'
     parent_pid=$2
     process_start=${20}
+    case "$process_start" in ''|*[!0-9]*) fail 'The selected process identity is unavailable.' ;; esac
 }
 
 check_process() {
     read_process_stat
     [ "$process_start" = "$started" ] ||
-        fail 'This PID now belongs to a different process. Select a current process in SSH Health.'
+        identity_lost 82 'This PID now belongs to a different process. Select a current process in SSH Health.'
 }

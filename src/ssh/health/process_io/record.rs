@@ -2,7 +2,9 @@ use super::{
     StorageSample, Target,
     history::{Observation, Report, Status},
 };
-use crate::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS, validate_record_duration};
+use crate::ssh::health::{
+    HISTORY_INTERVAL, HISTORY_SLOTS, ProcessRecordingEnd, validate_record_duration,
+};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::Local;
 use std::num::NonZeroU32;
@@ -41,6 +43,8 @@ impl Target {
         let slots = (seconds / HISTORY_INTERVAL.as_secs()) as usize + 1;
         let start = Instant::now();
         let mut previous: Option<StorageSample> = None;
+        let mut termination = None;
+        let mut measured = false;
         for (index, bucket) in buckets[HISTORY_SLOTS - slots..].iter_mut().enumerate() {
             let scheduled = start + HISTORY_INTERVAL * index as u32;
             tokio::select! {
@@ -52,15 +56,26 @@ impl Target {
                 previous = None;
                 continue;
             }
-            let sample = self
-                .process_storage_sample(pid, started)
-                .await
-                .with_context(|| format!("Collecting process storage sample {}", index + 1))?;
+            let sample = match self.process_storage_sample(pid, started).await {
+                Ok(sample) => sample,
+                Err(error) => {
+                    if let Some(end) = ProcessRecordingEnd::from_error(&error, index as u32)
+                        && measured
+                    {
+                        termination = Some(end);
+                        break;
+                    }
+                    return Err(error).with_context(|| {
+                        format!("Collecting process storage sample {}", index + 1)
+                    });
+                }
+            };
             *bucket = previous
                 .as_ref()
                 .and_then(|before| sample.rates_since(before))
                 .filter(|rates| rates.read.is_some() || rates.write.is_some())
                 .map(|rates| Observation::new(Local::now().fixed_offset(), rates));
+            measured |= bucket.is_some();
             previous = Some(sample);
         }
         ensure!(
@@ -68,9 +83,14 @@ impl Target {
             "The selected SSH connection closed or changed"
         );
         ensure!(
-            buckets.iter().any(Option::is_some),
+            measured,
             "No comparable process storage I/O rates were recorded"
         );
+        if let Some(end) = termination {
+            // Keep the last chart bucket at the actual end of the recording.
+            let elapsed_slots = end.sample_index as usize + 1;
+            buckets.rotate_right(slots - elapsed_slots);
+        }
         let (host, user, port, _) = self.link.verified_endpoint();
         let mut report = Report::new(
             (host, user, port),
@@ -80,6 +100,7 @@ impl Target {
             buckets,
         );
         report.recording_seconds = Some(seconds);
+        report.termination = termination;
         Ok(report)
     }
 }

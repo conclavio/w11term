@@ -181,15 +181,20 @@ pub(super) fn saved_rows(baseline: Option<&Snapshot>, current: &Snapshot) -> Vec
 fn saved_view(history: &DescriptorHistory, title: &str, scale: u64) -> Option<View> {
     let latest = history.latest()?;
     let time = latest.sample_time().ok()?.with_timezone(&Local);
-    Some(StackPanel::new().spacing(3.0).children((
-        caption(&format!("{title} · 5-second samples")),
-        caption(&format!(
-            "Latest watched count · {} · {}",
-            usage::count(latest.usage),
-            time.format("%Y-%m-%d %H:%M:%S %:z")
+    Some(
+        StackPanel::new().spacing(3.0).children((
+            caption(&format!("{title} · 5-second samples")),
+            caption(&format!(
+                "Latest watched count · {} · {}",
+                usage::count(latest.usage),
+                time.format("%Y-%m-%d %H:%M:%S %:z")
+            )),
+            history
+                .termination
+                .map_or_else(View::empty, |end| caption(&end.label()).into()),
+            plot(history, title, scale).unwrap_or_else(View::empty),
         )),
-        plot(history, title, scale).unwrap_or_else(View::empty),
-    )))
+    )
 }
 
 impl TerminalApp {

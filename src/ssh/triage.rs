@@ -515,16 +515,37 @@ pub(super) async fn read_diagnostic_streams(
             break;
         }
     }
-    ensure!(
-        result == Some(0),
-        "Remote {operation} failed ({result:?}): {}",
-        crate::events::display_field(&String::from_utf8_lossy(&stderr))
-    );
+    if result != Some(0) {
+        bail!(RemoteDiagnosticExit {
+            operation: operation.into(),
+            status: result,
+            diagnostic: crate::events::display_field(&String::from_utf8_lossy(&stderr)),
+        });
+    }
     if let Some(logs) = logs {
         logs.finish(stdout).await?;
     }
     Ok(stderr)
 }
+
+#[derive(Debug)]
+pub(super) struct RemoteDiagnosticExit {
+    operation: String,
+    pub(super) status: Option<u32>,
+    diagnostic: String,
+}
+
+impl std::fmt::Display for RemoteDiagnosticExit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "Remote {} failed ({:?}): {}",
+            self.operation, self.status, self.diagnostic
+        )
+    }
+}
+
+impl std::error::Error for RemoteDiagnosticExit {}
 
 struct ArtifactMessages {
     operation: &'static str,
@@ -756,6 +777,38 @@ fn parse(bytes: &[u8]) -> Result<Collection> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_recording_termination_uses_the_remote_status_through_context() {
+        use crate::ssh::health::{ProcessRecordingEnd, ProcessRecordingEndReason::*};
+
+        for (status, expected) in [
+            (Some(81), Some(NoLongerVisible)),
+            (Some(82), Some(PidReused)),
+            (Some(1), None),
+            (None, None),
+        ] {
+            let exit = RemoteDiagnosticExit {
+                operation: "SSH process memory".into(),
+                status,
+                diagnostic: "The selected process is no longer visible.".into(),
+            };
+            assert_eq!(
+                exit.to_string(),
+                format!(
+                    "Remote SSH process memory failed ({status:?}): The selected process is no longer visible."
+                )
+            );
+            let error = anyhow::Error::new(exit).context("Collecting process memory sample 3");
+            assert_eq!(
+                ProcessRecordingEnd::from_error(&error, 2),
+                expected.map(|reason| ProcessRecordingEnd {
+                    sample_index: 2,
+                    reason
+                })
+            );
+        }
+    }
 
     #[tokio::test]
     async fn triage_progress_frames_are_bounded_and_separate_from_the_report() {

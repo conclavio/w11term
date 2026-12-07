@@ -1,0 +1,242 @@
+use super::*;
+use anyhow::{Context, Result};
+use w11term::ssh::health::{HISTORY_SLOTS, process_handles, process_io, process_memory};
+
+const MEMORY: &str = "w11term-health-process-memory-v1\nVmRSS\t4096\nRssAnon\t2048\nend\n";
+const STORAGE_BEFORE: &str = concat!(
+    "w11term-health-process-io-v1\nsample\twatch\t100\n",
+    "read_bytes\t4096\nwrite_bytes\t8192\nsample-end\nend\n",
+);
+const STORAGE_AFTER: &str = concat!(
+    "w11term-health-process-io-v1\nsample\twatch\t105\n",
+    "read_bytes\t9216\nwrite_bytes\t18432\nsample-end\nend\n",
+);
+const BOOT: &str = "90a364b8-a5d7-405f-8d04-920a94650d99";
+const DESCRIPTOR_COUNT: &str = concat!(
+    "w11term-health-process-handles-v5\x0090a364b8-a5d7-405f-8d04-920a94650d99\x003\x00complete\x00",
+    "64\x00unlimited\x00end\x00limited\x00none\x00\x00end\x00complete\x00",
+);
+const GONE: &str = "no-longer-visible";
+const REUSED: &str = "pid-reused";
+const GENERIC: &str = "generic-error";
+const GONE_MESSAGE: &[u8] = b"The selected process is no longer visible.\n";
+const REUSED_MESSAGE: &[u8] =
+    b"This PID now belongs to a different process. Select a current process in SSH Health.\n";
+
+pub(super) fn reply(
+    root: &Path,
+    command: &[u8],
+    channel: ChannelId,
+    session: &mut server::Session,
+) -> Result<bool> {
+    let plan = root.join("process-recording");
+    if !plan.is_dir() {
+        return Ok(false);
+    }
+    let probe = if command.starts_with(b"/bin/sh -c '# w11term-health-process-memory-v1")
+        && command.ends_with(b" w11term-health-process-memory 42 7")
+    {
+        "memory"
+    } else if command.starts_with(b"/bin/sh -c '# w11term-health-process-io-v1")
+        && command.ends_with(b" w11term-health-process-io 42 7 watch")
+    {
+        "storage"
+    } else if command.starts_with(b"/bin/sh -c '# w11term-health-process-handles-v5") {
+        if command.ends_with(b" w11term-health-process-handles 42 7 0 65536") {
+            "descriptor-count"
+        } else if command.ends_with(b" w11term-health-process-handles 42 7 256 65536") {
+            "descriptor-details"
+        } else {
+            return Ok(false);
+        }
+    } else {
+        return Ok(false);
+    };
+    let trace = plan.join("trace");
+    let index = fs::read_to_string(&trace)?.lines().count();
+    let response = fs::read(plan.join(format!("{index}-{probe}")))
+        .with_context(|| format!("Unexpected fixture probe {probe} at {index}"))?;
+    writeln!(fs::OpenOptions::new().append(true).open(trace)?, "{probe}")?;
+    session.channel_success(channel)?;
+    let failure = match response.as_slice() {
+        mode if mode == GONE.as_bytes() => Some((81, GONE_MESSAGE)),
+        mode if mode == REUSED.as_bytes() => Some((82, REUSED_MESSAGE)),
+        // A matching diagnostic string alone must not make an exit status 1 recoverable.
+        mode if mode == GENERIC.as_bytes() => Some((1, GONE_MESSAGE)),
+        _ => None,
+    };
+    if let Some((status, message)) = failure {
+        session.extended_data(channel, 1, message)?;
+        session.exit_status_request(channel, status)?;
+    } else {
+        session.data(channel, response)?;
+        session.exit_status_request(channel, 0)?;
+    }
+    session.eof(channel)?;
+    session.close(channel)?;
+    Ok(true)
+}
+
+async fn record(
+    verb: &str,
+    seconds: u64,
+    probes: &[(&str, &str)],
+) -> (Result<Value>, tempfile::TempDir) {
+    let (pane, _, remote, _, server) = fixture(false).await;
+    let plan = remote.path().join("process-recording");
+    fs::create_dir(&plan).unwrap();
+    fs::write(plan.join("trace"), []).unwrap();
+    for (index, (probe, response)) in probes.iter().enumerate() {
+        fs::write(plan.join(format!("{index}-{probe}")), response).unwrap();
+    }
+
+    let output = tempfile::tempdir().unwrap();
+    let path = output.path().join("history.json");
+    let generation = pane.health_connection_generation().unwrap();
+    let request: Request = serde_json::from_value(json!({
+        "verb": verb,
+        "pane": 1,
+        "process_pid": 42,
+        "process_start_ticks": 7,
+        "connection_generation": generation,
+        "seconds": seconds,
+        "output_file": path,
+    }))
+    .unwrap();
+    let result = tokio::time::timeout(
+        Duration::from_secs(seconds + 10),
+        registry(&pane).execute(request, Arc::new(|_, _, _| anyhow::bail!("unused"))),
+    )
+    .await
+    .expect("loopback recording should finish");
+    let trace = fs::read_to_string(plan.join("trace")).unwrap();
+    assert_eq!(
+        trace.lines().collect::<Vec<_>>(),
+        probes.iter().map(|(probe, _)| *probe).collect::<Vec<_>>()
+    );
+    if let Ok(receipt) = &result {
+        assert_eq!(receipt["pane"], 1);
+        assert_eq!(receipt["connection_generation"], generation);
+        assert_eq!(receipt["report_path"], json!(path));
+    }
+    drop(pane);
+    server.abort();
+    (result, output)
+}
+
+fn read_history(result: Result<Value>, output: &tempfile::TempDir) -> (PathBuf, Value) {
+    let path = output.path().join("history.json");
+    result.unwrap();
+    let report = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    (path, report)
+}
+
+#[tokio::test]
+async fn memory_retains_a_baseline_after_the_process_is_no_longer_visible() {
+    let (result, output) = record(
+        "ssh-process-memory-record",
+        5,
+        &[("memory", MEMORY), ("memory", GONE)],
+    )
+    .await;
+    let (path, report) = read_history(result, &output);
+    assert_eq!(
+        report["termination"],
+        json!({"sample_index": 1, "reason": "no_longer_visible"})
+    );
+    assert_eq!(report["recording_seconds"], 5);
+    let reading = &report["buckets"][0];
+    assert_eq!(
+        reading["process"],
+        json!({"pid": 42, "start_time_ticks": 7})
+    );
+    assert_eq!(reading["reading"], MEMORY);
+    let saved = process_memory::history::History::open(&path).unwrap();
+    assert_eq!(saved.buckets().len(), 2);
+    assert!(saved.buckets()[1].is_none());
+}
+
+#[tokio::test]
+async fn storage_retains_the_measured_interval_when_the_pid_is_reused() {
+    let (result, output) = record(
+        "ssh-process-storage-record",
+        10,
+        &[
+            ("storage", STORAGE_BEFORE),
+            ("storage", STORAGE_AFTER),
+            ("storage", REUSED),
+        ],
+    )
+    .await;
+    let (path, report) = read_history(result, &output);
+    assert_eq!(
+        report["termination"],
+        json!({"sample_index": 2, "reason": "pid_reused"})
+    );
+    assert_eq!(report["process"], json!({"pid": 42, "start_time_ticks": 7}));
+    assert_eq!(report["status"], "stopped");
+    assert_eq!(report["recording_seconds"], 10);
+    let saved = process_io::history::Report::open(&path).unwrap();
+    let observations: Vec<_> = saved.buckets.iter().flatten().collect();
+    assert_eq!(observations.len(), 1);
+    let sample = observations[0];
+    assert_eq!(sample.interval_seconds, 5.0);
+    assert_eq!(sample.read_bytes_per_second, Some(1024));
+    assert_eq!(sample.write_bytes_per_second, Some(2048));
+}
+
+#[tokio::test]
+async fn descriptors_retain_a_count_only_snapshot_when_final_details_lose_identity() {
+    let (result, output) = record(
+        "ssh-descriptor-record",
+        5,
+        &[
+            ("descriptor-count", DESCRIPTOR_COUNT),
+            ("descriptor-details", REUSED),
+        ],
+    )
+    .await;
+    let (path, report) = read_history(result, &output);
+    assert_eq!(report["process"], json!({"pid": 42, "start_time_ticks": 7}));
+    let current = &report["current"];
+    let history = &current["descriptor_history"];
+    assert_eq!(
+        history["termination"],
+        json!({"sample_index": 1, "reason": "pid_reused"})
+    );
+    assert_eq!(current["boot_id"], BOOT);
+    assert_eq!(history["boot_id"], BOOT);
+    assert_eq!(current["handles"], json!([]));
+    assert_eq!(current["descriptor_limit_reached"], true);
+    assert_eq!(current["descriptor_usage"]["count"], 3);
+    assert_eq!(
+        history["buckets"][HISTORY_SLOTS - 1]["sampled_at"],
+        current["sampled_at"]
+    );
+    let saved = process_handles::saved::Report::open(&path).unwrap();
+    let history = saved.current.descriptor_history.unwrap();
+    assert_eq!(
+        history
+            .complete_counts()
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>(),
+        [3]
+    );
+}
+
+#[tokio::test]
+async fn a_generic_error_after_a_memory_baseline_does_not_publish_evidence() {
+    let (result, output) = record(
+        "ssh-process-memory-record",
+        5,
+        &[("memory", MEMORY), ("memory", GENERIC)],
+    )
+    .await;
+    let error = result.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("no longer visible"),
+        "{error:#}"
+    );
+    assert!(!output.path().join("history.json").exists());
+}
