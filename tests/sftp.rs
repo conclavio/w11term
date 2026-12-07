@@ -4622,6 +4622,13 @@ impl russh_sftp::server::Handler for Files {
             posix.renamed(&from, &to);
         }
         self.hold_response("hold-rename-reply").await;
+        if from
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| name.starts_with(".w11term-stage-"))
+        {
+            self.hold_response("hold-tool-release-rename-reply").await;
+        }
         if self.root.join("disconnect-after-rename").exists() {
             let _ = self
                 .ssh

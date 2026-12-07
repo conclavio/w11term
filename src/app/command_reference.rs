@@ -189,16 +189,16 @@ fn fuzzy_results(library: &catalog::Catalog, text: &str, preferred: Platform) ->
 impl Panel {
     pub(super) fn close(&mut self) {
         self.cancel_control_lookup();
-        self.open = false;
-        self.draft = None;
+        let was_open = std::mem::take(&mut self.open);
+        if was_open && let Some(editor) = &mut self.private_page {
+            editor.suspend_input();
+        }
         self.command_lookup = None;
-        self.related_history.clear();
-        self.search_help = false;
-        self.private_page = None;
-        self.tool_install = None;
-        self.tool_removal = None;
-        self.dotfiles = None;
-        self.saved_pages.close();
+        if !self.has_work() {
+            self.related_history.clear();
+            self.search_help = false;
+            self.saved_pages.close();
+        }
         if let Some(lookup) = self.tools.take() {
             lookup.cancel.cancel();
         }
@@ -209,6 +209,17 @@ impl Panel {
             || self.tool_install.is_some()
             || self.tool_removal.is_some()
             || self.dotfiles.is_some()
+    }
+
+    pub(super) fn has_work(&self) -> bool {
+        self.subpanel_open() || self.draft.is_some()
+    }
+
+    fn displayed_page<'a>(&'a self, results: &'a [Key]) -> Option<&'a Key> {
+        self.draft
+            .as_ref()
+            .map(|draft| &draft.page)
+            .or_else(|| results.get(self.selected).or_else(|| results.first()))
     }
 
     fn set_query(&mut self, text: String) -> bool {
@@ -369,11 +380,8 @@ impl Panel {
         }
         let preferred = self.platform.unwrap_or(auto);
         let results = self.results(preferred);
-        let selected = results.get(self.selected).or_else(|| results.first());
-        let draft = self
-            .draft
-            .as_ref()
-            .filter(|draft| selected == Some(&draft.page));
+        let selected = self.displayed_page(&results);
+        let draft = self.draft.as_ref();
         let target = if draft.is_some() {
             self.draft_field.clone()
         } else {
@@ -592,25 +600,27 @@ impl Panel {
                 ));
             }
         }
+        if let Some((page, _)) = page
+            && let Some(link) = &page.link
+        {
+            let url = link.clone();
+            pieces.push(KeyedView::new(
+                "link",
+                HyperlinkButton::new()
+                    .automation_name(format!("Documentation for {}", page.title))
+                    .on_click(
+                        ctx.callback(move |_| Message::CommandReference(Action::Link(url.clone()))),
+                    )
+                    .content(link.as_str()),
+            ));
+        }
+        if let Some(draft) = draft {
+            pieces.push(KeyedView::new(
+                "draft",
+                draft.view(origin, &self.draft_field, &self.draft_option, ctx),
+            ));
+        }
         if let (Some((page, _)), Some(key)) = (page, selected) {
-            if let Some(link) = &page.link {
-                let url = link.clone();
-                pieces.push(KeyedView::new(
-                    "link",
-                    HyperlinkButton::new()
-                        .automation_name(format!("Documentation for {}", page.title))
-                        .on_click(ctx.callback(move |_| {
-                            Message::CommandReference(Action::Link(url.clone()))
-                        }))
-                        .content(link.as_str()),
-                ));
-            }
-            if let Some(draft) = draft {
-                pieces.push(KeyedView::new(
-                    "draft",
-                    draft.view(origin, &self.draft_field, &self.draft_option, ctx),
-                ));
-            }
             for (index, example) in page.examples.iter().enumerate() {
                 let copy = example.command.clone();
                 let edit = key.clone();
@@ -732,7 +742,7 @@ impl Panel {
                                             Message::CommandReference(Action::Platform(index))
                                         })),
                                     Button::new()
-                                        .is_enabled(!self.loading)
+                                        .is_enabled(!self.loading && self.draft.is_none())
                                         .on_click(ctx.callback(|_| {
                                             Message::CommandReference(Action::Refresh)
                                         }))
@@ -829,7 +839,7 @@ impl TerminalApp {
         };
         let platform = pane_platform(Some(&tab.source));
         command_line::Lookup::new(text, platform, platform)
-            .filter(|_| !self.command_reference.subpanel_open())
+            .filter(|_| !self.command_reference.has_work())
     }
 
     pub(super) fn open_recorded_reference(
@@ -837,7 +847,7 @@ impl TerminalApp {
         lookup: command_line::Lookup,
         ctx: &ComponentContext<Self>,
     ) {
-        if self.command_reference.subpanel_open() {
+        if self.command_reference.has_work() {
             return;
         }
         self.set_diagnostics_drawer(None);
@@ -874,7 +884,7 @@ impl TerminalApp {
         }
         let platform = platform.unwrap_or_else(|| self.reference_platform());
         let panel = &mut self.command_reference;
-        if panel.subpanel_open() || panel.draft.is_some() {
+        if panel.has_work() {
             let _ = reply.send(Err(
                 "Close the Command reference editor before opening a manual".into(),
             ));
@@ -911,7 +921,7 @@ impl TerminalApp {
             let auto = self.reference_platform();
             let panel = &self.command_reference;
             anyhow::ensure!(
-                !panel.subpanel_open() && panel.draft.is_none(),
+                !panel.has_work(),
                 "Close the Command reference editor before opening a manual"
             );
             let key = panel
@@ -1031,7 +1041,7 @@ impl TerminalApp {
 
     fn start_reference_load(&mut self, refresh: bool, ctx: &ComponentContext<Self>) {
         let panel = &mut self.command_reference;
-        if panel.loading || panel.subpanel_open() {
+        if panel.loading || panel.has_work() {
             return;
         }
         panel.loading = true;
@@ -1109,6 +1119,9 @@ impl TerminalApp {
         action: Action,
         ctx: &ComponentContext<Self>,
     ) {
+        if matches!(action, Action::Selection(_)) && self.command_reference.has_work() {
+            return;
+        }
         let origin = self.reference_origin();
         let auto = self.reference_platform();
         let tool_pane = self.reference_tool_target().map(|(target, _)| target);
@@ -1125,15 +1138,14 @@ impl TerminalApp {
         let panel = &mut self.command_reference;
         match action {
             Action::Open | Action::Selection(_) => {
-                if panel.subpanel_open() {
-                    return;
-                }
                 panel.cancel_control_lookup();
                 let was_open = panel.open;
                 panel.open = true;
-                panel.draft = None;
-                panel.command_lookup = None;
                 panel.request_focus();
+                if panel.has_work() {
+                    return;
+                }
+                panel.command_lookup = None;
                 if let Some(text) = selected {
                     panel.related_history.clear();
                     panel.fuzzy_search = false;
@@ -1153,7 +1165,7 @@ impl TerminalApp {
             }
             Action::Close => panel.close(),
             Action::Query(text) => {
-                if panel.set_query(text) {
+                if panel.open && !panel.subpanel_open() && panel.set_query(text) {
                     panel.cancel_control_lookup();
                     panel.related_history.clear();
                 }
@@ -1173,7 +1185,7 @@ impl TerminalApp {
                     panel.search_help = !panel.search_help;
                 }
             }
-            Action::Platform(Some(index)) => {
+            Action::Platform(Some(index)) if panel.open && !panel.subpanel_open() => {
                 let platform = PLATFORMS.get(index.wrapping_sub(1)).copied();
                 if panel.platform != platform {
                     panel.cancel_control_lookup();
@@ -1187,9 +1199,9 @@ impl TerminalApp {
                     }
                 }
             }
-            Action::Platform(None) => {}
+            Action::Platform(_) => {}
             Action::Select(index) => {
-                if panel.selected != index {
+                if panel.open && !panel.subpanel_open() && panel.selected != index {
                     panel.selected = index;
                     panel.draft = None;
                 }
@@ -1201,7 +1213,8 @@ impl TerminalApp {
                     .map(|err| format!("Copying the command example: {err:#}"));
             }
             Action::Link(link) => Self::open_link(&link),
-            Action::Refresh => self.start_reference_load(true, ctx),
+            Action::Refresh if panel.open => self.start_reference_load(true, ctx),
+            Action::Refresh => (),
             Action::Private(action) => panel.author_private_page(action, auto, owner, ctx),
             Action::SavedPage(action) => panel.saved_page_action(action, auto, ctx),
             Action::Related(action) => panel.related_action(action, auto),
@@ -1238,8 +1251,9 @@ impl TerminalApp {
                     Ok(library) => {
                         panel.library = Some(library);
                         panel.cached.replace(None);
-                        panel.selected = 0;
-                        panel.draft = None;
+                        if panel.draft.is_none() {
+                            panel.selected = 0;
+                        }
                     }
                     Err(err) => {
                         if let Some(lookup) = control_lookup.take() {
@@ -1252,7 +1266,9 @@ impl TerminalApp {
                         });
                     }
                 }
-                panel.resolve_command_lookup();
+                if !panel.has_work() {
+                    panel.resolve_command_lookup();
+                }
                 if let Some(lookup) = control_lookup {
                     self.finish_control_reference(lookup, ctx);
                 }

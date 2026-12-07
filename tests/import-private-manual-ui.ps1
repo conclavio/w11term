@@ -68,6 +68,15 @@ try {
     (Draft-Editor).GetCurrentPattern($value).SetValue($draftText.Replace("`n","`r"))
     $null = Wait-Until 'the editor has an unsaved draft' { (Draft) -ceq $draftText }
 
+    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Diagnostics overview' -Submenu 'Diagnostics')
+    $null = Wait-Until 'Diagnostics replaces the visible private page editor' {
+        (Find-Element 'Diagnostics overview panel') -and !(Draft-Editor)
+    }
+    Invoke-NativeMenuAction 'Tab menu' 'Command reference'
+    $null = Wait-Until 'reopening Command Reference restores the unsaved multiline draft' {
+        !(Find-Element 'Diagnostics overview panel') -and (Draft) -ceq $draftText
+    }
+
     Import-Markdown ''
     $null = Wait-Until 'canceling the picker leaves the draft intact' { (Draft) -ceq $draftText }
     Import-Markdown $badFile

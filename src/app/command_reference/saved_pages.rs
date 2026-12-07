@@ -110,7 +110,7 @@ mod tests {
 
 impl TerminalApp {
     pub(in crate::app) fn open_saved_manual_from_palette(&mut self, lookup: Lookup, entry: Entry) {
-        if self.command_reference.subpanel_open() {
+        if self.command_reference.has_work() {
             return;
         }
         let Some(key) = key(&entry) else { return };

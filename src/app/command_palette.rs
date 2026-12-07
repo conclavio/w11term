@@ -716,25 +716,25 @@ impl TerminalApp {
                 id: CommandId::FindSavedManuals,
                 label: FIND_SAVED_MANUAL_LABEL.into(),
                 chord: String::new(),
-                enabled: !self.command_reference.subpanel_open(),
+                enabled: !self.command_reference.has_work(),
             },
             Row {
                 id: CommandId::FindSavedDiagnostics,
                 label: FIND_SAVED_DIAGNOSTIC_LABEL.into(),
                 chord: String::new(),
-                enabled: !self.command_reference.subpanel_open(),
+                enabled: true,
             },
             Row {
                 id: CommandId::FindSavedLogBookmarks,
                 label: FIND_SAVED_LOG_BOOKMARK_LABEL.into(),
                 chord: String::new(),
-                enabled: !self.command_reference.subpanel_open(),
+                enabled: true,
             },
             Row {
                 id: CommandId::CompareDiagnosticHistory,
                 label: COMPARE_DIAGNOSTIC_HISTORY_LABEL.into(),
                 chord: String::new(),
-                enabled: !self.command_reference.subpanel_open(),
+                enabled: true,
             },
         ];
         let exited = self.tabs.active().and_then(AppTab::exited_pane);
@@ -1347,29 +1347,23 @@ impl TerminalApp {
             }
             CommandId::FindSavedLogBookmarks => return self.open_saved_log_bookmark_search(ctx),
             CommandId::OpenSavedLogBookmark(target) => {
-                if !self.command_reference.subpanel_open() {
-                    self.open_saved_health_log_bookmark(target, ctx);
-                }
+                self.open_saved_health_log_bookmark(target, ctx);
                 return;
             }
             CommandId::CompareDiagnosticHistory => {
                 return self.open_saved_diagnostics_picker(Search::CompareDiagnosticHistory, ctx);
             }
             CommandId::OpenHistoryDiagnostic(entry) => {
-                if !self.command_reference.subpanel_open() {
-                    self.command_reference.close();
-                    self.open_history_diagnostic(&entry.artifact, ctx);
-                }
+                self.command_reference.close();
+                self.open_history_diagnostic(&entry.artifact, ctx);
                 return;
             }
             CommandId::ChooseDiagnosticBaseline(entry) => {
                 return self.choose_diagnostic_baseline(entry, ctx);
             }
             CommandId::CompareHistoryDiagnostics([before, after]) => {
-                if !self.command_reference.subpanel_open() {
-                    self.command_reference.close();
-                    self.compare_history_diagnostics([&before.artifact, &after.artifact], ctx);
-                }
+                self.command_reference.close();
+                self.compare_history_diagnostics([&before.artifact, &after.artifact], ctx);
                 return;
             }
             CommandId::UseDeploymentInput(tab, revision, input, entry) => {

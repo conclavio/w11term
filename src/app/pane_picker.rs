@@ -1183,7 +1183,7 @@ impl TerminalApp {
     }
 
     pub(super) fn open_saved_manual_search(&mut self, ctx: &ComponentContext<Self>) {
-        if self.picker.is_some() || self.command_reference.subpanel_open() {
+        if self.picker.is_some() || self.command_reference.has_work() {
             return;
         }
         self.start_picker(Mode::Commands(command_palette::Search::SavedManuals), ctx);
@@ -1214,7 +1214,7 @@ impl TerminalApp {
     }
 
     pub(super) fn open_saved_log_bookmark_search(&mut self, ctx: &ComponentContext<Self>) {
-        if self.picker.is_some() || self.command_reference.subpanel_open() {
+        if self.picker.is_some() {
             return;
         }
         self.start_picker(Mode::Commands(Search::SavedLogBookmarks), ctx);
