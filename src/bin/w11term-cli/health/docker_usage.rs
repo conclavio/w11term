@@ -27,6 +27,12 @@ pub(crate) const CHECK_HELP: &str = concat!(
     "[--max-cpu-increase-pp N] [--max-memory-increase-bytes N] ",
     "[--max-memory-limit-increase-pp N] [--filter QUERY] [--output-file PATH]"
 );
+pub(crate) const CHECK_RECORDING_VERB: &str = "check-docker-usage-recording";
+pub(crate) const CHECK_RECORDING_HELP: &str = concat!(
+    "w11term-cli check-docker-usage-recording RECORDING ",
+    "[--max-cpu-percent N] [--max-memory-bytes N] [--max-memory-limit-percent N] ",
+    "[--filter QUERY] [--output-file PATH]"
+);
 pub(crate) const CAPTURE_VERB: &str = "ssh-docker-usage-snapshot";
 pub(crate) const CAPTURE_HELP: &str = concat!(
     "w11term-cli [--pid PID] ssh-docker-usage-snapshot --pane ID [--connection-generation N] ",
@@ -247,6 +253,43 @@ pub(crate) fn compare(args: &[String], stdout: &mut dyn Write) -> Result<()> {
 
 pub(crate) fn check(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
     let (first, after, flags) = input_paths(args)?;
+    let options = budget_options(flags, CHECK_VERB)?;
+    let Pair {
+        reports: [before, after],
+        paths,
+        view,
+    } = Pair::open(first, after)?;
+    let report = before.check_increases(
+        &after,
+        paths.each_ref().map(PathBuf::as_path),
+        options.filter.unwrap_or(&view.query),
+        &options.budgets,
+    )?;
+    offline::write_report(stdout, options.output, |file| report.write(file))?;
+    Ok(check_exit_code(report.outcome))
+}
+
+pub(crate) fn check_recording(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
+    let (path, flags) = args
+        .split_first()
+        .filter(|(path, _)| !path.is_empty() && !path.starts_with("--"))
+        .context("Provide a Docker usage recording")?;
+    let options = budget_options(flags, CHECK_RECORDING_VERB)?;
+    let path = Path::new(path);
+    let recording = Recording::open(path)?;
+    let report =
+        recording.check_peaks(path, options.filter.unwrap_or_default(), &options.budgets)?;
+    offline::write_report(stdout, options.output, |file| report.write(file))?;
+    Ok(check_exit_code(report.outcome))
+}
+
+struct BudgetOptions<'a> {
+    budgets: Vec<Budget>,
+    filter: Option<&'a str>,
+    output: Option<&'a str>,
+}
+
+fn budget_options<'a>(flags: &'a [String], verb: &str) -> Result<BudgetOptions<'a>> {
     let mut budgets: Vec<Budget> = Vec::new();
     let (mut filter, mut output) = (None, None);
     let mut flags = flags.iter().peekable();
@@ -259,21 +302,25 @@ pub(crate) fn check(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode>
                 .map(String::as_str)
                 .with_context(|| format!("{flag} requires a value"))
         };
-        let metric = match flag.as_str() {
-            "--max-cpu-increase-pp" => Sort::Cpu,
-            "--max-memory-increase-bytes" => Sort::Memory,
-            "--max-memory-limit-increase-pp" => Sort::MemoryLimit,
-            "--filter" => {
+        let metric = match (verb, flag.as_str()) {
+            (CHECK_VERB, "--max-cpu-increase-pp") | (CHECK_RECORDING_VERB, "--max-cpu-percent") => {
+                Sort::Cpu
+            }
+            (CHECK_VERB, "--max-memory-increase-bytes")
+            | (CHECK_RECORDING_VERB, "--max-memory-bytes") => Sort::Memory,
+            (CHECK_VERB, "--max-memory-limit-increase-pp")
+            | (CHECK_RECORDING_VERB, "--max-memory-limit-percent") => Sort::MemoryLimit,
+            (_, "--filter") => {
                 ensure!(filter.is_none(), "specify {flag} only once");
                 filter = Some(value()?);
                 continue;
             }
-            "--output-file" => {
+            (_, "--output-file") => {
                 ensure!(output.is_none(), "specify {flag} only once");
                 output = Some(value()?);
                 continue;
             }
-            _ => bail!("unknown option {flag} for {CHECK_VERB}"),
+            _ => bail!("unknown option {flag} for {verb}"),
         };
         ensure!(
             budgets.iter().all(|budget| budget.metric != metric),
@@ -286,8 +333,15 @@ pub(crate) fn check(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode>
                 .ok()
                 .filter(|_: &u64| value.bytes().all(|byte| byte.is_ascii_digit()))
                 .with_context(|| format!("{flag} requires a nonnegative integer in bytes"))?,
-            Sort::Cpu | Sort::MemoryLimit => offline::parse_unsigned_hundredths(value)
-                .with_context(|| format!("{flag} requires nonnegative percentage points with up to two decimal places"))?,
+            Sort::Cpu | Sort::MemoryLimit => {
+                offline::parse_unsigned_hundredths(value).with_context(|| {
+                    if verb == CHECK_RECORDING_VERB {
+                        format!("{flag} requires a nonnegative percentage with up to two decimal places")
+                    } else {
+                        format!("{flag} requires nonnegative percentage points with up to two decimal places")
+                    }
+                })?
+            }
         };
         budgets.push(Budget { metric, maximum });
     }
@@ -295,19 +349,11 @@ pub(crate) fn check(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode>
         !budgets.is_empty(),
         "Specify at least one Docker usage budget"
     );
-    let Pair {
-        reports: [before, after],
-        paths,
-        view,
-    } = Pair::open(first, after)?;
-    let report = before.check_increases(
-        &after,
-        paths.each_ref().map(PathBuf::as_path),
-        filter.unwrap_or(&view.query),
-        &budgets,
-    )?;
-    offline::write_report(stdout, output, |file| report.write(file))?;
-    Ok(check_exit_code(report.outcome))
+    Ok(BudgetOptions {
+        budgets,
+        filter,
+        output,
+    })
 }
 
 struct Pair {

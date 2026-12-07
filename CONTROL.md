@@ -2569,6 +2569,21 @@ The archive's saved filter is used by default, and `--filter ""` selects all rec
 
 Exit code `0` means every selected container has readings for the requested metrics and meets every limit. Exit code `2` reports a measured breach across fresh captures with identical capture scopes. Exit code `1` covers errors or inconclusive results, including stale snapshots, differing capture scopes, an empty selection, or missing readings without a measured breach.
 
+### Check peak Docker usage in a recording
+
+Use `check-docker-usage-recording` with a saved recording and at least one peak limit. The check uses every captured sample. CPU and memory-limit ceilings are percentages with up to two decimal places. CPU ceilings can exceed 100% on multicore hosts. Memory used is measured in bytes. A reading equal to the ceiling passes.
+
+```powershell
+w11term-cli check-docker-usage-recording incident.json --filter worker --max-cpu-percent 175.25 --max-memory-bytes 67108864 --output-file verdict.json
+w11term-cli check-docker-usage-recording incident.json --max-memory-limit-percent 85
+```
+
+Each space-separated filter term must occur in the full ID or a recorded name, ignoring case. Readings stay grouped by full ID through renames, and replacements with new IDs are evaluated separately. A container absent from a successfully captured slot has no expected reading for that slot.
+
+The versioned `w11term-docker-usage-recording-check` JSON includes the recording's scope and gaps and, for every selected container and metric, the number of present and measured samples and the observed peak. The peak includes its scheduled offset and actual recorded timestamp. The command writes JSON to stdout by default or saves it to a new file and prints a JSON receipt with `--output-file`.
+
+Exit code `2` reports a measured breach, including when the recording has gaps. Exit code `0` requires at least one selected container, all slots captured, and each requested measurement present and within budget whenever a selected container appears. Exit code `1` covers inconclusive results and errors.
+
 ### Collect an SSH group Health snapshot
 
 Use `list-ssh-groups` to find the window and tab IDs, then collect a snapshot from the checked hosts shown by that group's current roster filter. The command captures the roster order and connection generations at launch and leaves the active pane in place.

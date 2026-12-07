@@ -11,6 +11,9 @@ use std::{
     path::Path,
 };
 
+mod check;
+pub use check::PeakCheckReport;
+
 pub(in crate::ssh::health::saved) const KIND: &str = "w11term-docker-usage-recording";
 pub(in crate::ssh::health::saved) const MAX_RECORDING_BYTES: u64 =
     MAX_BYTES * HISTORY_SLOTS as u64 + 64 * 1024;
@@ -228,17 +231,6 @@ impl Recording {
     }
 
     pub fn write_summary(&self, mut out: impl Write) -> io::Result<()> {
-        let gaps = self
-            .samples
-            .iter()
-            .filter_map(|slot| match slot.sample {
-                Sample::Gap { reason } => Some(Gap {
-                    offset_seconds: slot.offset_seconds,
-                    reason,
-                }),
-                Sample::Captured { .. } => None,
-            })
-            .collect();
         let summary = Summary {
             kind: "w11term-docker-usage-recording-summary",
             schema_version: 1,
@@ -249,11 +241,21 @@ impl Recording {
             interval_seconds: self.interval_seconds,
             scheduled_samples: self.scheduled_samples(),
             captured_samples: self.captured_samples(),
-            gaps,
+            gaps: self.gaps().collect(),
             containers: self.container_summaries(),
         };
         serde_json::to_writer_pretty(&mut out, &summary).map_err(io::Error::other)?;
         writeln!(out)
+    }
+
+    fn gaps(&self) -> impl Iterator<Item = Gap> + '_ {
+        self.samples.iter().filter_map(|slot| match slot.sample {
+            Sample::Gap { reason } => Some(Gap {
+                offset_seconds: slot.offset_seconds,
+                reason,
+            }),
+            Sample::Captured { .. } => None,
+        })
     }
 }
 

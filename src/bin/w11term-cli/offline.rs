@@ -67,6 +67,13 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             health::docker_usage::check,
         ));
     }
+    if verb == health::docker_usage::CHECK_RECORDING_VERB {
+        return Some(run_command(
+            args,
+            health::docker_usage::CHECK_RECORDING_HELP,
+            health::docker_usage::check_recording,
+        ));
+    }
     if verb == health::CHECK_GROUP_VERB {
         return Some(run_command(
             args,

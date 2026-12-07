@@ -1479,6 +1479,8 @@ Use `w11term-cli ssh-docker-usage-snapshot --pane ID --output-file capture.json`
 
 Use `w11term-cli ssh-docker-usage-record --pane ID --seconds 30 --output-file incident.json` to collect a timed series. The offline summary reports coverage and per-container peaks, and you can extract a successful sample for comparison. [Timed Docker recording options](CONTROL.md#record-docker-usage-over-time)
 
+Use `w11term-cli check-docker-usage-recording` to enforce peak CPU, memory, and memory-limit budgets across the whole recording. The verdict includes the sample offset and actual timestamp of each peak. [Recording budget options](CONTROL.md#check-peak-docker-usage-in-a-recording)
+
 In **Health → Docker containers → Usage**, open **Record Docker usage** and choose a duration. The recording samples at the start and every five seconds, keeping the current Compose scope, inventory filter, and sort. Health shows progress and lets you cancel while the SSH shell stays usable. When it finishes, inspect the samples immediately or save the recording as JSON for later review in Diagnostics.
 
 Reopen the recording in **Diagnostics → Open saved diagnostic…** to navigate scheduled samples and gaps. Filter by container name or ID, use **Show peaks** to jump to a container’s peak by metric, or save the selected sample for a separate comparison.
