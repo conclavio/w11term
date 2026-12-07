@@ -433,7 +433,11 @@ try {
     $null = Wait-Until 'OpenRouter fixture window to receive keyboard input' {
         [FixtureMessages]::GetForegroundWindow() -eq $window -and ![FixtureMessages]::IsIconic($window)
     }
-    Run-Palette $draft
+    # The startup review uses UI Automation for selection. Keyboard entry is
+    # exercised after the request form and the SSH viewport are open.
+    Invoke-NativeMenuAction 'Tab menu' ('Command palette' + [char]0x2026 + '    F7')
+    Set-Field 'Search commands' $draft
+    Invoke-PaletteResult $draft
     Set-MaskedKey
     Click 'Save OpenRouter key'
     $null = Wait-Until 'Windows-protected OpenRouter key was saved' {
