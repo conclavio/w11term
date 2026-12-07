@@ -1663,9 +1663,15 @@ impl server::Handler for Peer {
             && let Ok(command) = std::str::from_utf8(command)
             && let Some((name, arguments)) = if command
                 .starts_with("LC_ALL=C docker image inspect --format ")
-                && command.ends_with(&format!(" -- {id}"))
             {
-                Some(("docker-image", id.clone()))
+                if command.ends_with(&format!(" -- {id}")) {
+                    Some(("docker-image", id.clone()))
+                } else {
+                    fs::read_to_string(self.root.join("docker-image-untagged-id"))
+                        .ok()
+                        .filter(|id| command.ends_with(&format!(" -- {id}")))
+                        .map(|id| ("docker-image-untagged", id))
+                }
             } else if command.starts_with(&format!(
                 "LC_ALL=C docker container ls --all --no-trunc --filter 'ancestor={id}' --format "
             )) {
@@ -1807,15 +1813,24 @@ impl server::Handler for Peer {
                     "LC_ALL=C docker network ls --no-trunc --format ",
                 ),
                 ("volumes", "LC_ALL=C docker volume ls --format "),
+                (
+                    "images",
+                    "LC_ALL=C docker image ls --no-trunc --digests --format ",
+                ),
             ]
             .into_iter()
             .find(|(_, operation)| command.starts_with(operation))
             && let Ok(mode) = fs::read_to_string(self.root.join(format!("docker-{kind}-mode")))
         {
-            if !command.contains("com.docker.compose.project")
-                || command.contains(".Labels")
-                || (kind == "volumes" && !command.contains("com.docker.compose.volume"))
-            {
+            let projected_fields = match kind {
+                "images" => command.contains(".Digest") && command.contains(".Repository"),
+                "volumes" => {
+                    command.contains("com.docker.compose.project")
+                        && command.contains("com.docker.compose.volume")
+                }
+                _ => command.contains("com.docker.compose.project"),
+            };
+            if !projected_fields || command.contains(".Labels") || command.contains(".Config") {
                 s.channel_failure(c)?;
                 return Ok(());
             }

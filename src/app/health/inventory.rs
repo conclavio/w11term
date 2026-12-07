@@ -7,13 +7,13 @@ use w11term::ssh::health::{
     ContainerId, ContainerProcess, ContainerProcesses, ContainerRestartChange,
     ContainerRestartPolicy, ContainerUsage, DockerBuildCacheDiskUsage, DockerContainerDiskUsage,
     DockerDiskUsage, DockerEvent, DockerImageConsumers, DockerImageDetails, DockerImageDiskUsage,
-    DockerImageId, DockerNetworkDetails, DockerNetworkId, DockerNetworkRow, DockerVolumeDetails,
-    DockerVolumeDiskUsage, DockerVolumeName, DockerVolumeRow, DockerVolumeTarget, HostJournal,
-    InvocationId, JOURNAL_LINES, Journal, JournalBoot, JournalBootId, JournalFilter,
-    JournalServices, JournalSeverity, LogFollow, LogFollowState, LogRange, ProcessDetails, Service,
-    ServiceDependency, ServiceDetails, ServiceEnablement, ServiceMainProcess, ServiceRunList,
-    ServiceUnit, SystemdTimer, SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget,
-    TimerUnit,
+    DockerImageId, DockerImageRow, DockerNetworkDetails, DockerNetworkId, DockerNetworkRow,
+    DockerVolumeDetails, DockerVolumeDiskUsage, DockerVolumeName, DockerVolumeRow,
+    DockerVolumeTarget, HostJournal, InvocationId, JOURNAL_LINES, Journal, JournalBoot,
+    JournalBootId, JournalFilter, JournalServices, JournalSeverity, LogFollow, LogFollowState,
+    LogRange, ProcessDetails, Service, ServiceDependency, ServiceDetails, ServiceEnablement,
+    ServiceMainProcess, ServiceRunList, ServiceUnit, SystemdTimer, SystemdTimerDetails,
+    SystemdTimerList, Target, TimerControlTarget, TimerUnit,
 };
 
 mod boots;
@@ -368,6 +368,7 @@ pub enum Data {
     DockerDiskUsage(DockerDiskUsage),
     DockerNetworks(Vec<DockerNetworkRow>),
     DockerVolumes(Vec<DockerVolumeRow>),
+    DockerImages(Vec<DockerImageRow>),
     DockerActivity(Vec<DockerEvent>),
     DockerContainerDiskUsage(DockerContainerDiskUsage),
     DockerImageDiskUsage(DockerImageDiskUsage),
@@ -427,6 +428,7 @@ enum Request {
     DockerDiskUsage,
     DockerNetworks,
     DockerVolumes,
+    DockerImages,
     DockerActivity(ContainerEventsWindow),
     DockerContainerDiskUsage,
     DockerImageDiskUsage,
@@ -479,6 +481,9 @@ impl Request {
             Self::DockerVolumes => target
                 .docker_volumes_blocking(canceled)
                 .map(Data::DockerVolumes),
+            Self::DockerImages => target
+                .docker_images_blocking(canceled)
+                .map(Data::DockerImages),
             Self::DockerActivity(window) => target
                 .docker_activity_blocking(window, canceled)
                 .map(Data::DockerActivity),
@@ -1711,6 +1716,7 @@ impl Browser {
                 | Request::DockerDiskUsage
                 | Request::DockerNetworks
                 | Request::DockerVolumes
+                | Request::DockerImages
                 | Request::DockerActivity(_)
                 | Request::DockerContainerDiskUsage
                 | Request::DockerImageDiskUsage
@@ -2072,7 +2078,11 @@ impl Browser {
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
                         .spacing(6.0)
-                        .children((disk_usage, activity)),
+                        .children((
+                            catalog_button(docker_catalog::Kind::Image, "Images", "Docker images"),
+                            disk_usage,
+                            activity,
+                        )),
                 )),
             ));
         }
@@ -2470,6 +2480,8 @@ impl TerminalApp {
                     inspection.open_image_consumers(&visit);
                 } else if let Some(disk_usage) = &mut browser.docker_disk_usage {
                     disk_usage.open_image_consumers(&visit);
+                } else if let Some(catalog) = &mut browser.docker_catalog {
+                    catalog.open_image_consumers(&visit);
                 }
             }
             Action::EditContainerRestartPolicy(visit, edit)
@@ -2963,6 +2975,7 @@ impl TerminalApp {
                         | Data::DockerDiskUsage(_)
                         | Data::DockerNetworks(_)
                         | Data::DockerVolumes(_)
+                        | Data::DockerImages(_)
                         | Data::DockerActivity(_)
                         | Data::DockerContainerDiskUsage(_)
                         | Data::DockerImageDiskUsage(_)

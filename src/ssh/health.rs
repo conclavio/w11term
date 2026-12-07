@@ -29,7 +29,7 @@ pub use docker::{
     ContainerHealthCheck, ContainerHealthChecks, ContainerId, ContainerProcess, ContainerProcesses,
     ContainerRestartChange, ContainerRestartPolicy, ContainerUsage, DockerBuildCacheDiskUsage,
     DockerContainerDiskUsage, DockerDiskUsage, DockerEvent, DockerImageConsumers,
-    DockerImageDetails, DockerImageDiskUsage, DockerImageId, DockerNetworkDetails,
+    DockerImageDetails, DockerImageDiskUsage, DockerImageId, DockerImageRow, DockerNetworkDetails,
     DockerNetworkEndpoint, DockerNetworkId, DockerNetworkRow, DockerVolumeDetails,
     DockerVolumeDiskUsage, DockerVolumeName, DockerVolumeRow, DockerVolumeTarget, ImageDiskRow,
 };

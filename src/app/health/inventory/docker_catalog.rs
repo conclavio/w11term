@@ -4,6 +4,7 @@ use super::*;
 pub enum Kind {
     Network,
     Volume,
+    Image,
 }
 
 impl Kind {
@@ -11,6 +12,7 @@ impl Kind {
         match self {
             Self::Network => "network",
             Self::Volume => "volume",
+            Self::Image => "image",
         }
     }
 
@@ -18,6 +20,7 @@ impl Kind {
         match self {
             Self::Network => "networks",
             Self::Volume => "volumes",
+            Self::Image => "images",
         }
     }
 }
@@ -26,6 +29,7 @@ impl Kind {
 pub enum Id {
     Network(DockerNetworkId),
     Volume(DockerVolumeName),
+    Image(DockerImageId),
 }
 
 impl Id {
@@ -33,12 +37,14 @@ impl Id {
         match self {
             Self::Network(id) => id.full(),
             Self::Volume(name) => name.as_str(),
+            Self::Image(id) => id.as_str(),
         }
     }
 }
 
 pub enum Edit {
     Filter(String),
+    UntaggedOnly(bool),
     Page(usize),
     Open(Id),
 }
@@ -46,6 +52,7 @@ pub enum Edit {
 enum Row {
     Network(DockerNetworkRow),
     Volume(DockerVolumeRow),
+    Image(DockerImageRow),
 }
 
 impl Row {
@@ -53,6 +60,7 @@ impl Row {
         match self {
             Self::Network(row) => Id::Network(row.id.clone()),
             Self::Volume(row) => Id::Volume(row.name.clone()),
+            Self::Image(row) => Id::Image(row.id.clone()),
         }
     }
 
@@ -61,7 +69,24 @@ impl Row {
             Self::Network(row) if !row.name.is_empty() => &row.name,
             Self::Network(row) => row.id.full(),
             Self::Volume(row) => row.name.as_str(),
+            Self::Image(row) => row.references().next().unwrap_or(row.id.as_str()),
         }
+    }
+
+    fn display_name(&self, query: &str) -> String {
+        if let Self::Image(row) = self {
+            let selected = row.references().find(|reference| {
+                let reference = reference.to_lowercase();
+                query
+                    .split_whitespace()
+                    .any(|term| reference.contains(term))
+            });
+            return selected.or_else(|| row.references().next()).map_or_else(
+                || format!("Untagged image · {}", short_image_id(&row.id)),
+                |reference| diagnostics::safe_text(reference),
+            );
+        }
+        diagnostics::safe_text(self.name())
     }
 
     fn fields(&self) -> [&str; 6] {
@@ -82,10 +107,41 @@ impl Row {
                 &row.compose_project,
                 &row.compose_volume,
             ],
+            Self::Image(row) => [self.name(), row.id.as_str(), "", "", "", ""],
         }
     }
 
+    fn matches(&self, mut terms: std::str::SplitWhitespace<'_>) -> bool {
+        if terms.clone().next().is_none() {
+            return true;
+        }
+        if let Self::Image(row) = self {
+            return terms.all(|term| {
+                row.id.as_str().contains(term)
+                    || row
+                        .references()
+                        .any(|reference| reference.to_lowercase().contains(term))
+            });
+        }
+        let haystack = self.fields().join(" ").to_lowercase();
+        terms.all(|term| haystack.contains(term))
+    }
+
     fn subtitle(&self) -> String {
+        if let Self::Image(row) = self {
+            let tags = row.tags.len();
+            let digests = row.digests.len();
+            let tag_label = match tags {
+                0 => "Untagged".to_owned(),
+                1 => "1 tag".to_owned(),
+                _ => format!("{tags} tags"),
+            };
+            let digest_label = if digests == 1 { "digest" } else { "digests" };
+            return format!(
+                "{} · {tag_label} · {digests} {digest_label}",
+                short_image_id(&row.id)
+            );
+        }
         let [_, id, driver, scope, project, alias] = self.fields();
         if matches!(self, Self::Network(_)) {
             let short_id = id.get(..12).unwrap_or(id);
@@ -120,13 +176,21 @@ impl Row {
                 None,
             )),
             Self::Volume(row) => Detail::Volume(container_volume::Panel::from_catalog(row)),
+            Self::Image(row) => {
+                Detail::Image(container_image::Panel::new(row.id.clone(), None, None))
+            }
         }
     }
+}
+
+fn short_image_id(id: &DockerImageId) -> &str {
+    &id.as_str()[.."sha256:".len() + 12]
 }
 
 enum Detail {
     Network(container_network::Panel),
     Volume(container_volume::Panel),
+    Image(container_image::Panel),
 }
 
 pub(super) struct Panel {
@@ -136,6 +200,7 @@ pub(super) struct Panel {
     snapshot: Option<Vec<Row>>,
     error: Option<String>,
     query: String,
+    untagged_only: bool,
     page: usize,
     detail: Option<Detail>,
 }
@@ -149,17 +214,20 @@ impl Panel {
             snapshot: None,
             error: None,
             query: String::new(),
+            untagged_only: false,
             page: 0,
             detail: None,
         }
     }
 
     pub fn title(&self) -> &'static str {
-        match (self.kind, self.detail.is_some()) {
-            (Kind::Network, true) => "Docker network details",
-            (Kind::Network, false) => "Docker networks",
-            (Kind::Volume, true) => "Docker volume details",
-            (Kind::Volume, false) => "Docker volumes",
+        match (self.kind, &self.detail) {
+            (_, Some(Detail::Network(_))) => "Docker network details",
+            (_, Some(Detail::Volume(_))) => "Docker volume details",
+            (_, Some(Detail::Image(image))) => image.title(),
+            (Kind::Network, None) => "Docker networks",
+            (Kind::Volume, None) => "Docker volumes",
+            (Kind::Image, None) => "Docker images",
         }
     }
 
@@ -167,8 +235,10 @@ impl Panel {
         match (self.kind, &self.detail) {
             (_, Some(Detail::Network(_))) => "Refresh Docker network",
             (_, Some(Detail::Volume(_))) => "Refresh Docker volume",
+            (_, Some(Detail::Image(image))) => image.refresh_label(),
             (Kind::Network, None) => "Refresh Docker networks",
             (Kind::Volume, None) => "Refresh Docker volumes",
+            (Kind::Image, None) => "Refresh Docker images",
         }
     }
 
@@ -176,6 +246,8 @@ impl Panel {
         match &self.detail {
             Some(Detail::Network(_)) => "Back to Docker networks",
             Some(Detail::Volume(_)) => "Back to Docker volumes",
+            Some(Detail::Image(image)) if image.showing_consumers() => "Back to image details",
+            Some(Detail::Image(_)) => "Back to Docker images",
             None => "Back to containers",
         }
     }
@@ -184,6 +256,7 @@ impl Panel {
         match self.kind {
             Kind::Network => "Back to network details",
             Kind::Volume => "Back to volume details",
+            Kind::Image => "Back to image containers",
         }
     }
 
@@ -191,12 +264,24 @@ impl Panel {
         match &self.detail {
             Some(Detail::Network(detail)) => detail.has_filter(),
             Some(Detail::Volume(detail)) => detail.has_filter(),
+            Some(Detail::Image(detail)) => detail.has_filter(),
             None => true,
         }
     }
 
     pub fn close_details(&mut self) -> bool {
+        if let Some(Detail::Image(image)) = &mut self.detail
+            && image.close_consumers()
+        {
+            return true;
+        }
         self.detail.take().is_some()
+    }
+
+    pub fn open_image_consumers(&mut self, visit: &Arc<()>) {
+        if let Some(Detail::Image(image)) = &mut self.detail {
+            image.open_consumers(visit);
+        }
     }
 
     pub fn network(&mut self, visit: &Arc<()>) -> Option<&mut container_network::Panel> {
@@ -214,6 +299,7 @@ impl Panel {
     ) -> Option<(ContainerId, String)> {
         match &mut self.detail {
             Some(Detail::Volume(volume)) => volume.edit_consumers(visit, edit, can_open),
+            Some(Detail::Image(image)) => image.edit_consumers(visit, edit, can_open),
             _ => None,
         }
     }
@@ -222,6 +308,7 @@ impl Panel {
         match &mut self.detail {
             Some(Detail::Network(detail)) => detail.requested = true,
             Some(Detail::Volume(detail)) => detail.refresh(),
+            Some(Detail::Image(detail)) => detail.refresh(),
             None => self.requested = true,
         }
     }
@@ -231,9 +318,11 @@ impl Panel {
             Some(Detail::Network(detail)) => std::mem::take(&mut detail.requested)
                 .then(|| Request::ContainerNetwork(detail.id.clone())),
             Some(Detail::Volume(detail)) => detail.next_request(),
+            Some(Detail::Image(detail)) => detail.next_request(),
             None => std::mem::take(&mut self.requested).then_some(match self.kind {
                 Kind::Network => Request::DockerNetworks,
                 Kind::Volume => Request::DockerVolumes,
+                Kind::Image => Request::DockerImages,
             }),
         }
     }
@@ -249,6 +338,7 @@ impl Panel {
                     }
                 }
                 Detail::Volume(detail) => detail.finish(request, result),
+                Detail::Image(detail) => detail.finish(request, result),
                 _ => {}
             }
             return;
@@ -260,8 +350,12 @@ impl Panel {
             (Kind::Volume, Request::DockerVolumes, Ok(Data::DockerVolumes(rows))) => {
                 rows.into_iter().map(Row::Volume).collect()
             }
+            (Kind::Image, Request::DockerImages, Ok(Data::DockerImages(rows))) => {
+                rows.into_iter().map(Row::Image).collect()
+            }
             (Kind::Network, Request::DockerNetworks, Err(error))
-            | (Kind::Volume, Request::DockerVolumes, Err(error)) => {
+            | (Kind::Volume, Request::DockerVolumes, Err(error))
+            | (Kind::Image, Request::DockerImages, Err(error)) => {
                 self.error = Some(error);
                 return;
             }
@@ -279,6 +373,12 @@ impl Panel {
         match edit {
             Edit::Filter(query) if self.query != query => {
                 self.query = query;
+                self.page = 0;
+            }
+            Edit::UntaggedOnly(checked)
+                if matches!(self.kind, Kind::Image) && self.untagged_only != checked =>
+            {
+                self.untagged_only = checked;
                 self.page = 0;
             }
             Edit::Page(page) => self.set_page(page),
@@ -299,12 +399,10 @@ impl Panel {
     }
 
     fn matches(&self) -> impl Iterator<Item = &Row> {
-        let query = self.query.trim().to_lowercase();
+        let query = self.query.to_lowercase();
         self.snapshot.iter().flatten().filter(move |row| {
-            query.is_empty() || {
-                let haystack = row.fields().join(" ").to_lowercase();
-                query.split_whitespace().all(|term| haystack.contains(term))
-            }
+            (!self.untagged_only || matches!(row, Row::Image(image) if image.tags.is_empty()))
+                && row.matches(query.split_whitespace())
         })
     }
 
@@ -316,6 +414,7 @@ impl Panel {
         match &self.detail {
             Some(Detail::Network(detail)) => return detail.fields(pending, true, ctx),
             Some(Detail::Volume(detail)) => return detail.fields(pending, true, ctx),
+            Some(Detail::Image(detail)) => return detail.fields(pending, true, ctx),
             None => {}
         }
         let singular = self.kind.singular();
@@ -329,12 +428,29 @@ impl Panel {
                 .placeholder_text(match self.kind {
                     Kind::Network => "Filter by name, ID, driver, scope, or project",
                     Kind::Volume => "Filter by name, driver, scope, or Compose labels",
+                    Kind::Image => "Filter by repository, tag, digest, or image ID",
                 })
                 .text(&self.query)
                 .on_text_changed(ctx.callback(move |query| {
                     message(Action::DockerCatalog(search.clone(), Edit::Filter(query)))
                 })),
         )];
+        if matches!(self.kind, Kind::Image) {
+            let visit = self.visit.clone();
+            fields.push(KeyedView::new(
+                "docker-catalog-untagged",
+                CheckBox::new()
+                    .automation_name("Untagged only")
+                    .is_checked(self.untagged_only)
+                    .on_is_checked_changed(ctx.callback(move |enabled| {
+                        message(Action::DockerCatalog(
+                            visit.clone(),
+                            Edit::UntaggedOnly(enabled),
+                        ))
+                    }))
+                    .content("Untagged only"),
+            ));
+        }
         let busy = pending || self.requested;
         if busy {
             fields.push(KeyedView::new(
@@ -392,6 +508,7 @@ impl Panel {
                     )),
             ));
         }
+        let query = self.query.to_lowercase();
         fields.extend(
             rows.into_iter()
                 .skip(self.page * PAGE)
@@ -399,7 +516,7 @@ impl Panel {
                 .map(|row| {
                     let visit = self.visit.clone();
                     let id = row.id();
-                    let name = diagnostics::safe_text(row.name());
+                    let name = row.display_name(&query);
                     KeyedView::new(
                         format!("docker-catalog-{singular}:{}", id.as_str()),
                         Button::new()

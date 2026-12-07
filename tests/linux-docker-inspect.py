@@ -315,7 +315,7 @@ def check_image_disk_usage(tag, container):
     assert set(image) == {"id", "repository", "tag", "size", "shared", "unique", "containers"}, image
 
 
-def check_image_consumers(tag, container):
+def check_image_consumers(tag, container, contents):
     templates = Path(__file__).resolve().parents[1] / "src/ssh/health/docker"
 
     def projection(name):
@@ -330,6 +330,21 @@ def check_image_consumers(tag, container):
     assert image["size"] > 0 and image["created"] and len(image["layers"]) == 1, image
     assert image["layers"][0].startswith("sha256:"), image
     assert set(image) == {"id", "tags", "digests", "os", "architecture", "variant", "size", "created", "layers"}
+    with ExitStack() as cleanup:
+        label = uuid.uuid4().hex
+        alias_repository = f"w11term-image-catalog-{label}"
+        alias = f"{alias_repository}:release"
+        docker("image", "tag", pinned, alias)
+        cleanup.callback(docker, "image", "rm", alias)
+        untagged = docker("image", "import", "--change", f"LABEL fixture.catalog={label}", "-", data=contents)
+        cleanup.callback(docker, "image", "rm", untagged)
+        catalog = docker("image", "ls", "--no-trunc", "--digests", "--format", projection("image_list.gotmpl"))
+        entries = [json.loads(line) for line in catalog.splitlines()]
+        tags = {(row["repository"], row["tag"]) for row in entries if row["id"] == pinned}
+        assert (alias_repository, "release") in tags and tuple(tag.rsplit(":", 1)) in tags, tags
+        assert any(row == {"id": untagged, "repository": "<none>", "tag": "<none>", "digest": "<none>"}
+                   for row in entries), entries
+        assert label not in catalog.replace(alias_repository, ""), catalog
     peer = docker("container", "create", pinned, "/fixture")
     try:
         docker("container", "start", peer)
@@ -534,7 +549,7 @@ def main():
                 check_build_cache_disk_usage(directory)
                 check_container_disk_usage(directory, tag)
                 check_image_disk_usage(tag, container)
-                check_image_consumers(tag, container)
+                check_image_consumers(tag, container, contents)
                 check_compose_inventory(directory, tag, container)
                 check_usage(container)
                 check_restart_policy(container, tag, projection)

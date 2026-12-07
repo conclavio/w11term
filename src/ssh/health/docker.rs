@@ -30,7 +30,7 @@ pub use container_disk_usage::{ContainerDiskRow, DockerContainerDiskUsage};
 pub use disk_usage::DockerDiskUsage;
 pub use events::{ContainerEvent, ContainerEventsWindow, DockerEvent};
 pub use health::{ContainerHealthCheck, ContainerHealthChecks};
-pub use image::{DockerImageConsumers, DockerImageDetails, DockerImageId};
+pub use image::{DockerImageConsumers, DockerImageDetails, DockerImageId, DockerImageRow};
 pub use image_disk_usage::{DockerImageDiskUsage, ImageDiskRow};
 pub use inspect::ContainerDetails;
 pub use network::{

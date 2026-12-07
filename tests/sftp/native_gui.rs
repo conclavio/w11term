@@ -8667,12 +8667,36 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         json!({"Type":"Build Cache","TotalCount":"0","Active":"0","Size":"0B","Reclaimable":"0B"}),
     ].map(|row| row.to_string()).join("\n")).unwrap();
     let image_id = format!("sha256:{}", "e".repeat(64));
+    let untagged_image_id = format!("sha256:{}", "f".repeat(64));
+    let digest_only_image_id = format!("sha256:{}", "b".repeat(64));
+    let registry_digest = format!("sha256:{}", "c".repeat(64));
     let derived_id = "d".repeat(64);
     fs::write(root.join("docker-image-id"), &image_id).unwrap();
     fs::write(root.join("docker-image-mode"), "hold").unwrap();
     fs::write(root.join("docker-image-trace"), []).unwrap();
     fs::write(root.join("docker-image-disk-mode"), "hold").unwrap();
     fs::write(root.join("docker-image-disk-trace"), []).unwrap();
+    fs::write(root.join("docker-images-mode"), "hold").unwrap();
+    let catalog = [
+        json!({"id":image_id,"repository":"nginx","tag":"current","digest":"<none>"}),
+        json!({"id":image_id,"repository":"registry.example:5000/web","tag":"stable","digest":registry_digest}),
+        json!({"id":image_id,"repository":"registry.example:5000/web","tag":"stable","digest":registry_digest}),
+        json!({"id":digest_only_image_id,"repository":"registry.example:5000/archived","tag":"<none>","digest":registry_digest}),
+        json!({"id":untagged_image_id,"repository":"<none>","tag":"<none>","digest":"<none>"}),
+    ];
+    fs::write(
+        root.join("docker-images-list"),
+        catalog.map(|row| row.to_string()).join("\n"),
+    )
+    .unwrap();
+    fs::write(root.join("docker-image-untagged-id"), &untagged_image_id).unwrap();
+    fs::write(
+        root.join("docker-image-untagged"),
+        json!({"id":untagged_image_id,"tags":[],"digests":[],
+            "os":"linux","architecture":"amd64","size":8192,"layers":[]})
+        .to_string(),
+    )
+    .unwrap();
     let image_disk_rows = [
         json!({"id":image_id,"repository":"nginx","tag":"current","size":"12GB","shared":"11.1GB","unique":"900MB","containers":"2"}),
         json!({"id":format!("sha256:{}", "f".repeat(64)),"repository":"<none>","tag":"<none>","size":"1.25GB","shared":"0B","unique":"1.25GB","containers":"0"}),
@@ -8978,7 +9002,7 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         ]
     );
     let peer = fs::read_to_string(root.join("docker-peer-trace")).unwrap();
-    assert_eq!(peer.lines().count(), 9);
+    assert_eq!(peer.lines().count(), 10);
     for line in peer.lines() {
         let (channel, command) = line.split_once(' ').unwrap();
         assert_ne!(channel, shell);
@@ -9045,8 +9069,22 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
             format!("docker-image {image_id}"),
             format!("docker-image-candidates {image_id}"),
             format!("docker-image-identities {selected} {derived_id} {sibling}"),
+            format!("docker-image-untagged {untagged_image_id}"),
+            format!("docker-image {image_id}"),
+            format!("docker-image-candidates {image_id}"),
+            format!("docker-image-identities {selected} {derived_id} {sibling}"),
         ]
     );
+    let image_catalog_calls: Vec<_> = live
+        .lines()
+        .filter_map(|line| line.strip_prefix("images-list "))
+        .map(|line| {
+            let (channel, mode) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            mode
+        })
+        .collect();
+    assert_eq!(image_catalog_calls, ["hold", "invalid"]);
     assert!(
         trace
             .lines()

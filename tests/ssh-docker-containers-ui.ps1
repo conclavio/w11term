@@ -1096,6 +1096,68 @@ try {
     }
     Click-Docker 'Back to containers'
     $null = Wait-Until 'leaving volume catalog preserves the original container filter' { Find-Element '1 of 5 containers' }
+    $imageCatalogMode = Join-Path $fixture 'docker-images-mode'
+    if (Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'images-list *' }) {
+        throw 'The image catalog was fetched before opening it'
+    }
+    Click-Docker 'Docker images'
+    $null = Wait-Until 'image catalog fetches on an SSH tools channel' {
+        (Find-Element "Reading Docker images$([char]0x2026)") -and
+            (Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'images-list * hold' })
+    }
+    Assert-LiveShell 'shell-during-docker-image-catalog/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-images-release'), '')
+    $null = Wait-Until 'five reference records produce three images and deduplicated counts' {
+        (Find-Element '3 of 3 images') -and (Find-Element 'Inspect Docker image nginx:current' $button) -and
+            ((Get-NativeTextLabels) -like "sha256:eeeeeeeeeeee${dot}2 tags${dot}1 digest")
+    }
+    (Wait-CheckBox 'Untagged only' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    $untaggedImage = "Inspect Docker image Untagged image${dot}sha256:ffffffffffff"
+    $null = Wait-Until 'untagged includes both anonymous and digest-only images' {
+        (Find-Element '2 of 3 images') -and (Find-Element $untaggedImage $button) -and
+            !(Find-Element 'Inspect Docker image nginx:current' $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-image-mode'), 'ok')
+    Click-Docker $untaggedImage
+    $untaggedId = [IO.File]::ReadAllText((Join-Path $fixture 'docker-image-untagged-id'))
+    $null = Wait-Until 'an anonymous image can be inspected by exact image ID' {
+        (Find-Element "Image ID${dot}$untaggedId") -and (Find-Element 'Containers using this image' $button)
+    }
+    Click-Docker 'Back to Docker images'
+    $null = Wait-Until 'returning keeps the untagged only toggle' { Find-Element '2 of 3 images' }
+    (Wait-CheckBox 'Untagged only' ([System.Windows.Automation.ToggleState]::On)).Toggle()
+    $imageCatalogFilter = Wait-Until 'image catalog filter is available' { Find-Element 'Filter Docker images' }
+    $imageCatalogFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('archived cccccccc')
+    $null = Wait-Until 'digest and repository both match the digest-only entry' {
+        (Find-Element '1 of 3 images') -and
+            (Find-Element "Inspect Docker image registry.example:5000/archived@sha256:$('c' * 64)" $button)
+    }
+    $imageCatalogFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('stable eeeeeeee')
+    $null = Wait-Until 'an alternate tag and image ID find the single shared image' {
+        (Find-Element '1 of 3 images') -and (Find-Element 'Inspect Docker image registry.example:5000/web:stable' $button)
+    }
+    Click-Docker 'Inspect Docker image registry.example:5000/web:stable'
+    $null = Wait-Until 'selecting a tag opens the image pinned by its full ID' {
+        (Find-Element "Image ID${dot}$imageId") -and (Find-Element 'Containers using this image' $button)
+    }
+    Click-Docker 'Containers using this image'
+    $null = Wait-Until 'image consumers keep only containers using the exact image' {
+        (Find-Element '2 of 2 containers using this image') -and (Find-Element 'Inspect container web-shadow' $button) -and
+            !(Find-Element 'Inspect container descendant' $button)
+    }
+    Click-Docker 'Inspect container web-shadow'
+    $null = Wait-Until 'the catalog image opens the stopped consumer' { Find-Element 'canonical-peer' }
+    Click-Docker 'Back to image containers'
+    Click-Docker 'Back to image details'
+    Click-Docker 'Back to Docker images'
+    [IO.File]::WriteAllText($imageCatalogMode, 'invalid')
+    Click-Docker 'Refresh Docker images'
+    $null = Wait-Until 'invalid image refresh preserves the alias filter and prior result' {
+        (Find-Element '1 of 3 images') -and (Find-Element 'Inspect Docker image registry.example:5000/web:stable' $button) -and
+            ((Get-NativeTextLabels) -like "Previous result${dot}*Invalid Docker image list row*")
+    }
+    Click-Docker 'Back to containers'
+    $null = Wait-Until 'leaving the image catalog preserves the original container filter' { Find-Element '1 of 5 containers' }
     Click-Docker 'Back to Health'
     $null = Wait-Until 'systemd remains accessible from Health' { Find-Element 'Systemd services' $button }
     [IO.File]::WriteAllText($mode, 'ok')
