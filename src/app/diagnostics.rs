@@ -482,6 +482,8 @@ fn artifact_kind(artifact: &Artifact) -> &'static str {
         Kind::DeploymentSettingsPackage => "Deployment settings package",
         Kind::HealthSnapshot => "SSH Health snapshot",
         Kind::DockerUsageSnapshot => "Docker usage snapshot",
+        Kind::DockerUsageArchive => "Docker usage comparison archive",
+        Kind::DockerUsageRecording => "Docker usage recording",
         Kind::GroupHealthReport => "SSH group Health report",
         Kind::GroupHealthRolloutSetup => "SSH group Health rollout setup",
         Kind::GroupHealthCheck => "SSH group Health check report",
@@ -692,6 +694,8 @@ impl TerminalApp {
             Kind::DeploymentSettingsPackage => self.diagnostics_recent.deployment_package.ticket(),
             Kind::HealthSnapshot
             | Kind::DockerUsageSnapshot
+            | Kind::DockerUsageArchive
+            | Kind::DockerUsageRecording
             | Kind::GroupHealthReport
             | Kind::GroupHealthRolloutSetup
             | Kind::GroupHealthCheck
@@ -975,6 +979,8 @@ impl TerminalApp {
             }
             Kind::DeploymentComparisonBundle
             | Kind::TriageComparisonBundle
+            | Kind::DockerUsageArchive
+            | Kind::DockerUsageRecording
             | Kind::GroupHealthRolloutSetup
             | Kind::GroupHealthWatchComparison
             | Kind::HealthComparison
@@ -1078,6 +1084,12 @@ impl TerminalApp {
             }
             (Kind::HealthSnapshot, [path]) => self.open_saved_health_snapshot(path.clone(), ctx),
             (Kind::DockerUsageSnapshot, [path]) => self.open_saved_docker_usage(path.clone(), ctx),
+            (Kind::DockerUsageArchive, [path]) => {
+                self.open_archived_docker_usage(path.clone(), ctx)
+            }
+            (Kind::DockerUsageRecording, [path]) => {
+                self.open_saved_docker_recording(path.clone(), ctx)
+            }
             (Kind::GroupHealthReport, [path]) => {
                 self.open_saved_group_health_report(path.clone(), ctx)
             }
@@ -1482,6 +1494,8 @@ impl TerminalApp {
                 Kind::DeploymentSettingsPackage => "Deployment settings packages",
                 Kind::HealthSnapshot => "SSH Health snapshots",
                 Kind::DockerUsageSnapshot => "Docker usage snapshots",
+                Kind::DockerUsageArchive => "Docker usage comparison archives",
+                Kind::DockerUsageRecording => "Docker usage recordings",
                 Kind::GroupHealthReport => "SSH group Health reports",
                 Kind::GroupHealthRolloutSetup => "SSH group Health rollout setups",
                 Kind::GroupHealthCheck => "SSH group Health check reports",

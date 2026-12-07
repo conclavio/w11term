@@ -75,17 +75,8 @@ impl Panel {
     fn ranked_rows(&self, snapshot: &ContainerUsageSnapshot) -> Vec<&(ContainerId, String)> {
         let metric = Sort::OPTIONS[self.sort].0;
         let mut rows: Vec<_> = self.subjects.iter().collect();
-        let value = |id| {
-            snapshot
-                .readings
-                .get(id)
-                .and_then(|reading| metric.live_value(reading))
-        };
         rows.sort_unstable_by(|(left_id, left_name), (right_id, right_name)| {
-            value(right_id)
-                .cmp(&value(left_id))
-                .then_with(|| left_name.cmp(right_name))
-                .then_with(|| left_id.full().cmp(right_id.full()))
+            snapshot.compare_subjects(metric, (left_id, left_name), (right_id, right_name))
         });
         rows
     }

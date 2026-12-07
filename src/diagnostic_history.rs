@@ -27,6 +27,8 @@ pub enum Kind {
     TriageComparisonBundle,
     HealthSnapshot,
     DockerUsageSnapshot,
+    DockerUsageArchive,
+    DockerUsageRecording,
     GroupHealthReport,
     GroupHealthRolloutSetup,
     GroupHealthCheck,
@@ -59,6 +61,8 @@ impl Kind {
         !matches!(
             self,
             Self::TriageComparisonBundle
+                | Self::DockerUsageArchive
+                | Self::DockerUsageRecording
                 | Self::DeploymentComparisonBundle
                 | Self::HealthComparison
                 | Self::GroupHealthRolloutSetup
