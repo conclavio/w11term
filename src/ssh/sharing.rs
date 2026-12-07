@@ -99,6 +99,8 @@ impl Drop for Link {
 #[derive(Clone)]
 pub struct ConnectionShare(Arc<Link>);
 
+static NEXT_TRANSPORT_ID: AtomicU64 = AtomicU64::new(1);
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct SshTransport {
     pub id: u64,
@@ -135,7 +137,6 @@ impl ConnectionShare {
         authentication: VerifiedSshAuthentication,
         upstream: Option<ConnectionShare>,
     ) -> Self {
-        static NEXT_TRANSPORT_ID: AtomicU64 = AtomicU64::new(1);
         Self(Arc::new(Link {
             session_opener: SessionOpener {
                 handle: Arc::new(handle),
@@ -146,7 +147,7 @@ impl ConnectionShare {
             authentication,
             verified_route: OnceLock::new(),
             transport: watch::Sender::new(Arc::new(SshTransport {
-                id: NEXT_TRANSPORT_ID.fetch_add(1, Ordering::Relaxed),
+                id: NEXT_TRANSPORT_ID.fetch_add(1, Ordering::SeqCst),
                 pane_ids: BTreeSet::new(),
             })),
             upstream,
@@ -245,6 +246,15 @@ impl ConnectionShare {
     }
     pub(crate) fn transport_id(&self) -> u64 {
         self.0.transport.borrow().id
+    }
+    /// The authenticated route and process-local transport ID for a saved forward.
+    pub fn forwarding_identity(&self) -> (Arc<VerifiedSshRoute>, u64) {
+        (self.verified_route(), self.transport_id())
+    }
+
+    /// Includes connections that authenticated just before an explicit forward stop.
+    pub fn last_authenticated_transport_id() -> u64 {
+        NEXT_TRANSPORT_ID.load(Ordering::SeqCst) - 1
     }
     fn register_pane(&self, pane: u64) {
         self.0

@@ -685,6 +685,72 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn local_forward_wait_keeps_its_requester_scope_and_returns_the_shared_owner() {
+        use super::super::LocalForwardReply;
+        use std::num::NonZeroU64;
+        use tokio::sync::watch;
+
+        let registry = Registry::default();
+        registry.replace([pane(3), pane(9)]);
+        let (sent, mut requests) = mpsc::unbounded_channel();
+        registry.set_ui(move |request| sent.send(request).unwrap());
+        let waiting = tokio::spawn(async move {
+            registry
+                .execute(
+                    Request::WaitLocalForward {
+                        pane: 3,
+                        local_port: None,
+                        name: Some("Dashboard".into()),
+                        timeout_seconds: 10,
+                        connection_generation: None,
+                    },
+                    capture(),
+                )
+                .await
+        });
+        let UiRequest::LocalForward {
+            pane: 3,
+            connection_generation: None,
+            reply,
+            ..
+        } = requests.recv().await.unwrap()
+        else {
+            panic!("expected the initial forward request for the requesting pane");
+        };
+        let (routes, _) = watch::channel(());
+        let (connection, _) = watch::channel(());
+        let generation = NonZeroU64::new(7).unwrap();
+        reply
+            .send(Ok(LocalForwardReply::Waiting {
+                generation,
+                routes: routes.subscribe(),
+                connection: connection.subscribe(),
+            }))
+            .unwrap();
+
+        routes.send_replace(());
+        let UiRequest::LocalForward {
+            pane: 3,
+            connection_generation: Some(pinned),
+            reply,
+            ..
+        } = requests.recv().await.unwrap()
+        else {
+            panic!("expected the forward retry to retain the requesting pane and generation");
+        };
+        assert_eq!(pinned, generation);
+        let owner_receipt = serde_json::json!({
+            "pane": 9,
+            "connection_generation": 13,
+            "forward": {"id": 42},
+        });
+        reply
+            .send(Ok(LocalForwardReply::Ready(owner_receipt.clone())))
+            .unwrap();
+        assert_eq!(waiting.await.unwrap().unwrap(), owner_receipt);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn local_forward_wait_times_out_when_no_listener_starts() {
         use super::super::LocalForwardReply;
         use std::num::NonZeroU64;
