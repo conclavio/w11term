@@ -1200,6 +1200,60 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("docker-ranking-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && let Some(ids) = command.strip_prefix(
+                "LC_ALL=C docker container stats --no-stream --no-trunc --format '{{json .}}' -- ",
+            )
+        {
+            let selected = fs::read_to_string(self.root.join("docker-id"))?;
+            let sibling = format!("{}2", "a".repeat(63));
+            let ids: Vec<_> = ids.split(' ').collect();
+            if ids != [&selected] && ids != [&selected, &sibling] && ids != [&sibling, &selected] {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(self.root.join("docker-ranking-trace"))?,
+                "{c} {mode} {}",
+                ids.join(" ")
+            )?;
+            s.channel_success(c)?;
+            if mode == "hold" {
+                return Ok(());
+            }
+            let selected_id = if mode == "replaced" {
+                "c".repeat(64)
+            } else {
+                selected
+            };
+            let (cpu, memory) = match mode.as_str() {
+                "live" => ("128.50%", "64MiB / 128MiB"),
+                "export" => ("64.25%", "32MiB / 64MiB"),
+                _ => ("218.75%", "32MiB / 64MiB"),
+            };
+            let primary = json!({
+                "ID": selected_id, "CPUPerc": cpu, "MemUsage": memory,
+                "MemPerc": "50.00%", "NetIO": "--", "BlockIO": "--", "PIDs": "7"
+            });
+            let mut output = format!("{primary}\n");
+            if ids.len() == 2 && matches!(mode.as_str(), "ok" | "live" | "export") {
+                let peer = json!({
+                    "ID": sibling, "CPUPerc": "23.75%", "MemUsage": "1.25GiB / 4GiB",
+                    "MemPerc": "31.25%", "NetIO": "--", "BlockIO": "--", "PIDs": "1"
+                });
+                output.insert_str(0, &format!("{peer}\n"));
+            }
+            s.data(c, output.into_bytes())?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(mode) = fs::read_to_string(self.root.join("docker-usage-mode"))
             && let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("LC_ALL=C docker container stats ")

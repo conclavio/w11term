@@ -33,6 +33,13 @@ fn native_saved_group_health_reports_compare_offline() {
     drive_gui("ssh-group-health-offline-ui.ps1", state.path());
 }
 
+#[test]
+#[ignore = "opens and reranks a saved Docker usage snapshot without an SSH connection"]
+fn native_saved_docker_usage_opens_offline() {
+    let state = tempfile::tempdir().unwrap();
+    drive_gui("docker-usage-offline-ui.ps1", state.path());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "round-trips syscall settings and reports, then repeats a stopped native SSH trace"]
 async fn native_syscall_capture_reviews_stops_and_opens_the_verified_trace() {
@@ -9302,7 +9309,38 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
             .lines()
             .filter(|line| line.contains("docker container inspect --format"))
             .count(),
-        5
+        6
+    );
+    let ranking_trace = fs::read_to_string(root.join("docker-ranking-trace")).unwrap();
+    let ranking_requests: Vec<_> = ranking_trace
+        .lines()
+        .map(|line| {
+            let (channel, command) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            let (mode, ids) = command.split_once(' ').unwrap();
+            (
+                mode,
+                ids.split_whitespace()
+                    .collect::<std::collections::BTreeSet<_>>(),
+            )
+        })
+        .collect();
+    let project = std::collections::BTreeSet::from([selected.as_str(), sibling.as_str()]);
+    assert_eq!(
+        ranking_requests,
+        [
+            ("ok", project.clone()),
+            ("replaced", project.clone()),
+            ("unavailable", project.clone()),
+            ("hold", project.clone()),
+            ("live", project.clone()),
+            ("export", project.clone()),
+            ("hold", project),
+            (
+                "unavailable",
+                std::collections::BTreeSet::from([selected.as_str()])
+            ),
+        ]
     );
     assert!(!trace.contains(&sibling));
     assert!(

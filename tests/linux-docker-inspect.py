@@ -79,7 +79,7 @@ def fixture_image(directory):
     return contents.getvalue()
 
 
-def check_usage(container):
+def check_usage(container, tag):
     args = ("container", "stats", "--no-stream", "--no-trunc", "--format", "{{json .}}",
             "--", container)
     docker("container", "start", container)
@@ -89,7 +89,18 @@ def check_usage(container):
     assert running["MemUsage"].endswith(" / 64MiB"), running
     assert running["PIDs"] == "1", running
     assert all(" / " in running[field] for field in ("NetIO", "BlockIO")), running
+    peer = docker("container", "create", tag, "/fixture")
+    try:
+        rows = [json.loads(line) for line in docker(*args, peer).splitlines()]
+        assert len(rows) == 2, rows
+        batch = {row["ID"]: row for row in rows}
+        assert set(batch) == {container, peer}, batch
+        assert batch[container]["MemUsage"].endswith(" / 64MiB"), batch
+        assert batch[peer]["MemUsage"] == "0B / 0B", batch
+    finally:
+        docker("container", "rm", "--force", peer)
     docker("container", "stop", "--timeout=0", container)
+    docker("container", "wait", container)
     stopped = json.loads(docker(*args))
     assert stopped["ID"] == container, stopped
     assert stopped["MemUsage"] == "0B / 0B", stopped
@@ -778,7 +789,7 @@ def main():
                 check_image_disk_usage(tag, container)
                 check_image_consumers(tag, container, contents)
                 check_compose_inventory(directory, tag, container)
-                check_usage(container)
+                check_usage(container, tag)
                 check_restart_policy(container, tag, projection)
                 check_container_events(container, tag, event_projection)
                 check_container_processes(container, tag, private_argument)
