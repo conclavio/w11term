@@ -9327,6 +9327,7 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
             ("unavailable", project.clone()),
             ("hold", project.clone()),
             ("live", project.clone()),
+            ("export", project.clone()),
             ("hold", project),
             (
                 "unavailable",

@@ -1230,17 +1230,17 @@ impl server::Handler for Peer {
             } else {
                 selected
             };
-            let (cpu, memory) = if mode == "live" {
-                ("128.50%", "64MiB / 128MiB")
-            } else {
-                ("218.75%", "32MiB / 64MiB")
+            let (cpu, memory) = match mode.as_str() {
+                "live" => ("128.50%", "64MiB / 128MiB"),
+                "export" => ("64.25%", "32MiB / 64MiB"),
+                _ => ("218.75%", "32MiB / 64MiB"),
             };
             let primary = json!({
                 "ID": selected_id, "CPUPerc": cpu, "MemUsage": memory,
                 "MemPerc": "50.00%", "NetIO": "--", "BlockIO": "--", "PIDs": "7"
             });
             let mut output = format!("{primary}\n");
-            if ids.len() == 2 && matches!(mode.as_str(), "ok" | "live") {
+            if ids.len() == 2 && matches!(mode.as_str(), "ok" | "live" | "export") {
                 let peer = json!({
                     "ID": sibling, "CPUPerc": "23.75%", "MemUsage": "1.25GiB / 4GiB",
                     "MemPerc": "31.25%", "NetIO": "--", "BlockIO": "--", "PIDs": "1"

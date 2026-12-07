@@ -65,6 +65,7 @@ pub struct FolderComparisonTarget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Subject {
     DockerFile,
+    DockerUsageSnapshot,
     Scrollback(u64),
     PaneImage(u64),
     PaneText(u64),
@@ -167,6 +168,7 @@ impl Subject {
     fn label(self) -> String {
         match self {
             Self::DockerFile => "Docker container file".into(),
+            Self::DockerUsageSnapshot => "Docker usage snapshot".into(),
             Self::Scrollback(pane) => format!("scrollback for pane {pane}"),
             Self::PaneImage(pane) => format!("image of pane {pane}"),
             Self::PaneText(pane) => format!("visible text from pane {pane}"),
@@ -280,6 +282,7 @@ impl Subject {
     fn picker(self) -> Option<file_picker::Purpose> {
         Some(match self {
             Self::DockerFile => return None,
+            Self::DockerUsageSnapshot => file_picker::Purpose::DockerUsageSnapshot,
             Self::Scrollback(_) => file_picker::Purpose::Scrollback,
             Self::PaneImage(_) => file_picker::Purpose::PaneImage,
             Self::PaneText(_) => return None,

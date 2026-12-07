@@ -513,7 +513,34 @@ try {
         $workerIndex -ge 0 -and $gatewayIndex -gt $workerIndex -and
             (Find-Element 'Pause live Docker comparison' $button)
     }
+    $usageFile = Join-Path $State 'saved-usage.json'
+    Click-Docker 'Save Docker usage snapshot'
+    $usageDialog = Wait-OwnedDialog 'Save Docker usage snapshot'
+    [IO.File]::WriteAllText($rankingMode, 'export')
+    $updatedUsage = "CPU 64.25%${dot}Memory 32MiB / 64MiB (50.00%)"
+    $null = Wait-Until 'the live ranking keeps updating while Save is open' { Find-Element $updatedUsage }
     [IO.File]::WriteAllText($rankingMode, 'hold')
+    $null = Wait-Until 'the usage snapshot filename is entered' {
+        [FixtureDialog]::SetCommonDialogFilename($usageDialog, $usageFile) -or
+            [FixtureDialog]::SetFilename($usageDialog, $usageFile, 'docker-usage.json')
+    }
+    $null = Wait-Until 'confirm the usage snapshot save' { [FixtureDialog]::ClickButton($usageDialog, 1) }
+    $null = Wait-Until 'the versioned usage snapshot is saved' { [IO.File]::Exists($usageFile) }
+    $report = [IO.File]::ReadAllText($usageFile) | ConvertFrom-Json
+    $profile = ([IO.File]::ReadAllText((Join-Path $State 'profiles.json')) | ConvertFrom-Json).profiles.'palette-ssh'
+    $frozen = $report.containers | Where-Object { $_.name -ceq 'web' }
+    if ($report.kind -cne 'w11term-docker-usage' -or $report.schema_version -ne 1 -or
+        $report.stale -or $report.sort -cne 'memory_used' -or $report.reported_containers -ne 2 -or
+        $report.endpoint.host -cne $profile.host -or $report.endpoint.user -cne $profile.user -or
+        $report.endpoint.port -ne $profile.port -or $report.scope.compose_project -cne 'edge-prod' -or
+        $null -ne $report.scope.compose_service -or $report.scope.filter -cne '' -or
+        $report.containers.Count -ne 2 -or $report.containers[0].name -cne 'web-shadow' -or
+        $frozen.id -cne [IO.File]::ReadAllText((Join-Path $fixture 'docker-id')) -or
+        $frozen.usage.cpu_basis_points -ne 12850 -or $frozen.usage.memory_used_bytes -ne 67108864 -or
+        $frozen.usage.memory_limit_basis_points -ne 5000 -or $frozen.usage.tasks -ne 7 -or
+        $report.sampled_at -notmatch '[-+]\d{2}:\d{2}$') {
+        throw 'The saved usage snapshot did not preserve the sample and scope shown when Save was opened'
+    }
     $pauseHeld = Wait-Until 'the next periodic read starts without an action' {
         $entries = @(Read-LiveLogTrace $rankingTrace | Where-Object { $_ -like '* hold *' })
         if ($entries.Count -ge 2) { $entries[1].Split(' ')[0] }
@@ -521,7 +548,7 @@ try {
     Click-Docker 'Pause live Docker comparison'
     $null = Wait-Until 'pausing closes the tools channel and retains the snapshot' {
         (Read-LiveLogTrace $healthTrace | Where-Object { $_ -ceq "close $pauseHeld" }) -and
-            (Find-Element $liveUsage) -and (Find-Element 'Start live Docker comparison' $button)
+            (Find-Element $updatedUsage) -and (Find-Element 'Start live Docker comparison' $button)
     }
     [IO.File]::WriteAllText($rankingMode, 'unavailable')
     $pausedRequests = @(Read-LiveLogTrace $rankingTrace).Count
