@@ -5,6 +5,7 @@ use std::{collections::HashSet, time::Duration};
 use tokio::sync::oneshot;
 
 mod build_cache_disk_usage;
+mod compose_configuration;
 mod compose_logs;
 mod container_disk_usage;
 mod disk_usage;
@@ -20,6 +21,7 @@ mod usage;
 mod volume;
 mod volume_disk_usage;
 pub use build_cache_disk_usage::DockerBuildCacheDiskUsage;
+pub use compose_configuration::{ComposeConfiguration, ComposeConfigurationSource};
 pub use compose_logs::{
     COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, ComposeLogFailure, ComposeLogSnapshot,
     ComposeLogSource,
@@ -124,18 +126,17 @@ pub struct ComposeMembership {
 
 impl ComposeMembership {
     fn from_labels(project: String, service: String) -> Option<Self> {
-        let mut bytes = project.bytes();
-        let alnum = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
-        if !bytes.next().is_some_and(alnum)
-            || !bytes.all(|byte| alnum(byte) || matches!(byte, b'-' | b'_'))
-        {
-            return None;
-        }
-        Some(Self {
+        valid_compose_project(&project).then_some(Self {
             project,
             service: (!service.is_empty()).then_some(service),
         })
     }
+}
+
+fn valid_compose_project(project: &str) -> bool {
+    let mut bytes = project.bytes();
+    let alnum = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    bytes.next().is_some_and(alnum) && bytes.all(|byte| alnum(byte) || matches!(byte, b'-' | b'_'))
 }
 
 #[derive(Deserialize)]

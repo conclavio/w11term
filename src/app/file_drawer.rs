@@ -5300,6 +5300,8 @@ impl TerminalApp {
         }
         files.publish_ended_transfer(session, previous_transfer, !visible || !files.open, outcome);
         if visible {
+            let files_closed = drawer_was_open && !tab.files.open;
+            let connection_generation = session.health_connection_generation();
             let return_to_terminal = finish_filter && !tab.files.filter_editing();
             if drawer_was_open != tab.files.open {
                 self.header.borrow_mut().take();
@@ -5316,6 +5318,9 @@ impl TerminalApp {
             }
             if return_to_terminal {
                 self.keyboard.finish_drawer_edit();
+            }
+            if files_closed {
+                self.resume_compose_after_files(pane, connection_generation);
             }
         }
         if let Some((profile, connection, path, text)) = dotfile_excerpt {

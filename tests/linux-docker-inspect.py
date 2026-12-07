@@ -334,8 +334,10 @@ def check_compose_inventory(directory, tag, standalone):
             "worker": {"image": tag, "command": ["/fixture", "emit"]},
         },
     }), encoding="utf-8")
+    override_file = Path(directory) / "compose.override.yaml"
+    override_file.write_text("services: {}\n", encoding="utf-8")
     project = f"w11term-compose-{uuid.uuid4().hex}"
-    compose = ("compose", "-f", str(compose_file), "-p", project)
+    compose = ("compose", "-f", str(compose_file), "-f", str(override_file), "-p", project)
     try:
         docker(*compose, "create", "--scale", "gateway=2")
         docker(*compose, "start", "gateway")
@@ -349,6 +351,18 @@ def check_compose_inventory(directory, tag, standalone):
         separate = next(row for row in rows if row["ID"] == standalone)
         assert not separate["ComposeProject"] and not separate["ComposeService"], separate
         assert "w11term-unrequested-compose-label" not in output
+        config_projection = "".join(line.strip() for line in template.with_name("compose_configuration.gotmpl").read_text().splitlines())
+        ids = docker("container", "ls", "--all", "--no-trunc",
+                     "--filter", f"label=com.docker.compose.project={project}", "--format", "{{.ID}}").splitlines()
+        assert set(ids) == {row["ID"] for row in members}, ids
+        config_output = docker("container", "inspect", "--format", config_projection, "--", *ids)
+        configurations = [json.loads(line) for line in config_output.splitlines()]
+        assert {row["id"] for row in configurations} == set(ids), configurations
+        for source in configurations:
+            assert source["project"] == project and source["directory"] == directory, source
+            assert source["files"] == f"{compose_file},{override_file}", source
+            assert set(source) == {"id", "name", "project", "directory", "files"}, source
+        assert "w11term-unrequested-compose-label" not in config_output
         worker = next(row["ID"] for row in members if row["ComposeService"] == "worker")
         docker(*compose, "start", "worker")
         assert docker("container", "wait", worker) == "1"

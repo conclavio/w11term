@@ -197,6 +197,68 @@ try {
         (Find-Element '2 of 2 containers') -and (Find-Element 'Logs for web-shadow' $button) -and
             !(Find-Element 'Logs for staging-gateway' $button) -and !(Find-Element 'Logs for plain' $button)
     }
+    $projectConfigTrace = Join-Path $fixture 'docker-compose-config-trace'
+    $projectConfigMode = Join-Path $fixture 'docker-compose-config-mode'
+    if (Read-LiveLogTrace $projectConfigTrace) { throw 'Compose configuration was fetched before it was opened' }
+    $projectContainerFilter = Wait-Until 'the project container filter is available' { Find-Element 'Filter project containers' }
+    $projectContainerFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('gateway')
+    $null = Wait-Until 'the project filter narrows the visible roster' { Find-Element '1 of 2 containers' }
+    Click-Docker 'Configuration sources'
+    $null = Wait-Until 'configuration inspection starts on demand' {
+        (Find-Element "Reading Compose configuration$([char]0x2026)") -and
+            @(Read-LiveLogTrace $projectConfigTrace).Count -eq 2
+    }
+    Assert-LiveShell 'shell-during-compose-configuration/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-compose-config-release'), '')
+    $null = Wait-Until 'both project containers report the same ordered configuration' {
+        $labels = @(Get-NativeTextLabels)
+        $first = [Array]::IndexOf($labels, "1${dot}/srv/edge stack/compose.yaml")
+        $second = [Array]::IndexOf($labels, "2${dot}/srv/edge stack/override.yaml")
+        (Find-Element "2 of 2 containers checked${dot}1 configuration source") -and $first -ge 0 -and $second -gt $first
+    }
+    Click-Docker 'Open Compose configuration /srv/edge stack/override.yaml'
+    $null = Wait-Until 'the override opens in the Files preview on the same SSH session' {
+        $field = Find-Element 'File contents'
+        $field -and $field.Current.AutomationId -eq 'sftp-preview-text' -and
+            (Read-NativeDocumentText $field).Contains('exact compose override from SSH')
+    }
+    Click-Docker 'Close preview'
+    Click-Docker 'Close files'
+    $null = Wait-Until 'closing Files restores the same Compose configuration view' {
+        Find-Element "2 of 2 containers checked${dot}1 configuration source"
+    }
+    Click-Docker 'Browse Compose working directory /srv/edge stack'
+    $null = Wait-Until 'the Compose working directory opens in Files' {
+        (Find-Element '/srv/edge stack') -and (Find-Element 'override.yaml')
+    }
+    Click-Docker 'Close files'
+    $null = Wait-Until 'closing the directory restores the configuration sources again' {
+        Find-Element "2 of 2 containers checked${dot}1 configuration source"
+    }
+    [IO.File]::WriteAllText($projectConfigMode, 'mixed')
+    Click-Docker 'Refresh Compose configuration'
+    $null = Wait-Until 'configuration disagreements are displayed and non-file paths offer no actions' {
+        $labels = @(Get-NativeTextLabels)
+        (Find-Element "2 of 2 containers checked${dot}2 configuration sources") -and
+            (Find-Element 'Project containers report different configuration sources.') -and
+            ($labels -like '*https://example.test/override.yaml,-*') -and
+            !(Find-Element 'Open Compose configuration https://example.test/override.yaml' $button) -and
+            !(Find-Element 'Browse Compose working directory C:\edge' $button)
+    }
+    [IO.File]::WriteAllText($projectConfigMode, 'replaced')
+    Click-Docker 'Refresh Compose configuration'
+    $null = Wait-Until 'an unexpected container ID leaves the previous configuration visible' {
+        (Find-Element "2 of 2 containers checked${dot}2 configuration sources") -and
+            ((Get-NativeTextLabels) -like "Previous result${dot}*unexpected container ID")
+    }
+    Click-Docker 'Back to project containers'
+    $null = Wait-Until 'project container filter survives Compose configuration navigation' {
+        $filter = Find-Element 'Filter project containers'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'gateway' -and
+            (Find-Element '1 of 2 containers')
+    }
+    (Find-Element 'Filter project containers').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
+    $null = Wait-Until 'both project containers are visible again' { Find-Element '2 of 2 containers' }
     $composeTrace = Join-Path $fixture 'docker-compose-logs-trace'
     $composeMode = Join-Path $fixture 'docker-compose-logs-mode'
     Click-Docker 'Project logs'
