@@ -973,11 +973,18 @@ try {
     $retainedSample = Join-Path $writeFailure 'sample-01.json'
     $blockedSample = Join-Path $writeFailure 'sample-02.json'
     $sentinel = 'existing sample destination'
-    $firstSample = @{ sha256 = $null }
+    $firstSample = @{ bytes = $null }
     $writeEvents = @(Invoke-HealthWatch $writeFailure 3 4 1 $watchLimits {
         $sharing = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
         $completed = [IO.File]::Open($retainedSample, [IO.FileMode]::Open, [IO.FileAccess]::Read, $sharing)
-        try { $firstSample.sha256 = (Get-FileHash -InputStream $completed).Hash } finally { $completed.Dispose() }
+        $buffer = [IO.MemoryStream]::new()
+        try {
+            $completed.CopyTo($buffer)
+            $firstSample.bytes = [Convert]::ToBase64String($buffer.ToArray())
+        } finally {
+            $buffer.Dispose()
+            $completed.Dispose()
+        }
         $file = [IO.StreamWriter]::new([IO.File]::Open($blockedSample, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write))
         try { $file.Write($sentinel) } finally { $file.Dispose() }
     } -EvidenceFile $writeFailureEvidence)
@@ -991,7 +998,7 @@ try {
         ![FixtureDialog]::SameFile($writeFailureEvidence, $writeFinished.evidence_path)) {
         throw 'The watch did not report its completed sample and the failed report write'
     }
-    if ((Get-FileHash -LiteralPath $retainedSample).Hash -cne $firstSample.sha256 -or
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($retainedSample)) -cne $firstSample.bytes -or
         [IO.File]::ReadAllText($blockedSample) -cne $sentinel -or
         [IO.File]::Exists((Join-Path $writeFailure 'sample-03.json'))) {
         throw 'The failed watch changed an existing sample file or kept collecting'
