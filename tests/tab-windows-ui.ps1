@@ -2642,7 +2642,8 @@ try {
         return
     }
     Write-Output "Moving split from source $origin"
-    if ($FirstClose -in 'Search','WindowName','WindowSearch') {
+    $openedThroughControl = $FirstClose -in 'Search','WindowName','WindowSearch'
+    if ($openedThroughControl) {
         $null = Control @('move-tab','--pane',"$($ssh.id)",'--new-window')
     } elseif ($FirstClose -eq 'Context') {
         $window = $origin
@@ -2660,7 +2661,7 @@ try {
     if ($sourceAfter.window_id -ne $anchor.window_id -or $sourceAfter.tab_id -ne $anchor.tab_id) {
         throw 'The source tab identity changed'
     }
-    Expect-Focus $destination $ssh.id 'Destination initially keeps the SSH pane focused' -PrepareWindow
+    Expect-Focus $destination $ssh.id 'Destination initially keeps the SSH pane focused' -PrepareWindow:$openedThroughControl
     Type-In $destination 'ssh-probe/'
     Expect-Text $ssh.id 'ssh-probe/'
     $window = $destination
