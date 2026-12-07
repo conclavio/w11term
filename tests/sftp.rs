@@ -1509,6 +1509,60 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("/bin/sh -c ")
+            && let Some((_, arguments)) = command.rsplit_once(" w11term-docker-event-range ")
+        {
+            let mut arguments = arguments.splitn(4, ' ');
+            let (Some(since), Some(through), Some(id), Some(projection)) = (
+                arguments.next(),
+                arguments.next(),
+                arguments.next(),
+                arguments.next(),
+            ) else {
+                s.channel_failure(c)?;
+                return Ok(());
+            };
+            let selected = fs::read_to_string(self.root.join("docker-id"))?;
+            let expected = fs::read_to_string(self.root.join("docker-events-range-window"))?;
+            if id != selected
+                || format!("{since} {through}") != expected
+                || !projection.contains(r#"index .Actor.Attributes "exitCode""#)
+                || projection.contains("{{json .Actor}}")
+                || projection.contains("{{json .Actor.Attributes}}")
+            {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-events-range-trace"))?,
+                "{c} {since} {through} {id}"
+            )?;
+            let events = fs::read(self.root.join("docker-events-range"))?;
+            let release = self.root.join("docker-events-range-release");
+            s.channel_success(c)?;
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if tokio::time::timeout(Duration::from_secs(10), async {
+                    while !release.is_file() {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, events).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if self.root.join("docker-events-mode").is_file()
             && let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("LC_ALL=C docker events --since=")

@@ -6,7 +6,7 @@ use w11term::ssh::health::saved::docker_usage::{
 
 mod budget;
 pub(super) mod comparison;
-mod logs;
+mod sample_tools;
 mod trend;
 
 pub(super) const TITLE: &str = "Saved Docker usage recording";
@@ -17,7 +17,7 @@ pub enum Action {
     Loaded(Arc<()>, Result<Option<(PathBuf, Arc<Recording>)>, String>),
     Edit(Arc<()>, Edit),
     CompareRecordings(comparison::Action),
-    OpenLogs(Arc<()>, logs::Request),
+    OpenSampleTool(Arc<()>, sample_tools::Request),
 }
 
 pub enum Edit {
@@ -104,7 +104,7 @@ pub(in crate::app::health) struct Browser {
     page: usize,
     budget: budget::Draft,
     return_comparison: Option<Box<comparison::Browser>>,
-    log_return_inventory: Option<Box<inventory::Browser>>,
+    sample_return_inventory: Option<Box<inventory::Browser>>,
     trend: Option<trend::Trend>,
 }
 
@@ -134,7 +134,7 @@ impl Browser {
             page: 0,
             budget: budget::Draft::default(),
             return_comparison: None,
-            log_return_inventory: None,
+            sample_return_inventory: None,
             trend: None,
         }
     }
@@ -276,7 +276,7 @@ impl Browser {
             self.append_sample(
                 &mut fields,
                 slot,
-                self.log_connection(app),
+                self.sample_connection(app),
                 export_idle,
                 ctx,
             );
@@ -340,8 +340,8 @@ impl Browser {
                 ));
                 if source.is_none() && !containers.is_empty() {
                     fields.push(KeyedView::new(
-                        "sample-logs-unavailable",
-                        caption("Use a matching SSH pane to open logs around this sample"),
+                        "sample-tools-unavailable",
+                        caption("Use a matching SSH pane to view logs and events for this sample"),
                     ));
                 }
                 append_usage_rows(
@@ -351,14 +351,27 @@ impl Browser {
                     &self.query,
                     self.sort,
                     |row| {
-                        let logs = source.map_or_else(View::empty, |source| {
-                            self.log_button(row, slot.offset_seconds, source, export_idle, ctx)
-                        });
+                        let [logs, events] = source.map_or_else(
+                            || [View::empty(), View::empty()],
+                            |source| {
+                                self.sample_tool_buttons(
+                                    row,
+                                    slot.offset_seconds,
+                                    source,
+                                    export_idle,
+                                    ctx,
+                                )
+                            },
+                        );
                         Some(
                             StackPanel::new()
                                 .orientation(Orientation::Horizontal)
                                 .spacing(4.0)
-                                .children((self.trend_button(&row.id, &row.name, ctx), logs)),
+                                .children((
+                                    self.trend_button(&row.id, &row.name, ctx),
+                                    logs,
+                                    events,
+                                )),
                         )
                     },
                 );
@@ -566,7 +579,9 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         match action {
-            Action::OpenLogs(visit, request) => self.open_docker_recording_logs(&visit, request),
+            Action::OpenSampleTool(visit, request) => {
+                self.open_docker_recording_sample_tool(&visit, request)
+            }
             Action::CompareRecordings(action) => {
                 self.docker_recording_comparison_action(action, ctx)
             }

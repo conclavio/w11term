@@ -1,11 +1,17 @@
 use super::*;
 use chrono::Local;
 
+#[derive(Clone, Copy)]
+pub(super) enum Query {
+    Recent(ContainerEventsWindow),
+    Historical(LogRange),
+}
+
 pub(super) struct History {
     visit: Arc<()>,
     pub requested: bool,
-    pub window: ContainerEventsWindow,
-    snapshot: Option<(ContainerEventsWindow, Vec<ContainerEvent>)>,
+    pub query: Query,
+    snapshot: Option<(Query, Vec<ContainerEvent>)>,
     error: Option<String>,
 }
 
@@ -14,27 +20,32 @@ impl History {
         Self {
             visit: Arc::new(()),
             requested: true,
-            window: ContainerEventsWindow::default(),
+            query: Query::Recent(ContainerEventsWindow::default()),
             snapshot: None,
             error: None,
         }
     }
 
+    pub fn historical(range: LogRange) -> Self {
+        Self {
+            query: Query::Historical(range),
+            ..Self::new()
+        }
+    }
+
     pub fn select(&mut self, visit: &Arc<()>, window: ContainerEventsWindow) {
-        if Arc::ptr_eq(&self.visit, visit) && window != self.window {
-            self.window = window;
+        if Arc::ptr_eq(&self.visit, visit)
+            && matches!(self.query, Query::Recent(current) if current != window)
+        {
+            self.query = Query::Recent(window);
             self.requested = true;
         }
     }
 
-    pub fn finish(
-        &mut self,
-        window: ContainerEventsWindow,
-        result: Result<Vec<ContainerEvent>, String>,
-    ) {
+    pub fn finish(&mut self, query: Query, result: Result<Vec<ContainerEvent>, String>) {
         match result {
             Ok(events) => {
-                self.snapshot = Some((window, events));
+                self.snapshot = Some((query, events));
                 self.error = None;
             }
             Err(error) => self.error = Some(error),
@@ -44,13 +55,18 @@ impl History {
     pub fn fields(&self, pending: bool, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
         let loading = self.requested || pending;
         let visit = self.visit.clone();
-        let mut fields = vec![window_field(
-            "Container event window",
-            self.window,
-            loading,
-            move |window| Action::ContainerEventsWindow(visit.clone(), window),
-            ctx,
-        )];
+        let mut fields = vec![match self.query {
+            Query::Recent(window) => window_field(
+                "Container event window",
+                window,
+                loading,
+                move |window| Action::ContainerEventsWindow(visit.clone(), window),
+                ctx,
+            ),
+            Query::Historical(range) => {
+                KeyedView::new("events-range", history::range_caption(range))
+            }
+        }];
         if loading {
             fields.push(KeyedView::new(
                 "events-loading",
@@ -66,14 +82,18 @@ impl History {
             };
             fields.push(KeyedView::new("events-error", caption(&text)));
         }
-        let Some((window, events)) = &self.snapshot else {
+        let Some((query, events)) = &self.snapshot else {
             return fields;
         };
-        let summary = if events.is_empty() {
-            format!("No retained events · {}", window.label())
+        let mut summary = if events.is_empty() {
+            "No retained events".to_owned()
         } else {
-            format!("{} retained events · {}", events.len(), window.label())
+            format!("{} retained events", events.len())
         };
+        if let Query::Recent(window) = query {
+            summary.push_str(" · ");
+            summary.push_str(window.label());
+        }
         fields.push(KeyedView::new("events-summary", caption(&summary)));
         if !events.is_empty() {
             fields.push(KeyedView::new(

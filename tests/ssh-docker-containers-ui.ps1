@@ -280,7 +280,8 @@ function Test-NativeUsageRecording {
         $filter = Wait-Until 'the recording filter is restored' { Find-Element 'Filter recording containers' }
         $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('web')
         Test-RecordingSampleLogs 'web' $id
-        $null = Wait-Until 'returning from logs restores the selected recording and review state' {
+        Test-RecordingSampleEvents 'web' $id
+        $null = Wait-Until 'returning from events restores the selected recording and review state' {
             $filter = Find-Element 'Filter recording containers'
             $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'web' -and
                 (Find-Element "Baseline${dot}+0 s") -and (Find-Element "CPU 128.50%${dot}Memory 64MiB / 128MiB (50.00%)")
@@ -317,14 +318,23 @@ function Test-NativeUsageRecording {
     }
 }
 
-function Test-RecordingSampleLogs([string]$Name, [string]$Id, [int]$LocalPane = 0) {
+function Get-RecordingSampleTime {
     $samplePrefix = "Sampled${dot}"
     $stamp = Wait-Until 'the recording displays the actual sample time' {
         Get-NativeTextLabels | Where-Object { $_.StartsWith($samplePrefix, [StringComparison]::Ordinal) } |
             Select-Object -First 1
     }
     $culture = [Globalization.CultureInfo]::InvariantCulture
-    $at = [DateTimeOffset]::ParseExact($stamp.Substring($samplePrefix.Length), 'yyyy-MM-dd HH:mm:ss zzz', $culture).ToUniversalTime()
+    @{
+        Label = $stamp
+        Time = [DateTimeOffset]::ParseExact($stamp.Substring($samplePrefix.Length), 'yyyy-MM-dd HH:mm:ss zzz', $culture)
+    }
+}
+
+function Test-RecordingSampleLogs([string]$Name, [string]$Id, [int]$LocalPane = 0) {
+    $sample = Get-RecordingSampleTime
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $at = $sample.Time.ToUniversalTime()
     $since = $at.AddSeconds(-150).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", $culture)
     $until = $at.AddSeconds(149).ToString("yyyy-MM-dd'T'HH:mm:ss'.999999999Z'", $culture)
     $range = "--since=$since --until=$until"
@@ -348,23 +358,79 @@ function Test-RecordingSampleLogs([string]$Name, [string]$Id, [int]$LocalPane = 
         }
         Assert-LiveShell "shell-during-recorded-docker-logs-$([Guid]::NewGuid().ToString('N'))/"
         Click-Docker 'Back to Docker recording'
-        $null = Wait-Until 'Back returns to the exact captured sample' { Find-Element $stamp }
+        $null = Wait-Until 'Back returns to the exact captured sample' { Find-Element $sample.Label }
     } finally {
         [IO.File]::Delete($logMode)
     }
 }
 
-function Test-BackgroundRecordingSampleLogs([int]$LocalPane) {
+function Test-RecordingSampleEvents([string]$Name, [string]$Id, [int]$LocalPane = 0) {
+    $sample = Get-RecordingSampleTime
+    $actual = $sample.Time.ToUnixTimeSeconds()
+    $since = $actual - 150
+    $through = $actual + 149
+    $rangeTrace = Join-Path $fixture 'docker-events-range-trace'
+    $rangeRelease = Join-Path $fixture 'docker-events-range-release'
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $timeFormat = 'yyyy-MM-dd HH:mm:ss zzz'
+    $started = [DateTimeOffset]::FromUnixTimeSeconds($since).ToLocalTime().ToString($timeFormat, $culture)
+    $destroyed = $sample.Time.ToLocalTime().ToString($timeFormat, $culture)
+    $entries = @(
+        @{ action = 'outside-before'; time = $since - 1 },
+        @{ action = 'start'; time = $since },
+        @{ action = 'destroy'; time = $actual },
+        @{ action = 'outside-after'; time = $through + 1 }
+    )
+    $lines = foreach ($entry in $entries) {
+        $entry.id = $Id
+        $entry.kind = 'container'
+        $entry.time_nano = 0
+        $entry | ConvertTo-Json -Compress
+    }
+    [IO.File]::WriteAllLines((Join-Path $fixture 'docker-events-range'), [string[]]$lines)
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-events-range-window'), "$since $through")
+    [IO.File]::WriteAllText($rangeTrace, '')
+    [IO.File]::Delete($rangeRelease)
+    try {
+        Click-Docker "Events around sample for $Name"
+        $null = Wait-Until 'the matching container event query uses the recorded sample bounds' {
+            (Find-Element 'Back to Docker recording' $button) -and (Read-LiveLogTrace $rangeTrace)
+        }
+        Assert-LiveShell "shell-during-recorded-docker-events-$([Guid]::NewGuid().ToString('N'))/"
+        [IO.File]::WriteAllText($rangeRelease, '')
+        $null = Wait-Until 'the retained events preserve local time and the precise sample window' {
+            $events = Get-DockerEventHistory
+            $events -and $events.Contains("$started${dot}start") -and $events.Contains("$destroyed${dot}destroy") -and
+                $events.IndexOf("$destroyed${dot}destroy") -lt $events.IndexOf("$started${dot}start") -and
+                !$events.Contains('outside-before') -and !$events.Contains('outside-after')
+        }
+        $requests = @(Read-LiveLogTrace $rangeTrace | ForEach-Object { $_.Split(' ', 2)[1] })
+        if ($requests.Count -ne 1 -or $requests[0] -cne "$since $through $Id") {
+            throw "Expected one event query for '$since $through $Id'. Actual requests: $($requests -join ' | ')"
+        }
+        if ($LocalPane -and !(Sessions | Where-Object { $_.id -eq $LocalPane -and $_.active })) {
+            throw 'Opening events from a recorded sample changed the active PowerShell pane'
+        }
+        Click-Docker 'Back to Docker recording'
+        $null = Wait-Until 'Back restores the sample used to query events' { Find-Element $sample.Label }
+    } finally {
+        [IO.File]::WriteAllText($rangeRelease, '')
+    }
+}
+
+function Test-BackgroundRecordingSampleTools([int]$LocalPane) {
     $path = Join-Path $State 'docker-recording.json'
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
     $id = [IO.File]::ReadAllText((Join-Path $fixture 'docker-id'))
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','docker-usage-recording','--file',$path)
     Select-NativeComboItem 'Docker recording sample' "+5 s${dot}Capture failed" -Close
     $null = Wait-Until 'a gap stays offline even with an eligible SSH pane' {
-        (Find-Element "+5 s${dot}Capture failed") -and !(Find-Element 'Logs around sample for web' $button)
+        (Find-Element "+5 s${dot}Capture failed") -and !(Find-Element 'Logs around sample for web' $button) -and
+            !(Find-Element 'Events around sample for web' $button)
     }
     Select-NativeComboItem 'Docker recording sample' "+10 s${dot}Captured" -Close
     Test-RecordingSampleLogs 'web' $id $LocalPane
+    Test-RecordingSampleEvents 'web' $id $LocalPane
     Click-Docker 'Close saved Docker usage'
 }
 
@@ -1980,7 +2046,7 @@ try {
     $null = Control @('close-pane','--pane',"$container")
     Assert-LiveShell 'original-shell-after-container-exit/'
     $null = Control @('focus-pane','--pane',"$local")
-    Test-BackgroundRecordingSampleLogs $local
+    Test-BackgroundRecordingSampleTools $local
 } catch {
     $failure = $_
     $labels = try { (Get-NativeTextLabels) -join ' | ' } catch { $_.Exception.Message }

@@ -161,9 +161,9 @@ impl State {
         }
     }
 
-    pub(super) fn return_from_logs(&mut self) -> Option<inventory::Browser> {
+    pub(super) fn return_from_sample_tool(&mut self) -> Option<inventory::Browser> {
         if let Self::Recording(recording::State::Ready(browser)) = self {
-            return browser.return_from_logs();
+            return browser.return_from_sample_tool();
         }
         None
     }
