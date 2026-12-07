@@ -242,5 +242,8 @@ pub(super) fn capture_metadata(capture: &Capture) -> Value {
             "completed_at": round.local_completion(),
         });
     }
+    if let Some(sample) = &header.docker_sample {
+        metadata["docker_sample"] = json!(sample);
+    }
     metadata
 }

@@ -8,11 +8,15 @@ use w11term::{
     ssh::health::{
         Target,
         log_snapshot::{
-            Scope,
+            DockerSampleContext, DockerSampleKind, Scope,
             comparison::{
                 Capture, CaptureRequest, CaptureSource, CaptureWatches, Category, Comparison,
                 FirstTiming, Group, JsonRows, Row, Sort, Table,
             },
+        },
+        saved::{
+            docker_usage::{Sort as DockerMetric, format_percent},
+            history::format_sample_time,
         },
     },
 };
@@ -932,6 +936,28 @@ fn is_docker_event_comparison(model: &Comparison) -> bool {
         .all(|capture| capture.header.is_docker_events())
 }
 
+fn docker_sample_caption(sample: &DockerSampleContext) -> String {
+    let metric = match sample.metric {
+        DockerMetric::Cpu => "CPU",
+        DockerMetric::Memory => "Memory used",
+        DockerMetric::MemoryLimit => "Memory limit usage",
+    };
+    let reading = match (sample.metric, sample.value) {
+        (_, None) => "unavailable".into(),
+        (DockerMetric::Memory, Some(value)) => format!("{value} B"),
+        (_, Some(value)) => format_percent(value),
+    };
+    let description = match sample.kind {
+        DockerSampleKind::Trend => metric.to_owned(),
+        DockerSampleKind::ObservedPeak => format!("Observed {metric} peak"),
+    };
+    format!(
+        "{description} {reading} · +{} s · {}",
+        sample.offset_seconds,
+        format_sample_time(sample.sampled_at.fixed_offset())
+    )
+}
+
 fn capture_card(side: &str, capture: &Capture, watch_action: View) -> View {
     let header = &capture.header;
     let scope = match header.scope {
@@ -954,6 +980,18 @@ fn capture_card(side: &str, capture: &Capture, watch_action: View) -> View {
         caption(&format!("{side} · {}", safe_text(&capture.name()))),
         caption(&format!("SSH {}", safe_text(&header.endpoint))),
         caption(&safe_text(&header.source)),
+        header
+            .docker_sample
+            .as_ref()
+            .map_or_else(View::empty, |sample| {
+                StackPanel::new().spacing(3.0).children((
+                    caption(&format!(
+                        "Recording · {}",
+                        safe_text(&sample.recording_name)
+                    )),
+                    caption(&docker_sample_caption(sample)),
+                ))
+            }),
         header
             .watch_round
             .as_ref()

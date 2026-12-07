@@ -307,6 +307,10 @@ fn write_capture(
     writeln!(output, "- File {}", literal(&capture.name()))?;
     writeln!(output, "- SSH endpoint {}", literal(&header.endpoint))?;
     writeln!(output, "- Source {}", literal(&header.source))?;
+    if let Some(sample) = &header.docker_sample {
+        writeln!(output, "- Recording {}", literal(&sample.recording_name))?;
+        writeln!(output, "- {}", docker_sample_caption(sample))?;
+    }
     if let Some(round) = &header.watch_round {
         writeln!(
             output,

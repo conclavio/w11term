@@ -8,7 +8,7 @@ use crate::{
             comparison::{ArchiveSide, Comparison as WatchComparison},
         },
         log_snapshot::{
-            WatchRound,
+            DockerSampleContext, WatchRound,
             capture::{Options, Snapshot},
         },
     },
@@ -43,10 +43,12 @@ pub enum CaptureSource {
     DockerSample {
         id: ContainerId,
         range: LogRange,
+        sample: DockerSampleContext,
     },
     DockerSampleEvents {
         id: ContainerId,
         range: LogRange,
+        sample: DockerSampleContext,
     },
 }
 
@@ -211,11 +213,21 @@ fn capture_live_files(
                 range,
                 request.canceled,
             ),
-            CaptureSource::DockerSample { id, range } => {
-                Snapshot::collect_container_range(request.target, id, range, request.canceled)
-            }
-            CaptureSource::DockerSampleEvents { id, range } => {
-                Snapshot::collect_container_events(request.target, id, range, request.canceled)
+            CaptureSource::DockerSample { id, range, sample } => Snapshot::collect_container_range(
+                request.target,
+                id,
+                range,
+                sample,
+                request.canceled,
+            ),
+            CaptureSource::DockerSampleEvents { id, range, sample } => {
+                Snapshot::collect_container_events(
+                    request.target,
+                    id,
+                    range,
+                    sample,
+                    request.canceled,
+                )
             }
         }
         .with_context(|| format!("Capturing the {side} {label}"))?;

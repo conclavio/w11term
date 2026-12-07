@@ -1507,6 +1507,8 @@ Use **Compare trends** on a matched container to see Before and After on the sam
 
 When both sides captured that container at the selected offset, use **Compare logs** or **Compare events** on a matching SSH connection. Each comparison reads five minutes around each side’s actual capture time and uses each side’s full container ID. The event comparison shows differences in lifecycle actions, exit codes, and signals and can include retained events for removed containers. **Back to trend comparison** restores the same offset and metric.
 
+Docker log and event comparison cards show the recording filename, metric, observed value, and sample offset and time. Reports and reopenable log comparisons retain these details so they can be read without the source recordings.
+
 Choose **Set baseline** on a captured sample, select another captured sample, and choose **Compare with baseline**. Diagnostics uses the baseline as Before and the selected sample as After, in either time order. The comparison supports Markdown and archive export. **Back to recording** restores your place in the recording.
 
 From the selected container, choose **Start**, **Stop**, or **Restart**. Review the SSH endpoint, container name, and full ID before confirming. w11term checks the ID again before submitting the action using the SSH account’s Docker permissions. The container state refreshes after the request returns. If the connection ends without an exit status, check the state before retrying. [Docker start](https://docs.docker.com/reference/cli/docker/container/start/) · [Docker stop](https://docs.docker.com/reference/cli/docker/container/stop/) · [Docker restart](https://docs.docker.com/reference/cli/docker/container/restart/)

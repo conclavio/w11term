@@ -1,10 +1,13 @@
 use super::*;
 use crate::app::health::log_comparison::Origin;
-use w11term::ssh::health::saved::docker_usage::{
-    RecordingArchive, RecordingArchiveView, RecordingChangeDirection, RecordingComparison,
-    RecordingComparisonOptions, RecordingComparisonRow, RecordingMatchKind, format_points,
+use w11term::ssh::health::{
+    ContainerId, LogRange,
+    log_snapshot::{DockerSampleContext, DockerSampleKind, comparison::CaptureSource},
+    saved::docker_usage::{
+        RecordingArchive, RecordingArchiveView, RecordingChangeDirection, RecordingComparison,
+        RecordingComparisonOptions, RecordingComparisonRow, RecordingMatchKind, format_points,
+    },
 };
-use w11term::ssh::health::{ContainerId, LogRange, log_snapshot::comparison::CaptureSource};
 mod regression;
 mod trend;
 
@@ -40,17 +43,40 @@ enum Evidence {
     Events,
 }
 
-type EvidenceRanges = [(ContainerId, LogRange); 2];
+struct EvidenceSample {
+    id: ContainerId,
+    range: LogRange,
+    sample: DockerSampleContext,
+}
+
+impl EvidenceSample {
+    fn for_point(
+        path: &Path,
+        point: &super::trend::Point<'_>,
+        kind: DockerSampleKind,
+        metric: Sort,
+    ) -> Option<Self> {
+        let id = ContainerId::parse(point.row()?.id.clone()).ok()?;
+        let sampled_at = DateTime::parse_from_rfc3339(point.sampled_at()?)
+            .ok()?
+            .to_utc();
+        let range = LogRange::around_sample(sampled_at)?;
+        let sample = DockerSampleContext::new(
+            &path.file_name()?.to_string_lossy(),
+            kind,
+            point.offset(),
+            sampled_at,
+            metric,
+            point.value(metric),
+        )
+        .ok()?;
+        Some(Self { id, range, sample })
+    }
+}
 
 fn matching_connection(recording: &Recording, app: &TerminalApp) -> Option<Connection> {
     let endpoint = recording.endpoint();
     app.saved_log_connection((&endpoint.host, &endpoint.user, endpoint.port))
-}
-
-fn sample_range(id: &str, sampled_at: &str) -> Option<(ContainerId, LogRange)> {
-    let id = ContainerId::parse(id.into()).ok()?;
-    let time = DateTime::parse_from_rfc3339(sampled_at).ok()?;
-    Some((id, saved_logs::range_around(time)?))
 }
 
 pub enum Export {
@@ -167,7 +193,7 @@ impl Browser {
 
     fn view(&self, app: &TerminalApp, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
         if let Some(trend) = &self.trend {
-            return trend.view(&self.loaded.recordings, app, &self.visit, ctx);
+            return trend.view(&self.loaded, app, &self.visit, ctx);
         }
         let report = match self.loaded.report(self.options()) {
             Ok(report) => report,
@@ -777,7 +803,7 @@ impl TerminalApp {
     fn compare_docker_evidence(
         &mut self,
         source: Connection,
-        ranges: EvidenceRanges,
+        samples: [EvidenceSample; 2],
         evidence: Evidence,
         origin: Origin,
         ctx: &ComponentContext<Self>,
@@ -791,9 +817,9 @@ impl TerminalApp {
                     session.health_target(source.generation)?,
                 ])
             });
-        let sources = ranges.map(|(id, range)| match evidence {
-            Evidence::Logs => CaptureSource::DockerSample { id, range },
-            Evidence::Events => CaptureSource::DockerSampleEvents { id, range },
+        let sources = samples.map(|EvidenceSample { id, range, sample }| match evidence {
+            Evidence::Logs => CaptureSource::DockerSample { id, range, sample },
+            Evidence::Events => CaptureSource::DockerSampleEvents { id, range, sample },
         });
         self.compare_logs_from_saved_view(origin, targets, sources, None, ctx);
     }
