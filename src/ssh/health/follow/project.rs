@@ -1,12 +1,12 @@
 use super::*;
 use crate::ssh::health::{
-    COMPOSE_LOG_CONTAINERS, ComposeLogSource,
-    log_snapshot::text::{label_container_line, leading_timestamp},
+    COMPOSE_LOG_CONTAINERS, ComposeLogSource, log_snapshot::text::label_container_line,
 };
 use chrono::{DateTime, Utc};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 const PROJECT_POLL: Duration = Duration::from_millis(100);
+const STARTUP_DATA_WAIT: Duration = Duration::from_millis(600);
 
 impl Target {
     pub fn follow_compose_logs(self, sources: &[ComposeLogSource]) -> Result<LogFollow> {
@@ -55,6 +55,57 @@ struct Entry {
     timestamp: Option<DateTime<Utc>>,
     line: Arc<str>,
     shortened: bool,
+}
+
+type EntryOrder = (bool, Option<DateTime<Utc>>);
+type StartupKey = (EntryOrder, usize);
+
+impl Entry {
+    fn order(&self) -> EntryOrder {
+        (self.timestamp.is_none(), self.timestamp)
+    }
+}
+
+#[derive(Default)]
+struct StartupBacklog {
+    lines: BTreeMap<StartupKey, Arc<str>>,
+    last_dropped: Option<StartupKey>,
+    dropped: usize,
+    bytes: usize,
+    shortened: bool,
+}
+
+impl StartupBacklog {
+    fn push(&mut self, entry: Entry) {
+        let arrival = self.dropped + self.lines.len();
+        let key = (entry.order(), arrival);
+        self.shortened |= entry.shortened;
+        // A late row cannot refill spare bytes before an already omitted row.
+        if self.last_dropped.is_some_and(|previous| key <= previous) {
+            self.dropped += 1;
+            return;
+        }
+        self.bytes += entry.line.len() + 1;
+        self.lines.insert(key, entry.line);
+        while self.lines.len() > MAX_LINES || self.bytes > MAX_TEXT {
+            let (key, removed) = self
+                .lines
+                .pop_first()
+                .expect("backlog contains the appended line");
+            self.last_dropped = Some(key);
+            self.bytes -= removed.len() + 1;
+            self.dropped += 1;
+        }
+    }
+
+    fn into_tail(self) -> Tail {
+        Tail {
+            lines: self.lines.into_values().collect(),
+            first: self.dropped,
+            bytes: self.bytes,
+            shortened: self.shortened,
+        }
+    }
 }
 
 impl Source {
@@ -123,8 +174,8 @@ async fn follow_project(
 ) {
     let mut tick = tokio::time::interval(PROJECT_POLL);
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut first_publish = None;
-    let mut initialized = false;
+    let mut ready_since = None;
+    let mut startup = Some(StartupBacklog::default());
     let mut previous = LogFollowState::Starting;
     let mut batch = Vec::new();
     loop {
@@ -137,12 +188,11 @@ async fn follow_project(
         for source in &mut sources {
             changed |= source.poll(&mut batch);
         }
-        batch.sort_by_key(|entry| (entry.timestamp.is_none(), entry.timestamp));
-        for entry in batch.drain(..) {
-            output.tail.push(entry.line, entry.shortened);
-        }
         let ended = sources.iter().all(|source| source.stream.is_none());
-        if !initialized {
+        if let Some(backlog) = &mut startup {
+            for entry in batch.drain(..) {
+                backlog.push(entry);
+            }
             if !ended {
                 if sources
                     .iter()
@@ -150,23 +200,23 @@ async fn follow_project(
                 {
                     continue;
                 }
-                // A channel can report exec success before publishing its first tail.
-                let publish =
-                    first_publish.get_or_insert_with(|| Instant::now() + PUBLISH_INTERVAL);
-                if Instant::now() < *publish {
+                // Exec success can precede the first tail. Wait briefly for quiet containers.
+                let elapsed = ready_since.get_or_insert_with(Instant::now).elapsed();
+                let awaiting_lines = sources
+                    .iter()
+                    .any(|source| source.stream.is_some() && source.seen == 0);
+                if elapsed < PUBLISH_INTERVAL || (awaiting_lines && elapsed < STARTUP_DATA_WAIT) {
                     continue;
                 }
             }
-            output
-                .tail
-                .lines
-                .make_contiguous()
-                .sort_by_cached_key(|line| {
-                    let timestamp = leading_timestamp(line.as_bytes());
-                    (timestamp.is_none(), timestamp)
-                });
-            initialized = true;
+            output.tail = std::mem::take(backlog).into_tail();
+            startup = None;
             changed = true;
+        } else {
+            batch.sort_by_key(Entry::order);
+            for entry in batch.drain(..) {
+                output.tail.push(entry.line, entry.shortened);
+            }
         }
         let state = if !ended {
             LogFollowState::Following
@@ -190,6 +240,142 @@ async fn follow_project(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn startup_gives_quiet_channels_time_to_contribute_without_waiting_indefinitely() {
+        for sends_initial_lines in [true, false] {
+            let (newer, _, mut newer_output) = Output::channel();
+            let (older, _, mut older_output) = Output::channel();
+            newer_output
+                .tail
+                .push("2026-07-01T00:00:01Z newer".into(), false);
+            newer_output.publish(Some(LogFollowState::Following));
+            older_output.publish(Some(LogFollowState::Following));
+
+            let (mut follow, cancel, output) = Output::channel();
+            let start = Instant::now();
+            let worker = tokio::spawn(follow_project(
+                vec![Source::new("newer", newer), Source::new("older", older)],
+                cancel,
+                output,
+            ));
+            tokio::time::sleep(PUBLISH_INTERVAL + PROJECT_POLL).await;
+            assert!(
+                follow.poll().is_none(),
+                "exec success is not an initial backlog"
+            );
+
+            if sends_initial_lines {
+                older_output
+                    .tail
+                    .push("2026-07-01T00:00:00Z older".into(), false);
+                older_output.publish(None);
+            }
+            follow.updates.changed().await.unwrap();
+            let update = follow.updates.borrow().clone();
+            assert_eq!(update.state, LogFollowState::Following);
+            let snapshot = update.snapshot.unwrap();
+            if sends_initial_lines {
+                assert!(start.elapsed() < STARTUP_DATA_WAIT);
+                assert_eq!(
+                    snapshot.lines.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
+                    [
+                        "2026-07-01T00:00:00Z [older] older",
+                        "2026-07-01T00:00:01Z [newer] newer"
+                    ]
+                );
+            } else {
+                assert!(start.elapsed() >= STARTUP_DATA_WAIT);
+                assert!(start.elapsed() <= STARTUP_DATA_WAIT + PROJECT_POLL);
+                assert_eq!(snapshot.lines.len(), 1);
+            }
+            drop(follow);
+            worker.await.unwrap();
+        }
+    }
+
+    #[test]
+    fn startup_line_limit_evicts_by_timestamp_and_keeps_equal_times_stable() {
+        let mut backlog = StartupBacklog::default();
+        let newer = DateTime::from_timestamp(12, 0);
+        let older = DateTime::from_timestamp(10, 0);
+        for index in 0..MAX_LINES {
+            backlog.push(Entry {
+                timestamp: newer,
+                line: format!("newer {index}").into(),
+                shortened: false,
+            });
+        }
+        for _ in 0..MAX_LINES {
+            backlog.push(Entry {
+                timestamp: older,
+                line: "older".into(),
+                shortened: true,
+            });
+        }
+        let tail = backlog.into_tail();
+        assert_eq!(tail.first, MAX_LINES);
+        assert_eq!(tail.count(), 2 * MAX_LINES);
+        assert!(tail.shortened);
+        for (index, actual) in tail.lines.iter().enumerate() {
+            assert_eq!(actual.as_ref(), format!("newer {index}"));
+        }
+    }
+
+    #[test]
+    fn startup_byte_limit_never_refills_space_before_an_omitted_entry() {
+        let mut backlog = StartupBacklog::default();
+        let entry = |seconds, line: Arc<str>| Entry {
+            timestamp: DateTime::from_timestamp(seconds, 0),
+            line,
+            shortened: false,
+        };
+        backlog.push(entry(10, "x".repeat(MAX_TEXT - 1).into()));
+        backlog.push(entry(12, "newest".into()));
+        backlog.push(entry(9, "older arrival".into()));
+        backlog.push(entry(11, "late but recent".into()));
+        let tail = backlog.into_tail();
+        assert_eq!(tail.first, 2);
+        assert_eq!(tail.count(), 4);
+        assert_eq!(tail.bytes, "late but recent\nnewest\n".len());
+        assert_eq!(
+            tail.lines.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
+            ["late but recent", "newest"]
+        );
+    }
+
+    #[test]
+    fn startup_orders_continuations_with_their_container_timestamp() {
+        let (follow, _, _) = Output::channel();
+        let mut source = Source::new("web", follow);
+        let mut batch = Vec::new();
+        source.append(
+            &LogFollowSnapshot {
+                first: 0,
+                lines: [
+                    "2026-07-01T00:00:00Z first".into(),
+                    "continuation".into(),
+                    "2026-07-01T00:00:01Z second".into(),
+                ]
+                .into(),
+                shortened: false,
+            },
+            &mut batch,
+        );
+        let mut backlog = StartupBacklog::default();
+        for entry in batch {
+            backlog.push(entry);
+        }
+        let tail = backlog.into_tail();
+        assert_eq!(
+            tail.lines.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
+            [
+                "2026-07-01T00:00:00Z [web] first",
+                "[web] continuation",
+                "2026-07-01T00:00:01Z [web] second",
+            ]
+        );
+    }
 
     #[test]
     fn consumes_only_new_retained_lines_and_marks_an_unseen_gap() {
