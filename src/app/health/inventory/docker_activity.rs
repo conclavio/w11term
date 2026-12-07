@@ -1,50 +1,155 @@
 use super::*;
+use std::collections::VecDeque;
+use w11term::ssh::health::LogFollowSnapshot;
 
 pub enum Edit {
     Window(ContainerEventsWindow),
     Filter(String),
     Page(usize),
-    Inspect(ContainerId),
+    Inspect(DockerEventResource),
+    Pause,
+}
+
+struct Live {
+    stream: log::Follow,
+    first_snapshot: bool,
+}
+
+#[derive(Default)]
+struct LiveTail {
+    next: usize,
+    shortened: bool,
+    invalid_record: bool,
+}
+
+struct Snapshot {
+    window: ContainerEventsWindow,
+    events: VecDeque<(usize, DockerEvent)>,
+    tail: Option<LiveTail>,
+}
+
+impl Snapshot {
+    fn live(window: ContainerEventsWindow) -> Self {
+        Self {
+            window,
+            events: VecDeque::new(),
+            tail: Some(LiveTail::default()),
+        }
+    }
+
+    fn accept(&mut self, raw: LogFollowSnapshot, scope: Option<&ComposeActivityScope>) {
+        let Some(tail) = &mut self.tail else {
+            return;
+        };
+        tail.shortened |= raw.shortened;
+        let end = raw.first + raw.lines.len();
+        if end <= tail.next {
+            return;
+        }
+        while self
+            .events
+            .back()
+            .is_some_and(|(index, _)| *index < raw.first)
+        {
+            self.events.pop_back();
+        }
+        let offset = tail.next.saturating_sub(raw.first);
+        for (index, line) in raw.lines.iter().enumerate().skip(offset) {
+            if line.trim().is_empty() {
+                continue;
+            }
+            match DockerEvent::from_scoped_activity_line(line, scope) {
+                Ok(Some(event)) => self.events.push_front((raw.first + index, event)),
+                Ok(None) => (),
+                Err(_) => tail.invalid_record = true,
+            }
+        }
+        tail.next = end;
+    }
 }
 
 pub(super) struct History {
     visit: Arc<()>,
+    scope: Option<ComposeActivityScope>,
     requested: bool,
     window: ContainerEventsWindow,
-    snapshot: Option<(ContainerEventsWindow, Vec<DockerEvent>)>,
+    snapshot: Option<Snapshot>,
+    follow: Option<Live>,
+    follow_status: Option<String>,
     error: Option<String>,
     filter: String,
     page: usize,
 }
 
 impl History {
-    pub fn new() -> Self {
+    pub fn new(scope: Option<ComposeActivityScope>) -> Self {
         Self {
             visit: Arc::new(()),
+            scope,
             requested: true,
             window: ContainerEventsWindow::default(),
             snapshot: None,
+            follow: None,
+            follow_status: None,
             error: None,
             filter: String::new(),
             page: 0,
         }
     }
 
+    pub fn scope(&self) -> Option<&ComposeActivityScope> {
+        self.scope.as_ref()
+    }
+
+    pub fn title(&self) -> &'static str {
+        if self.scope.is_some() {
+            "Compose container activity"
+        } else {
+            "Docker activity"
+        }
+    }
+
+    pub fn inspection_back_label(&self) -> &'static str {
+        if self.scope.is_some() {
+            "Back to Compose activity"
+        } else {
+            "Back to Docker activity"
+        }
+    }
+
+    pub fn back_label(&self) -> &'static str {
+        match self.scope() {
+            Some(scope) if scope.service().is_some() => "Back to service containers",
+            Some(_) => "Back to project containers",
+            None => "Back to containers",
+        }
+    }
+
     pub fn refresh(&mut self) {
+        self.pause_follow();
         self.requested = true;
     }
 
     pub fn next_request(&mut self) -> Option<Request> {
-        std::mem::take(&mut self.requested).then_some(Request::DockerActivity(self.window))
+        std::mem::take(&mut self.requested)
+            .then(|| Request::DockerActivity(self.window, self.scope.clone()))
     }
 
     pub fn finish(&mut self, request: &Request, result: Result<Data, String>) {
-        let Request::DockerActivity(window) = request else {
+        let Request::DockerActivity(window, scope) = request else {
             return;
         };
+        if self.scope != *scope {
+            return;
+        }
         match result {
             Ok(Data::DockerActivity(events)) => {
-                self.snapshot = Some((*window, events));
+                self.snapshot = Some(Snapshot {
+                    window: *window,
+                    events: events.into_iter().enumerate().collect(),
+                    tail: None,
+                });
+                self.follow_status = None;
                 self.error = None;
                 self.set_page(self.page);
             }
@@ -53,33 +158,98 @@ impl History {
         }
     }
 
+    pub fn follow_window(&self, visit: &Arc<()>, pending: bool) -> Option<ContainerEventsWindow> {
+        (Arc::ptr_eq(visit, &self.visit) && !pending && !self.requested && self.follow.is_none())
+            .then_some(self.window)
+    }
+
+    pub fn start_follow(
+        &mut self,
+        result: anyhow::Result<LogFollow>,
+        ctx: &ComponentContext<TerminalApp>,
+    ) {
+        match result {
+            Ok(stream) => {
+                self.error = None;
+                self.follow_status = Some("Starting Docker activity follow…".into());
+                self.follow = Some(Live {
+                    stream: log::Follow::new(stream, ctx),
+                    first_snapshot: true,
+                });
+                self.page = 0;
+            }
+            Err(error) => self.follow_status = Some(triage::display_output(&format!("{error:#}"))),
+        }
+    }
+
+    pub fn poll_follow(&mut self) {
+        let Some(live) = &mut self.follow else {
+            return;
+        };
+        let Some(update) = live.stream.poll() else {
+            return;
+        };
+        if let Some(raw) = update.snapshot {
+            if live.first_snapshot {
+                live.first_snapshot = false;
+                self.snapshot = Some(Snapshot::live(self.window));
+            }
+            if let Some(snapshot) = &mut self.snapshot {
+                snapshot.accept(raw, self.scope.as_ref());
+            }
+            self.set_page(self.page);
+        }
+        self.follow_status = Some(match update.state {
+            LogFollowState::Starting => "Starting Docker activity follow…".into(),
+            LogFollowState::Following => "Following Docker activity".into(),
+            LogFollowState::Ended => {
+                self.follow = None;
+                "Docker activity stream ended".into()
+            }
+            LogFollowState::Failed(error) => {
+                self.follow = None;
+                triage::display_output(&error)
+            }
+        });
+    }
+
+    fn pause_follow(&mut self) {
+        self.poll_follow();
+        if self.follow.take().is_some() {
+            self.follow_status = Some("Docker activity paused".into());
+        }
+    }
+
     pub fn edit(
         &mut self,
         visit: &Arc<()>,
         edit: Edit,
         pending: bool,
-    ) -> Option<(ContainerId, String)> {
+    ) -> Option<(DockerEventResource, String)> {
         if !Arc::ptr_eq(visit, &self.visit) {
             return None;
         }
         match edit {
             Edit::Window(window) if !pending && window != self.window => {
+                self.refresh();
                 self.window = window;
                 self.page = 0;
-                self.refresh();
             }
             Edit::Filter(filter) if self.filter != filter => {
                 self.filter = filter;
                 self.page = 0;
             }
             Edit::Page(page) => self.set_page(page),
-            Edit::Inspect(id) if !pending && !self.requested && self.error.is_none() => {
+            Edit::Pause => self.pause_follow(),
+            Edit::Inspect(resource) if !pending && !self.requested && self.error.is_none() => {
                 let row = self
                     .matching()
                     .skip(self.page * PAGE)
                     .take(PAGE)
-                    .find(|(_, row)| row.container_id().as_ref() == Some(&id))?;
-                return Some((id, object(row.1).to_owned()));
+                    .find(|(_, row)| row.resource().as_ref() == Some(&resource))?;
+                let name = object(row.1).to_owned();
+                self.pause_follow();
+                return Some((resource, name));
             }
             _ => {}
         }
@@ -90,15 +260,17 @@ impl History {
         let filter = self.filter.to_lowercase();
         self.snapshot
             .iter()
-            .flat_map(|(_, events)| events.iter().enumerate())
+            .flat_map(|snapshot| snapshot.events.iter().map(|(index, row)| (*index, row)))
             .filter(move |(_, row)| {
                 let haystack = format!(
-                    "{} {} {} {} {}",
+                    "{} {} {} {} {} {} {}",
                     row.kind,
                     row.event.action,
                     row.name.as_deref().unwrap_or_default(),
                     row.id,
                     row.scope.as_deref().unwrap_or_default(),
+                    row.compose_project.as_deref().unwrap_or_default(),
+                    row.compose_service.as_deref().unwrap_or_default(),
                 )
                 .to_lowercase();
                 filter
@@ -115,6 +287,13 @@ impl History {
         let loading = pending || self.requested;
         let window_visit = self.visit.clone();
         let filter_visit = self.visit.clone();
+        let follow_visit = self.visit.clone();
+        let following = self.follow.is_some();
+        let follow_label = if following {
+            "Pause Docker activity"
+        } else {
+            "Follow Docker activity"
+        };
         let mut fields = vec![
             container_events::window_field(
                 "Docker activity window",
@@ -137,7 +316,30 @@ impl History {
                         ))
                     })),
             ),
+            KeyedView::new(
+                "activity-follow",
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .is_enabled(!loading)
+                    .on_click(ctx.callback(move |_| {
+                        if following {
+                            message(Action::DockerActivity(follow_visit.clone(), Edit::Pause))
+                        } else {
+                            message(Action::FollowDockerActivity(follow_visit.clone()))
+                        }
+                    }))
+                    .content(follow_label),
+            ),
         ];
+        if let Some(scope) = self.scope() {
+            let project = diagnostics::safe_text(scope.project());
+            let title = match scope.service() {
+                Some(service) => format!("{project} / {}", diagnostics::safe_text(service)),
+                None => project,
+            };
+            fields.insert(0, KeyedView::new("activity-compose-scope", caption(&title)));
+        }
         if loading {
             fields.push(KeyedView::new(
                 "activity-loading",
@@ -155,19 +357,30 @@ impl History {
                 caption(&format!("{prefix}{}", triage::display_output(error))),
             ));
         }
-        let Some((window, events)) = &self.snapshot else {
+        if let Some(status) = &self.follow_status {
+            fields.push(KeyedView::new("activity-follow-status", caption(status)));
+        }
+        let Some(snapshot) = &self.snapshot else {
             return fields;
         };
         let rows = self.matching().collect::<Vec<_>>();
         let total = rows.len();
-        fields.push(KeyedView::new(
-            "activity-count",
-            caption(&format!(
-                "{total} of {} retained events · {}",
-                events.len(),
-                window.label()
-            )),
-        ));
+        let count = snapshot.events.len();
+        let summary = if let Some(tail) = &snapshot.tail {
+            if tail.shortened || tail.invalid_record {
+                fields.push(KeyedView::new(
+                    "activity-truncated",
+                    caption("Some Docker events were dropped or could not be read."),
+                ));
+            }
+            format!("{total} of {count} captured events")
+        } else {
+            format!(
+                "{total} of {count} retained events · {}",
+                snapshot.window.label()
+            )
+        };
+        fields.push(KeyedView::new("activity-count", caption(&summary)));
         let pages = total.div_ceil(PAGE);
         if pages > 1 {
             let button = |label, enabled, page| {
@@ -213,14 +426,30 @@ impl History {
                         line.push_str(" · ");
                         line.push_str(&diagnostics::safe_text(id));
                     }
+                    let resource = row.resource();
+                    if matches!(resource, Some(DockerEventResource::CurrentVolume(_))) {
+                        line.push_str(" · Look up current volume");
+                    }
                     let details = detail(&title, &line);
-                    let (view_kind, content) = if let Some(id) = row.container_id() {
+                    let (view_kind, content) = if let Some(resource) = resource {
                         let visit = self.visit.clone();
+                        let label = match &resource {
+                            DockerEventResource::Container(_) => {
+                                format!("Inspect container {name}")
+                            }
+                            DockerEventResource::Network(_) => {
+                                format!("Inspect Docker network {name}")
+                            }
+                            DockerEventResource::Image(_) => format!("Inspect Docker image {name}"),
+                            DockerEventResource::CurrentVolume(_) => {
+                                format!("Find current Docker volume {name}")
+                            }
+                        };
                         (
                             "link",
                             Button::new()
                                 .style(ButtonStyle::Subtle)
-                                .automation_name(format!("Inspect container {name}"))
+                                .automation_name(label)
                                 .horizontal_alignment(HorizontalAlignment::Stretch)
                                 .horizontal_content_alignment(HorizontalAlignment::Stretch)
                                 .padding(Thickness::xy(5.0, 0.0))
@@ -228,7 +457,7 @@ impl History {
                                 .on_click(ctx.callback(move |_| {
                                     message(Action::DockerActivity(
                                         visit.clone(),
-                                        Edit::Inspect(id.clone()),
+                                        Edit::Inspect(resource.clone()),
                                     ))
                                 }))
                                 .content(details),
@@ -245,4 +474,38 @@ impl History {
 
 fn object(row: &DockerEvent) -> &str {
     row.name.as_deref().unwrap_or(&row.id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn update(first: usize, lines: &[&str], shortened: bool) -> LogFollowSnapshot {
+        LogFollowSnapshot {
+            first,
+            lines: lines.iter().map(|&line| Arc::<str>::from(line)).collect(),
+            shortened,
+        }
+    }
+
+    #[test]
+    fn replayed_follow_updates_do_not_duplicate_rows_and_evicted_source_lines_are_removed() {
+        let a = r#"{"id":"a","kind":"volume","action":"create","time_nano":1,"time":0}"#;
+        let b = r#"{"id":"b","kind":"network","action":"connect","time_nano":2,"time":0}"#;
+        let c = r#"{"id":"c","kind":"container","action":"die","time_nano":3,"time":0}"#;
+        let mut snapshot = Snapshot::live(ContainerEventsWindow::Hour);
+        snapshot.accept(update(0, &[a, b, "invalid"], false), None);
+        snapshot.accept(update(0, &[a, b, "invalid"], false), None);
+        assert_eq!(snapshot.events.len(), 2);
+        snapshot.accept(update(1, &[b, "invalid", c], true), None);
+        let ids = snapshot
+            .events
+            .iter()
+            .map(|(_, event)| event.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["c", "b"]);
+        let tail = snapshot.tail.unwrap();
+        assert_eq!(tail.next, 4);
+        assert!(tail.shortened && tail.invalid_record);
+    }
 }

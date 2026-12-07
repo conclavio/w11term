@@ -274,6 +274,84 @@ try {
         $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'gateway' -and
             (Find-Element '1 of 2 containers')
     }
+    $composeResourceMode = Join-Path $fixture 'docker-compose-resources-mode'
+    $networkListMode = Join-Path $fixture 'docker-networks-mode'
+    $volumeCatalogMode = Join-Path $fixture 'docker-volumes-mode'
+    [IO.File]::WriteAllText($networkListMode, 'compose')
+    [IO.File]::WriteAllText($volumeCatalogMode, 'compose')
+    if (Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'compose-resources *' }) {
+        throw 'Compose attachments were fetched before the resource view opened'
+    }
+    Click-Docker 'Resources'
+    $null = Wait-Until 'Compose Resources inspects members on demand' {
+        (Find-Element "Reading Compose resources$([char]0x2026)") -and
+            (Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'compose-resources * hold' })
+    }
+    Assert-LiveShell 'shell-during-compose-resources/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-compose-resources-release'), '')
+    $null = Wait-Until 'the scoped networks include owned and attached resources even with a filtered container roster' {
+        $labels = @(Get-NativeTextLabels)
+        (Find-Element '2 of 2 networks') -and
+            ($labels -like "2 of 2 project containers checked${dot}1 unresolved attachment*") -and
+            ($labels -like "*From container attachments${dot}2 project containers attached") -and
+            ($labels -like "*Network internal-net${dot}Project label${dot}0 project containers attached") -and
+            !(Find-Element 'Inspect Docker network shared-net' $button)
+    }
+    $networkMode = Join-Path $fixture 'docker-network-mode'
+    [IO.File]::WriteAllText($networkMode, 'ok')
+    Click-Docker 'Inspect Docker network bridge'
+    $null = Wait-Until 'opening an attached network uses the existing full-ID inspector' {
+        (Find-Element '3 of 3 reported endpoints') -and (Find-Element 'Back to Compose resources' $button)
+    }
+    Click-Docker 'Back to Compose resources'
+    Select-NativeComboItem 'Compose resource type' 'Volumes' -Close
+    $null = Wait-Until 'switching to volumes uses the same scan and includes the stopped container attachment' {
+        $labels = @(Get-NativeTextLabels)
+        (Find-Element '3 of 3 volumes') -and (Find-Element 'Inspect Docker volume backup-00' $button) -and
+            ($labels -like "*From container attachments${dot}1 project container attached") -and
+            ($labels -like "*Volume data${dot}Project label${dot}2 project containers attached") -and
+            !(Find-Element 'Inspect Docker volume backup-01' $button)
+    }
+    $volumeMode = Join-Path $fixture 'docker-volume-mode'
+    [IO.File]::WriteAllText($volumeMode, 'ok')
+    Click-Docker 'Inspect Docker volume edge_data'
+    $null = Wait-Until 'a scoped volume still uses the exact-name consumer inspector' {
+        Find-Element '2 of 2 attached containers'
+    }
+    Click-Docker 'Back to Compose resources'
+    $resourceFilter = Wait-Until 'the volume filter returns with the selected resource type' { Find-Element 'Filter Docker volumes' }
+    $resourceFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('snapshots')
+    $null = Wait-Until 'the catalog searches the Compose volume alias' {
+        (Find-Element '1 of 3 volumes') -and (Find-Element 'Inspect Docker volume nightly_store' $button)
+    }
+    [IO.File]::WriteAllText($composeResourceMode, 'invalid')
+    Click-Docker 'Refresh Compose resources'
+    $null = Wait-Until 'a failed attachment read keeps the scoped volume selection' {
+        (Find-Element '1 of 3 volumes') -and
+            ((Get-NativeTextLabels) -like "Previous result${dot}*Invalid Compose attachment record*")
+    }
+    Click-Docker 'Back to project containers'
+    $null = Wait-Until 'back from resources preserves the original project container filter' {
+        $filter = Find-Element 'Filter project containers'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'gateway' -and
+            (Find-Element '1 of 2 containers')
+    }
+    [IO.File]::WriteAllText($networkMode, 'hold')
+    [IO.File]::WriteAllText($volumeMode, 'hold')
+    [IO.File]::WriteAllText($networkListMode, 'hold')
+    [IO.File]::WriteAllText($volumeCatalogMode, 'hold')
+    Click-Docker 'Compose activity'
+    $null = Wait-Until 'project activity includes both services despite the roster filter' {
+        (Find-Element 'edge-prod') -and
+            (Find-Element "2 of 2 retained events${dot}Last hour") -and
+            (Find-Element 'Inspect container web' $button) -and
+            (Find-Element 'Inspect container web-shadow' $button)
+    }
+    Click-Docker 'Back to project containers'
+    $null = Wait-Until 'returning from activity restores the project filter' {
+        $filter = Find-Element 'Filter project containers'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'gateway'
+    }
     (Find-Element 'Filter project containers').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
     $null = Wait-Until 'both project containers are visible again' { Find-Element '2 of 2 containers' }
     $composeTrace = Join-Path $fixture 'docker-compose-logs-trace'
@@ -394,6 +472,32 @@ try {
     }
     $replicaFilter = Wait-Until 'the replica filter is available' { Find-Element 'Filter service containers' }
     $replicaFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('web-shadow')
+    Click-Docker 'Compose activity'
+    $null = Wait-Until 'worker activity selects the exact Compose project and service' {
+        (Find-Element 'edge-prod / worker') -and
+            (Find-Element "1 of 1 retained events${dot}Last hour") -and
+            (Find-Element 'Inspect container web-shadow' $button)
+    }
+    Click-Docker 'Follow Docker activity'
+    $composeActivityChannel = Wait-Until 'worker activity follows on a sibling SSH channel' {
+        $entry = Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'compose-activity-follow * 1h worker' } | Select-Object -First 1
+        if ($entry) { $entry.Split(' ')[1] }
+    }
+    Assert-LiveShell 'shell-during-compose-activity-follow/'
+    $null = Wait-Until 'the live replay keeps the same scope' {
+        (Find-Element '1 of 1 captured events') -and (Find-Element 'Inspect container web-shadow' $button)
+    }
+    $composeLiveEvent = '{"id":"worker-old","name":"retired-worker","kind":"container","action":"destroy","time":1782864310,"time_nano":0,"compose_project":"edge-prod","compose_service":"worker"}'
+    [IO.File]::AppendAllText((Join-Path $fixture 'docker-compose-activity-live-output'), $composeLiveEvent + "`n")
+    $null = Wait-Until 'a destroyed worker appears even after it leaves the container roster' {
+        (Find-Element '2 of 2 captured events') -and (Find-Element "container${dot}retired-worker")
+    }
+    Click-Docker 'Back to service containers'
+    Wait-LiveLogClose $followTrace $composeActivityChannel
+    $null = Wait-Until 'returning from activity restores the service filter' {
+        $filter = Find-Element 'Filter service containers'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'web-shadow'
+    }
     Click-Docker 'Service logs'
     $null = Wait-Until 'service logs only include the worker replica' {
         $text = Get-ContainerLog
@@ -570,7 +674,7 @@ try {
     }
     Click-Docker 'Back to container details'
     $networkTrace = Join-Path $fixture 'docker-network-trace'
-    if (Read-LiveLogTrace $networkTrace) { throw 'Ordinary Docker details read the attached network' }
+    if (@(Read-LiveLogTrace $networkTrace).Count -ne 1) { throw 'The network inspector was used outside the earlier resource view' }
     Click-Docker 'Inspect network'
     $null = Wait-Until 'network inspection has a dedicated SSH channel' {
         (Find-Element "Reading Docker network$([char]0x2026)") -and (Read-LiveLogTrace $networkTrace)
@@ -605,7 +709,7 @@ try {
     Click-Docker 'Back to container details'
     $volumeTrace = Join-Path $fixture 'docker-volume-trace'
     $volumeMode = Join-Path $fixture 'docker-volume-mode'
-    if (Read-LiveLogTrace $volumeTrace) { throw 'Ordinary Docker details read the attached volume' }
+    if (@(Read-LiveLogTrace $volumeTrace).Count -ne 1) { throw 'The volume inspector was used outside the earlier resource view' }
     Click-Docker 'Inspect volume'
     $null = Wait-Until 'volume inspection starts an independent tools channel' {
         (Find-Element "Reading Docker volume$([char]0x2026)") -and (Read-LiveLogTrace $volumeTrace)
@@ -939,8 +1043,8 @@ try {
     Click-Docker 'Back to containers'
     $null = Wait-Until 'the original container filter is still selected' { Find-Element '1 of 5 containers' }
     $networkListMode = Join-Path $fixture 'docker-networks-mode'
-    if (Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'networks-list *' }) {
-        throw 'The Docker network list was fetched before opening it'
+    if (@(Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'networks-list *' }).Count -ne 1) {
+        throw 'The network list should only have been fetched for the earlier Compose scan'
     }
     Click-Docker 'Docker networks'
     $null = Wait-Until 'network inventory fetches on a sibling SSH channel' {
@@ -1005,10 +1109,62 @@ try {
     $null = Wait-Until 'older events show the volume mount' {
         (Find-Element "volume${dot}edge_data") -and !(Find-Element "network${dot}edge-front")
     }
+    $volumeCatalogMode = Join-Path $fixture 'docker-volumes-mode'
+    [IO.File]::WriteAllText($volumeCatalogMode, 'ok')
+    [IO.File]::WriteAllText($volumeMode, 'ok')
+    Click-Docker 'Find current Docker volume edge_data'
+    $null = Wait-Until 'a volume event looks up the exact current name' {
+        (Find-Element 'Current volume lookup') -and
+            (Find-Element 'Inspect Docker volume edge_data' $button) -and
+            !(Find-Element 'Inspect Docker volume nightly_store' $button)
+    }
+    Click-Docker 'Inspect Docker volume edge_data'
+    $null = Wait-Until 'the operator can open the current volume after the lookup' {
+        Find-Element '2 of 2 attached containers'
+    }
+    Click-Docker 'Back to volume lookup'
+    Click-Docker 'Back to Docker activity'
+    $null = Wait-Until 'returning from the volume lookup restores the older event page' {
+        (Find-Element '2 / 2') -and (Find-Element 'Find current Docker volume edge_data' $button)
+    }
+    Click-Docker 'Find current Docker volume backup-0'
+    $null = Wait-Until 'a missing volume is never substituted with a longer matching name' {
+        (Find-Element 'No current volume found with that name.') -and
+            !(Find-Element 'Inspect Docker volume backup-00' $button)
+    }
+    Click-Docker 'Back to Docker activity'
     $activityFilter = Wait-Until 'the Docker activity filter is available' { Find-Element 'Filter Docker activity' }
     $activityFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('swarm connect edge-front')
     $null = Wait-Until 'filtering resets the page and matches scope, action and name' {
         (Find-Element "1 of 28 retained events${dot}Last hour") -and (Find-Element "network${dot}edge-front")
+    }
+    Click-Docker 'Inspect Docker network edge-front'
+    $networkId = [IO.File]::ReadAllText((Join-Path $fixture 'docker-network-id'))
+    $null = Wait-Until 'the network event opens the exact network even if the display name changed' {
+        (Find-Element "Network ID${dot}$networkId") -and (Find-Element '3 of 3 reported endpoints')
+    }
+    Click-Docker 'Inspect container web-shadow'
+    $null = Wait-Until 'the event network can navigate to an endpoint container' { Find-Element 'canonical-peer' }
+    Click-Docker 'Back to network details'
+    Click-Docker 'Back to Docker activity'
+    $activityFilter = Wait-Until 'returning from the network restores the timeline filter' {
+        $filter = Find-Element 'Filter Docker activity'
+        if ($filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'swarm connect edge-front') { $filter }
+    }
+    $activityFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('cataloged tag')
+    Click-Docker 'Inspect Docker image cataloged:v1'
+    $null = Wait-Until 'the event image opens by its full ID' {
+        (Find-Element "Image ID${dot}$imageId") -and (Find-Element 'Containers using this image' $button)
+    }
+    Click-Docker 'Containers using this image'
+    $null = Wait-Until 'image event details can list verified consumers' {
+        Find-Element '2 of 2 containers using this image'
+    }
+    Click-Docker 'Back to image details'
+    Click-Docker 'Back to Docker activity'
+    $activityFilter = Wait-Until 'returning from the image restores the same timeline row' {
+        $filter = Find-Element 'Filter Docker activity'
+        if ($filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'cataloged tag') { $filter }
     }
     $peerId = [IO.File]::ReadAllText((Join-Path $fixture 'docker-peer-id'))
     $activityFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue("container die $peerId")
@@ -1033,12 +1189,51 @@ try {
     $null = Wait-Until 'refresh obtains the newly selected time window' {
         Find-Element "0 of 0 retained events${dot}Last 24 hours"
     }
-    Click-Docker 'Back to containers'
-    $null = Wait-Until 'leaving activity preserves the original container filter' { Find-Element '1 of 5 containers' }
-    $volumeCatalogMode = Join-Path $fixture 'docker-volumes-mode'
-    if (Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'volumes-list *' }) {
-        throw 'The volume catalog was fetched before opening it'
+    $activityOutput = Join-Path $fixture 'docker-activity-live-output'
+    Click-Docker 'Follow Docker activity'
+    $activityChannel = Wait-Until 'live activity opens a distinct channel for the selected window' {
+        $entry = Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'activity-follow * 24h' } | Select-Object -First 1
+        if ($entry) { $entry.Split(' ')[1] }
     }
+    Assert-LiveShell 'shell-during-docker-activity-follow/'
+    $null = Wait-Until 'the replay replaces the empty snapshot and keeps the current filter' {
+        (Find-Element 'Following Docker activity') -and (Find-Element '1 of 28 captured events') -and
+            (Find-Element 'Inspect container web-shadow' $button)
+    }
+    $activityFilter = Wait-Until 'live activity remains searchable' { Find-Element 'Filter Docker activity' }
+    $activityFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('edge-live')
+    $liveEvent = '{"id":"edge-live","kind":"network","action":"connect","scope":"local","time":1782864310,"time_nano":1782864310000000000}'
+    [IO.File]::AppendAllText($activityOutput, $liveEvent.Substring(0, 26))
+    Assert-LiveShell 'shell-with-fragmented-docker-event/'
+    if (Find-Element "network${dot}edge-live") { throw 'An incomplete event arrived in the timeline' }
+    [IO.File]::AppendAllText($activityOutput, $liveEvent.Substring(26) + "`nmalformed docker event`n")
+    $null = Wait-Until 'the same stream renders a new complete event once and reports a malformed record' {
+        (Find-Element '1 of 29 captured events') -and (Find-Element "network${dot}edge-live") -and
+            (Find-Element 'Some Docker events were dropped or could not be read.')
+    }
+    Click-Docker 'Pause Docker activity'
+    Wait-LiveLogClose $followTrace $activityChannel
+    $null = Wait-Until 'paused Docker activity keeps the captured data and filter' {
+        (Find-Element 'Docker activity paused') -and (Find-Element '1 of 29 captured events')
+    }
+    Click-Docker 'Follow Docker activity'
+    $restartedActivityChannel = Wait-Until 'resuming activity opens a fresh live stream' {
+        $entries = @(Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'activity-follow * 24h' })
+        if ($entries.Count -eq 2) { $entries[-1].Split(' ')[1] }
+    }
+    [IO.File]::AppendAllText($activityOutput, $liveEvent.Replace('edge-live', 'edge-live-resumed') + "`n")
+    $null = Wait-Until 'new stream replay does not add duplicate rows' {
+        (Find-Element 'Following Docker activity') -and (Find-Element '2 of 30 captured events') -and
+            (Find-Element "network${dot}edge-live-resumed")
+    }
+    Click-Docker 'Back to containers'
+    Wait-LiveLogClose $followTrace $restartedActivityChannel
+    $null = Wait-Until 'leaving activity preserves the original container filter' { Find-Element '1 of 5 containers' }
+    $volumeLookups = @(Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'volumes-list * ok' })
+    if ($volumeLookups.Count -ne 2) {
+        throw 'Volume catalog reads should only come from the two earlier activity lookups'
+    }
+    [IO.File]::WriteAllText($volumeCatalogMode, 'hold')
     Click-Docker 'Docker volumes'
     $null = Wait-Until 'volume catalog uses an independent SSH channel' {
         (Find-Element "Reading Docker volumes$([char]0x2026)") -and

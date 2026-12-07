@@ -32,7 +32,7 @@ impl Target {
                 let stream = target.follow_with_rate(
                     "SSH Docker project logs",
                     source.follow_command(),
-                    true,
+                    FollowMode::Text { combined: true },
                     Some(rate.clone()),
                 );
                 Source::new(source.name(), stream)
