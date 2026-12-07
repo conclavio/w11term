@@ -7,7 +7,7 @@ use tokio::sync::oneshot;
 const FORMAT: &str = include_str!("volume.gotmpl");
 const MAX_OUTPUT: usize = 768 * 1024;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct DockerVolumeName(String);
 
 impl DockerVolumeName {
@@ -29,13 +29,17 @@ impl DockerVolumeName {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DockerVolumeTarget {
     pub name: DockerVolumeName,
-    pub container: ContainerId,
+    container: Option<ContainerId>,
     driver: Option<String>,
     created: Option<DateTime<Utc>>,
 }
 
 impl DockerVolumeTarget {
-    pub fn new(name: DockerVolumeName, container: ContainerId, driver: Option<&str>) -> Self {
+    pub fn new(
+        name: DockerVolumeName,
+        container: Option<ContainerId>,
+        driver: Option<&str>,
+    ) -> Self {
         Self {
             name,
             container,
@@ -124,10 +128,10 @@ fn parse(target: &DockerVolumeTarget, bytes: &[u8]) -> Result<DockerVolumeDetail
     );
     snapshot.containers = super::parse(members).context("Invalid Docker volume consumer list")?;
     ensure!(
-        snapshot
-            .containers
-            .iter()
-            .any(|row| row.id == target.container),
+        target
+            .container
+            .as_ref()
+            .is_none_or(|container| { snapshot.containers.iter().any(|row| &row.id == container) }),
         "Docker no longer reports this volume on the selected container"
     );
     Ok(snapshot)
@@ -145,7 +149,7 @@ mod tests {
         }
         let name = DockerVolumeName::parse("prod_data.1").unwrap();
         let source = ContainerId::parse("a".repeat(64))?;
-        let mut target = DockerVolumeTarget::new(name, source, Some("local"));
+        let mut target = DockerVolumeTarget::new(name.clone(), Some(source.clone()), Some("local"));
         let remote = command(&target.name);
         assert!(remote.contains(" -- prod_data.1 || exit $?"));
         assert!(remote.contains("--all --no-trunc --filter 'volume=prod_data.1'"));
@@ -158,7 +162,7 @@ mod tests {
             "created": "2026-01-01T00:05:00Z",
         });
         let consumers = json!({
-            "ID": target.container.full(), "Names": "worker",
+            "ID": source.full(), "Names": "worker",
             "Image": "busybox", "State": "exited", "Status": "Exited (0)",
         });
         let document = |header: &serde_json::Value| format!("{header}\n{consumers}\n");
@@ -171,6 +175,19 @@ mod tests {
         header["created"] = json!("2026-01-02T00:05:00Z");
         let error = parse(&target, document(&header).as_bytes()).unwrap_err();
         assert!(error.to_string().contains("selected volume identity"));
+
+        let mut listed = DockerVolumeTarget::new(name, None, Some("local"));
+        let empty = parse(&listed, format!("{header}\n").as_bytes())?;
+        assert!(empty.containers.is_empty());
+        listed.remember(&empty);
+        assert_eq!(
+            parse(&listed, document(&header).as_bytes())?
+                .containers
+                .len(),
+            1
+        );
+        header["driver"] = json!("other");
+        assert!(parse(&listed, document(&header).as_bytes()).is_err());
         Ok(())
     }
 }

@@ -160,6 +160,7 @@ pub(super) struct Panel {
     pinned_saved_log: Option<Connection>,
     journal_comparison: Option<log_comparison::JournalOrigin>,
     command_logs: Option<command_logs::Context>,
+    compose_files_return: Option<Connection>,
     baseline_picker: Option<Arc<()>>,
     baseline_error: Option<String>,
     connection: Option<Connection>,
@@ -246,6 +247,7 @@ impl Panel {
         self.pinned_saved_log = None;
         self.journal_comparison = None;
         self.command_logs = None;
+        self.compose_files_return = None;
         self.resize.close();
         self.timer = None;
         self.inventory = None;
@@ -726,6 +728,40 @@ impl TerminalApp {
 
     pub(super) fn close_health(&mut self) {
         self.health.close(&mut self.diagnostic_control);
+    }
+
+    fn show_files_from_compose(
+        &mut self,
+        source: Connection,
+        action: FileAction,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.health.resize.close();
+        self.health.open = false;
+        self.file_action(action, ctx);
+        if matches!(
+            self.tabs.active().map(|tab| &tab.page),
+            Some(Page::Terminal(live)) if live.session.pane_id == source.pane && live.files.open
+        ) {
+            self.health.compose_files_return = Some(source);
+        } else {
+            self.health.open = true;
+        }
+    }
+
+    pub(super) fn resume_compose_after_files(&mut self, pane: u64, generation: Option<u64>) {
+        let Some(source) = self
+            .health
+            .compose_files_return
+            .take_if(|source| source.pane == pane)
+        else {
+            return;
+        };
+        if generation == Some(source.generation) {
+            self.health.open = true;
+        } else {
+            self.close_health();
+        }
     }
 
     fn start_live_health(&mut self, ctx: &ComponentContext<Self>) {
