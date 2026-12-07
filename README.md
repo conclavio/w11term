@@ -115,6 +115,8 @@ Choose **Save page** on a manual to keep it in **Saved pages**. Each entry remem
 
 In the private page editor, choose **Import Markdown…** to load a UTF-8 manual from a file. Review or edit it in the draft and choose **Save private page** to publish it for the displayed command and platform.
 
+Switch to another sidebar and reopen **Command reference** to resume a draft or return to an installer. Work already in progress can finish while the sidebar is hidden.
+
 Choose **Export Markdown…** in the editor to save a UTF-8 copy of the current draft to a separate file. The draft stays open and the library keeps its saved version.
 
 Choose **Review private page removal…** in an existing manual’s editor to archive its saved Markdown and reveal the bundled manual when available. Open that command and platform in the editor and choose **Archived versions…** to preview a saved version. **Use archived draft** loads it into the editor for review before **Save private page**.
