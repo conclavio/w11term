@@ -4,7 +4,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use capture_job::CaptureStop;
 use russh::{Channel, ChannelMsg, client};
 use serde::{Deserialize, Serialize};
-use std::{io::Read, path::Path, time::Duration};
+use std::{fs::File, io::Read, path::Path, time::Duration};
 use tokio::sync::watch;
 
 mod batch;
@@ -303,7 +303,10 @@ impl Report {
     }
 
     pub fn load(path: &Path) -> Result<Self> {
-        let file = std::fs::File::open(path)?;
+        Self::read(File::open(path)?)
+    }
+
+    fn read(file: File) -> Result<Self> {
         ensure!(
             file.metadata()?.is_file(),
             "Choose a regular triage report file"

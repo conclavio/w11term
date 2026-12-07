@@ -190,7 +190,7 @@ try {
     $null = Wait-Until 'a missing report shows an error and leaves the other batch rows accessible' {
         $available = Find-Element "Open report for $thirdEndpoint" $button
         $reports = @(Get-NativeTextLabels)
-        ($reports -like 'Locating the Linux triage report beside its summary*') -and
+        ($reports -contains 'The Linux triage report is missing from its batch folder') -and
             (Test-SavedBatchRows $endpoints $failureText) -and $available -and $available.Current.IsEnabled
     }
     Invoke-Button (Find-Element "Open report for $thirdEndpoint" $button)
@@ -274,10 +274,21 @@ try {
     }
     $null = Wait-Until 'save the fleet verdict' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the verdict file is published' { [IO.File]::Exists($nativeVerdict) }
+    $nativeResult = [IO.File]::ReadAllText($nativeVerdict) | ConvertFrom-Json
+    $nativeBefore = $nativeResult.before.path
+    $nativeAfter = $nativeResult.after.path
+    if (![FixtureDialog]::SameFile($nativeBefore, $savedSummary) -or
+        ![FixtureDialog]::SameFile($nativeAfter, $afterSummaryPath)) {
+        throw 'The saved Diagnostics verdict identifies a different batch summary'
+    }
     $cliVerdict = Join-Path $State 'cli fleet budget verdict.json'
-    $null = & $Cli check-linux-triage-batches $savedSummary $afterSummaryPath --settings-file $budgetSettings --output-file $cliVerdict
-    if ($LASTEXITCODE -ne 2 -or ![IO.File]::Exists($cliVerdict) -or
-        [Convert]::ToBase64String([IO.File]::ReadAllBytes($nativeVerdict)) -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes($cliVerdict))) {
+    # The Shell can expand a short runner temp path. Use its spelling after checking file identity.
+    $null = & $Cli check-linux-triage-batches $nativeBefore $nativeAfter --settings-file $budgetSettings --output-file $cliVerdict
+    if ($LASTEXITCODE -ne 2 -or ![IO.File]::Exists($cliVerdict)) {
+        throw "The CLI did not publish a fleet budget breach verdict (exit $LASTEXITCODE)"
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($nativeVerdict)) -cne
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($cliVerdict))) {
         throw 'The saved Diagnostics fleet verdict differs from the CLI for the same settings and batch files'
     }
 
