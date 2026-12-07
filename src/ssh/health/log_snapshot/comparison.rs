@@ -1012,6 +1012,34 @@ mod tests {
     }
 
     #[test]
+    fn recent_journal_comparison_uses_original_line_numbers_after_omissions() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let paths = ["before.txt", "after.txt"].map(|file| directory.path().join(file));
+        let metadata = format!(
+            "{MAGIC}\nSSH test@example:22\nSystem journal\nRecent entries\nOriginal log timestamps\n"
+        );
+        std::fs::write(&paths[0], format!("{metadata}\nshared entry\n"))?;
+        let omitted_tail = super::super::OMITTED_JOURNAL_TAIL;
+        std::fs::write(
+            &paths[1],
+            format!(
+                "{metadata}12 earlier journal lines omitted\n{omitted_tail}\n\nshared entry\nnew entry\n"
+            ),
+        )?;
+
+        let cancel = TransferCancel::default();
+        let comparison = Comparison::compare(paths, None, &cancel, 4)?;
+        let after = &comparison.captures[1];
+        assert_eq!(after.compared, 2);
+        assert_eq!(after.header.dropped, 12);
+        assert!(after.header.shortened);
+        let rows = comparison.table(Category::New).page(0, 1, &cancel)?;
+        assert_eq!(rows[0].message, "new entry");
+        assert_eq!(rows[0].occurrences.first, [0, 14]);
+        Ok(())
+    }
+
+    #[test]
     fn combines_counts_and_first_lines_across_many_spills_and_pages() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let paths = ["before.txt", "after.txt"].map(|file| directory.path().join(file));

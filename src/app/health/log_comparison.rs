@@ -1022,7 +1022,8 @@ fn capture_card(
         coverage.push_str(&format!(" · {} earlier lines dropped", header.dropped));
     }
     if header.shortened {
-        coverage.push_str(" · Some live lines were shortened");
+        coverage.push_str(" · ");
+        coverage.push_str(header.shortened_label());
     }
     StackPanel::new().spacing(3.0).children((
         caption(&format!("{side} · {}", safe_text(&capture.name()))),

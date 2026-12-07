@@ -83,7 +83,7 @@ fn write_coverage(output: &mut String, side: &str, capture: &Capture) {
         let _ = write!(output, " · {} earlier lines dropped", header.dropped);
     }
     if header.shortened {
-        output.push_str(" · Some live lines were shortened");
+        let _ = write!(output, " · {}", header.shortened_label());
     }
     output.push('\n');
 }

@@ -1,17 +1,19 @@
 use super::{ChangeOutcome, ControlAction, JournalBootId, LogFollow, LogRange, Target, triage};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use std::{collections::BTreeMap, num::NonZeroU32, time::Duration};
 use tokio::sync::oneshot;
 
 mod dependencies;
 mod enablement;
 mod inspect;
+mod journal_snapshot;
 mod journal_units;
 mod runs;
 mod timers;
 pub use dependencies::ServiceDependency;
 pub use enablement::{ServiceEnablement, UnitFileAction};
 pub use inspect::{MainExit, ServiceDetails};
+pub use journal_snapshot::JournalSnapshot;
 pub use journal_units::JournalServices;
 pub use runs::ServiceRunList;
 pub use timers::{
@@ -357,14 +359,33 @@ impl Target {
         journal: Journal<'_>,
         cancel: oneshot::Receiver<()>,
     ) -> Result<String> {
-        let bytes = self.read_blocking(
-            journal.operation(false),
-            journal.command(false)?,
-            QUERY_DEADLINE,
-            256 * 1024,
-            cancel,
-        )?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        Ok(self.journal_snapshot_blocking(journal, cancel)?.text)
+    }
+
+    pub fn journal_snapshot_blocking(
+        self,
+        journal: Journal<'_>,
+        mut cancel: oneshot::Receiver<()>,
+    ) -> Result<JournalSnapshot> {
+        let operation = journal.operation(false);
+        let command = journal.command(false)?;
+        crate::ssh::NETWORK.block_on(async move {
+            let mut output = journal_snapshot::Tail::new(journal_snapshot::RETAINED_BYTES);
+            let read = self.read_on_connection_into(
+                operation,
+                command,
+                QUERY_DEADLINE,
+                journal_snapshot::WIRE_BYTES,
+                false,
+                &mut output,
+            );
+            tokio::select! {
+                biased;
+                _ = &mut cancel => bail!("{operation} was canceled"),
+                result = read => result?,
+            }
+            Ok(output.finish())
+        })
     }
 
     pub fn service_log_range_blocking(

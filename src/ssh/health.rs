@@ -65,9 +65,9 @@ pub use record::{
 pub use report::{Report, ReportSample};
 pub use services::{
     HostJournal, InvocationId, JOURNAL_LINES, Journal, JournalFilter, JournalServices,
-    JournalSeverity, MainExit, Service, ServiceDependency, ServiceDetails, ServiceEnablement,
-    ServiceRunList, ServiceUnit, SystemdTimer, SystemdTimerDetails, SystemdTimerList, TimerAction,
-    TimerControlTarget, TimerUnit, UnitFileAction,
+    JournalSeverity, JournalSnapshot, MainExit, Service, ServiceDependency, ServiceDetails,
+    ServiceEnablement, ServiceRunList, ServiceUnit, SystemdTimer, SystemdTimerDetails,
+    SystemdTimerList, TimerAction, TimerControlTarget, TimerUnit, UnitFileAction,
 };
 
 const PROBE: &str = concat!(

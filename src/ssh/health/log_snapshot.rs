@@ -44,6 +44,10 @@ const MAX_HEADER_BYTES: usize = 64 * 1024;
 const SFTP_SOURCE_PREFIX: &str = "SFTP log ";
 const DOCKER_LOGS_SOURCE_PREFIX: &str = "Docker logs for ";
 const DOCKER_EVENTS_SOURCE_PREFIX: &str = "Docker events for ";
+const DROPPED_LIVE_LINES: &str = " earlier live lines dropped";
+const SHORTENED_LIVE_LINES: &str = "Some live lines were shortened";
+const OMITTED_JOURNAL_LINES: &str = " earlier journal lines omitted";
+const OMITTED_JOURNAL_TAIL: &str = "Incomplete or oversized final journal lines omitted";
 // Display escapes can expand otherwise single-byte control characters sixfold.
 pub const MAX_BYTES: u64 = super::LOG_RANGE_MAX_BYTES as u64 * 6 + MAX_HEADER_BYTES as u64 + 1;
 
@@ -308,6 +312,18 @@ impl Header {
         self.source.starts_with(DOCKER_EVENTS_SOURCE_PREFIX)
     }
 
+    fn is_recent_journal(&self) -> bool {
+        self.scope == Scope::Recent && is_journal(&self.source)
+    }
+
+    pub fn shortened_label(&self) -> &'static str {
+        if self.is_recent_journal() {
+            OMITTED_JOURNAL_TAIL
+        } else {
+            SHORTENED_LIVE_LINES
+        }
+    }
+
     /// Writes the shared metadata between the document title and its body.
     pub fn write_metadata(&self, mut output: impl Write, clock_label: &str) -> io::Result<()> {
         writeln!(output, "SSH {}", self.endpoint)?;
@@ -349,10 +365,15 @@ impl Header {
         }
         writeln!(output, "{clock_label}")?;
         if self.dropped != 0 {
-            writeln!(output, "{} earlier live lines dropped", self.dropped)?;
+            let suffix = if self.is_recent_journal() {
+                OMITTED_JOURNAL_LINES
+            } else {
+                DROPPED_LIVE_LINES
+            };
+            writeln!(output, "{}{suffix}", self.dropped)?;
         }
         if self.shortened {
-            writeln!(output, "Some live lines were shortened")?;
+            writeln!(output, "{}", self.shortened_label())?;
         }
         Ok(())
     }
@@ -512,13 +533,22 @@ impl Header {
 
         let mut label = line()?;
         let mut dropped = 0;
-        if let Some(number) = label.strip_suffix(" earlier live lines dropped") {
+        let recent_journal = scope == Scope::Recent && journal;
+        let omitted = label.strip_suffix(DROPPED_LIVE_LINES).or_else(|| {
+            if recent_journal {
+                label.strip_suffix(OMITTED_JOURNAL_LINES)
+            } else {
+                None
+            }
+        });
+        if let Some(number) = omitted {
             dropped = number
                 .parse()
                 .context("Invalid dropped SSH log line count")?;
             label = line()?;
         }
-        let shortened = label == "Some live lines were shortened";
+        let shortened =
+            label == SHORTENED_LIVE_LINES || recent_journal && label == OMITTED_JOURNAL_TAIL;
         if shortened {
             label = line()?;
         }
