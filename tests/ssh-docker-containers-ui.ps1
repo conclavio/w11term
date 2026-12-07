@@ -2023,7 +2023,7 @@ try {
         $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'gateway'
     }
     Click-Docker 'Logs for web'
-    $null = Wait-Until 'stdout and stderr appear in SSH arrival order' { Has-BothStreams }
+    $null = Wait-Until 'stdout and stderr records appear in completion order' { Has-BothStreams }
     $winter = Local-LogTimestamp '2026-01-01T00:05:00Z' '.001020300'
     $summer = Local-LogTimestamp '2026-07-01T00:05:00Z' '.000000010'
     $null = Wait-Until 'Docker logs preserve precision in both Windows seasonal offsets' {
