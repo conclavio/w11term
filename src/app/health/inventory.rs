@@ -481,7 +481,7 @@ enum Request {
     ContainerUsage(ContainerId),
     ContainerUsageSnapshot(Vec<ContainerId>),
     ContainerHealthChecks(ContainerId),
-    ContainerEvents(ContainerId, ContainerEventsWindow),
+    ContainerEvents(ContainerId, container_events::Query),
     ContainerFilesystemChanges(ContainerId),
     ContainerProcesses(ContainerId),
     ContainerNetwork(DockerNetworkId),
@@ -582,9 +582,15 @@ impl Request {
             Self::ContainerHealthChecks(id) => target
                 .container_health_checks_blocking(id, canceled)
                 .map(|checks| Data::ContainerHealthChecks(Box::new(checks))),
-            Self::ContainerEvents(id, window) => target
-                .container_events_blocking(id, window, canceled)
-                .map(Data::ContainerEvents),
+            Self::ContainerEvents(id, query) => match query {
+                container_events::Query::Recent(window) => {
+                    target.container_events_blocking(id, window, canceled)
+                }
+                container_events::Query::Historical(range) => {
+                    target.container_event_range_blocking(id, range, canceled)
+                }
+            }
+            .map(Data::ContainerEvents),
             Self::ContainerFilesystemChanges(id) => target
                 .container_filesystem_changes_blocking(id, canceled)
                 .map(Data::ContainerFilesystemChanges),
@@ -783,6 +789,20 @@ impl LogDestination {
 }
 
 impl Browser {
+    pub(super) fn historical_container_events(
+        id: ContainerId,
+        name: String,
+        range: LogRange,
+        return_label: &'static str,
+    ) -> Self {
+        Self {
+            inspection: Some(inspection::Inspection::historical_events(id, name, range)),
+            return_label,
+            direct: true,
+            ..Self::new(Kind::Docker)
+        }
+    }
+
     pub(super) fn historical_container_log(
         id: ContainerId,
         name: String,
@@ -1290,6 +1310,12 @@ impl Browser {
         self.kind == Kind::Docker && self.direct
     }
 
+    fn showing_historical_events(&self) -> bool {
+        self.inspection
+            .as_ref()
+            .is_some_and(inspection::Inspection::showing_historical_events)
+    }
+
     fn log_labels(&self) -> &LogLabels {
         match &self.selected {
             Some((LogSource::Compose(_), _)) if self.compose_service().is_some() => {
@@ -1570,7 +1596,9 @@ impl Browser {
             && !self.pending()
             && !self.history.editing()
             && self.action_review.is_none();
-        let back = if let Some(inspection) = &self.inspection {
+        let back = if self.showing_historical_events() {
+            self.return_label.into()
+        } else if let Some(inspection) = &self.inspection {
             if inspection.editing_container_restart_policy() {
                 if self.action_review.is_some() {
                     "Back to restart policy".into()
@@ -2659,6 +2687,9 @@ impl TerminalApp {
             return;
         };
         match action {
+            Action::Back if browser.showing_historical_events() => {
+                self.return_from_saved_health_logs();
+            }
             Action::Back
                 if (browser.timers.is_some() || browser.inspection.is_some())
                     && browser.action_review.is_some() =>

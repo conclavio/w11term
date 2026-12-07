@@ -291,7 +291,7 @@ impl TerminalApp {
             saved::ViewState::ProcessMemory(state) => state.renew_log_visit(),
             saved::ViewState::ProcessStorageHistory(state) => state.renew_log_visit(),
             saved::ViewState::DockerUsage(state) => {
-                self.health.inventory = state.return_from_logs();
+                self.health.inventory = state.return_from_sample_tool();
             }
             _ => {}
         }

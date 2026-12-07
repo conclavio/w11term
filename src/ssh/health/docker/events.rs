@@ -1,6 +1,6 @@
 use super::{
-    ContainerId, DEADLINE, DockerImageId, DockerNetworkId, DockerVolumeName, LogFollow, Target,
-    triage, valid_compose_project,
+    ContainerId, DEADLINE, DockerImageId, DockerNetworkId, DockerVolumeName, LogFollow, LogRange,
+    Target, triage, valid_compose_project,
 };
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use tokio::sync::oneshot;
 
 const FORMAT: &str = include_str!("events.gotmpl");
+const RANGE_PROBE: &str = include_str!("events_range.sh");
 const MAX_OUTPUT: usize = 128 * 1024;
 const MAX_EVENTS: usize = 256;
 
@@ -178,17 +179,22 @@ struct EventRecord {
     signal: Option<String>,
 }
 
-impl From<EventRecord> for ContainerEvent {
-    fn from(record: EventRecord) -> Self {
-        let time = if record.time_nano > 0 {
-            Some(DateTime::from_timestamp_nanos(record.time_nano))
-        } else if record.time > 0 {
-            DateTime::from_timestamp(record.time, 0)
+impl EventRecord {
+    fn timestamp(&self) -> Option<DateTime<Utc>> {
+        if self.time_nano > 0 {
+            Some(DateTime::from_timestamp_nanos(self.time_nano))
+        } else if self.time > 0 {
+            DateTime::from_timestamp(self.time, 0)
         } else {
             None
-        };
+        }
+    }
+}
+
+impl From<EventRecord> for ContainerEvent {
+    fn from(record: EventRecord) -> Self {
         Self {
-            time,
+            time: record.timestamp(),
             action: record.action,
             exit_code: record.exit_code.and_then(|code| code.parse().ok()),
             signal: record.signal.filter(|signal| !signal.is_empty()),
@@ -210,7 +216,23 @@ impl Target {
             MAX_OUTPUT,
             cancel,
         )?;
-        parse(&id, &bytes)
+        parse(&id, &bytes, None)
+    }
+
+    pub fn container_event_range_blocking(
+        self,
+        id: ContainerId,
+        range: LogRange,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<Vec<ContainerEvent>> {
+        let bytes = self.read_blocking(
+            "SSH Docker container event history",
+            range_command(&id, range),
+            DEADLINE,
+            MAX_OUTPUT,
+            cancel,
+        )?;
+        parse(&id, &bytes, Some(range))
     }
 
     pub fn docker_activity_blocking(
@@ -259,8 +281,12 @@ enum Filter<'a> {
     Compose(&'a ComposeActivityScope),
 }
 
-fn command(filter: Filter<'_>, window: ContainerEventsWindow, follow: bool) -> String {
+fn quoted_projection() -> String {
     let format: String = FORMAT.lines().map(str::trim).collect();
+    triage::quote(&format)
+}
+
+fn command(filter: Filter<'_>, window: ContainerEventsWindow, follow: bool) -> String {
     let filters = match filter {
         Filter::Daemon => String::new(),
         Filter::Container(id) => {
@@ -289,17 +315,35 @@ fn command(filter: Filter<'_>, window: ContainerEventsWindow, follow: bool) -> S
     format!(
         "{prefix}LC_ALL=C docker events --since={}{until}{filters} --format {}",
         window.duration(),
-        triage::quote(&format)
+        quoted_projection()
     )
 }
 
-fn parse(id: &ContainerId, bytes: &[u8]) -> Result<Vec<ContainerEvent>> {
+fn range_command(id: &ContainerId, range: LogRange) -> String {
+    let (from, before) = range.bounds();
+    format!(
+        "/bin/sh -c {} w11term-docker-event-range {} {} {} {}",
+        triage::quote(RANGE_PROBE),
+        from.timestamp(),
+        before.timestamp() - 1,
+        id.full(),
+        quoted_projection()
+    )
+}
+
+fn parse(id: &ContainerId, bytes: &[u8], range: Option<LogRange>) -> Result<Vec<ContainerEvent>> {
+    let bounds = range.map(LogRange::bounds);
     Ok(parse_records(bytes, |record| {
         ensure!(
             record.id == id.full() && record.kind == "container",
             "Docker returned an event for a different container"
         );
-        Ok(true)
+        Ok(bounds.is_none_or(|(from, before)| {
+            record
+                .event
+                .timestamp()
+                .is_some_and(|time| from <= time && time < before)
+        }))
     })?
     .map(|record| record.event.into())
     .collect())
@@ -352,6 +396,25 @@ mod tests {
             assert!(command.contains(r#"index .Actor.Attributes "exitCode""#));
             assert!(!command.contains("{{json .Actor}}"));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn historical_command_carries_whole_seconds_and_exact_id_to_the_snapshot_probe() -> Result<()> {
+        let id = ContainerId::parse("a".repeat(64))?;
+        let range = LogRange::new(
+            DateTime::from_timestamp(1_782_864_150, 0).unwrap(),
+            DateTime::from_timestamp(1_782_864_450, 0).unwrap(),
+        )?;
+        let command = range_command(&id, range);
+        assert!(command.starts_with(&format!("/bin/sh -c {} ", triage::quote(RANGE_PROBE))));
+        assert!(command.ends_with(&format!(
+            "w11term-docker-event-range 1782864150 1782864449 {} {}",
+            id.full(),
+            quoted_projection()
+        )));
+        assert!(command.contains(r#"index .Actor.Attributes "exitCode""#));
+        assert!(!command.contains("{{json .Actor}}"));
         Ok(())
     }
 
@@ -490,22 +553,67 @@ mod tests {
         record["exit_code"] = json!("");
         record["signal"] = json!("15");
         let second = record.to_string();
-        let events = parse(&id, format!("{first}\n\n{second}\n").as_bytes())?;
+        let events = parse(&id, format!("{first}\n\n{second}\n").as_bytes(), None)?;
         assert_eq!(events[0].time.unwrap().timestamp(), 1782864300);
         assert_eq!(events[0].signal.as_deref(), Some("15"));
         assert_eq!(events[1].time.unwrap().timestamp_subsec_nanos(), 1_020_300);
         assert_eq!(events[1].exit_code, Some(137));
         assert_eq!(events[1].action, "die");
-        assert!(parse(&id, b"").unwrap().is_empty());
+        assert!(parse(&id, b"", None)?.is_empty());
         assert_eq!(
-            parse(&id, format!("{first}\n").repeat(MAX_EVENTS + 1).as_bytes())?.len(),
+            parse(
+                &id,
+                format!("{first}\n").repeat(MAX_EVENTS + 1).as_bytes(),
+                None
+            )?
+            .len(),
             MAX_EVENTS
         );
         record["id"] = json!("b".repeat(64));
-        assert!(parse(&id, format!("{first}\n{record}\n").as_bytes()).is_err());
+        assert!(parse(&id, format!("{first}\n{record}\n").as_bytes(), None).is_err());
         record["id"] = json!(id.full());
         record["kind"] = json!("network");
-        assert!(parse(&id, record.to_string().as_bytes()).is_err());
+        assert!(parse(&id, record.to_string().as_bytes(), None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn historical_events_keep_exact_bounds_and_destroyed_identity_before_retention() -> Result<()> {
+        let id = ContainerId::parse("a".repeat(64))?;
+        let from = DateTime::from_timestamp(1_782_864_300, 0).unwrap();
+        let before = DateTime::from_timestamp(1_782_864_600, 0).unwrap();
+        let range = LogRange::new(from, before)?;
+        let start = from.timestamp_nanos_opt().unwrap();
+        let end = before.timestamp_nanos_opt().unwrap();
+        let record = |action, time_nano, time| {
+            json!({
+                "id": id.full(), "kind": "container", "action": action,
+                "time_nano": time_nano, "time": time,
+            })
+        };
+        let rows = [
+            record("old", start - 1, from.timestamp()),
+            record("start", start, from.timestamp()),
+            record("die", 0, before.timestamp() - 1),
+            record("destroy", end - 1, before.timestamp()),
+            record("outside", end, before.timestamp()),
+            record("untimed", 0, 0),
+        ];
+        let mut output = rows.map(|row| row.to_string()).join("\n");
+        output.push_str(
+            &format!("\n{}", record("outside", end, before.timestamp())).repeat(MAX_EVENTS + 1),
+        );
+        let events = parse(&id, output.as_bytes(), Some(range))?;
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event.action.as_str())
+                .collect::<Vec<_>>(),
+            ["destroy", "die", "start"]
+        );
+        let mut wrong_id = record("other", end, before.timestamp());
+        wrong_id["id"] = json!("b".repeat(64));
+        assert!(parse(&id, wrong_id.to_string().as_bytes(), Some(range)).is_err());
         Ok(())
     }
 }

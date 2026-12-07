@@ -285,8 +285,9 @@ try {
     $null = Wait-Until 'Diagnostics opens the recording and shows its first captured sample' {
         (Find-Element 'Saved Docker usage recording') -and (Find-Element '2 of 3 samples captured') -and
             (Find-Element "Sampled${dot}$localStamp") -and (Find-Element 'cpu-heavy app') -and
-            (Find-Element 'Use a matching SSH pane to open logs around this sample') -and
-            !(Find-Element 'Logs around sample for cpu-heavy app' $button)
+            (Find-Element 'Use a matching SSH pane to view logs and events for this sample') -and
+            !(Find-Element 'Logs around sample for cpu-heavy app' $button) -and
+            !(Find-Element 'Events around sample for cpu-heavy app' $button)
     }
     Select-NativeComboItem 'Docker recording sample' "+5 s${dot}Capture failed" -Close
     $null = Wait-Until 'the failed slot has no sample rows or export action' {

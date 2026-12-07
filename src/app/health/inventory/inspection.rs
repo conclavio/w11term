@@ -53,6 +53,19 @@ impl Inspection {
         }
     }
 
+    pub fn historical_events(id: ContainerId, name: String, range: LogRange) -> Self {
+        Self {
+            requested: false,
+            view: Section::ContainerEvents(container_events::History::historical(range)),
+            ..Self::new(InventoryTarget::Container(id), name)
+        }
+    }
+
+    pub fn showing_historical_events(&self) -> bool {
+        matches!(&self.view, Section::ContainerEvents(history)
+            if matches!(history.query, container_events::Query::Historical(_)))
+    }
+
     pub fn title(&self) -> &'static str {
         match (&self.view, &self.target) {
             (Section::ContainerRestart(_), _) => "Container restart policy",
@@ -573,7 +586,7 @@ impl Inspection {
                     return None;
                 };
                 return std::mem::take(&mut history.requested)
-                    .then(|| Request::ContainerEvents(id.clone(), history.window));
+                    .then(|| Request::ContainerEvents(id.clone(), history.query));
             }
             Section::ContainerFilesystemChanges(panel) => {
                 let InventoryTarget::Container(id) = &self.target else {
@@ -660,12 +673,12 @@ impl Inspection {
                     _ => {}
                 }
             }
-            (Request::ContainerEvents(_, window), result)
+            (Request::ContainerEvents(_, query), result)
                 if let Section::ContainerEvents(history) = &mut self.view =>
             {
                 match result {
-                    Ok(Data::ContainerEvents(events)) => history.finish(*window, Ok(events)),
-                    Err(error) => history.finish(*window, Err(error)),
+                    Ok(Data::ContainerEvents(events)) => history.finish(*query, Ok(events)),
+                    Err(error) => history.finish(*query, Err(error)),
                     _ => {}
                 }
             }
