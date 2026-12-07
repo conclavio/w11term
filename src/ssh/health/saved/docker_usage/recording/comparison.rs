@@ -23,12 +23,12 @@ pub struct Comparison<'a> {
     endpoint: &'a Endpoint,
     before: Capture<'a>,
     after: Capture<'a>,
-    scope_matches: bool,
-    schedule_matches: bool,
+    pub scope_matches: bool,
+    pub schedule_matches: bool,
     #[serde(flatten)]
     options: Options<'a>,
-    counts: Counts,
-    containers: Vec<Row<'a>>,
+    pub counts: Counts,
+    pub containers: Vec<Row<'a>>,
 }
 
 #[derive(Serialize)]
@@ -62,16 +62,16 @@ impl<'a> Capture<'a> {
 }
 
 #[derive(Default, Serialize)]
-struct Counts {
-    matched_by_id: usize,
-    matched_by_name: usize,
-    before_only: usize,
-    after_only: usize,
+pub struct Counts {
+    pub matched_by_id: usize,
+    pub matched_by_name: usize,
+    pub before_only: usize,
+    pub after_only: usize,
 }
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "kebab-case")]
-enum MatchKind {
+pub enum MatchKind {
     Id,
     Name,
     BeforeOnly,
@@ -84,18 +84,18 @@ struct Pair<'a> {
 }
 
 #[derive(Serialize)]
-struct Row<'a> {
-    matched_by: MatchKind,
-    before: Option<Container<'a>>,
-    after: Option<Container<'a>>,
-    metrics: [MetricChange<'a>; 3],
+pub struct Row<'a> {
+    pub matched_by: MatchKind,
+    pub before: Option<Container<'a>>,
+    pub after: Option<Container<'a>>,
+    pub metrics: [MetricChange<'a>; 3],
 }
 
 #[derive(Serialize)]
-struct Container<'a> {
-    id: &'a str,
-    name: &'a str,
-    present_samples: usize,
+pub struct Container<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub present_samples: usize,
 }
 
 impl<'a> From<&ContainerSummary<'a>> for Container<'a> {
@@ -109,30 +109,30 @@ impl<'a> From<&ContainerSummary<'a>> for Container<'a> {
 }
 
 #[derive(Serialize)]
-struct MetricChange<'a> {
+pub struct MetricChange<'a> {
     metric: Sort,
     unit: &'static str,
-    before: Option<Reading<'a>>,
-    after: Option<Reading<'a>>,
-    observed_change: Option<Change>,
-    comparable: bool,
+    pub before: Option<Reading<'a>>,
+    pub after: Option<Reading<'a>>,
+    pub observed_change: Option<Change>,
+    pub comparable: bool,
 }
 
 #[derive(Serialize)]
-struct Reading<'a> {
-    measured_samples: usize,
-    peak: Option<ObservedPeak<'a>>,
+pub struct Reading<'a> {
+    pub measured_samples: usize,
+    pub peak: Option<ObservedPeak<'a>>,
 }
 
 #[derive(Clone, Copy, Serialize)]
-struct Change {
-    direction: Direction,
-    magnitude: u64,
+pub struct Change {
+    pub direction: Direction,
+    pub magnitude: u64,
 }
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "kebab-case")]
-enum Direction {
+pub enum Direction {
     Increase,
     Decrease,
     Unchanged,
