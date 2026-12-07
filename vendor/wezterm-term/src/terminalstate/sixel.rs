@@ -2,8 +2,10 @@ use crate::terminalstate::image::*;
 use crate::terminalstate::{default_color_map, ImageAttachParams};
 use crate::TerminalState;
 use ::image::RgbaImage;
+use std::collections::HashMap;
+use std::sync::{Arc, Weak};
 use wezterm_cell::color::RgbColor;
-use wezterm_cell::image::ImageDataType;
+use wezterm_cell::image::{ImageData, ImageDataType};
 use wezterm_escape_parser::{Sixel, SixelData};
 
 impl TerminalState {
@@ -14,6 +16,29 @@ impl TerminalState {
             log::error!("{}", err);
             return;
         }
+        // The dimension check bounds this product to 32 MiB.
+        let bytes = width as usize * height as usize * 4;
+        let Some(reservation) = self.sixel_budget.try_reserve(bytes) else {
+            if !self.use_private_color_registers_for_each_graphic {
+                // Later graphics can select a register defined by this one. Keep the
+                // final definitions without rasterizing or repeatedly converting HSL.
+                let definitions: HashMap<_, _> = sixel
+                    .data
+                    .iter()
+                    .filter_map(|data| match data {
+                        SixelData::DefineColorMapRGB { color_number, .. }
+                        | SixelData::DefineColorMapHSL { color_number, .. } => {
+                            Some((*color_number, data))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                self.color_map
+                    .extend(definitions.into_values().filter_map(color_definition));
+            }
+            log::debug!("Ignoring sixel image because its retained image budget is full");
+            return;
+        };
 
         let mut private_color_map;
         let color_map = if self.use_private_color_registers_for_each_graphic {
@@ -109,32 +134,8 @@ impl TerminalState {
                     y = y.saturating_add(6);
                 }
 
-                SixelData::DefineColorMapRGB { color_number, rgb } => {
-                    color_map.insert(*color_number, *rgb);
-                }
-
-                SixelData::DefineColorMapHSL {
-                    color_number,
-                    hue_angle,
-                    saturation,
-                    lightness,
-                } => {
-                    // Sixel's hue angles are: blue=0, red=120, green=240,
-                    // whereas Hsl has red=0, green=120, blue=240.
-                    // Looking at red, we need to rotate left by 120 to
-                    // go from sixel red to standard hsl red.
-                    // Negative values wrap around the circle.
-                    // https://github.com/wezterm/wezterm/issues/775
-                    let angle = (*hue_angle as f64) - 120.0;
-                    let angle = if angle < 0. { 360.0 + angle } else { angle };
-                    let c = csscolorparser::Color::from_hsla(
-                        angle,
-                        *saturation as f64 / 100.,
-                        *lightness as f64 / 100.,
-                        1.,
-                    );
-                    let [r, g, b, _] = c.to_rgba8();
-                    color_map.insert(*color_number, RgbColor::new_8bpc(r, g, b));
+                SixelData::DefineColorMapRGB { .. } | SixelData::DefineColorMapHSL { .. } => {
+                    color_map.extend(color_definition(d));
                 }
 
                 SixelData::SelectColorMapEntry(n) => {
@@ -146,15 +147,16 @@ impl TerminalState {
             }
         }
 
-        let data = image.into_vec();
-        let image_data = ImageDataType::new_single_frame(width, height, data);
-
-        let image_data = match self.raw_image_to_image_data(image_data) {
-            Ok(d) => d,
-            Err(err) => {
-                log::error!("error while processing sixel image: {err:#}");
-                return;
-            }
+        let data = ImageDataType::new_sixel_frame(width, height, image.into_vec(), reservation);
+        let key = data.compute_hash();
+        let image_data = if let Some(existing) = self.sixel_cache.get(&key).and_then(Weak::upgrade)
+        {
+            drop(data);
+            existing
+        } else {
+            let image_data = Arc::new(ImageData::with_data(data));
+            self.sixel_cache.put(key, Arc::downgrade(&image_data));
+            image_data
         };
         let old_cursor = self.cursor;
         if self.sixel_display_mode {
@@ -187,5 +189,135 @@ impl TerminalState {
         if self.sixel_display_mode {
             self.cursor = old_cursor;
         }
+    }
+}
+
+fn color_definition(data: &SixelData) -> Option<(u16, RgbColor)> {
+    match data {
+        SixelData::DefineColorMapRGB { color_number, rgb } => Some((*color_number, *rgb)),
+        SixelData::DefineColorMapHSL {
+            color_number,
+            hue_angle,
+            saturation,
+            lightness,
+        } => {
+            // Sixel starts its hue wheel at blue. Standard HSL starts at red.
+            let angle = f64::from(*hue_angle) - 120.0;
+            let angle = if angle < 0.0 { 360.0 + angle } else { angle };
+            let color = csscolorparser::Color::from_hsla(
+                angle,
+                f64::from(*saturation) / 100.0,
+                f64::from(*lightness) / 100.0,
+                1.0,
+            );
+            let [r, g, b, _] = color.to_rgba8();
+            Some((*color_number, RgbColor::new_8bpc(r, g, b)))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{color::ColorPalette, Terminal, TerminalConfiguration, TerminalSize};
+
+    const WIDTH: u32 = 12;
+    const HEIGHT: u32 = 6;
+    const BYTES: usize = WIDTH as usize * HEIGHT as usize * 4;
+
+    #[derive(Debug)]
+    struct SmallBudget(usize, usize);
+
+    impl TerminalConfiguration for SmallBudget {
+        fn color_palette(&self) -> ColorPalette {
+            ColorPalette::default()
+        }
+
+        fn sixel_retained_image_limits(&self) -> (usize, usize) {
+            (self.0, self.1)
+        }
+    }
+
+    fn terminal(bytes: usize, images: usize) -> Terminal {
+        Terminal::new(
+            TerminalSize {
+                rows: 4,
+                cols: 8,
+                pixel_width: 64,
+                pixel_height: 64,
+                dpi: 96,
+            },
+            Arc::new(SmallBudget(bytes, images)),
+            "w11term",
+            "test",
+            Box::new(std::io::sink()),
+        )
+    }
+
+    fn image(data: u8) -> Box<Sixel> {
+        Box::new(Sixel {
+            pan: 1,
+            pad: 1,
+            pixel_width: Some(WIDTH),
+            pixel_height: Some(HEIGHT),
+            background_is_transparent: false,
+            horizontal_grid_size: None,
+            data: vec![SixelData::Repeat {
+                repeat_count: WIDTH,
+                data,
+            }],
+        })
+    }
+
+    fn visible_image(terminal: &Terminal, column: usize) -> Arc<ImageData> {
+        let lines = terminal.screen().visible_lines();
+        let cell = lines[0].get_cell(column).unwrap();
+        let tiles = cell.attrs().images().unwrap();
+        Arc::clone(tiles.into_iter().next().unwrap().image_data())
+    }
+
+    #[test]
+    fn sixel_budget_reuses_live_pixels_and_refuses_over_budget_draws() {
+        for (bytes, images) in [(2 * BYTES, 3), (3 * BYTES, 2)] {
+            let mut terminal = terminal(bytes, images);
+            terminal.sixel(image(1));
+            let original = visible_image(&terminal, 0);
+            assert!(Arc::ptr_eq(&original, &visible_image(&terminal, 1)));
+            assert_eq!(terminal.sixel_image_usage(), (BYTES, 1));
+
+            terminal.cursor.x = 2;
+            terminal.sixel(image(1));
+            assert!(Arc::ptr_eq(&original, &visible_image(&terminal, 2)));
+            assert_eq!(terminal.sixel_image_usage(), (BYTES, 1));
+
+            terminal.cursor.x = 4;
+            terminal.sixel(image(2));
+            assert_eq!(terminal.sixel_image_usage(), (2 * BYTES, 2));
+
+            terminal.cursor.x = 0;
+            let cursor = terminal.cursor_pos();
+            terminal.sixel(image(3));
+            assert_eq!(terminal.cursor_pos(), cursor);
+            assert!(Arc::ptr_eq(&original, &visible_image(&terminal, 0)));
+            assert_eq!(terminal.sixel_image_usage(), (2 * BYTES, 2));
+        }
+    }
+
+    #[test]
+    fn sixel_budget_follows_retained_pixels_across_reconnect_and_clear() {
+        let mut terminal = terminal(BYTES, 1);
+        terminal.sixel(image(1));
+        let frozen = visible_image(&terminal, 0).data().clone();
+        terminal.reset_connection();
+        assert_eq!(terminal.sixel_image_usage(), (BYTES, 1));
+
+        terminal.erase_scrollback();
+        assert_eq!(terminal.sixel_image_usage(), (BYTES, 1));
+        drop(frozen);
+        assert_eq!(terminal.sixel_image_usage(), (0, 0));
+
+        terminal.sixel(image(2));
+        assert_eq!(terminal.sixel_image_usage(), (BYTES, 1));
     }
 }

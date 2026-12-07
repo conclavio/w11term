@@ -13,7 +13,7 @@ use tokio::{
     sync::{mpsc, oneshot},
     time::advance,
 };
-use wezterm_term::TerminalSize;
+use wezterm_term::{TerminalSize, image::ImageDataType};
 
 fn original_size() -> TerminalSize {
     TerminalSize {
@@ -56,7 +56,7 @@ fn image_pixel(frame: &Snapshot, row: usize, id: u32) -> Vec<u8> {
     assert_eq!(tiles.len(), 1);
     assert_eq!(tiles[0].image_id(), Some(id));
     match frame.image_data(tiles[0].image_data()) {
-        wezterm_term::image::ImageDataType::Rgba8 { data, .. } => data.clone(),
+        ImageDataType::Rgba8 { data, .. } => data.as_slice().to_vec(),
         _ => panic!("expected a decoded 1x1 kitty image"),
     }
 }
@@ -78,6 +78,61 @@ async fn control(
             }
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn timed_replay_restores_shared_sixel_pixels_at_the_recorded_time() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("sixel.vt");
+    let mut recording = Recorder::start_timed(&path, original_size()).unwrap();
+    recording.write(b"\x1b[1;1H").unwrap();
+    advance(Duration::from_millis(20)).await;
+    recording.write(b"\x1bPq\"1;1;1;1@\x1b\\").unwrap();
+    advance(Duration::from_millis(20)).await;
+    recording.finish().unwrap();
+
+    with_worker(
+        Source::PausedReplay(path),
+        TerminalSize::default(),
+        PaneColors::new(ColorScheme::Default, crate::windows_appearance::subscribe),
+        None,
+        async |input, _| {
+            wait_for(&input, |frame| {
+                frame.status.starts_with("Timed replay paused")
+            })
+            .await;
+            assert_eq!(
+                control(&input, ReplayAction::Step)
+                    .await
+                    .unwrap()
+                    .position_us,
+                0
+            );
+            let initial = capture(&input).await;
+            assert!(
+                initial.rows[0]
+                    .get_cell(0)
+                    .is_none_or(|cell| cell.attrs().images().is_none())
+            );
+
+            assert_eq!(
+                control(&input, ReplayAction::Step)
+                    .await
+                    .unwrap()
+                    .position_us,
+                20_000
+            );
+            let frame = capture(&input).await;
+            let images = frame.rows[0].get_cell(0).unwrap().attrs().images().unwrap();
+            let ImageDataType::Rgba8 { data, .. } = frame.image_data(images[0].image_data()) else {
+                panic!("expected RGBA pixels from timed replay");
+            };
+            let pixels = data.sixel().expect("expected shared sixel pixels");
+            assert_eq!((pixels.width(), pixels.height()), (1, 1));
+            assert_eq!(pixels.pixels(), &[0, 255, 0, 255]);
+        },
+    )
+    .await;
 }
 
 #[tokio::test(start_paused = true)]

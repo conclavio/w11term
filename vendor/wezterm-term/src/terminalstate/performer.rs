@@ -1050,6 +1050,7 @@ impl Performer<'_> {
                 self.activate_screen(false);
                 self.kitty_img = Default::default();
                 self.image_cache.clear();
+                self.sixel_cache.clear();
                 self.erase_in_display(EraseInDisplay::EraseScrollback);
                 self.erase_in_display(EraseInDisplay::EraseDisplay);
                 self.palette_did_change();

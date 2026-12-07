@@ -52,6 +52,12 @@ The original MIT license is preserved in `LICENSE.md`.
   accounting, and direct chunk metadata is bounded. Direct animation frames use
   the same chunk accounting as image transmissions. Chunked queries are rejected.
 
+- Each terminal reserves storage before allocating a sixel frame, with defaults
+  of 128 MiB of decoded pixels and 4,096 retained images. Cells, history, and
+  snapshots share the reservation for one pixel allocation. A bounded weak
+  cache reuses live identical images without extending their lifetime. Full
+  reset and reconnect clear the cache while retained images stay charged.
+
 - Reconnection moves the previous primary viewport into scrollback before resetting the transport modes and exposing a clean live screen.
 
 - Automatic image-id exhaustion rejects without overflow; number aliases are only

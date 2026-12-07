@@ -2124,7 +2124,7 @@ mod tests {
             .draw(|ctx| {
                 let native = NativeDrawing::new(ctx)?;
                 let malformed = ImageDataType::Rgba8 {
-                    data: vec![0; 3],
+                    data: vec![0; 3].into(),
                     width: 1,
                     height: 1,
                     hash: [1; 32],

@@ -87,7 +87,14 @@ async fn real_remote_mux_frames_survive_input_and_resize() {
                             panic!("{case}/{stage}: expected decoded Sixel pixels");
                         };
                         assert!(
-                            data.as_chunks::<4>().0.contains(&[255, 0, 0, 255]),
+                            data.sixel().is_some(),
+                            "{case}/{stage}: expected shared Sixel pixels"
+                        );
+                        assert!(
+                            data.as_slice()
+                                .as_chunks::<4>()
+                                .0
+                                .contains(&[255, 0, 0, 255]),
                             "{case}/{stage}: red test image lost"
                         );
                         images.push((x, y));
