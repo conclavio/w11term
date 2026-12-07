@@ -1913,6 +1913,8 @@ fn cli_relinks_several_moved_snapshots_and_resumes_the_new_report() {
     let moved = ["moved logs/first.txt", "moved logs/next.txt"];
     fs::rename(path.join("first.txt"), path.join(moved[0])).unwrap();
     fs::rename(path.join("next.txt"), path.join(moved[1])).unwrap();
+    // Windows file selection can supply this extended-length local drive path.
+    let canonical_next = fs::canonicalize(path.join(moved[1])).unwrap();
     let initial = path.join("initial.w11timeline");
     let original = fs::read(&initial).unwrap();
     let relink = |destination: &str| {
@@ -1926,7 +1928,7 @@ fn cli_relinks_several_moved_snapshots_and_resumes_the_new_report() {
                 moved[0],
                 "--source",
                 "1",
-                moved[1],
+                canonical_next.to_str().unwrap(),
                 "--output-file",
                 destination,
             ],

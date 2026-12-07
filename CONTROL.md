@@ -2394,6 +2394,10 @@ An unavailable non-cursor source is recorded as a file error, and the partial pa
 An exhausted report, unusable saved settings, or an unverifiable cursor produces an error before a new report
 is written.
 
+Reopening a timeline keeps its saved entries available. To read a file linked by the report, w11term requires a
+regular file on a local Windows drive with no symbolic links or junctions in the path. The same check covers
+adjacent bookmark files. Use **Locate…** or the CLI relink command to select a local copy of a missing snapshot.
+
 Use `relink-ssh-log-timeline REPORT --source INDEX SNAPSHOT [--source INDEX SNAPSHOT ...] --output-file PATH`
 to update moved snapshot paths before continuing from a script. Use the zero-based index from `result.files`
 or `file_index` on a timeline hit. Every replacement must pass the SSH source, coverage, and saved-hit

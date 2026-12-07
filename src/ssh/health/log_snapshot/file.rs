@@ -20,6 +20,23 @@ use windows::Win32::{
 
 pub fn open_snapshot_file(path: &Path) -> anyhow::Result<(File, Header)> {
     let file = open_read_only(path).context("Opening the SSH log snapshot")?;
+    read_snapshot_header(file)
+}
+
+/// Open a snapshot named by a saved timeline using a pinned local file handle.
+pub fn open_linked_snapshot_file(path: &Path) -> Result<(File, Header)> {
+    read_snapshot_header(open_linked_file(path)?)
+}
+
+pub(super) fn open_linked_file(path: &Path) -> Result<File> {
+    const GUIDANCE: &str =
+        "The saved timeline file is unavailable as a local file. Locate and relink the snapshot.";
+    crate::local_files::open_read_only(path, FILE_SHARE_READ | FILE_SHARE_DELETE)
+        .context(GUIDANCE)?
+        .context(GUIDANCE)
+}
+
+fn read_snapshot_header(file: File) -> Result<(File, Header)> {
     let metadata = file.metadata()?;
     anyhow::ensure!(metadata.is_file(), "Choose a regular SSH log snapshot file");
     anyhow::ensure!(
