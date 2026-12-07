@@ -5,6 +5,9 @@ use w11term::{
     session::{Command, Session},
 };
 
+// The named control pipe is shared by the tests in this process.
+static CONTROL_PIPE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test(start_paused = true)]
 async fn timed_out_running_output_wait_closes_its_reader_and_prunes_the_worker() {
     let registry = Registry::default();
@@ -266,6 +269,7 @@ async fn wait_is_event_driven_matches_live_screen_during_scrollback_and_times_ou
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn saturated_long_polls_preserve_other_commands_and_release_abandoned_waits() {
+    let _control_pipe = CONTROL_PIPE.lock().await;
     let _ = env_logger::try_init();
     let session = Session::start(Source::Demo);
     let registry = Registry::default();
@@ -438,6 +442,195 @@ async fn saturated_long_polls_preserve_other_commands_and_release_abandoned_wait
             .unwrap()
             .unwrap()
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sftp_folder_waits_preserve_list_and_cancel_abandoned_worker_jobs() {
+    use std::fs::File;
+    use w11term::{
+        control::{SftpFolderReference, SftpFolderSelection, call},
+        sftp::{
+            FolderInventory, FolderOrigin, Operation,
+            folder_check::{Criteria, write_policy},
+            write_folder_reference,
+        },
+        ssh::{VerifiedSshAuthentication, VerifiedSshPeer, VerifiedSshRoute},
+    };
+
+    let _control_pipe = CONTROL_PIPE.lock().await;
+    let timeout = Duration::from_secs(5);
+    let session = Session::start(Source::Demo);
+    let (reply, modes) = tokio::sync::oneshot::channel();
+    session.input.send(Command::ReadModes(reply)).unwrap();
+    let mut inspection = tokio::time::timeout(timeout, modes).await.unwrap().unwrap();
+    inspection.connection_generation = 7;
+    inspection.ssh = Some(Arc::new(VerifiedSshRoute {
+        destination: VerifiedSshPeer {
+            host: "folder.example".into(),
+            user: "fixture".into(),
+            port: 22,
+            key_fingerprint: "fixture".into(),
+            authentication: VerifiedSshAuthentication::None,
+            host_key_alias: None,
+            initial_algorithms: None,
+        },
+        jump_hosts: Vec::new(),
+    }));
+    let (input, mut worker) = tokio::sync::mpsc::unbounded_channel();
+    let (captures, mut pending) = tokio::sync::mpsc::unbounded_channel();
+    let demo = session.input.clone();
+    tokio::spawn(async move {
+        while let Some(command) = worker.recv().await {
+            match command {
+                Command::ReadModes(reply) => {
+                    let _ = reply.send(inspection.clone());
+                }
+                Command::Sftp(job) => {
+                    assert!(captures.send(job).is_ok());
+                }
+                other => demo.send(other).unwrap(),
+            }
+        }
+    });
+    let registry = Registry::default();
+    registry.replace([Pane {
+        id: 1,
+        tab_id: 10,
+        tab_title: None,
+        pane_name: None,
+        label: "SSH fixture".into(),
+        active: true,
+        visible: true,
+        read_only: false,
+        capture: None,
+        input,
+    }]);
+    let state = tempfile::tempdir().unwrap();
+    let _server = w11term::control::Server::start_in_directory(
+        registry,
+        |_, _, _| anyhow::bail!("unused"),
+        state.path().join("discovery"),
+    )
+    .unwrap();
+    let reference_file = state.path().join("baseline.w11folder");
+    let policy_file = state.path().join("policy.json");
+    write_folder_reference(
+        File::create(&reference_file).unwrap(),
+        &FolderInventory {
+            root: "/baseline".into(),
+            origin: FolderOrigin::Remote,
+            entries: Default::default(),
+            saved_source: None,
+            sha256: Default::default(),
+            inventory_scope: None,
+        },
+        Some("fixture@folder.example:22".into()),
+    )
+    .unwrap();
+    write_policy(
+        Criteria::default(),
+        &mut File::create(&policy_file).unwrap(),
+    )
+    .unwrap();
+
+    let select = |path: &str| SftpFolderSelection {
+        pane: 1.try_into().unwrap(),
+        path: path.into(),
+        connection_generation: Some(7.try_into().unwrap()),
+    };
+    let compare = |reference, output_file| Request::CompareSftpFolders {
+        reference,
+        current: select("/deployment"),
+        sha256_paths: Vec::new(),
+        timeout_seconds: 60,
+        output_file,
+    };
+    let pid = Some(std::process::id());
+    let mut clients = tokio::task::JoinSet::new();
+    let mut start = |request| {
+        clients.spawn(async move { call(pid, &request).await });
+    };
+    // Eight outstanding requests would consume every ordinary command slot.
+    for index in 0..4 {
+        start(compare(
+            SftpFolderReference::Live(select("/baseline")),
+            state.path().join(format!("live-{index}.json")),
+        ));
+        start(Request::SaveSftpFolderReference {
+            source: select("/baseline"),
+            sha256_paths: Vec::new(),
+            timeout_seconds: 60,
+            output_file: state.path().join(format!("saved-{index}.w11folder")),
+        });
+    }
+    let mut jobs = Vec::new();
+    tokio::time::timeout(timeout, async {
+        // Each live comparison queues two captures.
+        for _ in 0..12 {
+            jobs.push(pending.recv().await.expect("expected a folder capture"));
+        }
+    })
+    .await
+    .expect("folder requests should reach the SFTP worker");
+    let listed = tokio::time::timeout(timeout, call(pid, &Request::List))
+        .await
+        .expect("list should finish while folder captures wait")
+        .unwrap();
+    assert!(
+        listed.ok,
+        "list failed during folder captures: {:?}",
+        listed.error
+    );
+    let listing = listed.result.unwrap();
+    let pane = &listing["sessions"][0];
+    assert_eq!(pane["id"], 1);
+    assert_ne!(pane["status"], "unavailable");
+
+    start(compare(
+        SftpFolderReference::Saved {
+            file: reference_file.clone(),
+        },
+        state.path().join("comparison.json"),
+    ));
+    start(Request::CheckSftpDeployment {
+        reference_file,
+        policy_file,
+        current: select("/deployment"),
+        timeout_seconds: 60,
+        report_file: None,
+    });
+    tokio::time::timeout(timeout, async {
+        for _ in 0..2 {
+            jobs.push(pending.recv().await.expect("expected a baseline capture"));
+        }
+    })
+    .await
+    .expect("saved comparison and deployment check should reach the SFTP worker");
+    for job in &jobs {
+        assert!(matches!(
+            job.operation,
+            Operation::CaptureFolderComparisonSide { .. }
+        ));
+        assert_eq!(job.expected_generation, Some(7));
+        assert!(!job.reply.is_closed());
+        assert!(!job.cancel.as_ref().unwrap().is_cancelled());
+    }
+
+    clients.abort_all();
+    while let Some(client) = clients.join_next().await {
+        assert!(client.unwrap_err().is_cancelled());
+    }
+    tokio::time::timeout(timeout, async {
+        for job in &mut jobs {
+            job.reply.closed().await;
+            // The reply and the cancellation guard can be dropped separately.
+            while !job.cancel.as_ref().unwrap().is_cancelled() {
+                tokio::task::yield_now().await;
+            }
+        }
+    })
+    .await
+    .expect("disconnect should cancel every pending folder job before the worker replies");
 }
 
 #[tokio::test(start_paused = true)]

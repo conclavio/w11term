@@ -37,14 +37,6 @@ pub struct SftpDeploymentBatch {
     pub targets: Vec<SftpDeploymentTarget>,
 }
 
-struct CancelBatch(TransferCancel);
-
-impl Drop for CancelBatch {
-    fn drop(&mut self) {
-        self.0.cancel();
-    }
-}
-
 struct Batch {
     reference: CapturedReference,
     policy: DeploymentPolicy,
@@ -274,7 +266,7 @@ impl Registry {
         let destinations = report_destinations(report_directory, &targets).await?;
         let (policy, reference) = read_deployment_inputs(reference_file, policy_file).await?;
         let deadline = comparison_deadline(timeout_seconds)?;
-        let cancel = CancelBatch(TransferCancel::default());
+        let cancel = CancelFolderScan::default();
         let batch = Arc::new(Batch {
             scan: DeploymentScan::new(&reference.inventory, &policy.criteria),
             reference,

@@ -53,6 +53,16 @@ struct FolderProbe {
     response: oneshot::Receiver<crate::session::PaneInspection>,
 }
 
+// Queued SFTP jobs can outlive the request future that submitted them.
+#[derive(Default)]
+struct CancelFolderScan(TransferCancel);
+
+impl Drop for CancelFolderScan {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 struct DeploymentScan {
     sha256_paths: Arc<[String]>,
     scope: Option<FolderComparisonScope>,
@@ -126,8 +136,9 @@ impl Registry {
         check_output(&output_file, "folder reference").await?;
         let deadline = comparison_deadline(timeout_seconds)?;
         let source = self.live_folder(source, deadline, "reference").await?;
+        let cancel = CancelFolderScan::default();
         let inventory = source
-            .capture(paths, false, None, TransferCancel::default(), deadline)
+            .capture(paths, false, None, cancel.0.clone(), deadline)
             .await?;
         tokio::task::spawn_blocking(move || {
             let destination = source.destination();
@@ -155,6 +166,7 @@ impl Registry {
     ) -> Result<Value> {
         let paths = checked_hash_paths(sha256_paths)?;
         check_output(&output_file, "folder comparison report").await?;
+        let cancel = CancelFolderScan::default();
         let (reference, inventory, current) = match reference {
             SftpFolderReference::Live(reference) => {
                 let deadline = comparison_deadline(timeout_seconds)?;
@@ -167,13 +179,12 @@ impl Registry {
                         || reference.generation == current.generation,
                     "The SSH connection changed while selecting both folders"
                 );
-                let cancel = TransferCancel::default();
                 let captures = tokio::try_join!(
-                    reference.capture(paths.clone(), false, None, cancel.clone(), deadline),
-                    current.capture(paths, false, None, cancel.clone(), deadline),
+                    reference.capture(paths.clone(), false, None, cancel.0.clone(), deadline),
+                    current.capture(paths, false, None, cancel.0.clone(), deadline),
                 );
                 // A failed side should also stop the other inventory or hash in progress.
-                cancel.cancel();
+                cancel.0.cancel();
                 let (before, after) = captures?;
                 (
                     CapturedReference {
@@ -191,7 +202,7 @@ impl Registry {
                 let deadline = comparison_deadline(timeout_seconds)?;
                 let current = self.live_folder(current, deadline, "current").await?;
                 let after = current
-                    .capture(paths, true, None, TransferCancel::default(), deadline)
+                    .capture(paths, true, None, cancel.0.clone(), deadline)
                     .await?;
                 (reference, after, current)
             }
@@ -226,13 +237,14 @@ impl Registry {
             DeploymentInput::Selected(policy_file),
         )
         .await?;
+        let cancel = CancelFolderScan::default();
         let (after, current) = self
             .capture_deployment_inventory(
                 &reference.inventory,
                 &policy.criteria,
                 current,
                 timeout_seconds,
-                TransferCancel::default(),
+                cancel.0.clone(),
             )
             .await?;
         tokio::task::spawn_blocking(move || {
