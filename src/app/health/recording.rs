@@ -510,7 +510,7 @@ impl TerminalApp {
                 };
                 if current.is_some_and(|current| Arc::ptr_eq(current, &visit)) {
                     self.health.saved = None;
-                    self.health.next_sample = None;
+                    self.health.refresh_live_sample();
                 }
             }
             Action::SaveInspection(visit) => {

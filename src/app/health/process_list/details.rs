@@ -190,7 +190,7 @@ impl TerminalApp {
                         .is_some_and(|current| Arc::ptr_eq(&current.visit, &visit))
                 {
                     browser.inspection = None;
-                    self.health.next_sample = None;
+                    self.health.refresh_live_sample();
                 }
             }
             Action::Loaded(visit, result) => {

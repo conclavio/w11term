@@ -295,7 +295,7 @@ impl TerminalApp {
             }
             _ => {}
         }
-        self.health.next_sample = None;
+        self.health.refresh_live_sample();
         self.health.saved = Some(state);
         true
     }
