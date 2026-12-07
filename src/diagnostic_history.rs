@@ -25,6 +25,7 @@ const LABEL: &str = "recent diagnostics files";
 pub enum Kind {
     TriageReport,
     TriageComparisonBundle,
+    TriageBatch,
     HealthSnapshot,
     DockerUsageSnapshot,
     DockerUsageArchive,
@@ -62,6 +63,7 @@ impl Kind {
         !matches!(
             self,
             Self::TriageComparisonBundle
+                | Self::TriageBatch
                 | Self::DockerUsageArchive
                 | Self::DockerUsageRecordingArchive
                 | Self::DeploymentComparisonBundle

@@ -7,7 +7,7 @@ use std::{
 };
 use w11term::{
     ssh::{
-        PacketCaptureExcerptPair,
+        PacketCaptureExcerptPair, TriageBatch,
         health::log_snapshot::{bookmarks::Store, search::bookmarked, timeline_report::bundle},
     },
     transcript,
@@ -67,6 +67,7 @@ fn artifact(paths: Vec<PathBuf>) -> Result<Artifact> {
                 .map(str::to_ascii_lowercase);
             match extension.as_deref() {
                 Some("folded" | "collapsed") => Kind::CpuProfile,
+                Some("json") if TriageBatch::has_format(path) => Kind::TriageBatch,
                 Some("json") => health::saved_artifact_kind(path).unwrap_or(Kind::TriageReport),
                 Some("w11triage") => Kind::TriageComparisonBundle,
                 Some("w11deployment") => Kind::DeploymentComparisonBundle,
@@ -592,6 +593,20 @@ mod tests {
             let artifact = picked_artifact(vec![path.clone()], stage)?.unwrap();
             assert_eq!(artifact.kind, Kind::HealthLog);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn recognizes_renamed_triage_batch_for_opening_only() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("incident.json");
+        std::fs::write(
+            &path,
+            br#"{"kind":"w11term-linux-triage-batch","schema_version":1}"#,
+        )?;
+        let artifact = picked_artifact(vec![path.clone()], DiagnosticStage::Open)?.unwrap();
+        assert_eq!(artifact.kind, Kind::TriageBatch);
+        assert!(picked_artifact(vec![path], DiagnosticStage::Baseline).is_err());
         Ok(())
     }
 

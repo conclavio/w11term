@@ -591,6 +591,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                                 pszSpec: w!("*.json"),
                             }),
                         ),
+                        Kind::TriageBatch => (
+                            w!("Open Linux triage batch"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("Linux triage batch summaries"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
                         Kind::DeploymentEvidence => (
                             w!("Choose after deployment evidence ZIP"),
                             Some(COMDLG_FILTERSPEC {

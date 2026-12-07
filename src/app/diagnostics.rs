@@ -461,7 +461,13 @@ fn artifact_filename(artifact: &Artifact) -> String {
         }
         return format!("{} + {}", display_filename(before), display_filename(after));
     }
-    display_filename(&artifact.paths[0])
+    let path = &artifact.paths[0];
+    if artifact.kind == Kind::TriageBatch
+        && let Some(folder) = path.parent().filter(|folder| folder.file_name().is_some())
+    {
+        return format!("{} · {}", display_filename(folder), display_filename(path));
+    }
+    display_filename(path)
 }
 
 fn display_filename(path: &Path) -> String {
@@ -476,6 +482,7 @@ fn display_filename(path: &Path) -> String {
 fn artifact_kind(artifact: &Artifact) -> &'static str {
     match artifact.kind {
         Kind::TriageReport => "Linux triage report",
+        Kind::TriageBatch => "Linux triage batch",
         Kind::TriageComparisonBundle => "Linux triage comparison",
         Kind::DeploymentEvidence => "Deployment evidence",
         Kind::DeploymentComparisonBundle => "Deployment comparison bundle",
@@ -688,7 +695,9 @@ impl TerminalApp {
     fn diagnostic_ticket(&self, kind: Kind) -> Option<Arc<()>> {
         match kind {
             Kind::CpuProfile => self.flame_graph.pending.clone(),
-            Kind::TriageReport | Kind::TriageComparisonBundle => self.triage.pending.clone(),
+            Kind::TriageReport | Kind::TriageBatch | Kind::TriageComparisonBundle => {
+                self.triage.pending.clone()
+            }
             Kind::DeploymentEvidence | Kind::DeploymentComparisonBundle => {
                 self.saved_deployment_open_ticket()
             }
@@ -981,6 +990,7 @@ impl TerminalApp {
                 return;
             }
             Kind::DeploymentComparisonBundle
+            | Kind::TriageBatch
             | Kind::TriageComparisonBundle
             | Kind::DockerUsageArchive
             | Kind::DockerUsageRecordingArchive
@@ -1148,6 +1158,10 @@ impl TerminalApp {
             (Kind::TriageReport, [path]) => {
                 self.set_diagnostics_drawer(Some(Drawer::Triage));
                 self.triage_action(triage::Action::OpenReport(Some(path.clone())), ctx);
+            }
+            (Kind::TriageBatch, [path]) => {
+                self.set_diagnostics_drawer(Some(Drawer::Triage));
+                self.triage_action(triage::Action::OpenBatch(path.clone()), ctx);
             }
             (Kind::TriageComparisonBundle, [path]) => {
                 self.set_diagnostics_drawer(Some(Drawer::Triage));
@@ -1497,6 +1511,7 @@ impl TerminalApp {
             let comparison = &row.comparison;
             let kind = match comparison.kind {
                 Kind::TriageReport => "Linux triage reports",
+                Kind::TriageBatch => "Linux triage batches",
                 Kind::TriageComparisonBundle => "Linux triage comparisons",
                 Kind::DeploymentEvidence => "Deployment evidence",
                 Kind::DeploymentComparisonBundle => "Deployment comparison bundles",

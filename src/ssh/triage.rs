@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::{io::Read, path::Path, time::Duration};
 use tokio::sync::watch;
 
+mod batch;
 pub(super) mod capture_job;
 pub(crate) mod capture_settings;
 pub(crate) mod cpu_profile;
@@ -14,6 +15,8 @@ mod findings;
 pub(crate) mod packet_capture;
 pub(super) mod pidstat;
 pub(crate) mod syscall_capture;
+pub(crate) use batch::{BATCH_SUMMARY_NAME, batch_report_name};
+pub use batch::{TriageBatch, TriageBatchOutcome, TriageBatchStatus, TriageBatchTarget};
 pub(crate) use findings::{CpuRows, DiskRows, InterfaceRows, NamedPeaks, PeakReading, Unit};
 pub use findings::{Delta, Finding, Metric, Resource};
 
