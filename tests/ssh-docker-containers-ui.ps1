@@ -938,6 +938,55 @@ try {
     Click-Docker 'Back to Docker disk usage'
     Click-Docker 'Back to containers'
     $null = Wait-Until 'the original container filter is still selected' { Find-Element '1 of 5 containers' }
+    $networkListMode = Join-Path $fixture 'docker-networks-mode'
+    if (Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'networks-list *' }) {
+        throw 'The Docker network list was fetched before opening it'
+    }
+    Click-Docker 'Docker networks'
+    $null = Wait-Until 'network inventory fetches on a sibling SSH channel' {
+        (Find-Element "Reading Docker networks$([char]0x2026)") -and
+            (Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'networks-list * hold' })
+    }
+    Assert-LiveShell 'shell-during-docker-network-list/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-networks-release'), '')
+    $null = Wait-Until 'local and swarm networks are listed' {
+        (Find-Element '3 of 3 networks') -and (Find-Element 'Inspect Docker network shared-net' $button)
+    }
+    $networkListFilter = Wait-Until 'Docker network inventory filter' { Find-Element 'Filter Docker networks' }
+    $networkListFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('edge-prod bridge')
+    $null = Wait-Until 'the network list filters by Compose project and driver' {
+        (Find-Element '1 of 3 networks') -and (Find-Element 'Inspect Docker network spare-net' $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-network-mode'), 'ok')
+    Click-Docker 'Inspect Docker network spare-net'
+    $unusedNetworkId = [IO.File]::ReadAllText((Join-Path $fixture 'docker-network-unused-id'))
+    $null = Wait-Until 'an unused network opens by its full ID' {
+        (Find-Element "Network ID${dot}$unusedNetworkId") -and (Find-Element 'Docker reports no endpoints.')
+    }
+    Click-Docker 'Back to Docker networks'
+    $networkListFilter = Wait-Until 'returning to the network list retains its filter' {
+        $filter = Find-Element 'Filter Docker networks'
+        if ($filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'edge-prod bridge') { $filter }
+    }
+    $networkListFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('bridge local')
+    $null = Wait-Until 'matching driver and scope leaves both local networks' { Find-Element '2 of 3 networks' }
+    Click-Docker 'Inspect Docker network bridge'
+    $endpointFilter = Wait-Until 'network inspection from the list shows endpoints' { Find-Element 'Filter Docker network endpoints' }
+    $endpointFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('fd00::3')
+    $null = Wait-Until 'only the selected peer matches the endpoint filter' { Find-Element '1 of 3 reported endpoints' }
+    Click-Docker 'Inspect container web-shadow'
+    $null = Wait-Until 'the root network inspector opens the exact peer' { Find-Element 'canonical-peer' }
+    Click-Docker 'Back to network details'
+    $null = Wait-Until 'back from the peer restores network endpoint search' { Find-Element '1 of 3 reported endpoints' }
+    Click-Docker 'Back to Docker networks'
+    [IO.File]::WriteAllText($networkListMode, 'invalid')
+    Click-Docker 'Refresh Docker networks'
+    $null = Wait-Until 'an invalid inventory refresh retains the last filtered list' {
+        ((Get-NativeTextLabels) -like "Previous result${dot}*Docker network list row*") -and
+            (Find-Element '2 of 3 networks')
+    }
+    Click-Docker 'Back to containers'
+    $null = Wait-Until 'leaving network inventory preserves the original container filter' { Find-Element '1 of 5 containers' }
     Click-Docker 'Back to Health'
     $null = Wait-Until 'systemd remains accessible from Health' { Find-Element 'Systemd services' $button }
     [IO.File]::WriteAllText($mode, 'ok')

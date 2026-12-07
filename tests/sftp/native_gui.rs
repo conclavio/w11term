@@ -8539,9 +8539,29 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-processes-mode"), "hold").unwrap();
     fs::write(root.join("docker-processes-trace"), []).unwrap();
     let network_id = "b".repeat(64);
+    let unused_network_id = format!("{}c", "b".repeat(63));
     fs::write(root.join("docker-network-id"), &network_id).unwrap();
+    fs::write(root.join("docker-network-unused-id"), &unused_network_id).unwrap();
     fs::write(root.join("docker-network-mode"), "hold").unwrap();
     fs::write(root.join("docker-network-trace"), []).unwrap();
+    fs::write(root.join("docker-networks-mode"), "hold").unwrap();
+    let networks = [
+        json!({"id":network_id,"name":"bridge","driver":"bridge","scope":"local","compose_project":""}),
+        json!({"id":unused_network_id,"name":"spare-net","driver":"bridge","scope":"local","compose_project":"edge-prod"}),
+        json!({"id":"abcdef0123456789swarm1234","name":"shared-net","driver":"overlay","scope":"swarm","compose_project":""}),
+    ];
+    fs::write(
+        root.join("docker-networks-list"),
+        networks.map(|row| row.to_string()).join("\n"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("docker-network-unused"),
+        json!({"id":unused_network_id,"name":"spare-net","driver":"bridge","scope":"local",
+            "internal":true,"subnets":[],"endpoints":[]})
+        .to_string(),
+    )
+    .unwrap();
     fs::write(root.join("docker-volume-mode"), "hold").unwrap();
     fs::write(root.join("docker-volume-trace"), []).unwrap();
     fs::write(root.join("docker-volume-disk-mode"), "hold").unwrap();
@@ -8844,12 +8864,24 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         assert_eq!(id, selected);
     }
     let network_trace = fs::read_to_string(root.join("docker-network-trace")).unwrap();
-    assert_eq!(network_trace.lines().count(), 2);
-    for entry in network_trace.lines() {
+    let expected_networks = [&network_id, &network_id, &unused_network_id, &network_id];
+    assert_eq!(network_trace.lines().count(), expected_networks.len());
+    for (entry, expected) in network_trace.lines().zip(expected_networks) {
         let (channel, id) = entry.split_once(' ').unwrap();
         assert_ne!(channel, shell);
-        assert_eq!(id, network_id);
+        assert_eq!(id, expected);
     }
+    let live_trace = fs::read_to_string(root.join("live-log-trace")).unwrap();
+    let network_queries: Vec<_> = live_trace
+        .lines()
+        .filter_map(|line| line.strip_prefix("networks-list "))
+        .map(|line| {
+            let (channel, mode) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            mode
+        })
+        .collect();
+    assert_eq!(network_queries, ["hold", "invalid"]);
     let compose_trace = fs::read_to_string(root.join("docker-compose-logs-trace")).unwrap();
     let mut queries: Vec<_> = compose_trace
         .lines()

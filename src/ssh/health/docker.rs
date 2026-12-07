@@ -33,7 +33,9 @@ pub use health::{ContainerHealthCheck, ContainerHealthChecks};
 pub use image::{DockerImageConsumers, DockerImageDetails, DockerImageId};
 pub use image_disk_usage::{DockerImageDiskUsage, ImageDiskRow};
 pub use inspect::ContainerDetails;
-pub use network::{DockerNetworkDetails, DockerNetworkId, Endpoint as DockerNetworkEndpoint};
+pub use network::{
+    DockerNetworkDetails, DockerNetworkId, DockerNetworkRow, Endpoint as DockerNetworkEndpoint,
+};
 pub use processes::{ContainerProcess, ContainerProcesses};
 pub use restart::{ContainerRestartChange, ContainerRestartPolicy};
 pub use usage::ContainerUsage;

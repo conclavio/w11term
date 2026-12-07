@@ -5,7 +5,9 @@ use std::collections::HashSet;
 use tokio::sync::oneshot;
 
 const FORMAT: &str = include_str!("network.gotmpl");
+const LIST_FORMAT: &str = include_str!("network_list.gotmpl");
 const MAX_OUTPUT: usize = 384 * 1024;
+const MAX_NETWORKS: usize = 2_048;
 const MAX_ENDPOINTS: usize = 1024;
 const MAX_SUBNETS: usize = 64;
 
@@ -26,6 +28,24 @@ impl DockerNetworkId {
     pub fn full(&self) -> &str {
         &self.0
     }
+}
+
+#[derive(Debug)]
+pub struct DockerNetworkRow {
+    pub id: DockerNetworkId,
+    pub name: String,
+    pub driver: String,
+    pub scope: String,
+    pub compose_project: String,
+}
+
+#[derive(Deserialize)]
+struct NetworkRecord {
+    id: String,
+    name: String,
+    driver: String,
+    scope: String,
+    compose_project: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -64,6 +84,25 @@ impl Endpoint {
 }
 
 impl Target {
+    pub fn docker_networks_blocking(
+        self,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<Vec<DockerNetworkRow>> {
+        let template: String = LIST_FORMAT.lines().map(str::trim).collect();
+        let command = format!(
+            "LC_ALL=C docker network ls --no-trunc --format {}",
+            triage::quote(&template)
+        );
+        let bytes = self.read_blocking(
+            "SSH Docker network list",
+            command,
+            DEADLINE,
+            MAX_OUTPUT,
+            cancel,
+        )?;
+        parse_list(&bytes)
+    }
+
     pub fn docker_network_blocking(
         self,
         id: DockerNetworkId,
@@ -78,6 +117,38 @@ impl Target {
         )?;
         parse(&id, &bytes)
     }
+}
+
+fn parse_list(bytes: &[u8]) -> Result<Vec<DockerNetworkRow>> {
+    let text = std::str::from_utf8(bytes).context("Invalid UTF-8 in Docker network list")?;
+    let mut rows = Vec::new();
+    let mut ids = HashSet::new();
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        ensure!(
+            rows.len() < MAX_NETWORKS,
+            "Docker network list exceeds {MAX_NETWORKS} networks"
+        );
+        let record: NetworkRecord =
+            serde_json::from_str(line).context("Invalid Docker network list row")?;
+        let id = DockerNetworkId::parse(&record.id).context("Invalid Docker network ID")?;
+        ensure!(
+            ids.insert(record.id),
+            "Docker returned a duplicate network ID"
+        );
+        rows.push(DockerNetworkRow {
+            id,
+            name: record.name,
+            driver: record.driver,
+            scope: record.scope,
+            compose_project: record.compose_project,
+        });
+    }
+    rows.sort_unstable_by(|left, right| {
+        left.name
+            .cmp(&right.name)
+            .then_with(|| left.id.full().cmp(right.id.full()))
+    });
+    Ok(rows)
 }
 
 fn command(id: &DockerNetworkId) -> String {
@@ -117,6 +188,25 @@ fn parse(id: &DockerNetworkId, bytes: &[u8]) -> Result<DockerNetworkDetails> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn network_inventory_preserves_full_ids_for_duplicate_names() -> Result<()> {
+        let id = "a".repeat(64);
+        let row = |id: &str, driver: &str| {
+            json!({"id": id, "name": "frontend", "driver": driver,
+                   "scope": "local", "compose_project": "shop"})
+        };
+        let bridge = row(&id, "bridge");
+        let overlay = row("zz6b8rk2xnyl86a00123asl86", "overlay");
+        let rows = parse_list(format!("{overlay}\n{bridge}\n").as_bytes())?;
+        assert_eq!(rows[0].id.full(), id);
+        assert_eq!(rows[0].compose_project, "shop");
+        assert_eq!(rows[1].driver, "overlay");
+        assert!(parse_list(format!("{bridge}\n{bridge}\n").as_bytes()).is_err());
+        assert!(parse_list(row("--help", "bridge").to_string().as_bytes()).is_err());
+        assert!(parse_list(b"").unwrap().is_empty());
+        Ok(())
+    }
 
     #[test]
     fn reads_only_the_attached_network_by_exact_id() -> Result<()> {

@@ -338,7 +338,7 @@ impl Inspection {
             self.view = Section::ContainerNetwork(container_network::Panel::new(
                 id,
                 network.name.clone(),
-                container.clone(),
+                Some(container.clone()),
             ));
         }
     }

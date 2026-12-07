@@ -131,11 +131,20 @@ def check_container_events(container, tag, projection):
 def check_attached_network(container, peer):
     templates = Path(__file__).resolve().parents[1] / "src/ssh/health/docker"
     network_format = "".join(line.strip() for line in (templates / "network.gotmpl").read_text().splitlines())
+    list_format = "".join(line.strip() for line in (templates / "network_list.gotmpl").read_text().splitlines())
     container_format = "".join(line.strip() for line in (templates / "inspect.gotmpl").read_text().splitlines())
     name = f"w11term-network-{uuid.uuid4().hex}"
     with ExitStack() as cleanup:
-        network = docker("network", "create", "--driver=bridge", "--internal", "--label=private-fixture=hidden", name)
+        network = docker("network", "create", "--driver=bridge", "--internal",
+                         "--label=private-fixture=hidden", "--label=com.docker.compose.project=fixture-project", name)
         cleanup.callback(docker, "network", "rm", network)
+        inventory = docker("network", "ls", "--no-trunc", "--format", list_format)
+        row = next(record for record in map(json.loads, inventory.splitlines()) if record["name"] == name)
+        assert row == {"id": network, "name": name, "driver": "bridge", "scope": "local",
+                       "compose_project": "fixture-project"}, row
+        assert "private-fixture" not in inventory
+        empty_network = docker("network", "inspect", "--format", network_format, "--", row["id"])
+        assert not json.loads(empty_network)["endpoints"], empty_network
         for endpoint in (container, peer):
             docker("network", "connect", network, endpoint)
             cleanup.callback(docker, "network", "disconnect", network, endpoint)

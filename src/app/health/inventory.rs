@@ -7,12 +7,13 @@ use w11term::ssh::health::{
     ContainerId, ContainerProcess, ContainerProcesses, ContainerRestartChange,
     ContainerRestartPolicy, ContainerUsage, DockerBuildCacheDiskUsage, DockerContainerDiskUsage,
     DockerDiskUsage, DockerImageConsumers, DockerImageDetails, DockerImageDiskUsage, DockerImageId,
-    DockerNetworkDetails, DockerNetworkId, DockerVolumeDetails, DockerVolumeDiskUsage,
-    DockerVolumeName, DockerVolumeTarget, HostJournal, InvocationId, JOURNAL_LINES, Journal,
-    JournalBoot, JournalBootId, JournalFilter, JournalServices, JournalSeverity, LogFollow,
-    LogFollowState, LogRange, ProcessDetails, Service, ServiceDependency, ServiceDetails,
-    ServiceEnablement, ServiceMainProcess, ServiceRunList, ServiceUnit, SystemdTimer,
-    SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget, TimerUnit,
+    DockerNetworkDetails, DockerNetworkId, DockerNetworkRow, DockerVolumeDetails,
+    DockerVolumeDiskUsage, DockerVolumeName, DockerVolumeTarget, HostJournal, InvocationId,
+    JOURNAL_LINES, Journal, JournalBoot, JournalBootId, JournalFilter, JournalServices,
+    JournalSeverity, LogFollow, LogFollowState, LogRange, ProcessDetails, Service,
+    ServiceDependency, ServiceDetails, ServiceEnablement, ServiceMainProcess, ServiceRunList,
+    ServiceUnit, SystemdTimer, SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget,
+    TimerUnit,
 };
 
 mod boots;
@@ -28,6 +29,7 @@ mod container_processes;
 mod container_restart;
 mod container_volume;
 mod docker_disk_usage;
+mod docker_networks;
 mod history;
 mod inspection;
 mod log;
@@ -297,6 +299,8 @@ pub enum Action {
     OpenComposeLocation(Arc<()>, compose_configuration::Location),
     OpenDockerDiskUsage(Arc<()>),
     DockerDiskUsage(Arc<()>, docker_disk_usage::Edit),
+    OpenDockerNetworks(Arc<()>),
+    DockerNetworks(Arc<()>, docker_networks::Edit),
     OpenComposeLogs(Arc<()>, String),
     Log(Arc<()>, InventoryTarget),
     Inspect(Arc<()>, InventoryTarget),
@@ -359,6 +363,7 @@ pub enum Data {
     TimerDetails(Box<SystemdTimerDetails>),
     CalendarOccurrences(Vec<chrono::DateTime<chrono::Utc>>),
     DockerDiskUsage(DockerDiskUsage),
+    DockerNetworks(Vec<DockerNetworkRow>),
     DockerContainerDiskUsage(DockerContainerDiskUsage),
     DockerImageDiskUsage(DockerImageDiskUsage),
     DockerVolumeDiskUsage(DockerVolumeDiskUsage),
@@ -415,6 +420,7 @@ struct Pending {
 enum Request {
     Inventory(Kind),
     DockerDiskUsage,
+    DockerNetworks,
     DockerContainerDiskUsage,
     DockerImageDiskUsage,
     DockerVolumeDiskUsage,
@@ -460,6 +466,9 @@ impl Request {
             Self::DockerDiskUsage => target
                 .docker_disk_usage_blocking(canceled)
                 .map(Data::DockerDiskUsage),
+            Self::DockerNetworks => target
+                .docker_networks_blocking(canceled)
+                .map(Data::DockerNetworks),
             Self::DockerContainerDiskUsage => target
                 .docker_container_disk_usage_blocking(canceled)
                 .map(Data::DockerContainerDiskUsage),
@@ -618,6 +627,7 @@ pub(super) struct Browser {
     compose_projects: Option<compose_projects::Projects>,
     compose_configuration: Option<compose_configuration::Panel>,
     docker_disk_usage: Option<docker_disk_usage::Panel>,
+    docker_networks: Option<docker_networks::Panel>,
     compose_log_failures: Vec<ComposeLogFailure>,
     matches: Vec<usize>,
     selected: Option<(LogSource, String)>,
@@ -748,6 +758,7 @@ impl Browser {
             compose_projects: None,
             compose_configuration: None,
             docker_disk_usage: None,
+            docker_networks: None,
             compose_log_failures: Vec::new(),
             matches: Vec::new(),
             selected: None,
@@ -867,6 +878,9 @@ impl Browser {
         }
         if let Some(disk_usage) = &mut self.docker_disk_usage {
             return disk_usage.next_request();
+        }
+        if let Some(networks) = &mut self.docker_networks {
+            return networks.next_request();
         }
         if let Some(configuration) = &mut self.compose_configuration {
             return configuration.next_request();
@@ -1057,6 +1071,12 @@ impl Browser {
             scope.label()
         } else if let Some(disk_usage) = &self.docker_disk_usage {
             disk_usage.title()
+        } else if let Some(networks) = &self.docker_networks {
+            if networks.showing_network() {
+                "Docker network details"
+            } else {
+                "Docker networks"
+            }
         } else if self.compose_configuration.is_some() {
             "Compose configuration"
         } else if self.is_process_service() {
@@ -1088,6 +1108,12 @@ impl Browser {
             }
         } else if let Some(disk_usage) = &self.docker_disk_usage {
             disk_usage.refresh_label()
+        } else if let Some(networks) = &self.docker_networks {
+            if networks.showing_network() {
+                "Refresh Docker network"
+            } else {
+                "Refresh Docker networks"
+            }
         } else if self.compose_configuration.is_some() {
             "Refresh Compose configuration"
         } else if self.listing() {
@@ -1114,11 +1140,12 @@ impl Browser {
     pub(super) fn listing(&self) -> bool {
         self.selected.is_none()
             && self.docker_disk_usage.is_none()
+            && self.docker_networks.is_none()
             && self.compose_configuration.is_none()
             && !self.is_process_service()
     }
 
-    fn can_open_docker_disk_usage(&self) -> bool {
+    fn can_open_docker_views(&self) -> bool {
         self.kind == Kind::Docker
             && self.listing()
             && self.start_range.is_none()
@@ -1159,6 +1186,8 @@ impl Browser {
             !timers.showing_details()
         } else if let Some(disk_usage) = &self.docker_disk_usage {
             disk_usage.has_filter()
+        } else if let Some(networks) = &self.docker_networks {
+            networks.has_filter()
         } else {
             self.listing() || self.log.as_ref().is_some_and(log::Document::can_search)
         }
@@ -1232,11 +1261,14 @@ impl Browser {
 
     fn container_network(&mut self, visit: &Arc<()>, edit: container_network::Edit) {
         let can_open = !self.pending() && self.inspection_path.len() < MAX_INSPECTION_DEPTH;
-        let Some(panel) = self
-            .inspection
-            .as_mut()
-            .and_then(|inspection| inspection.container_network(visit))
-        else {
+        let panel = if let Some(inspection) = &mut self.inspection {
+            inspection.container_network(visit)
+        } else {
+            self.docker_networks
+                .as_mut()
+                .and_then(|networks| networks.network(visit))
+        };
+        let Some(panel) = panel else {
             return;
         };
         match edit {
@@ -1422,6 +1454,8 @@ impl Browser {
                 "Back to dependencies".into()
             } else if let Some(disk_usage) = &self.docker_disk_usage {
                 disk_usage.inspection_back_label().into()
+            } else if self.docker_networks.is_some() {
+                "Back to network details".into()
             } else if self.listing() {
                 if self.compose_project().is_some() {
                     self.compose_containers_back_label().into()
@@ -1442,6 +1476,13 @@ impl Browser {
             }
         } else if let Some(disk_usage) = &self.docker_disk_usage {
             disk_usage.back_label().into()
+        } else if let Some(networks) = &self.docker_networks {
+            if networks.showing_network() {
+                "Back to Docker networks"
+            } else {
+                "Back to containers"
+            }
+            .into()
         } else if self.compose_configuration.is_some() {
             "Back to project containers".into()
         } else if self.listing() && self.shows_compose_index() {
@@ -1505,6 +1546,10 @@ impl Browser {
                 self.inspection_path.len() < MAX_INSPECTION_DEPTH,
                 ctx,
             ));
+            return body;
+        }
+        if let Some(networks) = &self.docker_networks {
+            body.extend(networks.fields(self.pending(), ctx));
             return body;
         }
         if let Some(configuration) = &self.compose_configuration {
@@ -1642,6 +1687,7 @@ impl Browser {
                 Request::Log(..) => Some(log_labels.loading),
                 Request::JournalBoots
                 | Request::DockerDiskUsage
+                | Request::DockerNetworks
                 | Request::DockerContainerDiskUsage
                 | Request::DockerImageDiskUsage
                 | Request::DockerVolumeDiskUsage
@@ -1943,11 +1989,24 @@ impl Browser {
                 Button::new()
                     .style(ButtonStyle::Subtle)
                     .automation_name(docker_disk_usage::TITLE)
-                    .is_enabled(self.can_open_docker_disk_usage())
+                    .is_enabled(self.can_open_docker_views())
                     .on_click(
                         ctx.callback(move |_| message(Action::OpenDockerDiskUsage(visit.clone()))),
                     )
                     .content("Disk usage")
+            } else {
+                View::empty()
+            };
+            let networks = if self.start_range.is_none() {
+                let visit = self.visit.clone();
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .automation_name("Docker networks")
+                    .is_enabled(self.can_open_docker_views())
+                    .on_click(
+                        ctx.callback(move |_| message(Action::OpenDockerNetworks(visit.clone()))),
+                    )
+                    .content("Networks")
             } else {
                 View::empty()
             };
@@ -1956,7 +2015,7 @@ impl Browser {
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
                     .spacing(6.0)
-                    .children((projects, disk_usage)),
+                    .children((projects, disk_usage, networks)),
             ));
         }
         if self.kind == Kind::Systemd {
@@ -2382,6 +2441,13 @@ impl TerminalApp {
                 }
                 browser.pending = None;
             }
+            Action::Back if let Some(networks) = &mut browser.docker_networks => {
+                if !networks.close_details() {
+                    browser.docker_networks = None;
+                    browser.visit = Arc::new(());
+                }
+                browser.pending = None;
+            }
             Action::Back if browser.compose_configuration.is_some() => {
                 browser.compose_configuration = None;
                 browser.pending = None;
@@ -2422,6 +2488,10 @@ impl TerminalApp {
                 }
                 if let Some(disk_usage) = &mut browser.docker_disk_usage {
                     disk_usage.refresh();
+                    return;
+                }
+                if let Some(networks) = &mut browser.docker_networks {
+                    networks.refresh();
                     return;
                 }
                 if let Some(configuration) = &mut browser.compose_configuration {
@@ -2484,10 +2554,22 @@ impl TerminalApp {
                 browser.edit_compose_projects(action);
             }
             Action::OpenDockerDiskUsage(visit)
-                if Arc::ptr_eq(&visit, &browser.visit) && browser.can_open_docker_disk_usage() =>
+                if Arc::ptr_eq(&visit, &browser.visit) && browser.can_open_docker_views() =>
             {
                 browser.docker_disk_usage = Some(docker_disk_usage::Panel::new());
                 browser.visit = Arc::new(());
+            }
+            Action::OpenDockerNetworks(visit)
+                if Arc::ptr_eq(&visit, &browser.visit) && browser.can_open_docker_views() =>
+            {
+                browser.docker_networks = Some(docker_networks::Panel::new());
+                browser.visit = Arc::new(());
+            }
+            Action::DockerNetworks(visit, edit)
+                if browser.inspection.is_none()
+                    && let Some(networks) = &mut browser.docker_networks =>
+            {
+                networks.edit(&visit, edit, browser.pending.is_some());
             }
             Action::DockerDiskUsage(visit, edit)
                 if browser.inspection.is_none()
@@ -2729,6 +2811,10 @@ impl TerminalApp {
                     disk_usage.finish(&pending.request, result);
                     return;
                 }
+                if let Some(networks) = &mut browser.docker_networks {
+                    networks.finish(&pending.request, result);
+                    return;
+                }
                 if let Some(configuration) = &mut browser.compose_configuration {
                     configuration.finish(result);
                     return;
@@ -2790,6 +2876,7 @@ impl TerminalApp {
                         | Data::TimerDetails(_)
                         | Data::CalendarOccurrences(_)
                         | Data::DockerDiskUsage(_)
+                        | Data::DockerNetworks(_)
                         | Data::DockerContainerDiskUsage(_)
                         | Data::DockerImageDiskUsage(_)
                         | Data::DockerVolumeDiskUsage(_)

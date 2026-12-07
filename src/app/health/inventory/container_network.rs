@@ -35,7 +35,7 @@ pub(super) struct Panel {
     pub id: DockerNetworkId,
     pub requested: bool,
     name: String,
-    container: ContainerId,
+    container: Option<ContainerId>,
     snapshot: Option<DockerNetworkDetails>,
     error: Option<String>,
     query: String,
@@ -43,7 +43,7 @@ pub(super) struct Panel {
 }
 
 impl Panel {
-    pub fn new(id: DockerNetworkId, name: String, container: ContainerId) -> Self {
+    pub fn new(id: DockerNetworkId, name: String, container: Option<ContainerId>) -> Self {
         Self {
             visit: Arc::new(()),
             id,
@@ -86,7 +86,7 @@ impl Panel {
     }
 
     pub fn peer_name(&self, id: &ContainerId) -> Option<String> {
-        if id == &self.container || self.error.is_some() {
+        if self.container.as_ref() == Some(id) || self.error.is_some() {
             return None;
         }
         self.matches()
@@ -254,7 +254,10 @@ impl Panel {
                 .take(PAGE)
                 .map(|row| {
                     let name = diagnostics::safe_text(endpoint_name(row));
-                    let current = row.id == self.container.full();
+                    let current = self
+                        .container
+                        .as_ref()
+                        .is_some_and(|id| row.id == id.full());
                     let subtitle = [
                         current.then_some("Current container"),
                         row.ipv4.as_deref(),
