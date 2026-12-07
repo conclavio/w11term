@@ -365,15 +365,13 @@ impl TerminalApp {
         let tail = if preview.omitted_bytes == 0 {
             View::empty()
         } else {
-            StackPanel::new()
-                .spacing(4.0)
-                .children((
-                    TextBlock::new().text(format!(
-                        "Preview omits {} UTF-8 bytes",
-                        preview.omitted_bytes
-                    )),
-                    excerpt(&preview.tail),
-                ))
+            StackPanel::new().spacing(4.0).children((
+                TextBlock::new().text(format!(
+                    "Preview omits {} UTF-8 bytes",
+                    preview.omitted_bytes
+                )),
+                excerpt(&preview.tail),
+            ))
         };
         Some(KeyedView::new(
             format!("confirm-paste-{}", ticket.serial),
