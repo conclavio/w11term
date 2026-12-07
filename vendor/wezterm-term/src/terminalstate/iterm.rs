@@ -62,6 +62,32 @@ fn directory_report(authority: &str, path: &str) -> Option<(Url, Arc<str>)> {
     Some((url, raw))
 }
 
+/// Fit a nonempty image into a nonempty viewport without upscaling it.
+fn fit_automatic_image(
+    (width, height): (u32, u32),
+    (max_width, max_height): (usize, usize),
+) -> (usize, usize) {
+    if width as usize <= max_width && height as usize <= max_height {
+        return (width as usize, height as usize);
+    }
+
+    // Cross-multiply the two scale factors so that rounding cannot leave
+    // both axes looking too large. Keep the other axis at least one pixel.
+    let width_limited = max_width as u128 * u128::from(height);
+    let height_limited = max_height as u128 * u128::from(width);
+    if width_limited <= height_limited {
+        (
+            max_width,
+            (width_limited / u128::from(width)).max(1) as usize,
+        )
+    } else {
+        (
+            (height_limited / u128::from(height)).max(1) as usize,
+            max_height,
+        )
+    }
+}
+
 impl TerminalState {
     /// A literal POSIX path from a shell integration that omits the host.
     pub(super) fn shell_posix_directory(&self, path: &str) -> Option<(Url, Arc<str>)> {
@@ -171,32 +197,10 @@ impl TerminalState {
         let aspect = info.width as f32 / info.height as f32;
 
         let (width, height) = match (width, height) {
-            (None, None) => {
-                // Take the image's native size
-                let width = info.width as usize;
-                let height = info.height as usize;
-                // but ensure that it fits
-                if width as usize > self.pixel_width || height as usize > self.pixel_height {
-                    let width = width as f32;
-                    let height = height as f32;
-                    let mut candidates = vec![];
-
-                    let x_scale = self.pixel_width as f32 / width;
-                    if height * x_scale <= self.pixel_height as f32 {
-                        candidates.push((self.pixel_width, (height * x_scale) as usize));
-                    }
-                    let y_scale = self.pixel_height as f32 / height;
-                    if width * y_scale <= self.pixel_width as f32 {
-                        candidates.push(((width * y_scale) as usize, self.pixel_height));
-                    }
-
-                    candidates.sort_by(|a, b| (a.0 * a.1).cmp(&(b.0 * b.1)));
-
-                    candidates.pop().unwrap()
-                } else {
-                    (width, height)
-                }
-            }
+            (None, None) => fit_automatic_image(
+                (info.width, info.height),
+                (self.pixel_width, self.pixel_height),
+            ),
             (Some(w), None) => {
                 let h = w as f32 / aspect;
                 (w, h as usize)
@@ -286,6 +290,25 @@ impl TerminalState {
             do_not_move_cursor: image.do_not_move_cursor,
         }) {
             log::error!("set iterm2 image: {:#}", err);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit_automatic_image;
+
+    #[test]
+    fn automatic_images_fit_without_upscaling_or_dropping_a_dimension() {
+        for (image, viewport, expected) in [
+            ((12, 8), (16, 16), (12, 8)),
+            ((24, 12), (16, 16), (16, 8)),
+            ((12, 24), (16, 16), (8, 16)),
+            ((20, 15), (16, 12), (16, 12)),
+            ((10, 9), (5, 5), (5, 4)),
+            ((1, 24), (16, 16), (1, 16)),
+        ] {
+            assert_eq!(fit_automatic_image(image, viewport), expected);
         }
     }
 }
