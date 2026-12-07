@@ -1729,7 +1729,7 @@ impl server::Handler for Peer {
             && command.starts_with("LC_ALL=C docker volume inspect --format ")
             && let Some((inspect, consumers)) = command.split_once('\n')
         {
-            let Some(name) = ["edge_data", "spare_data"]
+            let Some(name) = ["edge_data", "spare_data", "nightly_store"]
                 .into_iter()
                 .find(|name| inspect.ends_with(&format!(" -- {name} || exit $?")))
             else {
@@ -1754,11 +1754,22 @@ impl server::Handler for Peer {
                 header["name"] = name.into();
                 header["mountpoint"] = "/var/lib/docker/volumes/spare_data/_data".into();
             }
+            if name == "nightly_store" {
+                header["name"] = name.into();
+                header["driver"] = "fixture-nfs".into();
+                header["scope"] = if mode == "scope-changed" {
+                    "local"
+                } else {
+                    "global"
+                }
+                .into();
+                header["mountpoint"] = "/var/lib/docker/plugins/nightly_store".into();
+            }
             if mode == "replaced" {
                 header["created"] = "2026-01-02T00:05:00Z".into();
             }
             let entries = fs::read_to_string(self.root.join("docker-volume-containers"))?;
-            let rows = if name == "spare_data" {
+            let rows = if matches!(name, "spare_data" | "nightly_store") {
                 ""
             } else if mode == "detached" {
                 entries.lines().next_back().unwrap_or("")
@@ -1789,21 +1800,32 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
-        if let Ok(mode) = fs::read_to_string(self.root.join("docker-networks-mode"))
-            && let Ok(command) = std::str::from_utf8(command)
-            && command.starts_with("LC_ALL=C docker network ls --no-trunc --format ")
+        if let Ok(command) = std::str::from_utf8(command)
+            && let Some((kind, _)) = [
+                (
+                    "networks",
+                    "LC_ALL=C docker network ls --no-trunc --format ",
+                ),
+                ("volumes", "LC_ALL=C docker volume ls --format "),
+            ]
+            .into_iter()
+            .find(|(_, operation)| command.starts_with(operation))
+            && let Ok(mode) = fs::read_to_string(self.root.join(format!("docker-{kind}-mode")))
         {
-            if !command.contains("com.docker.compose.project") || command.contains(".Labels") {
+            if !command.contains("com.docker.compose.project")
+                || command.contains(".Labels")
+                || (kind == "volumes" && !command.contains("com.docker.compose.volume"))
+            {
                 s.channel_failure(c)?;
                 return Ok(());
             }
-            trace_live_log(&self.root, &format!("networks-list {c} {mode}"))?;
+            trace_live_log(&self.root, &format!("{kind}-list {c} {mode}"))?;
             let bytes = if mode == "invalid" {
-                b"malformed network inventory\n".to_vec()
+                b"malformed Docker catalog\n".to_vec()
             } else {
-                fs::read(self.root.join("docker-networks-list"))?
+                fs::read(self.root.join(format!("docker-{kind}-list")))?
             };
-            let release = self.root.join("docker-networks-release");
+            let release = self.root.join(format!("docker-{kind}-release"));
             s.channel_success(c)?;
             let handle = s.handle();
             tokio::spawn(async move {

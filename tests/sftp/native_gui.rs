@@ -8591,6 +8591,30 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     .unwrap();
     fs::write(root.join("docker-volume-mode"), "hold").unwrap();
     fs::write(root.join("docker-volume-trace"), []).unwrap();
+    fs::write(root.join("docker-volumes-mode"), "hold").unwrap();
+    let mut volumes = (0..22)
+        .map(|index| {
+            json!({
+                "name":format!("backup-{index:02}"),"driver":"local","scope":"local",
+                "compose_project":"","compose_volume":"",
+            })
+        })
+        .collect::<Vec<_>>();
+    volumes.extend([
+        json!({"name":"edge_data","driver":"local","scope":"local",
+            "compose_project":"edge-prod","compose_volume":"data"}),
+        json!({"name":"nightly_store","driver":"fixture-nfs","scope":"global",
+            "compose_project":"edge-prod","compose_volume":"snapshots"}),
+    ]);
+    fs::write(
+        root.join("docker-volumes-list"),
+        volumes
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
     fs::write(root.join("docker-volume-disk-mode"), "hold").unwrap();
     fs::write(root.join("docker-volume-disk-trace"), []).unwrap();
     fs::write(root.join("docker-build-cache-disk-mode"), "empty").unwrap();
@@ -8954,7 +8978,7 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         ]
     );
     let peer = fs::read_to_string(root.join("docker-peer-trace")).unwrap();
-    assert_eq!(peer.lines().count(), 8);
+    assert_eq!(peer.lines().count(), 9);
     for line in peer.lines() {
         let (channel, command) = line.split_once(' ').unwrap();
         assert_ne!(channel, shell);
@@ -8986,9 +9010,22 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
             "edge_data",
             "edge_data",
             "spare_data",
+            "edge_data",
+            "nightly_store",
+            "nightly_store",
             "edge_data"
         ]
     );
+    let volume_catalog_calls: Vec<_> = live
+        .lines()
+        .filter_map(|line| line.strip_prefix("volumes-list "))
+        .map(|line| {
+            let (channel, mode) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            mode
+        })
+        .collect();
+    assert_eq!(volume_catalog_calls, ["hold", "invalid"]);
     let image_trace = fs::read_to_string(root.join("docker-image-trace")).unwrap();
     let image_calls: Vec<_> = image_trace
         .lines()

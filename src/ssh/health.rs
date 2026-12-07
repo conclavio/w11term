@@ -31,7 +31,7 @@ pub use docker::{
     DockerContainerDiskUsage, DockerDiskUsage, DockerEvent, DockerImageConsumers,
     DockerImageDetails, DockerImageDiskUsage, DockerImageId, DockerNetworkDetails,
     DockerNetworkEndpoint, DockerNetworkId, DockerNetworkRow, DockerVolumeDetails,
-    DockerVolumeDiskUsage, DockerVolumeName, DockerVolumeTarget, ImageDiskRow,
+    DockerVolumeDiskUsage, DockerVolumeName, DockerVolumeRow, DockerVolumeTarget, ImageDiskRow,
 };
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};
 pub use journal_boots::{JournalBoot, JournalBootId};

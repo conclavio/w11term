@@ -179,8 +179,17 @@ def check_volume_consumers(tag):
     with ExitStack() as cleanup:
         volume = docker("volume", "create", "--label=private-fixture=hidden", name)
         cleanup.callback(docker, "volume", "rm", volume)
-        spare = docker("volume", "create", f"{name}-spare")
+        spare = docker("volume", "create", "--label=private-fixture=hidden",
+                       "--label=com.docker.compose.project=fixture-project",
+                       "--label=com.docker.compose.volume=snapshots", f"{name}-spare")
         cleanup.callback(docker, "volume", "rm", spare)
+        catalog = docker("volume", "ls", "--format", projection("volume_list.gotmpl"))
+        catalog_rows = {row["name"]: row for row in map(json.loads, catalog.splitlines())}
+        assert catalog_rows[spare] == {
+            "name": spare, "driver": "local", "scope": "local",
+            "compose_project": "fixture-project", "compose_volume": "snapshots",
+        }, catalog_rows[spare]
+        assert catalog_rows[volume]["compose_project"] == "" and "private-fixture" not in catalog, catalog
         ids = []
         for attributes in ("", ",readonly"):
             container = docker("container", "create", "--mount",

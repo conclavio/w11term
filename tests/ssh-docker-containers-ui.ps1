@@ -1035,6 +1035,67 @@ try {
     }
     Click-Docker 'Back to containers'
     $null = Wait-Until 'leaving activity preserves the original container filter' { Find-Element '1 of 5 containers' }
+    $volumeCatalogMode = Join-Path $fixture 'docker-volumes-mode'
+    if (Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'volumes-list *' }) {
+        throw 'The volume catalog was fetched before opening it'
+    }
+    Click-Docker 'Docker volumes'
+    $null = Wait-Until 'volume catalog uses an independent SSH channel' {
+        (Find-Element "Reading Docker volumes$([char]0x2026)") -and
+            (Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'volumes-list * hold' })
+    }
+    Assert-LiveShell 'shell-during-docker-volume-catalog/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-volumes-release'), '')
+    $null = Wait-Until 'volume catalog includes volumes outside disk usage' {
+        (Find-Element '24 of 24 volumes') -and (Find-Element 'Inspect Docker volume backup-00' $button)
+    }
+    Click-Docker 'Next volumes'
+    $null = Wait-Until 'the second page lists the plugin volume and Compose metadata' {
+        (Find-Element '2 / 2') -and (Find-Element 'Inspect Docker volume nightly_store' $button) -and
+            ((Get-NativeTextLabels) -like "Driver fixture-nfs${dot}Scope global${dot}Compose edge-prod${dot}Volume snapshots")
+    }
+    [IO.File]::WriteAllText($volumeMode, 'ok')
+    Click-Docker 'Inspect Docker volume nightly_store'
+    $null = Wait-Until 'an unreferenced plugin volume opens from the catalog' {
+        (Find-Element '0 of 0 attached containers') -and
+            ((Get-NativeTextLabels) -like "Driver${dot}fixture-nfs*Scope${dot}global*")
+    }
+    [IO.File]::WriteAllText($volumeMode, 'scope-changed')
+    Click-Docker 'Refresh Docker volume'
+    $null = Wait-Until 'a different scope preserves the verified plugin volume' {
+        (Find-Element '0 of 0 attached containers') -and
+            ((Get-NativeTextLabels) -like "Previous result${dot}*selected volume identity*") -and
+            ((Get-NativeTextLabels) -like "Driver${dot}fixture-nfs*Scope${dot}global*")
+    }
+    Click-Docker 'Back to Docker volumes'
+    $null = Wait-Until 'back preserves the volume list page' { Find-Element '2 / 2' }
+    $volumeCatalogFilter = Wait-Until 'volume catalog filter' { Find-Element 'Filter Docker volumes' }
+    $volumeCatalogFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('edge-prod snapshots fixture-nfs')
+    $null = Wait-Until 'catalog filter matches the Compose volume alias and driver' {
+        (Find-Element '1 of 24 volumes') -and (Find-Element 'Inspect Docker volume nightly_store' $button)
+    }
+    $volumeCatalogFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('edge_data local')
+    $null = Wait-Until 'another volume can be found by daemon name and scope' {
+        (Find-Element '1 of 24 volumes') -and (Find-Element 'Inspect Docker volume edge_data' $button)
+    }
+    [IO.File]::WriteAllText($volumeMode, 'ok')
+    Click-Docker 'Inspect Docker volume edge_data'
+    $volumeConsumerFilter = Wait-Until 'the catalog opens the existing volume consumers filter' { Find-Element 'Filter Docker volume consumers' }
+    $volumeConsumerFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('alpine exited')
+    $null = Wait-Until 'the stopped consumer matches the volume filter' { Find-Element '1 of 2 attached containers' }
+    Click-Docker 'Inspect container web-shadow'
+    $null = Wait-Until 'the catalog volume opens the exact stopped consumer' { Find-Element 'canonical-peer' }
+    Click-Docker 'Back to volume details'
+    $null = Wait-Until 'back from the consumer keeps its volume filter' { Find-Element '1 of 2 attached containers' }
+    Click-Docker 'Back to Docker volumes'
+    [IO.File]::WriteAllText($volumeCatalogMode, 'invalid')
+    Click-Docker 'Refresh Docker volumes'
+    $null = Wait-Until 'a failed refresh keeps the catalog filter and last result' {
+        (Find-Element '1 of 24 volumes') -and
+            ((Get-NativeTextLabels) -like "Previous result${dot}*Invalid Docker volume list row*")
+    }
+    Click-Docker 'Back to containers'
+    $null = Wait-Until 'leaving volume catalog preserves the original container filter' { Find-Element '1 of 5 containers' }
     Click-Docker 'Back to Health'
     $null = Wait-Until 'systemd remains accessible from Health' { Find-Element 'Systemd services' $button }
     [IO.File]::WriteAllText($mode, 'ok')
