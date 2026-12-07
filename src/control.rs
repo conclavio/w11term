@@ -13,7 +13,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     future::Future,
     num::{NonZeroU16, NonZeroU64, NonZeroUsize},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -68,6 +68,26 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const DIAGNOSTIC_OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 pub type CapturePng =
     Arc<dyn Fn(&Snapshot, TerminalSize, &Path) -> Result<(u32, u32)> + Send + Sync>;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinuxTriageTarget {
+    pub pane: NonZeroU64,
+    pub connection_generation: NonZeroU64,
+}
+
+pub fn validate_linux_triage_targets(targets: &[LinuxTriageTarget]) -> Result<()> {
+    ensure!(
+        (2..=4).contains(&targets.len()),
+        "Choose two to four SSH panes for Linux triage"
+    );
+    let mut panes = BTreeSet::new();
+    ensure!(
+        targets.iter().all(|target| panes.insert(target.pane)),
+        "Choose distinct SSH pane IDs for Linux triage"
+    );
+    Ok(())
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -321,6 +341,10 @@ pub enum Request {
         connection_generation: Option<std::num::NonZeroU64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_file: Option<PathBuf>,
+    },
+    LinuxTriageMany {
+        targets: Vec<LinuxTriageTarget>,
+        output_directory: PathBuf,
     },
     PreviewCpuProfile {
         pane: u64,
@@ -2237,6 +2261,10 @@ impl Registry {
                 self.linux_triage(pane, connection_generation, output_file)
                     .await
             }
+            Request::LinuxTriageMany {
+                targets,
+                output_directory,
+            } => self.linux_triage_many(targets, output_directory).await,
             Request::PreviewCpuProfile { pane, options } => {
                 self.preview_cpu_profile(pane, options).await
             }
@@ -3475,6 +3503,7 @@ async fn serve(
                         | Request::SshDockerUsageSnapshot { .. }
                         | Request::SshDockerUsageRecord { .. }
                         | Request::SshCheckDockerUsageRepeat(_)
+                        | Request::LinuxTriageMany { .. }
                         | Request::SshGroupHealthSnapshot { .. }
                         | Request::SshHealthHistory { .. }
                         | Request::SshHealthLog { .. }
@@ -3935,6 +3964,7 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
                 crate::ssh::health::RECORD_MAX_SECONDS + TIMEOUT.as_secs() + 30
             }
             Request::LinuxTriage { .. } => crate::ssh::triage::DEADLINE.as_secs() + 20,
+            Request::LinuxTriageMany { .. } => crate::ssh::triage::DEADLINE.as_secs() + 30,
             Request::CapturePackets { .. } => crate::ssh::triage::packet_capture::CONTROL_SECONDS,
             Request::CaptureSyscalls { .. } => crate::ssh::triage::syscall_capture::CONTROL_SECONDS,
             Request::CaptureCpuProfile {

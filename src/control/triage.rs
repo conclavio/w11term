@@ -42,14 +42,16 @@ use std::{
     num::{NonZeroU32, NonZeroU64},
 };
 
+mod fleet;
+
 pub(super) struct CapturePaths {
     pub capture: PathBuf,
     pub report: Option<PathBuf>,
 }
 
-struct CancelDockerArchive(TransferCancel);
+struct CancelDiagnosticArchive(TransferCancel);
 
-impl Drop for CancelDockerArchive {
+impl Drop for CancelDiagnosticArchive {
     fn drop(&mut self) {
         self.0.cancel();
     }
@@ -942,7 +944,7 @@ impl Registry {
             .record_docker_usage(before.scope().clone(), sort, duration_seconds)
             .await
             .context("Repeating the Docker baseline capture")?;
-        let cancel_archive = CancelDockerArchive(TransferCancel::default());
+        let cancel_archive = CancelDiagnosticArchive(TransferCancel::default());
         let cancel = cancel_archive.0.clone();
         tokio::task::spawn_blocking(move || {
             let archive = before.checked_comparison_archive(
@@ -1020,7 +1022,7 @@ impl Registry {
         let after_target = self.ssh_health_target(pane, Some(generation)).await?;
         let (_cancel_before, before_canceled) = oneshot::channel();
         let (_cancel_after, after_canceled) = oneshot::channel();
-        let cancel_capture = CancelDockerArchive(TransferCancel::default());
+        let cancel_capture = CancelDiagnosticArchive(TransferCancel::default());
         let cancel = cancel_capture.0.clone();
         tokio::task::spawn_blocking(move || {
             let artifact = "Docker peak evidence comparison bundle";
@@ -1390,6 +1392,72 @@ impl Registry {
         })
         .await??;
         Ok(json!({ "pane": pane, "report_path": path }))
+    }
+
+    pub(super) async fn linux_triage_many(
+        &self,
+        targets: Vec<LinuxTriageTarget>,
+        output_directory: PathBuf,
+    ) -> Result<Value> {
+        validate_linux_triage_targets(&targets)?;
+        let output_directory = tokio::task::spawn_blocking(move || {
+            diagnostic_destination(&output_directory, "Linux triage output directory")?;
+            Ok::<_, anyhow::Error>(output_directory)
+        })
+        .await
+        .context("Checking the Linux triage output directory")??;
+
+        // Resolve every pinned pane before starting any remote reads.
+        let mut leases = tokio::task::JoinSet::new();
+        for (index, selection) in targets.into_iter().enumerate() {
+            let registry = self.clone();
+            leases.spawn(async move {
+                let pane = selection.pane.get();
+                let target = registry
+                    .diagnostic_target(pane, Some(selection.connection_generation))
+                    .await
+                    .with_context(|| format!("Selecting Linux triage pane {pane}"))?;
+                Ok::<_, anyhow::Error>((index, selection, target))
+            });
+        }
+        let mut endpoints = BTreeSet::new();
+        let mut prepared = Vec::new();
+        while let Some(lease) = leases.join_next().await {
+            let (index, selection, target) = lease.context("Resolving Linux triage panes")??;
+            let plan = target.preview();
+            ensure!(
+                endpoints.insert((plan.host.to_ascii_lowercase(), plan.user.clone(), plan.port)),
+                "Choose distinct SSH endpoints for Linux triage"
+            );
+            let endpoint = crate::diagnostic_text::ssh_endpoint(&plan.user, &plan.host, plan.port);
+            prepared.push((index, selection, endpoint, target));
+        }
+
+        let mut workers = tokio::task::JoinSet::new();
+        for (index, selection, endpoint, target) in prepared {
+            workers.spawn(async move {
+                let result = target.collect().await;
+                (
+                    index,
+                    fleet::Capture {
+                        target: selection,
+                        endpoint,
+                        result,
+                    },
+                )
+            });
+        }
+        let mut captures = Vec::new();
+        while let Some(capture) = workers.join_next().await {
+            captures.push(capture.context("Collecting Linux triage reports")?);
+        }
+        captures.sort_unstable_by_key(|(index, _)| *index);
+        let captures = captures.into_iter().map(|(_, capture)| capture).collect();
+        let cancel_archive = CancelDiagnosticArchive(TransferCancel::default());
+        let cancel = cancel_archive.0.clone();
+        tokio::task::spawn_blocking(move || fleet::publish(&output_directory, captures, &cancel))
+            .await
+            .context("Publishing the Linux triage reports")?
     }
 
     pub(super) async fn preview_cpu_profile(

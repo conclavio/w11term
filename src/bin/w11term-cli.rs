@@ -68,6 +68,7 @@ enum SuccessCheck {
     SshGroup,
     OomEvidence,
     DockerUsageRepeat,
+    LinuxTriageMany,
     SftpDeployment,
     SftpDeploymentBatch,
     SftpRegressionGate,
@@ -106,6 +107,7 @@ impl Invocation {
 fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation> {
     let mut args = args.into_iter();
     let mut pid = None;
+    let mut repeated_pid = false;
     let mut verb = None;
     let mut pane = None;
     let mut no_paste = false;
@@ -192,6 +194,20 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                     "invalid options before automation command"
                 );
                 return automation::parse(&arg, args, pid, pane);
+            }
+            triage::MANY_VERB if verb.is_none() => {
+                ensure!(
+                    pane.is_none()
+                        && payload.is_none()
+                        && path.is_none()
+                        && !no_paste
+                        && connection_generation.is_none(),
+                    "{arg} accepts only --pid before the command"
+                );
+                ensure!(!repeated_pid, "specify --pid only once");
+                let mut invocation = Invocation::new(pid, triage::parse_many(args)?);
+                invocation.success_check = Some(SuccessCheck::LinuxTriageMany);
+                return Ok(invocation);
             }
             "open-diagnostic" if verb.is_none() => {
                 ensure!(
@@ -396,7 +412,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 return sftp_args::parse(args, pid, pane)
                     .map(|(pid, request)| Invocation::new(pid, request));
             }
-            "--pid" => pid = Some(value(&mut args)?.parse()?),
+            "--pid" => repeated_pid |= pid.replace(value(&mut args)?.parse()?).is_some(),
             "--pane" => {
                 ensure!(pane.is_none(), "specify --pane only once");
                 pane = Some(value(&mut args)?.parse()?);
@@ -529,6 +545,7 @@ async fn main() -> ExitCode {
         println!(
             "\nw11term-cli [--pid PID] preview-linux-triage --pane ID\nw11term-cli [--pid PID] linux-triage --pane ID --connection-generation N --output-file PATH"
         );
+        println!("{}", triage::MANY_HELP);
         println!(
             "w11term-cli [--pid PID] ssh-health-snapshot --pane ID [--connection-generation N] [--processes] [--process-io] [--output-file PATH]"
         );
@@ -705,6 +722,10 @@ async fn main() -> ExitCode {
         println!("{}", diagnostics::HELP);
         return ExitCode::SUCCESS;
     }
+    if args == [triage::MANY_VERB, "--help"] || args == [triage::MANY_VERB, "-h"] {
+        println!("{}", triage::MANY_HELP);
+        return ExitCode::SUCCESS;
+    }
     if args == [health::docker_usage::CAPTURE_VERB, "--help"]
         || args == [health::docker_usage::CAPTURE_VERB, "-h"]
     {
@@ -847,6 +868,13 @@ fn cli_exit_code(reply: &Reply, success_check: Option<SuccessCheck>) -> ExitCode
         return Outcome::deserialize(&result["outcome"])
             .map_or(ExitCode::FAILURE, health::check_exit_code);
     }
+    if success_check == SuccessCheck::LinuxTriageMany {
+        return match result["outcome"].as_str() {
+            Some("complete") => ExitCode::SUCCESS,
+            Some("partial") => ExitCode::from(2),
+            _ => ExitCode::FAILURE,
+        };
+    }
     if success_check == SuccessCheck::SftpRegressionGate {
         use serde::Deserialize;
         use w11term::sftp::deployment_evidence::compare::GateStatus;
@@ -904,6 +932,105 @@ mod tests {
     fn parse(args: impl IntoIterator<Item = String>) -> Result<(Option<u32>, Request)> {
         let invocation = parse_invocation(args)?;
         Ok((invocation.pid, invocation.request))
+    }
+
+    #[test]
+    fn linux_triage_many_preserves_target_order_and_maps_capture_outcomes() {
+        let invocation = parse_invocation(
+            [
+                "--pid",
+                "27",
+                triage::MANY_VERB,
+                "--target",
+                "8:2",
+                "--target",
+                "2:9",
+                "--target",
+                "9:2",
+                "--target",
+                "3:10",
+                "--output-directory",
+                "fleet triage",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        )
+        .unwrap();
+        let Request::LinuxTriageMany {
+            targets,
+            output_directory,
+        } = invocation.request
+        else {
+            panic!("expected a fleet Linux triage request");
+        };
+        assert_eq!(invocation.pid, Some(27));
+        assert_eq!(
+            targets
+                .iter()
+                .map(|target| (target.pane.get(), target.connection_generation.get()))
+                .collect::<Vec<_>>(),
+            [(8, 2), (2, 9), (9, 2), (3, 10)],
+        );
+        assert_eq!(
+            output_directory,
+            std::path::absolute("fleet triage").unwrap()
+        );
+        assert_eq!(
+            invocation.success_check,
+            Some(SuccessCheck::LinuxTriageMany)
+        );
+
+        for (outcome, expected) in [
+            ("complete", ExitCode::SUCCESS),
+            ("partial", ExitCode::from(2)),
+            ("failed", ExitCode::FAILURE),
+            ("unknown", ExitCode::FAILURE),
+        ] {
+            let reply = Reply::from_result(Ok(serde_json::json!({"outcome": outcome})));
+            assert_eq!(cli_exit_code(&reply, invocation.success_check), expected);
+        }
+        let refusal = Reply::from_result(Err(anyhow::anyhow!("Invalid target")));
+        assert_eq!(
+            cli_exit_code(&refusal, invocation.success_check),
+            ExitCode::FAILURE
+        );
+    }
+
+    #[test]
+    fn linux_triage_many_requires_two_to_four_distinct_generation_pinned_panes() {
+        let parse_line = |line: &str| parse(line.split_ascii_whitespace().map(str::to_owned));
+        let valid = format!(
+            "{} --target 1:3 --target 2:9 --output-directory reports",
+            triage::MANY_VERB
+        );
+        assert!(parse_line(&valid).is_ok());
+        for replacement in [
+            "",
+            "--target 2",
+            "--target 0:3",
+            "--target 2:0",
+            "--target 2:1:9",
+            "--target 1:9",
+        ] {
+            let invalid = valid.replacen("--target 2:9", replacement, 1);
+            assert!(parse_line(&invalid).is_err(), "{invalid}");
+        }
+        for extra in [
+            "--target 3:4 --target 4:4 --target 5:4",
+            "--output-directory other",
+            "--pane 1",
+            "--connection-generation 3",
+            "--pid 27",
+        ] {
+            assert!(parse_line(&format!("{valid} {extra}")).is_err(), "{extra}");
+        }
+        for prefix in ["--pane 1", "--connection-generation 3", "--pid 27 --pid 28"] {
+            assert!(
+                parse_line(&format!("{prefix} {valid}")).is_err(),
+                "{prefix}"
+            );
+        }
+        assert!(parse_line(&valid.replace("--output-directory reports", "")).is_err());
     }
 
     #[test]

@@ -2,15 +2,22 @@ use super::{health::check_exit_code, offline};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     io::Write,
-    path::{Path, PathBuf},
+    path::{self, Path, PathBuf},
     process::ExitCode,
     sync::Arc,
 };
 use w11term::{
+    control::{LinuxTriageTarget, Request, validate_linux_triage_targets},
     ssh::TriageReport,
     triage_comparison::{Budget, Comparison, Filter, Scope},
 };
 
+pub(super) const MANY_VERB: &str = "linux-triage-many";
+pub(super) const MANY_HELP: &str = concat!(
+    "w11term-cli [--pid PID] linux-triage-many --target PANE:GENERATION --target PANE:GENERATION ",
+    "[--target PANE:GENERATION ...] --output-directory NEW_PATH\n",
+    "Supply two to four distinct SSH panes. Exit 0 means complete, 2 means partial, and 1 means failed."
+);
 pub(super) const COMPARE_VERB: &str = "compare-linux-triage";
 pub(super) const COMPARE_HELP: &str = "w11term-cli compare-linux-triage BEFORE AFTER | BUNDLE\n  [--scope summary|disks|interfaces|cpus|processes] [--query TEXT] [--changes-only | --all-rows] [--format json|text|bundle] [--output-file PATH]";
 pub(super) const CHECK_VERB: &str = "check-linux-triage";
@@ -41,6 +48,48 @@ pub(super) const SAVE_SETTINGS_HELP: &str = budget_help!(
     "w11term-cli save-linux-triage-budget-settings [--output-file PATH]",
     "Set at least one inclusive limit. Omit --output-file to write the settings JSON to stdout."
 );
+
+pub(super) fn parse_many(args: impl Iterator<Item = String>) -> Result<Request> {
+    let mut args = args.peekable();
+    let mut targets = Vec::new();
+    let mut output_directory = None;
+    while let Some(flag) = args.next() {
+        let mut value = || {
+            args.next_if(|value| !value.is_empty() && !value.starts_with("--"))
+                .with_context(|| format!("{flag} requires a value"))
+        };
+        match flag.as_str() {
+            "--target" => {
+                let value = value()?;
+                let (pane, generation) = value
+                    .split_once(':')
+                    .context("--target requires PANE:GENERATION")?;
+                targets.push(LinuxTriageTarget {
+                    pane: pane
+                        .parse()
+                        .context("--target requires a positive pane ID")?,
+                    connection_generation: generation
+                        .parse()
+                        .context("--target requires a positive connection generation")?,
+                });
+            }
+            "--output-directory" => {
+                ensure!(
+                    output_directory.is_none(),
+                    "specify --output-directory only once"
+                );
+                output_directory = Some(path::absolute(value()?)?);
+            }
+            _ => bail!("unknown option {flag} for {MANY_VERB}"),
+        }
+    }
+    validate_linux_triage_targets(&targets)?;
+    Ok(Request::LinuxTriageMany {
+        targets,
+        output_directory: output_directory
+            .context("Provide --output-directory for the Linux triage reports")?,
+    })
+}
 
 pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<()> {
     let (input, options) = CompareInput::split(args)?;
