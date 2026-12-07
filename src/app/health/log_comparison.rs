@@ -86,6 +86,8 @@ pub enum Origin {
     ServiceRuns,
     DockerSamples,
     DockerEventSamples,
+    DockerPeakLogs,
+    DockerPeakEvents,
 }
 
 impl Origin {
@@ -96,6 +98,7 @@ impl Origin {
             Self::SingleWatch => "Back to watch round",
             Self::ServiceRuns => "Back to service runs",
             Self::DockerSamples | Self::DockerEventSamples => "Back to trend comparison",
+            Self::DockerPeakLogs | Self::DockerPeakEvents => "Back to regression verdict",
         }
     }
 
@@ -108,6 +111,8 @@ impl Origin {
             Self::ServiceRuns => "Capturing the selected service run journals…",
             Self::DockerSamples => "Capturing logs around the selected Docker samples…",
             Self::DockerEventSamples => "Capturing Docker events around the selected samples…",
+            Self::DockerPeakLogs => "Capturing logs around the observed Docker peaks…",
+            Self::DockerPeakEvents => "Capturing Docker events around the observed peaks…",
         }
     }
 }
@@ -148,8 +153,10 @@ impl State {
         origin: Option<Origin>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        let docker_events = origin == Some(Origin::DockerEventSamples)
-            || matches!(self, Self::Ready(browser) if is_docker_event_comparison(&browser.model));
+        let docker_events = matches!(
+            origin,
+            Some(Origin::DockerEventSamples | Origin::DockerPeakEvents)
+        ) || matches!(self, Self::Ready(browser) if is_docker_event_comparison(&browser.model));
         let (title, close, swap) = if docker_events {
             (
                 DOCKER_EVENT_TITLE,
@@ -1206,7 +1213,9 @@ impl TerminalApp {
                         | Origin::WatchRounds
                         | Origin::SingleWatch
                         | Origin::DockerSamples
-                        | Origin::DockerEventSamples => {
+                        | Origin::DockerEventSamples
+                        | Origin::DockerPeakLogs
+                        | Origin::DockerPeakEvents => {
                             self.return_from_saved_health_logs();
                         }
                         Origin::ServiceRuns => self.health.saved = None,
