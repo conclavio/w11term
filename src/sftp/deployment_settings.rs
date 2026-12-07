@@ -7,7 +7,11 @@ use super::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use std::path::{Component, Path, PathBuf};
+use std::{
+    fs::File,
+    path::{Component, Path, PathBuf, Prefix},
+};
+use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
 pub mod bundle;
 mod verify;
@@ -32,6 +36,59 @@ pub struct DeploymentCheckSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub earlier_evidence: Option<EarlierEvidence>,
     #[serde(default = "default_timeout")]
+    pub timeout_seconds: u64,
+}
+
+/// Local input provenance for a single deployment check. Only its value is saved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeploymentInput<T> {
+    Selected(T),
+    Referenced(T),
+}
+
+impl<T> DeploymentInput<T> {
+    fn new(value: T, referenced: bool) -> Self {
+        if referenced {
+            Self::Referenced(value)
+        } else {
+            Self::Selected(value)
+        }
+    }
+
+    pub fn value(&self) -> &T {
+        match self {
+            Self::Selected(value) | Self::Referenced(value) => value,
+        }
+    }
+
+    pub fn into_inner(self) -> T {
+        match self {
+            Self::Selected(value) | Self::Referenced(value) => value,
+        }
+    }
+
+    pub fn map<U>(self, map: impl FnOnce(T) -> U) -> DeploymentInput<U> {
+        match self {
+            Self::Selected(value) => DeploymentInput::Selected(map(value)),
+            Self::Referenced(value) => DeploymentInput::Referenced(map(value)),
+        }
+    }
+
+    pub fn is_referenced(&self) -> bool {
+        matches!(self, Self::Referenced(_))
+    }
+
+    pub(super) fn as_ref(&self) -> DeploymentInput<&T> {
+        DeploymentInput::new(self.value(), self.is_referenced())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeploymentCheckInputs {
+    pub reference_file: DeploymentInput<PathBuf>,
+    pub policy_file: DeploymentInput<PathBuf>,
+    pub current_root: String,
+    pub earlier_evidence: Option<DeploymentInput<EarlierEvidence>>,
     pub timeout_seconds: u64,
 }
 
@@ -98,15 +155,24 @@ impl DeploymentCheckSettings {
 
     /// Save the settings and return the verified earlier archive reference, if selected.
     pub fn save(&self, path: &Path) -> Result<Option<EarlierEvidence>> {
-        let parent = settings_parent(path)?;
-        self.validate()?;
-        let earlier_evidence = self
-            .earlier_evidence
-            .as_ref()
-            .map(|earlier| earlier.pin(&TransferCancel::default()))
-            .transpose()?;
-        self.write_file(path, parent, earlier_evidence.clone())?;
-        Ok(earlier_evidence)
+        Ok(self
+            .clone()
+            .into_inputs(false)
+            .save(path)?
+            .map(DeploymentInput::into_inner))
+    }
+
+    /// Import a saved recipe as referenced input, or provide explicitly selected paths.
+    pub fn into_inputs(self, referenced: bool) -> DeploymentCheckInputs {
+        DeploymentCheckInputs {
+            reference_file: DeploymentInput::new(self.reference_file, referenced),
+            policy_file: DeploymentInput::new(self.policy_file, referenced),
+            current_root: self.current_root,
+            earlier_evidence: self
+                .earlier_evidence
+                .map(|evidence| DeploymentInput::new(evidence, referenced)),
+            timeout_seconds: self.timeout_seconds,
+        }
     }
 
     fn write_file(
@@ -146,32 +212,92 @@ impl DeploymentCheckSettings {
     }
 
     fn validate(&self) -> Result<()> {
-        for (name, path) in [
-            ("baseline", self.reference_file.as_path()),
-            ("policy", self.policy_file.as_path()),
-        ]
-        .into_iter()
-        .chain(
-            self.earlier_evidence
-                .as_ref()
-                .map(|evidence| ("earlier evidence", evidence.path())),
-        ) {
-            ensure!(path.is_absolute(), "Choose an absolute {name} path");
-            ensure!(
-                !path.as_os_str().as_encoded_bytes().contains(&0),
-                "The {name} path contains a NUL character"
-            );
-        }
-        ensure!(
-            valid_folder_comparison_root(&self.current_root),
-            "Use a canonical absolute SFTP deployment folder"
-        );
-        ensure!(
-            valid_deployment_timeout(self.timeout_seconds),
-            "SFTP timeout must be 1..=3600 seconds"
-        );
-        Ok(())
+        validate_inputs(
+            &self.reference_file,
+            &self.policy_file,
+            self.earlier_evidence.as_ref(),
+            &self.current_root,
+            self.timeout_seconds,
+        )
     }
+}
+
+impl DeploymentCheckInputs {
+    pub fn into_settings(self) -> DeploymentCheckSettings {
+        DeploymentCheckSettings {
+            reference_file: self.reference_file.into_inner(),
+            policy_file: self.policy_file.into_inner(),
+            current_root: self.current_root,
+            earlier_evidence: self.earlier_evidence.map(DeploymentInput::into_inner),
+            timeout_seconds: self.timeout_seconds,
+        }
+    }
+
+    /// Save the recipe and return the earlier evidence with its new pin and original provenance.
+    pub fn save(&self, path: &Path) -> Result<Option<DeploymentInput<EarlierEvidence>>> {
+        let parent = settings_parent(path)?;
+        self.validate()?;
+        let earlier = self
+            .earlier_evidence
+            .as_ref()
+            .map(|earlier| EarlierEvidence::pin_input(earlier, &TransferCancel::default()))
+            .transpose()?;
+        self.clone().into_settings().write_file(
+            path,
+            parent,
+            earlier.as_ref().map(|input| input.value().clone()),
+        )?;
+        Ok(earlier)
+    }
+
+    fn validate(&self) -> Result<()> {
+        validate_inputs(
+            self.reference_file.value(),
+            self.policy_file.value(),
+            self.earlier_evidence.as_ref().map(DeploymentInput::value),
+            &self.current_root,
+            self.timeout_seconds,
+        )
+    }
+}
+
+fn validate_inputs(
+    reference_file: &Path,
+    policy_file: &Path,
+    earlier_evidence: Option<&EarlierEvidence>,
+    current_root: &str,
+    timeout_seconds: u64,
+) -> Result<()> {
+    for (name, path) in [("baseline", reference_file), ("policy", policy_file)]
+        .into_iter()
+        .chain(earlier_evidence.map(|evidence| ("earlier evidence", evidence.path())))
+    {
+        ensure!(path.is_absolute(), "Choose an absolute {name} path");
+        ensure!(
+            !path.as_os_str().as_encoded_bytes().contains(&0),
+            "The {name} path contains a NUL character"
+        );
+    }
+    ensure!(
+        valid_folder_comparison_root(current_root),
+        "Use a canonical absolute SFTP deployment folder"
+    );
+    ensure!(
+        valid_deployment_timeout(timeout_seconds),
+        "SFTP timeout must be 1..=3600 seconds"
+    );
+    Ok(())
+}
+
+pub(super) fn open_referenced(path: &Path) -> Result<File> {
+    crate::local_files::open_read_only(path, FILE_SHARE_READ)
+        .with_context(|| format!("Opening referenced deployment input {}", path.display()))?
+        .with_context(|| {
+            format!(
+                "Referenced deployment input is unavailable: {}",
+                path.display()
+            )
+        })
 }
 
 fn settings_parent(path: &Path) -> Result<&Path> {
@@ -187,14 +313,24 @@ fn resolve(path: &Path, parent: &Path, name: &str) -> Result<PathBuf> {
         !path.as_os_str().is_empty(),
         "The {name} path in deployment settings is empty"
     );
-    if path.is_absolute() {
-        return Ok(path.to_owned());
+    let full = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        ensure!(
+            !path.has_root() && !matches!(path.components().next(), Some(Component::Prefix(_))),
+            "The {name} path must be absolute or relative to the deployment settings file"
+        );
+        parent.join(path)
+    };
+    if matches!(
+        full.components().next(),
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
+    ) {
+        // Match DOS path resolution for ordinary relative settings paths before the local opener.
+        std::path::absolute(&full).with_context(|| format!("Resolving deployment {name} path"))
+    } else {
+        Ok(full)
     }
-    ensure!(
-        !path.has_root() && !matches!(path.components().next(), Some(Component::Prefix(_))),
-        "The {name} path must be absolute or relative to the deployment settings file"
-    );
-    Ok(parent.join(path))
 }
 
 #[cfg(test)]
@@ -231,6 +367,55 @@ mod tests {
         );
         assert_eq!(loaded.policy_file, settings.policy_file);
         assert_eq!(loaded.timeout_seconds, 25);
+    }
+
+    #[test]
+    fn parent_relative_settings_stage_both_local_inputs_under_their_original_names() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        for folder in ["baseline", "policy", "settings"] {
+            fs::create_dir(root.join(folder))?;
+        }
+        let reference = root.join("baseline/inputs.json");
+        let policy = root.join("policy/inputs.json");
+        fs::write(&reference, "baseline bytes")?;
+        fs::write(&policy, "policy bytes")?;
+        let file = root.join("settings/deployment.json");
+        fs::write(
+            &file,
+            serde_json::to_vec(&json!({
+                "format": FORMAT,
+                "schema_version": VERSION_BASE,
+                "options": {
+                    "reference_file": "../baseline/inputs.json",
+                    "policy_file": "../policy/inputs.json",
+                    "current_root": "/current",
+                },
+            }))?,
+        )?;
+
+        let inputs = DeploymentCheckSettings::load(&file)?.into_inputs(true);
+        assert_eq!(
+            inputs.reference_file,
+            DeploymentInput::Referenced(reference.clone())
+        );
+        assert_eq!(
+            inputs.policy_file,
+            DeploymentInput::Referenced(policy.clone())
+        );
+        let prepared = bundle::prepare_inputs(&inputs, &TransferCancel::default())?;
+        assert_eq!(prepared.original_reference(), Some(reference.as_path()));
+        assert_eq!(prepared.original_policy(), Some(policy.as_path()));
+        let staged = prepared.options();
+        assert_ne!(staged.reference_file, staged.policy_file);
+        assert_eq!(staged.reference_file.file_name(), reference.file_name());
+        assert_eq!(staged.policy_file.file_name(), policy.file_name());
+        assert_eq!(fs::read(&staged.reference_file)?, b"baseline bytes");
+        assert_eq!(fs::read(&staged.policy_file)?, b"policy bytes");
+        let staged_reference = staged.reference_file.clone();
+        drop(prepared);
+        assert!(!staged_reference.exists());
+        Ok(())
     }
 
     #[test]
@@ -294,13 +479,15 @@ mod tests {
             })
         );
         let cancel = TransferCancel::default();
-        assert!(EarlierRun::open(relocated.earlier_evidence.as_ref().unwrap(), &cancel).is_ok());
+        let relocated = relocated.into_inputs(true);
+        let earlier = relocated.earlier_evidence.as_ref().unwrap();
+        assert!(EarlierRun::open_input(earlier, &cancel).is_ok());
+        let repinned = relocated.save(&moved.path().join("reviewed.json")).unwrap();
+        assert_eq!(repinned.as_ref(), Some(earlier));
         let replacement = moved.path().join("replacement.zip");
         write_run(replacement.clone(), "other policy.json");
         fs::copy(replacement, &moved_archive).unwrap();
-        let error = EarlierRun::open(relocated.earlier_evidence.as_ref().unwrap(), &cancel)
-            .err()
-            .unwrap();
+        let error = EarlierRun::open_input(earlier, &cancel).err().unwrap();
         assert!(format!("{error:#}").contains("SHA-256 differs"));
         let rejected = moved.path().join("changed.json");
         assert!(relocated.save(&rejected).is_err());

@@ -169,8 +169,8 @@ impl Registry {
             .map_err(anyhow::Error::msg)?;
         let batch = self
             .check_deployments(
-                reference_file,
-                policy_file,
+                DeploymentInput::Selected(reference_file),
+                DeploymentInput::Selected(policy_file),
                 Targets::Roster {
                     members: snapshot.members,
                     path: roster.path,
@@ -192,8 +192,8 @@ impl Registry {
     /// Check the original connections of a reviewed SSH roster.
     pub async fn check_selected_sftp_deployments(
         &self,
-        reference_file: PathBuf,
-        policy_file: PathBuf,
+        reference_file: DeploymentInput<PathBuf>,
+        policy_file: DeploymentInput<PathBuf>,
         members: Vec<SftpRosterMember>,
         root: String,
         timeout_seconds: u64,
@@ -222,8 +222,8 @@ impl Registry {
         report_directory: Option<PathBuf>,
     ) -> Result<Value> {
         self.check_deployments(
-            reference_file,
-            policy_file,
+            DeploymentInput::Selected(reference_file),
+            DeploymentInput::Selected(policy_file),
             Targets::Panes(targets),
             timeout_seconds,
             report_directory,
@@ -234,8 +234,8 @@ impl Registry {
 
     async fn check_deployments(
         &self,
-        reference_file: PathBuf,
-        policy_file: PathBuf,
+        reference_file: DeploymentInput<PathBuf>,
+        policy_file: DeploymentInput<PathBuf>,
         selection: Targets,
         timeout_seconds: u64,
         report_directory: Option<PathBuf>,

@@ -1489,6 +1489,8 @@ w11term-cli --pid 12345 check-sftp-deployments --settings .\rollout-settings.jso
 
 The versioned JSON file resolves relative baseline, policy, and earlier evidence paths from its own directory. The writer uses relative paths for inputs under that directory and keeps other inputs absolute. Use the SSH group review's **Deployment settings** menu to load or save the same format. Loading fills the review for the currently selected hosts. Choose **Run deployment check** to start.
 
+Files referenced by loaded settings must be regular files on a local Windows drive, with no symbolic links or junctions in their paths. Use the review's file pickers to replace individual inputs, or pass the baseline and policy explicitly at the command line. Offline verification, packaging, and live checks apply the same rule to settings references.
+
 Select an earlier ZIP before **Save settings…**, or pass `--compare-with EARLIER_ZIP` to `save-sftp-deployment-settings`. Saving verifies the archive and records its SHA-256 in version 3 settings. The roster and CLI verify that SHA-256 against the same open ZIP they use for comparison before scanning any hosts. If the archive was replaced, restore the original bytes or explicitly choose the new archive and save new settings.
 
 Version 1 covers plain checks. Existing version 2 settings still load by path and gain a SHA-256 when saved again. Use `check-sftp-deployments` with comparison settings, including for a single pane. `--compare-with` on the check selects an earlier ZIP for that invocation. Add `--require-no-regressions` when the comparison should determine the exit code. Keep referenced files with the settings file when moving a review that uses relative paths.

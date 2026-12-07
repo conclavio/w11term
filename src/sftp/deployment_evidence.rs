@@ -2,6 +2,7 @@
 
 use super::{
     DEPLOYMENT_TARGET_LIMIT, FolderComparisonReport, FolderInventory, TransferCancel,
+    deployment_settings::{DeploymentInput, open_referenced},
     folder_check::{Criteria, Status, evaluate},
     folder_comparison::REPORT_LIMIT,
     text_preview::read_local_bytes,
@@ -503,16 +504,16 @@ struct SavedBundle {
 
 impl SavedBundle {
     fn open(path: &Path) -> Result<Self> {
-        let (file, _) = Self::open_file(path)?;
+        let (file, _) = Self::open_file(DeploymentInput::Selected(path))?;
         Self::read(file)
     }
 
     fn open_fingerprinted(
-        path: &Path,
+        input: DeploymentInput<&Path>,
         expected: Option<&str>,
         cancel: &TransferCancel,
     ) -> Result<(Self, String)> {
-        let (mut file, size) = Self::open_file(path)?;
+        let (mut file, size) = Self::open_file(input)?;
         let sha256 = super::checksum::hash_local_handle(&mut file, size, Some(ZIP_LIMIT), cancel)?;
         ensure!(
             expected.is_none_or(|expected| expected == sha256),
@@ -522,9 +523,20 @@ impl SavedBundle {
         Ok((Self::read(file)?, sha256))
     }
 
-    fn open_file(path: &Path) -> Result<(File, u64)> {
-        let Source::File(file, size) = open_source(path, FILE_READ_DATA, FILE_SHARE_READ)? else {
-            anyhow::bail!("Choose a regular deployment evidence ZIP");
+    fn open_file(input: DeploymentInput<&Path>) -> Result<(File, u64)> {
+        let (file, size) = match input {
+            DeploymentInput::Selected(path) => {
+                let Source::File(file, size) = open_source(path, FILE_READ_DATA, FILE_SHARE_READ)?
+                else {
+                    anyhow::bail!("Choose a regular deployment evidence ZIP");
+                };
+                (file, size)
+            }
+            DeploymentInput::Referenced(path) => {
+                let file = open_referenced(path)?;
+                let size = file.metadata()?.len();
+                (file, size)
+            }
         };
         ensure!(
             size <= ZIP_LIMIT,
@@ -755,7 +767,7 @@ pub fn summarize(path: &Path) -> Result<DeploymentEvidence> {
 /// Identify an evidence ZIP by its manifest format before opening its reports.
 pub fn has_format(path: &Path) -> bool {
     let inspect = || -> Result<bool> {
-        let (file, _) = SavedBundle::open_file(path)?;
+        let (file, _) = SavedBundle::open_file(DeploymentInput::Selected(path))?;
         let mut archive = ZipArchive::new(BufReader::new(file))?;
         let manifest: serde_json::Value =
             serde_json::from_slice(&read_entry(&mut archive, MANIFEST, MANIFEST_LIMIT, None)?)?;

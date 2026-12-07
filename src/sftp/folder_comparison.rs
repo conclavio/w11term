@@ -14,8 +14,10 @@ mod report;
 pub(super) mod scope;
 mod verify;
 pub(super) use archive::REFERENCE_LIMIT;
-pub(crate) use archive::open_folder_reference_with_digest;
-pub use archive::{FolderReferenceSource, open_folder_reference, write_folder_reference};
+pub use archive::{
+    FolderReferenceSource, open_folder_reference, open_folder_reference_input,
+    write_folder_reference,
+};
 pub use local::capture_local_folder;
 pub(super) use report::REPORT_LIMIT;
 pub use report::{

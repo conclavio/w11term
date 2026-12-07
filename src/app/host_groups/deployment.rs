@@ -6,9 +6,10 @@ use w11term::{
         SFTP_DEPLOYMENT_MAX_TARGETS, SftpDeploymentBatch, SftpDeploymentTarget, SftpRosterMember,
     },
     sftp::{
-        DEFAULT_TIMEOUT, DeploymentCheckSettings, TransferCancel,
-        deployment_evidence::EarlierEvidence, deployment_settings_bundle::ReviewedInputs,
-        folder_check::Status, valid_deployment_timeout, valid_folder_comparison_root,
+        DEFAULT_TIMEOUT, DeploymentCheckInputs, DeploymentCheckSettings, DeploymentInput,
+        TransferCancel, deployment_evidence::EarlierEvidence,
+        deployment_settings_bundle::ReviewedInputs, folder_check::Status, valid_deployment_timeout,
+        valid_folder_comparison_root,
     },
 };
 
@@ -69,8 +70,8 @@ pub enum PickedInput {
     Policy(PathBuf),
     Evidence(evidence::Output),
     EarlierEvidence(PathBuf),
-    Loaded(DeploymentCheckSettings),
-    Saved(PathBuf, Option<EarlierEvidence>),
+    Loaded(DeploymentCheckInputs),
+    Saved(PathBuf, Option<DeploymentInput<EarlierEvidence>>),
 }
 
 pub enum Action {
@@ -201,10 +202,10 @@ struct Review {
     members: Vec<SftpRosterMember>,
     root: String,
     timeout: String,
-    baseline: Option<PathBuf>,
-    policy: Option<PathBuf>,
+    baseline: Option<DeploymentInput<PathBuf>>,
+    policy: Option<DeploymentInput<PathBuf>>,
     evidence: Option<evidence::Output>,
-    earlier: Option<EarlierEvidence>,
+    earlier: Option<DeploymentInput<EarlierEvidence>>,
     picking: bool,
     running: Option<Running>,
     preflight: preflight::State,
@@ -263,11 +264,11 @@ impl Review {
         !self.busy() && self.members.len() <= SFTP_DEPLOYMENT_MAX_TARGETS && self.has_inputs()
     }
 
-    fn settings(&self) -> Option<DeploymentCheckSettings> {
+    fn settings(&self) -> Option<DeploymentCheckInputs> {
         if !self.valid_root() {
             return None;
         }
-        Some(DeploymentCheckSettings {
+        Some(DeploymentCheckInputs {
             reference_file: self.baseline.clone()?,
             policy_file: self.policy.clone()?,
             current_root: self.root.clone(),
@@ -294,11 +295,11 @@ impl Review {
             _ => self.inputs_changed(),
         }
         match picked {
-            PickedInput::Baseline(path) => self.baseline = Some(path),
-            PickedInput::Policy(path) => self.policy = Some(path),
+            PickedInput::Baseline(path) => self.baseline = Some(DeploymentInput::Selected(path)),
+            PickedInput::Policy(path) => self.policy = Some(DeploymentInput::Selected(path)),
             PickedInput::Evidence(output) => self.evidence = Some(output),
             PickedInput::EarlierEvidence(path) => {
-                self.earlier = Some(EarlierEvidence::Unpinned(path))
+                self.earlier = Some(DeploymentInput::Selected(EarlierEvidence::Unpinned(path)))
             }
             PickedInput::Loaded(settings) => {
                 self.baseline = Some(settings.reference_file);
@@ -540,17 +541,20 @@ impl State {
                             )),
                         path_field(
                             Input::Baseline,
-                            review.baseline.as_deref(),
+                            review
+                                .baseline
+                                .as_ref()
+                                .map(|input| input.value().as_path()),
                             "Saved SFTP baseline",
                         ),
                         path_field(
                             Input::Policy,
-                            review.policy.as_deref(),
+                            review.policy.as_ref().map(|input| input.value().as_path()),
                             "Saved deployment policy",
                         ),
                         evidence::field(
                             review.evidence.as_ref(),
-                            review.earlier.as_ref().map(EarlierEvidence::path),
+                            review.earlier.as_ref().map(|input| input.value().path()),
                             id,
                             revision,
                             enabled,
@@ -874,9 +878,9 @@ impl TerminalApp {
                             PickedInput::Evidence(evidence::Output::Zip(file.path))
                         }
                         Input::EarlierEvidence => PickedInput::EarlierEvidence(file.path),
-                        Input::LoadSettings => {
-                            PickedInput::Loaded(DeploymentCheckSettings::load(&file.path)?)
-                        }
+                        Input::LoadSettings => PickedInput::Loaded(
+                            DeploymentCheckSettings::load(&file.path)?.into_inputs(true),
+                        ),
                         Input::SaveSettings => {
                             let earlier = settings
                                 .context("Choose deployment inputs to save")?
@@ -959,6 +963,61 @@ impl TerminalApp {
                 finished(result.map_err(|error| format!("{error:#}")))
             },
             finished(Err("The deployment worker is unavailable.".into())),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deployment_review_keeps_loaded_input_provenance_on_selection_and_save() {
+        let baseline = PathBuf::from("baseline.w11folder");
+        let earlier_path = PathBuf::from("earlier deployment.zip");
+        let earlier = EarlierEvidence::Unpinned(earlier_path.clone());
+        let loaded = DeploymentCheckSettings {
+            reference_file: baseline.clone(),
+            policy_file: PathBuf::from("saved policy.json"),
+            current_root: "/deployment".into(),
+            earlier_evidence: Some(earlier.clone()),
+            timeout_seconds: DEFAULT_TIMEOUT,
+        };
+        let mut review = Review::new(Vec::new());
+        review.apply_picked(PickedInput::Loaded(loaded.into_inputs(true)));
+        let selected_policy = PathBuf::from("replacement policy.json");
+        review.apply_picked(PickedInput::Policy(selected_policy.clone()));
+
+        let inputs = review.settings().unwrap();
+        assert_eq!(inputs.reference_file, DeploymentInput::Referenced(baseline));
+        assert_eq!(
+            inputs.policy_file,
+            DeploymentInput::Selected(selected_policy)
+        );
+        assert_eq!(
+            inputs.earlier_evidence,
+            Some(DeploymentInput::Referenced(earlier.clone()))
+        );
+
+        let repinned = DeploymentInput::Referenced(EarlierEvidence::Pinned {
+            path: earlier_path.clone(),
+            sha256: "a".repeat(64),
+        });
+        review.apply_picked(PickedInput::Saved(
+            PathBuf::from("saved settings.json"),
+            Some(repinned.clone()),
+        ));
+        let saved = review.settings().unwrap();
+        assert_eq!(saved.reference_file, inputs.reference_file);
+        assert_eq!(saved.policy_file, inputs.policy_file);
+        assert_eq!(saved.earlier_evidence, Some(repinned));
+
+        review.apply_picked(PickedInput::EarlierEvidence(earlier_path));
+        let inputs = review.settings().unwrap();
+        assert!(inputs.reference_file.is_referenced());
+        assert_eq!(
+            inputs.earlier_evidence,
+            Some(DeploymentInput::Selected(earlier))
         );
     }
 }
