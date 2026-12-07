@@ -184,7 +184,12 @@ impl Report {
     }
 
     fn write(&self, mut output: impl Write) -> io::Result<()> {
-        writeln!(output, "# SSH log comparison\n")?;
+        if is_docker_event_comparison(&self.model) {
+            writeln!(output, "# {DOCKER_EVENT_TITLE}\n")?;
+            writeln!(output, "{DOCKER_EVENT_RETENTION}\n")?;
+        } else {
+            writeln!(output, "# {TITLE}\n")?;
+        }
         writeln!(
             output,
             "Counts refer to captured entries after removing recognized leading timestamps. Time ranges use the Windows time zone.\n"

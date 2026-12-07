@@ -33,6 +33,7 @@ const WATCH_ROUND_PREFIX: &str = "Watch round metadata · ";
 const MAX_WATCH_NAME_BYTES: usize = 1024;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const SFTP_SOURCE_PREFIX: &str = "SFTP log ";
+const DOCKER_EVENTS_SOURCE_PREFIX: &str = "Docker events for ";
 // Display escapes can expand otherwise single-byte control characters sixfold.
 pub const MAX_BYTES: u64 = super::LOG_RANGE_MAX_BYTES as u64 * 6 + MAX_HEADER_BYTES as u64 + 1;
 
@@ -176,6 +177,10 @@ pub fn has_magic(path: &Path) -> io::Result<bool> {
 }
 
 impl Header {
+    pub fn is_docker_events(&self) -> bool {
+        self.source.starts_with(DOCKER_EVENTS_SOURCE_PREFIX)
+    }
+
     /// Writes the shared metadata between the document title and its body.
     pub fn write_metadata(&self, mut output: impl Write, clock_label: &str) -> io::Result<()> {
         writeln!(output, "SSH {}", self.endpoint)?;
@@ -263,18 +268,20 @@ impl Header {
             .to_owned();
         let source = line()?;
         let journal = is_journal(&source);
+        let docker_logs = source.starts_with("Docker logs for ");
+        let docker_events = source.strip_prefix(DOCKER_EVENTS_SOURCE_PREFIX);
         let sftp = source
             .strip_prefix(SFTP_SOURCE_PREFIX)
             .is_some_and(|path| !path.is_empty());
         ensure!(
-            journal || source.starts_with("Docker logs for ") || sftp,
+            journal || docker_logs || docker_events.is_some() || sftp,
             "Invalid SSH log source"
         );
 
         let mut label = line()?;
         let container_id = if let Some(id) = label.strip_prefix("Container ID ") {
             ensure!(
-                source.starts_with("Docker logs for "),
+                docker_logs || docker_events.is_some(),
                 "Unexpected container ID"
             );
             ensure!(
@@ -337,6 +344,12 @@ impl Header {
             sftp == (scope == Scope::SftpFile),
             "Invalid SSH log source and scope"
         );
+        if let Some(id) = docker_events {
+            ensure!(
+                container_id.as_deref() == Some(id) && matches!(scope, Scope::Range(_)),
+                "Docker event snapshots require a matching container ID and time range"
+            );
+        }
         if let Some(round) = &watch_round {
             round.validate(scope, journal)?;
         }
@@ -574,6 +587,24 @@ mod tests {
         let (from, before) = range.bounds();
         assert_eq!((before - from).num_minutes(), 10);
         assert_eq!(input, b"docker log\n");
+    }
+
+    #[test]
+    fn docker_event_metadata_requires_an_exact_container_id_and_range() {
+        let id = "a".repeat(64);
+        let other = "b".repeat(64);
+        let range = "From 2026-07-10T12:00:00Z · Before 2026-07-10T12:05:00Z";
+        let read = |id_line: &str, scope: &str| {
+            let text = format!(
+                "{MAGIC}\nSSH test@example:22\n{DOCKER_EVENTS_SOURCE_PREFIX}{id}\n{id_line}{scope}\n{}\n\n",
+                Clock::Windows.label(),
+            );
+            Header::read(&mut text.as_bytes())
+        };
+        assert!(read(&format!("Container ID {id}\n"), range).is_ok());
+        assert!(read("", range).is_err());
+        assert!(read(&format!("Container ID {other}\n"), range).is_err());
+        assert!(read(&format!("Container ID {id}\n"), "Recent entries").is_err());
     }
 
     #[test]

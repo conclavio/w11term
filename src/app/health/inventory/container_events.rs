@@ -148,13 +148,5 @@ pub(super) fn event_line(event: &ContainerEvent) -> String {
                 .to_string()
         },
     );
-    let action = diagnostics::safe_text(&event.action);
-    let mut line = format!("{time} · {action}");
-    if let Some(code) = event.exit_code {
-        line.push_str(&format!(" · Exit {code}"));
-    }
-    if let Some(signal) = &event.signal {
-        line.push_str(&format!(" · Signal {}", diagnostics::safe_text(signal)));
-    }
-    line
+    format!("{time} · {}", event.description())
 }

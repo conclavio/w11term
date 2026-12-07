@@ -28,7 +28,7 @@ pub enum Action {
     Budget(Arc<()>, budget::DraftEdit),
     SaveBudget(Arc<()>),
     Trend(Arc<()>, trend::Edit),
-    CompareLogs(Arc<()>, trend::LogComparisonRequest),
+    CompareEvidence(Arc<()>, trend::EvidenceRequest),
 }
 
 pub enum Export {
@@ -579,8 +579,8 @@ impl TerminalApp {
             };
             return;
         }
-        if let Action::CompareLogs(visit, request) = action {
-            return self.compare_docker_recording_logs(&visit, request, ctx);
+        if let Action::CompareEvidence(visit, request) = action {
+            return self.compare_docker_recording_evidence(&visit, request, ctx);
         }
         let Some(saved::ViewState::DockerUsage(super::super::State::Recording(
             super::State::Comparison(State::Ready(browser)),
@@ -598,7 +598,7 @@ impl TerminalApp {
             | Action::Budget(visit, _)
             | Action::Trend(visit, _)
             | Action::SaveBudget(visit) => visit,
-            Action::Loaded(..) | Action::CompareLogs(..) => return,
+            Action::Loaded(..) | Action::CompareEvidence(..) => return,
         };
         if !Arc::ptr_eq(&browser.visit, visit) {
             return;
