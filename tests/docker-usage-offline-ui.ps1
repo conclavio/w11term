@@ -66,7 +66,7 @@ $document.containers = @(
 )
 [IO.File]::WriteAllText($after, ($document | ConvertTo-Json -Depth 6))
 $baseline = [IO.File]::ReadAllText($report) | ConvertFrom-Json
-$recordedEnd = [DateTimeOffset]::Parse($stamp).AddSeconds(10)
+$recordedEnd = [DateTimeOffset]::Parse($stamp).AddSeconds(11)
 $recordedEndLocal = $recordedEnd.ToLocalTime().ToString(
     'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
 [IO.File]::WriteAllText($recording, (@{
@@ -321,6 +321,37 @@ try {
     $null = Wait-Until 'the container peak uses both available readings across the gap' {
         (Find-Element 'Peak 218.75%') -and (Find-Element "2 measured${dot}2 present${dot}2 captured samples")
     }
+    Click 'Usage trend for cpu-heavy renamed'
+    $null = Wait-Until 'the trend opens on the selected sample at its actual capture time' {
+        $open = Find-Element 'Open selected sample' $button
+        (Find-Element 'Container usage trend') -and (Find-Element "Sampled${dot}$recordedEndLocal") -and
+            (Find-Element ('ID ' + ('b' * 64))) -and $open -and $open.Current.IsEnabled
+    }
+    Select-NativeComboItem 'Docker trend metric' 'Memory limit usage' -Close
+    $null = Wait-Until 'changing the metric keeps the sample and reports its missing reading' {
+        (Find-Element "Sampled${dot}$recordedEndLocal") -and (Find-Element 'Metric unavailable')
+    }
+    Select-NativeComboItem 'Docker trend sample' "+0 s${dot}25.00%" -Close
+    $null = Wait-Until 'the trend follows the same ID to its earlier reading' {
+        (Find-Element "Sampled${dot}$localStamp") -and (Find-Element '25.00%')
+    }
+    Select-NativeComboItem 'Docker trend sample' "+5 s${dot}Capture failed" -Close
+    $null = Wait-Until 'a failed slot cannot open a captured sample' {
+        $open = Find-Element 'Open selected sample' $button
+        (Find-Element 'Capture failed') -and $open -and !$open.Current.IsEnabled
+    }
+    Click 'Back to recording'
+    $null = Wait-CheckBox 'Show recording peaks' ([System.Windows.Automation.ToggleState]::On)
+    $null = Wait-Until 'Back restores the original peak view, selection, and filter' {
+        $filter = Find-Element 'Filter recording containers'
+        $picker = Find-Element 'Docker recording sample' ([System.Windows.Automation.ControlType]::ComboBox)
+        $selected = if ($picker) {
+            $picker.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection() |
+                ForEach-Object { $_.Current.Name }
+        }
+        $selected -ceq "+10 s${dot}Captured" -and (Find-Element 'Peak 218.75%') -and $filter -and
+            $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'cpu-heavy renamed'
+    }
     Click 'Open peak sample for cpu-heavy renamed'
     $null = Wait-Until 'jumping to the peak selects the older name by its stable ID' {
         (Find-Element 'cpu-heavy app') -and (Find-Element "Sampled${dot}$localStamp") -and
@@ -366,7 +397,16 @@ try {
             (Find-Element "Sampled${dot}$localStamp") -and (Find-Element 'cpu-heavy app') -and
             !(Find-Element 'memory-heavy app')
     }
-    Select-NativeComboItem 'Docker recording sample' "+10 s${dot}Captured" -Close
+    Click 'Usage trend for cpu-heavy app'
+    Select-NativeComboItem 'Docker trend metric' 'CPU usage' -Close
+    Select-NativeComboItem 'Docker trend sample' "+10 s${dot}12.50%" -Close
+    Click 'Open selected sample'
+    $null = Wait-Until 'the trend opens the exact later sample and filters by the same full ID' {
+        $filter = Find-Element 'Filter recording containers'
+        (Find-Element "Sampled${dot}$recordedEndLocal") -and (Find-Element "Baseline${dot}+10 s") -and
+            (Find-Element 'cpu-heavy renamed') -and !(Find-Element 'memory-heavy app') -and $filter -and
+            $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq ('b' * 64)
+    }
     $filter = Wait-Until 'recording filter for budgets' { Find-Element 'Filter recording containers' }
     $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('cpu-heavy renamed')
     Set-NativeExpansion 'Docker peak budgets' $true
