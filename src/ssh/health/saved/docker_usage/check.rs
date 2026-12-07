@@ -12,7 +12,7 @@ use std::{
 #[derive(Clone, Copy)]
 pub struct Budget {
     pub metric: Sort,
-    /// Bytes for memory used, hundredths of a percentage point for CPU and memory-limit usage.
+    /// Bytes for memory used, hundredths of a percent (or percentage point for an increase).
     pub maximum: u64,
 }
 

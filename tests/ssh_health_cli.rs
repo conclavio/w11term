@@ -127,6 +127,196 @@ fn docker_recording_review_keeps_gaps_and_counts_replacements_separately() {
     assert!(String::from_utf8_lossy(&malformed.stderr).contains("sample offset"));
 }
 
+const CHECK_DOCKER_RECORDING: &str = "check-docker-usage-recording";
+
+fn docker_recording_with_middle_peak() -> Value {
+    let first = docker_snapshot("dev.example", "worker before", 2048);
+    let mut middle = docker_snapshot("dev.example", "worker live", 5120);
+    middle["containers"][0]["usage"]["cpu_basis_points"] = json!(17525);
+    middle["containers"][0]["usage"]["memory_limit_basis_points"] = json!(3234);
+    let mut last = docker_snapshot("dev.example", "worker live", 3072);
+    last["containers"][0]["id"] = json!("c".repeat(64));
+    json!({
+        "kind": "w11term-docker-usage-recording", "schema_version": 1,
+        "endpoint": first["endpoint"], "scope": first["scope"], "sort": "cpu",
+        "started_at": first["sampled_at"], "duration_seconds": 10, "interval_seconds": 5,
+        "samples": [
+            {"offset_seconds": 0, "status": "captured", "sampled_at": first["sampled_at"], "containers": first["containers"]},
+            {"offset_seconds": 5, "status": "captured", "sampled_at": "2026-11-01T10:22:39+02:00", "containers": middle["containers"]},
+            {"offset_seconds": 10, "status": "captured", "sampled_at": "2026-11-01T10:22:43+02:00", "containers": last["containers"]}
+        ]
+    })
+}
+
+#[test]
+fn docker_recording_budgets_pin_exact_interior_peaks_and_save_breaches() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let mut recording = docker_recording_with_middle_peak();
+    recording["samples"][0]["containers"][0]["usage"]["memory_limit_basis_points"] = json!(2000);
+    fs::write(dir.join("incident.json"), recording.to_string()).unwrap();
+
+    let mut args = [
+        "incident.json",
+        "--filter",
+        "BEFORE live AAAAA",
+        "--max-cpu-percent",
+        "175.25",
+        "--max-memory-bytes",
+        "5120",
+        "--max-memory-limit-percent",
+        "32.34",
+    ];
+    let output = run(dir, CHECK_DOCKER_RECORDING, &args);
+    assert!(output.status.success(), "{output:?}");
+    let passed: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(passed["kind"], "w11term-docker-usage-recording-check");
+    assert_eq!(passed["schema_version"], 1);
+    assert_eq!(passed["recording"], "incident.json");
+    assert_eq!(passed["endpoint"], recording["endpoint"]);
+    assert_eq!(passed["scope"], recording["scope"]);
+    assert_eq!(passed["outcome"], "passed");
+    assert_eq!(passed["selected_containers"], 1);
+    for (index, (unit, maximum)) in [
+        ("hundredths-of-a-percent", 17525),
+        ("bytes", 5120),
+        ("hundredths-of-a-percent", 3234),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let check = &passed["checks"][index];
+        let result = &check["containers"][0];
+        assert_eq!(check["maximum"], maximum);
+        assert_eq!(check["outcome"], "passed");
+        assert_eq!(check["unit"], unit);
+        assert_eq!(result["id"], "a".repeat(64));
+        assert_eq!(result["name"], "worker live");
+        assert_eq!(result["present_samples"], 2);
+        assert_eq!(result["measured_samples"], 2);
+        assert_eq!(
+            result["peak"],
+            json!({"value": maximum, "offset_seconds": 5, "sampled_at": "2026-11-01T10:22:39+02:00"})
+        );
+    }
+
+    args[4] = "175.24";
+    let mut args = args.to_vec();
+    args.extend(["--output-file", "verdict.json"]);
+    let output = run(dir, CHECK_DOCKER_RECORDING, &args);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["ok"], true);
+    let verdict = fs::read(dir.join("verdict.json")).unwrap();
+    let report: Value = serde_json::from_slice(&verdict).unwrap();
+    assert_eq!(report["outcome"], "exceeded");
+    assert_eq!(report["checks"][0]["maximum"], 17524);
+    assert_eq!(report["checks"][0]["containers"][0]["outcome"], "exceeded");
+    assert_eq!(report["checks"][1]["outcome"], "passed");
+    assert_eq!(
+        run(dir, CHECK_DOCKER_RECORDING, &args).status.code(),
+        Some(1)
+    );
+    assert_eq!(fs::read(dir.join("verdict.json")).unwrap(), verdict);
+}
+
+#[test]
+fn docker_recording_budgets_distinguish_gaps_and_missing_readings_from_absence() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let path = dir.join("incident.json");
+    let mut partial = docker_recording_with_middle_peak();
+    partial["samples"][1]["containers"][1]["usage"]["cpu_basis_points"] = Value::Null;
+    let check = |maximum, filter| {
+        let output = run(
+            dir,
+            CHECK_DOCKER_RECORDING,
+            &[
+                "incident.json",
+                "--max-cpu-percent",
+                maximum,
+                "--max-memory-bytes",
+                "9000",
+                "--filter",
+                filter,
+            ],
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output.status.code(), report)
+    };
+
+    fs::write(&path, partial.to_string()).unwrap();
+    let (code, report) = check("175.25", "");
+    assert_eq!(code, Some(1));
+    assert_eq!(report["outcome"], "inconclusive");
+    assert_eq!(report["selected_containers"], 3);
+    assert_eq!(report["checks"][0]["outcome"], "inconclusive");
+    assert_eq!(report["checks"][1]["outcome"], "passed");
+    let rows = report["checks"][0]["containers"].as_array().unwrap();
+    let stable = rows.iter().find(|row| row["id"] == "b".repeat(64)).unwrap();
+    let replacement = rows.iter().find(|row| row["id"] == "c".repeat(64)).unwrap();
+    assert_eq!(stable["present_samples"], 3);
+    assert_eq!(stable["measured_samples"], 2);
+    assert_eq!(stable["outcome"], "inconclusive");
+    assert_eq!(replacement["present_samples"], 1);
+    assert_eq!(replacement["measured_samples"], 1);
+    assert_eq!(replacement["outcome"], "passed");
+    let (code, empty) = check("175.25", "no-matching-container");
+    assert_eq!(code, Some(1));
+    assert_eq!(empty["selected_containers"], 0);
+    assert_eq!(empty["checks"][1]["outcome"], "inconclusive");
+
+    partial["samples"][2] =
+        json!({"offset_seconds": 10, "status": "gap", "reason": "capture-failed"});
+    fs::write(&path, partial.to_string()).unwrap();
+    let (code, gap) = check("175.25", "worker");
+    assert_eq!(code, Some(1));
+    assert_eq!(gap["scheduled_samples"], 3);
+    assert_eq!(gap["captured_samples"], 2);
+    assert_eq!(
+        gap["gaps"],
+        json!([{"offset_seconds": 10, "reason": "capture-failed"}])
+    );
+    assert_eq!(gap["checks"][0]["containers"][0]["measured_samples"], 2);
+    assert_eq!(gap["checks"][0]["containers"][0]["outcome"], "inconclusive");
+    let (code, breach) = check("175.24", "worker");
+    assert_eq!(code, Some(2));
+    assert_eq!(breach["outcome"], "exceeded");
+    assert_eq!(
+        breach["checks"][0]["containers"][0]["peak"]["offset_seconds"],
+        5
+    );
+    assert_eq!(breach["checks"][1]["outcome"], "inconclusive");
+}
+
+#[test]
+fn docker_recording_budgets_reject_bad_options_before_creating_a_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    fs::write(
+        dir.join("incident.json"),
+        docker_recording_with_middle_peak().to_string(),
+    )
+    .unwrap();
+    let help = run(dir, CHECK_DOCKER_RECORDING, &["--help"]);
+    assert!(help.status.success(), "{help:?}");
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--max-cpu-percent"));
+    for invalid in [
+        vec![],
+        vec!["--max-cpu-increase-pp", "1"],
+        vec!["--max-cpu-percent", "175.255"],
+        vec!["--max-memory-bytes", "18446744073709551616"],
+        vec!["--max-memory-limit-percent", "-1"],
+        vec!["--max-cpu-percent", "1", "--max-cpu-percent", "2"],
+    ] {
+        let mut args = vec!["incident.json", "--output-file", "invalid.json"];
+        args.extend(invalid);
+        let output = run(dir, CHECK_DOCKER_RECORDING, &args);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(!dir.join("invalid.json").exists());
+    }
+}
+
 #[test]
 fn docker_usage_check_applies_inclusive_limits_and_saves_an_exact_verdict() {
     let directory = tempfile::tempdir().unwrap();
