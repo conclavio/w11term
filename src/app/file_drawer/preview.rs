@@ -468,6 +468,14 @@ impl Drop for EntryPreview {
 }
 
 impl EntryPreview {
+    pub(super) fn log_capture_cancel(&self) -> TransferCancel {
+        self.log
+            .as_ref()
+            .and_then(log_document::Document::follow_capture_cancel)
+            .unwrap_or(&self.cancel)
+            .clone()
+    }
+
     fn editable(&self) -> bool {
         self.kind == PreviewKind::Text
             && self.comparison.is_none()

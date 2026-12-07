@@ -734,6 +734,33 @@ enum Step {
     },
 }
 
+impl Step {
+    fn timeout(&self, operation: &Operation, cancel: Option<&TransferCancel>) -> Duration {
+        let seconds = match self {
+            Self::MoveDestination(..) => 30,
+            Self::Transfer(_) => TRANSFER_TIMEOUT,
+            _ if cancel.is_some()
+                && matches!(
+                    operation,
+                    Operation::CaptureLog {
+                        output: Some(_),
+                        ..
+                    } | Operation::Sha256 {
+                        max_bytes: None,
+                        ..
+                    } | Operation::HashFolderReference { .. }
+                        | Operation::VerifyComparedFile { .. }
+                        | Operation::VerifySavedComparedFile { .. }
+                ) =>
+            {
+                TRANSFER_TIMEOUT
+            }
+            _ => DEFAULT_TIMEOUT,
+        };
+        Duration::from_secs(seconds)
+    }
+}
+
 enum TransferFile {
     Upload {
         name: String,
@@ -2987,47 +3014,39 @@ impl FileDrawer {
         let pending = Pending::new(id, step, reply, transfer, search_progress, context)?;
         let step = &pending.step;
         let transfer = pending.transfer.as_ref();
-        let move_picker = matches!(step, Step::MoveDestination(..));
+        let cancel = match step {
+            Step::Log(_) => self
+                .preview
+                .as_ref()
+                .map(preview::EntryPreview::log_capture_cancel),
+            Step::Preview(_) | Step::CompareReference(..) | Step::OpenLinkTarget(_) => {
+                self.preview.as_ref().map(|p| p.cancel.clone())
+            }
+            Step::RenamePreflight(batch) => batch.preflight_cancel(),
+            Step::Search(..) => self.search.as_ref().and_then(|p| p.cancel.clone()),
+            Step::FolderReport(_) | Step::RevealCompared(..) => self
+                .folder_report
+                .as_ref()
+                .map(|panel| panel.cancel.clone()),
+            Step::VerifyCompared(_) | Step::ReadComparedText(_) => {
+                self.comparison_verification_cancel()
+            }
+            Step::MoveDestination(..) => self
+                .dialog
+                .as_ref()
+                .and_then(|d| d.destination_picker.as_ref())
+                .map(|p| p.cancel.clone()),
+            _ => transfer.map(|active| active.cancel.clone()),
+        };
+        let deadline = tokio::time::Instant::now() + step.timeout(&operation, cancel.as_ref());
         session
             .input
             .send(Command::Sftp(Job {
                 expected_generation: request_generation(&operation, self.generation),
                 operation,
                 progress: tx_progress,
-                cancel: if matches!(
-                    step,
-                    Step::Preview(_)
-                        | Step::Log(_)
-                        | Step::CompareReference(..)
-                        | Step::OpenLinkTarget(_)
-                ) {
-                    self.preview.as_ref().map(|p| p.cancel.clone())
-                } else if let Step::RenamePreflight(batch) = step {
-                    batch.preflight_cancel()
-                } else if matches!(step, Step::Search(..)) {
-                    self.search.as_ref().and_then(|p| p.cancel.clone())
-                } else if matches!(step, Step::FolderReport(_) | Step::RevealCompared(..)) {
-                    self.folder_report
-                        .as_ref()
-                        .map(|panel| panel.cancel.clone())
-                } else if matches!(step, Step::VerifyCompared(_) | Step::ReadComparedText(_)) {
-                    self.comparison_verification_cancel()
-                } else if move_picker {
-                    self.dialog
-                        .as_ref()
-                        .and_then(|d| d.destination_picker.as_ref())
-                        .map(|p| p.cancel.clone())
-                } else {
-                    transfer.map(|active| active.cancel.clone())
-                },
-                deadline: tokio::time::Instant::now()
-                    + Duration::from_secs(if move_picker {
-                        30
-                    } else if transfer.is_some() {
-                        TRANSFER_TIMEOUT
-                    } else {
-                        DEFAULT_TIMEOUT
-                    }),
+                cancel,
+                deadline,
                 reply: tx,
             }))
             .map_err(|_| anyhow!("SSH session has closed"))?;
@@ -5601,6 +5620,82 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_cancellable_bulk_reads_use_the_transfer_timeout() {
+        let cancel = TransferCancel::default();
+        let path = "/var/log/server.log".to_owned();
+        let (_, full_log) = log_document::Document::open(path.clone());
+        let whole_file = Operation::Sha256 {
+            path: path.clone(),
+            max_bytes: None,
+        };
+        let reference = Arc::new(FolderInventory {
+            root: "/baseline".into(),
+            origin: Default::default(),
+            entries: Default::default(),
+            saved_source: None,
+            sha256: Default::default(),
+            inventory_scope: None,
+        });
+        for (step, operation) in [
+            (Step::Log(1), full_log),
+            (Step::Preview(2), whole_file),
+            (
+                Step::FolderReport(3),
+                Operation::HashFolderReference {
+                    reference,
+                    sha256_paths: vec!["server.log".into()],
+                },
+            ),
+            (
+                Step::VerifyCompared(4),
+                Operation::VerifyComparedFile {
+                    reference_root: "/baseline".into(),
+                    reference_origin: Default::default(),
+                    current_root: "/var/log".into(),
+                    relative: "server.log".into(),
+                },
+            ),
+        ] {
+            assert_eq!(
+                step.timeout(&operation, Some(&cancel)),
+                Duration::from_secs(TRANSFER_TIMEOUT)
+            );
+            assert_eq!(
+                step.timeout(&operation, None),
+                Duration::from_secs(DEFAULT_TIMEOUT)
+            );
+        }
+        for (step, operation) in [
+            (
+                Step::Log(1),
+                Operation::CaptureLog {
+                    path: path.clone(),
+                    output: None,
+                    previous: None,
+                },
+            ),
+            (
+                Step::Preview(2),
+                Operation::Sha256 {
+                    path: path.clone(),
+                    max_bytes: Some(4096),
+                },
+            ),
+            (Step::Preview(3), Operation::PreviewTail { path }),
+        ] {
+            assert_eq!(
+                step.timeout(&operation, Some(&cancel)),
+                Duration::from_secs(DEFAULT_TIMEOUT)
+            );
+        }
+        assert_eq!(
+            Step::MoveDestination(4, 2).timeout(&Operation::Realpath { path: "/".into() }, None),
+            Duration::from_secs(30)
+        );
+    }
 
     #[test]
     fn listing_sizes_round_to_short_binary_units_without_losing_zero() {
@@ -5618,8 +5713,6 @@ mod tests {
             assert_eq!(listing_size_label(size), label);
         }
     }
-    use serde_json::json;
-
     fn listing() -> Vec<Entry> {
         (0..78)
             .map(|index| Entry {

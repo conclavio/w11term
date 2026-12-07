@@ -1286,7 +1286,15 @@ pub(crate) async fn run(
         // cancellation handle stops it, without resetting other CLI handles.
         let result = match tokio::time::timeout_at(deadline, async {
             if engine.is_none() {
-                engine = Some(Engine::connect(&session).await?);
+                // Bound SFTP setup independently of the bulk read deadline.
+                engine = Some(
+                    tokio::time::timeout(
+                        Duration::from_secs(DEFAULT_TIMEOUT),
+                        Engine::connect(&session),
+                    )
+                    .await
+                    .context("SFTP setup timed out")??,
+                );
             }
             engine
                 .as_mut()

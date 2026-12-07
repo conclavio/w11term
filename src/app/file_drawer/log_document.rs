@@ -77,6 +77,7 @@ pub(super) struct Document {
     path: String,
     snapshot: Option<Snapshot>,
     output: Option<LogOutput>,
+    follow_capture_cancel: Option<TransferCancel>,
     page: Option<Arc<Page>>,
     line_input: String,
     time_input: String,
@@ -100,6 +101,14 @@ pub(super) struct Document {
     rotation: Option<&'static str>,
 }
 
+impl Drop for Document {
+    fn drop(&mut self) {
+        if let Some(cancel) = &self.follow_capture_cancel {
+            cancel.cancel();
+        }
+    }
+}
+
 impl Document {
     pub(super) fn open(path: String) -> (Self, Operation) {
         let output = LogOutput::default();
@@ -112,6 +121,7 @@ impl Document {
             Self {
                 path,
                 output: Some(output),
+                follow_capture_cancel: None,
                 snapshot: None,
                 page: None,
                 line_input: String::new(),
@@ -145,6 +155,7 @@ impl Document {
         }
         let snapshot = self.snapshot.as_ref().filter(|_| !self.working)?;
         self.output = self.following.then(LogOutput::default);
+        self.follow_capture_cancel = self.following.then(TransferCancel::default);
         Some(Operation::CaptureLog {
             path: self.path.clone(),
             previous: Some(snapshot.version.clone()),
@@ -152,8 +163,19 @@ impl Document {
         })
     }
 
+    pub(super) fn follow_capture_cancel(&self) -> Option<&TransferCancel> {
+        self.follow_capture_cancel.as_ref()
+    }
+
     pub(super) fn finish_capture(&mut self, reply: Result<Value, String>, request: Request<'_>) {
         let output = self.output.take();
+        if self
+            .follow_capture_cancel
+            .take()
+            .is_some_and(|cancel| cancel.is_cancelled())
+        {
+            return;
+        }
         let response = reply.and_then(|value| {
             report(serde_json::from_value::<LogReport>(value).map_err(Into::into))
         });
@@ -380,9 +402,9 @@ impl Document {
                     && self.timer.is_some()
                     && (!enabled || !self.working) =>
             {
-                self.following = enabled;
-                self.jump_pending = enabled;
                 if enabled {
+                    self.following = true;
+                    self.jump_pending = true;
                     self.clear_match_list();
                     request
                         .context
@@ -394,7 +416,7 @@ impl Document {
                             Action::Poll,
                         )));
                 } else {
-                    self.scroll_pending = false;
+                    self.pause_follow();
                 }
             }
             Action::SetFollow(_) => return,
@@ -557,6 +579,9 @@ impl Document {
         self.following = false;
         self.jump_pending = false;
         self.scroll_pending = false;
+        if let Some(cancel) = &self.follow_capture_cancel {
+            cancel.cancel();
+        }
     }
 
     fn read(&mut self, operation: Read, index: Arc<Mutex<Index>>, request: Request<'_>) {
@@ -1320,4 +1345,88 @@ fn read_latest(index: &Mutex<Index>, cancel: &TransferCancel) -> Result<Arc<Page
 
 fn rejected_read() -> Action {
     Action::Read(Err("Log reader unavailable. Try again.".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn pausing_and_closing_follow_cancel_the_pending_capture() -> Result<()> {
+        let path = "/srv/server.log";
+        let (mut document, initial) = Document::open(path.into());
+        assert!(matches!(
+            initial,
+            Operation::CaptureLog {
+                previous: None,
+                output: Some(_),
+                ..
+            }
+        ));
+        assert!(document.follow_capture_cancel().is_none());
+
+        let preview_cancel = TransferCancel::default();
+        let bytes = b"ready\n";
+        let mut file = tempfile::tempfile()?;
+        file.write_all(bytes)?;
+        let index = Index::build(Arc::new(file), &preview_cancel)?;
+        let digest: [u8; 32] = Sha256::digest(bytes).into();
+        document.snapshot = Some(Snapshot {
+            stats: index.stats(),
+            index: Arc::new(Mutex::new(index)),
+            version: serde_json::from_value(json!({
+                "bytes": bytes.len(),
+                "head": digest,
+                "tail": digest,
+            }))?,
+        });
+        document.working = false;
+        document.following = true;
+
+        assert!(matches!(
+            document.poll(),
+            Some(Operation::CaptureLog {
+                path: target,
+                previous: Some(version),
+                output: Some(_),
+            }) if target == path && version.bytes == bytes.len() as u64
+        ));
+        let capture = document.follow_capture_cancel().unwrap().clone();
+        assert!(!capture.is_cancelled());
+
+        document.pause_follow();
+        assert!(capture.is_cancelled());
+        let snapshot = document.snapshot.as_ref().unwrap();
+        let read = Read::Page(0)
+            .run(&snapshot.index, document.timestamps, &preview_cancel)?
+            .unwrap();
+        assert_eq!(read.page.lines, ["ready"]);
+
+        assert!(matches!(
+            document.poll(),
+            Some(Operation::CaptureLog {
+                previous: Some(_),
+                output: None,
+                ..
+            })
+        ));
+        assert!(document.follow_capture_cancel().is_none());
+
+        document.following = true;
+        assert!(matches!(
+            document.poll(),
+            Some(Operation::CaptureLog {
+                output: Some(_),
+                ..
+            })
+        ));
+        let resumed = document.follow_capture_cancel().unwrap().clone();
+        assert!(!resumed.is_cancelled());
+        drop(document);
+        assert!(resumed.is_cancelled());
+        assert!(!preview_cancel.is_cancelled());
+        Ok(())
+    }
 }
