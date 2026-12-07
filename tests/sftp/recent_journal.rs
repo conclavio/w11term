@@ -172,8 +172,7 @@ async fn recent_journal_omits_an_unfinished_tail_and_preserves_remote_failure() 
         let (_keep_reading, cancel) = oneshot::channel();
         let error = failing
             .journal_snapshot_blocking(Journal::System(&filter()), cancel)
-            .err()
-            .expect("a failed journal command must not return partial stdout");
+            .expect_err("a failed journal command must not return partial stdout");
         (snapshot, error)
     })
     .await
