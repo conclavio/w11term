@@ -44,25 +44,12 @@ impl History {
     pub fn fields(&self, pending: bool, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
         let loading = self.requested || pending;
         let visit = self.visit.clone();
-        let mut fields = vec![KeyedView::new(
-            "events-window",
-            ComboBox::new()
-                .automation_name("Container event window")
-                .horizontal_alignment(HorizontalAlignment::Stretch)
-                .is_enabled(!loading)
-                .items_source(ContainerEventsWindow::OPTIONS.map(ContainerEventsWindow::label))
-                .selected_index(
-                    ContainerEventsWindow::OPTIONS
-                        .iter()
-                        .position(|&window| window == self.window),
-                )
-                .on_selection_changed(ctx.callback(move |index: Option<usize>| {
-                    index
-                        .and_then(|index| ContainerEventsWindow::OPTIONS.get(index).copied())
-                        .map_or(Message::ControlIdle, |window| {
-                            message(Action::ContainerEventsWindow(visit.clone(), window))
-                        })
-                })),
+        let mut fields = vec![window_field(
+            "Container event window",
+            self.window,
+            loading,
+            move |window| Action::ContainerEventsWindow(visit.clone(), window),
+            ctx,
         )];
         if loading {
             fields.push(KeyedView::new(
@@ -105,7 +92,34 @@ impl History {
     }
 }
 
-fn event_line(event: &ContainerEvent) -> String {
+pub(super) fn window_field(
+    label: &str,
+    selected: ContainerEventsWindow,
+    loading: bool,
+    action: impl Fn(ContainerEventsWindow) -> Action + 'static,
+    ctx: &ViewContext<TerminalApp>,
+) -> KeyedView {
+    KeyedView::new(
+        "events-window",
+        ComboBox::new()
+            .automation_name(label)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .is_enabled(!loading)
+            .items_source(ContainerEventsWindow::OPTIONS.map(ContainerEventsWindow::label))
+            .selected_index(
+                ContainerEventsWindow::OPTIONS
+                    .iter()
+                    .position(|&window| window == selected),
+            )
+            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                index
+                    .and_then(|index| ContainerEventsWindow::OPTIONS.get(index).copied())
+                    .map_or(Message::ControlIdle, |window| message(action(window)))
+            })),
+    )
+}
+
+pub(super) fn event_line(event: &ContainerEvent) -> String {
     let time = event.time.map_or_else(
         || "Time unavailable".into(),
         |time| {

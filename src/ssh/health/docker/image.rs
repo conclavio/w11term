@@ -3,15 +3,20 @@ use crate::ssh::NETWORK;
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    time::Duration,
+};
 use tokio::sync::oneshot;
 
 const FORMAT: &str = include_str!("image.gotmpl");
+const IMAGE_LIST_FORMAT: &str = include_str!("image_list.gotmpl");
 const IDENTITY_FORMAT: &str = r#"{"id":{{json .Id}},"image":{{json (index . "Image")}}}"#;
 const DETAIL_BYTES: usize = 128 * 1024;
 const LIST_BYTES: usize = 768 * 1024;
 const IDENTITY_BYTES: usize = 32 * 1024;
 const MAX_CANDIDATES: usize = 256;
+const MAX_IMAGE_RECORDS: usize = 4_096;
 const BATCH_SIZE: usize = 64;
 const CONSUMER_DEADLINE: Duration = Duration::from_secs(14);
 
@@ -31,6 +36,27 @@ impl DockerImageId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+#[derive(Debug)]
+pub struct DockerImageRow {
+    pub id: DockerImageId,
+    pub tags: BTreeSet<String>,
+    pub digests: BTreeSet<String>,
+}
+
+impl DockerImageRow {
+    pub fn references(&self) -> impl Iterator<Item = &str> {
+        self.tags.iter().chain(&self.digests).map(String::as_str)
+    }
+}
+
+#[derive(Deserialize)]
+struct ImageRecord {
+    id: String,
+    repository: String,
+    tag: String,
+    digest: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -64,6 +90,25 @@ pub struct DockerImageConsumers {
 }
 
 impl Target {
+    pub fn docker_images_blocking(
+        self,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<Vec<DockerImageRow>> {
+        let template: String = IMAGE_LIST_FORMAT.lines().map(str::trim).collect();
+        let command = format!(
+            "LC_ALL=C docker image ls --no-trunc --digests --format {}",
+            triage::quote(&template),
+        );
+        let bytes = self.read_blocking(
+            "SSH Docker image list",
+            command,
+            DEADLINE,
+            LIST_BYTES,
+            cancel,
+        )?;
+        parse_image_list(&bytes)
+    }
+
     pub fn docker_image_blocking(
         self,
         id: DockerImageId,
@@ -129,6 +174,55 @@ impl Target {
             candidates: total,
         })
     }
+}
+
+fn parse_image_list(bytes: &[u8]) -> Result<Vec<DockerImageRow>> {
+    let text = std::str::from_utf8(bytes).context("Invalid UTF-8 in Docker image list")?;
+    let mut images = HashMap::new();
+    let present = |value: &str| !value.is_empty() && value != "<none>";
+    for (index, line) in text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .enumerate()
+    {
+        ensure!(
+            index < MAX_IMAGE_RECORDS,
+            "Docker image list exceeds {MAX_IMAGE_RECORDS} rows"
+        );
+        let record: ImageRecord =
+            serde_json::from_str(line).context("Invalid Docker image list row")?;
+        let id =
+            DockerImageId::parse(&record.id).context("Docker did not report a full image ID")?;
+        let row = images.entry(id.clone()).or_insert_with(|| DockerImageRow {
+            id,
+            tags: BTreeSet::new(),
+            digests: BTreeSet::new(),
+        });
+        let named = present(&record.repository);
+        if named && present(&record.tag) {
+            row.tags
+                .insert(format!("{}:{}", record.repository, record.tag));
+        }
+        if present(&record.digest) {
+            row.digests.insert(if named {
+                format!("{}@{}", record.repository, record.digest)
+            } else {
+                record.digest
+            });
+        }
+    }
+    let mut rows = images.into_values().collect::<Vec<_>>();
+    rows.sort_unstable_by(|left, right| {
+        let left_ref = left.references().next();
+        let right_ref = right.references().next();
+        left.tags
+            .is_empty()
+            .cmp(&right.tags.is_empty())
+            .then_with(|| left_ref.is_none().cmp(&right_ref.is_none()))
+            .then_with(|| left_ref.cmp(&right_ref))
+            .then_with(|| left.id.as_str().cmp(right.id.as_str()))
+    });
+    Ok(rows)
 }
 
 fn image_command(image: &DockerImageId) -> String {
@@ -243,6 +337,46 @@ mod tests {
         assert!(parse_identities(&id, &batch, format!("{exact}\n{exact}\n").as_bytes()).is_err());
         let error = parse_image(&id, &serde_json::to_vec(&json!({"id": descendant}))?).unwrap_err();
         assert!(error.to_string().contains("selected image ID"));
+        Ok(())
+    }
+    #[test]
+    fn image_catalog_groups_tags_and_digests_by_full_id() -> Result<()> {
+        let id = format!("sha256:{}", "a".repeat(64));
+        let digest_only = format!("sha256:{}", "b".repeat(64));
+        let bare = format!("sha256:{}", "c".repeat(64));
+        let digest = format!("sha256:{}", "d".repeat(64));
+        let row = |id, repository, tag, digest| serde_json::json!({ "id": id, "repository": repository, "tag": tag, "digest": digest });
+        let first = row(id.as_str(), "registry:5000/tool", "latest", digest.as_str());
+        let alias = row(id.as_str(), "registry:5000/tool", "stable", digest.as_str());
+        let rows = [
+            first.clone(),
+            alias,
+            first,
+            row(&digest_only, "registry:5000/other", "<none>", &digest),
+            row(&bare, "<none>", "<none>", "<none>"),
+        ];
+        let bytes = rows
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let images = parse_image_list(bytes.as_bytes())?;
+        assert_eq!(images.len(), 3);
+        assert_eq!(images[0].id.as_str(), id);
+        assert_eq!(
+            images[0].references().collect::<Vec<_>>(),
+            [
+                "registry:5000/tool:latest",
+                "registry:5000/tool:stable",
+                &format!("registry:5000/tool@{digest}"),
+            ]
+        );
+        assert!(images[1].tags.is_empty());
+        assert_eq!(images[1].digests.len(), 1);
+        assert_eq!(images[2].id.as_str(), bare);
+        assert!(images[2].references().next().is_none());
+        let invalid = row("sha256:abc", "any", "latest", "<none>");
+        assert!(parse_image_list(invalid.to_string().as_bytes()).is_err());
         Ok(())
     }
 }

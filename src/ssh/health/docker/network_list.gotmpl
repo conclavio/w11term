@@ -1,0 +1,8 @@
+{
+  "id":{{json .ID}},
+  "name":{{json .Name}},
+  "driver":{{json .Driver}},
+  "scope":{{json .Scope}},
+  "compose_project":{{json (.Label "com.docker.compose.project")}},
+  "compose_network":{{json (.Label "com.docker.compose.network")}}
+}

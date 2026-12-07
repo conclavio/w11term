@@ -1,4 +1,7 @@
-use super::{ContainerId, DEADLINE, Target, triage};
+use super::{
+    ContainerId, DEADLINE, DockerImageId, DockerNetworkId, DockerVolumeName, LogFollow, Target,
+    triage, valid_compose_project,
+};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -45,15 +48,152 @@ pub struct ContainerEvent {
     pub signal: Option<String>,
 }
 
+#[derive(Debug)]
+pub struct DockerEvent {
+    pub id: String,
+    pub kind: String,
+    pub name: Option<String>,
+    pub scope: Option<String>,
+    pub compose_project: Option<String>,
+    pub compose_service: Option<String>,
+    pub event: ContainerEvent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComposeActivityScope {
+    project: String,
+    service: Option<String>,
+}
+
+impl ComposeActivityScope {
+    pub fn new(project: &str, service: Option<&str>) -> Option<Self> {
+        valid_compose_project(project).then(|| Self {
+            project: project.into(),
+            service: service.map(str::to_owned),
+        })
+    }
+
+    pub fn project(&self) -> &str {
+        &self.project
+    }
+
+    pub fn service(&self) -> Option<&str> {
+        self.service.as_deref()
+    }
+
+    fn includes(&self, record: &Record) -> bool {
+        record.kind == "container"
+            && record.compose_project.as_deref() == Some(self.project())
+            && self
+                .service()
+                .is_none_or(|service| record.compose_service.as_deref() == Some(service))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DockerEventResource {
+    Container(ContainerId),
+    Network(DockerNetworkId),
+    Image(DockerImageId),
+    CurrentVolume(DockerVolumeName),
+}
+
+impl DockerEvent {
+    pub fn from_activity_line(line: &str) -> Result<Self> {
+        Ok(Record::from_line(line)?.into())
+    }
+
+    pub fn from_scoped_activity_line(
+        line: &str,
+        scope: Option<&ComposeActivityScope>,
+    ) -> Result<Option<Self>> {
+        let record = Record::from_line(line)?;
+        Ok(scope
+            .is_none_or(|scope| scope.includes(&record))
+            .then(|| record.into()))
+    }
+
+    pub fn container_id(&self) -> Option<ContainerId> {
+        if self.kind == "container" && self.event.action != "destroy" {
+            ContainerId::parse(self.id.clone()).ok()
+        } else {
+            None
+        }
+    }
+
+    pub fn resource(&self) -> Option<DockerEventResource> {
+        use DockerEventResource::*;
+        match self.kind.as_str() {
+            "container" => self.container_id().map(Container),
+            "network" if !matches!(self.event.action.as_str(), "destroy" | "remove") => {
+                // The event actor carries an opaque network ID. The inspector
+                // requires the daemon to return that exact ID before displaying it.
+                DockerNetworkId::parse(&self.id).map(Network)
+            }
+            "image" if self.event.action != "delete" => DockerImageId::parse(&self.id).map(Image),
+            "volume" => DockerVolumeName::parse(&self.id).map(CurrentVolume),
+            _ => None,
+        }
+    }
+}
+
+impl From<Record> for DockerEvent {
+    fn from(record: Record) -> Self {
+        Self {
+            id: record.id,
+            kind: record.kind,
+            name: record.name.filter(|name| !name.is_empty()),
+            scope: record.scope.filter(|scope| !scope.is_empty()),
+            compose_project: record.compose_project.filter(|project| !project.is_empty()),
+            compose_service: record.compose_service.filter(|service| !service.is_empty()),
+            event: record.event.into(),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Record {
     id: String,
     kind: String,
+    name: Option<String>,
+    scope: Option<String>,
+    compose_project: Option<String>,
+    compose_service: Option<String>,
+    #[serde(flatten)]
+    event: EventRecord,
+}
+
+impl Record {
+    fn from_line(line: &str) -> Result<Self> {
+        serde_json::from_str(line).context("Invalid Docker event")
+    }
+}
+
+#[derive(Deserialize)]
+struct EventRecord {
     action: String,
     time_nano: i64,
     time: i64,
     exit_code: Option<String>,
     signal: Option<String>,
+}
+
+impl From<EventRecord> for ContainerEvent {
+    fn from(record: EventRecord) -> Self {
+        let time = if record.time_nano > 0 {
+            Some(DateTime::from_timestamp_nanos(record.time_nano))
+        } else if record.time > 0 {
+            DateTime::from_timestamp(record.time, 0)
+        } else {
+            None
+        };
+        Self {
+            time,
+            action: record.action,
+            exit_code: record.exit_code.and_then(|code| code.parse().ok()),
+            signal: record.signal.filter(|signal| !signal.is_empty()),
+        }
+    }
 }
 
 impl Target {
@@ -65,55 +205,131 @@ impl Target {
     ) -> Result<Vec<ContainerEvent>> {
         let bytes = self.read_blocking(
             "SSH Docker container events",
-            command(&id, window),
+            command(Filter::Container(&id), window, false),
             DEADLINE,
             MAX_OUTPUT,
             cancel,
         )?;
         parse(&id, &bytes)
     }
+
+    pub fn docker_activity_blocking(
+        self,
+        window: ContainerEventsWindow,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<Vec<DockerEvent>> {
+        self.activity_blocking(window, None, cancel)
+    }
+
+    pub fn activity_blocking(
+        self,
+        window: ContainerEventsWindow,
+        scope: Option<&ComposeActivityScope>,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<Vec<DockerEvent>> {
+        let bytes = self.read_blocking(
+            "SSH Docker activity",
+            command(scope.map_or(Filter::Daemon, Filter::Compose), window, false),
+            DEADLINE,
+            MAX_OUTPUT,
+            cancel,
+        )?;
+        parse_activity(&bytes, scope)
+    }
+
+    pub fn follow_docker_activity(self, window: ContainerEventsWindow) -> LogFollow {
+        self.follow_activity(window, None)
+    }
+
+    pub fn follow_activity(
+        self,
+        window: ContainerEventsWindow,
+        scope: Option<&ComposeActivityScope>,
+    ) -> LogFollow {
+        self.follow_json_lines(
+            "SSH Docker activity",
+            command(scope.map_or(Filter::Daemon, Filter::Compose), window, true),
+        )
+    }
 }
 
-fn command(id: &ContainerId, window: ContainerEventsWindow) -> String {
+enum Filter<'a> {
+    Daemon,
+    Container(&'a ContainerId),
+    Compose(&'a ComposeActivityScope),
+}
+
+fn command(filter: Filter<'_>, window: ContainerEventsWindow, follow: bool) -> String {
     let format: String = FORMAT.lines().map(str::trim).collect();
+    let filters = match filter {
+        Filter::Daemon => String::new(),
+        Filter::Container(id) => {
+            format!(" --filter=type=container --filter=container={}", id.full())
+        }
+        Filter::Compose(scope) => {
+            let project = triage::quote(&format!(
+                "label=com.docker.compose.project={}",
+                scope.project()
+            ));
+            let mut filters = format!(" --filter=type=container --filter {project}");
+            if let Some(service) = scope.service() {
+                let service = triage::quote(&format!("label=com.docker.compose.service={service}"));
+                filters.push_str(&format!(" --filter {service}"));
+            }
+            filters
+        }
+    };
     // Docker rounds relative bounds to seconds. End at the next second boundary
     // so an event recorded in the current second can appear in this snapshot.
+    let (prefix, until) = if follow {
+        ("exec env ", "")
+    } else {
+        ("", " --until=-1s")
+    };
     format!(
-        "LC_ALL=C docker events --since={} --until=-1s --filter=type=container --filter=container={} --format {}",
+        "{prefix}LC_ALL=C docker events --since={}{until}{filters} --format {}",
         window.duration(),
-        id.full(),
         triage::quote(&format)
     )
 }
 
 fn parse(id: &ContainerId, bytes: &[u8]) -> Result<Vec<ContainerEvent>> {
-    let output = std::str::from_utf8(bytes).context("Docker container events are not UTF-8")?;
-    let mut events = VecDeque::new();
-    for line in output.lines().filter(|line| !line.trim().is_empty()) {
-        let record: Record =
-            serde_json::from_str(line).context("Invalid Docker container event")?;
+    Ok(parse_records(bytes, |record| {
         ensure!(
             record.id == id.full() && record.kind == "container",
             "Docker returned an event for a different container"
         );
-        let time = if record.time_nano > 0 {
-            Some(DateTime::from_timestamp_nanos(record.time_nano))
-        } else if record.time > 0 {
-            DateTime::from_timestamp(record.time, 0)
-        } else {
-            None
-        };
+        Ok(true)
+    })?
+    .map(|record| record.event.into())
+    .collect())
+}
+
+fn parse_activity(bytes: &[u8], scope: Option<&ComposeActivityScope>) -> Result<Vec<DockerEvent>> {
+    Ok(parse_records(bytes, |record| {
+        Ok(scope.is_none_or(|scope| scope.includes(record)))
+    })?
+    .map(DockerEvent::from)
+    .collect())
+}
+
+fn parse_records(
+    bytes: &[u8],
+    check: impl Fn(&Record) -> Result<bool>,
+) -> Result<impl Iterator<Item = Record>> {
+    let output = std::str::from_utf8(bytes).context("Docker events are not UTF-8")?;
+    let mut events = VecDeque::new();
+    for line in output.lines().filter(|line| !line.trim().is_empty()) {
+        let record = Record::from_line(line)?;
+        if !check(&record)? {
+            continue;
+        }
         if events.len() == MAX_EVENTS {
             events.pop_front();
         }
-        events.push_back(ContainerEvent {
-            time,
-            action: record.action,
-            exit_code: record.exit_code.and_then(|code| code.parse().ok()),
-            signal: record.signal.filter(|signal| !signal.is_empty()),
-        });
+        events.push_back(record);
     }
-    Ok(events.into_iter().rev().collect())
+    Ok(events.into_iter().rev())
 }
 
 #[cfg(test)]
@@ -128,7 +344,7 @@ mod tests {
             .into_iter()
             .zip(["15m", "1h", "24h"])
         {
-            let command = command(&id, window);
+            let command = command(Filter::Container(&id), window, false);
             assert!(command.starts_with(&format!(
                 "LC_ALL=C docker events --since={duration} --until=-1s --filter=type=container --filter=container={} --format ",
                 id.full(),
@@ -136,6 +352,128 @@ mod tests {
             assert!(command.contains(r#"index .Actor.Attributes "exitCode""#));
             assert!(!command.contains("{{json .Actor}}"));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn daemon_activity_preserves_object_scope_and_links_resources_by_identity() -> Result<()> {
+        let command = command(Filter::Daemon, ContainerEventsWindow::Hour, false);
+        assert!(command.starts_with("LC_ALL=C docker events --since=1h --until=-1s --format "));
+        assert!(!command.contains("--filter"));
+        assert!(!command.contains("{{json .Actor.Attributes}}"));
+        let live = super::command(Filter::Daemon, ContainerEventsWindow::Day, true);
+        assert!(live.starts_with("exec env LC_ALL=C docker events --since=24h --format "));
+        assert!(!live.contains("--until") && !live.contains("--filter"));
+        let id = "a".repeat(64);
+        let record = |kind, actor: &str, name: Option<&str>, action| {
+            json!({"id": actor, "name": name, "kind": kind, "action": action,
+                   "scope":"local", "time_nano":0, "time": 1782864300})
+        };
+        let stopped = record("container", &id, Some("work"), "die");
+        let destroyed = record("container", &id, Some("work"), "destroy");
+        let network = record("network", &id, Some("internal-net"), "connect");
+        let volume = record("volume", "data", None, "unmount");
+        let short = record("container", &id[..12], None, "start");
+        let events = parse_activity(
+            format!("{stopped}\n{destroyed}\n{network}\n{volume}\n{short}").as_bytes(),
+            None,
+        )?;
+        assert!(
+            events[..4]
+                .iter()
+                .all(|event| event.container_id().is_none())
+        );
+        assert_eq!(events[1].id, "data");
+        assert_eq!(events[2].name.as_deref(), Some("internal-net"));
+        assert_eq!(events[2].scope.as_deref(), Some("local"));
+        assert_eq!(events[4].container_id().unwrap().full(), id);
+        assert!(
+            matches!(events[1].resource(), Some(DockerEventResource::CurrentVolume(name)) if name.as_str() == "data")
+        );
+        assert!(
+            matches!(events[2].resource(), Some(DockerEventResource::Network(network)) if network.full() == id)
+        );
+        assert!(events[3].resource().is_none());
+        let image_id = format!("sha256:{id}");
+        let image = record("image", &image_id, Some("repo:tag"), "tag");
+        assert!(matches!(
+            DockerEvent::from_activity_line(&image.to_string())?.resource(),
+            Some(DockerEventResource::Image(image)) if image.as_str() == image_id
+        ));
+        for row in [
+            record("image", &image_id, None, "delete"),
+            record("image", "repo:tag", None, "pull"),
+            record("network", &id, None, "remove"),
+            record("network", "--help", None, "connect"),
+            record("volume", "../other", None, "mount"),
+        ] {
+            assert!(
+                DockerEvent::from_activity_line(&row.to_string())?
+                    .resource()
+                    .is_none()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn compose_activity_checks_exact_labels_for_history_and_follow() -> Result<()> {
+        let project = ComposeActivityScope::new("edge-prod", None).unwrap();
+        let worker = ComposeActivityScope::new("edge-prod", Some("worker")).unwrap();
+        assert!(ComposeActivityScope::new("../edge-prod", None).is_none());
+        let record = |id, kind, project, service, action| {
+            json!({
+                "id": id, "kind": kind, "compose_project": project, "compose_service": service,
+                "action": action, "time": 1782864300, "time_nano": 0,
+            })
+            .to_string()
+        };
+        let rows = [
+            record("a", "container", Some("edge-prod"), "gateway", "start"),
+            record("b", "container", Some("edge-prod"), "worker", "destroy"),
+            record(
+                "c",
+                "container",
+                Some("edge-prod-staging"),
+                "worker",
+                "start",
+            ),
+            record("d", "volume", Some("edge-prod"), "worker", "mount"),
+            record("e", "container", None, "worker", "start"),
+        ];
+        let input = rows.join("\n");
+        let ids = |scope| -> Result<Vec<String>> {
+            Ok(parse_activity(input.as_bytes(), Some(scope))?
+                .into_iter()
+                .map(|event| event.id)
+                .collect())
+        };
+        assert_eq!(ids(&project)?, ["b", "a"]);
+        assert_eq!(ids(&worker)?, ["b"]);
+        for (index, row) in rows.iter().enumerate() {
+            assert_eq!(
+                DockerEvent::from_scoped_activity_line(row, Some(&worker))?.is_some(),
+                index == 1
+            );
+        }
+        let snapshot = command(
+            Filter::Compose(&project),
+            ContainerEventsWindow::Hour,
+            false,
+        );
+        assert!(snapshot.starts_with(
+            "LC_ALL=C docker events --since=1h --until=-1s --filter=type=container --filter 'label=com.docker.compose.project=edge-prod' --format "
+        ));
+        let live = command(Filter::Compose(&worker), ContainerEventsWindow::Day, true);
+        assert!(live.starts_with(
+            "exec env LC_ALL=C docker events --since=24h --filter=type=container --filter 'label=com.docker.compose.project=edge-prod' --filter 'label=com.docker.compose.service=worker' --format "
+        ));
+        let quoted = ComposeActivityScope::new("edge-prod", Some("worker's service")).unwrap();
+        assert!(
+            command(Filter::Compose(&quoted), ContainerEventsWindow::Hour, false).contains(
+                &triage::quote("label=com.docker.compose.service=worker's service")
+            )
+        );
         Ok(())
     }
 
