@@ -1757,7 +1757,7 @@ async fn run_channel(
                     "The profile's dotfiles approval does not match the verified SSH account"
                 );
                 let _guard = shell.link.lock_dotfiles_sync().await;
-                crate::sftp::sync_login_dotfiles(&shell.link.handle(), &settings).await
+                crate::sftp::sync_login_dotfiles(shell.link.session_opener(), &settings).await
             });
             let Some(result) = wait_login_sync(sync, input, size, options).await else {
                 return Ok(());
@@ -1799,7 +1799,7 @@ async fn run_channel(
             );
             // Serialize startup-file edits with dotfiles sync on this connection.
             let _guard = shell.link.lock_dotfiles_sync().await;
-            crate::sftp::sync_login_tools(&shell.link.handle(), &settings).await
+            crate::sftp::sync_login_tools(shell.link.session_opener(), &settings).await
         });
         let Some(result) = wait_login_sync(sync, input, size, options).await else {
             return Ok(());
@@ -1859,7 +1859,7 @@ async fn run_channel(
         })
         .cloned();
     children.spawn(crate::sftp::run(
-        shell.link.handle(),
+        shell.link.session_opener().clone(),
         generation,
         approved_tool_path,
         sftp_rx,
@@ -2127,7 +2127,7 @@ async fn run_herdr_channel(
     let (cleanup_tx, cleanup_rx) = mpsc::unbounded_channel();
     let mut jobs = tokio::task::JoinSet::new();
     jobs.spawn(crate::sftp::run(
-        link.handle(),
+        link.session_opener().clone(),
         generation,
         None,
         sftp_rx,

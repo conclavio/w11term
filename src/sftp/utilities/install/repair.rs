@@ -69,7 +69,7 @@ impl Engine {
 
     pub(in crate::sftp::utilities) async fn review_tool_repairs(
         &self,
-        session: &Ssh,
+        opener: &SessionOpener,
         store: &str,
         release: &Release,
         id: &str,
@@ -82,7 +82,7 @@ impl Engine {
             .utility_release_manifest(store, &release.name, Some(release.architecture), id)
             .await?;
         match self
-            .verify_release_over_ssh(session, &directory, &retained)
+            .verify_release_over_ssh(opener, &directory, &retained)
             .await
         {
             Ok(true) => return Ok(Vec::new()),

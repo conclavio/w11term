@@ -26,17 +26,55 @@ pub(crate) static NETWORK: LazyLock<runtime::Runtime> = LazyLock::new(|| {
         .expect("creating SSH network runtime")
 });
 
+const MAX_PENDING_SESSION_OPENS: usize = 8;
+
+#[derive(Clone)]
+pub(crate) struct SessionOpener {
+    handle: Arc<client::Handle<Handler>>,
+    runtime: runtime::Handle,
+    pending: Arc<Semaphore>,
+}
+
+impl SessionOpener {
+    pub(crate) async fn open(&self) -> Result<ShellChannel> {
+        let permit = self
+            .pending
+            .clone()
+            .acquire_owned()
+            .await
+            .context("SSH transport is closing")?;
+        let handle = self.handle.clone();
+        let (send, receive) = oneshot::channel();
+        self.runtime.spawn(async move {
+            let _permit = permit;
+            if send.is_closed() {
+                return;
+            }
+            // Keep waiting after dispatch so a late confirmation produces an
+            // owning guard. Dropping an undelivered guard sends SSH CLOSE.
+            let result = handle
+                .channel_open_session()
+                .await
+                .map(|channel| ShellChannel {
+                    channel: Some(channel),
+                    game_connection: None,
+                });
+            let _ = send.send(result);
+        });
+        Ok(receive.await.context("SSH channel opener stopped")??)
+    }
+}
+
 struct Link {
     // A forwarded connection owns its authenticated upstream transport.
     upstream: Option<ConnectionShare>,
-    handle: Arc<client::Handle<Handler>>,
+    session_opener: SessionOpener,
     verified: VerifiedHandshake,
     authentication: VerifiedSshAuthentication,
     verified_route: OnceLock<Arc<VerifiedSshRoute>>,
     transport: watch::Sender<Arc<SshTransport>>,
     options: SshOptions,
     known_hosts: Option<PathBuf>,
-    runtime: runtime::Handle,
     forward_channels: Arc<Semaphore>,
     dotfiles_sync: tokio::sync::Mutex<()>,
     diagnostic: tokio::sync::Mutex<()>,
@@ -47,8 +85,10 @@ struct Link {
 
 impl Drop for Link {
     fn drop(&mut self) {
-        let handle = self.handle.clone();
-        self.runtime.spawn(async move {
+        let opener = &self.session_opener;
+        opener.pending.close();
+        let handle = opener.handle.clone();
+        opener.runtime.spawn(async move {
             let _ = handle
                 .disconnect(russh::Disconnect::ByApplication, "Last pane closed", "en")
                 .await;
@@ -97,7 +137,11 @@ impl ConnectionShare {
     ) -> Self {
         static NEXT_TRANSPORT_ID: AtomicU64 = AtomicU64::new(1);
         Self(Arc::new(Link {
-            handle: Arc::new(handle),
+            session_opener: SessionOpener {
+                handle: Arc::new(handle),
+                runtime: runtime::Handle::current(),
+                pending: Arc::new(Semaphore::new(MAX_PENDING_SESSION_OPENS)),
+            },
             verified,
             authentication,
             verified_route: OnceLock::new(),
@@ -108,7 +152,6 @@ impl ConnectionShare {
             upstream,
             options,
             known_hosts: prompts.and_then(Prompts::known_hosts).map(PathBuf::from),
-            runtime: runtime::Handle::current(),
             forward_channels: Arc::new(Semaphore::new(super::local_forward::MAX_CHANNELS_PER_LINK)),
             dotfiles_sync: tokio::sync::Mutex::new(()),
             diagnostic: tokio::sync::Mutex::new(()),
@@ -119,7 +162,7 @@ impl ConnectionShare {
     }
     pub fn matches(&self, options: &SshOptions, prompts: Option<&Prompts>) -> bool {
         let connected = &self.0.options;
-        !self.0.handle.is_closed()
+        !self.0.session_opener.handle.is_closed()
             && !connected.player.rustmush
             && !options.player.rustmush
             && connected.host == options.host
@@ -134,7 +177,10 @@ impl ConnectionShare {
             && self.0.known_hosts.as_deref() == prompts.and_then(Prompts::known_hosts)
     }
     pub(super) fn handle(&self) -> Arc<client::Handle<Handler>> {
-        self.0.handle.clone()
+        self.session_opener().handle.clone()
+    }
+    pub(crate) fn session_opener(&self) -> &SessionOpener {
+        &self.0.session_opener
     }
     pub(super) fn forward_channels(&self) -> &Arc<Semaphore> {
         &self.0.forward_channels
@@ -222,38 +268,26 @@ impl ConnectionShare {
             initial_algorithms: self.0.verified.initial_algorithms.clone(),
         }
     }
+    pub(super) async fn open_session(&self) -> Result<ShellChannel> {
+        self.session_opener().open().await
+    }
     pub(super) async fn open_shell(&self) -> Result<ShellChannel> {
-        // russh doesn't close a bare Channel on drop. An opener cancelled
-        // during channel confirmation still has to close a later acceptance.
-        let handle = self.0.handle.clone();
-        let (send, receive) = oneshot::channel();
-        self.0.runtime.spawn(async move {
-            let result = handle
-                .channel_open_session()
-                .await
-                .map(|channel| ShellChannel {
-                    channel: Some(channel),
-                    game_connection: None,
-                });
-            let _ = send.send(result);
-        });
-        Ok(tokio::time::timeout(SESSION_SETUP_TIMEOUT, receive)
+        tokio::time::timeout(SESSION_SETUP_TIMEOUT, self.open_session())
             .await
             .context("SSH session channel open timed out")?
-            .context("SSH channel opener stopped")??)
     }
 }
 
-pub(super) struct ShellChannel {
+pub(crate) struct ShellChannel {
     channel: Option<Channel<client::Msg>>,
     game_connection: Option<ConnectionShare>,
 }
 
 impl ShellChannel {
-    pub(super) fn into_stream(mut self) -> russh::ChannelStream<client::Msg> {
+    pub(crate) fn into_stream(mut self) -> russh::ChannelStream<client::Msg> {
         self.channel.take().unwrap().into_stream()
     }
-    pub(super) fn channel(&mut self) -> &mut Channel<client::Msg> {
+    pub(crate) fn channel(&mut self) -> &mut Channel<client::Msg> {
         self.channel.as_mut().unwrap()
     }
     pub(super) fn close_game_session_on_drop(&mut self, link: ConnectionShare) {
@@ -274,7 +308,7 @@ impl Drop for ShellChannel {
             if let Some(link) = self.game_connection.take() {
                 // An explicit pane close revokes its game lease. Hold the
                 // transport until EOF/CLOSE have been queued before DISCONNECT.
-                let runtime = link.0.runtime.clone();
+                let runtime = link.session_opener().runtime.clone();
                 runtime.spawn(async move {
                     let _ = tokio::time::timeout(std::time::Duration::from_secs(1), async {
                         let _ = channel.eof().await;
@@ -357,7 +391,7 @@ impl ShareSlot {
     ) -> Option<(ConnectionShare, watch::Receiver<()>)> {
         let state = self.publication.lock().unwrap();
         let link = state.current.upgrade()?;
-        (state.generation == generation && !link.0.handle.is_closed())
+        (state.generation == generation && !link.session_opener().handle.is_closed())
             .then(|| ((*link).clone(), self.changed.subscribe()))
     }
     pub(crate) fn current(&self) -> Option<ConnectionShare> {
@@ -368,7 +402,7 @@ impl ShareSlot {
         state
             .current
             .upgrade()
-            .filter(|share| !share.0.handle.is_closed())
+            .filter(|share| !share.session_opener().handle.is_closed())
             .map(|share| (state.generation, (*share).clone()))
     }
     pub(crate) fn connection_at(&self, generation: u64) -> Option<ConnectionShare> {
@@ -382,7 +416,7 @@ impl ShareSlot {
         let (link, snapshot, watch) = {
             let state = self.publication.lock().unwrap();
             let link = state.current.upgrade()?;
-            if state.generation != generation || link.0.handle.is_closed() {
+            if state.generation != generation || link.session_opener().handle.is_closed() {
                 return None;
             }
             // Read membership before releasing this pane's publication. A
