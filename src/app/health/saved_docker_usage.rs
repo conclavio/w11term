@@ -155,11 +155,8 @@ impl State {
 
     pub(super) fn has_filter(&self) -> bool {
         match self {
-            Self::Recording(recording::State::Ready(browser)) => browser.has_filter(),
-            Self::Ready { .. }
-            | Self::Recording(recording::State::Comparison(recording::comparison::State::Ready(
-                _,
-            ))) => true,
+            Self::Recording(state) => state.has_filter(),
+            Self::Ready { .. } => true,
             _ => false,
         }
     }
@@ -177,8 +174,8 @@ impl State {
         export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        let (header_action, back) = if let Self::Recording(recording::State::Ready(browser)) = self
-            && let Some(back) = browser.trend_back(ctx)
+        let (header_action, back) = if let Self::Recording(state) = self
+            && let Some(back) = state.trend_back(ctx)
         {
             (None, Some(back))
         } else if let Some(visit) = self.captured_recording_visit() {

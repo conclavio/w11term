@@ -4,6 +4,7 @@ use w11term::ssh::health::saved::docker_usage::{
     RecordingComparisonOptions, RecordingComparisonRow, RecordingMatchKind, format_points,
 };
 mod regression;
+mod trend;
 
 pub(in crate::app::health) const TITLE: &str = "Docker recording comparison";
 const SAVE: &str = "Save Docker recording comparison…";
@@ -26,6 +27,7 @@ pub enum Action {
     Save(Arc<()>, Export),
     Budget(Arc<()>, budget::DraftEdit),
     SaveBudget(Arc<()>),
+    Trend(Arc<()>, trend::Edit),
 }
 
 pub enum Export {
@@ -119,15 +121,23 @@ pub(in crate::app::health) struct Browser {
     match_names: bool,
     page: usize,
     budget: budget::Draft,
+    trend: Option<trend::Trend>,
 }
 
 impl Browser {
-    fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
-        let report = match self.loaded.report(RecordingComparisonOptions {
+    fn options(&self) -> RecordingComparisonOptions<'_> {
+        RecordingComparisonOptions {
             filter: &self.query,
             sort: Sort::OPTIONS[self.metric].0,
             match_replacements_by_name: self.match_names,
-        }) {
+        }
+    }
+
+    fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+        if let Some(trend) = &self.trend {
+            return trend.view(&self.loaded.recordings, &self.visit, ctx);
+        }
+        let report = match self.loaded.report(self.options()) {
             Ok(report) => report,
             Err(error) => return caption(&diagnostics::safe_text(&error.to_string())).into(),
         };
@@ -288,15 +298,7 @@ impl Browser {
 
     fn row(&self, row: &RecordingComparisonRow<'_>, ctx: &ViewContext<TerminalApp>) -> KeyedView {
         let [before, after] = [row.before.as_ref(), row.after.as_ref()];
-        let name = match (before, after) {
-            (Some(before), Some(after)) if before.name != after.name => {
-                format!("{} → {}", before.name, after.name)
-            }
-            _ => before
-                .or(after)
-                .map_or_else(String::new, |row| row.name.to_owned()),
-        };
-        let name = diagnostics::safe_text(&name);
+        let name = pair_name([before.map(|row| row.name), after.map(|row| row.name)]);
         let metric = &row.metrics[self.metric];
         let summary = match metric.observed_change {
             Some(change) => {
@@ -370,14 +372,29 @@ impl Browser {
             before.map_or("", |row| row.id),
             after.map_or("", |row| row.id)
         );
+        let heading = detail(&name, &format!("{matching} · {summary}"));
+        let heading = match before.zip(after) {
+            Some((before, after)) => usage_row_actions(
+                heading,
+                self.trend_button([before.id, after.id], &name, ctx),
+            ),
+            None => heading,
+        };
         KeyedView::new(
             key,
-            StackPanel::new().spacing(4.0).children((
-                detail(&name, &format!("{matching} · {summary}")),
-                side_view(0),
-                side_view(1),
-            )),
+            StackPanel::new()
+                .spacing(4.0)
+                .children((heading, side_view(0), side_view(1))),
         )
+    }
+}
+
+fn pair_name([before, after]: [Option<&str>; 2]) -> String {
+    match (before, after) {
+        (Some(before), Some(after)) if before != after => {
+            diagnostics::safe_text(&format!("{before} → {after}"))
+        }
+        _ => diagnostics::safe_text(before.or(after).unwrap_or_default()),
     }
 }
 
@@ -539,6 +556,7 @@ impl TerminalApp {
                                 match_names: loaded.initial_view.match_replacements_by_name,
                                 page: 0,
                                 budget: budget::Draft::default(),
+                                trend: None,
                                 loaded,
                             }),
                         ))),
@@ -565,6 +583,7 @@ impl TerminalApp {
             | Action::Jump(visit, ..)
             | Action::Save(visit, _)
             | Action::Budget(visit, _)
+            | Action::Trend(visit, _)
             | Action::SaveBudget(visit) => visit,
             Action::Loaded(..) => return,
         };
@@ -572,6 +591,7 @@ impl TerminalApp {
             return;
         }
         match action {
+            Action::Trend(_, action) => browser.edit_trend(action),
             Action::Filter(_, text) => {
                 browser.query = text;
                 browser.page = 0;
@@ -647,6 +667,11 @@ impl TerminalApp {
                 );
             }
             Action::Jump(_, side, offset, id) => {
+                if let Some(trend) = &browser.trend
+                    && trend.selection(side) != Some((offset, id.as_str()))
+                {
+                    return;
+                }
                 let Some(recording) = browser.loaded.recordings.get(side) else {
                     return;
                 };

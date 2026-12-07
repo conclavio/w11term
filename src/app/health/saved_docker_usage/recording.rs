@@ -45,6 +45,25 @@ pub(in crate::app::health) enum State {
 }
 
 impl State {
+    pub(super) fn has_filter(&self) -> bool {
+        match self {
+            Self::Ready(browser) => browser.has_filter(),
+            Self::Comparison(comparison::State::Ready(browser)) => browser.has_filter(),
+            _ => false,
+        }
+    }
+
+    pub(super) fn trend_back(
+        &self,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<(&'static str, Callback<()>)> {
+        match self {
+            Self::Ready(browser) => browser.trend_back(ctx),
+            Self::Comparison(comparison::State::Ready(browser)) => browser.trend_back(ctx),
+            _ => None,
+        }
+    }
+
     pub(super) fn captured(recording: Arc<Recording>) -> Self {
         Self::Ready(Box::new(Browser::new(Arc::new(()), None, recording)))
     }
@@ -128,10 +147,10 @@ impl Browser {
         &self,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<(&'static str, Callback<()>)> {
-        self.return_comparison.as_ref()?;
+        let comparison = self.return_comparison.as_ref()?;
         let visit = self.visit.clone();
         Some((
-            "Back to recording comparison",
+            comparison.return_label(),
             ctx.callback(move |_| edit(&visit, Edit::BackToComparison)),
         ))
     }
