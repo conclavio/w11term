@@ -55,7 +55,8 @@ pub(crate) const HELP: &str = concat!(
     "Stop at the first breach.\n",
     "LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N.\n",
     "Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error. ",
-    "With --evidence-file or --comparison-file, Ctrl+C saves completed rounds and exits 130. ",
+    "With --evidence-file or --comparison-file, collection failures and Ctrl+C save completed rounds. ",
+    "Ctrl+C exits 130 when the requested outputs are saved. ",
     "--comparison-file saves the original and repeat in a portable comparison archive."
 );
 pub(super) struct Options<'a> {
@@ -183,6 +184,8 @@ enum Reason {
     AllSamples,
     LimitExceeded,
     SnapshotFailed,
+    CollectionFailed,
+    PublicationFailed,
     Canceled,
 }
 
@@ -190,7 +193,14 @@ enum Reason {
 enum Stop {
     Settled,
     SnapshotFailed(String),
+    CollectionFailed(String),
     Canceled,
+}
+
+impl Stop {
+    fn from_collection(result: Result<Self>) -> Self {
+        result.unwrap_or_else(|error| Self::CollectionFailed(format!("{error:#}")))
+    }
 }
 
 struct Collection {
@@ -208,6 +218,47 @@ struct Destinations {
     directory: Option<PathBuf>,
     evidence: Option<PathBuf>,
     comparison: Option<ComparisonOutput<PathBuf>>,
+}
+
+impl Collection {
+    fn record_round(
+        &mut self,
+        inputs: &GroupCheckInputs,
+        index: u64,
+        current: &Report,
+        emit_event: &mut impl FnMut(&Event<'_>) -> Result<()>,
+    ) -> Result<bool> {
+        let comparison = GroupComparison::new(&inputs.baseline, current)
+            .with_context(|| format!("Comparing Health watch round {index}"))?;
+        let report = comparison
+            .check(&inputs.limits)
+            .with_context(|| format!("Checking Health watch round {index}"))?;
+        let path = self
+            .destinations
+            .directory
+            .as_ref()
+            .map(|directory| directory.join(format!("sample-{index:02}.json")));
+        if let Some(path) = &path {
+            transcript::save_with(path, false, |file| report.write(file)).with_context(|| {
+                format!("Saving Health watch round {index} to {}", path.display())
+            })?;
+        }
+        emit_event(&Event::Sample {
+            index,
+            report: &report,
+            path: path.as_deref(),
+        })
+        .with_context(|| format!("Writing Health watch round {index} to stdout"))?;
+        // A round counts toward settlement only after its requested outputs succeed.
+        let outcome = report.outcome;
+        if let Some(capture) = &mut self.capture {
+            if capture.rounds.is_empty() {
+                current.group_name().clone_into(&mut capture.group);
+            }
+            capture.rounds.push((comparison, outcome));
+        }
+        Ok(self.progress.record(outcome))
+    }
 }
 
 impl<'a> Options<'a> {
@@ -316,13 +367,20 @@ impl<'a> Options<'a> {
             destinations,
             capture,
         };
-        let collecting = self.collect(target, inputs, pid, &mut collection);
-        let stop = if observe_interrupt {
-            watch_until_interrupt(collecting, console_interrupt()).await?
+        let mut emit_event = |event: &Event<'_>| emit(event);
+        let collecting = self.collect(target, inputs, pid, &mut collection, &mut emit_event);
+        let result = if observe_interrupt {
+            watch_until_interrupt(collecting, console_interrupt()).await
         } else {
-            collecting.await?
+            collecting.await
         };
-        self.finish(target, inputs, collection, stop)
+        self.finish(
+            target,
+            inputs,
+            collection,
+            Stop::from_collection(result),
+            &mut emit_event,
+        )
     }
 
     async fn collect(
@@ -331,6 +389,7 @@ impl<'a> Options<'a> {
         inputs: &GroupCheckInputs,
         pid: u32,
         collection: &mut Collection,
+        emit_event: &mut impl FnMut(&Event<'_>) -> Result<()>,
     ) -> Result<Stop> {
         let mut roster = inputs.pinned_roster.clone();
         for index in 1..=self.schedule.samples() {
@@ -354,29 +413,7 @@ impl<'a> Options<'a> {
                     return Ok(Stop::SnapshotFailed(format!("{error:#}")));
                 }
             };
-            let comparison = GroupComparison::new(&inputs.baseline, &current)?;
-            let report = comparison.check(&inputs.limits)?;
-            let path = collection
-                .destinations
-                .directory
-                .as_ref()
-                .map(|directory| directory.join(format!("sample-{index:02}.json")));
-            if let Some(path) = &path {
-                transcript::save_with(path, false, |file| report.write(file))?;
-            }
-            emit(&Event::Sample {
-                index,
-                report: &report,
-                path: path.as_deref(),
-            })?;
-            let outcome = report.outcome;
-            if let Some(capture) = &mut collection.capture {
-                if capture.rounds.is_empty() {
-                    current.group_name().clone_into(&mut capture.group);
-                }
-                capture.rounds.push((comparison, outcome));
-            }
-            if collection.progress.record(outcome) {
+            if collection.record_round(inputs, index, &current, emit_event)? {
                 break;
             }
             tokio::time::sleep(self.schedule.interval()).await;
@@ -390,10 +427,11 @@ impl<'a> Options<'a> {
         inputs: &GroupCheckInputs,
         collection: Collection,
         stop: Stop,
+        emit_event: &mut impl FnMut(&Event<'_>) -> Result<()>,
     ) -> Result<ExitCode> {
         let canceled = matches!(stop, Stop::Canceled);
         let progress = &collection.progress;
-        let (status, outcome, reason, error) = match &stop {
+        let (status, outcome, mut reason, collection_error) = match &stop {
             Stop::Settled => (
                 evidence::Status::Finished,
                 progress.outcome,
@@ -410,6 +448,12 @@ impl<'a> Options<'a> {
                 Reason::SnapshotFailed,
                 Some(error.as_str()),
             ),
+            Stop::CollectionFailed(error) => (
+                evidence::Status::Failed,
+                Outcome::Inconclusive,
+                Reason::CollectionFailed,
+                Some(error.as_str()),
+            ),
             Stop::Canceled => (
                 evidence::Status::Canceled,
                 Outcome::Inconclusive,
@@ -422,56 +466,90 @@ impl<'a> Options<'a> {
             comparison,
             ..
         } = &collection.destinations;
+        let mut evidence_path = None;
+        let mut comparison_path = None;
+        let mut publication_errors = Vec::new();
         if let Some(capture) = &collection.capture {
-            let plan = evidence::Plan {
+            let captured_at = Local::now().fixed_offset();
+            let plan = || evidence::Plan {
                 group: &capture.group,
                 policy: &inputs.policy_name,
                 baseline: &inputs.baseline,
                 limits: inputs.limits,
                 schedule: self.schedule,
                 timeout_seconds: target.timeout_seconds,
-                captured_at: Local::now().fixed_offset(),
+                captured_at,
             };
             let rounds: Vec<_> = capture
                 .rounds
                 .iter()
                 .map(|(check, outcome)| (check, *outcome))
                 .collect();
+            if let Some(path) = evidence {
+                match transcript::save_with(path, false, |file| {
+                    evidence::write(plan(), status, collection_error, &rounds, file)
+                        .map_err(|error| io::Error::other(format!("{error:#}")))
+                }) {
+                    Ok(()) => evidence_path = Some(path.as_path()),
+                    Err(error) => {
+                        publication_errors.push(format!("Saving Health watch evidence: {error:#}"))
+                    }
+                }
+            }
             if let Some(output) = comparison {
                 let label = evidence.as_deref().and_then(Path::file_name).map_or_else(
                     || "Repeated watch".into(),
                     |name| name.to_string_lossy().into_owned(),
                 );
-                let repeat = Arc::new(WatchDocument::capture(label, plan, status, error, &rounds)?);
-                let archive = WatchComparison::from_documents_with_policy(
-                    [Arc::clone(&output.original), Arc::clone(&repeat)],
-                    output.shared_policy.clone(),
-                )?;
-                if let Some(evidence) = evidence {
-                    transcript::save_with(evidence, false, |file| repeat.write_json(file))?;
+                let published = (|| {
+                    let repeat =
+                        WatchDocument::capture(label, plan(), status, collection_error, &rounds)?;
+                    let archive = WatchComparison::from_documents_with_policy(
+                        [Arc::clone(&output.original), Arc::new(repeat)],
+                        output.shared_policy.clone(),
+                    )?;
+                    transcript::save_with(&output.path, false, |file| {
+                        archive
+                            .write_archive(file)
+                            .map_err(|error| io::Error::other(format!("{error:#}")))
+                    })
+                })();
+                match published {
+                    Ok(()) => comparison_path = Some(output.path.as_path()),
+                    Err(error) => publication_errors
+                        .push(format!("Saving Health watch comparison: {error:#}")),
                 }
-                transcript::save_with(&output.path, false, |file| {
-                    archive
-                        .write_archive(file)
-                        .map_err(|error| io::Error::other(format!("{error:#}")))
-                })?;
-            } else if let Some(path) = evidence {
-                transcript::save_with(path, false, |file| {
-                    evidence::write(plan, status, error, &rounds, file)
-                        .map_err(|error| io::Error::other(format!("{error:#}")))
-                })?;
             }
         }
-        emit(&Event::Finished {
+        let publication_failed = !publication_errors.is_empty();
+        let error = if publication_failed {
+            if let Some(error) = collection_error {
+                publication_errors.insert(0, error.to_owned());
+            } else {
+                reason = Reason::PublicationFailed;
+            }
+            Some(publication_errors.join("\n"))
+        } else {
+            collection_error.map(str::to_owned)
+        };
+        let result = emit_event(&Event::Finished {
             samples_completed: progress.completed,
             samples_requested: self.schedule.samples(),
             outcome,
             reason,
-            error,
-            evidence_path: evidence.as_deref(),
-            comparison_path: comparison.as_ref().map(|output| output.path.as_path()),
-        })?;
-        Ok(if canceled {
+            error: error.as_deref(),
+            evidence_path,
+            comparison_path,
+        })
+        .context("Writing the Health watch result to stdout");
+        if let Some(error) = error {
+            result.context(error)?;
+        } else {
+            result?;
+        }
+        Ok(if publication_failed {
+            ExitCode::FAILURE
+        } else if canceled {
             ExitCode::from(130)
         } else {
             check_exit_code(outcome)
@@ -594,16 +672,223 @@ fn pin_roster(snapshot: Snapshot, roster: &mut Option<String>) -> Result<Report>
 }
 
 fn emit(event: &impl Serialize) -> Result<()> {
-    let mut stdout = io::stdout().lock();
-    serde_json::to_writer(&mut stdout, event)?;
-    stdout.write_all(b"\n")?;
-    stdout.flush()?;
+    emit_to(&mut io::stdout().lock(), event)
+}
+
+fn emit_to(output: &mut impl Write, event: &impl Serialize) -> Result<()> {
+    serde_json::to_writer(&mut *output, event)?;
+    output.write_all(b"\n")?;
+    output.flush()?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use w11term::ssh::health::group::{
+        Reading,
+        report::{Host, Sort},
+    };
+
+    fn watch_inputs() -> (GroupTarget, GroupCheckInputs) {
+        let timestamp = chrono::DateTime::parse_from_rfc3339("2026-11-01T01:30:00-07:00").unwrap();
+        let reading = Reading {
+            cpu_percent: Some(20),
+            memory_used: 25,
+            memory_total: 100,
+            load_one_minute: 0.25,
+            sampled_at: timestamp,
+        };
+        let baseline = Report::new(
+            "Fleet",
+            timestamp,
+            timestamp,
+            Sort::Roster,
+            vec![Host::new(1, "East", None, "ops@east:22", Ok(&reading))],
+        );
+        let target = GroupTarget {
+            pid: None,
+            window_id: NonZeroU64::MIN,
+            tab_id: NonZeroU64::MIN,
+            timeout_seconds: 30,
+            connect_timeout_seconds: None,
+        };
+        let inputs = GroupCheckInputs {
+            baseline: Arc::new(baseline),
+            limits: w11term::ssh::health::group::comparison::Limits {
+                memory_used_increase_bytes: Some(1),
+                ..Default::default()
+            },
+            policy_name: "Memory limit".into(),
+            rollout_roster: None,
+            pinned_roster: None,
+        };
+        (target, inputs)
+    }
+
+    fn start_collection(options: &Options<'_>) -> Collection {
+        let destinations = options.prepare_destinations().unwrap();
+        if let Some(directory) = &destinations.directory {
+            fs::create_dir(directory).unwrap();
+        }
+        Collection {
+            progress: Progress::new(options.schedule),
+            destinations,
+            capture: Some(Capture {
+                group: "Fleet".into(),
+                rounds: Vec::new(),
+            }),
+        }
+    }
+
+    struct BrokenStdout {
+        fail_on_flush: bool,
+        message: &'static str,
+    }
+
+    impl Write for BrokenStdout {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.fail_on_flush {
+                Ok(bytes.len())
+            } else {
+                Err(io::Error::new(io::ErrorKind::BrokenPipe, self.message))
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, self.message))
+        }
+    }
+
+    #[test]
+    fn broken_sample_and_final_stdout_preserve_committed_watch_evidence() {
+        for fail_on_flush in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let samples = root.path().join("samples");
+            let saved = root.path().join("watch.json");
+            let options = Options::new(2, Some(1), Some(&samples), Some(&saved)).unwrap();
+            let (target, inputs) = watch_inputs();
+            let mut collection = start_collection(&options);
+            let mut stdout = Vec::new();
+            let first = collection.record_round(&inputs, 1, &inputs.baseline, &mut |event| {
+                emit_to(&mut stdout, event)
+            });
+            assert!(!first.unwrap());
+            let mut sample_stdout = BrokenStdout {
+                fail_on_flush,
+                message: "sample stdout closed",
+            };
+            let second = collection.record_round(&inputs, 2, &inputs.baseline, &mut |event| {
+                emit_to(&mut sample_stdout, event)
+            });
+            let stop = Stop::from_collection(second.map(|_| Stop::Settled));
+            let mut final_stdout = BrokenStdout {
+                fail_on_flush,
+                message: "final stdout closed",
+            };
+            let result = options.finish(&target, &inputs, collection, stop, &mut |event| {
+                emit_to(&mut final_stdout, event)
+            });
+            let error = format!("{:#}", result.unwrap_err());
+            assert!(error.contains("Writing Health watch round 2 to stdout"));
+            assert!(error.contains("sample stdout closed"));
+            assert!(error.contains("final stdout closed"));
+
+            let evidence = evidence::Evidence::load(&saved).unwrap();
+            assert_eq!(evidence.summary.status, evidence::Status::Failed);
+            assert_eq!(evidence.rounds.len(), 1);
+            let saved_error = evidence.summary.error.unwrap();
+            assert!(saved_error.contains("sample stdout closed"));
+            assert!(!saved_error.contains("final stdout closed"));
+            assert!(samples.join("sample-01.json").is_file());
+            assert!(samples.join("sample-02.json").is_file());
+        }
+    }
+
+    #[test]
+    fn a_watch_archive_collision_does_not_prevent_the_other_archive() {
+        for block_evidence in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let saved = root.path().join("watch.json");
+            let comparison_path = root.path().join("comparison.json");
+            let mut options = Options::new(2, Some(1), None, Some(&saved)).unwrap();
+            let (target, inputs) = watch_inputs();
+            let original = WatchDocument::capture(
+                "original watch".into(),
+                evidence::Plan {
+                    group: "Fleet",
+                    policy: &inputs.policy_name,
+                    baseline: &inputs.baseline,
+                    limits: inputs.limits,
+                    schedule: options.schedule,
+                    timeout_seconds: target.timeout_seconds,
+                    captured_at: Local::now().fixed_offset(),
+                },
+                evidence::Status::Canceled,
+                None,
+                &[],
+            )
+            .unwrap();
+            options.comparison = Some(ComparisonOutput {
+                path: &comparison_path,
+                original: Arc::new(original),
+                shared_policy: None,
+            });
+            let mut collection = start_collection(&options);
+            assert!(
+                !collection
+                    .record_round(&inputs, 1, &inputs.baseline, &mut |_| Ok(()))
+                    .unwrap()
+            );
+            assert!(
+                collection
+                    .record_round(&inputs, 2, &inputs.baseline, &mut |_| Ok(()))
+                    .unwrap()
+            );
+            let blocked = if block_evidence {
+                &saved
+            } else {
+                &comparison_path
+            };
+            fs::write(blocked, "unrelated existing file").unwrap();
+            let mut stdout = Vec::new();
+            let exit = options
+                .finish(&target, &inputs, collection, Stop::Settled, &mut |event| {
+                    emit_to(&mut stdout, event)
+                })
+                .unwrap();
+            assert_eq!(exit, ExitCode::FAILURE);
+            assert_eq!(
+                fs::read_to_string(blocked).unwrap(),
+                "unrelated existing file"
+            );
+            let finished: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
+            assert_eq!(finished["type"], "finished");
+            assert_eq!(finished["samples_completed"], 2);
+            assert_eq!(finished["reason"], "publication_failed");
+            let publication_error = finished["error"].as_str().unwrap();
+            if block_evidence {
+                assert!(publication_error.contains("Saving Health watch evidence"));
+                assert!(finished.get("evidence_path").is_none());
+                assert_eq!(
+                    finished["comparison_path"],
+                    serde_json::json!(comparison_path)
+                );
+                let (after, _) =
+                    WatchComparison::read_archive_document(&comparison_path, ArchiveSide::After)
+                        .unwrap();
+                assert_eq!(after.evidence().summary.status, evidence::Status::Finished);
+                assert_eq!(after.evidence().rounds.len(), 2);
+            } else {
+                assert!(publication_error.contains("Saving Health watch comparison"));
+                assert!(finished.get("comparison_path").is_none());
+                assert_eq!(finished["evidence_path"], serde_json::json!(saved));
+                let evidence = evidence::Evidence::load(&saved).unwrap();
+                assert_eq!(evidence.summary.status, evidence::Status::Finished);
+                assert_eq!(evidence.rounds.len(), 2);
+            }
+        }
+    }
 
     #[tokio::test]
     async fn console_interrupt_settles_a_pending_watch_as_canceled() {
