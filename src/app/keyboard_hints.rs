@@ -185,7 +185,12 @@ impl Hints {
             return message.clone();
         }
         match self.selected() {
-            Some(Target::Url(uri)) => format!("Enter open · C copy · Esc cancel   {uri}"),
+            Some(Target::Url(uri)) => {
+                const PREVIEW_BYTES: usize = 160;
+                let end = uri.floor_char_boundary(uri.len().min(PREVIEW_BYTES));
+                let tail = if end < uri.len() { "…" } else { "" };
+                format!("Enter open · C copy · Esc cancel   {}{tail}", &uri[..end])
+            }
             Some(target @ Target::Path(path)) => {
                 format!(
                     "Enter copy{} · Esc cancel   {path}",
@@ -333,12 +338,12 @@ impl TerminalApp {
         };
         let mut reveal = None;
         match (vk, target) {
-            (0x0d, Target::Url(uri)) => Self::open_link(uri),
+            (0x0d, Target::Url(uri)) => Self::open_terminal_link(uri),
             (0x4f, Target::Pattern { .. }) => {
                 let Some(uri) = target.pattern_url() else {
                     return;
                 };
-                Self::open_link(&uri);
+                Self::open_terminal_link(&uri);
             }
             (0x0d | 0x43, _) => {
                 if let Err(error) = w11term::clipboard::write(target.text()) {

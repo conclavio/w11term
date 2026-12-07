@@ -17,8 +17,8 @@ use w11term::{
     control::{Pane, Registry, Server},
     credential_vault::CredentialRef,
     interaction::{
-        Link, MultiLinePasteWarning, Point, Selection, TabSwitcherMode, link_at, safe_url,
-        word_range,
+        Link, MultiLinePasteWarning, Point, Selection, TabSwitcherMode, link_at, safe_terminal_url,
+        safe_url, word_range,
     },
     options::{
         AgentPipe, Authentication, ColorScheme, LocalOptions, ProfileTextSize, Profiles,
@@ -2696,7 +2696,13 @@ impl TerminalApp {
             self.paste(false, context);
         }
         if let Some(uri) = open {
-            Self::open_link(&uri);
+            Self::open_terminal_link(&uri);
+        }
+    }
+
+    fn open_terminal_link(uri: &str) {
+        if safe_terminal_url(uri) {
+            Self::open_link(uri);
         }
     }
 

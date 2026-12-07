@@ -1,9 +1,13 @@
 //! Keyboard targets in a single committed viewport, in terminal reading order.
 use crate::{
-    interaction::{safe_url, text_urls},
+    interaction::{safe_terminal_url, text_urls},
     terminal::Snapshot,
 };
-use std::{ops::Range, sync::LazyLock};
+use std::{
+    ops::Range,
+    sync::{Arc, LazyLock},
+};
+use wezterm_term::Hyperlink;
 mod patterns;
 pub use patterns::{MAX_PATTERNS, Patterns};
 
@@ -107,11 +111,62 @@ fn path_token(token: &str, quoted: bool) -> Option<&str> {
 const MAX_PATTERN_LINE: usize = 16 * 1024;
 const MAX_PATTERN_VIEW: usize = 256 * 1024;
 const MAX_PATTERN_MATCHES: usize = 512;
+const MAX_EXPLICIT_URL_HINTS: usize = 512;
+const MAX_EXPLICIT_URL_BYTES: usize = 256 * 1024;
 
 struct Scan<'a> {
     patterns: &'a Patterns,
     bytes_left: usize,
     matches_left: usize,
+    explicit_urls_left: usize,
+    explicit_url_bytes_left: usize,
+}
+
+impl<'a> Scan<'a> {
+    fn new(patterns: &'a Patterns) -> Self {
+        Self {
+            patterns,
+            bytes_left: MAX_PATTERN_VIEW,
+            matches_left: MAX_PATTERN_MATCHES,
+            explicit_urls_left: MAX_EXPLICIT_URL_HINTS,
+            explicit_url_bytes_left: MAX_EXPLICIT_URL_BYTES,
+        }
+    }
+
+    fn explicit_url(&mut self, link: &Hyperlink, previous: Option<&Hyperlink>) -> Option<String> {
+        let uri = link.uri();
+        if self.explicit_urls_left == 0
+            || uri.len() > self.explicit_url_bytes_left
+            || !safe_terminal_url(uri)
+            || previous.is_some_and(|previous| equivalent_links(link, previous))
+        {
+            return None;
+        }
+        self.explicit_urls_left -= 1;
+        self.explicit_url_bytes_left -= uri.len();
+        Some(uri.to_owned())
+    }
+}
+
+// Separately opened links can continue the same run. Compare their OSC
+// parameters only when their total size and count are small.
+fn equivalent_links(left: &Hyperlink, right: &Hyperlink) -> bool {
+    let comparable_parameters = |link: &Hyperlink| {
+        let mut bytes_left = Hyperlink::MAX_PARAMS_BYTES;
+        link.params().iter().all(|(key, value)| {
+            let bytes = key.len().saturating_add(value.len()).saturating_add(1);
+            let Some(left) = bytes_left.checked_sub(bytes) else {
+                return false;
+            };
+            bytes_left = left;
+            true
+        })
+    };
+    left.uri() == right.uri()
+        && left.is_implicit() == right.is_implicit()
+        && comparable_parameters(left)
+        && comparable_parameters(right)
+        && left.params() == right.params()
 }
 
 fn line_targets(
@@ -200,12 +255,8 @@ pub fn viewport_with_patterns(
     let mut hints = Vec::new();
     let mut text = String::new();
     let mut cells = Vec::new();
-    let mut previous_link = None;
-    let mut scan = Scan {
-        patterns,
-        bytes_left: MAX_PATTERN_VIEW,
-        matches_left: MAX_PATTERN_MATCHES,
-    };
+    let mut previous_link: Option<Arc<Hyperlink>> = None;
+    let mut scan = Scan::new(patterns);
     for (row, line) in frame.rows.iter().enumerate() {
         for cell in line
             .visible_cells()
@@ -213,18 +264,19 @@ pub fn viewport_with_patterns(
         {
             let col = cell.cell_index();
             let link = cell.attrs().hyperlink();
-            if link != previous_link.as_ref()
-                && let Some(link) = link
-                && safe_url(link.uri())
-            {
-                hints.push(Hint {
-                    target: Target::Url(link.uri().to_owned()),
-                    row,
-                    col,
-                    label: String::new(),
-                });
+            if link.map(Arc::as_ptr) != previous_link.as_ref().map(Arc::as_ptr) {
+                if let Some(link) = link
+                    && let Some(uri) = scan.explicit_url(link, previous_link.as_deref())
+                {
+                    hints.push(Hint {
+                        target: Target::Url(uri),
+                        row,
+                        col,
+                        label: String::new(),
+                    });
+                }
+                previous_link = link.cloned();
             }
-            previous_link = link.cloned();
             cells.push(Cell {
                 start: text.len(),
                 row,
@@ -317,6 +369,82 @@ mod tests {
         let h = viewport(&f, false);
         assert_eq!(h.len(), 1);
         assert_eq!(h[0].target, Target::Url("https://example.org".into()));
+    }
+
+    #[test]
+    fn equivalent_osc8_links_share_a_hint_across_a_wrap_but_different_ids_do_not() {
+        let frame = screen(
+            concat!(
+                "\x1b]8;id=first:style=label;https://example.org\x07aa",
+                "\x1b]8;style=label:id=first;https://example.org\x07bb",
+                "\x1b]8;id=second:style=label;https://example.org\x07cc",
+                "\x1b]8;;\x07",
+            ),
+            3,
+            3,
+        );
+        let hints = viewport(&frame, false);
+        assert_eq!(
+            hints
+                .iter()
+                .map(|hint| (hint.row, hint.col, hint.target.text()))
+                .collect::<Vec<_>>(),
+            [(0, 0, "https://example.org"), (1, 1, "https://example.org")]
+        );
+    }
+
+    #[test]
+    fn overlong_osc8_destination_still_owns_its_label_cells() {
+        let target_path = "x".repeat(Hyperlink::MAX_URI_BYTES);
+        let text = format!(
+            "\x1b]8;;https://example.org/{target_path}\x07src/blocked.rs\x1b]8;;\x07 src/keep.rs"
+        );
+        let mut rules = Patterns::default();
+        rules
+            .save(None, "Blocked label", r"src/blocked\.rs")
+            .unwrap();
+        let hints = viewport_with_patterns(&screen(&text, 80, 2), true, &rules);
+        assert_eq!(hints.len(), 1);
+        assert_eq!(hints[0].target, Target::Path("src/keep.rs".into()));
+    }
+
+    #[test]
+    fn explicit_link_count_limit_preserves_later_path_hints() {
+        let text = format!(
+            "{}\x1b]8;;https://example.org/extra\x07src/blocked.rs\x1b]8;;\x07 src/keep.rs",
+            "\x1b]8;;https://example.org\x07x\x1b]8;;\x07 ".repeat(MAX_EXPLICIT_URL_HINTS),
+        );
+        let hints = viewport(&screen(&text, 120, 12), true);
+        assert_eq!(hints.len(), MAX_EXPLICIT_URL_HINTS + 1);
+        assert!(
+            hints[..MAX_EXPLICIT_URL_HINTS]
+                .iter()
+                .all(|hint| hint.target.text() == "https://example.org")
+        );
+        assert_eq!(
+            hints[MAX_EXPLICIT_URL_HINTS].target,
+            Target::Path("src/keep.rs".into())
+        );
+    }
+
+    #[test]
+    fn explicit_url_byte_budget_only_charges_admitted_links() {
+        let patterns = Patterns::default();
+        let mut scan = Scan::new(&patterns);
+        let short = Hyperlink::new("https://example.org");
+        let longer = Hyperlink::new("https://example.org/document");
+        scan.explicit_url_bytes_left = short.uri().len();
+        assert!(scan.explicit_url(&longer, None).is_none());
+        assert_eq!(
+            scan.explicit_url(&short, None).as_deref(),
+            Some(short.uri())
+        );
+        assert!(scan.explicit_url(&short, None).is_none());
+        assert_eq!(scan.explicit_urls_left, MAX_EXPLICIT_URL_HINTS - 1);
+
+        let left = Hyperlink::new_with_id(short.uri(), "a".repeat(Hyperlink::MAX_PARAMS_BYTES));
+        let right = left.clone();
+        assert!(!equivalent_links(&left, &right));
     }
     #[test]
     fn all_hint_labels_have_equal_length_when_one_letter_is_insufficient() {
