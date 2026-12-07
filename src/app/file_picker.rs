@@ -185,6 +185,7 @@ pub(super) enum Purpose {
     RestoreLogTimelineBundle(PathBuf),
     OpenTriageReport(PathBuf),
     CompareTriageReport(PathBuf),
+    CompareTriageBatch(PathBuf),
     SaveTriageReport(PathBuf),
     SaveCpuProfile(PathBuf),
     VerifyRawPerfData(PathBuf),
@@ -462,6 +463,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::OpenTriageReport(_)
                 | Purpose::VerifyRawPerfData(_)
                 | Purpose::CompareTriageReport(_)
+                | Purpose::CompareTriageBatch(_)
                 | Purpose::OpenPacketCapture(_)
                 | Purpose::PacketExcerptFolder { .. }
                 | Purpose::CaptureReport { save: false, .. }
@@ -525,6 +527,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             );
         #[cfg(feature = "ui-smoke")]
         let fixture_start_folder = match &purpose {
+            Purpose::CompareTriageBatch(_) => Some("W11TERM_TRIAGE_BATCH_PICKER_SMOKE_DIR"),
             Purpose::GroupTriageParent(_) => Some("W11TERM_GROUP_TRIAGE_PICKER_SMOKE_DIR"),
             Purpose::RestoreLogTimelineBundle(_) => Some("W11TERM_TIMELINE_RESTORE_SMOKE_DIR"),
             Purpose::OpenDiagnostic { .. }
@@ -1165,6 +1168,20 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     options |= FOS_NOTESTFILECREATE;
                 }
                 if let Some(folder) = current.parent() {
+                    local_folder(&dialog, folder);
+                }
+                None
+            }
+            Purpose::CompareTriageBatch(before) => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                dialog.SetTitle(w!("Choose after Linux triage batch"))?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("Linux triage batch summaries"),
+                    pszSpec: w!("*.json"),
+                }])?;
+                dialog.SetDefaultExtension(w!("json"))?;
+                options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                if let Some(folder) = before.parent() {
                     local_folder(&dialog, folder);
                 }
                 None

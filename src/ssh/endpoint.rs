@@ -23,7 +23,7 @@ impl Endpoint {
             .then(|| Self::new(user, host, port))
     }
 
-    fn new(user: &str, host: &str, port: u16) -> Self {
+    pub(super) fn new(user: &str, host: &str, port: u16) -> Self {
         let host = host
             .strip_prefix('[')
             .and_then(|host| host.strip_suffix(']'))

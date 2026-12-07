@@ -1,4 +1,4 @@
-use super::{ConnectionShare, ShareSlot};
+use super::{ConnectionShare, Endpoint, ShareSlot};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use capture_job::CaptureStop;
@@ -8,6 +8,7 @@ use std::{io::Read, path::Path, time::Duration};
 use tokio::sync::watch;
 
 mod batch;
+mod batch_comparison;
 pub(super) mod capture_job;
 pub(crate) mod capture_settings;
 pub(crate) mod cpu_profile;
@@ -17,6 +18,7 @@ pub(super) mod pidstat;
 pub(crate) mod syscall_capture;
 pub(crate) use batch::{BATCH_SUMMARY_NAME, batch_report_name};
 pub use batch::{TriageBatch, TriageBatchOutcome, TriageBatchStatus, TriageBatchTarget};
+pub use batch_comparison::{TriageBatchComparison, TriageBatchComparisonRow};
 pub(crate) use findings::{CpuRows, DiskRows, InterfaceRows, NamedPeaks, PeakReading, Unit};
 pub use findings::{Delta, Finding, Metric, Resource};
 
@@ -264,10 +266,9 @@ pub struct Plan {
 
 impl Plan {
     pub fn same_endpoint(&self, other: &Self) -> bool {
-        self.host.eq_ignore_ascii_case(&other.host)
-            && self.user == other.user
-            && self.port == other.port
-            && self.host_key_fingerprint == other.host_key_fingerprint
+        self.host_key_fingerprint == other.host_key_fingerprint
+            && Endpoint::new(&self.user, &self.host, self.port)
+                == Endpoint::new(&other.user, &other.host, other.port)
     }
 }
 
