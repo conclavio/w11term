@@ -211,6 +211,41 @@ def check_disk_usage():
         assert row["Size"] and row["Reclaimable"], row
 
 
+def check_build_cache_disk_usage(directory):
+    template = Path(__file__).resolve().parents[1] / "src/ssh/health/docker/build_cache_disk_usage.gotmpl"
+    projection = "".join(line.strip() for line in template.read_text().splitlines())
+
+    def records():
+        output = docker("system", "df", "--verbose", "--format", projection)
+        header, *lines = output.splitlines()
+        assert header == "w11term-docker-build-cache-disk-v1", output
+        rows = [json.loads(line) for line in lines]
+        ids = {row["id"].removesuffix("*"): row for row in rows}
+        assert len(ids) == len(rows), rows
+        return ids
+
+    before = records()
+    context = Path(directory) / "build-cache-context"
+    context.mkdir()
+    suffix = uuid.uuid4().hex
+    tag = f"w11term-build-cache-{suffix}:fixture"
+    (context / "payload").write_text(suffix * 2048, encoding="ascii")
+    (context / "Dockerfile").write_text("FROM scratch\nCOPY payload /payload\n", encoding="ascii")
+    docker("build", "--no-cache", "--network=none", "--tag", tag, str(context))
+    try:
+        after = records()
+        new = [after[key] for key in after.keys() - before.keys()]
+        assert new, after
+        assert any(row["last_used_at"] for row in new), new
+        for row in new:
+            assert set(row) == {"id", "kind", "size", "in_use", "shared", "uses", "last_used_at"}, row
+            assert row["kind"] and row["size"].endswith("B") and int(row["uses"]) >= 0, row
+            assert row["in_use"] in ("true", "false") and row["shared"] in ("true", "false"), row
+            assert row["id"].endswith("*") == (row["in_use"] == "true"), row
+    finally:
+        docker("image", "rm", tag)
+
+
 def check_container_disk_usage(directory, tag):
     template = Path(__file__).resolve().parents[1] / "src/ssh/health/docker/container_disk_usage.gotmpl"
     projection = "".join(line.strip() for line in template.read_text().splitlines())
@@ -451,6 +486,7 @@ def main():
                 assert details["ports"] is None or isinstance(details["ports"], dict), details
                 assert secret not in output and "W11TERM_INSPECT_SECRET" not in output
                 check_disk_usage()
+                check_build_cache_disk_usage(directory)
                 check_container_disk_usage(directory, tag)
                 check_image_disk_usage(tag, container)
                 check_image_consumers(tag, container)

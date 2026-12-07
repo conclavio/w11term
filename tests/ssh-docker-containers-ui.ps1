@@ -773,6 +773,54 @@ try {
             (Find-Element $volumeResult) -and (Find-Element 'Inspect volume edge_data' $button)
     }
     Click-Docker 'Back to Docker disk usage'
+    $cacheTrace = Join-Path $fixture 'docker-build-cache-disk-trace'
+    $cacheMode = Join-Path $fixture 'docker-build-cache-disk-mode'
+    if (Read-LiveLogTrace $cacheTrace) { throw 'The summary fetched Build Cache records before they were opened' }
+    Click-Docker 'Build cache disk usage'
+    $null = Wait-Until 'a Docker daemon with an empty cache shows an empty state' {
+        Find-Element 'No build cache records reported'
+    }
+    [IO.File]::WriteAllText($cacheMode, 'hold')
+    Click-Docker 'Refresh build cache disk usage'
+    $null = Wait-Until 'a Build Cache refresh uses a tools channel' {
+        (Find-Element "Reading build cache disk usage$([char]0x2026)") -and
+            @(Read-LiveLogTrace $cacheTrace).Count -eq 2
+    }
+    Assert-LiveShell 'shell-during-build-cache-disk-usage/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-build-cache-disk-release'), '')
+    $lastUsed = [DateTimeOffset]::Parse('2026-07-01T00:06:00.0010203+05:30').ToLocalTime().ToString(
+        'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    $null = Wait-Until 'cache records rank by size and show active, shared and local-time fields' {
+        $labels = @(Get-NativeTextLabels)
+        $active = [Array]::IndexOf($labels, 'active-big')
+        $idle = [Array]::IndexOf($labels, 'idle-shared')
+        $unknown = [Array]::IndexOf($labels, 'unknown-size')
+        $active -ge 0 -and $idle -gt $active -and $unknown -gt $idle -and
+            ($labels -like "Size${dot}1.25GB${dot}regular*In use${dot}Unshared${dot}Uses${dot}2*") -and
+            ($labels -like "Size${dot}900MB${dot}source.local*Idle${dot}Shared${dot}Uses${dot}5*Last used${dot}$lastUsed")
+    }
+    (Wait-CheckBox 'Not in use only' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    $null = Wait-Until 'the activity filter keeps the two idle cache records' {
+        (Find-Element "2 of 3 records${dot}Largest sizes first") -and !(Find-Element 'active-big')
+    }
+    $cacheFilter = Wait-Until 'Build Cache disk usage filter' { Find-Element 'Filter build cache disk usage' }
+    $cacheFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('idle source.local')
+    $cacheResult = "1 of 3 records${dot}Largest sizes first"
+    $null = Wait-Until 'the Build Cache filter matches both ID and type' {
+        (Find-Element $cacheResult) -and (Find-Element 'idle-shared')
+    }
+    [IO.File]::WriteAllText($cacheMode, 'invalid')
+    Click-Docker 'Refresh build cache disk usage'
+    $null = Wait-Until 'failed cache refresh keeps the filtered ranking' {
+        ((Get-NativeTextLabels) -like "Previous result${dot}*build cache disk usage list") -and
+            (Find-Element $cacheResult) -and (Find-Element 'idle-shared')
+    }
+    Click-Docker 'Back to Docker disk usage'
+    Click-Docker 'Build cache disk usage'
+    $null = Wait-Until 'reopening Build Cache restores its filter and activity toggle' {
+        (Find-Element $cacheResult) -and (Wait-CheckBox 'Not in use only' ([System.Windows.Automation.ToggleState]::On))
+    }
+    Click-Docker 'Back to Docker disk usage'
     Click-Docker 'Back to containers'
     $null = Wait-Until 'the original container filter is still selected' { Find-Element '1 of 4 containers' }
     Click-Docker 'Back to Health'

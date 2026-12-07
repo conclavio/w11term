@@ -4,6 +4,7 @@ use serde::Deserialize;
 use std::{collections::HashSet, time::Duration};
 use tokio::sync::oneshot;
 
+mod build_cache_disk_usage;
 mod compose_logs;
 mod container_disk_usage;
 mod disk_usage;
@@ -18,6 +19,7 @@ mod restart;
 mod usage;
 mod volume;
 mod volume_disk_usage;
+pub use build_cache_disk_usage::DockerBuildCacheDiskUsage;
 pub use compose_logs::{
     COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, ComposeLogFailure, ComposeLogSnapshot,
     ComposeLogSource,

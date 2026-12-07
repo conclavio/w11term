@@ -1561,6 +1561,10 @@ impl server::Handler for Peer {
                     "docker-volume-disk",
                     include_str!("../src/ssh/health/docker/volume_disk_usage.gotmpl"),
                 ),
+                (
+                    "docker-build-cache-disk",
+                    include_str!("../src/ssh/health/docker/build_cache_disk_usage.gotmpl"),
+                ),
             ]
             .into_iter()
             .find(|(_, template)| format == template.lines().map(str::trim).collect::<String>())
@@ -1572,10 +1576,10 @@ impl server::Handler for Peer {
                     .open(self.root.join(format!("{fixture}-trace")))?,
                 "{c} {mode}"
             )?;
-            let bytes = if mode == "invalid" {
-                b"invalid Docker response\n".to_vec()
-            } else {
-                fs::read(self.root.join(fixture))?
+            let bytes = match mode.as_str() {
+                "invalid" => b"invalid Docker response\n".to_vec(),
+                "empty" => fs::read(self.root.join(format!("{fixture}-empty")))?,
+                _ => fs::read(self.root.join(fixture))?,
             };
             let release = self.root.join(format!("{fixture}-release"));
             s.channel_success(c)?;

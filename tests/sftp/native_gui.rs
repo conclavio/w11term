@@ -8501,6 +8501,23 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-volume-trace"), []).unwrap();
     fs::write(root.join("docker-volume-disk-mode"), "hold").unwrap();
     fs::write(root.join("docker-volume-disk-trace"), []).unwrap();
+    fs::write(root.join("docker-build-cache-disk-mode"), "empty").unwrap();
+    fs::write(root.join("docker-build-cache-disk-trace"), []).unwrap();
+    fs::write(
+        root.join("docker-build-cache-disk-empty"),
+        "w11term-docker-build-cache-disk-v1\n",
+    )
+    .unwrap();
+    let cache_rows = [
+        json!({"id":"idle-shared","kind":"source.local","size":"900MB","in_use":"false","shared":"true","uses":"5","last_used_at":"2026-07-01 00:06:00.001020300 +0530 IST"}),
+        json!({"id":"active-big*","kind":"regular","size":"1.25GB","in_use":"true","shared":"false","uses":"2","last_used_at":""}),
+        json!({"id":"unknown-size","kind":"exec.cachemount","size":"-1B","in_use":"false","shared":"false","uses":"0","last_used_at":""}),
+    ].map(|row| row.to_string()).join("\n");
+    fs::write(
+        root.join("docker-build-cache-disk"),
+        format!("w11term-docker-build-cache-disk-v1\n{cache_rows}\n"),
+    )
+    .unwrap();
     let volume_disk_rows = [
         json!({"name":"edge_data","driver":"local","size":"900MB","references":"2"}),
         json!({"name":"spare_data","driver":"local","size":"1.25GB","references":"0"}),
@@ -8714,6 +8731,16 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         })
         .collect();
     assert_eq!(volume_disk_calls, ["hold", "invalid"]);
+    let build_cache_trace = fs::read_to_string(root.join("docker-build-cache-disk-trace")).unwrap();
+    let build_cache_calls: Vec<_> = build_cache_trace
+        .lines()
+        .map(|line| {
+            let (channel, mode) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            mode
+        })
+        .collect();
+    assert_eq!(build_cache_calls, ["empty", "hold", "invalid"]);
     let layer_trace = fs::read_to_string(root.join("docker-container-disk-trace")).unwrap();
     let layer_calls: Vec<_> = layer_trace
         .lines()

@@ -27,8 +27,8 @@ pub use docker::{
     ComposeLogSnapshot, ComposeLogSource, Container, ContainerDetails, ContainerDiskRow,
     ContainerEvent, ContainerEventsWindow, ContainerHealthCheck, ContainerHealthChecks,
     ContainerId, ContainerProcess, ContainerProcesses, ContainerRestartChange,
-    ContainerRestartPolicy, ContainerUsage, DockerContainerDiskUsage, DockerDiskUsage,
-    DockerImageConsumers, DockerImageDetails, DockerImageDiskUsage, DockerImageId,
+    ContainerRestartPolicy, ContainerUsage, DockerBuildCacheDiskUsage, DockerContainerDiskUsage,
+    DockerDiskUsage, DockerImageConsumers, DockerImageDetails, DockerImageDiskUsage, DockerImageId,
     DockerNetworkDetails, DockerNetworkEndpoint, DockerNetworkId, DockerVolumeDetails,
     DockerVolumeDiskUsage, DockerVolumeName, DockerVolumeTarget, ImageDiskRow,
 };
