@@ -2630,6 +2630,23 @@ Exit code `0` requires matching scopes and schedules, at least one selected cont
 
 In Diagnostics, expand **Docker peak increase budgets** in the recording comparison. Enter any of the limits and review the result for the filtered containers. **Save Docker regression verdict…** saves the versioned JSON with the comparison evidence.
 
+### Repeat a Docker baseline and check its budget
+
+Use `ssh-check-docker-usage-repeat` with a saved baseline recording, a verified SSH pane, and one or more peak increase limits. The new recording uses the baseline's Compose scope, container filter, sort, and sample schedule. Use `--connection-generation` to select a particular authenticated connection and `--match-replacements-by-name` to match unambiguous replacements.
+
+```powershell
+w11term-cli ssh-check-docker-usage-repeat baseline.json --pane 7 `
+  --max-cpu-increase-pp 20 --max-memory-increase-bytes 67108864 `
+  --output-file checked-deploy.json
+w11term-cli check-docker-usage-recordings checked-deploy.json
+```
+
+The command atomically publishes a new comparison archive with both recordings, the limits, and the evaluated outcome. The receipt includes `outcome`, `budgets`, the scope and schedule, and the published `path`. Exit code `0` means passed, `2` means exceeded, and `1` means inconclusive or failed. A successfully evaluated inconclusive result includes the saved archive and receipt. A capture or validation failure returns an error.
+
+Diagnostics restores the saved limits when opening the checked archive. The offline check uses them when given the archive without limit flags. Explicit limits take precedence. Saving a checked comparison again evaluates its limits with the comparison settings being saved.
+
+The control verb is `ssh-check-docker-usage-repeat`. Send `pane`, optional `connection_generation`, absolute `baseline` and `output_file` paths, and a `budgets` array. Each entry has a `metric` of `cpu`, `memory_used`, or `memory_limit` and a `maximum` in bytes or hundredths of a percentage point. Set `match_replacements_by_name` to enable name matching.
+
 ### Capture Docker peak evidence from a script
 
 Use `compare-ssh-docker-peak-evidence` with two saved Docker usage recordings or one recording comparison archive. Select a positive SSH pane ID, a full lowercase hexadecimal Before container ID, and one budget flag from the recording check. Choose `--logs` or `--events` and a new output file. Omit `--after-id` to use the same container ID on both sides. When the IDs differ, they must form an unambiguous replacement pair in the recordings.

@@ -45,6 +45,24 @@ pub(super) struct Draft {
 }
 
 impl Draft {
+    pub(super) fn from_limits(budgets: &[Budget]) -> Self {
+        Self {
+            expanded: !budgets.is_empty(),
+            limits: Sort::OPTIONS.map(|(metric, _)| {
+                budgets
+                    .iter()
+                    .find(|budget| budget.metric == metric)
+                    .map_or_else(String::new, |budget| {
+                        let value = budget.maximum;
+                        match metric {
+                            Sort::Memory => value.to_string(),
+                            _ => format!("{}.{:02}", value / 100, value % 100),
+                        }
+                    })
+            }),
+        }
+    }
+
     pub(super) fn update(&mut self, edit: DraftEdit) {
         match edit {
             DraftEdit::Expanded(expanded) => self.expanded = expanded,

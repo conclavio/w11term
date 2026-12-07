@@ -23,7 +23,8 @@ use crate::ssh::{
         },
         saved::docker_usage::{
             Budget as DockerBudget, DockerPeakEvidencePlan, DockerPeakEvidenceSample,
-            Scope as DockerUsageScope, Sort as DockerUsageSort,
+            Recording as DockerUsageRecording, RecordingComparisonOptions,
+            Scope as DockerUsageScope, Sort as DockerUsageSort, validate_recording_budgets,
         },
         saved::history::{
             SavedHistory, SavedOomIncrease,
@@ -46,9 +47,9 @@ pub(super) struct CapturePaths {
     pub report: Option<PathBuf>,
 }
 
-struct CancelDockerPeakCapture(TransferCancel);
+struct CancelDockerArchive(TransferCancel);
 
-impl Drop for CancelDockerPeakCapture {
+impl Drop for CancelDockerArchive {
     fn drop(&mut self) {
         self.0.cancel();
     }
@@ -896,6 +897,97 @@ impl Registry {
         .await?
     }
 
+    pub(super) async fn ssh_check_docker_usage_repeat(
+        &self,
+        request: DockerUsageRepeatRequest,
+    ) -> Result<Value> {
+        let DockerUsageRepeatRequest {
+            pane,
+            connection_generation,
+            baseline,
+            budgets,
+            match_replacements_by_name,
+            output_file,
+        } = request;
+        validate_recording_budgets(&budgets)?;
+        ensure!(
+            baseline.is_absolute(),
+            "Choose an absolute Docker baseline path"
+        );
+        let (baseline_path, before, output_file) = tokio::task::spawn_blocking(move || {
+            diagnostic_destination(&output_file, "checked Docker recording archive")?;
+            let before = DockerUsageRecording::open(&baseline)
+                .context("Opening the Docker baseline recording")?;
+            Ok::<_, anyhow::Error>((baseline, before, output_file))
+        })
+        .await
+        .context("Reading the saved Docker baseline")??;
+
+        let target = self.ssh_health_target(pane, connection_generation).await?;
+        let generation = target.connection_generation();
+        let (host, user, port) = target.endpoint();
+        let endpoint = before.endpoint();
+        ensure!(
+            endpoint.host == host && endpoint.user == user && endpoint.port == port,
+            "The selected SSH pane does not match the Docker baseline endpoint {}",
+            crate::diagnostic_text::safe_text(&crate::diagnostic_text::ssh_endpoint(
+                &endpoint.user,
+                &endpoint.host,
+                endpoint.port,
+            ))
+        );
+        let duration_seconds = before.duration_seconds();
+        let sort = before.sort();
+        let after = target
+            .record_docker_usage(before.scope().clone(), sort, duration_seconds)
+            .await
+            .context("Repeating the Docker baseline capture")?;
+        let cancel_archive = CancelDockerArchive(TransferCancel::default());
+        let cancel = cancel_archive.0.clone();
+        tokio::task::spawn_blocking(move || {
+            let archive = before.checked_comparison_archive(
+                &after,
+                [&baseline_path, Path::new("candidate.json")],
+                RecordingComparisonOptions {
+                    filter: "",
+                    sort,
+                    match_replacements_by_name,
+                },
+                &budgets,
+            )?;
+            let gate = archive
+                .gate()
+                .context("The Docker archive has no recorded budget verdict")?;
+            crate::transcript::save_with_before_publish(
+                &output_file,
+                false,
+                |file| archive.write(file),
+                || {
+                    ensure!(
+                        !cancel.is_cancelled(),
+                        "Saving the checked Docker archive was canceled"
+                    );
+                    Ok(())
+                },
+            )?;
+            Ok(json!({
+                "pane": pane,
+                "connection_generation": generation,
+                "endpoint": before.endpoint(),
+                "scope": before.scope(),
+                "sort": sort,
+                "duration_seconds": duration_seconds,
+                "scheduled_samples": after.scheduled_samples(),
+                "captured_samples": after.captured_samples(),
+                "outcome": gate.outcome,
+                "budgets": gate.budgets,
+                "path": output_file,
+            }))
+        })
+        .await
+        .context("Saving the checked Docker recording archive")?
+    }
+
     pub(super) async fn compare_ssh_docker_peak_evidence(
         &self,
         request: DockerPeakEvidenceRequest,
@@ -928,7 +1020,7 @@ impl Registry {
         let after_target = self.ssh_health_target(pane, Some(generation)).await?;
         let (_cancel_before, before_canceled) = oneshot::channel();
         let (_cancel_after, after_canceled) = oneshot::channel();
-        let cancel_capture = CancelDockerPeakCapture(TransferCancel::default());
+        let cancel_capture = CancelDockerArchive(TransferCancel::default());
         let cancel = cancel_capture.0.clone();
         tokio::task::spawn_blocking(move || {
             let artifact = "Docker peak evidence comparison bundle";

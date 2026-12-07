@@ -1,5 +1,6 @@
 use super::{
-    Endpoint, MAX_BYTES, Report, Row, Scope, Sort, read_bounded, validate_identity, validate_rows,
+    Budget, Endpoint, MAX_BYTES, Report, Row, Scope, Sort, read_bounded, validate_identity,
+    validate_rows,
 };
 use crate::ssh::health::saved::Outcome;
 use crate::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS, validate_record_duration};
@@ -17,7 +18,9 @@ mod check;
 mod comparison;
 mod peak_evidence;
 pub(in crate::ssh::health::saved) use archive::{ARCHIVE_KIND, MAX_ARCHIVE_BYTES};
-pub use archive::{Archive as RecordingArchive, View as RecordingArchiveView};
+pub use archive::{
+    Archive as RecordingArchive, RecordingArchiveGate, View as RecordingArchiveView,
+};
 pub use check::PeakCheckReport;
 pub use comparison::{
     Comparison as RecordingComparison, Direction as RecordingChangeDirection,
@@ -31,6 +34,23 @@ pub(in crate::ssh::health::saved) const KIND: &str = "w11term-docker-usage-recor
 pub(in crate::ssh::health::saved) const MAX_RECORDING_BYTES: u64 =
     MAX_BYTES * HISTORY_SLOTS as u64 + 64 * 1024;
 const TOO_LARGE: &str = "Docker usage recording exceeds its maximum size";
+
+/// Check live or archived regression budgets before evaluating a recording.
+pub fn validate_recording_budgets(budgets: &[Budget]) -> Result<()> {
+    ensure!(
+        (1..=Sort::OPTIONS.len()).contains(&budgets.len()),
+        "Specify one to three Docker recording budgets"
+    );
+    for (index, budget) in budgets.iter().enumerate() {
+        ensure!(
+            !budgets[..index]
+                .iter()
+                .any(|before| before.metric == budget.metric),
+            "Specify each Docker recording budget metric only once"
+        );
+    }
+    Ok(())
+}
 
 #[derive(Deserialize, Serialize)]
 pub struct Recording {
@@ -200,6 +220,10 @@ impl Recording {
 
     pub fn started_at(&self) -> &str {
         &self.started_at
+    }
+
+    pub fn duration_seconds(&self) -> u64 {
+        self.duration_seconds
     }
 
     pub fn sort(&self) -> Sort {
