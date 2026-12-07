@@ -9,7 +9,8 @@ use w11term::{control::PaneTransfer, tabs::DetachedPane};
 use windows::Win32::{
     Foundation::HWND,
     UI::WindowsAndMessaging::{
-        GetWindowTextW, IsIconic, IsWindow, SW_RESTORE, SetForegroundWindow, ShowWindow,
+        GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowTextW, IsIconic, IsWindow, SW_RESTORE,
+        SetForegroundWindow, ShowWindow,
     },
 };
 
@@ -188,13 +189,12 @@ impl WindowLaunch {
     }
 
     pub(super) fn preserves_desktop_focus(&self) -> bool {
-        self.child
-            .as_ref()
-            .is_some_and(|child| child.control.is_some())
+        // A transfer window can receive focus once it owns the pane or tab.
+        self.transfer.is_some()
             || self
-                .transfer
+                .child
                 .as_ref()
-                .is_some_and(|offer| offer.control.is_some())
+                .is_some_and(|child| child.control.is_some())
     }
 }
 
@@ -219,6 +219,7 @@ pub(super) struct Transfer {
     kind: TransferKind,
     control: Option<Rc<ControlMove>>,
     source: LocalSender<Message>,
+    foreground_source: Option<u64>,
     pub(super) target: RefCell<Option<LocalSender<Message>>>,
     payload: RefCell<Option<TransferPayload>>,
     pin: RefCell<Option<PaneTransfer>>,
@@ -1338,8 +1339,16 @@ impl TerminalApp {
         control: Option<Rc<ControlMove>>,
         ctx: &ComponentContext<Self>,
     ) -> anyhow::Result<()> {
+        let source = self.registry.window_id();
+        let foreground_source = if destination.is_none() && control.is_none() {
+            self.keyboard
+                .hwnd()
+                .filter(|&hwnd| Some(hwnd) == foreground_root())
+                .map(|_| source)
+        } else {
+            None
+        };
         let (destination, new_window, target) = if let Some(destination) = destination {
-            let source = self.registry.window_id();
             let target = WINDOWS.with_borrow(|windows| {
                 let endpoint = windows.get(&destination)?;
                 (destination != source
@@ -1364,6 +1373,7 @@ impl TerminalApp {
             kind,
             control,
             source: ctx.sender(),
+            foreground_source,
             target: RefCell::new(target),
             payload: Default::default(),
             pin: Default::default(),
@@ -1382,7 +1392,6 @@ impl TerminalApp {
             };
             ctx.open_window(View::component::<Self>(launch))
         } else {
-            let source = self.registry.window_id();
             WINDOWS.with_borrow_mut(|windows| {
                 if let Some(endpoint) = windows.get_mut(&source) {
                     endpoint.outgoing = Rc::downgrade(&transfer);
@@ -1641,14 +1650,21 @@ impl TerminalApp {
         offer.phase.set(TransferPhase::Claimed);
         offer.pin.take();
         self.incoming = None;
-        if !offer.source.send(Message::TransferDone(id)) {
-            offer.reply_to_control_move();
-        }
-        if existing
-            && offer.control.is_none()
-            && let Some(hwnd) = self.keyboard.hwnd()
+        let foreground_source = offer.foreground_source.and_then(|source| {
+            WINDOWS.with_borrow(|windows| windows.get(&source).map(|endpoint| endpoint.hwnd))
+        });
+        if let Some(hwnd) = self.keyboard.hwnd()
+            && activate_after_transfer(
+                existing,
+                offer.control.is_none(),
+                foreground_source,
+                foreground_root(),
+            )
         {
             foreground(hwnd);
+        }
+        if !offer.source.send(Message::TransferDone(id)) {
+            offer.reply_to_control_move();
         }
     }
 
@@ -1734,6 +1750,25 @@ pub(super) fn send_to_window(window: u64, message: Message) -> bool {
     sender.is_some_and(|sender| sender.send(message))
 }
 
+fn foreground_root() -> Option<HWND> {
+    let foreground = unsafe { GetForegroundWindow() };
+    if foreground.is_invalid() {
+        return None;
+    }
+    let root = unsafe { GetAncestor(foreground, GA_ROOT) };
+    (!root.is_invalid()).then_some(root)
+}
+
+fn activate_after_transfer(
+    existing: bool,
+    interactive: bool,
+    foreground_source: Option<HWND>,
+    current_foreground: Option<HWND>,
+) -> bool {
+    interactive
+        && (existing || foreground_source.is_some_and(|source| Some(source) == current_foreground))
+}
+
 pub(super) fn foreground(hwnd: HWND) {
     // Both terminal windows are owned by this UI thread. Restore before activating.
     unsafe {
@@ -1770,6 +1805,36 @@ impl Drop for TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_transfer_window_only_activates_if_its_source_kept_foreground() {
+        let source = HWND(std::ptr::without_provenance_mut(1));
+        let other = HWND(std::ptr::without_provenance_mut(2));
+
+        assert!(activate_after_transfer(
+            false,
+            true,
+            Some(source),
+            Some(source)
+        ));
+        assert!(!activate_after_transfer(
+            false,
+            true,
+            Some(source),
+            Some(other)
+        ));
+        assert!(!activate_after_transfer(false, true, Some(source), None));
+        assert!(!activate_after_transfer(false, true, None, Some(source)));
+        assert!(!activate_after_transfer(false, true, None, None));
+        assert!(!activate_after_transfer(
+            false,
+            false,
+            Some(source),
+            Some(source)
+        ));
+        assert!(activate_after_transfer(true, true, None, Some(other)));
+        assert!(!activate_after_transfer(true, false, None, Some(other)));
+    }
 
     #[test]
     fn window_picker_combines_names_and_active_titles_and_keeps_window_ids_exact() {
