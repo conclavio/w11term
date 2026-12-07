@@ -374,7 +374,6 @@ impl TerminalApp {
                     )),
                     excerpt(&preview.tail),
                 ))
-                .into()
         };
         Some(KeyedView::new(
             format!("confirm-paste-{}", ticket.serial),
