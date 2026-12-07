@@ -623,6 +623,7 @@ impl server::Handler for Peer {
         if self.root.join("live-log-trace").is_file()
             && let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("exec env LC_ALL=C ")
+            && !command.starts_with("exec env LC_ALL=C docker events ")
         {
             let docker = command.contains("docker container logs ");
             let invocation = command
