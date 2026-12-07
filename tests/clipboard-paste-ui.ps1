@@ -157,6 +157,19 @@ function Wait-Prompt([string]$Primary, [string]$Reason) {
         throw "$_ Dialog=$dialog Action=$action Destination=$matchesPane Warnings=[$warnings] Foreground=$([FixtureMessages]::GetForegroundWindow()) Fixture=$window"
     }
 }
+function Wait-ClipboardPreview([string]$Display, [int]$Lines, [int]$Bytes) {
+    $type = [System.Windows.Automation.ControlType]::Text
+    $lineWord = if ($Lines -eq 1) { 'line' } else { 'lines' }
+    $byteWord = if ($Bytes -eq 1) { 'byte' } else { 'bytes' }
+    $summary = "$Lines $lineWord $([char]0xb7) $Bytes UTF-8 $byteWord"
+    $forms = @($Display, $Display.Replace("`n", "`r`n"), $Display.Replace("`n", "`r")) | Select-Object -Unique
+    $null = Wait-Until "read-only Clipboard preview with $summary and the expected text" {
+        if (!(Find-Element 'Clipboard preview' $type -Visible) -or !(Find-Element $summary $type -Visible)) { return }
+        foreach ($form in $forms) {
+            if (Find-Element $form $type -Visible) { return $true }
+        }
+    }
+}
 function Wait-NoPrompt {
     $null = Wait-Until 'paste confirmation dismissed' { !(Find-Element 'Confirm paste') }
 }
@@ -226,7 +239,9 @@ try {
     Set-FixtureClipboard 'first/'
     Start-Paste 'Right'
     Expect-Bytes 'first/'
-    $plain = "two$([char]10)lines"
+    $prepared = "two`nlines $snow"
+    $plain = $prepared + '  '
+    $preparedBytes = $utf8.GetByteCount($prepared)
     Set-FixtureClipboard $plain
     Start-Paste 'CtrlV'
     Wait-Prompt 'Paste' 'multiple lines'
@@ -235,10 +250,33 @@ try {
     Terminal-Marker 'after-cancel/'
     Start-Paste 'CtrlV'
     Wait-Prompt 'Paste' 'multiple lines'
+    Wait-ClipboardPreview $prepared 2 $preparedBytes
     Set-FixtureClipboard 'discard-replacement'
+    Wait-ClipboardPreview $prepared 2 $preparedBytes
     Click 'Paste'
     Wait-NoPrompt
-    Expect-Bytes ("two" + [char]13 + 'lines')
+    Expect-Bytes ($prepared.Replace("`n", "`r"))
+
+    $controlText = 'discard-control/' + $esc + [char]9 + '\t'
+    Set-FixtureClipboard $controlText
+    Start-Paste 'Raw'
+    Wait-Prompt 'Paste raw' 'control characters'
+    Wait-ClipboardPreview 'discard-control/\u{1b}\t\\t' 1 ($utf8.GetByteCount($controlText))
+    Click 'Cancel'
+    Wait-TerminalInput
+
+    $excerptText = @('discard-begin', 'two', 'three', 'omitted', 'five', 'six', 'end') -join "`n"
+    $excerptBytes = $utf8.GetByteCount($excerptText)
+    Set-FixtureClipboard $excerptText
+    Start-Paste 'Raw'
+    Wait-Prompt 'Paste raw' 'multiple lines'
+    Wait-ClipboardPreview "discard-begin`ntwo`nthree" 7 $excerptBytes
+    Wait-ClipboardPreview "five`nsix`nend" 7 $excerptBytes
+    $null = Wait-Until 'explicit omission label between the excerpts' {
+        Find-Element 'Preview omits 9 UTF-8 bytes' ([System.Windows.Automation.ControlType]::Text) -Visible
+    }
+    Click 'Cancel'
+    Wait-TerminalInput
 
     $mode = $esc + '[?2004hbrackets-on'
     Fence $mode
