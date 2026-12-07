@@ -645,7 +645,7 @@ try {
     }
     $null = Wait-Until 'confirm saving the selected container file' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the selected binary file is published at the chosen path' { [IO.File]::Exists($copiedFile) }
-    if ([Convert]::ToHexString([IO.File]::ReadAllBytes($copiedFile)) -cne '77007A0A') {
+    if ([BitConverter]::ToString([IO.File]::ReadAllBytes($copiedFile)) -cne '77-00-7A-0A') {
         throw 'Docker file copy changed the binary contents'
     }
     if ((Get-Content -LiteralPath $copiedFile -Stream Zone.Identifier -Raw) -notmatch 'ZoneId=3') {
