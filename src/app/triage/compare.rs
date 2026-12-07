@@ -291,6 +291,7 @@ impl Comparison {
         idle: bool,
         export_idle: bool,
         local_timestamps: bool,
+        back_label: &str,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let swap_revision = self.model.clone();
@@ -301,7 +302,7 @@ impl Comparison {
                 Button::new()
                     .is_enabled(idle)
                     .on_click(ctx.callback(|_| message(Action::BackFromComparison)))
-                    .content("Back to report"),
+                    .content(back_label),
             ),
             KeyedView::new(
                 "compare-swap",

@@ -1735,7 +1735,7 @@ Patterns match across soft wraps within a visible logical line. Explicit OSC 8 l
 
 For focus-independent automation, raw SSH input, screen text, PNG capture, and launch geometry, see [External control](CONTROL.md).
 
-Choose **Roster actions → Collect Linux triage…** in an SSH group, or use `w11term-cli linux-triage-many`, to run the 60-second Linux checklist across two to four connected SSH panes. Open the saved batch in Diagnostics to review successful reports and failures after disconnecting. [Collect Linux triage across SSH panes](CONTROL.md#collect-linux-triage-across-ssh-panes)
+Choose **Roster actions → Collect Linux triage…** in an SSH group, or use `w11term-cli linux-triage-many`, to run the 60-second Linux checklist across two to four connected SSH panes. Open the saved batch in Diagnostics to review successful reports and failures after disconnecting. **Compare with batch…** matches hosts across two runs and lets you drill into a host's measurements. [Collect Linux triage across SSH panes](CONTROL.md#collect-linux-triage-across-ssh-panes)
 
 | Input | Behavior |
 | --- | --- |

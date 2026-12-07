@@ -1,0 +1,369 @@
+use super::{Report, TriageBatch, TriageBatchStatus, TriageBatchTarget};
+use crate::ssh::Endpoint;
+use anyhow::{Context, Result, ensure};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+pub struct TriageBatchComparison {
+    batches: [Arc<TriageBatch>; 2],
+    rows: Vec<TriageBatchComparisonRow>,
+}
+
+pub struct TriageBatchComparisonRow {
+    endpoint: String,
+    indices: [Option<usize>; 2],
+}
+
+impl TriageBatchComparisonRow {
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+}
+
+impl TriageBatchComparison {
+    pub fn new(before: Arc<TriageBatch>, after: Arc<TriageBatch>) -> Result<Self> {
+        let before_endpoints = endpoints(&before, "Before")?;
+        let after_endpoints = endpoints(&after, "After")?;
+        let mut unmatched_after: BTreeMap<_, _> = after_endpoints
+            .iter()
+            .enumerate()
+            .map(|(index, endpoint)| (endpoint, index))
+            .collect();
+        let mut rows: Vec<_> = before_endpoints
+            .iter()
+            .enumerate()
+            .map(|(index, endpoint)| TriageBatchComparisonRow {
+                endpoint: before.targets()[index].endpoint.clone(),
+                indices: [Some(index), unmatched_after.remove(endpoint)],
+            })
+            .collect();
+        rows.extend(
+            after_endpoints
+                .iter()
+                .enumerate()
+                .filter(|(_, endpoint)| unmatched_after.contains_key(*endpoint))
+                .map(|(index, _)| TriageBatchComparisonRow {
+                    endpoint: after.targets()[index].endpoint.clone(),
+                    indices: [None, Some(index)],
+                }),
+        );
+        Ok(Self {
+            batches: [before, after],
+            rows,
+        })
+    }
+
+    pub fn before(&self) -> &Arc<TriageBatch> {
+        &self.batches[0]
+    }
+
+    /// Paths of the Before and After batch summaries in their original order.
+    pub fn paths(&self) -> [&Path; 2] {
+        self.batches.each_ref().map(|batch| batch.path())
+    }
+
+    pub fn rows(&self) -> &[TriageBatchComparisonRow] {
+        &self.rows
+    }
+
+    /// Return the saved target for row `index` on side 0 (Before) or 1 (After).
+    pub fn side(&self, index: usize, side: usize) -> Option<&TriageBatchTarget> {
+        let batch = self.batches.get(side)?;
+        let target = self.rows.get(index)?.indices[side]?;
+        batch.targets().get(target)
+    }
+
+    pub fn has_report_pair(&self, index: usize) -> bool {
+        (0..2).all(|side| {
+            self.side(index, side)
+                .is_some_and(|target| matches!(target.status, TriageBatchStatus::Collected { .. }))
+        })
+    }
+
+    /// Open both reports for a row after checking each against its own summary.
+    pub fn load_reports(&self, index: usize) -> Result<([Report; 2], [PathBuf; 2])> {
+        let [before, after] = self
+            .rows
+            .get(index)
+            .context("The comparison has no such Linux triage row")?
+            .indices;
+        let before = before.context("This SSH endpoint was absent from the Before batch")?;
+        let after = after.context("This SSH endpoint was absent from the After batch")?;
+        let (before, before_path) = self.batches[0]
+            .load_report(before)
+            .context("Opening the Before Linux triage report")?;
+        let (after, after_path) = self.batches[1]
+            .load_report(after)
+            .context("Opening the After Linux triage report")?;
+        ensure!(
+            before.target.same_endpoint(&after.target),
+            "The Before and After Linux triage reports have different SSH endpoints or host keys"
+        );
+        Ok(([before, after], [before_path, after_path]))
+    }
+}
+
+fn endpoints(batch: &TriageBatch, side: &str) -> Result<Vec<Endpoint>> {
+    let endpoints = batch
+        .targets()
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            Endpoint::from_display(&row.endpoint).with_context(|| {
+                format!(
+                    "Invalid SSH endpoint on {side} Linux triage row {}",
+                    index + 1
+                )
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    ensure!(
+        endpoints.iter().collect::<BTreeSet<_>>().len() == endpoints.len(),
+        "The {side} Linux triage batch repeats an SSH endpoint"
+    );
+    Ok(endpoints)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ssh::triage::{
+        BATCH_SUMMARY_NAME, Collection, DEADLINE, Output, PROBES, Plan, Probe, STREAM_BYTES,
+        Sample, SampleStatus, batch_report_name,
+    };
+    use std::{fs, num::NonZeroU64};
+
+    fn saved_batch(
+        parent: &Path,
+        name: &str,
+        rows: &[(u64, &str, Option<&str>)],
+    ) -> Result<Arc<TriageBatch>> {
+        let directory = parent.join(name);
+        fs::create_dir(&directory)?;
+        let path = directory.join(BATCH_SUMMARY_NAME);
+        let targets = rows
+            .iter()
+            .enumerate()
+            .map(|(index, &(pane, endpoint, error))| TriageBatchTarget {
+                pane: NonZeroU64::new(pane).unwrap(),
+                connection_generation: NonZeroU64::new(pane + 100).unwrap(),
+                endpoint: endpoint.into(),
+                status: error.map_or_else(
+                    || TriageBatchStatus::Collected {
+                        report: batch_report_name(index),
+                    },
+                    |error| TriageBatchStatus::Failed {
+                        error: error.into(),
+                    },
+                ),
+            })
+            .collect();
+        let batch = TriageBatch::new(path.clone(), targets)?;
+        serde_json::to_writer(fs::File::create(&path)?, &batch)?;
+        Ok(Arc::new(TriageBatch::load(&path)?))
+    }
+
+    #[test]
+    fn pairs_normalized_endpoints_in_before_then_after_only_order() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let before = saved_batch(
+            root,
+            "before",
+            &[
+                (3, "ops@ALPHA.example:22", None),
+                (4, "ops@beta.example:22", Some("Collection refused")),
+                (5, "ops@delta.example:22", None),
+                (6, "ops@realm@[2001:0DB8:0::1]:2222", None),
+            ],
+        )?;
+        let after = saved_batch(
+            root,
+            "after",
+            &[
+                (23, "ops@realm@[2001:db8::1]:2222", None),
+                (24, "ops@alpha.example:22", None),
+                (25, "Ops@alpha.example:22", None),
+                (26, "ops@delta.example:2222", None),
+            ],
+        )?;
+        let comparison = TriageBatchComparison::new(Arc::clone(&before), Arc::clone(&after))?;
+        assert!(Arc::ptr_eq(comparison.before(), &before));
+        assert_eq!(comparison.paths(), [before.path(), after.path()]);
+        assert_eq!(
+            comparison
+                .rows()
+                .iter()
+                .map(TriageBatchComparisonRow::endpoint)
+                .collect::<Vec<_>>(),
+            [
+                "ops@ALPHA.example:22",
+                "ops@beta.example:22",
+                "ops@delta.example:22",
+                "ops@realm@[2001:0DB8:0::1]:2222",
+                "Ops@alpha.example:22",
+                "ops@delta.example:2222"
+            ],
+        );
+        assert_eq!(comparison.side(0, 0).unwrap().pane.get(), 3);
+        assert_eq!(comparison.side(0, 1).unwrap().pane.get(), 24);
+        assert!(
+            matches!(&comparison.side(1, 0).unwrap().status, TriageBatchStatus::Failed { error } if error == "Collection refused")
+        );
+        assert!(comparison.side(1, 1).is_none());
+        assert!(comparison.side(2, 1).is_none());
+        assert_eq!(comparison.side(3, 1).unwrap().pane.get(), 23);
+        assert!(comparison.side(4, 0).is_none());
+        assert!(comparison.side(5, 0).is_none());
+        assert!(comparison.side(6, 0).is_none());
+        assert!(comparison.side(0, 2).is_none());
+        assert!(comparison.has_report_pair(0));
+        assert!(!comparison.has_report_pair(1));
+        assert!(comparison.load_reports(1).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_repeated_canonical_endpoints_on_either_side() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let duplicate_hosts = saved_batch(
+            root,
+            "dns",
+            &[
+                (3, "ops@alpha.example:22", None),
+                (4, "ops@ALPHA.example:22", None),
+            ],
+        )?;
+        let duplicate_addresses = saved_batch(
+            root,
+            "ip",
+            &[
+                (3, "ops@[2001:0db8::1]:22", None),
+                (4, "ops@[2001:db8:0::1]:22", None),
+            ],
+        )?;
+        let valid = saved_batch(
+            root,
+            "valid",
+            &[
+                (3, "ops@alpha.example:22", None),
+                (4, "ops@alpha.example:2200", None),
+            ],
+        )?;
+        let error = TriageBatchComparison::new(duplicate_hosts, Arc::clone(&valid))
+            .err()
+            .context("Expected the duplicate Before endpoint to be refused")?;
+        assert!(error.to_string().contains("Before"));
+        let error = TriageBatchComparison::new(valid, duplicate_addresses)
+            .err()
+            .context("Expected the duplicate After endpoint to be refused")?;
+        assert!(error.to_string().contains("After"));
+        Ok(())
+    }
+
+    fn report(generation: u64, host: &str, fingerprint: &str) -> Report {
+        Report {
+            version: 1,
+            target: Plan {
+                connection_generation: generation,
+                host: host.into(),
+                user: "ops@realm".into(),
+                port: 2222,
+                host_key_fingerprint: fingerprint.into(),
+                deadline_seconds: DEADLINE.as_secs(),
+                max_bytes_per_stream: STREAM_BYTES,
+                probes: PROBES.map(|(id, command, sampling)| Probe {
+                    id: id.into(),
+                    command: command.into(),
+                    sampling: sampling.into(),
+                }),
+            },
+            collection: Collection {
+                started_unix_ms: 1,
+                finished_unix_ms: 2,
+                supervisor_status: 0,
+                stopped_by_user: false,
+                samples: PROBES
+                    .iter()
+                    .map(|(id, _, _)| {
+                        let output = || Output {
+                            text: String::new(),
+                            at_byte_limit: false,
+                            base64: None,
+                        };
+                        Sample {
+                            id: (*id).into(),
+                            started_unix_ms: Some(1),
+                            finished_unix_ms: Some(2),
+                            exit_status: Some(0),
+                            status: SampleStatus::Ok,
+                            stdout: output(),
+                            stderr: output(),
+                        }
+                    })
+                    .collect(),
+            },
+            findings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn report_pairs_require_a_common_canonical_endpoint_and_host_key() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let before = saved_batch(
+            root,
+            "before",
+            &[
+                (3, "ops@realm@[2001:0DB8:0000::1]:2222", None),
+                (4, "ops@other.example:22", Some("Collection refused")),
+            ],
+        )?;
+        let after = saved_batch(
+            root,
+            "after",
+            &[
+                (6, "ops@other.example:22", None),
+                (9, "ops@realm@[2001:db8::1]:2222", None),
+            ],
+        )?;
+        let before_path = root.join("before").join("host-01.json");
+        let after_path = root.join("after").join("host-02.json");
+        report(103, "2001:0DB8:0000::1", "SHA256:same").save(&before_path)?;
+        report(109, "2001:db8::1", "SHA256:same").save(&after_path)?;
+        let comparison = TriageBatchComparison::new(before, after)?;
+        assert!(comparison.has_report_pair(0));
+        assert!(!comparison.has_report_pair(1));
+        assert!(comparison.load_reports(1).is_err());
+        let ([first, second], paths) = comparison.load_reports(0)?;
+        assert_eq!(paths, [before_path, after_path.clone()]);
+        assert_eq!(first.target.connection_generation, 103);
+        assert_eq!(second.target.connection_generation, 109);
+        assert_eq!(first.target.host, "2001:0DB8:0000::1");
+        assert_eq!(second.target.host, "2001:db8::1");
+
+        serde_json::to_writer(
+            fs::File::create(after_path)?,
+            &report(109, "2001:db8::1", "SHA256:rotated"),
+        )?;
+        let error = comparison
+            .load_reports(0)
+            .err()
+            .context("Expected the changed host key to be refused")?;
+        assert!(
+            error
+                .to_string()
+                .contains("different SSH endpoints or host keys")
+        );
+        assert_eq!(comparison.rows().len(), 2);
+        assert_eq!(comparison.side(0, 1).unwrap().pane.get(), 9);
+        assert!(
+            matches!(&comparison.side(1, 0).unwrap().status, TriageBatchStatus::Failed { error } if error == "Collection refused")
+        );
+        Ok(())
+    }
+}

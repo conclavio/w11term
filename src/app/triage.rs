@@ -3,7 +3,8 @@ use std::num::NonZeroU32;
 use std::path::PathBuf;
 use w11term::diagnostic_history::Kind as ArtifactKind;
 use w11term::ssh::{
-    CaptureStop, TriageBatch, TriagePlan, TriageReport, TriageResource, TriageSampleStatus,
+    CaptureStop, TriageBatch, TriageBatchComparison, TriagePlan, TriageReport, TriageResource,
+    TriageSampleStatus,
 };
 pub(super) use w11term::triage_comparison::display_output;
 use w11term::triage_comparison::{
@@ -28,6 +29,8 @@ pub enum Action {
     OpenReport(Option<PathBuf>),
     OpenBatch(PathBuf),
     OpenBatchReport(Arc<TriageBatch>, usize),
+    CompareBatch(Arc<TriageBatch>),
+    CompareBatchReports(Arc<TriageBatchComparison>, usize),
     BackToBatch,
     OpenBundle(PathBuf),
     SaveReport,
@@ -63,6 +66,11 @@ pub enum Outcome {
         report: Arc<TriageReport>,
         path: PathBuf,
     },
+    ComparedBatches(Arc<TriageBatchComparison>),
+    ComparedBatchReports {
+        comparison: Box<compare::Comparison>,
+        endpoint: String,
+    },
     Saved(PathBuf),
     Compared {
         comparison: Box<compare::Comparison>,
@@ -82,6 +90,7 @@ struct Review {
 enum Content {
     Review(Review),
     Batch(Arc<TriageBatch>),
+    BatchComparison(Arc<TriageBatchComparison>),
     Report {
         report: Arc<TriageReport>,
         path: Option<PathBuf>,
@@ -179,7 +188,10 @@ impl Panel {
         let mut fields = Vec::new();
         if self.comparison.is_none()
             && self.repeat.is_none()
-            && !matches!(self.content, Some(Content::Batch(_)))
+            && !matches!(
+                self.content,
+                Some(Content::Batch(_) | Content::BatchComparison(_))
+            )
         {
             fields.extend([
                 KeyedView::new(
@@ -237,9 +249,17 @@ impl Panel {
             ));
         }
         match (&self.comparison, &self.content, &self.repeat) {
-            (Some(comparison), _, _) => {
-                fields.extend(comparison.fields(idle, export_idle, !self.original_timestamps, ctx))
-            }
+            (Some(comparison), content, _) => fields.extend(comparison.fields(
+                idle,
+                export_idle,
+                !self.original_timestamps,
+                if matches!(content, Some(Content::BatchComparison(_))) {
+                    "Back to batch comparison"
+                } else {
+                    "Back to report"
+                },
+                ctx,
+            )),
             (None, Some(Content::Review(review)), None) | (None, _, Some(review)) => {
                 let ready = active == Some(review.connection);
                 let plan = &review.plan;
@@ -330,6 +350,9 @@ impl Panel {
             (None, Some(Content::Batch(batch)), None) => {
                 fields.extend(batch::fields(batch, idle, ctx));
             }
+            (None, Some(Content::BatchComparison(comparison)), None) => {
+                fields.extend(batch::comparison_fields(comparison, idle, ctx));
+            }
             (None, None, None) if self.status.is_none() => {
                 fields.push(detail(
                     "empty",
@@ -338,8 +361,10 @@ impl Panel {
             }
             (None, None, None) => (),
         }
-        let back_to_batch =
-            self.batch_return.is_some() && self.comparison.is_none() && self.repeat.is_none();
+        let back_to_batch = self.comparison.is_none()
+            && self.repeat.is_none()
+            && (self.batch_return.is_some()
+                || matches!(self.content, Some(Content::BatchComparison(_))));
         Grid::new()
             .rows([GridLength::Auto, GridLength::Star(1.0)])
             .keyed_children([
@@ -890,12 +915,12 @@ impl TerminalApp {
                 }
             }
             Action::BackFromComparison if panel.pending.is_none() => {
-                if let Some((report, path)) = panel
-                    .comparison
-                    .take()
-                    .and_then(|comparison| comparison.swapped_baseline())
-                {
-                    panel.load_report(report, path, None);
+                if let Some(comparison) = panel.comparison.take() {
+                    if matches!(panel.content, Some(Content::BatchComparison(_))) {
+                        panel.status = Some(batch::COMPARED_BATCHES.into());
+                    } else if let Some((report, path)) = comparison.swapped_baseline() {
+                        panel.load_report(report, path, None);
+                    }
                 }
             }
             Action::ExportComparison if panel.pending.is_none() => {
@@ -952,8 +977,12 @@ impl TerminalApp {
                     comparison.set_scope(&marker, scope);
                 }
             }
-            Action::BackToBatch if panel.pending.is_none() => {
-                if let Some(batch) = panel.batch_return.take() {
+            Action::BackToBatch if panel.pending.is_none() && panel.comparison.is_none() => {
+                let batch = match &panel.content {
+                    Some(Content::BatchComparison(comparison)) => Some(comparison.before().clone()),
+                    _ => panel.batch_return.take(),
+                };
+                if let Some(batch) = batch {
                     panel.load_batch(batch);
                 }
             }
@@ -962,6 +991,21 @@ impl TerminalApp {
                     && matches!(&panel.content, Some(Content::Batch(current)) if Arc::ptr_eq(&batch, current)) =>
             {
                 panel.open_batch_report(batch, index, ctx);
+            }
+            Action::CompareBatch(before)
+                if panel.pending.is_none()
+                    && matches!(&panel.content, Some(Content::Batch(current)) if Arc::ptr_eq(&before, current)) =>
+            {
+                if let Some(owner) = self.keyboard.hwnd() {
+                    panel.compare_batch(before, owner.0 as usize, ctx);
+                }
+            }
+            Action::CompareBatchReports(comparison, index)
+                if panel.pending.is_none()
+                    && panel.comparison.is_none()
+                    && matches!(&panel.content, Some(Content::BatchComparison(current)) if Arc::ptr_eq(&comparison, current)) =>
+            {
+                panel.compare_batch_reports(comparison, index, ctx);
             }
             Action::OpenReport(_)
             | Action::OpenBatch(_)
@@ -1124,6 +1168,19 @@ impl TerminalApp {
                         panel.batch_return = Some(batch);
                         panel.status = Some("Opened Linux triage report".into());
                         self.remember_diagnostic(ArtifactKind::TriageReport, [path], ctx);
+                    }
+                    Ok(Some(Outcome::ComparedBatches(comparison))) => {
+                        let after = comparison.paths()[1].to_owned();
+                        panel.load_batch_comparison(comparison);
+                        self.remember_diagnostic(ArtifactKind::TriageBatch, [after], ctx);
+                    }
+                    Ok(Some(Outcome::ComparedBatchReports {
+                        comparison,
+                        endpoint,
+                    })) => {
+                        panel.comparison = Some(*comparison);
+                        panel.status =
+                            Some(format!("Compared Linux triage reports for {endpoint}"));
                     }
                     Ok(Some(Outcome::Saved(path))) => {
                         if let Some(Content::Report { path: source, .. }) = &mut panel.content {

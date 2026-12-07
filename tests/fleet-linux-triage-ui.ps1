@@ -2,6 +2,9 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_TRIAGE_BATCH_PICKER_SMOKE_DIR = Join-Path $State 'after batch inputs'
+$null = [IO.Directory]::CreateDirectory($env:W11TERM_TRIAGE_BATCH_PICKER_SMOKE_DIR)
 
 $commandTrace = [IO.File]::ReadAllText((Join-Path $State 'triage-command-path'))
 $configured = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles
@@ -20,6 +23,30 @@ function Test-SavedBatchRows([string[]]$Endpoints, [string]$FailureText) {
     $positions[0] -ge 0 -and $positions[0] -lt $positions[1] -and $positions[1] -lt $positions[2] -and
         ($labels -ccontains $FailureText) -and ($labels -ccontains ('Partial ' + [char]0xb7 + ' 2 of 3 reports collected')) -and
         @($labels | Where-Object { $_ -ceq 'Collected' }).Count -eq 2 -and ($labels -ccontains 'Failed')
+}
+
+function Test-ComparedBatchRows([hashtable[]]$Expected) {
+    $labels = @(Get-NativeTextLabels)
+    $positions = @($Expected | ForEach-Object { [Array]::IndexOf($labels, $_.Endpoint) })
+    if ($positions -contains -1) { return $false }
+    $separator = ' ' + [char]0xb7 + ' '
+    for ($i = 0; $i -lt $Expected.Count; $i++) {
+        $target = $Expected[$i]
+        $position = $positions[$i]
+        $next = if ($i + 1 -lt $Expected.Count) { $positions[$i + 1] } else { $labels.Count }
+        if ($next -le $position) { return $false }
+        $before = [Array]::IndexOf($labels, "Before${separator}$($target.Before)", $position + 1)
+        $after = [Array]::IndexOf($labels, "After${separator}$($target.After)", $position + 1)
+        if ($before -lt 0 -or $after -le $before -or $after -ge $next) { return $false }
+        if (@($labels | Where-Object { $_ -ceq $target.Endpoint }).Count -ne 1) { return $false }
+        $action = Find-Element "Compare reports for $($target.Endpoint)" $button
+        if ($target.Before -ceq 'Collected' -and $target.After -ceq 'Collected') {
+            if (!$action -or !$action.Current.IsEnabled) { return $false }
+        } elseif ($action) {
+            return $false
+        }
+    }
+    return $true
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),
@@ -158,6 +185,85 @@ try {
     }
     Invoke-Button (Find-Element "Open report for $thirdEndpoint" $button)
     $null = Wait-Until 'the third report still opens after the missing sibling error' $thirdReportOpened
+
+    [IO.File]::Move("$firstReport.moved", $firstReport)
+    $afterFolder = $env:W11TERM_TRIAGE_BATCH_PICKER_SMOKE_DIR
+    $afterThird = [IO.File]::ReadAllText((Join-Path $relocatedBatch 'host-03.json')) | ConvertFrom-Json
+    $afterThird.target.host = $afterThird.target.host.ToUpperInvariant()
+    $afterThird.target.connection_generation += 10
+    $afterThirdEndpoint = "$($afterThird.target.user)@$($afterThird.target.host):$($afterThird.target.port)"
+    $beforeEvidence = '3 0 0 8 40 12 46 1 1'
+    $afterEvidence = '3 0 0 8 70 14 14 1 1'
+    $vmstat = $afterThird.collection.samples | Where-Object id -ceq 'vmstat'
+    if (!$vmstat.stdout.text.Contains($beforeEvidence)) { throw 'The saved host fixture has no distinct CPU evidence to compare' }
+    $vmstat.stdout.text = $vmstat.stdout.text.Replace($beforeEvidence, $afterEvidence)
+    [IO.File]::WriteAllText((Join-Path $afterFolder 'host-01.json'), ($afterThird | ConvertTo-Json -Depth 12))
+    $rotated = [IO.File]::ReadAllText($firstReport) | ConvertFrom-Json
+    $rotated.target.host_key_fingerprint = 'SHA256:' + [Convert]::ToBase64String([byte[]](1..32)).TrimEnd('=')
+    $rotated.target.connection_generation += 20
+    [IO.File]::WriteAllText((Join-Path $afterFolder 'host-02.json'), ($rotated | ConvertTo-Json -Depth 12))
+    $afterOnly = 'ops@after-only.example:2223'
+    $afterFailure = 'The After-only host did not answer'
+    $afterSummary = @{
+        kind = 'w11term-linux-triage-batch'; schema_version = 1; outcome = 'partial'
+        targets = @(
+            @{ pane = $refused + 200; connection_generation = $afterThird.target.connection_generation
+               endpoint = $afterThirdEndpoint; status = 'collected'; report = 'host-01.json' },
+            @{ pane = $refused + 201; connection_generation = $rotated.target.connection_generation
+               endpoint = $endpoints[0]; status = 'collected'; report = 'host-02.json' },
+            @{ pane = $refused + 202; connection_generation = 100; endpoint = $afterOnly; status = 'failed'; error = $afterFailure }
+        )
+    }
+    $afterSummaryPath = Join-Path $afterFolder 'summary.json'
+    [IO.File]::WriteAllText($afterSummaryPath, ($afterSummary | ConvertTo-Json -Depth 8))
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','triage-batch','--file',$savedSummary)
+    $ellipsis = [char]0x2026
+    Invoke-Button (Wait-Until 'the opened Before batch offers comparison' {
+        $action = Find-Element "Compare with batch$ellipsis" $button
+        if ($action -and $action.Current.IsEnabled) { $action }
+    })
+    $dialog = Wait-OwnedDialog 'Choose after Linux triage batch'
+    Enter-OpenDialogPath $dialog $afterSummaryPath
+    $null = Wait-Until 'accept the After batch' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $expectedRows = @(
+        @{ Endpoint = $endpoints[0]; Before = 'Collected'; After = 'Collected' },
+        @{ Endpoint = $endpoints[1]; Before = 'Failed'; After = 'Absent' },
+        @{ Endpoint = $thirdEndpoint; Before = 'Collected'; After = 'Collected' },
+        @{ Endpoint = $afterOnly; Before = 'Absent'; After = 'Failed' }
+    )
+    $compared = {
+        (Find-Element 'Compared Linux triage batches') -and (Test-ComparedBatchRows $expectedRows) -and
+            (@(Get-NativeTextLabels) -cnotcontains $afterThirdEndpoint) -and
+            (Find-Element $failureText) -and (Find-Element $afterFailure)
+    }
+    $null = Wait-Until 'the batch comparison joins reordered generations by normalized endpoint' $compared
+    Invoke-Button (Find-Element "Compare reports for $thirdEndpoint" $button)
+    $separator = ' ' + [char]0xb7 + ' '
+    $null = Wait-Until 'the matched host compares its original and reordered report filenames' {
+        (Find-Element "Compared Linux triage reports for $thirdEndpoint") -and
+            (Find-Element "Before${separator}host-03.json") -and (Find-Element "After${separator}host-01.json") -and
+            (Find-Element 'Back to batch comparison' $button)
+    }
+    $change = Wait-Until 'the matched host shows its measured CPU change' {
+        Find-Element "Peak CPU busy${separator}+32.0 pp" ([System.Windows.Automation.ControlType]::ListItem)
+    }
+    $change.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $null = Wait-Until 'the drill-down shows the distinct original and After evidence' {
+        (Find-Element "Before${separator}52% user + system") -and (Find-Element "After${separator}84% user + system") -and
+            (Find-Element $beforeEvidence) -and (Find-Element $afterEvidence)
+    }
+    Invoke-Button (Find-Element 'Back to batch comparison' $button)
+    $null = Wait-Until 'Back restores the normalized batch union' $compared
+    Invoke-Button (Find-Element "Compare reports for $($endpoints[0])" $button)
+    $null = Wait-Until 'a rotated host key is refused without losing the fleet comparison' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -like '*The Before and After Linux triage reports have different SSH endpoints or host keys*') -and
+            (Test-ComparedBatchRows $expectedRows) -and !(Find-Element 'Back to batch comparison' $button)
+    }
+    Invoke-Button (Find-Element 'Back to batch' $button)
+    $null = Wait-Until 'Back from the fleet comparison restores the original Before batch' {
+        (Find-Element 'Opened Linux triage batch') -and (Test-SavedBatchRows $endpoints $failureText)
+    }
     $sessions = @(Sessions)
     if ($sessions.Count -ne 1 -or $sessions[0].id -ne $local -or !$sessions[0].active) {
         throw 'Collecting or opening fleet evidence changed the active PowerShell pane'
