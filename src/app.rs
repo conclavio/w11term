@@ -2723,8 +2723,8 @@ impl TerminalApp {
         }
     }
     fn save_preferences(&mut self, appearance: Appearance) {
-        let cursor_changed =
-            self.appearance.read().unwrap().default_cursor_style != appearance.default_cursor_style;
+        let previous = self.appearance.read().unwrap().clone();
+        let cursor_changed = previous.default_cursor_style != appearance.default_cursor_style;
         self.keyboard
             .set_preferences(appearance.interaction.clone());
         for entry in self.tabs.entries() {
@@ -2741,8 +2741,11 @@ impl TerminalApp {
         }
         *self.appearance.write().unwrap() = appearance.clone();
         self.refresh_remote_clipboard_focus();
+        self.persist_preferences(&previous, &appearance);
+    }
+    fn persist_preferences(&mut self, previous: &Appearance, updated: &Appearance) {
         self.appearance_error = Appearance::path()
-            .and_then(|path| appearance.save(&path))
+            .and_then(|path| previous.save_changes(&path, updated))
             .err()
             .map(|e| format!("Settings could not be saved: {e:#}"));
     }

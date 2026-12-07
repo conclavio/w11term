@@ -95,6 +95,7 @@ impl TerminalApp {
         if *current != action {
             return;
         }
+        let previous = appearance.clone();
         let result = (|| -> anyhow::Result<_> {
             match edit {
                 Edit::Save(_) => appearance.shortcuts.set(action, Some(input.parse()?))?,
@@ -103,7 +104,7 @@ impl TerminalApp {
                 _ => unreachable!(),
             }
             let keymap = appearance.shortcuts.keymap()?;
-            appearance.save(&Appearance::path()?)?;
+            previous.save_changes(&Appearance::path()?, &appearance)?;
             Ok(keymap)
         })();
         match result {
