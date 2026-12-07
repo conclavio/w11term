@@ -38,13 +38,13 @@ if [ "$reported" != yes ] || ! names=$(printf '%s\n' "$triggers" | awk '
     {
         for (i = 1; i <= NF; i++) {
             name = $i
-            if (name ~ /^"([[:alnum:]:_.@-]|\\\\)+"$/) {
+            if (name ~ /^"([A-Za-z0-9:_.@-]|\\\\)+"$/) {
                 count = split(substr(name, 2, length(name) - 2), parts, /\\\\/)
                 name = parts[1]
                 for (part = 2; part <= count; part++)
                     name = name "\\" parts[part]
             }
-            if (name !~ /^[[:alnum:]:_.@\\-]+$/)
+            if (name !~ /^[A-Za-z0-9:_.@\\-]+$/)
                 exit 1
             print name
         }
