@@ -1487,6 +1487,31 @@ try {
     Wait-LiveLogClose $followTrace $channel
     if (Find-Element 'Container logs') { throw 'The old container log survived switching to PowerShell' }
     Click-Docker 'Close SSH Health'
+    $null = Control @('focus-pane','--pane',"$remote")
+    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'SSH Health')
+    Click-Docker 'Docker containers'
+    Click-Docker 'Inspect container web'
+    $null = Wait-Until 'a container that is restarting has no shell action' {
+        (Get-DockerDetails 'runtime') -and !(Find-Element 'Open container shell' $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-inspect-mode'), 'running')
+    Click-Docker 'Refresh container details'
+    Click-Docker 'Open container shell'
+    $container = Wait-Until 'the container shell gets its own active tab' {
+        $session = Sessions | Where-Object { $_.id -ne $remote -and $_.id -ne $local -and $_.active }
+        if ($session) { $session.id }
+    }
+    $null = Control @('wait-ssh-connected','--pane',"$container",'--timeout','10')
+    $null = Control @('wait-for-text','--pane',"$container",'--timeout','5','container-shell-ready')
+    Assert-LiveShell 'original-shell-during-container/'
+    $probe = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("container-probe`r"))
+    $null = Control @('send-text','--pane',"$container",'--no-paste','--base64',$probe)
+    $null = Control @('wait-for-text','--pane',"$container",'--timeout','5','container-shell-reply')
+    $exit = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("exit`r"))
+    $null = Control @('send-text','--pane',"$container",'--no-paste','--base64',$exit)
+    $null = Control @('wait-for-text','--pane',"$container",'--timeout','5','container-shell-ended')
+    $null = Control @('close-pane','--pane',"$container")
+    Assert-LiveShell 'original-shell-after-container-exit/'
 } catch {
     $failure = $_
     $labels = try { (Get-NativeTextLabels) -join ' | ' } catch { $_.Exception.Message }

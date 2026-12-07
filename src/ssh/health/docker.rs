@@ -94,6 +94,15 @@ impl ContainerId {
         &self.0
     }
 
+    pub fn shell_command(&self) -> String {
+        let script = include_str!("docker/container_shell.sh");
+        format!(
+            "/bin/sh -c {} w11term-docker-container-shell {}",
+            triage::quote(script),
+            self.full()
+        )
+    }
+
     fn change_command(&self, action: ControlAction) -> String {
         // Docker can fall back to a name match when an ID no longer exists.
         let id = self.full();

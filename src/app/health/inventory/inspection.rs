@@ -460,6 +460,20 @@ impl Inspection {
         Some((id, details))
     }
 
+    pub fn container_shell_target(&self, visit: &Arc<()>) -> Option<(&ContainerId, &str)> {
+        if !Arc::ptr_eq(&self.visit, visit) || !self.showing_details() {
+            return None;
+        }
+        let (id, details) = self.current_container()?;
+        let name = details.name.trim_start_matches('/');
+        let name = if name.is_empty() {
+            &id.full()[..12]
+        } else {
+            name
+        };
+        (details.status == "running").then_some((id, name))
+    }
+
     pub fn refresh_container_after_restart_policy(
         &mut self,
         change: &ContainerRestartChange,
@@ -759,6 +773,20 @@ impl Inspection {
         }
         match &self.details {
             Some(Details::Container(details)) => {
+                if self.container_shell_target(&self.visit).is_some() {
+                    let visit = self.visit.clone();
+                    fields.push(KeyedView::new(
+                        "inspect-container-shell",
+                        Button::new()
+                            .style(ButtonStyle::Subtle)
+                            .horizontal_alignment(HorizontalAlignment::Left)
+                            .is_enabled(pending.is_none() && app.container_shell_source().is_some())
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::OpenContainerShell(visit.clone()))
+                            }))
+                            .content("Open container shell"),
+                    ));
+                }
                 if self.can_open_container_health_checks() {
                     let visit = self.visit.clone();
                     fields.push(KeyedView::new(

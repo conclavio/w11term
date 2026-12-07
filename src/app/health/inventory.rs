@@ -332,6 +332,7 @@ pub enum Action {
     OpenContainerHealthChecks(Arc<()>),
     SelectContainerHealthCheck(Arc<()>, usize),
     OpenContainerEvents(Arc<()>),
+    OpenContainerShell(Arc<()>),
     ContainerEventsWindow(Arc<()>, ContainerEventsWindow),
     OpenContainerFilesystemChanges(Arc<()>),
     ContainerFilesystemChanges(Arc<()>, container_filesystem_changes::Edit),
@@ -2378,6 +2379,91 @@ impl Browser {
 }
 
 impl TerminalApp {
+    fn container_shell_source(&self) -> Option<(&LiveTab, w11term::ssh::ConnectionShare)> {
+        let source = self.health.connection?;
+        let Page::Terminal(live) = &self.tabs.active()?.page else {
+            return None;
+        };
+        if live.session.pane_id != source.pane
+            || live.session.health_connection_generation() != Some(source.generation)
+        {
+            return None;
+        }
+        Some((live, live.session.ssh_connection_at(source.generation)?))
+    }
+
+    fn open_container_shell(&mut self, visit: &Arc<()>, ctx: &ComponentContext<Self>) {
+        if self.health.inventory_control.busy()
+            || self.incoming.is_some()
+            || self.existing_destination_blocked()
+        {
+            return;
+        }
+        let Some((id, name)) = self
+            .health
+            .inventory
+            .as_ref()
+            .filter(|browser| !browser.pending() && browser.action_review.is_none())
+            .and_then(|browser| browser.inspection.as_ref())
+            .and_then(|inspection| inspection.container_shell_target(visit))
+        else {
+            return;
+        };
+        let Some((live, connection)) = self.container_shell_source() else {
+            self.window_error =
+                Some("The SSH connection changed. Reopen the container details.".into());
+            return;
+        };
+        let Source::Ssh(pane) = &live.source else {
+            return;
+        };
+        let options = SshOptions {
+            terminal_type: pane.terminal_type.clone(),
+            scrollback_lines: pane.scrollback_lines,
+            color_scheme: live.color_scheme,
+            font_size: pane.font_size,
+            local_forwards: Vec::new(),
+            dotfiles: None,
+            tool_bundle: None,
+            group_prompt: None,
+            durable: false,
+            player: live.session.player.read().unwrap().clone(),
+            ..connection.options().clone()
+        };
+        let startup = match w11term::workspace::SshStartup::new(
+            &options,
+            String::new(),
+            id.shell_command(),
+        ) {
+            Ok(startup) => startup,
+            Err(error) => {
+                self.window_error = Some(error.to_string());
+                return;
+            }
+        };
+        let (host, user, port, _) = connection.verified_endpoint();
+        let label = format!(
+            "Docker · {} · {}",
+            diagnostics::safe_text(name),
+            diagnostics::ssh_endpoint(user, host, port),
+        );
+        let font_size = live.pane_font_size.get();
+        let preferences = self.appearance.read().unwrap().pane_preferences();
+        let session = Session::start_ssh_on_connection_with_startup(
+            options.clone(),
+            TerminalSize::default(),
+            preferences,
+            startup.clone(),
+            connection,
+        );
+        let mut child = live_tab_for_session(label, Source::Ssh(options), session);
+        if let Page::Terminal(live) = &mut child.page {
+            live.pane_font_size.set(font_size);
+            live.startup = Some(Box::new(startup));
+        }
+        self.insert_tab(child, ctx);
+    }
+
     pub(super) fn open_health_inventory(&mut self, browser: Browser) {
         self.health.pending = None;
         self.health.history.interrupt();
@@ -2436,6 +2522,9 @@ impl TerminalApp {
         }
         if let Action::FollowDockerActivity(visit) = &action {
             return self.follow_docker_activity(visit, ctx);
+        }
+        if let Action::OpenContainerShell(visit) = &action {
+            return self.open_container_shell(visit, ctx);
         }
         if let Action::OpenUnitFile(visit, path) = &action {
             return self.open_health_unit_file(visit, path, ctx);
@@ -3044,7 +3133,9 @@ impl TerminalApp {
                     log.update(&visit, action, ctx);
                 }
             }
-            Action::SaveOomEvidence(_) | Action::FollowDockerActivity(_) => (),
+            Action::SaveOomEvidence(_)
+            | Action::FollowDockerActivity(_)
+            | Action::OpenContainerShell(_) => (),
             Action::Finished(ticket, result) => {
                 let Some(pending) = browser
                     .pending

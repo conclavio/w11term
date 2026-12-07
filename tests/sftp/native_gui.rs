@@ -8906,6 +8906,8 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-processes"), processes).unwrap();
     fs::write(root.join("docker-trace"), []).unwrap();
     fs::write(root.join("pty-trace"), []).unwrap();
+    fs::write(root.join("docker-shell-trace"), []).unwrap();
+    fs::write(root.join("authenticated-users"), []).unwrap();
     fs::write(root.join("live-log-trace"), []).unwrap();
     fs::write(
         root.join("live-log-output"),
@@ -8917,8 +8919,24 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     drive_mixed_gui("ssh-docker-containers-ui.ps1", &ssh, state.path());
     let trace = fs::read_to_string(root.join("docker-trace")).unwrap();
     let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
-    let shell = pty.lines().next().unwrap();
-    assert_eq!(pty.lines().count(), 1);
+    let ptys: Vec<_> = pty.lines().collect();
+    assert_eq!(ptys.len(), 2);
+    let shell = ptys[0];
+    assert_ne!(shell, ptys[1]);
+    assert_eq!(
+        fs::read_to_string(root.join("docker-shell-trace"))
+            .unwrap()
+            .trim(),
+        format!("{} {selected}", ptys[1]),
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("authenticated-users"))
+            .unwrap()
+            .lines()
+            .count(),
+        1,
+        "the container PTY uses the original SSH login"
+    );
     let config_trace = fs::read_to_string(root.join("docker-compose-config-trace")).unwrap();
     let config_calls: Vec<_> = config_trace
         .lines()

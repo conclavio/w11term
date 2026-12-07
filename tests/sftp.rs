@@ -1239,6 +1239,34 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-docker-container-shell-v1")
+            && self.root.join("docker-shell-trace").is_file()
+        {
+            let id = fs::read_to_string(self.root.join("docker-id"))?;
+            let probe =
+                include_str!("../src/ssh/health/docker/container_shell.sh").replace('\'', "'\\''");
+            let expected = format!("/bin/sh -c '{probe}' w11term-docker-container-shell {id}");
+            if command != expected.as_bytes() {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            let ptys = fs::read_to_string(self.root.join("pty-trace"))?;
+            if !ptys.lines().skip(1).any(|channel| channel == c.to_string()) {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            fs::write(self.root.join(format!("docker-shell-{c}")), [])?;
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-shell-trace"))?,
+                "{c} {id}"
+            )?;
+            s.channel_success(c)?;
+            s.data(c, b"container-shell-ready\r\n".as_slice())?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if command.starts_with(b"/bin/sh -c '# w11term-docker-filesystem-v1")
             && let Ok(mode) = fs::read_to_string(self.root.join("docker-filesystem-mode"))
         {
@@ -2217,6 +2245,8 @@ impl server::Handler for Peer {
             if fixture == "docker-inspect" && mode == "replaced" {
                 reply["id"] = format!("{}2", "a".repeat(63)).into();
                 reply["restarts"] = 999.into();
+            } else if fixture == "docker-inspect" && mode == "running" {
+                reply["status"] = "running".into();
             }
             s.channel_success(c)?;
             s.data(c, serde_json::to_vec(&reply)?)?;
@@ -3512,6 +3542,21 @@ impl server::Handler for Peer {
         data: &[u8],
         s: &mut server::Session,
     ) -> anyhow::Result<()> {
+        #[cfg(feature = "ui-smoke")]
+        if self.root.join(format!("docker-shell-{c}")).is_file() {
+            match data {
+                b"container-probe\r" => s.data(c, b"container-shell-reply\r\n".as_slice())?,
+                b"exit\r" => {
+                    trace_live_log(&self.root, &format!("container-shell-exit {c}"))?;
+                    s.data(c, b"container-shell-ended\r\n".as_slice())?;
+                    s.exit_status_request(c, 0)?;
+                    s.eof(c)?;
+                    s.close(c)?;
+                }
+                _ => (),
+            }
+            return Ok(());
+        }
         #[cfg(feature = "ui-smoke")]
         if let Ok(mode) =
             fs::read_to_string(self.root.join(format!("docker-filesystem-request-{c}")))
