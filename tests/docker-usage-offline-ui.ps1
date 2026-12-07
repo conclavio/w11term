@@ -84,7 +84,7 @@ try {
     $window = Wait-InputWindow
     $null = Wait-Until 'offline demo has a control manifest' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $demoPanes = @((Control @('list')).sessions | ForEach-Object { $_.id }) -join ','
-    Run-Palette 'Diagnostics overview'
+    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Diagnostics overview' -Submenu 'Diagnostics')
     Pick-Report $report
     $null = Wait-Until 'the saved Docker report shows its scope, missing row, and local sample time' {
         (Find-Element 'Saved Docker usage snapshot') -and (Find-Element "Stale sample${dot}$localStamp") -and
