@@ -41,7 +41,7 @@ pub struct ProcessHandles {
     pub capture_namespace: Option<NonZeroU64>,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DescriptorUsage {
     pub count: u32,
     pub complete: bool,
@@ -54,7 +54,7 @@ pub struct DescriptorSample {
     pub usage: DescriptorUsage,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum OpenFileLimit {
     Finite(u64),

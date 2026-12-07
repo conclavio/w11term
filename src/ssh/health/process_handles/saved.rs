@@ -2,6 +2,7 @@ use super::{
     DescriptorHistory, DescriptorUsage, MAX_HANDLES, MAX_TARGET, ProcessHandle, ProcessHandles,
     SocketDetails, sockets, validate_boot_id,
 };
+use crate::ssh::health::ProcessRecordingEnd;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{DateTime, FixedOffset};
@@ -24,6 +25,14 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub fn termination(&self) -> Option<ProcessRecordingEnd> {
+        self.descriptor_history.as_ref()?.termination
+    }
+
+    pub fn has_descriptor_details(&self) -> bool {
+        self.termination().is_none()
+    }
+
     pub fn boot_id(&self) -> Option<&str> {
         self.handles
             .boot_id
@@ -223,12 +232,24 @@ impl FileSnapshot {
         if let Some(usage) = self.descriptor_usage {
             usage.validate(entries.len(), self.descriptor_limit_reached)?;
         }
+        let observed_at = DateTime::parse_from_rfc3339(&self.sampled_at)
+            .context("Invalid sample time in the handle report")?;
         if let Some(history) = &self.descriptor_history {
             history.validate(self.boot_id.as_deref())?;
+            if history.termination.is_some() {
+                let latest = history
+                    .latest()
+                    .context("Missing latest count in the ended descriptor history")?;
+                ensure!(
+                    entries.is_empty()
+                        && self.descriptor_usage == Some(latest.usage)
+                        && observed_at == latest.sample_time()?,
+                    "The ended descriptor snapshot must contain its last verified count without detail rows"
+                );
+            }
         }
         Ok(Snapshot {
-            observed_at: DateTime::parse_from_rfc3339(&self.sampled_at)
-                .context("Invalid sample time in the handle report")?,
+            observed_at,
             descriptor_history: self.descriptor_history.map(Arc::new),
             handles: Arc::new(ProcessHandles {
                 entries,
@@ -299,5 +320,149 @@ impl FileSocket {
             peer: self.peer,
             state,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ssh::health::process_handles::{DescriptorObservation, OpenFileLimit};
+    use crate::ssh::health::{HISTORY_SLOTS, ProcessRecordingEndReason};
+
+    const BOOT: &str = "00000000-1111-2222-3333-444444444444";
+    const LAST_SAMPLE: &str = "2026-01-01T12:00:10.123-08:00";
+
+    fn usage(count: u32, complete: bool) -> DescriptorUsage {
+        DescriptorUsage {
+            count,
+            complete,
+            soft_limit: Some(OpenFileLimit::Finite(32)),
+            hard_limit: Some(OpenFileLimit::Unlimited),
+        }
+    }
+
+    fn ended_report() -> Report {
+        let mut history = DescriptorHistory::default();
+        history.boot_id = Some(BOOT.into());
+        history.buckets[HISTORY_SLOTS - 8] = Some(DescriptorObservation::new(
+            DateTime::parse_from_rfc3339("2026-01-01T12:00:00.123-08:00").unwrap(),
+            usage(5, true),
+        ));
+        let observed_at = DateTime::parse_from_rfc3339(LAST_SAMPLE).unwrap();
+        history.buckets[HISTORY_SLOTS - 6] =
+            Some(DescriptorObservation::new(observed_at, usage(0, false)));
+        history
+            .finish_early(ProcessRecordingEnd {
+                sample_index: 5,
+                reason: ProcessRecordingEndReason::NoLongerVisible,
+            })
+            .unwrap();
+        Report {
+            endpoint: Endpoint {
+                host: "fixture".into(),
+                user: "ops".into(),
+                port: 22,
+            },
+            pid: NonZeroU32::new(42).unwrap(),
+            start_time_ticks: 123,
+            current: Snapshot {
+                observed_at,
+                handles: Arc::new(ProcessHandles {
+                    entries: Vec::new(),
+                    boot_id: Some(BOOT.into()),
+                    usage: Some(usage(0, false)),
+                    limited: true,
+                    sockets_limited: false,
+                    capture_namespace: None,
+                }),
+                descriptor_history: Some(Arc::new(history)),
+            },
+            baseline: None,
+        }
+    }
+
+    #[test]
+    fn ended_descriptor_history_retains_exact_latest_count_and_existing_gaps() {
+        let document = ended_report().document();
+        let opened = Report::parse(&serde_json::to_vec(&document).unwrap()).unwrap();
+        let snapshot = &opened.current;
+        let history = snapshot.descriptor_history.as_ref().unwrap();
+        assert_eq!(snapshot.termination().unwrap().sample_index, 5);
+        assert!(!snapshot.has_descriptor_details());
+        assert_eq!(snapshot.boot_id(), Some(BOOT));
+        assert_eq!(
+            snapshot.observed_at,
+            DateTime::parse_from_rfc3339(LAST_SAMPLE).unwrap()
+        );
+        assert!(snapshot.handles.limited);
+        assert!(snapshot.handles.usage == Some(usage(0, false)));
+        assert!(
+            history.buckets[..HISTORY_SLOTS - 3]
+                .iter()
+                .all(Option::is_none)
+        );
+        assert!(history.buckets[HISTORY_SLOTS - 2].is_none());
+        assert_eq!(history.complete_counts()[HISTORY_SLOTS - 3], Some(5));
+        assert_eq!(history.complete_counts()[HISTORY_SLOTS - 1], None);
+        assert!(history.latest().unwrap().usage == usage(0, false));
+
+        let mut invalid = document.clone();
+        invalid["current"]["descriptor_history"]["termination"]["sample_index"] =
+            serde_json::json!(2);
+        assert!(Report::parse(&serde_json::to_vec(&invalid).unwrap()).is_err());
+        let mut invalid = document.clone();
+        invalid["current"]["descriptor_usage"]["count"] = serde_json::json!(1);
+        assert!(Report::parse(&serde_json::to_vec(&invalid).unwrap()).is_err());
+        let mut invalid = document;
+        invalid["current"]["sampled_at"] = serde_json::json!("2026-01-01T12:00:25.123-08:00");
+        assert!(Report::parse(&serde_json::to_vec(&invalid).unwrap()).is_err());
+    }
+
+    #[test]
+    fn ended_descriptor_histories_can_be_paired_with_a_snapshot_without_a_descriptor_diff() {
+        let ended = ended_report();
+        let mut detailed = ended_report();
+        detailed.current.descriptor_history = None;
+        detailed.current.handles = Arc::new(ProcessHandles {
+            entries: vec![ProcessHandle {
+                number: 5,
+                target: b"/example".to_vec(),
+                offset: None,
+                flags: None,
+                mount_id: None,
+                inode: None,
+                socket: None,
+            }],
+            boot_id: Some(BOOT.into()),
+            usage: Some(usage(1, true)),
+            limited: false,
+            sockets_limited: false,
+            capture_namespace: None,
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let before = dir.path().join("before.json");
+        let after = dir.path().join("after.json");
+        std::fs::write(&before, detailed.document().to_string()).unwrap();
+        std::fs::write(&after, ended.document().to_string()).unwrap();
+        for paths in [
+            [before.as_path(), after.as_path()],
+            [after.as_path(), before.as_path()],
+        ] {
+            let pair = Report::compare(paths).unwrap();
+            let document = pair.document();
+            assert!(document["comparison"]["descriptors"].is_null());
+            let reopened = Report::parse(&serde_json::to_vec(&document).unwrap()).unwrap();
+            let baseline = reopened.baseline.unwrap();
+            assert_ne!(
+                reopened.current.has_descriptor_details(),
+                baseline.has_descriptor_details()
+            );
+            assert_eq!(
+                reopened.current.handles.usage.unwrap().count
+                    + baseline.handles.usage.unwrap().count,
+                1
+            );
+        }
     }
 }

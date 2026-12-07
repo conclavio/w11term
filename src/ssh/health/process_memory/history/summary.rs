@@ -1,8 +1,11 @@
 use super::{HISTORY_INTERVAL, History, Report};
 use crate::{
     diagnostic_text::{bytes, markdown_literal as literal, safe_text, ssh_endpoint},
-    ssh::health::process_memory::{
-        CgroupMemory, MemoryValue, PROPORTIONAL, RESIDENT, comparison::CgroupPath, measured,
+    ssh::health::{
+        ProcessRecordingEnd,
+        process_memory::{
+            CgroupMemory, MemoryValue, PROPORTIONAL, RESIDENT, comparison::CgroupPath, measured,
+        },
     },
 };
 use chrono::{DateTime, FixedOffset, Local, SecondsFormat};
@@ -21,6 +24,8 @@ pub struct Summary<'a> {
     pub(super) process: Process,
     bucket_seconds: u64,
     recording_seconds: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    termination: Option<ProcessRecordingEnd>,
     pub buckets: Vec<Option<Sample>>,
     pub resident: Series,
     pub proportional: Series,
@@ -151,6 +156,7 @@ impl<'a> Summary<'a> {
             },
             bucket_seconds: HISTORY_INTERVAL.as_secs(),
             recording_seconds: history.recording_seconds,
+            termination: history.termination(),
             buckets,
             resident,
             proportional,
@@ -168,12 +174,21 @@ impl<'a> Summary<'a> {
             "- PID {} · Start tick {}",
             self.process.pid, self.process.start_time_ticks
         )?;
+        let duration = if self.termination.is_some() {
+            "Requested"
+        } else {
+            "Recorded"
+        };
         writeln!(
             output,
-            "- Recorded {} s in {} scheduled buckets\n",
+            "- {duration} {} s in {} scheduled buckets",
             self.recording_seconds,
             self.buckets.len()
         )?;
+        if let Some(end) = self.termination {
+            writeln!(output, "- {}", end.label())?;
+        }
+        writeln!(output)?;
         writeln!(output, "## First, peak, and last measured values\n")?;
         for (label, series) in [
             ("RSS", &self.resident),

@@ -1,6 +1,7 @@
 use super::{StorageDirection, StorageInterval};
 use crate::ssh::health::{
-    HISTORY_INTERVAL, HISTORY_SLOTS, saved::read_bounded, validate_record_duration,
+    HISTORY_INTERVAL, HISTORY_SLOTS, ProcessRecordingEnd, saved::read_bounded,
+    validate_record_duration,
 };
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, FixedOffset, SecondsFormat};
@@ -90,6 +91,8 @@ pub struct Report {
     pub status: Status,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub termination: Option<ProcessRecordingEnd>,
     bucket_seconds: u64,
     pub buckets: [Option<Observation>; HISTORY_SLOTS],
 }
@@ -117,6 +120,7 @@ impl Report {
             saved_at: stamp(saved_at),
             status,
             recording_seconds: None,
+            termination: None,
             bucket_seconds: HISTORY_INTERVAL.as_secs(),
             buckets,
         }
@@ -201,6 +205,24 @@ impl Report {
                 matches!(self.status, Status::Stopped),
                 "Invalid process storage recording status"
             );
+            if let Some(end) = self.termination {
+                let elapsed = u64::from(end.sample_index);
+                ensure!(
+                    elapsed <= seconds / HISTORY_INTERVAL.as_secs(),
+                    "Process storage termination is outside the recording window"
+                );
+                let window = HISTORY_SLOTS - (elapsed as usize + 1);
+                ensure!(
+                    self.buckets[..=window].iter().all(Option::is_none),
+                    "Process storage samples precede the first measured interval"
+                );
+                end.validate(&self.buckets[window..])?;
+            }
+        } else {
+            ensure!(
+                self.termination.is_none(),
+                "Termination requires a timed process storage recording"
+            );
         }
         for sample in self.buckets.iter().flatten() {
             sample.sample_time()?;
@@ -220,7 +242,55 @@ fn stamp(time: DateTime<FixedOffset>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ssh::health::ProcessRecordingEndReason;
     use std::time::Duration;
+
+    #[test]
+    fn early_termination_preserves_the_previous_comparable_storage_interval() {
+        let when = DateTime::parse_from_rfc3339("2026-11-01T01:59:58-07:00").unwrap();
+        let mut buckets = std::array::from_fn(|_| None);
+        buckets[HISTORY_SLOTS - 2] = Some(Observation::new(
+            when,
+            StorageInterval {
+                elapsed: Duration::from_secs(5),
+                read: Some(0),
+                write: None,
+            },
+        ));
+        let mut report = Report::new(
+            ("host", "user", 22),
+            (NonZeroU32::new(42).unwrap(), 7),
+            when,
+            Status::Stopped,
+            buckets,
+        );
+        report.recording_seconds = Some(15);
+        let end = ProcessRecordingEnd {
+            sample_index: 2,
+            reason: ProcessRecordingEndReason::PidReused,
+        };
+        report.termination = Some(end);
+        let mut output = Vec::new();
+        report.write(&mut output).unwrap();
+        let opened = Report::parse(&output).unwrap();
+        assert_eq!(opened.termination, Some(end));
+        assert_eq!(
+            opened.buckets[HISTORY_SLOTS - 2]
+                .as_ref()
+                .unwrap()
+                .read_bytes_per_second,
+            Some(0)
+        );
+        assert!(opened.buckets[HISTORY_SLOTS - 1].is_none());
+
+        report.termination.as_mut().unwrap().sample_index = 1;
+        assert!(report.validate().is_err());
+        report.termination.as_mut().unwrap().sample_index = 4;
+        assert!(report.validate().is_err());
+        report.termination = Some(end);
+        report.recording_seconds = None;
+        assert!(report.validate().is_err());
+    }
 
     #[test]
     fn round_trip_keeps_identity_gaps_zeroes_and_offsets() {
