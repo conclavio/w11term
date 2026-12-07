@@ -3401,6 +3401,8 @@ Use `--min-timing-ms` and `--min-timing-percent` with `--include-timing`. Millis
 
 Use `--options-from-report PATH` to repeat the applied settings from a JSON syscall comparison exported by the viewer or CLI. It restores the text filter, change type, alignment confidence, timing thresholds, time window, and timing reference. Supply the working and failing files explicitly and in the original order for split traces. Any saved timing reference must still resolve to a reliably aligned pair at those source positions. You can add verified capture reports, `--fail-on-change`, and `--output-file` to the new run. The command computes fresh results from the supplied traces.
 
+Comparison reports use a 256 MiB limit for both export and import. Import reads the settings from a regular file and skips the saved change rows. Narrow the filter or split the source traces to produce a smaller report if an older export exceeds the limit.
+
 ```powershell
 $report = & $ctl compare-syscall-traces --working '.\working.strace' --failing '.\failing.strace' --filter 'openat ENOENT' | ConvertFrom-Json
 $report.changes

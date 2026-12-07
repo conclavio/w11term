@@ -1003,6 +1003,22 @@ try {
             $query -and $query.GetCurrentPattern($value).Current.Value -ceq 'EACCES'
     }
 
+    $oversizedSettings = Join-Path $State 'oversized comparison settings.json'
+    try {
+        $oversized = [IO.File]::Open($oversizedSettings, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+        try { $oversized.SetLength(256MB + 1) } finally { $oversized.Dispose() }
+        Load-ComparisonSettings $oversizedSettings
+        $null = Wait-Until 'oversized report keeps the previous comparison visible' {
+            $left = Raw-Text $workingId
+            $query = Find-Element 'Filter syscall changes' $edit
+            (@(Get-NativeTextLabels) -like 'Could not load comparison settings*Syscall comparison report exceeds 256 MiB*') -and
+                (Find-Element 'Evidence 2 of 3') -and $left -and $left.Contains('EACCES') -and
+                $query -and $query.GetCurrentPattern($value).Current.Value -ceq 'EACCES'
+        }
+    } finally {
+        [IO.File]::Delete($oversizedSettings)
+    }
+
     $processBefore = Join-Path $State 'process working.strace'
     $processAfter = Join-Path $State 'process failing.strace'
     [IO.File]::WriteAllText($processBefore, @'

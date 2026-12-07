@@ -17,7 +17,7 @@ use serde::{
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use std::{
-    io::{self, BufWriter, Write},
+    io::{self, Write},
     num::NonZeroUsize,
     path::Path,
     sync::Arc,
@@ -409,10 +409,7 @@ pub fn write(
             limits: plan.limits,
         },
     };
-    let mut output = BufferedLimit {
-        file: BufWriter::new(output),
-        remaining: MAX_BYTES,
-    };
+    let mut output = crate::transcript::BoundedWriter::new(output, MAX_BYTES, TOO_LARGE);
     serde_json::to_writer_pretty(&mut output, &document)?;
     writeln!(output)?;
     output.flush()?;
@@ -474,26 +471,6 @@ impl Serialize for Rounds<'_> {
             sequence.serialize_element(&round)?;
         }
         sequence.end()
-    }
-}
-
-struct BufferedLimit<W: Write> {
-    file: BufWriter<W>,
-    remaining: u64,
-}
-
-impl<W: Write> Write for BufferedLimit<W> {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        if buffer.len() as u64 > self.remaining {
-            return Err(io::Error::other(TOO_LARGE));
-        }
-        let written = self.file.write(buffer)?;
-        self.remaining -= written as u64;
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
     }
 }
 
