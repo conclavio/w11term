@@ -26,6 +26,8 @@ Regression coverage is in the parent project's `terminal.rs` unit tests and the 
 - `src/terminal.rs` / `terminalstate/mod.rs`: reset parser and negotiated modes on a new SSH transport while retaining the primary screen/scrollback and discarding old kitty transmission state.
 - `src/terminalstate/kitty.rs` bounds direct transmission, inflation and image-table resources and rejects local file and shared-memory transports. Each anonymous image and each placement without a client placement ID has its own lifetime. Named placements retain their client IDs for moves and targeted deletion. [Graphics audit](../../docs/graphics-audit.md)
 - Kitty graphics replies carry bounded printable diagnostic text. Inflate failures report their status without retaining decoded output in the reply text.
+- Automatic iTerm inline image sizing uses integer aspect-ratio comparisons
+  to fit the viewport, keeping both displayed axes at least one pixel.
 
 The original MIT license is preserved in `LICENSE.md`.
 
@@ -194,7 +196,8 @@ The original MIT license is preserved in `LICENSE.md`.
 - Horizontal tab stops support DEC reporting and restoration. The parser
   bounds restore strings and applies them only after a complete ST.
   CTC edits the shared table and DECST8C resets the eight-column pattern.
-  Cursor tabbing visits only the stops on the active line.
+  Cursor tabbing visits only the stops on the active line. Setting a stop
+  outside the table leaves the table unchanged.
 
 - SGR pixel mouse reporting encodes Kitty pointer departures and clears the
   last motion sample so the first re-entry motion is reported again.

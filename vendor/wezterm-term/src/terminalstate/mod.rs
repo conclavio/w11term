@@ -104,7 +104,9 @@ impl TabStop {
     }
 
     fn set_tab_stop(&mut self, col: usize) {
-        self.tabs[col] = true;
+        if let Some(stop) = self.tabs.get_mut(col) {
+            *stop = true;
+        }
     }
 
     fn columns(&self, width: usize) -> impl Iterator<Item = usize> + '_ {
@@ -202,6 +204,23 @@ impl TabStop {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tab_stop_tests {
+    use super::TabStop;
+
+    #[test]
+    fn setting_a_tab_stop_requires_an_existing_column() {
+        let mut stops = TabStop::new(12, 8);
+        stops.clear_all_tab_stops();
+        stops.set_tab_stop(11);
+        stops.set_tab_stop(12);
+        assert_eq!(stops.columns(12).collect::<Vec<_>>(), [12]);
+
+        stops.resize(13);
+        assert_eq!(stops.columns(13).collect::<Vec<_>>(), [12]);
     }
 }
 

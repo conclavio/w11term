@@ -5664,6 +5664,71 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_iterm_images_fit_the_viewport_at_automatic_size() {
+        use image::{ImageEncoder, codecs::png::PngEncoder};
+        use termwiz::escape::{
+            Action,
+            osc::{ITermDimension, ITermFileData, ITermProprietary, OperatingSystemCommand},
+        };
+
+        for ((width, height), (columns, rows)) in [
+            ((12, 8), (3, 2)),
+            ((24, 12), (4, 2)),
+            ((12, 24), (2, 4)),
+            ((24, 24), (4, 4)),
+            ((1, 24), (1, 4)),
+        ] {
+            let (mut terminal, _) = engine();
+            terminal.resize(TerminalSize {
+                cols: 4,
+                rows: 4,
+                pixel_width: 16,
+                pixel_height: 16,
+                dpi: 96,
+            });
+            let mut data = Vec::new();
+            PngEncoder::new(&mut data)
+                .write_image(
+                    &vec![255; (width * height * 4) as usize],
+                    width,
+                    height,
+                    image::ExtendedColorType::Rgba8,
+                )
+                .unwrap();
+            terminal.perform_actions(vec![Action::OperatingSystemCommand(Box::new(
+                OperatingSystemCommand::ITermProprietary(ITermProprietary::File(Box::new(
+                    ITermFileData {
+                        name: None,
+                        size: None,
+                        width: ITermDimension::Automatic,
+                        height: ITermDimension::Automatic,
+                        preserve_aspect_ratio: true,
+                        inline: true,
+                        do_not_move_cursor: true,
+                        data,
+                    },
+                ))),
+            ))]);
+
+            let snapshot = Snapshot::capture(&terminal, None, 1, 0, String::new(), 0);
+            assert_eq!(snapshot.images.len(), 1, "{width}x{height}");
+            assert_eq!(snapshot.rows.len(), 4);
+            for (row, line) in snapshot.rows.iter().enumerate() {
+                for col in 0..4 {
+                    let has_image = line
+                        .get_cell(col)
+                        .is_some_and(|cell| cell.attrs().images().is_some());
+                    assert_eq!(
+                        has_image,
+                        row < rows && col < columns,
+                        "{width}x{height} image at column {col}, row {row}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn malicious_sixel_and_image_placements_do_not_freeze_oom_or_panic() {
         let (mut t, _) = engine();
         // Oversized Sixel raster attributes (previously triggered ~1.2 GiB Vec::reserve).
