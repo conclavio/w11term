@@ -331,6 +331,18 @@ impl Inspection {
         }
     }
 
+    pub fn container_file_target(
+        &self,
+        visit: &Arc<()>,
+        path: &str,
+    ) -> Option<(&ContainerId, &str)> {
+        let Section::ContainerFilesystemChanges(panel) = &self.view else {
+            return None;
+        };
+        let name = panel.export_name(visit, path)?;
+        Some((self.current_container()?.0, name))
+    }
+
     pub fn edit_container_restart_policy(
         &mut self,
         visit: &Arc<()>,
@@ -458,6 +470,20 @@ impl Inspection {
             return None;
         };
         Some((id, details))
+    }
+
+    pub fn container_shell_target(&self, visit: &Arc<()>) -> Option<(&ContainerId, &str)> {
+        if !Arc::ptr_eq(&self.visit, visit) || !self.showing_details() {
+            return None;
+        }
+        let (id, details) = self.current_container()?;
+        let name = details.name.trim_start_matches('/');
+        let name = if name.is_empty() {
+            &id.full()[..12]
+        } else {
+            name
+        };
+        (details.status == "running").then_some((id, name))
     }
 
     pub fn refresh_container_after_restart_policy(
@@ -720,7 +746,7 @@ impl Inspection {
             Section::ContainerHealth(history) => Some(history.fields(pending.is_some(), ctx)),
             Section::ContainerEvents(history) => Some(history.fields(pending.is_some(), ctx)),
             Section::ContainerFilesystemChanges(panel) => {
-                Some(panel.fields(pending.is_some(), ctx))
+                Some(panel.fields(pending.is_some(), app.export.pending.is_none(), ctx))
             }
             Section::ContainerProcesses(panel) => Some(panel.fields(pending.is_some(), ctx)),
             Section::ContainerNetwork(panel) => {
@@ -759,6 +785,20 @@ impl Inspection {
         }
         match &self.details {
             Some(Details::Container(details)) => {
+                if self.container_shell_target(&self.visit).is_some() {
+                    let visit = self.visit.clone();
+                    fields.push(KeyedView::new(
+                        "inspect-container-shell",
+                        Button::new()
+                            .style(ButtonStyle::Subtle)
+                            .horizontal_alignment(HorizontalAlignment::Left)
+                            .is_enabled(pending.is_none() && app.container_shell_source().is_some())
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::OpenContainerShell(visit.clone()))
+                            }))
+                            .content("Open container shell"),
+                    ));
+                }
                 if self.can_open_container_health_checks() {
                     let visit = self.visit.clone();
                     fields.push(KeyedView::new(

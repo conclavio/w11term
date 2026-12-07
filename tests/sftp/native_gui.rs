@@ -8620,6 +8620,19 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     .unwrap();
     fs::write(root.join("docker-processes-mode"), "hold").unwrap();
     fs::write(root.join("docker-filesystem-mode"), "hold").unwrap();
+    let mut archive = tar::Builder::new(Vec::new());
+    let contents = b"w\0z\n";
+    let mut member = tar::Header::new_gnu();
+    member.set_size(contents.len() as u64);
+    member.set_mode(0o644);
+    archive
+        .append_data(&mut member, "new file\nD forged", &contents[..])
+        .unwrap();
+    fs::write(
+        root.join("docker-filesystem-copy.tar"),
+        archive.into_inner().unwrap(),
+    )
+    .unwrap();
     fs::write(
         root.join("docker-filesystem-changes"),
         json!([
@@ -8906,6 +8919,8 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-processes"), processes).unwrap();
     fs::write(root.join("docker-trace"), []).unwrap();
     fs::write(root.join("pty-trace"), []).unwrap();
+    fs::write(root.join("docker-shell-trace"), []).unwrap();
+    fs::write(root.join("authenticated-users"), []).unwrap();
     fs::write(root.join("live-log-trace"), []).unwrap();
     fs::write(
         root.join("live-log-output"),
@@ -8917,8 +8932,24 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     drive_mixed_gui("ssh-docker-containers-ui.ps1", &ssh, state.path());
     let trace = fs::read_to_string(root.join("docker-trace")).unwrap();
     let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
-    let shell = pty.lines().next().unwrap();
-    assert_eq!(pty.lines().count(), 1);
+    let ptys: Vec<_> = pty.lines().collect();
+    assert_eq!(ptys.len(), 2);
+    let shell = ptys[0];
+    assert_ne!(shell, ptys[1]);
+    assert_eq!(
+        fs::read_to_string(root.join("docker-shell-trace"))
+            .unwrap()
+            .trim(),
+        format!("{} {selected}", ptys[1]),
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("authenticated-users"))
+            .unwrap()
+            .lines()
+            .count(),
+        1,
+        "the container PTY uses the original SSH login"
+    );
     let config_trace = fs::read_to_string(root.join("docker-compose-config-trace")).unwrap();
     let config_calls: Vec<_> = config_trace
         .lines()
@@ -9104,6 +9135,14 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         })
         .collect();
     assert_eq!(filesystem_calls, ["hold", "replaced", "empty"]);
+    let copies: Vec<_> = live
+        .lines()
+        .filter_map(|line| line.strip_prefix("filesystem-copy "))
+        .collect();
+    assert_eq!(copies.len(), 1);
+    let (channel, id) = copies[0].split_once(' ').unwrap();
+    assert_ne!(channel, shell);
+    assert_eq!(id, selected);
     let mut followed = Vec::new();
     for entry in live
         .lines()
@@ -9263,7 +9302,7 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
             .lines()
             .filter(|line| line.contains("docker container inspect --format"))
             .count(),
-        3
+        5
     );
     assert!(!trace.contains(&sibling));
     assert!(

@@ -1,7 +1,9 @@
 from contextlib import ExitStack
 import io
 import json
+import os
 from pathlib import Path
+import select
 import subprocess
 import tarfile
 import tempfile
@@ -22,6 +24,16 @@ def fixture_image(directory):
         input=(
             b"#include <stdio.h>\n#include <string.h>\n#include <unistd.h>\n"
             b"int main(int argc, char **argv) {\n"
+            b"  if (strcmp(argv[0], \"/bin/sh\") == 0) {\n"
+            b"    if (argc != 2 || strcmp(argv[1], \"-i\") || !isatty(0) || !isatty(1)) return 2;\n"
+            b"    printf(\"container-shell-ready uid=%ld\\n\", (long)getuid()); fflush(stdout);\n"
+            b"    char line[128];\n"
+            b"    while (fgets(line, sizeof(line), stdin)) {\n"
+            b"      if (strcmp(line, \"exit\\n\") == 0) return 0;\n"
+            b"      printf(\"container-shell:%s\", line); fflush(stdout);\n"
+            b"    }\n"
+            b"    return 3;\n"
+            b"  }\n"
             b"  if (argc > 1 && strcmp(argv[1], \"--write-volume\") == 0) {\n"
             b"    char block[4096]; memset(block, 'x', sizeof(block));\n"
             b"    FILE *file = fopen(\"/data/fixture-volume-payload\", \"wb\");\n"
@@ -36,7 +48,9 @@ def fixture_image(directory):
             b"    if (!file || fputs(\"changed\", file) < 0 || fclose(file) == EOF) return 2;\n"
             b"    if (unlink(\"/fixture-obsolete\") != 0) return 2;\n"
             b"    file = fopen(\"/new file\\nD fake path\", \"wb\");\n"
-            b"    if (!file || fclose(file) == EOF) return 2;\n"
+            b"    const char bytes[] = {'w', 0, 'z', '\\n'};\n"
+            b"    if (!file || fwrite(bytes, sizeof(bytes), 1, file) != 1 || fclose(file) == EOF) return 2;\n"
+            b"    if (symlink(\"/fixture-base\", \"/fixture-link\") != 0) return 2;\n"
             b"    for (int i = 0; i < 96; ++i) {\n"
             b"      char path[64]; snprintf(path, sizeof(path), \"/fixture-added-%03d\", i);\n"
             b"      file = fopen(path, \"wb\");\n"
@@ -56,6 +70,7 @@ def fixture_image(directory):
     contents = io.BytesIO()
     with tarfile.open(fileobj=contents, mode="w") as archive:
         archive.add(binary, arcname="fixture")
+        archive.add(binary, arcname="bin/sh")
         for name in ("fixture-base", "fixture-obsolete"):
             baseline = b"image baseline"
             entry = tarfile.TarInfo(name)
@@ -393,6 +408,15 @@ def check_container_filesystem_changes(tag):
             assert changes["/new file\nD fake path"] == 1 and "/fake path" not in changes, changes
             assert changes["/fixture-obsolete"] == 2, changes
             assert all(changes.get(f"/fixture-added-{i:03}") == 1 for i in range(96)), changes
+            saved = subprocess.check_output(["sh", probe, target, "/new file\nD fake path"], timeout=15)
+            with tarfile.open(fileobj=io.BytesIO(saved), mode="r:") as archive:
+                (entry,) = archive
+                assert entry.name == "new file\nD fake path" and entry.isfile(), entry
+                assert archive.extractfile(entry).read() == b"w\0z\n"
+        link = subprocess.check_output(["sh", probe, target, "/fixture-link"], timeout=15)
+        with tarfile.open(fileobj=io.BytesIO(link), mode="r:") as archive:
+            (entry,) = archive
+            assert entry.name == "fixture-link" and entry.issym(), entry
 
         name = uuid.uuid4().hex + uuid.uuid4().hex
         substitute = docker("container", "create", "--name", name, tag, "/fixture")
@@ -400,6 +424,52 @@ def check_container_filesystem_changes(tag):
         rejected = subprocess.run(["sh", probe, name], capture_output=True, timeout=15)
         assert rejected.returncode and rejected.stdout == b"", rejected
         assert b"Docker no longer reports the selected container ID" in rejected.stderr, rejected
+
+
+def check_container_shell(tag):
+    probe = Path(__file__).resolve().parents[1] / "src/ssh/health/docker/container_shell.sh"
+
+    def expect(master, marker):
+        seen = b""
+        deadline = time.monotonic() + 8
+        while marker not in seen:
+            remaining = max(0, deadline - time.monotonic())
+            readable, _, _ = select.select([master], [], [], remaining)
+            if not readable:
+                break
+            try:
+                packet = os.read(master, 4096)
+            except OSError:
+                break
+            if not packet:
+                break
+            seen += packet
+        assert marker in seen, seen
+
+    with ExitStack() as cleanup:
+        container = docker("container", "create", "--user", "65534:65534", tag, "/fixture")
+        cleanup.callback(docker, "container", "rm", "--force", container)
+        docker("container", "start", container)
+        master, slave = os.openpty()
+        try:
+            with subprocess.Popen(["sh", probe, container], stdin=slave, stdout=slave, stderr=slave) as shell:
+                try:
+                    expect(master, b"container-shell-ready uid=65534")
+                    os.write(master, b"hello\n")
+                    expect(master, b"container-shell:hello")
+                    os.write(master, b"exit\n")
+                    assert shell.wait(timeout=8) == 0
+                finally:
+                    if shell.poll() is None:
+                        shell.kill()
+        finally:
+            os.close(master)
+            os.close(slave)
+
+        docker("container", "stop", "--timeout=0", container)
+        rejected = subprocess.run(["sh", probe, container], capture_output=True, timeout=15)
+        assert rejected.returncode and not rejected.stdout, rejected
+        assert b"Docker no longer reports the selected ID as a running container" in rejected.stderr, rejected
 
 
 def check_image_disk_usage(tag, container):
@@ -458,6 +528,7 @@ def check_image_consumers(tag, container, contents):
     try:
         docker("container", "start", peer)
         docker("container", "stop", "--timeout=0", peer)
+        docker("container", "wait", peer)
         output = docker("container", "ls", "--all", "--no-trunc",
                         "--filter", f"ancestor={pinned}", "--format", projection("list.gotmpl"))
         rows = [json.loads(line) for line in output.splitlines()]
@@ -703,6 +774,7 @@ def main():
                 check_build_cache_disk_usage(directory)
                 check_container_disk_usage(directory, tag)
                 check_container_filesystem_changes(tag)
+                check_container_shell(tag)
                 check_image_disk_usage(tag, container)
                 check_image_consumers(tag, container, contents)
                 check_compose_inventory(directory, tag, container)

@@ -1472,6 +1472,11 @@ impl Driver {
         attempt: &mut PendingAttempt,
     ) -> Result<()> {
         let shared_only = matches!(self.sharing.offered, Some(ConnectionOffer::Require(_)));
+        let command_interrupted = if shared_only {
+            "The startup command was interrupted on the shared SSH connection"
+        } else {
+            WORKSPACE_COMMAND_INTERRUPTED
+        };
         let mut failures = 0u32;
         let mut deadline = None;
         let window = Duration::from_secs(self.options.player.reconnect_window_seconds.get().into());
@@ -1539,7 +1544,7 @@ impl Driver {
                     let Some(result) = completed else {
                         let error = anyhow::anyhow!("{}", expired());
                         return Err(if self.command_dispatched {
-                            error.context(WORKSPACE_COMMAND_INTERRUPTED)
+                            error.context(command_interrupted)
                         } else {
                             error
                         });
@@ -1567,7 +1572,7 @@ impl Driver {
                 return Err(error);
             }
             if self.command_dispatched && error.downcast_ref::<Permanent>().is_none() {
-                return Err(error.context(WORKSPACE_COMMAND_INTERRUPTED));
+                return Err(error.context(command_interrupted));
             }
             if program.herdr_reference().is_some()
                 || matches!(program, Program::End(_))
