@@ -75,8 +75,144 @@ impl DockerRow {
 
 #[cfg(test)]
 mod tests {
-    use super::{DockerRow, Key};
+    use super::*;
     use std::collections::HashSet;
+
+    fn start_request(browser: &mut Browser) -> (Arc<()>, oneshot::Receiver<()>) {
+        let request = browser.next_request().expect("a request is ready");
+        let refresh = browser.inventory_refresh_ticket(&request);
+        let ticket = Arc::new(());
+        let (cancel, canceled) = oneshot::channel();
+        browser.pending = Some(Pending {
+            ticket: ticket.clone(),
+            _cancel: cancel,
+            request,
+            refresh,
+        });
+        (ticket, canceled)
+    }
+
+    fn open_journal(browser: &mut Browser, scope: HostJournal) {
+        browser.select_log(
+            LogSource::Host(scope, JournalFilter::default()),
+            scope.label().into(),
+        );
+    }
+
+    #[test]
+    fn inventory_refresh_survives_back_to_list_and_switching_logs() {
+        let mut browser = Browser::new(Kind::Systemd);
+        browser.set_rows(Vec::new());
+        open_journal(&mut browser, HostJournal::System);
+        let (log, _canceled) = start_request(&mut browser);
+        assert!(browser.finish_request(&log, true).is_some());
+
+        browser.refresh_inventory_state(Kind::Systemd);
+        let (first_refresh, mut canceled) = start_request(&mut browser);
+        browser.return_to_listing();
+        assert!(matches!(
+            canceled.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        assert!(browser.finish_request(&first_refresh, true).is_some());
+        assert!(browser.next_request().is_none());
+
+        open_journal(&mut browser, HostJournal::System);
+        let (log, _canceled) = start_request(&mut browser);
+        assert!(browser.finish_request(&log, true).is_some());
+        browser.refresh_inventory_state(Kind::Systemd);
+        let (outdated, mut canceled) = start_request(&mut browser);
+        open_journal(&mut browser, HostJournal::Kernel);
+        assert!(matches!(
+            canceled.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        let (new_log, _canceled) = start_request(&mut browser);
+        assert!(matches!(
+            browser.pending.as_ref().unwrap().request,
+            Request::Log(LogSource::Host(HostJournal::Kernel, _), _)
+        ));
+        assert!(browser.finish_request(&outdated, true).is_none());
+        assert!(browser.finish_request(&new_log, true).is_some());
+        let (reissued, _canceled) = start_request(&mut browser);
+        let pending = browser.finish_request(&reissued, true).unwrap();
+        assert!(pending.request.reads_inventory_list());
+        assert!(pending.refresh.is_some());
+        assert!(browser.next_request().is_none());
+    }
+
+    #[test]
+    fn inventory_refresh_receipts_are_scoped_to_one_attempt_and_failed_reads_wait() {
+        let mut browser = Browser::new(Kind::Systemd);
+        let (initial, _canceled) = start_request(&mut browser);
+        browser.refresh_inventory_state(Kind::Systemd);
+        assert!(
+            browser
+                .finish_request(&initial, true)
+                .unwrap()
+                .refresh
+                .is_none()
+        );
+        browser.set_rows(Vec::new());
+        let (old, _canceled) = start_request(&mut browser);
+
+        browser.refresh_inventory_state(Kind::Systemd);
+        assert!(
+            browser
+                .finish_request(&old, true)
+                .unwrap()
+                .refresh
+                .is_some()
+        );
+        let (latest, _canceled) = start_request(&mut browser);
+        assert!(
+            browser
+                .finish_request(&latest, false)
+                .unwrap()
+                .refresh
+                .is_some()
+        );
+        assert!(browser.next_request().is_none());
+        assert!(browser.next_request().is_none());
+
+        browser.return_to_listing();
+        let attempt = browser.next_request().unwrap();
+        let refresh = browser.inventory_refresh_ticket(&attempt).unwrap();
+        // Target lookup can fail before a worker ticket is allocated.
+        browser.inventory_refresh.finish(&refresh, false);
+        assert!(browser.next_request().is_none());
+
+        browser.return_to_listing();
+        let (retry, _canceled) = start_request(&mut browser);
+        assert!(
+            browser
+                .finish_request(&retry, true)
+                .unwrap()
+                .refresh
+                .is_some()
+        );
+        assert!(browser.next_request().is_none());
+    }
+
+    #[test]
+    fn inventory_refresh_reaches_the_listing_owner_under_a_direct_log() {
+        let mut parent = Browser::new(Kind::Docker);
+        parent.set_rows(Vec::new());
+        parent.started = true;
+        let mut child = Browser {
+            direct: true,
+            return_browser: Some(Box::new(parent)),
+            ..Browser::new(Kind::Docker)
+        };
+
+        child.refresh_inventory_state(Kind::Docker);
+        assert!(matches!(child.inventory_refresh, InventoryRefresh::Idle));
+        let parent = child.return_browser.as_deref_mut().unwrap();
+        let (ticket, _canceled) = start_request(parent);
+        let pending = parent.finish_request(&ticket, true).unwrap();
+        assert!(matches!(pending.request, Request::Inventory(Kind::Docker)));
+        assert!(pending.refresh.is_some());
+    }
 
     #[test]
     fn docker_row_keys_are_stable_and_distinct_from_controls() {
@@ -495,6 +631,34 @@ struct Pending {
     ticket: Arc<()>,
     _cancel: oneshot::Sender<()>,
     request: Request,
+    refresh: Option<Arc<()>>,
+}
+
+#[derive(Default)]
+enum InventoryRefresh {
+    #[default]
+    Idle,
+    // Only the matching list result can satisfy a request made after a change.
+    Requested(Arc<()>),
+    Failed,
+}
+
+impl InventoryRefresh {
+    fn request(&mut self) {
+        *self = Self::Requested(Arc::new(()));
+    }
+
+    fn retry(&mut self) {
+        if matches!(self, Self::Failed) {
+            self.request();
+        }
+    }
+
+    fn finish(&mut self, ticket: &Arc<()>, succeeded: bool) {
+        if matches!(self, Self::Requested(current) if Arc::ptr_eq(current, ticket)) {
+            *self = if succeeded { Self::Idle } else { Self::Failed };
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -538,6 +702,10 @@ enum Request {
 }
 
 impl Request {
+    fn reads_inventory_list(&self) -> bool {
+        matches!(self, Self::Inventory(_) | Self::JournalServices(..))
+    }
+
     fn run(self, target: Target, canceled: oneshot::Receiver<()>) -> anyhow::Result<Data> {
         match self {
             Self::Log(source, range) => {
@@ -757,7 +925,7 @@ pub(super) struct Browser {
     error: Option<String>,
     action_review: Option<Arc<inventory_control::Review>>,
     oom_evidence: Option<oom::Evidence>,
-    refresh_state: bool,
+    inventory_refresh: InventoryRefresh,
 }
 
 fn message(action: Action) -> Message {
@@ -922,7 +1090,7 @@ impl Browser {
             error: None,
             action_review: None,
             oom_evidence: None,
-            refresh_state: false,
+            inventory_refresh: InventoryRefresh::default(),
         }
     }
 
@@ -946,12 +1114,36 @@ impl Browser {
 
     fn select_log(&mut self, source: LogSource, name: String) {
         self.pending = None;
+        self.inventory_refresh.retry();
         self.deferred_follow = None;
         self.selected = Some((source, name));
         self.compose_log_failures.clear();
         self.history.requested = self.start_range;
         self.started = false;
         self.error = None;
+    }
+
+    fn return_to_listing(&mut self) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| !pending.request.reads_inventory_list())
+        {
+            self.pending = None;
+        }
+        self.selected = None;
+        self.visit = Arc::new(());
+        self.log = None;
+        self.compose_log_failures.clear();
+        self.loaded_filter = JournalFilter::default();
+        self.boots = boots::Picker::default();
+        self.resume_follow_on_load = false;
+        self.deferred_follow = None;
+        self.history = history::History::default();
+        self.error = None;
+        self.started = self.list_loaded || self.pending();
+        self.action_review = None;
+        self.inventory_refresh.retry();
     }
 
     fn select_target_log(&mut self, target: InventoryTarget, name: String) {
@@ -1006,6 +1198,26 @@ impl Browser {
         self.update_matches();
     }
 
+    fn inventory_refresh_ticket(&self, request: &Request) -> Option<Arc<()>> {
+        if request.reads_inventory_list()
+            && let InventoryRefresh::Requested(ticket) = &self.inventory_refresh
+        {
+            Some(ticket.clone())
+        } else {
+            None
+        }
+    }
+
+    fn finish_request(&mut self, ticket: &Arc<()>, succeeded: bool) -> Option<Pending> {
+        let pending = self
+            .pending
+            .take_if(|current| Arc::ptr_eq(&current.ticket, ticket))?;
+        if let Some(refresh) = &pending.refresh {
+            self.inventory_refresh.finish(refresh, succeeded);
+        }
+        Some(pending)
+    }
+
     fn next_request(&mut self) -> Option<Request> {
         if self.pending() {
             return None;
@@ -1034,22 +1246,19 @@ impl Browser {
         if let Some(dependencies) = &mut self.compose_dependencies {
             return dependencies.next_request();
         }
-        if !self.started || self.refresh_state {
+        if !self.started || matches!(self.inventory_refresh, InventoryRefresh::Requested(_)) {
             let request = if !self.started
                 && let Some((source, _)) = &self.selected
             {
                 Request::Log(source.clone(), self.history.requested)
             } else if let Some((pid, started)) = self.process {
                 Request::ProcessService(pid, started)
+            } else if self.lists_journal_services()
+                && let Some(range) = self.start_range
+            {
+                Request::JournalServices(range, self.start_boot.clone())
             } else {
-                self.refresh_state = false;
-                if self.lists_journal_services()
-                    && let Some(range) = self.start_range
-                {
-                    Request::JournalServices(range, self.start_boot.clone())
-                } else {
-                    Request::Inventory(self.kind)
-                }
+                Request::Inventory(self.kind)
             };
             self.started = true;
             Some(request)
@@ -1579,9 +1788,13 @@ impl Browser {
     }
 
     pub(super) fn refresh_inventory_state(&mut self, kind: Kind) {
-        if self.kind == kind && !self.direct {
-            self.action_review = None;
-            self.refresh_state = true;
+        let mut browser = self;
+        while let Some(parent) = browser.return_browser.as_deref_mut() {
+            browser = parent;
+        }
+        if browser.kind == kind && !browser.direct {
+            browser.action_review = None;
+            browser.inventory_refresh.request();
         }
     }
 
@@ -1603,9 +1816,9 @@ impl Browser {
         change: &ServiceEnablement,
         completed: bool,
     ) {
+        self.refresh_inventory_state(Kind::Systemd);
         let mut browser = self;
         loop {
-            browser.refresh_inventory_state(Kind::Systemd);
             for inspection in browser
                 .inspection
                 .iter_mut()
@@ -2912,19 +3125,7 @@ impl TerminalApp {
                 browser.pending = None;
             }
             Action::Back if !browser.listing() && !browser.direct => {
-                browser.pending = None;
-                browser.selected = None;
-                browser.visit = Arc::new(());
-                browser.log = None;
-                browser.compose_log_failures.clear();
-                browser.loaded_filter = JournalFilter::default();
-                browser.boots = boots::Picker::default();
-                browser.resume_follow_on_load = false;
-                browser.deferred_follow = None;
-                browser.history = history::History::default();
-                browser.error = None;
-                browser.started = browser.list_loaded;
-                browser.action_review = None;
+                browser.return_to_listing();
             }
             Action::Back if browser.compose_projects.is_some() => browser.leave_compose_view(),
             Action::Back => {
@@ -2972,6 +3173,7 @@ impl TerminalApp {
                 if let Some(log) = browser.log.as_mut() {
                     log.pause_follow();
                 }
+                browser.inventory_refresh.retry();
                 browser.started = false;
                 browser.action_review = None;
             }
@@ -3268,6 +3470,7 @@ impl TerminalApp {
                 browser.rows.clear();
                 browser.update_matches();
                 browser.list_loaded = false;
+                browser.inventory_refresh.retry();
                 browser.started = false;
                 browser.error = None;
             }
@@ -3377,10 +3580,7 @@ impl TerminalApp {
             | Action::SaveDockerUsageSnapshot(_)
             | Action::SaveContainerFile(..) => (),
             Action::Finished(ticket, result) => {
-                let Some(pending) = browser
-                    .pending
-                    .take_if(|current| Arc::ptr_eq(&current.ticket, &ticket))
-                else {
+                let Some(pending) = browser.finish_request(&ticket, result.is_ok()) else {
                     return;
                 };
                 if let Some(inspection) = &mut browser.inspection {
@@ -3825,10 +4025,14 @@ impl TerminalApp {
                 .and_then(|session| session.health_target(connection.generation)),
         };
         let browser = self.health.inventory.as_mut().unwrap();
+        let refresh = browser.inventory_refresh_ticket(&request);
         let loading_boots = matches!(request, Request::JournalBoots);
         let target = match target {
             Ok(target) => target,
             Err(error) => {
+                if let Some(refresh) = &refresh {
+                    browser.inventory_refresh.finish(refresh, false);
+                }
                 if let Some(inspection) = &mut browser.inspection {
                     inspection.finish(&request, Err(error.to_string()));
                 } else if let Some(timers) = &mut browser.timers {
@@ -3860,6 +4064,7 @@ impl TerminalApp {
             ticket: ticket.clone(),
             _cancel: cancel,
             request: request.clone(),
+            refresh,
         });
         if let Some(timers) = &mut browser.timers {
             timers.clear_error();

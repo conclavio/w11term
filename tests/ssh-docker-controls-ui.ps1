@@ -2,11 +2,15 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $trace = Join-Path $fixture 'docker-control-trace'
 $mode = Join-Path $fixture 'docker-control-mode'
 $release = Join-Path $fixture 'docker-control-release'
+$inventoryTrace = Join-Path $fixture 'docker-trace'
+$inventoryMode = Join-Path $fixture 'docker-mode'
+$inventoryRelease = Join-Path $fixture 'docker-release'
 $id = [IO.File]::ReadAllText((Join-Path $fixture 'docker-id'))
 $source = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'palette-ssh'
 $endpoint = "$($source.user)@$($source.host):$($source.port)"
@@ -34,6 +38,12 @@ function Assert-ActionCount([int]$Expected) {
     if (([IO.File]::ReadAllLines($trace)).Count -ne $Expected) {
         throw "Expected $Expected submitted Docker actions"
     }
+}
+
+function Get-InventoryRequestCount {
+    @((Read-LiveLogTrace $inventoryTrace) | Where-Object {
+        $_ -like '* LC_ALL=C docker container ls --all --no-trunc --format *'
+    }).Count
 }
 
 function Set-RestartRetries([string]$Value) {
@@ -83,11 +93,27 @@ try {
     $payload = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$newline$marker$newline"))
     $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',$payload)
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','3',$marker)
+    $previousInventoryRequests = Get-InventoryRequestCount
+    [IO.File]::WriteAllText($inventoryMode, 'hold')
     [IO.File]::WriteAllText($release, '')
-    $null = Wait-Until 'a successful restart refreshes the selected container state' {
+    $null = Wait-Until 'restart completes and its inventory refresh reaches SSH' {
         (Find-Element "Restart web on ${endpoint}${dot}Completed") -and
+            ((Get-InventoryRequestCount) -gt $previousInventoryRequests)
+    }
+    Click-Control 'Back to containers'
+    $null = Wait-Until 'the container list is visible before releasing its inventory reply' {
+        Find-Element 'Filter Docker containers' -Visible
+    }
+    if (Find-Element "running${dot}Up after restart") {
+        throw 'The container list changed before the fixture released its inventory reply'
+    }
+    [IO.File]::WriteAllText($inventoryRelease, '')
+    $null = Wait-Until 'the container list shows the restarted state without manual refresh' {
+        (Find-Element 'Logs for web' $button -Visible) -and
             (Find-Element "running${dot}Up after restart")
     }
+    [IO.File]::WriteAllText($inventoryMode, 'ok')
+    Click-Control 'Logs for web'
 
     [IO.File]::WriteAllText($mode, 'replaced')
     Review-Container 'Stop'
@@ -158,5 +184,10 @@ try {
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {
-    Close-FixtureApp $app
+    try {
+        [IO.File]::WriteAllText($release, '')
+        [IO.File]::WriteAllText($inventoryRelease, '')
+    } finally {
+        Close-FixtureApp $app
+    }
 }
