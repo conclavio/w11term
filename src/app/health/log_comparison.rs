@@ -11,11 +11,11 @@ use w11term::{
             DockerSampleContext, DockerSampleKind, Scope,
             comparison::{
                 Capture, CaptureRequest, CaptureSource, CaptureWatches, Category, Comparison,
-                FirstTiming, Group, JsonRows, Row, Sort, Table,
+                FirstTiming, Group, JsonRows, RecordedDockerVerdict, Row, Sort, Table,
             },
         },
         saved::{
-            docker_usage::{Sort as DockerMetric, format_percent},
+            docker_usage::{Sort as DockerMetric, format_percent, format_points},
             history::format_sample_time,
         },
     },
@@ -510,7 +510,9 @@ impl Browser {
         let category_visit = self.visit.clone();
         let sort_visit = self.visit.clone();
         let groups = Group::choices(self.model.timing_table().is_some());
-        let card = |side, index: usize| {
+        let verdict = self.model.docker_peak_verdict();
+        let [before_role, after_role] = reversed_verdict_roles(verdict.as_ref(), before);
+        let card = |side, index: usize, original_role| {
             let capture = &self.model.captures[index];
             let action = if source_watch_available && capture.header.watch_round.is_some() {
                 source_watch::button(
@@ -524,11 +526,17 @@ impl Browser {
             } else {
                 View::empty()
             };
-            capture_card(side, capture, action)
+            capture_card(side, capture, original_role, action)
         };
         let mut rows = vec![
-            KeyedView::new("before", card("Before", before)),
-            KeyedView::new("after", card("After", after)),
+            KeyedView::new(
+                "docker-verdict",
+                verdict.as_ref().map_or_else(View::empty, |verdict| {
+                    caption(&docker_verdict_caption(verdict)).into()
+                }),
+            ),
+            KeyedView::new("before", card("Before", before, before_role)),
+            KeyedView::new("after", card("After", after, after_role)),
             KeyedView::new(
                 "event-retention",
                 if is_docker_event_comparison(&self.model) {
@@ -936,12 +944,16 @@ fn is_docker_event_comparison(model: &Comparison) -> bool {
         .all(|capture| capture.header.is_docker_events())
 }
 
-fn docker_sample_caption(sample: &DockerSampleContext) -> String {
-    let metric = match sample.metric {
+fn docker_metric_label(metric: DockerMetric) -> &'static str {
+    match metric {
         DockerMetric::Cpu => "CPU",
         DockerMetric::Memory => "Memory used",
         DockerMetric::MemoryLimit => "Memory limit usage",
-    };
+    }
+}
+
+fn docker_sample_caption(sample: &DockerSampleContext) -> String {
+    let metric = docker_metric_label(sample.metric);
     let reading = match (sample.metric, sample.value) {
         (_, None) => "unavailable".into(),
         (DockerMetric::Memory, Some(value)) => format!("{value} B"),
@@ -958,7 +970,43 @@ fn docker_sample_caption(sample: &DockerSampleContext) -> String {
     )
 }
 
-fn capture_card(side: &str, capture: &Capture, watch_action: View) -> View {
+fn docker_verdict_caption(recorded: &RecordedDockerVerdict<'_>) -> String {
+    let verdict = recorded.verdict;
+    let amount = |value| match recorded.metric {
+        DockerMetric::Memory => format!("{value} B"),
+        _ => format_points(value),
+    };
+    let mut summary = format!(
+        "Recorded {} verdict · {} · Limit {} · Observed increase {}",
+        docker_metric_label(recorded.metric),
+        verdict.outcome.label(),
+        amount(verdict.maximum),
+        amount(verdict.observed_increase),
+    );
+    if let Some(reason) = verdict.reason {
+        summary.push_str(" · ");
+        summary.push_str(reason.label());
+    }
+    summary
+}
+
+fn reversed_verdict_roles(
+    verdict: Option<&RecordedDockerVerdict<'_>>,
+    displayed_before: usize,
+) -> [Option<&'static str>; 2] {
+    if verdict.is_some_and(|verdict| verdict.original_before != displayed_before) {
+        [Some("After"), Some("Before")]
+    } else {
+        [None, None]
+    }
+}
+
+fn capture_card(
+    side: &str,
+    capture: &Capture,
+    original_role: Option<&str>,
+    watch_action: View,
+) -> View {
     let header = &capture.header;
     let scope = match header.scope {
         Scope::Recent => caption("Recent entries"),
@@ -978,6 +1026,9 @@ fn capture_card(side: &str, capture: &Capture, watch_action: View) -> View {
     }
     StackPanel::new().spacing(3.0).children((
         caption(&format!("{side} · {}", safe_text(&capture.name()))),
+        original_role.map_or_else(View::empty, |role| {
+            caption(&format!("Original verdict side · {role}")).into()
+        }),
         caption(&format!("SSH {}", safe_text(&header.endpoint))),
         caption(&safe_text(&header.source)),
         header

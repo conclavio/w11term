@@ -1,5 +1,5 @@
 use super::{
-    Header, Scope, archive,
+    Header, Scope, archive, docker_verdict,
     file::{open_read_only, open_snapshot_file, reopen_snapshot_source},
     grouping,
     text::{LINE_LIMIT, Query, read_line, split_timestamp},
@@ -20,6 +20,7 @@ use tempfile::{NamedTempFile, TempDir, TempPath};
 mod check;
 mod json;
 mod live;
+pub use super::docker_verdict::RecordedDockerVerdict;
 pub use check::{CheckReport, Limits};
 pub use json::JsonRows;
 pub(crate) use live::save_journal_archive;
@@ -287,6 +288,10 @@ impl Input {
 }
 
 impl Comparison {
+    pub fn docker_peak_verdict(&self) -> Option<RecordedDockerVerdict<'_>> {
+        docker_verdict::recorded_verdict(self.captures.each_ref().map(|capture| &capture.header))
+    }
+
     pub fn open(paths: [PathBuf; 2], cancel: &TransferCancel) -> Result<Self> {
         Self::open_grouped(paths, None, cancel)
     }

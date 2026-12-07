@@ -19,12 +19,15 @@ pub mod bookmarks;
 pub mod capture;
 pub mod comparison;
 pub mod context;
+mod docker_verdict;
 pub mod file;
 pub mod grouping;
 pub mod search;
 pub mod text;
 pub mod time_lookup;
 pub mod timeline_report;
+
+pub use docker_verdict::DockerBudgetVerdict;
 
 pub const MAGIC: &str = "w11term SSH log snapshot";
 pub const SYSTEM_JOURNAL_SOURCE: &str = super::HostJournal::System.label();
@@ -113,6 +116,8 @@ pub struct DockerSampleContext {
     /// Bytes for memory used, hundredths of a percent for CPU and memory limit usage.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recorded_verdict: Option<docker_verdict::SampleVerdict>,
 }
 
 fn write_sample_time<S: Serializer>(
@@ -150,6 +155,7 @@ impl DockerSampleContext {
             sampled_at,
             metric,
             value,
+            recorded_verdict: None,
         };
         sample.window()?;
         Ok(sample)
@@ -169,6 +175,9 @@ impl DockerSampleContext {
             self.kind != DockerSampleKind::ObservedPeak || self.value.is_some(),
             "A Docker peak sample requires an observed metric value"
         );
+        if let Some(verdict) = &self.recorded_verdict {
+            verdict.validate_sample(self.kind)?;
+        }
         LogRange::around_sample(self.sampled_at).context("Invalid Docker sample timestamp")
     }
 

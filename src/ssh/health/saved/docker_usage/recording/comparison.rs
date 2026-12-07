@@ -10,7 +10,7 @@ use std::{
 };
 
 mod gate;
-pub use gate::PeakRegressionReport;
+pub use gate::{PeakRegressionReport, Reason as PeakRegressionReason};
 
 #[derive(Default, Serialize)]
 pub struct Options<'a> {
