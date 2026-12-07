@@ -193,8 +193,15 @@ enum Detail {
     Image(container_image::Panel),
 }
 
+enum Origin {
+    Containers,
+    ActivityDetails,
+    ActivityVolume(DockerVolumeName),
+}
+
 pub(super) struct Panel {
     kind: Kind,
+    origin: Origin,
     visit: Arc<()>,
     requested: bool,
     snapshot: Option<Vec<Row>>,
@@ -209,6 +216,7 @@ impl Panel {
     pub fn new(kind: Kind) -> Self {
         Self {
             kind,
+            origin: Origin::Containers,
             visit: Arc::new(()),
             requested: true,
             snapshot: None,
@@ -220,11 +228,37 @@ impl Panel {
         }
     }
 
+    pub fn from_activity(id: Id, name: String) -> Self {
+        let (kind, origin, detail) = match id {
+            Id::Network(id) => (
+                Kind::Network,
+                Origin::ActivityDetails,
+                Some(Detail::Network(container_network::Panel::new(
+                    id, name, None,
+                ))),
+            ),
+            Id::Image(id) => (
+                Kind::Image,
+                Origin::ActivityDetails,
+                Some(Detail::Image(container_image::Panel::new(id, None, None))),
+            ),
+            Id::Volume(name) => (Kind::Volume, Origin::ActivityVolume(name), None),
+        };
+        Self {
+            origin,
+            detail,
+            ..Self::new(kind)
+        }
+    }
+
     pub fn title(&self) -> &'static str {
         match (self.kind, &self.detail) {
             (_, Some(Detail::Network(_))) => "Docker network details",
             (_, Some(Detail::Volume(_))) => "Docker volume details",
             (_, Some(Detail::Image(image))) => image.title(),
+            (_, None) if matches!(self.origin, Origin::ActivityVolume(_)) => {
+                "Current Docker volume"
+            }
             (Kind::Network, None) => "Docker networks",
             (Kind::Volume, None) => "Docker volumes",
             (Kind::Image, None) => "Docker images",
@@ -243,12 +277,16 @@ impl Panel {
     }
 
     pub fn back_label(&self) -> &'static str {
-        match &self.detail {
-            Some(Detail::Network(_)) => "Back to Docker networks",
-            Some(Detail::Volume(_)) => "Back to Docker volumes",
-            Some(Detail::Image(image)) if image.showing_consumers() => "Back to image details",
-            Some(Detail::Image(_)) => "Back to Docker images",
-            None => "Back to containers",
+        match (&self.origin, &self.detail) {
+            (_, Some(Detail::Image(image))) if image.showing_consumers() => "Back to image details",
+            (Origin::ActivityDetails, _) | (Origin::ActivityVolume(_), None) => {
+                "Back to Docker activity"
+            }
+            (Origin::ActivityVolume(_), Some(_)) => "Back to volume lookup",
+            (_, Some(Detail::Network(_))) => "Back to Docker networks",
+            (_, Some(Detail::Volume(_))) => "Back to Docker volumes",
+            (_, Some(Detail::Image(_))) => "Back to Docker images",
+            (_, None) => "Back to containers",
         }
     }
 
@@ -265,7 +303,7 @@ impl Panel {
             Some(Detail::Network(detail)) => detail.has_filter(),
             Some(Detail::Volume(detail)) => detail.has_filter(),
             Some(Detail::Image(detail)) => detail.has_filter(),
-            None => true,
+            None => !matches!(self.origin, Origin::ActivityVolume(_)),
         }
     }
 
@@ -275,7 +313,7 @@ impl Panel {
         {
             return true;
         }
-        self.detail.take().is_some()
+        !matches!(self.origin, Origin::ActivityDetails) && self.detail.take().is_some()
     }
 
     pub fn open_image_consumers(&mut self, visit: &Arc<()>) {
@@ -401,6 +439,9 @@ impl Panel {
     fn matches(&self) -> impl Iterator<Item = &Row> {
         let query = self.query.to_lowercase();
         self.snapshot.iter().flatten().filter(move |row| {
+            if let Origin::ActivityVolume(name) = &self.origin {
+                return matches!(row, Row::Volume(row) if &row.name == name);
+            }
             (!self.untagged_only || matches!(row, Row::Image(image) if image.tags.is_empty()))
                 && row.matches(query.split_whitespace())
         })
@@ -420,21 +461,32 @@ impl Panel {
         let singular = self.kind.singular();
         let plural = self.kind.plural();
         let search = self.visit.clone();
-        let mut fields = vec![KeyedView::new(
-            "docker-catalog-filter",
-            TextBox::new()
-                .automation_name(format!("Filter Docker {plural}"))
-                .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
-                .placeholder_text(match self.kind {
-                    Kind::Network => "Filter by name, ID, driver, scope, or project",
-                    Kind::Volume => "Filter by name, driver, scope, or Compose labels",
-                    Kind::Image => "Filter by repository, tag, digest, or image ID",
-                })
-                .text(&self.query)
-                .on_text_changed(ctx.callback(move |query| {
-                    message(Action::DockerCatalog(search.clone(), Edit::Filter(query)))
-                })),
-        )];
+        let lookup = match &self.origin {
+            Origin::ActivityVolume(name) => Some(name),
+            _ => None,
+        };
+        let mut fields = vec![if let Some(name) = lookup {
+            KeyedView::new(
+                "docker-volume-lookup",
+                detail(name.as_str(), "Current volume lookup"),
+            )
+        } else {
+            KeyedView::new(
+                "docker-catalog-filter",
+                TextBox::new()
+                    .automation_name(format!("Filter Docker {plural}"))
+                    .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
+                    .placeholder_text(match self.kind {
+                        Kind::Network => "Filter by name, ID, driver, scope, or project",
+                        Kind::Volume => "Filter by name, driver, scope, or Compose labels",
+                        Kind::Image => "Filter by repository, tag, digest, or image ID",
+                    })
+                    .text(&self.query)
+                    .on_text_changed(ctx.callback(move |query| {
+                        message(Action::DockerCatalog(search.clone(), Edit::Filter(query)))
+                    })),
+            )
+        }];
         if matches!(self.kind, Kind::Image) {
             let visit = self.visit.clone();
             fields.push(KeyedView::new(
@@ -473,6 +525,13 @@ impl Panel {
             return fields;
         };
         let rows = self.matches().collect::<Vec<_>>();
+        if lookup.is_some() && rows.is_empty() {
+            fields.push(KeyedView::new(
+                "docker-volume-lookup-empty",
+                caption("No current volume found with that name."),
+            ));
+            return fields;
+        }
         fields.push(KeyedView::new(
             "docker-catalog-count",
             caption(&format!("{} of {} {plural}", rows.len(), snapshot.len())),

@@ -176,6 +176,7 @@ def check_attached_network(container, peer):
     network_format = "".join(line.strip() for line in (templates / "network.gotmpl").read_text().splitlines())
     list_format = "".join(line.strip() for line in (templates / "network_list.gotmpl").read_text().splitlines())
     container_format = "".join(line.strip() for line in (templates / "inspect.gotmpl").read_text().splitlines())
+    event_format = "".join(line.strip() for line in (templates / "events.gotmpl").read_text().splitlines())
     name = f"w11term-network-{uuid.uuid4().hex}"
     with ExitStack() as cleanup:
         network = docker("network", "create", "--driver=bridge", "--internal",
@@ -199,6 +200,10 @@ def check_attached_network(container, peer):
         assert details["subnets"][0]["gateway"], details
         addresses = {row["id"]: row["ipv4"] for row in details["endpoints"]}
         assert {container, peer} == addresses.keys() and all(addresses.values()), details
+        events = docker("events", "--since=1h", "--until=-1s", "--filter=type=network",
+                        "--filter", f"network={network}", "--format", event_format)
+        assert any(event["id"] == network and event["name"] == name and event["action"] == "connect"
+                   for event in map(json.loads, events.splitlines())), events
         inspected = json.loads(docker("container", "inspect", "--format", container_format, "--", container))
         attached = next(row for row in inspected["networks"] if row["name"] == name)
         assert attached["network_id"] == network and attached["ipv4"] == addresses[container].split("/")[0]
@@ -371,6 +376,10 @@ def check_image_consumers(tag, container, contents):
         alias = f"{alias_repository}:release"
         docker("image", "tag", pinned, alias)
         cleanup.callback(docker, "image", "rm", alias)
+        events = docker("events", "--since=1h", "--until=-1s", "--filter=type=image",
+                        "--format", projection("events.gotmpl"))
+        assert any(event["id"] == pinned and event["name"] == alias and event["action"] == "tag"
+                   for event in map(json.loads, events.splitlines())), events
         untagged = docker("image", "import", "--change", f"LABEL fixture.catalog={label}", "-", data=contents)
         cleanup.callback(docker, "image", "rm", untagged)
         catalog = docker("image", "ls", "--no-trunc", "--digests", "--format", projection("image_list.gotmpl"))

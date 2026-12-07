@@ -6,14 +6,14 @@ use w11term::ssh::health::{
     ContainerEvent, ContainerEventsWindow, ContainerHealthCheck, ContainerHealthChecks,
     ContainerId, ContainerProcess, ContainerProcesses, ContainerRestartChange,
     ContainerRestartPolicy, ContainerUsage, DockerBuildCacheDiskUsage, DockerContainerDiskUsage,
-    DockerDiskUsage, DockerEvent, DockerImageConsumers, DockerImageDetails, DockerImageDiskUsage,
-    DockerImageId, DockerImageRow, DockerNetworkDetails, DockerNetworkId, DockerNetworkRow,
-    DockerVolumeDetails, DockerVolumeDiskUsage, DockerVolumeName, DockerVolumeRow,
-    DockerVolumeTarget, HostJournal, InvocationId, JOURNAL_LINES, Journal, JournalBoot,
-    JournalBootId, JournalFilter, JournalServices, JournalSeverity, LogFollow, LogFollowState,
-    LogRange, ProcessDetails, Service, ServiceDependency, ServiceDetails, ServiceEnablement,
-    ServiceMainProcess, ServiceRunList, ServiceUnit, SystemdTimer, SystemdTimerDetails,
-    SystemdTimerList, Target, TimerControlTarget, TimerUnit,
+    DockerDiskUsage, DockerEvent, DockerEventResource, DockerImageConsumers, DockerImageDetails,
+    DockerImageDiskUsage, DockerImageId, DockerImageRow, DockerNetworkDetails, DockerNetworkId,
+    DockerNetworkRow, DockerVolumeDetails, DockerVolumeDiskUsage, DockerVolumeName,
+    DockerVolumeRow, DockerVolumeTarget, HostJournal, InvocationId, JOURNAL_LINES, Journal,
+    JournalBoot, JournalBootId, JournalFilter, JournalServices, JournalSeverity, LogFollow,
+    LogFollowState, LogRange, ProcessDetails, Service, ServiceDependency, ServiceDetails,
+    ServiceEnablement, ServiceMainProcess, ServiceRunList, ServiceUnit, SystemdTimer,
+    SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget, TimerUnit,
 };
 
 mod boots;
@@ -2662,10 +2662,23 @@ impl TerminalApp {
             }
             Action::DockerActivity(visit, edit)
                 if browser.inspection.is_none()
+                    && browser.docker_catalog.is_none()
                     && let Some(activity) = &mut browser.docker_activity =>
             {
-                if let Some((id, name)) = activity.edit(&visit, edit, browser.pending.is_some()) {
-                    browser.inspect_peer(id, name);
+                if let Some((resource, name)) =
+                    activity.edit(&visit, edit, browser.pending.is_some())
+                {
+                    use docker_catalog::Id;
+                    let id = match resource {
+                        DockerEventResource::Container(id) => {
+                            browser.inspect_peer(id, name);
+                            return;
+                        }
+                        DockerEventResource::Network(id) => Id::Network(id),
+                        DockerEventResource::Image(id) => Id::Image(id),
+                        DockerEventResource::CurrentVolume(name) => Id::Volume(name),
+                    };
+                    browser.docker_catalog = Some(docker_catalog::Panel::from_activity(id, name));
                 }
             }
             Action::DockerDiskUsage(visit, edit)
@@ -3226,7 +3239,7 @@ impl TerminalApp {
         let Some(window) = browser
             .docker_activity
             .as_ref()
-            .filter(|_| browser.inspection.is_none())
+            .filter(|_| browser.inspection.is_none() && browser.docker_catalog.is_none())
             .and_then(|activity| activity.follow_window(visit, browser.pending()))
         else {
             return;
@@ -3284,6 +3297,8 @@ impl TerminalApp {
                     timers.finish(&request, Err(error.to_string()));
                 } else if let Some(disk_usage) = &mut browser.docker_disk_usage {
                     disk_usage.finish(&request, Err(error.to_string()));
+                } else if let Some(catalog) = &mut browser.docker_catalog {
+                    catalog.finish(&request, Err(error.to_string()));
                 } else if let Some(activity) = &mut browser.docker_activity {
                     activity.finish(&request, Err(error.to_string()));
                 } else if let Some(configuration) = &mut browser.compose_configuration {

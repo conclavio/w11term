@@ -8539,17 +8539,20 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-activity-mode"), "hold").unwrap();
     fs::write(root.join("docker-activity-trace"), []).unwrap();
     fs::write(root.join("docker-activity-live-output"), []).unwrap();
+    let image_id = format!("sha256:{}", "e".repeat(64));
     let mut activity = vec![json!({
         "id":"edge_data","kind":"volume","scope":"local","action":"mount",
         "time":1782864300,"time_nano":1782864300001020299i64,
     })];
-    activity.extend((0..25).map(|index| {
+    activity.extend((0..24).map(|index| {
         json!({
-            "id":format!("spare-{index}"),"kind":"volume","scope":"local","action":"create",
+            "id":format!("backup-{index}"),"kind":"volume","scope":"local","action":"create",
             "time":1782864300,"time_nano":1782864300001020300i64 + index,
         })
     }));
     activity.extend([
+        json!({"id":image_id,"name":"cataloged:v1","kind":"image","scope":"local","action":"tag",
+            "time":1782864300,"time_nano":1782864300001020328i64}),
         json!({"id":sibling,"name":"web-shadow","kind":"container","scope":"local","action":"die",
             "time":1782864300,"time_nano":1782864300001020330i64,"exit_code":"137"}),
         json!({"id":"b".repeat(64),"name":"edge-front","kind":"network","scope":"swarm","action":"connect",
@@ -8667,7 +8670,6 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         json!({"Type":"Local Volumes","TotalCount":"2","Active":"2","Size":"10GB","Reclaimable":"0B (0%)"}),
         json!({"Type":"Build Cache","TotalCount":"0","Active":"0","Size":"0B","Reclaimable":"0B"}),
     ].map(|row| row.to_string()).join("\n")).unwrap();
-    let image_id = format!("sha256:{}", "e".repeat(64));
     let untagged_image_id = format!("sha256:{}", "f".repeat(64));
     let digest_only_image_id = format!("sha256:{}", "b".repeat(64));
     let registry_digest = format!("sha256:{}", "c".repeat(64));
@@ -8940,7 +8942,13 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         assert_eq!(id, selected);
     }
     let network_trace = fs::read_to_string(root.join("docker-network-trace")).unwrap();
-    let expected_networks = [&network_id, &network_id, &unused_network_id, &network_id];
+    let expected_networks = [
+        &network_id,
+        &network_id,
+        &unused_network_id,
+        &network_id,
+        &network_id,
+    ];
     assert_eq!(network_trace.lines().count(), expected_networks.len());
     for (entry, expected) in network_trace.lines().zip(expected_networks) {
         let (channel, id) = entry.split_once(' ').unwrap();
@@ -9003,7 +9011,7 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         ]
     );
     let peer = fs::read_to_string(root.join("docker-peer-trace")).unwrap();
-    assert_eq!(peer.lines().count(), 10);
+    assert_eq!(peer.lines().count(), 11);
     for line in peer.lines() {
         let (channel, command) = line.split_once(' ').unwrap();
         assert_ne!(channel, shell);
@@ -9049,6 +9057,7 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
             "edge_data",
             "spare_data",
             "edge_data",
+            "edge_data",
             "nightly_store",
             "nightly_store",
             "edge_data"
@@ -9063,7 +9072,7 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
             mode
         })
         .collect();
-    assert_eq!(volume_catalog_calls, ["hold", "invalid"]);
+    assert_eq!(volume_catalog_calls, ["ok", "ok", "hold", "invalid"]);
     let image_trace = fs::read_to_string(root.join("docker-image-trace")).unwrap();
     let image_calls: Vec<_> = image_trace
         .lines()
@@ -9080,6 +9089,9 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
             format!("docker-image-candidates {image_id}"),
             format!("docker-image-identities {selected} {derived_id} {sibling}"),
             format!("docker-image {image_id}"),
+            format!("docker-image {image_id}"),
+            format!("docker-image-candidates {image_id}"),
+            format!("docker-image-identities {selected} {derived_id} {sibling}"),
             format!("docker-image {image_id}"),
             format!("docker-image-candidates {image_id}"),
             format!("docker-image-identities {selected} {derived_id} {sibling}"),

@@ -1,4 +1,7 @@
-use super::{ContainerId, DEADLINE, LogFollow, Target, triage};
+use super::{
+    ContainerId, DEADLINE, DockerImageId, DockerNetworkId, DockerVolumeName, LogFollow, Target,
+    triage,
+};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -54,6 +57,14 @@ pub struct DockerEvent {
     pub event: ContainerEvent,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DockerEventResource {
+    Container(ContainerId),
+    Network(DockerNetworkId),
+    Image(DockerImageId),
+    CurrentVolume(DockerVolumeName),
+}
+
 impl DockerEvent {
     pub fn from_activity_line(line: &str) -> Result<Self> {
         let record: Record = serde_json::from_str(line).context("Invalid Docker event")?;
@@ -65,6 +76,21 @@ impl DockerEvent {
             ContainerId::parse(self.id.clone()).ok()
         } else {
             None
+        }
+    }
+
+    pub fn resource(&self) -> Option<DockerEventResource> {
+        use DockerEventResource::*;
+        match self.kind.as_str() {
+            "container" => self.container_id().map(Container),
+            "network" if !matches!(self.event.action.as_str(), "destroy" | "remove") => {
+                // The event actor carries an opaque network ID. The inspector
+                // requires the daemon to return that exact ID before displaying it.
+                DockerNetworkId::parse(&self.id).map(Network)
+            }
+            "image" if self.event.action != "delete" => DockerImageId::parse(&self.id).map(Image),
+            "volume" => DockerVolumeName::parse(&self.id).map(CurrentVolume),
+            _ => None,
         }
     }
 }
@@ -233,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn daemon_activity_preserves_object_scope_and_only_links_full_container_ids() -> Result<()> {
+    fn daemon_activity_preserves_object_scope_and_links_resources_by_identity() -> Result<()> {
         let command = command(None, ContainerEventsWindow::Hour, false);
         assert!(command.starts_with("LC_ALL=C docker events --since=1h --until=-1s --format "));
         assert!(!command.contains("--filter"));
@@ -263,6 +289,32 @@ mod tests {
         assert_eq!(events[2].name.as_deref(), Some("internal-net"));
         assert_eq!(events[2].scope.as_deref(), Some("local"));
         assert_eq!(events[4].container_id().unwrap().full(), id);
+        assert!(
+            matches!(events[1].resource(), Some(DockerEventResource::CurrentVolume(name)) if name.as_str() == "data")
+        );
+        assert!(
+            matches!(events[2].resource(), Some(DockerEventResource::Network(network)) if network.full() == id)
+        );
+        assert!(events[3].resource().is_none());
+        let image_id = format!("sha256:{id}");
+        let image = record("image", &image_id, Some("repo:tag"), "tag");
+        assert!(matches!(
+            DockerEvent::from_activity_line(&image.to_string())?.resource(),
+            Some(DockerEventResource::Image(image)) if image.as_str() == image_id
+        ));
+        for row in [
+            record("image", &image_id, None, "delete"),
+            record("image", "repo:tag", None, "pull"),
+            record("network", &id, None, "remove"),
+            record("network", "--help", None, "connect"),
+            record("volume", "../other", None, "mount"),
+        ] {
+            assert!(
+                DockerEvent::from_activity_line(&row.to_string())?
+                    .resource()
+                    .is_none()
+            );
+        }
         Ok(())
     }
 

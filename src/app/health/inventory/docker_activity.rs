@@ -6,7 +6,7 @@ pub enum Edit {
     Window(ContainerEventsWindow),
     Filter(String),
     Page(usize),
-    Inspect(ContainerId),
+    Inspect(DockerEventResource),
     Pause,
 }
 
@@ -190,7 +190,7 @@ impl History {
         visit: &Arc<()>,
         edit: Edit,
         pending: bool,
-    ) -> Option<(ContainerId, String)> {
+    ) -> Option<(DockerEventResource, String)> {
         if !Arc::ptr_eq(visit, &self.visit) {
             return None;
         }
@@ -206,15 +206,15 @@ impl History {
             }
             Edit::Page(page) => self.set_page(page),
             Edit::Pause => self.pause_follow(),
-            Edit::Inspect(id) if !pending && !self.requested && self.error.is_none() => {
+            Edit::Inspect(resource) if !pending && !self.requested && self.error.is_none() => {
                 let row = self
                     .matching()
                     .skip(self.page * PAGE)
                     .take(PAGE)
-                    .find(|(_, row)| row.container_id().as_ref() == Some(&id))?;
+                    .find(|(_, row)| row.resource().as_ref() == Some(&resource))?;
                 let name = object(row.1).to_owned();
                 self.pause_follow();
-                return Some((id, name));
+                return Some((resource, name));
             }
             _ => {}
         }
@@ -381,14 +381,30 @@ impl History {
                         line.push_str(" · ");
                         line.push_str(&diagnostics::safe_text(id));
                     }
+                    let resource = row.resource();
+                    if matches!(resource, Some(DockerEventResource::CurrentVolume(_))) {
+                        line.push_str(" · Look up current volume");
+                    }
                     let details = detail(&title, &line);
-                    let (view_kind, content) = if let Some(id) = row.container_id() {
+                    let (view_kind, content) = if let Some(resource) = resource {
                         let visit = self.visit.clone();
+                        let label = match &resource {
+                            DockerEventResource::Container(_) => {
+                                format!("Inspect container {name}")
+                            }
+                            DockerEventResource::Network(_) => {
+                                format!("Inspect Docker network {name}")
+                            }
+                            DockerEventResource::Image(_) => format!("Inspect Docker image {name}"),
+                            DockerEventResource::CurrentVolume(_) => {
+                                format!("Find current Docker volume {name}")
+                            }
+                        };
                         (
                             "link",
                             Button::new()
                                 .style(ButtonStyle::Subtle)
-                                .automation_name(format!("Inspect container {name}"))
+                                .automation_name(label)
                                 .horizontal_alignment(HorizontalAlignment::Stretch)
                                 .horizontal_content_alignment(HorizontalAlignment::Stretch)
                                 .padding(Thickness::xy(5.0, 0.0))
@@ -396,7 +412,7 @@ impl History {
                                 .on_click(ctx.callback(move |_| {
                                     message(Action::DockerActivity(
                                         visit.clone(),
-                                        Edit::Inspect(id.clone()),
+                                        Edit::Inspect(resource.clone()),
                                     ))
                                 }))
                                 .content(details),
