@@ -8,6 +8,7 @@ verify_container() {
 }
 
 verify_container "$1" || exit $?
-printf 'GET /containers/%s/changes HTTP/1.0\r\nHost: docker\r\nConnection: close\r\n\r\n' "$1" |
-    LC_ALL=C docker system dial-stdio || exit $?
+# Forward stdin until the Engine closes its HTTP response. An early EOF can
+# cancel the request on the daemon.
+LC_ALL=C docker system dial-stdio || exit $?
 verify_container "$1"

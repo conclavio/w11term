@@ -41,7 +41,7 @@ impl Target {
     ) -> Result<Vec<ContainerFilesystemChange>> {
         let bytes = self.read_blocking(
             "SSH Docker filesystem changes",
-            command(&id),
+            triage::DiagnosticCommand::with_input(command(&id), request(&id)),
             DEADLINE,
             MAX_OUTPUT,
             cancel,
@@ -55,6 +55,13 @@ fn command(id: &ContainerId) -> String {
         "/bin/sh -c {} w11term-docker-filesystem {}",
         triage::quote(PROBE),
         id.full(),
+    )
+}
+
+fn request(id: &ContainerId) -> String {
+    format!(
+        "GET /containers/{}/changes HTTP/1.0\r\nHost: docker\r\nConnection: close\r\n\r\n",
+        id.full()
     )
 }
 
@@ -213,7 +220,13 @@ mod tests {
         let id = ContainerId::parse("b".repeat(64))?;
         let shell = command(&id);
         assert!(shell.ends_with(&format!(" w11term-docker-filesystem {}", id.full())));
-        assert!(shell.contains("GET /containers/%s/changes HTTP/1.0"));
+        assert_eq!(
+            request(&id),
+            format!(
+                "GET /containers/{}/changes HTTP/1.0\r\nHost: docker\r\nConnection: close\r\n\r\n",
+                id.full()
+            ),
+        );
         assert!(shell.contains("docker system dial-stdio"));
         assert_eq!(PROBE.matches("verify_container \"$1\"").count(), 2);
         assert!(!shell.contains(".Config"));

@@ -373,7 +373,19 @@ def check_container_filesystem_changes(tag):
         for state in ("running", "exited"):
             if state == "exited":
                 docker("container", "stop", "--timeout=0", target)
-            reply = subprocess.check_output(["sh", probe, target], timeout=15)
+            request = f"GET /containers/{target}/changes HTTP/1.0\r\nHost: docker\r\nConnection: close\r\n\r\n"
+            with tempfile.TemporaryFile() as response, subprocess.Popen(
+                ["sh", probe, target], stdin=subprocess.PIPE, stdout=response,
+            ) as process:
+                try:
+                    process.stdin.write(request.encode("ascii"))
+                    process.stdin.flush()
+                    assert process.wait(timeout=15) == 0
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                response.seek(0)
+                reply = response.read()
             header, delimiter, body = reply.partition(b"\r\n\r\n")
             assert delimiter and header.startswith(b"HTTP/1.0 200 ") and len(body) > 2048, header
             changes = {row["Path"]: row["Kind"] for row in json.loads(body)}

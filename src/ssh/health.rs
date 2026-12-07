@@ -162,7 +162,7 @@ impl Target {
     fn read_blocking(
         self,
         operation: &'static str,
-        command: String,
+        command: impl Into<triage::DiagnosticCommand>,
         deadline: Duration,
         limit: usize,
         cancel: oneshot::Receiver<()>,
@@ -173,7 +173,7 @@ impl Target {
     fn read_output(
         self,
         operation: &'static str,
-        command: String,
+        command: impl Into<triage::DiagnosticCommand>,
         deadline: Duration,
         limit: usize,
         mut cancel: oneshot::Receiver<()>,
@@ -191,7 +191,7 @@ impl Target {
     async fn read_on_connection(
         &self,
         operation: &'static str,
-        command: String,
+        command: impl Into<triage::DiagnosticCommand>,
         deadline: Duration,
         limit: usize,
         combined: bool,
@@ -205,7 +205,7 @@ impl Target {
     async fn read_on_connection_into(
         &self,
         operation: &'static str,
-        command: String,
+        command: impl Into<triage::DiagnosticCommand>,
         deadline: Duration,
         limit: usize,
         combined: bool,
