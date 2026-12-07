@@ -21,15 +21,121 @@ def with_health_scan_frames(script):
 
 
 class HealthProbe(unittest.TestCase):
-    def probe(self, *args, env=None):
+    def probe(self, *args, env=None, mountinfo=None):
+        probe = with_health_scan_frames("health-probe.sh")
+        if mountinfo is not None:
+            probe = probe.replace(b"/proc/self/mountinfo", os.fsencode(mountinfo))
         return subprocess.run(
             ["/bin/sh", "-s", "--", *args],
-            input=with_health_scan_frames("health-probe.sh"),
+            input=probe,
             env=env,
             capture_output=True,
             check=True,
             timeout=7,
         ).stdout.splitlines()
+
+    def assert_resource_sample(self, lines):
+        self.assertEqual(lines[0], b"w11term-health-v1")
+        self.assertEqual(lines[-1], b"end")
+        self.assertTrue(any(line.startswith(b"cpu\tcpu\t") for line in lines))
+        self.assertTrue(any(line.startswith(b"memory\tMemTotal\t") for line in lines))
+
+    def filesystem_fixture(self, root, output, status):
+        timeout = root / "timeout"
+        timeout.write_text(
+            """#!/bin/sh
+[ "$*" = '-k 1 1 df --local --block-size=1 --output=size,used,avail,target' ] || exit 99
+cat "$W11TERM_TEST_DF_OUTPUT"
+exit "$W11TERM_TEST_DF_STATUS"
+""",
+            encoding="ascii",
+        )
+        timeout.chmod(0o700)
+        df = root / "df"
+        df.write_text("#!/bin/sh\nexit 99\n", encoding="ascii")
+        df.chmod(0o700)
+        path = root / "df-output"
+        path.write_bytes(output)
+        env = os.environ.copy()
+        env["PATH"] = str(root) + os.pathsep + env["PATH"]
+        env["W11TERM_TEST_DF_OUTPUT"] = str(path)
+        env["W11TERM_TEST_DF_STATUS"] = str(status)
+        return env
+
+    def test_capacity_coverage_retains_only_complete_rows(self):
+        header = b"Size Used Avail Target\n"
+        root_row = b" 1000 700 300 /\n"
+        path_row = b" 500 100 400 /media/New Drive\n"
+        kept = [b"space\t1000\t700\t300\t/", b"space\t500\t100\t400\t/media/New Drive"]
+        for status, output, rows, coverage in [
+            (0, header + root_row + path_row, kept, b"complete"),
+            (1, header + root_row + path_row + b"- - - /broken\n", kept, b"partial"),
+            (124, header + root_row + path_row + b" 500 100 400 /truncated", kept, b"timed-out"),
+            (137, b"", [], b"timed-out"),
+            (0, header + root_row + b"18446744073709551616 1 1 /overflow\n", kept[:1], b"partial"),
+            (0, header + root_row + b"1000 1000 -12 /overfull\n", kept[:1], b"partial"),
+        ]:
+            with self.subTest(status=status, coverage=coverage, output=output):
+                with tempfile.TemporaryDirectory(prefix="w11term-df-scan-") as directory:
+                    env = self.filesystem_fixture(Path(directory), output, status)
+                    lines = self.probe(env=env)
+                self.assert_resource_sample(lines)
+                self.assertEqual([line for line in lines if line.startswith(b"space\t")], rows)
+                self.assertIn(b"space-end\t" + coverage, lines)
+
+    def test_missing_mountinfo_keeps_the_base_sample(self):
+        with tempfile.TemporaryDirectory(prefix="w11term-mount-scan-") as directory:
+            root = Path(directory)
+            env = self.filesystem_fixture(root, b"Size Used Avail Target\n 1000 700 300 /\n", 0)
+            lines = self.probe(env=env, mountinfo=root / "missing")
+        self.assert_resource_sample(lines)
+        self.assertIn(b"mount-end\tunavailable", lines)
+        self.assertIn(b"space\t1000\t700\t300\t/", lines)
+
+    def test_filesystem_rows_are_bounded_by_count_and_wire_bytes(self):
+        def mount_row(number, path, filesystem=b"ext4"):
+            return (f"{number} 1 8:1 / ".encode() + path + b" rw - " + filesystem
+                    + b" /dev/root rw\n")
+
+        def df_row(path):
+            return b"1 1 1 " + path + b"\n"
+
+        with tempfile.TemporaryDirectory(prefix="w11term-filesystem-scan-") as directory:
+            root = Path(directory)
+            table = root / "mountinfo"
+            for name, paths in [
+                ("rows", [b"/" + bytes((65 + i // 676, 65 + i // 26 % 26, 65 + i % 26))
+                          for i in range(2, 2060)]),
+                ("bytes", [b"/" + b"x" * 900 + str(i).encode() for i in range(2, 400)]),
+                ("oversize", [b"/" + b"x" * (256 * 1024 + 8)]),
+            ]:
+                with self.subTest(limit=name):
+                    filesystem = b"ufs" if name == "rows" else b"ext4"
+                    table.write_bytes(mount_row(1, b"/") + b"".join(
+                        mount_row(i, path, filesystem) for i, path in enumerate(paths, 2)
+                    ))
+                    env = self.filesystem_fixture(
+                        root, b"Size Used Avail Target\n" + df_row(b"/") + b"".join(map(df_row, paths)), 0,
+                    )
+                    lines = self.probe(env=env, mountinfo=table)
+                    self.assert_resource_sample(lines)
+                    for kind, root_row in [(b"mount", b"mount\t1\t/\text4\t8:1"), (b"space", b"space\t1\t1\t1\t/")]:
+                        marker = kind + b"-end\tpartial"
+                        self.assertIn(marker, lines)
+                        rows = [line for line in lines if line.startswith(kind + b"\t")]
+                        self.assertEqual(rows[0], root_row)
+                        self.assertLessEqual(sum(len(line) + 1 for line in [*rows, marker]), 48 * 1024)
+                        kept = set(paths)
+                        for row in rows[1:]:
+                            path = row.split(b"\t", 4)[2 if kind == b"mount" else 4]
+                            self.assertIn(path, kept)
+                        if name == "rows":
+                            self.assertEqual(len(rows), 2048)
+                        elif name == "bytes":
+                            self.assertGreater(len(rows), 1)
+                            self.assertLess(len(rows), len(paths))
+                        else:
+                            self.assertEqual(rows, [root_row])
 
     def test_scan_frames_discard_only_the_unterminated_tail(self):
         subprocess.run(
@@ -120,7 +226,13 @@ exec "$W11TERM_TEST_REAL_TIMEOUT" "$@"
             before, after = line.split(b" - ", 1)
             fields = before.split()
             expected.add((fields[0], fields[4], after.split()[0], fields[2]))
-        self.assertEqual({tuple(fields) for fields in records[b"mount"]}, expected)
+        observed = {tuple(fields) for fields in records[b"mount"]}
+        if records[b"mount-end"] == [[b"complete"]]:
+            self.assertEqual(observed, expected)
+        else:
+            self.assertEqual(records[b"mount-end"], [[b"partial"]])
+            self.assertTrue(observed <= expected)
+            self.assertTrue(any(fields[1] == b"/" for fields in observed))
 
         expected_pressure = set()
         for resource in (b"cpu", b"memory", b"io"):
