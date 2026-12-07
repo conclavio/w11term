@@ -52,6 +52,82 @@ fn docker_snapshot(host: &str, name: &str, memory: u64) -> Value {
 }
 
 #[test]
+fn docker_recording_review_keeps_gaps_and_counts_replacements_separately() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("incident.json");
+    let before = docker_snapshot("dev.example", "worker", 1024);
+    let mut after = docker_snapshot("dev.example", "worker", 2048);
+    after["containers"][0]["id"] = json!("c".repeat(64));
+    let mut recording = json!({
+        "kind": "w11term-docker-usage-recording", "schema_version": 1,
+        "endpoint": before["endpoint"], "scope": before["scope"], "sort": "cpu",
+        "started_at": before["sampled_at"], "duration_seconds": 10, "interval_seconds": 5,
+        "samples": [
+            {"offset_seconds": 0, "status": "captured", "sampled_at": before["sampled_at"], "containers": before["containers"]},
+            {"offset_seconds": 5, "status": "gap", "reason": "missed-interval"},
+            {"offset_seconds": 10, "status": "captured", "sampled_at": "2026-11-01T10:22:43+02:00", "containers": after["containers"]}
+        ]
+    });
+    fs::write(&path, recording.to_string()).unwrap();
+    let output = run(
+        dir.path(),
+        "summarize-docker-usage-recording",
+        &["incident.json"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(summary["scheduled_samples"], 3);
+    assert_eq!(summary["captured_samples"], 2);
+    assert_eq!(
+        summary["gaps"],
+        json!([{"offset_seconds": 5, "reason": "missed-interval"}])
+    );
+    assert_eq!(summary["containers"][0]["id"], json!("a".repeat(64)));
+    assert_eq!(summary["containers"][0]["present_samples"], 1);
+    assert_eq!(summary["containers"][1]["present_samples"], 2);
+    assert_eq!(summary["containers"][2]["id"], json!("c".repeat(64)));
+    assert_eq!(
+        summary["containers"][2]["metrics"][1]["peak"],
+        json!({"offset_seconds": 10, "value": 2048})
+    );
+
+    let captured = run(
+        dir.path(),
+        "extract-docker-usage-sample",
+        &["incident.json", "--at-seconds", "10"],
+    );
+    assert!(captured.status.success(), "{captured:?}");
+    let extracted: Value = serde_json::from_slice(&captured.stdout).unwrap();
+    assert_eq!(extracted["kind"], "w11term-docker-usage");
+    assert_eq!(extracted["containers"], after["containers"]);
+    assert_eq!(extracted["endpoint"], before["endpoint"]);
+    for offset in ["5", "6"] {
+        let absent = run(
+            dir.path(),
+            "extract-docker-usage-sample",
+            &[
+                "incident.json",
+                "--at-seconds",
+                offset,
+                "--output-file",
+                "missing.json",
+            ],
+        );
+        assert_eq!(absent.status.code(), Some(1), "{absent:?}");
+        assert!(!dir.path().join("missing.json").exists());
+    }
+    recording["samples"][2]["offset_seconds"] = json!(5);
+    fs::write(&path, recording.to_string()).unwrap();
+    let malformed = run(
+        dir.path(),
+        "summarize-docker-usage-recording",
+        &["incident.json"],
+    );
+    assert_eq!(malformed.status.code(), Some(1), "{malformed:?}");
+    assert!(String::from_utf8_lossy(&malformed.stderr).contains("sample offset"));
+}
+
+#[test]
 fn docker_usage_check_applies_inclusive_limits_and_saves_an_exact_verdict() {
     let directory = tempfile::tempdir().unwrap();
     let dir = directory.path();

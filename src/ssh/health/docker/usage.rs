@@ -1,13 +1,20 @@
 use super::{Container, ContainerId, DEADLINE, Target, valid_compose_project};
-use crate::ssh::health::saved::docker_usage::{Endpoint, Reading, Report, Row, Scope, Sort};
-use anyhow::{Context, Result, ensure};
-use chrono::{DateTime, Local, Utc};
+use crate::ssh::health::{
+    HISTORY_INTERVAL,
+    saved::docker_usage::{Endpoint, GapReason, Reading, Recording, Report, Row, Scope, Sort},
+    validate_record_duration,
+};
+use anyhow::{Context, Result, bail, ensure};
+use chrono::{DateTime, FixedOffset, Local, Utc};
 use serde::Deserialize;
 use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet},
 };
-use tokio::sync::oneshot;
+use tokio::{
+    sync::oneshot,
+    time::{self, Instant},
+};
 
 const MAX_OUTPUT: usize = 8 * 1024;
 const COMMAND: &str =
@@ -139,6 +146,82 @@ impl Target {
     }
 
     pub(crate) async fn capture_docker_usage(&self, scope: Scope, sort: Sort) -> Result<Report> {
+        let (sampled_at, containers) = self.sample_docker_usage(&scope, sort).await?;
+        Ok(Report::new(
+            self.docker_usage_endpoint(),
+            sampled_at,
+            false,
+            scope,
+            sort,
+            containers,
+        ))
+    }
+
+    pub(crate) async fn record_docker_usage(
+        &self,
+        scope: Scope,
+        sort: Sort,
+        seconds: u64,
+    ) -> Result<Recording> {
+        validate_record_duration(seconds)?;
+        let _recording = self.link.try_lock_health_recording()?;
+        let start = Instant::now();
+        let mut recording = Recording::new(
+            self.docker_usage_endpoint(),
+            scope,
+            sort,
+            Local::now().fixed_offset(),
+            seconds,
+        );
+        let mut lease = self.lease.clone();
+        let slots = seconds / HISTORY_INTERVAL.as_secs() + 1;
+        for slot in 0..slots as u32 {
+            let scheduled = start + HISTORY_INTERVAL * slot;
+            if slot != 0 {
+                tokio::select! {
+                    biased;
+                    _ = lease.changed() => bail!("The selected SSH connection closed or changed"),
+                    _ = time::sleep_until(scheduled) => {}
+                }
+                if Instant::now() >= scheduled + HISTORY_INTERVAL {
+                    recording.push_gap(GapReason::MissedInterval);
+                    continue;
+                }
+            }
+            let result = self.sample_docker_usage(&recording.scope, sort).await;
+            ensure!(
+                matches!(lease.has_changed(), Ok(false)),
+                "The selected SSH connection closed or changed"
+            );
+            match result {
+                Ok((timestamp, containers)) => recording.push_capture(timestamp, containers),
+                Err(error) if slot == 0 => {
+                    return Err(error).context("Taking the first Docker usage sample");
+                }
+                Err(_) => recording.push_gap(GapReason::CaptureFailed),
+            }
+        }
+        ensure!(
+            matches!(lease.has_changed(), Ok(false)),
+            "The selected SSH connection closed or changed"
+        );
+        Ok(recording)
+    }
+
+    fn docker_usage_endpoint(&self) -> Endpoint {
+        let (host, user, port) = self.endpoint();
+        Endpoint {
+            host: host.into(),
+            user: user.into(),
+            port,
+        }
+    }
+
+    async fn sample_docker_usage(
+        &self,
+        scope: &Scope,
+        sort: Sort,
+    ) -> Result<(DateTime<FixedOffset>, Vec<Row>)> {
         ensure!(
             scope
                 .compose_project
@@ -158,7 +241,7 @@ impl Target {
             .map(str::to_lowercase)
             .collect();
         let mut rows = self.containers().await?;
-        rows.retain(|container| matches_scope(container, &scope, &terms));
+        rows.retain(|container| matches_scope(container, scope, &terms));
         ensure!(
             !rows.is_empty(),
             "No Docker containers match the requested scope"
@@ -180,17 +263,8 @@ impl Target {
                 usage: snapshot.readings.get(&container.id).map(Reading::from),
             })
             .collect();
-        let (host, user, port) = self.endpoint();
-        Ok(Report::new(
-            Endpoint {
-                host: host.into(),
-                user: user.into(),
-                port,
-            },
+        Ok((
             snapshot.sampled_at.with_timezone(&Local).fixed_offset(),
-            false,
-            scope,
-            sort,
             containers,
         ))
     }

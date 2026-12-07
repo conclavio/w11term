@@ -7,8 +7,11 @@ use std::{
 };
 use w11term::{
     control::Request,
-    ssh::health::saved::docker_usage::{
-        Archive, ArchiveView, Budget, Report, Scope, Selection, Sort,
+    ssh::health::{
+        saved::docker_usage::{
+            Archive, ArchiveView, Budget, Recording, Report, Scope, Selection, Sort,
+        },
+        validate_record_duration,
     },
 };
 
@@ -30,12 +33,26 @@ pub(crate) const CAPTURE_HELP: &str = concat!(
     "[--compose-project NAME [--compose-service NAME]] [--filter QUERY] ",
     "[--sort cpu|memory|memory-limit] [--output-file PATH]"
 );
+pub(crate) const RECORD_VERB: &str = "ssh-docker-usage-record";
+pub(crate) const RECORD_HELP: &str = concat!(
+    "w11term-cli [--pid PID] ssh-docker-usage-record --pane ID --seconds N --output-file PATH ",
+    "[--connection-generation N] [--compose-project NAME [--compose-service NAME]] ",
+    "[--filter QUERY] [--sort cpu|memory|memory-limit]"
+);
+pub(crate) const SUMMARY_VERB: &str = "summarize-docker-usage-recording";
+pub(crate) const SUMMARY_HELP: &str =
+    "w11term-cli summarize-docker-usage-recording RECORDING [--output-file PATH]";
+pub(crate) const EXTRACT_VERB: &str = "extract-docker-usage-sample";
+pub(crate) const EXTRACT_HELP: &str =
+    "w11term-cli extract-docker-usage-sample RECORDING --at-seconds N [--output-file PATH]";
 
-pub(crate) fn parse_capture(
+pub(crate) fn parse_live(
+    verb: &str,
     mut args: impl Iterator<Item = String>,
     mut pane: Option<u64>,
 ) -> Result<Request> {
     let (mut generation, mut output, mut sort, mut filter) = (None, None, None, None);
+    let mut seconds = None;
     let mut scope = Scope::default();
     while let Some(flag) = args.next() {
         let value = args
@@ -62,7 +79,10 @@ pub(crate) fn parse_capture(
             "--filter" => filter.replace(value).is_some(),
             "--sort" => sort.replace(parse_sort(&value)?).is_some(),
             "--output-file" => output.replace(path::absolute(value)?).is_some(),
-            _ => bail!("unknown option {flag} for {CAPTURE_VERB}"),
+            "--seconds" if verb == RECORD_VERB => seconds
+                .replace(value.parse().context("--seconds requires a whole number")?)
+                .is_some(),
+            _ => bail!("unknown option {flag} for {verb}"),
         };
         ensure!(!duplicate, "specify {flag} only once");
     }
@@ -71,15 +91,72 @@ pub(crate) fn parse_capture(
         "--compose-service requires --compose-project"
     );
     scope.filter = filter.unwrap_or_default();
+    let pane = pane
+        .filter(|&pane| pane > 0)
+        .context("Provide a positive --pane ID")?;
+    let sort = sort.unwrap_or_default();
+    if verb == RECORD_VERB {
+        let seconds = seconds.context("Provide --seconds for the Docker usage recording")?;
+        validate_record_duration(seconds)?;
+        return Ok(Request::SshDockerUsageRecord {
+            pane,
+            connection_generation: generation,
+            scope,
+            sort,
+            seconds,
+            output_file: output.context("Provide --output-file for the Docker usage recording")?,
+        });
+    }
     Ok(Request::SshDockerUsageSnapshot {
-        pane: pane
-            .filter(|&pane| pane > 0)
-            .context("Provide a positive --pane ID")?,
+        pane,
         connection_generation: generation,
         scope,
-        sort: sort.unwrap_or_default(),
+        sort,
         output_file: output,
     })
+}
+
+pub(crate) fn summarize(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let (path, output, _) = recording_args(args, SUMMARY_VERB)?;
+    let recording = Recording::open(path)?;
+    offline::write_report(stdout, output, |file| recording.write_summary(file))
+}
+
+pub(crate) fn extract(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let (path, output, offset) = recording_args(args, EXTRACT_VERB)?;
+    let offset = offset.context("Provide the scheduled sample offset with --at-seconds")?;
+    let snapshot = Recording::open(path)?.into_snapshot(offset)?;
+    offline::write_report(stdout, output, |file| snapshot.write(file))
+}
+
+fn recording_args<'a>(
+    args: &'a [String],
+    verb: &str,
+) -> Result<(&'a Path, Option<&'a str>, Option<u64>)> {
+    let (path, rest) = args
+        .split_first()
+        .filter(|(path, _)| !path.is_empty() && !path.starts_with("--"))
+        .context("Provide a Docker usage recording")?;
+    let mut flags = rest.iter().peekable();
+    let (mut output, mut offset) = (None, None);
+    while let Some(flag) = flags.next() {
+        let value = flags
+            .next_if(|value| !value.is_empty() && !value.starts_with("--"))
+            .with_context(|| format!("{flag} requires a value"))?;
+        let duplicate = match flag.as_str() {
+            "--output-file" => output.replace(value.as_str()).is_some(),
+            "--at-seconds" if verb == EXTRACT_VERB => offset
+                .replace(
+                    value
+                        .parse()
+                        .context("--at-seconds requires a nonnegative integer")?,
+                )
+                .is_some(),
+            _ => bail!("unknown option {flag} for {verb}"),
+        };
+        ensure!(!duplicate, "specify {flag} only once");
+    }
+    Ok((Path::new(path), output, offset))
 }
 
 fn parse_sort(value: &str) -> Result<Sort> {

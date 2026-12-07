@@ -14,10 +14,13 @@ use std::{
 mod archive;
 mod check;
 mod comparison;
+mod recording;
 pub(super) use archive::ARCHIVE_KIND;
 pub use archive::{Archive, ArchiveView};
 pub use check::{Budget, CheckReport};
 pub use comparison::{Change, Selection, format_points};
+pub(crate) use recording::GapReason;
+pub use recording::Recording;
 
 pub(super) const KIND: &str = "w11term-docker-usage";
 const SCHEMA_VERSION: u8 = 1;
@@ -185,20 +188,8 @@ impl Report {
             self.schema_version
         );
         self.sampled_at()?;
-        ensure!(
-            !self.endpoint.host.trim().is_empty()
-                && !self.endpoint.user.trim().is_empty()
-                && self.endpoint.port != 0,
-            "Invalid Docker usage snapshot SSH endpoint"
-        );
-        ensure!(
-            self.scope.compose_service.is_none() || self.scope.compose_project.is_some(),
-            "Docker usage snapshot service has no Compose project"
-        );
-        ensure!(
-            (1..=CONTAINER_USAGE_LIMIT).contains(&self.containers.len()),
-            "Invalid container count in Docker usage snapshot"
-        );
+        validate_identity(&self.endpoint, &self.scope)?;
+        validate_rows(&self.containers)?;
         ensure!(
             self.reported_containers
                 == self
@@ -208,14 +199,6 @@ impl Report {
                     .count(),
             "Docker usage snapshot coverage does not match its readings"
         );
-        let mut seen = HashSet::new();
-        for row in &self.containers {
-            let id = ContainerId::parse(row.id.clone())?;
-            ensure!(
-                seen.insert(id),
-                "Duplicate container ID in Docker usage snapshot"
-            );
-        }
         Ok(())
     }
 
@@ -228,6 +211,34 @@ impl Report {
         output.write_all(b"\n")?;
         output.flush()
     }
+}
+
+fn validate_identity(endpoint: &Endpoint, scope: &Scope) -> Result<()> {
+    ensure!(
+        !endpoint.host.trim().is_empty() && !endpoint.user.trim().is_empty() && endpoint.port != 0,
+        "Invalid Docker usage SSH endpoint"
+    );
+    ensure!(
+        scope.compose_service.is_none() || scope.compose_project.is_some(),
+        "Docker usage service has no Compose project"
+    );
+    Ok(())
+}
+
+fn validate_rows(rows: &[Row]) -> Result<()> {
+    ensure!(
+        (1..=CONTAINER_USAGE_LIMIT).contains(&rows.len()),
+        "Invalid container count in Docker usage snapshot"
+    );
+    let mut seen = HashSet::new();
+    for row in rows {
+        let id = ContainerId::parse(row.id.clone())?;
+        ensure!(
+            seen.insert(id),
+            "Duplicate container ID in Docker usage snapshot"
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

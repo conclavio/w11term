@@ -1,0 +1,303 @@
+use super::{
+    Endpoint, MAX_BYTES, Report, Row, Scope, Sort, read_bounded, validate_identity, validate_rows,
+};
+use crate::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS, validate_record_duration};
+use anyhow::{Context, Result, bail, ensure};
+use chrono::{DateTime, FixedOffset, SecondsFormat};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    io::{self, Write},
+    path::Path,
+};
+
+const KIND: &str = "w11term-docker-usage-recording";
+const MAX_RECORDING_BYTES: u64 = MAX_BYTES * HISTORY_SLOTS as u64 + 64 * 1024;
+const TOO_LARGE: &str = "Docker usage recording exceeds its maximum size";
+
+#[derive(Deserialize, Serialize)]
+pub struct Recording {
+    kind: String,
+    schema_version: u8,
+    endpoint: Endpoint,
+    pub(crate) scope: Scope,
+    sort: Sort,
+    started_at: String,
+    duration_seconds: u64,
+    interval_seconds: u64,
+    samples: Vec<Slot>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Slot {
+    offset_seconds: u64,
+    #[serde(flatten)]
+    sample: Sample,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "status", rename_all = "kebab-case")]
+enum Sample {
+    Captured {
+        sampled_at: String,
+        containers: Vec<Row>,
+    },
+    Gap {
+        reason: GapReason,
+    },
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum GapReason {
+    MissedInterval,
+    CaptureFailed,
+}
+
+impl Recording {
+    pub(crate) fn new(
+        endpoint: Endpoint,
+        scope: Scope,
+        sort: Sort,
+        started_at: DateTime<FixedOffset>,
+        duration_seconds: u64,
+    ) -> Self {
+        Self {
+            kind: KIND.into(),
+            schema_version: 1,
+            endpoint,
+            scope,
+            sort,
+            started_at: started_at.to_rfc3339_opts(SecondsFormat::Millis, false),
+            duration_seconds,
+            interval_seconds: HISTORY_INTERVAL.as_secs(),
+            samples: Vec::new(),
+        }
+    }
+
+    pub(crate) fn push_capture(&mut self, sampled_at: DateTime<FixedOffset>, containers: Vec<Row>) {
+        self.push(Sample::Captured {
+            sampled_at: sampled_at.to_rfc3339_opts(SecondsFormat::Millis, false),
+            containers,
+        });
+    }
+
+    pub(crate) fn push_gap(&mut self, reason: GapReason) {
+        self.push(Sample::Gap { reason });
+    }
+
+    fn push(&mut self, sample: Sample) {
+        self.samples.push(Slot {
+            offset_seconds: self.samples.len() as u64 * self.interval_seconds,
+            sample,
+        });
+    }
+
+    pub fn open(path: &Path) -> Result<Self> {
+        let bytes = read_bounded(path, MAX_RECORDING_BYTES, TOO_LARGE)?;
+        let recording: Self =
+            serde_json::from_slice(&bytes).context("Invalid Docker usage recording")?;
+        recording.validate()?;
+        Ok(recording)
+    }
+
+    fn validate(&self) -> Result<()> {
+        ensure!(self.kind == KIND, "Choose a Docker usage recording");
+        ensure!(
+            self.schema_version == 1,
+            "Unsupported Docker usage recording version"
+        );
+        validate_record_duration(self.duration_seconds)?;
+        ensure!(
+            self.interval_seconds == HISTORY_INTERVAL.as_secs()
+                && self.samples.len() as u64 == self.duration_seconds / self.interval_seconds + 1,
+            "Invalid Docker usage recording schedule"
+        );
+        validate_identity(&self.endpoint, &self.scope)?;
+        DateTime::parse_from_rfc3339(&self.started_at)
+            .context("Invalid Docker usage recording start time")?;
+        ensure!(
+            matches!(
+                self.samples.first(),
+                Some(Slot {
+                    sample: Sample::Captured { .. },
+                    ..
+                })
+            ),
+            "The Docker usage recording needs an initial sample"
+        );
+        for (index, slot) in self.samples.iter().enumerate() {
+            ensure!(
+                slot.offset_seconds == index as u64 * self.interval_seconds,
+                "Invalid Docker usage recording sample offset"
+            );
+            if let Sample::Captured {
+                sampled_at,
+                containers,
+            } = &slot.sample
+            {
+                DateTime::parse_from_rfc3339(sampled_at)
+                    .context("Invalid Docker usage recording sample time")?;
+                validate_rows(containers)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn write(&self, mut out: impl Write) -> io::Result<()> {
+        self.validate().map_err(io::Error::other)?;
+        let bytes = serde_json::to_vec(self).map_err(io::Error::other)?;
+        if bytes.len() as u64 >= MAX_RECORDING_BYTES {
+            return Err(io::Error::other(TOO_LARGE));
+        }
+        out.write_all(&bytes)?;
+        writeln!(out)
+    }
+
+    pub fn captured_samples(&self) -> usize {
+        self.samples
+            .iter()
+            .filter(|slot| matches!(slot.sample, Sample::Captured { .. }))
+            .count()
+    }
+
+    pub fn scheduled_samples(&self) -> usize {
+        self.samples.len()
+    }
+
+    pub fn into_snapshot(self, offset_seconds: u64) -> Result<Report> {
+        let slot = self
+            .samples
+            .into_iter()
+            .find(|slot| slot.offset_seconds == offset_seconds)
+            .context("Choose a scheduled Docker usage sample offset")?;
+        let Sample::Captured {
+            sampled_at,
+            containers,
+        } = slot.sample
+        else {
+            bail!("The scheduled Docker usage sample at {offset_seconds} seconds is missing");
+        };
+        Ok(Report::new(
+            self.endpoint,
+            DateTime::parse_from_rfc3339(&sampled_at)?,
+            false,
+            self.scope,
+            self.sort,
+            containers,
+        ))
+    }
+
+    pub fn write_summary(&self, mut out: impl Write) -> io::Result<()> {
+        let mut containers = BTreeMap::new();
+        let mut gaps = Vec::new();
+        for slot in &self.samples {
+            match &slot.sample {
+                Sample::Captured {
+                    containers: rows, ..
+                } => {
+                    for row in rows {
+                        containers
+                            .entry(row.id.as_str())
+                            .or_insert_with(|| ContainerSummary::new(row))
+                            .observe(row, slot.offset_seconds);
+                    }
+                }
+                Sample::Gap { reason } => gaps.push(Gap {
+                    offset_seconds: slot.offset_seconds,
+                    reason: *reason,
+                }),
+            }
+        }
+        let summary = Summary {
+            kind: "w11term-docker-usage-recording-summary",
+            schema_version: 1,
+            endpoint: &self.endpoint,
+            scope: &self.scope,
+            started_at: &self.started_at,
+            duration_seconds: self.duration_seconds,
+            interval_seconds: self.interval_seconds,
+            scheduled_samples: self.scheduled_samples(),
+            captured_samples: self.captured_samples(),
+            gaps,
+            containers: containers.into_values().collect(),
+        };
+        serde_json::to_writer_pretty(&mut out, &summary).map_err(io::Error::other)?;
+        writeln!(out)
+    }
+}
+
+#[derive(Serialize)]
+struct Summary<'a> {
+    kind: &'static str,
+    schema_version: u8,
+    endpoint: &'a Endpoint,
+    scope: &'a Scope,
+    started_at: &'a str,
+    duration_seconds: u64,
+    interval_seconds: u64,
+    scheduled_samples: usize,
+    captured_samples: usize,
+    gaps: Vec<Gap>,
+    containers: Vec<ContainerSummary<'a>>,
+}
+
+#[derive(Serialize)]
+struct Gap {
+    offset_seconds: u64,
+    reason: GapReason,
+}
+
+#[derive(Serialize)]
+struct ContainerSummary<'a> {
+    id: &'a str,
+    name: &'a str,
+    present_samples: usize,
+    metrics: [MetricSummary; 3],
+}
+
+impl<'a> ContainerSummary<'a> {
+    fn new(row: &'a Row) -> Self {
+        Self {
+            id: &row.id,
+            name: &row.name,
+            present_samples: 0,
+            metrics: Sort::OPTIONS.map(|(metric, _)| MetricSummary {
+                metric,
+                measured_samples: 0,
+                peak: None,
+            }),
+        }
+    }
+
+    fn observe(&mut self, row: &'a Row, offset_seconds: u64) {
+        self.name = &row.name;
+        self.present_samples += 1;
+        if let Some(reading) = &row.usage {
+            for metric in &mut self.metrics {
+                if let Some(value) = metric.metric.saved_value(reading) {
+                    metric.measured_samples += 1;
+                    if metric.peak.as_ref().is_none_or(|peak| value > peak.value) {
+                        metric.peak = Some(Peak {
+                            offset_seconds,
+                            value,
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct MetricSummary {
+    metric: Sort,
+    measured_samples: usize,
+    peak: Option<Peak>,
+}
+
+#[derive(Serialize)]
+struct Peak {
+    offset_seconds: u64,
+    value: u64,
+}
