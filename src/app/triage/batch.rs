@@ -48,18 +48,14 @@ pub(super) fn fields(
                             }))
                             .content("Open report"),
                     ))
-                    .into()
             }
-            TriageBatchStatus::Failed { error } => StackPanel::new()
-                .spacing(2.0)
-                .children((
-                    heading,
-                    TextBlock::new().text("Failed"),
-                    TextBlock::new()
-                        .text(display_output(error))
-                        .text_wrapping(TextWrapping::Wrap),
-                ))
-                .into(),
+            TriageBatchStatus::Failed { error } => StackPanel::new().spacing(2.0).children((
+                heading,
+                TextBlock::new().text("Failed"),
+                TextBlock::new()
+                    .text(display_output(error))
+                    .text_wrapping(TextWrapping::Wrap),
+            )),
         };
         fields.push(KeyedView::new(
             format!("batch-target-{}", row.pane),
