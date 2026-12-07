@@ -145,6 +145,24 @@ impl Container {
     pub fn needs_attention(&self) -> bool {
         matches!(self.state.as_str(), "dead" | "restarting") || self.status.contains("(unhealthy)")
     }
+
+    pub fn inventory_labels(&self) -> (String, String) {
+        let mut description = self.image.clone();
+        if !self.ports.is_empty() {
+            description.push_str(" · ");
+            description.push_str(&self.ports);
+        }
+        if let Some(compose) = &self.compose {
+            if let Some(service) = &compose.service {
+                description.push_str(" · Compose service ");
+                description.push_str(service);
+            }
+            if compose.one_off {
+                description.push_str(" · One-off");
+            }
+        }
+        (format!("{} · {}", self.state, self.status), description)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -190,19 +208,31 @@ struct Record {
 }
 
 impl Target {
-    pub fn containers_blocking(self, cancel: oneshot::Receiver<()>) -> Result<Vec<Container>> {
+    pub fn containers_blocking(self, mut cancel: oneshot::Receiver<()>) -> Result<Vec<Container>> {
+        super::super::NETWORK.block_on(async {
+            tokio::select! {
+                biased;
+                _ = &mut cancel => anyhow::bail!("SSH Docker container list was canceled"),
+                result = self.containers() => result,
+            }
+        })
+    }
+
+    async fn containers(&self) -> Result<Vec<Container>> {
         let format: String = LIST_FORMAT.lines().map(str::trim).collect();
         let command = format!(
             "LC_ALL=C docker container ls --all --no-trunc --format {}",
             triage::quote(&format)
         );
-        let bytes = self.read_blocking(
-            "SSH Docker container list",
-            command,
-            DEADLINE,
-            768 * 1024,
-            cancel,
-        )?;
+        let bytes = self
+            .read_on_connection(
+                "SSH Docker container list",
+                command,
+                DEADLINE,
+                768 * 1024,
+                false,
+            )
+            .await?;
         parse(&bytes)
     }
 

@@ -2512,6 +2512,63 @@ Add `--compare-with AFTER` to either command to compare two saved SSH logs offli
 
 Use `w11term-cli compare-ssh-health BEFORE AFTER` to compare saved snapshots from the command line. One self-contained comparison file is also accepted as input. The default output is Markdown. Add `--changes-only` to keep just changed readings and coverage changes, or use `--format json` to create a self-contained file for the viewer. Use `--output-file PATH` to save to a new file.
 
+### Capture a Docker usage snapshot
+
+Use `ssh-docker-usage-snapshot` with an already connected SSH pane. The command reads the current container list and samples full container IDs on bounded SSH tool channels. It can use a background pane and leaves the active terminal and Health drawer alone.
+
+```powershell
+w11term-cli --pid 12345 ssh-docker-usage-snapshot --pane 7 --connection-generation 2 --compose-project edge --filter web --sort memory --output-file before.json
+```
+
+Use `--compose-project` to restrict the capture to an exact project, and `--compose-service` with a project to select the service replicas. The optional case-insensitive `--filter` matches all terms against the same container inventory fields as Health. The requested scope must match between 1 and 32 containers. Containers that return no stats are present with a missing usage reading. The default order is CPU usage, with `memory` and `memory-limit` also available through `--sort`.
+
+Without `--output-file`, the reply includes `result.snapshot`. Saving writes the same JSON format as **Save Docker usage snapshot…** to a new file and returns `result.snapshot_path`. Both replies include the pane and its connection generation. Direct control clients use `"verb":"ssh-docker-usage-snapshot"` with `pane`, optional `connection_generation`, `sort`, an absolute `output_file`, and an optional `scope` object with `filter`, `compose_project`, and `compose_service`. The wire sort values are `cpu`, `memory_used`, and `memory_limit`.
+
+### Compare saved Docker usage
+
+Give `compare-docker-usage` two JSON snapshots from **Save Docker usage snapshot…** with the same recorded SSH endpoint. The command runs offline and matches rows by full container ID.
+
+```powershell
+w11term-cli compare-docker-usage before.json after.json --sort memory --filter worker --changes-only --output-file report.md
+```
+
+The default sort is largest absolute CPU change. Use `--sort memory` for bytes used or `--sort memory-limit` for percentage points of the memory limit. `--filter QUERY` requires every space-separated term to match the Before name, After name, or container ID, ignoring case. `--changes-only` keeps renames, one-sided rows, and changes in numeric readings or their availability. Missing readings are marked unavailable in the report.
+
+The command writes Markdown to stdout by default. `--output-file PATH` saves a new file atomically and prints a JSON receipt with `result.path`. Exit code `1` reports an error on stderr.
+
+Use `--archive` to produce the same portable JSON as **Save reopenable Docker usage comparison…**. Give `compare-docker-usage ARCHIVE` a single archive to render it after the source files move. The saved order, sort, filter, and changes-only setting are the defaults. Use `--all` to include unchanged rows and `--filter ""` to clear the saved filter.
+
+### Record Docker usage over time
+
+Use `ssh-docker-usage-record` on a connected pane with the same scope and sort options as a single snapshot. Specify a multiple of five seconds from 5 through 115. The recording schedules a sample at the start and every five seconds through the requested endpoint. It lists and matches the containers again at each sample, so replacements and disappearances remain visible as changes in full container IDs.
+
+```powershell
+w11term-cli --pid 12345 ssh-docker-usage-record --pane 7 --seconds 30 --compose-project edge --output-file incident.json
+w11term-cli summarize-docker-usage-recording incident.json
+w11term-cli extract-docker-usage-sample incident.json --at-seconds 25 --output-file sample-25.json
+```
+
+Samples use the same SSH connection throughout and run one at a time. A later failed or missed sample leaves a gap. The last read can finish after its scheduled time. The recording is saved to a new file after the capture completes. A failed initial sample, a changed connection, or a canceled capture before completion prevents publication of a recording.
+
+Direct control clients use `"verb":"ssh-docker-usage-record"` with the same fields as a live snapshot, plus `seconds` and a required absolute `output_file`. The reply includes `result.recording_path`, the connection generation, and the scheduled and captured sample counts.
+
+The versioned summary reports captured and scheduled counts, gap reasons, and per-container sample coverage and peaks. Peak offsets identify scheduled sample positions, and each saved sample also records its actual Windows-local completion time. CPU and memory-limit values use hundredths of a percent, and memory used is in bytes. Extract a successful slot as a normal Docker snapshot for comparison or budget checks. Use `--output-file` with either offline command to save a new JSON file.
+
+Open a recording with **Diagnostics → Open saved diagnostic…** or `w11term-cli open-diagnostic --window ID --kind docker-usage-recording --file incident.json`. Select a scheduled sample, jump to a container’s peak, or save the selected capture as a standard Docker usage snapshot. A gap shows its reason in the sample selector.
+
+### Check Docker usage budgets
+
+Run `check-docker-usage` with two snapshots or one portable archive and at least one limit. Each limit applies to the increase of every selected, recorded container matched by full ID. Decreases count as zero. CPU and memory-limit increases are percentage points with up to two decimal places. CPU budgets can exceed 100 points on multicore hosts. Memory used is measured in bytes.
+
+```powershell
+w11term-cli check-docker-usage before.json after.json --filter worker --max-cpu-increase-pp 20 --max-memory-increase-bytes 67108864 --output-file verdict.json
+w11term-cli check-docker-usage incident.json --max-memory-limit-increase-pp 10
+```
+
+The archive's saved filter is used by default, and `--filter ""` selects all recorded containers. Checks include unchanged containers. The versioned `w11term-docker-usage-check` JSON records the capture scopes and timestamps, measured coverage, IDs with missing readings, and the largest observed increase and IDs over each limit. Each limit is inclusive. The command writes JSON to stdout or saves a new file atomically with `--output-file` and prints a JSON receipt.
+
+Exit code `0` means every selected container has readings for the requested metrics and meets every limit. Exit code `2` reports a measured breach across fresh captures with identical capture scopes. Exit code `1` covers errors or inconclusive results, including stale snapshots, differing capture scopes, an empty selection, or missing readings without a measured breach.
+
 ### Collect an SSH group Health snapshot
 
 Use `list-ssh-groups` to find the window and tab IDs, then collect a snapshot from the checked hosts shown by that group's current roster filter. The command captures the roster order and connection generations at launch and leaves the active pane in place.
