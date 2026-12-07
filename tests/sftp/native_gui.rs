@@ -1468,6 +1468,58 @@ async fn native_linux_triage_reviews_collects_and_reopens_a_report() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "collects partial Linux triage from two verified SSH panes without changing focus"]
+async fn native_fleet_linux_triage_keeps_partial_reports_without_focus_changes() {
+    let healthy_accepts = Arc::new(AtomicUsize::new(0));
+    let refused_accepts = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(healthy), healthy_root, healthy_channels, healthy_server) =
+        fixture_counting_accepts(false, 2, healthy_accepts.clone()).await
+    else {
+        unreachable!()
+    };
+    let (Source::Ssh(refused), _refused_root, refused_channels, refused_server) =
+        fixture_counting_accepts(false, 2, refused_accepts.clone()).await
+    else {
+        unreachable!()
+    };
+    let response = TRIAGE_RESPONSE
+        .replacen("\t124\n", "\t0\n", 1)
+        .replace("sar-tcp\t1000\t-\t-\t\t\n", "sar-tcp\t1000\t1010\t0\t\t\n");
+    fs::write(healthy_root.path().join("triage-response"), response).unwrap();
+    let command = healthy_root.path().join("triage-command");
+    let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join("triage-command-path"),
+        command.to_str().unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({"profiles": {
+            "healthy-ssh": healthy,
+            "refused-ssh": refused,
+            "Palette PowerShell": {
+                "backend": "local", "executable": "powershell.exe", "args": ["-NoProfile", "-NoLogo"]
+            }
+        }}))
+        .unwrap(),
+    )
+    .unwrap();
+    drive_gui("fleet-linux-triage-ui.ps1", state.path());
+    assert!(
+        fs::read_to_string(command)
+            .unwrap()
+            .starts_with("/bin/sh -c '# w11term-linux-triage-v1")
+    );
+    assert_eq!(healthy_accepts.load(Ordering::Relaxed), 1);
+    assert_eq!(refused_accepts.load(Ordering::Relaxed), 1);
+    assert_eq!(healthy_channels.load(Ordering::Relaxed), 2);
+    assert_eq!(refused_channels.load(Ordering::Relaxed), 2);
+    healthy_server.abort();
+    refused_server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "edits a profile's jump route and authenticates with a browsed key and certificate"]
 async fn native_profile_jump_editor_saves_and_connects_the_ordered_route() {
     use russh::keys::{Algorithm, PrivateKey, ssh_key::LineEnding};

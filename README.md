@@ -1735,6 +1735,8 @@ Patterns match across soft wraps within a visible logical line. Explicit OSC 8 l
 
 For focus-independent automation, raw SSH input, screen text, PNG capture, and launch geometry, see [External control](CONTROL.md).
 
+Use `w11term-cli linux-triage-many` to run the 60-second Linux checklist across two to four connected SSH panes and save a batch summary with a separate report for each successful host. [Collect Linux triage across SSH panes](CONTROL.md#collect-linux-triage-across-ssh-panes)
+
 | Input | Behavior |
 | --- | --- |
 | Ctrl+Tab / Ctrl+Shift+Tab | Open/cycle the tab switcher; release Ctrl to commit; Escape cancels |
