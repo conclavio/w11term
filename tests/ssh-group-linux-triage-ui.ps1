@@ -48,9 +48,23 @@ function Open-TriageReview([string]$Leaf, [object[]]$Selected) {
     }
     $field.GetCurrentPattern($value).SetValue($Leaf)
     $destination = Join-Path $parent $Leaf
-    $null = Wait-Until 'the review shows the exact new child and enables Run' {
-        $run = Find-Element 'Run triage' $button
-        (Find-Element $destination) -and $run -and $run.Current.IsEnabled
+    $suffix = '\' + $Leaf
+    $observed = @{ Destination = '(missing)'; RunEnabled = '(button missing)' }
+    try {
+        $null = Wait-Until 'the review shows the chosen destination and enables Run' {
+            $run = Find-Element 'Run triage' $button
+            $runEnabled = $run -and $run.Current.IsEnabled
+            $observed.RunEnabled = if ($run) { $runEnabled } else { '(button missing)' }
+            $reported = Get-NativeTextLabels | Where-Object {
+                $_ -and $_.EndsWith($suffix, [StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::IsPathRooted($_)
+            } | Select-Object -First 1
+            $observed.Destination = if ($reported) { $reported } else { '(missing)' }
+            # The Shell may expand the runner's short temporary path.
+            $sameDestination = $reported -and [FixtureDialog]::SameDestination($destination, $reported)
+            $sameDestination -and $runEnabled
+        }
+    } catch {
+        throw "$($_.Exception.Message). Expected '$destination', displayed '$($observed.Destination)', Run enabled $($observed.RunEnabled)."
     }
     if ([IO.Directory]::Exists($destination) -or [IO.File]::Exists($commandTrace)) {
         throw 'Reviewing the triage targets opened a remote probe or published the destination'
