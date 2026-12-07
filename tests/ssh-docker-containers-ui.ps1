@@ -342,7 +342,7 @@ try {
     [IO.File]::WriteAllText($volumeCatalogMode, 'hold')
     Click-Docker 'Compose activity'
     $null = Wait-Until 'project activity includes both services despite the roster filter' {
-        (Find-Element 'Compose container activity') -and
+        (Find-Element 'edge-prod') -and
             (Find-Element "2 of 2 retained events${dot}Last hour") -and
             (Find-Element 'Inspect container web' $button) -and
             (Find-Element 'Inspect container web-shadow' $button)
