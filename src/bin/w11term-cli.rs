@@ -544,6 +544,7 @@ async fn main() -> ExitCode {
         println!("{}", health::docker_usage::CHECK_HELP);
         println!("{}", health::docker_usage::CHECK_RECORDING_HELP);
         println!("{}", health::docker_usage::COMPARE_RECORDINGS_HELP);
+        println!("{}", health::docker_usage::CHECK_RECORDINGS_HELP);
         println!("{}", health::docker_usage::CAPTURE_HELP);
         println!("{}", health::docker_usage::RECORD_HELP);
         println!("{}", health::docker_usage::SUMMARY_HELP);

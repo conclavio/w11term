@@ -1,6 +1,7 @@
 use super::{
     Endpoint, MAX_BYTES, Report, Row, Scope, Sort, read_bounded, validate_identity, validate_rows,
 };
+use crate::ssh::health::saved::Outcome;
 use crate::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS, validate_record_duration};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, FixedOffset, SecondsFormat};
@@ -17,6 +18,7 @@ mod comparison;
 pub(in crate::ssh::health::saved) use archive::{ARCHIVE_KIND, MAX_ARCHIVE_BYTES};
 pub use archive::{Archive as RecordingArchive, View as RecordingArchiveView};
 pub use check::PeakCheckReport;
+pub use comparison::PeakRegressionReport;
 pub use comparison::{
     Comparison as RecordingComparison, Direction as RecordingChangeDirection,
     MatchKind as RecordingMatchKind, Options as RecordingComparisonOptions,
@@ -394,4 +396,14 @@ pub struct ObservedPeak<'a> {
     pub value: u64,
     pub offset_seconds: u64,
     pub sampled_at: &'a str,
+}
+
+fn summarize_outcomes(outcomes: impl Iterator<Item = Outcome>) -> Outcome {
+    outcomes
+        .reduce(|combined, next| match (combined, next) {
+            (Outcome::Exceeded, _) | (_, Outcome::Exceeded) => Outcome::Exceeded,
+            (Outcome::Passed, Outcome::Passed) => Outcome::Passed,
+            _ => Outcome::Inconclusive,
+        })
+        .unwrap_or(Outcome::Inconclusive)
 }

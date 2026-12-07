@@ -318,6 +318,259 @@ fn docker_recording_budgets_reject_bad_options_before_creating_a_file() {
 }
 
 const COMPARE_DOCKER_RECORDINGS: &str = "compare-docker-usage-recordings";
+const CHECK_DOCKER_RECORDINGS: &str = "check-docker-usage-recordings";
+
+#[test]
+fn docker_recording_regression_check_uses_inclusive_limits_and_archive_selection() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let mut before = docker_recording_with_middle_peak();
+    before["samples"][0]["containers"][0]["name"] = json!("gateway");
+    before["samples"][1]["containers"][0]["name"] = json!("gateway");
+    before["samples"][0]["containers"][0]["usage"]["memory_limit_basis_points"] = json!(2000);
+    let mut after = before.clone();
+    for slot in [0, 1] {
+        after["samples"][slot]["containers"][0]["id"] = json!("d".repeat(64));
+    }
+    after["samples"][1]["containers"][0]["usage"]["cpu_basis_points"] = json!(20025);
+    after["samples"][1]["containers"][0]["usage"]["memory_used_bytes"] = json!(7000);
+    after["samples"][1]["containers"][0]["usage"]["memory_limit_basis_points"] = json!(3334);
+    fs::create_dir(dir.join("originals")).unwrap();
+    fs::write(dir.join("originals/before.json"), before.to_string()).unwrap();
+    fs::write(dir.join("originals/after.json"), after.to_string()).unwrap();
+
+    let pair = [
+        "originals/before.json",
+        "originals/after.json",
+        "--filter",
+        "gateway",
+        "--match-replacements-by-name",
+    ];
+    let mut budgets = [
+        "--max-cpu-increase-pp",
+        "25.00",
+        "--max-memory-increase-bytes",
+        "1880",
+        "--max-memory-limit-increase-pp",
+        "1",
+    ];
+    let direct = run(
+        dir,
+        CHECK_DOCKER_RECORDINGS,
+        &[pair.as_slice(), &budgets].concat(),
+    );
+    assert!(direct.status.success(), "{direct:?}");
+    let report: Value = serde_json::from_slice(&direct.stdout).unwrap();
+    assert_eq!(
+        report["kind"],
+        "w11term-docker-usage-recording-regression-check"
+    );
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["outcome"], "passed");
+    assert_eq!(report["comparison"]["counts"]["matched_by_name"], 1);
+    assert_eq!(
+        report["checks"][0]["containers"][0]["before_id"],
+        "a".repeat(64)
+    );
+    assert_eq!(
+        report["checks"][0]["containers"][0]["after_id"],
+        "d".repeat(64)
+    );
+    for (index, expected) in [2500, 1880, 100].into_iter().enumerate() {
+        assert_eq!(report["checks"][index]["maximum"], expected);
+        assert_eq!(
+            report["checks"][index]["containers"][0]["observed_increase"],
+            expected
+        );
+        assert_eq!(report["checks"][index]["outcome"], "passed");
+    }
+    let saved = run(
+        dir,
+        COMPARE_DOCKER_RECORDINGS,
+        &[
+            pair.as_slice(),
+            &["--archive", "--output-file", "portable.json"],
+        ]
+        .concat(),
+    );
+    assert!(saved.status.success(), "{saved:?}");
+    fs::rename(dir.join("originals"), dir.join("moved")).unwrap();
+    let reopened = run(
+        dir,
+        CHECK_DOCKER_RECORDINGS,
+        &[&["portable.json"], budgets.as_slice()].concat(),
+    );
+    assert!(reopened.status.success(), "{reopened:?}");
+    assert_eq!(reopened.stdout, direct.stdout);
+
+    let strict = run(
+        dir,
+        CHECK_DOCKER_RECORDINGS,
+        &[&["portable.json", "--match-by-id"], budgets.as_slice()].concat(),
+    );
+    assert_eq!(strict.status.code(), Some(1));
+    let strict: Value = serde_json::from_slice(&strict.stdout).unwrap();
+    assert_eq!(
+        strict["checks"][0]["containers"][0]["reason"],
+        "unpaired-container"
+    );
+    assert_eq!(
+        strict["checks"][0]["containers"][1]["reason"],
+        "unpaired-container"
+    );
+
+    budgets[1] = "24.99";
+    let breach = run(
+        dir,
+        CHECK_DOCKER_RECORDINGS,
+        &[
+            &["portable.json", "--output-file", "verdict.json"],
+            budgets.as_slice(),
+        ]
+        .concat(),
+    );
+    assert_eq!(breach.status.code(), Some(2), "{breach:?}");
+    let verdict: Value =
+        serde_json::from_slice(&fs::read(dir.join("verdict.json")).unwrap()).unwrap();
+    assert_eq!(verdict["outcome"], "exceeded");
+    assert_eq!(verdict["checks"][0]["containers"][0]["outcome"], "exceeded");
+    assert_eq!(verdict["checks"][1]["outcome"], "passed");
+}
+
+#[test]
+fn docker_recording_regression_check_distinguishes_baseline_and_candidate_gaps() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let before = docker_recording_with_middle_peak();
+    let mut after = before.clone();
+    after["samples"][1]["containers"][0]["usage"]["cpu_basis_points"] = json!(20025);
+    let gap = json!({"offset_seconds": 10, "status": "gap", "reason": "capture-failed"});
+    let check = |before: &Value, after: &Value, limit| {
+        fs::write(dir.join("before.json"), before.to_string()).unwrap();
+        fs::write(dir.join("after.json"), after.to_string()).unwrap();
+        let output = run(
+            dir,
+            CHECK_DOCKER_RECORDINGS,
+            &[
+                "before.json",
+                "after.json",
+                "--filter",
+                "aaaaa",
+                "--max-cpu-increase-pp",
+                limit,
+            ],
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output.status.code(), report)
+    };
+
+    let mut partial_after = after.clone();
+    partial_after["samples"][2] = gap.clone();
+    let (code, exceeded) = check(&before, &partial_after, "24.99");
+    assert_eq!(code, Some(2));
+    assert_eq!(
+        exceeded["checks"][0]["containers"][0]["observed_increase"],
+        2500
+    );
+    assert_eq!(
+        exceeded["comparison"]["containers"][0]["metrics"][0]["comparable"],
+        false
+    );
+    let (code, inconclusive) = check(&before, &partial_after, "25");
+    assert_eq!(code, Some(1));
+    assert_eq!(
+        inconclusive["checks"][0]["containers"][0]["reason"],
+        "incomplete-after"
+    );
+
+    let mut partial_before = before.clone();
+    partial_before["samples"][2] = gap;
+    let (code, inconclusive) = check(&partial_before, &after, "24.99");
+    assert_eq!(code, Some(1));
+    assert_eq!(
+        inconclusive["checks"][0]["containers"][0]["reason"],
+        "incomplete-before"
+    );
+    assert_eq!(
+        inconclusive["checks"][0]["containers"][0]["observed_increase"],
+        2500
+    );
+
+    let mut missing_before = before.clone();
+    missing_before["samples"][0]["containers"][0]["usage"]["cpu_basis_points"] = Value::Null;
+    let (code, inconclusive) = check(&missing_before, &after, "24.99");
+    assert_eq!(code, Some(1));
+    assert_eq!(
+        inconclusive["checks"][0]["containers"][0]["reason"],
+        "incomplete-before"
+    );
+
+    let mut missing_after = after.clone();
+    missing_after["samples"][0]["containers"][0]["usage"]["cpu_basis_points"] = Value::Null;
+    let (code, exceeded) = check(&before, &missing_after, "24.99");
+    assert_eq!(code, Some(2));
+    assert_eq!(
+        exceeded["checks"][0]["containers"][0]["outcome"],
+        "exceeded"
+    );
+    missing_after["samples"][1]["containers"][0]["usage"]["cpu_basis_points"] = Value::Null;
+    let (code, unavailable) = check(&before, &missing_after, "24.99");
+    assert_eq!(code, Some(1));
+    assert_eq!(
+        unavailable["checks"][0]["containers"][0]["reason"],
+        "missing-peak"
+    );
+}
+
+#[test]
+fn docker_recording_regression_check_does_not_pass_or_fail_incompatible_captures() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let before = docker_recording_with_middle_peak();
+    let mut after = before.clone();
+    after["samples"][1]["containers"][0]["usage"]["cpu_basis_points"] = json!(20025);
+    fs::write(dir.join("before.json"), before.to_string()).unwrap();
+    let check = |after: &Value, query| {
+        fs::write(dir.join("after.json"), after.to_string()).unwrap();
+        let output = run(
+            dir,
+            CHECK_DOCKER_RECORDINGS,
+            &[
+                "before.json",
+                "after.json",
+                "--filter",
+                query,
+                "--max-cpu-increase-pp",
+                "0",
+            ],
+        );
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["outcome"], "inconclusive");
+        report
+    };
+
+    let empty = check(&after, "does-not-exist");
+    assert_eq!(empty["checks"][0]["containers"], json!([]));
+    after["scope"]["filter"] = json!("worker");
+    let scope = check(&after, "aaaaa");
+    assert_eq!(
+        scope["checks"][0]["containers"][0]["reason"],
+        "different-capture-scopes"
+    );
+    assert_eq!(
+        scope["checks"][0]["containers"][0]["observed_increase"],
+        2500
+    );
+    after["scope"] = before["scope"].clone();
+    after["duration_seconds"] = json!(5);
+    after["samples"].as_array_mut().unwrap().truncate(2);
+    let schedule = check(&after, "aaaaa");
+    assert_eq!(
+        schedule["checks"][0]["containers"][0]["reason"],
+        "different-sampling-schedules"
+    );
+}
 
 #[test]
 fn docker_recording_archive_restores_the_comparison_after_the_originals_move() {

@@ -1,4 +1,6 @@
-use super::{ContainerSummary, Endpoint, Gap, ObservedPeak, Recording, Scope, Sort};
+use super::{
+    ContainerSummary, Endpoint, Gap, ObservedPeak, Recording, Scope, Sort, summarize_outcomes,
+};
 use crate::ssh::health::saved::{Outcome, docker_usage::Budget};
 use anyhow::{Result, ensure};
 use serde::Serialize;
@@ -71,7 +73,7 @@ impl Recording {
         Ok(PeakCheckReport {
             kind: "w11term-docker-usage-recording-check",
             schema_version: 1,
-            outcome: summarize(checks.iter().map(|check| check.outcome)),
+            outcome: summarize_outcomes(checks.iter().map(|check| check.outcome)),
             recording: path
                 .file_name()
                 .unwrap_or(path.as_os_str())
@@ -134,20 +136,10 @@ impl<'a> MetricCheck<'a> {
             metric: budget.metric,
             unit: budget.metric.absolute_unit(),
             maximum: budget.maximum,
-            outcome: summarize(containers.iter().map(|container| container.outcome)),
+            outcome: summarize_outcomes(containers.iter().map(|container| container.outcome)),
             containers,
         }
     }
-}
-
-fn summarize(outcomes: impl Iterator<Item = Outcome>) -> Outcome {
-    outcomes
-        .reduce(|combined, next| match (combined, next) {
-            (Outcome::Exceeded, _) | (_, Outcome::Exceeded) => Outcome::Exceeded,
-            (Outcome::Passed, Outcome::Passed) => Outcome::Passed,
-            _ => Outcome::Inconclusive,
-        })
-        .unwrap_or(Outcome::Inconclusive)
 }
 
 impl PeakCheckReport<'_> {

@@ -2609,6 +2609,19 @@ The versioned `w11term-docker-usage-recording-check` JSON includes the recording
 
 Exit code `2` reports a measured breach, including when the recording has gaps. Exit code `0` requires at least one selected container, all slots captured, and each requested measurement present and within budget whenever a selected container appears. Exit code `1` covers inconclusive results and errors.
 
+### Check peak regressions between Docker recordings
+
+Run `check-docker-usage-recordings` with two saved recordings or one portable recording comparison archive. Set at least one inclusive limit on peak increase. CPU and memory-limit increases use percentage points with up to two decimals, and memory used is measured in bytes. Decreases count as zero.
+
+```powershell
+w11term-cli check-docker-usage-recordings before.json after.json --filter worker --max-cpu-increase-pp 20 --max-memory-increase-bytes 67108864
+w11term-cli check-docker-usage-recordings portable.json --max-memory-limit-increase-pp 10 --output-file verdict.json
+```
+
+An archive supplies its saved filter, sort, and matching mode. Use `--filter`, `--sort`, `--match-replacements-by-name`, or `--match-by-id` to override them. The versioned JSON contains the comparison evidence and each container and metric outcome, with reasons for inconclusive results. Use `--output-file` to save the verdict to a new file and print a JSON receipt.
+
+Exit code `0` requires matching scopes and schedules, at least one selected container, both recordings fully captured, and every requested metric measured and within its limit for each pair. An unpaired container makes that check inconclusive. Exit code `2` means at least one measured After peak exceeds the allowed increase from a complete Before baseline in matching captures. That breach remains decisive if the After capture has gaps or missing readings. Exit code `1` covers inconclusive results and errors, including an incomplete Before baseline.
+
 ### Collect an SSH group Health snapshot
 
 Use `list-ssh-groups` to find the window and tab IDs, then collect a snapshot from the checked hosts shown by that group's current roster filter. The command captures the roster order and connection generations at launch and leaves the active pane in place.

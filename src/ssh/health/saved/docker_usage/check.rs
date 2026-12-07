@@ -131,10 +131,7 @@ impl<'a> MetricCheck<'a> {
         } else {
             Outcome::Inconclusive
         };
-        let unit = match budget.metric {
-            Sort::Memory => "bytes",
-            Sort::Cpu | Sort::MemoryLimit => "hundredths-of-a-percentage-point",
-        };
+        let unit = budget.metric.increase_unit();
         missing_container_ids.sort_unstable();
         over_limit_container_ids.sort_unstable();
         Self {
