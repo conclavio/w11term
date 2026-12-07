@@ -517,6 +517,10 @@ impl TerminalApp {
         action: Action,
         ctx: &ComponentContext<Self>,
     ) {
+        if let Action::Rollout(action) = action {
+            self.edit_profile_rollout(id, action, ctx);
+            return;
+        }
         let owner = self.keyboard.hwnd();
         let base = self.store.path().parent().unwrap_or(Path::new("."));
         let Some(AppTab {
@@ -527,7 +531,9 @@ impl TerminalApp {
             return;
         };
         match action {
-            Action::Rollout(action) => self.edit_profile_rollout(id, action, ctx),
+            Action::Rollout(_) => {
+                unreachable!("rollout is dispatched before looking up its editor")
+            }
             Action::Bundle(action) => draft.dotfiles.edit_bundle(
                 id,
                 action,
