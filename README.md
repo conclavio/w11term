@@ -1497,7 +1497,7 @@ Use `w11term-cli compare-docker-usage-recordings BEFORE AFTER` to compare per-co
 
 Use `w11term-cli check-docker-usage-recordings` to gate peak increases between two captures or from a comparison archive. The verdict includes each container’s measured change and coverage. [Recording regression checks](CONTROL.md#check-peak-regressions-between-docker-recordings)
 
-Expand **Docker peak increase budgets** in a Docker recording comparison to evaluate those limits with the current filter and matching mode. Review what caused each verdict or save the same JSON the CLI produces.
+Expand **Docker peak increase budgets** in a Docker recording comparison to evaluate those limits with the current filter and matching mode. Use **Open Before** or **Open After** below a verdict’s example to inspect the exact sample behind an observed peak. **Back to recording comparison** restores the budget and filters. You can also save the same JSON the CLI produces.
 
 In Diagnostics, use **Compare saved diagnostics…** to choose two Docker recordings. Filter the containers, switch between CPU and memory metrics, and open a Before or After peak at its recorded sample. Use **Match replacements by name** for unambiguous replacements. The export menu saves either the JSON report or a reopenable archive with both complete recordings and the current comparison settings.
 

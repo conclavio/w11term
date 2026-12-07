@@ -100,6 +100,8 @@ $deployedEndLocal = $deployedEnd.ToLocalTime().ToString(
 } | ConvertTo-Json -Depth 7))
 [IO.File]::Copy($deployedRecording, $regressionBefore)
 $regressionStart = $deployedEnd.AddMinutes(1).ToString('o')
+$regressionStartLocal = [DateTimeOffset]::Parse($regressionStart).ToLocalTime().ToString(
+    'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
 [IO.File]::WriteAllText($regressionAfter, (@{
     kind = 'w11term-docker-usage-recording'; schema_version = 1
     endpoint = $baseline.endpoint; scope = $baseline.scope; sort = 'cpu'
@@ -646,10 +648,22 @@ try {
     if ($guiRegression -cne ($cliRegression -join "`n").Trim()) {
         throw 'The native regression verdict differed from the CLI JSON'
     }
-    Click 'Open After peak for cpu-heavy renamed'
+    Click 'Open After CPU peak for cpu-heavy renamed'
+    $null = Wait-Until 'the archived verdict opens the recorded CPU peak' {
+        (Find-Element "Sampled${dot}$deployedEndLocal") -and (Find-Element "ID $replacementId")
+    }
     Click 'Back to recording comparison'
     $null = Wait-Until 'returning from a peak restores the regression panel and its limit' {
         Find-Element "CPU${dot}Inconclusive${dot}Limit 25.00 pp"
+    }
+    $field = Wait-Until 'the archived comparison filter is ready' { Find-Element 'Filter compared Docker recordings' }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('aaaaa')
+    $null = Wait-Until 'the one-sided verdict offers only the available Before peak' {
+        $beforePeak = Find-Element 'Open Before CPU peak for memory-heavy app' $button
+        $afterPeak = Find-Element 'Open After CPU peak for memory-heavy app' $button
+        (Find-Element "memory-heavy app${dot}No matching container in the other run") -and
+            (Find-Element "Before observed peak 20.00%${dot}+10 s${dot}$recordedEndLocal") -and
+            $beforePeak -and $beforePeak.Current.IsEnabled -and !$afterPeak
     }
 
     Click 'Return to diagnostics overview'
@@ -658,6 +672,7 @@ try {
     Pick-File 'Choose after Docker usage recording' $regressionAfter
     $field = Wait-Until 'the new recording comparison filter is ready' { Find-Element 'Filter compared Docker recordings' }
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('fffff')
+    Select-NativeComboItem 'Docker recording comparison metric' 'Memory peak change' -Close
     Set-NativeExpansion 'Docker peak increase budgets' $true
     $limit = Wait-Until 'CPU limit in the comparison with a complete Before capture' {
         Find-Element 'Max CPU peak increase (pp)' $editType
@@ -673,6 +688,39 @@ try {
         (Find-Element 'Docker regression budget exceeded') -and
             (Find-Element "CPU${dot}Exceeded${dot}Limit 29.99 pp") -and
             (Find-Element "cpu-heavy renamed${dot}Observed increase 30.00 pp")
+    }
+    $peaks = @(
+        @{ Side = 'Before'; Offset = '+5 s'; Time = $deployedEndLocal; Cpu = '250.00%' },
+        @{ Side = 'After'; Offset = '+0 s'; Time = $regressionStartLocal; Cpu = '280.00%' }
+    )
+    foreach ($peak in $peaks) {
+        $null = Wait-Until "the verdict labels the $($peak.Side) CPU peak with its recorded time" {
+            Find-Element "$($peak.Side) observed peak $($peak.Cpu)${dot}$($peak.Offset)${dot}$($peak.Time)"
+        }
+        Click "Open $($peak.Side) CPU peak for cpu-heavy renamed"
+        $null = Wait-Until "the $($peak.Side) verdict link opens its exact CPU peak sample" {
+            $picker = Find-Element 'Docker recording sample' ([System.Windows.Automation.ControlType]::ComboBox)
+            $selected = if ($picker) {
+                $picker.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection() |
+                    ForEach-Object { $_.Current.Name }
+            }
+            $selected -ceq "$($peak.Offset)${dot}Captured" -and
+                (Find-Element "Sampled${dot}$($peak.Time)") -and (Find-Element "ID $replacementId") -and
+                (Find-Element "CPU $($peak.Cpu)${dot}Memory 128MiB / 256MiB (50.00%)") -and
+                !(Find-Element "ID $stableId")
+        }
+        Click 'Back to recording comparison'
+        $null = Wait-Until "Back from the $($peak.Side) sample restores the budget and comparison controls" {
+            $filter = Find-Element 'Filter compared Docker recordings'
+            $metric = Find-Element 'Docker recording comparison metric' ([System.Windows.Automation.ControlType]::ComboBox)
+            $selected = if ($metric) {
+                $metric.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection() |
+                    ForEach-Object { $_.Current.Name }
+            }
+            $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'fffff' -and
+                $selected -ceq 'Memory peak change' -and (Find-Element "CPU${dot}Exceeded${dot}Limit 29.99 pp") -and
+                (Find-Element "cpu-heavy renamed${dot}Observed increase 30.00 pp")
+        }
     }
     if ((@((Control @('list')).sessions | ForEach-Object { $_.id }) -join ',') -ne $demoPanes) {
         throw 'An offline report opened an additional terminal pane'
