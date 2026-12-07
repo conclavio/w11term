@@ -1283,6 +1283,10 @@ impl Browser {
         matches!(self.selected, Some((LogSource::Invocation(..), _)))
     }
 
+    fn usage_peak_log(&self) -> bool {
+        self.kind == Kind::Docker && self.return_browser.is_some()
+    }
+
     fn log_labels(&self) -> &LogLabels {
         match &self.selected {
             Some((LogSource::Compose(_), _)) if self.compose_service().is_some() => {
@@ -1781,7 +1785,7 @@ impl Browser {
                     self.selected_target_view(&mut body, target, change_allowed, ctx);
                     if target.available()
                         && self.action_review.is_none()
-                        && self.return_browser.is_none()
+                        && !self.usage_peak_log()
                         && !self.lists_journal_services()
                     {
                         body.push(KeyedView::new(
@@ -3083,7 +3087,7 @@ impl TerminalApp {
                     && browser.inspection.is_none()
                     && browser.timers.is_none()
                     && browser.action_review.is_none()
-                    && browser.return_browser.is_none()
+                    && !browser.usage_peak_log()
                     && browser.can_inspect_target()
                     && !browser.lists_journal_services()
                     && !browser.shows_compose_index()
