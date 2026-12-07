@@ -7,6 +7,7 @@ use tokio::sync::oneshot;
 mod build_cache_disk_usage;
 mod compose_configuration;
 mod compose_logs;
+mod compose_resources;
 mod container_disk_usage;
 mod disk_usage;
 mod events;
@@ -26,6 +27,7 @@ pub use compose_logs::{
     COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, ComposeLogFailure, ComposeLogSnapshot,
     ComposeLogSource,
 };
+pub use compose_resources::{ComposeResourceUse, ComposeResources};
 pub use container_disk_usage::{ContainerDiskRow, DockerContainerDiskUsage};
 pub use disk_usage::DockerDiskUsage;
 pub use events::{ContainerEvent, ContainerEventsWindow, DockerEvent, DockerEventResource};

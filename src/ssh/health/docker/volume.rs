@@ -7,7 +7,7 @@ use tokio::sync::oneshot;
 
 const FORMAT: &str = include_str!("volume.gotmpl");
 const VOLUME_LIST_FORMAT: &str = include_str!("volume_list.gotmpl");
-const MAX_OUTPUT: usize = 768 * 1024;
+pub(super) const MAX_OUTPUT: usize = 768 * 1024;
 const MAX_VOLUMES: usize = 2_048;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -110,14 +110,9 @@ impl Target {
         self,
         cancel: oneshot::Receiver<()>,
     ) -> Result<Vec<DockerVolumeRow>> {
-        let template: String = VOLUME_LIST_FORMAT.lines().map(str::trim).collect();
-        let command = format!(
-            "LC_ALL=C docker volume ls --format {}",
-            triage::quote(&template)
-        );
         let bytes = self.read_blocking(
             "SSH Docker volume list",
-            command,
+            list_command(),
             DEADLINE,
             MAX_OUTPUT,
             cancel,
@@ -141,7 +136,15 @@ impl Target {
     }
 }
 
-fn parse_list(bytes: &[u8]) -> Result<Vec<DockerVolumeRow>> {
+pub(super) fn list_command() -> String {
+    let template: String = VOLUME_LIST_FORMAT.lines().map(str::trim).collect();
+    format!(
+        "LC_ALL=C docker volume ls --format {}",
+        triage::quote(&template)
+    )
+}
+
+pub(super) fn parse_list(bytes: &[u8]) -> Result<Vec<DockerVolumeRow>> {
     let text = std::str::from_utf8(bytes).context("Invalid UTF-8 in Docker volume list")?;
     let mut rows = Vec::new();
     let mut names = HashSet::new();

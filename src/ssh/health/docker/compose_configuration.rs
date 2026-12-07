@@ -12,8 +12,8 @@ const FORMAT: &str = include_str!("compose_configuration.gotmpl");
 const DEADLINE_TOTAL: Duration = Duration::from_secs(16);
 const LIST_BYTES: usize = MAX_CONTAINERS * 68;
 const INSPECT_BYTES: usize = 512 * 1024;
-const MAX_INSPECTED: usize = 256;
-const BATCH_SIZE: usize = 32;
+pub(super) const MAX_INSPECTED: usize = 256;
+pub(super) const BATCH_SIZE: usize = 32;
 
 #[derive(Debug)]
 pub struct ComposeConfiguration {
@@ -63,7 +63,7 @@ impl Target {
         })
     }
 
-    async fn compose_configuration(&self, project: &str) -> Result<ComposeConfiguration> {
+    pub(super) async fn compose_member_ids(&self, project: &str) -> Result<Vec<ContainerId>> {
         let listing = self
             .read_on_connection(
                 "SSH Compose project members",
@@ -73,7 +73,11 @@ impl Target {
                 false,
             )
             .await?;
-        let mut ids = parse_ids(&listing)?;
+        parse_ids(&listing)
+    }
+
+    async fn compose_configuration(&self, project: &str) -> Result<ComposeConfiguration> {
+        let mut ids = self.compose_member_ids(project).await?;
         let candidates = ids.len();
         ids.truncate(MAX_INSPECTED);
         let mut source_groups = Sources::new();

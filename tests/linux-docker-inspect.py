@@ -180,12 +180,13 @@ def check_attached_network(container, peer):
     name = f"w11term-network-{uuid.uuid4().hex}"
     with ExitStack() as cleanup:
         network = docker("network", "create", "--driver=bridge", "--internal",
-                         "--label=private-fixture=hidden", "--label=com.docker.compose.project=fixture-project", name)
+                         "--label=private-fixture=hidden", "--label=com.docker.compose.project=fixture-project",
+                         "--label=com.docker.compose.network=frontend", name)
         cleanup.callback(docker, "network", "rm", network)
         inventory = docker("network", "ls", "--no-trunc", "--format", list_format)
         row = next(record for record in map(json.loads, inventory.splitlines()) if record["name"] == name)
         assert row == {"id": network, "name": name, "driver": "bridge", "scope": "local",
-                       "compose_project": "fixture-project"}, row
+                       "compose_project": "fixture-project", "compose_network": "frontend"}, row
         assert "private-fixture" not in inventory
         empty_network = docker("network", "inspect", "--format", network_format, "--", row["id"])
         assert not json.loads(empty_network)["endpoints"], empty_network
@@ -258,6 +259,13 @@ def check_volume_consumers(tag):
                            "--filter", f"volume={volume}", "--format", projection("list.gotmpl"))
         rows = [json.loads(line) for line in inventory.splitlines()]
         assert {row["ID"]: row["State"] for row in rows} == {running: "running", stopped: "exited"}, rows
+        attachment_rows = [json.loads(line) for line in docker(
+            "container", "inspect", "--format", projection("compose_resources.gotmpl"), "--", running, stopped
+        ).splitlines()]
+        assert {row["id"] for row in attachment_rows} == {running, stopped}, attachment_rows
+        for attachment_row in attachment_rows:
+            assert set(attachment_row) == {"id", "project", "network_ids", "volumes"}, attachment_row
+            assert attachment_row["volumes"] == [{"name": volume, "driver": "local"}], attachment_row
         assert not docker("container", "ls", "--all", "--no-trunc",
                           "--filter", f"volume={spare}", "--format", projection("list.gotmpl"))
         consumer = json.loads(docker("container", "inspect", "--format", projection("inspect.gotmpl"), "--", stopped))
@@ -445,6 +453,17 @@ def check_compose_inventory(directory, tag, standalone):
         ids = docker("container", "ls", "--all", "--no-trunc",
                      "--filter", f"label=com.docker.compose.project={project}", "--format", "{{.ID}}").splitlines()
         assert set(ids) == {row["ID"] for row in members}, ids
+        attachment_format = "".join(line.strip() for line in template.with_name("compose_resources.gotmpl").read_text().splitlines())
+        attachments = [json.loads(line) for line in docker(
+            "container", "inspect", "--format", attachment_format, "--", *ids
+        ).splitlines()]
+        assert {attachment["id"] for attachment in attachments} == set(ids), attachments
+        assert all(attachment["project"] == project for attachment in attachments), attachments
+        compose_network = docker("network", "ls", "--no-trunc", "--filter", f"label=com.docker.compose.project={project}",
+                                 "--format", "{{.ID}}")
+        gateway_ids = {row["ID"] for row in members if row["ComposeService"] == "gateway" and row["State"] == "running"}
+        assert gateway_ids and all(compose_network in attachment["network_ids"] for attachment in attachments
+                                   if attachment["id"] in gateway_ids), attachments
         config_output = docker("container", "inspect", "--format", config_projection, "--", *ids)
         configurations = [json.loads(line) for line in config_output.splitlines()]
         assert {row["id"] for row in configurations} == set(ids), configurations

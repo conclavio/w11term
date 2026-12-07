@@ -2,18 +2,19 @@ use super::*;
 use std::num::NonZeroU32;
 use w11term::ssh::health::{
     COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, CONTAINER_LOG_LINES, ComposeConfiguration,
-    ComposeConfigurationSource, ComposeLogFailure, ComposeLogSource, Container, ContainerDetails,
-    ContainerEvent, ContainerEventsWindow, ContainerHealthCheck, ContainerHealthChecks,
-    ContainerId, ContainerProcess, ContainerProcesses, ContainerRestartChange,
-    ContainerRestartPolicy, ContainerUsage, DockerBuildCacheDiskUsage, DockerContainerDiskUsage,
-    DockerDiskUsage, DockerEvent, DockerEventResource, DockerImageConsumers, DockerImageDetails,
-    DockerImageDiskUsage, DockerImageId, DockerImageRow, DockerNetworkDetails, DockerNetworkId,
-    DockerNetworkRow, DockerVolumeDetails, DockerVolumeDiskUsage, DockerVolumeName,
-    DockerVolumeRow, DockerVolumeTarget, HostJournal, InvocationId, JOURNAL_LINES, Journal,
-    JournalBoot, JournalBootId, JournalFilter, JournalServices, JournalSeverity, LogFollow,
-    LogFollowState, LogRange, ProcessDetails, Service, ServiceDependency, ServiceDetails,
-    ServiceEnablement, ServiceMainProcess, ServiceRunList, ServiceUnit, SystemdTimer,
-    SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget, TimerUnit,
+    ComposeConfigurationSource, ComposeLogFailure, ComposeLogSource, ComposeResourceUse,
+    ComposeResources, Container, ContainerDetails, ContainerEvent, ContainerEventsWindow,
+    ContainerHealthCheck, ContainerHealthChecks, ContainerId, ContainerProcess, ContainerProcesses,
+    ContainerRestartChange, ContainerRestartPolicy, ContainerUsage, DockerBuildCacheDiskUsage,
+    DockerContainerDiskUsage, DockerDiskUsage, DockerEvent, DockerEventResource,
+    DockerImageConsumers, DockerImageDetails, DockerImageDiskUsage, DockerImageId, DockerImageRow,
+    DockerNetworkDetails, DockerNetworkId, DockerNetworkRow, DockerVolumeDetails,
+    DockerVolumeDiskUsage, DockerVolumeName, DockerVolumeRow, DockerVolumeTarget, HostJournal,
+    InvocationId, JOURNAL_LINES, Journal, JournalBoot, JournalBootId, JournalFilter,
+    JournalServices, JournalSeverity, LogFollow, LogFollowState, LogRange, ProcessDetails, Service,
+    ServiceDependency, ServiceDetails, ServiceEnablement, ServiceMainProcess, ServiceRunList,
+    ServiceUnit, SystemdTimer, SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget,
+    TimerUnit,
 };
 
 mod boots;
@@ -296,6 +297,7 @@ pub enum Action {
     Page(usize),
     ComposeProjects(Arc<()>, compose_projects::Action),
     OpenComposeConfiguration(Arc<()>),
+    OpenComposeResources(Arc<()>),
     ComposeConfigurationPage(Arc<()>, usize),
     OpenComposeLocation(Arc<()>, compose_configuration::Location),
     OpenDockerDiskUsage(Arc<()>),
@@ -376,6 +378,7 @@ pub enum Data {
     DockerVolumeDiskUsage(DockerVolumeDiskUsage),
     DockerBuildCacheDiskUsage(DockerBuildCacheDiskUsage),
     ComposeConfiguration(ComposeConfiguration),
+    ComposeResources(ComposeResources),
     ProcessService(ServiceUnit),
     Details(inspection::Details),
     MainProcess(Box<ProcessDetails>),
@@ -436,6 +439,7 @@ enum Request {
     DockerVolumeDiskUsage,
     DockerBuildCacheDiskUsage,
     ComposeConfiguration(String),
+    ComposeResources(String),
     JournalServices(LogRange, Option<JournalBootId>),
     Log(LogSource, Option<LogRange>),
     JournalBoots,
@@ -503,6 +507,9 @@ impl Request {
             Self::ComposeConfiguration(project) => target
                 .compose_configuration_blocking(&project, canceled)
                 .map(Data::ComposeConfiguration),
+            Self::ComposeResources(project) => target
+                .compose_resources_blocking(&project, canceled)
+                .map(Data::ComposeResources),
             Self::JournalServices(range, boot) => target
                 .journal_services_blocking(range, boot, canceled)
                 .map(Data::JournalServices),
@@ -963,6 +970,19 @@ impl Browser {
 
     fn shows_compose_index(&self) -> bool {
         self.compose_projects.is_some() && self.compose_project().is_none()
+    }
+
+    fn compose_project_panel_source(&self) -> Option<&str> {
+        if self.listing()
+            && self.inspection.is_none()
+            && !self.pending()
+            && !self.shows_compose_services()
+            && self.compose_service().is_none()
+        {
+            self.compose_project()
+        } else {
+            None
+        }
     }
 
     fn shows_compose_services(&self) -> bool {
@@ -1724,6 +1744,7 @@ impl Browser {
                 | Request::DockerVolumeDiskUsage
                 | Request::DockerBuildCacheDiskUsage
                 | Request::ComposeConfiguration(_)
+                | Request::ComposeResources(_)
                 | Request::Timers { .. }
                 | Request::InspectTimer(_)
                 | Request::CalendarOccurrences(_) => None,
@@ -1981,17 +2002,23 @@ impl Browser {
                     .content(title),
             ));
             if service.is_none() {
-                let visit = self.visit.clone();
-                body.push(KeyedView::new(
-                    "project-configuration",
+                let panel = |label, action: fn(Arc<()>) -> Action| {
+                    let visit = self.visit.clone();
                     Button::new()
                         .style(ButtonStyle::Subtle)
-                        .horizontal_alignment(HorizontalAlignment::Left)
                         .is_enabled(!self.pending())
-                        .on_click(ctx.callback(move |_| {
-                            message(Action::OpenComposeConfiguration(visit.clone()))
-                        }))
-                        .content("Configuration sources"),
+                        .on_click(ctx.callback(move |_| message(action(visit.clone()))))
+                        .content(label)
+                };
+                body.push(KeyedView::new(
+                    "project-configuration-resources",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(6.0)
+                        .children((
+                            panel("Configuration sources", Action::OpenComposeConfiguration),
+                            panel("Resources", Action::OpenComposeResources),
+                        )),
                 ));
             }
             if count > COMPOSE_LOG_CONTAINERS {
@@ -2610,15 +2637,19 @@ impl TerminalApp {
             }
             Action::OpenComposeConfiguration(visit)
                 if Arc::ptr_eq(&visit, &browser.visit)
-                    && browser.listing()
-                    && browser.inspection.is_none()
-                    && !browser.pending()
-                    && !browser.shows_compose_services()
-                    && browser.compose_service().is_none()
-                    && let Some(project) = browser.compose_project() =>
+                    && let Some(project) = browser.compose_project_panel_source() =>
             {
                 browser.compose_configuration =
                     Some(compose_configuration::Panel::new(project.to_owned()));
+                browser.visit = Arc::new(());
+            }
+            Action::OpenComposeResources(visit)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && let Some(project) = browser.compose_project_panel_source() =>
+            {
+                browser.docker_catalog = Some(docker_catalog::Panel::from_compose_project(
+                    project.to_owned(),
+                ));
                 browser.visit = Arc::new(());
             }
             Action::ComposeConfigurationPage(visit, page)
@@ -2999,6 +3030,7 @@ impl TerminalApp {
                         | Data::DockerVolumeDiskUsage(_)
                         | Data::DockerBuildCacheDiskUsage(_)
                         | Data::ComposeConfiguration(_)
+                        | Data::ComposeResources(_)
                         | Data::Details(_)
                         | Data::ContainerUsage(_)
                         | Data::ContainerHealthChecks(_)

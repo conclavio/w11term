@@ -274,6 +274,72 @@ try {
         $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'gateway' -and
             (Find-Element '1 of 2 containers')
     }
+    $composeResourceMode = Join-Path $fixture 'docker-compose-resources-mode'
+    $networkListMode = Join-Path $fixture 'docker-networks-mode'
+    $volumeCatalogMode = Join-Path $fixture 'docker-volumes-mode'
+    [IO.File]::WriteAllText($networkListMode, 'compose')
+    [IO.File]::WriteAllText($volumeCatalogMode, 'compose')
+    if (Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'compose-resources *' }) {
+        throw 'Compose attachments were fetched before the resource view opened'
+    }
+    Click-Docker 'Resources'
+    $null = Wait-Until 'Compose Resources inspects members on demand' {
+        (Find-Element "Reading Compose resources$([char]0x2026)") -and
+            (Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'compose-resources * hold' })
+    }
+    Assert-LiveShell 'shell-during-compose-resources/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-compose-resources-release'), '')
+    $null = Wait-Until 'the scoped networks include owned and attached resources even with a filtered container roster' {
+        $labels = @(Get-NativeTextLabels)
+        (Find-Element '2 of 2 networks') -and
+            ($labels -like "2 of 2 project containers checked${dot}1 unresolved attachment*") -and
+            ($labels -like "*From container attachments${dot}2 project containers attached") -and
+            ($labels -like "*Network internal-net${dot}Project label${dot}0 project containers attached") -and
+            !(Find-Element 'Inspect Docker network shared-net' $button)
+    }
+    $networkMode = Join-Path $fixture 'docker-network-mode'
+    [IO.File]::WriteAllText($networkMode, 'ok')
+    Click-Docker 'Inspect Docker network bridge'
+    $null = Wait-Until 'opening an attached network uses the existing full-ID inspector' {
+        (Find-Element '3 of 3 reported endpoints') -and (Find-Element 'Back to Compose resources' $button)
+    }
+    Click-Docker 'Back to Compose resources'
+    Select-NativeComboItem 'Compose resource type' 'Volumes' -Close
+    $null = Wait-Until 'switching to volumes uses the same scan and includes the stopped container attachment' {
+        $labels = @(Get-NativeTextLabels)
+        (Find-Element '3 of 3 volumes') -and (Find-Element 'Inspect Docker volume backup-00' $button) -and
+            ($labels -like "*From container attachments${dot}1 project container attached") -and
+            ($labels -like "*Volume data${dot}Project label${dot}2 project containers attached") -and
+            !(Find-Element 'Inspect Docker volume backup-01' $button)
+    }
+    $volumeMode = Join-Path $fixture 'docker-volume-mode'
+    [IO.File]::WriteAllText($volumeMode, 'ok')
+    Click-Docker 'Inspect Docker volume edge_data'
+    $null = Wait-Until 'a scoped volume still uses the exact-name consumer inspector' {
+        Find-Element '2 of 2 attached containers'
+    }
+    Click-Docker 'Back to Compose resources'
+    $resourceFilter = Wait-Until 'the volume filter returns with the selected resource type' { Find-Element 'Filter Docker volumes' }
+    $resourceFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('snapshots')
+    $null = Wait-Until 'the catalog searches the Compose volume alias' {
+        (Find-Element '1 of 3 volumes') -and (Find-Element 'Inspect Docker volume nightly_store' $button)
+    }
+    [IO.File]::WriteAllText($composeResourceMode, 'invalid')
+    Click-Docker 'Refresh Compose resources'
+    $null = Wait-Until 'a failed attachment read keeps the scoped volume selection' {
+        (Find-Element '1 of 3 volumes') -and
+            ((Get-NativeTextLabels) -like "Previous result${dot}*Invalid Compose attachment record*")
+    }
+    Click-Docker 'Back to project containers'
+    $null = Wait-Until 'back from resources preserves the original project container filter' {
+        $filter = Find-Element 'Filter project containers'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'gateway' -and
+            (Find-Element '1 of 2 containers')
+    }
+    [IO.File]::WriteAllText($networkMode, 'hold')
+    [IO.File]::WriteAllText($volumeMode, 'hold')
+    [IO.File]::WriteAllText($networkListMode, 'hold')
+    [IO.File]::WriteAllText($volumeCatalogMode, 'hold')
     (Find-Element 'Filter project containers').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
     $null = Wait-Until 'both project containers are visible again' { Find-Element '2 of 2 containers' }
     $composeTrace = Join-Path $fixture 'docker-compose-logs-trace'
@@ -570,7 +636,7 @@ try {
     }
     Click-Docker 'Back to container details'
     $networkTrace = Join-Path $fixture 'docker-network-trace'
-    if (Read-LiveLogTrace $networkTrace) { throw 'Ordinary Docker details read the attached network' }
+    if (@(Read-LiveLogTrace $networkTrace).Count -ne 1) { throw 'The network inspector was used outside the earlier resource view' }
     Click-Docker 'Inspect network'
     $null = Wait-Until 'network inspection has a dedicated SSH channel' {
         (Find-Element "Reading Docker network$([char]0x2026)") -and (Read-LiveLogTrace $networkTrace)
@@ -605,7 +671,7 @@ try {
     Click-Docker 'Back to container details'
     $volumeTrace = Join-Path $fixture 'docker-volume-trace'
     $volumeMode = Join-Path $fixture 'docker-volume-mode'
-    if (Read-LiveLogTrace $volumeTrace) { throw 'Ordinary Docker details read the attached volume' }
+    if (@(Read-LiveLogTrace $volumeTrace).Count -ne 1) { throw 'The volume inspector was used outside the earlier resource view' }
     Click-Docker 'Inspect volume'
     $null = Wait-Until 'volume inspection starts an independent tools channel' {
         (Find-Element "Reading Docker volume$([char]0x2026)") -and (Read-LiveLogTrace $volumeTrace)
@@ -939,8 +1005,8 @@ try {
     Click-Docker 'Back to containers'
     $null = Wait-Until 'the original container filter is still selected' { Find-Element '1 of 5 containers' }
     $networkListMode = Join-Path $fixture 'docker-networks-mode'
-    if (Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'networks-list *' }) {
-        throw 'The Docker network list was fetched before opening it'
+    if (@(Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'networks-list *' }).Count -ne 1) {
+        throw 'The network list should only have been fetched for the earlier Compose scan'
     }
     Click-Docker 'Docker networks'
     $null = Wait-Until 'network inventory fetches on a sibling SSH channel' {

@@ -8571,6 +8571,18 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-processes-trace"), []).unwrap();
     let network_id = "b".repeat(64);
     let unused_network_id = format!("{}c", "b".repeat(63));
+    fs::write(root.join("docker-compose-resources-mode"), "hold").unwrap();
+    let resource_rows = [
+        json!({"id":selected,"project":"edge-prod","network_ids":[network_id],
+            "volumes":[{"name":"edge_data","driver":"local"},{"name":"edge_data","driver":"local"}]}),
+        json!({"id":sibling,"project":"edge-prod","network_ids":[network_id,""],
+            "volumes":[{"name":"edge_data","driver":"local"},{"name":"backup-00","driver":"local"}]}),
+    ];
+    fs::write(
+        root.join("docker-compose-resources"),
+        resource_rows.map(|row| row.to_string()).join("\n"),
+    )
+    .unwrap();
     fs::write(root.join("docker-network-id"), &network_id).unwrap();
     fs::write(root.join("docker-network-unused-id"), &unused_network_id).unwrap();
     fs::write(root.join("docker-network-mode"), "hold").unwrap();
@@ -8578,7 +8590,7 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-networks-mode"), "hold").unwrap();
     let networks = [
         json!({"id":network_id,"name":"bridge","driver":"bridge","scope":"local","compose_project":""}),
-        json!({"id":unused_network_id,"name":"spare-net","driver":"bridge","scope":"local","compose_project":"edge-prod"}),
+        json!({"id":unused_network_id,"name":"spare-net","driver":"bridge","scope":"local","compose_project":"edge-prod","compose_network":"internal-net"}),
         json!({"id":"abcdef0123456789swarm1234","name":"shared-net","driver":"overlay","scope":"swarm","compose_project":""}),
     ];
     fs::write(
@@ -8861,7 +8873,9 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
             "list mixed",
             "inspect mixed",
             "list replaced",
-            "inspect replaced"
+            "inspect replaced",
+            "list replaced",
+            "list replaced",
         ]
     );
     let disk_trace = fs::read_to_string(root.join("docker-disk-usage-trace")).unwrap();
@@ -8945,6 +8959,7 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     let expected_networks = [
         &network_id,
         &network_id,
+        &network_id,
         &unused_network_id,
         &network_id,
         &network_id,
@@ -8965,7 +8980,17 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
             mode
         })
         .collect();
-    assert_eq!(network_queries, ["hold", "invalid"]);
+    assert_eq!(network_queries, ["compose", "hold", "invalid"]);
+    let attachment_reads: Vec<_> = live_trace
+        .lines()
+        .filter_map(|line| line.strip_prefix("compose-resources "))
+        .map(|line| {
+            let (channel, mode) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            mode
+        })
+        .collect();
+    assert_eq!(attachment_reads, ["hold", "invalid"]);
     let compose_trace = fs::read_to_string(root.join("docker-compose-logs-trace")).unwrap();
     let mut queries: Vec<_> = compose_trace
         .lines()
@@ -9055,6 +9080,7 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
             "edge_data",
             "edge_data",
             "edge_data",
+            "edge_data",
             "spare_data",
             "edge_data",
             "edge_data",
@@ -9072,7 +9098,10 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
             mode
         })
         .collect();
-    assert_eq!(volume_catalog_calls, ["ok", "ok", "hold", "invalid"]);
+    assert_eq!(
+        volume_catalog_calls,
+        ["compose", "ok", "ok", "hold", "invalid"]
+    );
     let image_trace = fs::read_to_string(root.join("docker-image-trace")).unwrap();
     let image_calls: Vec<_> = image_trace
         .lines()
