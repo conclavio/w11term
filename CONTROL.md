@@ -28,6 +28,10 @@ Omit `--pid` when exactly one process is running. Each process serves all its wi
 
 `reorder-tabs --window ID --tab ID [--tab ID ...]` sets the entire strip order, including utility tabs. Provide every current tab ID once and keep pinned tabs before unpinned tabs. Invalid orders leave the strip intact. The reply gives `window_id`, ordered `tab_ids`, and `changed`. Both commands preserve tab selection and desktop focus, including in a background window.
 
+The CLI rejects `--pane` for commands that do not use a pane target. For
+example, use the documented window and tab IDs when listing or reordering
+tabs, renaming or pinning a tab, changing its color, or managing a workspace.
+
 ```powershell
 & $ctl --pid 12345 list-tabs --window 2
 & $ctl --pid 12345 reorder-tabs --window 2 --tab 10 --tab 14 --tab 12
@@ -891,10 +895,11 @@ IDs. A successful stream can include these records.
 
 Supplying a cursor requires complete retained output after that cursor.
 A missing interval, retired run, stream overrun, or timeout ends the stream
-with an error reply and exit code 1. The timeout defaults to 30 seconds
-and accepts 1 through 3600. Closing the pipe ends the subscription. A
-settled record describes the end of output tracking. Read the run result
-for recipient exit statuses.
+with an error reply and exit code 1. A dropped control connection before
+settlement also returns an error and exit code 1. If the program consuming
+stdout closes it early, the CLI ends that subscription successfully. The
+timeout defaults to 30 seconds and accepts 1 through 3600. Read the run
+result for recipient exit statuses after receiving the settled record.
 
 ```powershell
 w11term-cli --pid 12345 list-ssh-groups

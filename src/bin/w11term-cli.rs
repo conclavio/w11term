@@ -2,7 +2,8 @@
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
-    io::{Read, Write},
+    fmt,
+    io::{self, Read, Write},
     path::PathBuf,
     process::ExitCode,
 };
@@ -805,25 +806,12 @@ async fn main() -> ExitCode {
                 request: request @ Request::FollowSshGroupOutput { .. },
                 ..
             }) => {
-                match control::follow(pid, &request, |reply| {
-                    let mut stdout = std::io::stdout().lock();
-                    let bytes = serde_json::to_vec(reply)?;
-                    stdout.write_all(&bytes)?;
-                    stdout.write_all(b"\n")?;
-                    stdout.flush()?;
-                    Ok(())
+                let followed = control::follow(pid, &request, |reply| {
+                    write_follow_reply(&mut io::stdout().lock(), reply)
                 })
-                .await
-                {
-                    Ok(true) => return ExitCode::SUCCESS,
-                    Ok(false) => return ExitCode::FAILURE,
-                    Err(error)
-                        if error.downcast_ref::<std::io::Error>().is_some_and(|error| {
-                            error.kind() == std::io::ErrorKind::BrokenPipe
-                        }) =>
-                    {
-                        return ExitCode::SUCCESS;
-                    }
+                .await;
+                match follow_exit_code(followed) {
+                    Ok(status) => return status,
                     Err(error) => Err(error),
                 }
             }
@@ -837,6 +825,38 @@ async fn main() -> ExitCode {
     let reply = result.unwrap_or_else(|e| Reply::from_result(Err(e)));
     println!("{}", serde_json::to_string(&reply).unwrap());
     cli_exit_code(&reply, success_check)
+}
+
+#[derive(Debug)]
+struct FollowStdoutClosed;
+
+impl fmt::Display for FollowStdoutClosed {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("standard output closed while following SSH group output")
+    }
+}
+
+impl std::error::Error for FollowStdoutClosed {}
+
+fn write_follow_reply(stdout: &mut impl Write, reply: &Reply) -> Result<()> {
+    let bytes = serde_json::to_vec(reply)?;
+    stdout
+        .write_all(&bytes)
+        .and_then(|()| stdout.write_all(b"\n"))
+        .and_then(|()| stdout.flush())
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::BrokenPipe => FollowStdoutClosed.into(),
+            _ => error.into(),
+        })
+}
+
+fn follow_exit_code(result: Result<bool>) -> Result<ExitCode> {
+    match result {
+        Ok(true) => Ok(ExitCode::SUCCESS),
+        Ok(false) => Ok(ExitCode::FAILURE),
+        Err(error) if error.is::<FollowStdoutClosed>() => Ok(ExitCode::SUCCESS),
+        Err(error) => Err(error),
+    }
 }
 
 fn cli_exit_code(reply: &Reply, success_check: Option<SuccessCheck>) -> ExitCode {
@@ -2703,6 +2723,59 @@ mod tests {
                 window_id: 11, tab_id: 12, run_id: 4, pane: Some(8), after_line: Some(5), timeout_seconds: 60
             })
         ));
+    }
+
+    #[test]
+    fn ssh_group_follow_reports_a_broken_control_pipe_as_failure() {
+        let transport = io::Error::new(io::ErrorKind::BrokenPipe, "control pipe closed");
+        let error = follow_exit_code(Err(transport.into())).unwrap_err();
+        let reply = Reply::from_result(Err(error));
+
+        assert_eq!(cli_exit_code(&reply, None), ExitCode::FAILURE);
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            serde_json::json!({"version": control::VERSION, "ok": false, "error": "control pipe closed"})
+        );
+    }
+
+    #[test]
+    fn ssh_group_follow_tolerates_only_broken_stdout_writes_and_flushes() {
+        struct FailingStdout {
+            fail_on_flush: bool,
+            error_kind: io::ErrorKind,
+        }
+
+        impl Write for FailingStdout {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if self.fail_on_flush {
+                    Ok(bytes.len())
+                } else {
+                    Err(self.error_kind.into())
+                }
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Err(self.error_kind.into())
+            }
+        }
+
+        let reply = Reply::from_result(Ok(serde_json::json!({"kind": "line"})));
+        for fail_on_flush in [false, true] {
+            let mut stdout = FailingStdout {
+                fail_on_flush,
+                error_kind: io::ErrorKind::BrokenPipe,
+            };
+            let result = write_follow_reply(&mut stdout, &reply).map(|()| false);
+            assert_eq!(follow_exit_code(result).unwrap(), ExitCode::SUCCESS);
+
+            stdout.error_kind = io::ErrorKind::PermissionDenied;
+            let result = write_follow_reply(&mut stdout, &reply).map(|()| false);
+            let error = follow_exit_code(result).unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<io::Error>().unwrap().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
     }
 
     #[test]
