@@ -11,8 +11,9 @@ use std::{
     path::Path,
 };
 
-const KIND: &str = "w11term-docker-usage-recording";
-const MAX_RECORDING_BYTES: u64 = MAX_BYTES * HISTORY_SLOTS as u64 + 64 * 1024;
+pub(in crate::ssh::health::saved) const KIND: &str = "w11term-docker-usage-recording";
+pub(in crate::ssh::health::saved) const MAX_RECORDING_BYTES: u64 =
+    MAX_BYTES * HISTORY_SLOTS as u64 + 64 * 1024;
 const TOO_LARGE: &str = "Docker usage recording exceeds its maximum size";
 
 #[derive(Deserialize, Serialize)]
@@ -29,15 +30,15 @@ pub struct Recording {
 }
 
 #[derive(Deserialize, Serialize)]
-struct Slot {
-    offset_seconds: u64,
+pub struct Slot {
+    pub offset_seconds: u64,
     #[serde(flatten)]
-    sample: Sample,
+    pub sample: Sample,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "status", rename_all = "kebab-case")]
-enum Sample {
+pub enum Sample {
     Captured {
         sampled_at: String,
         containers: Vec<Row>,
@@ -49,7 +50,7 @@ enum Sample {
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
-pub(crate) enum GapReason {
+pub enum GapReason {
     MissedInterval,
     CaptureFailed,
 }
@@ -165,50 +166,79 @@ impl Recording {
         self.samples.len()
     }
 
-    pub fn into_snapshot(self, offset_seconds: u64) -> Result<Report> {
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
+    pub fn scope(&self) -> &Scope {
+        &self.scope
+    }
+
+    pub fn started_at(&self) -> &str {
+        &self.started_at
+    }
+
+    pub fn sort(&self) -> Sort {
+        self.sort
+    }
+
+    pub fn slots(&self) -> &[Slot] {
+        &self.samples
+    }
+
+    pub fn snapshot_at(&self, offset_seconds: u64) -> Result<Report> {
         let slot = self
             .samples
-            .into_iter()
+            .iter()
             .find(|slot| slot.offset_seconds == offset_seconds)
             .context("Choose a scheduled Docker usage sample offset")?;
         let Sample::Captured {
             sampled_at,
             containers,
-        } = slot.sample
+        } = &slot.sample
         else {
             bail!("The scheduled Docker usage sample at {offset_seconds} seconds is missing");
         };
         Ok(Report::new(
-            self.endpoint,
-            DateTime::parse_from_rfc3339(&sampled_at)?,
+            self.endpoint.clone(),
+            DateTime::parse_from_rfc3339(sampled_at)?,
             false,
-            self.scope,
+            self.scope.clone(),
             self.sort,
-            containers,
+            containers.clone(),
         ))
     }
 
-    pub fn write_summary(&self, mut out: impl Write) -> io::Result<()> {
+    pub fn container_summaries(&self) -> Vec<ContainerSummary<'_>> {
         let mut containers = BTreeMap::new();
-        let mut gaps = Vec::new();
         for slot in &self.samples {
-            match &slot.sample {
-                Sample::Captured {
-                    containers: rows, ..
-                } => {
-                    for row in rows {
-                        containers
-                            .entry(row.id.as_str())
-                            .or_insert_with(|| ContainerSummary::new(row))
-                            .observe(row, slot.offset_seconds);
-                    }
+            if let Sample::Captured {
+                containers: rows, ..
+            } = &slot.sample
+            {
+                for row in rows {
+                    containers
+                        .entry(row.id.as_str())
+                        .or_insert_with(|| ContainerSummary::new(row))
+                        .observe(row, slot.offset_seconds);
                 }
-                Sample::Gap { reason } => gaps.push(Gap {
-                    offset_seconds: slot.offset_seconds,
-                    reason: *reason,
-                }),
             }
         }
+        containers.into_values().collect()
+    }
+
+    pub fn write_summary(&self, mut out: impl Write) -> io::Result<()> {
+        let gaps = self
+            .samples
+            .iter()
+            .filter_map(|slot| match slot.sample {
+                Sample::Gap { reason } => Some(Gap {
+                    offset_seconds: slot.offset_seconds,
+                    reason,
+                }),
+                Sample::Captured { .. } => None,
+            })
+            .collect();
         let summary = Summary {
             kind: "w11term-docker-usage-recording-summary",
             schema_version: 1,
@@ -220,7 +250,7 @@ impl Recording {
             scheduled_samples: self.scheduled_samples(),
             captured_samples: self.captured_samples(),
             gaps,
-            containers: containers.into_values().collect(),
+            containers: self.container_summaries(),
         };
         serde_json::to_writer_pretty(&mut out, &summary).map_err(io::Error::other)?;
         writeln!(out)
@@ -249,11 +279,11 @@ struct Gap {
 }
 
 #[derive(Serialize)]
-struct ContainerSummary<'a> {
-    id: &'a str,
-    name: &'a str,
-    present_samples: usize,
-    metrics: [MetricSummary; 3],
+pub struct ContainerSummary<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub present_samples: usize,
+    pub metrics: [MetricSummary; 3],
 }
 
 impl<'a> ContainerSummary<'a> {
@@ -290,14 +320,14 @@ impl<'a> ContainerSummary<'a> {
 }
 
 #[derive(Serialize)]
-struct MetricSummary {
-    metric: Sort,
-    measured_samples: usize,
-    peak: Option<Peak>,
+pub struct MetricSummary {
+    pub metric: Sort,
+    pub measured_samples: usize,
+    pub peak: Option<Peak>,
 }
 
 #[derive(Serialize)]
-struct Peak {
-    offset_seconds: u64,
-    value: u64,
+pub struct Peak {
+    pub offset_seconds: u64,
+    pub value: u64,
 }

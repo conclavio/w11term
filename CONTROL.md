@@ -2554,6 +2554,8 @@ Direct control clients use `"verb":"ssh-docker-usage-record"` with the same fiel
 
 The versioned summary reports captured and scheduled counts, gap reasons, and per-container sample coverage and peaks. Peak offsets identify scheduled sample positions, and each saved sample also records its actual Windows-local completion time. CPU and memory-limit values use hundredths of a percent, and memory used is in bytes. Extract a successful slot as a normal Docker snapshot for comparison or budget checks. Use `--output-file` with either offline command to save a new JSON file.
 
+Open a recording with **Diagnostics → Open saved diagnostic…** or `w11term-cli open-diagnostic --window ID --kind docker-usage-recording --file incident.json`. Select a scheduled sample, jump to a container’s peak, or save the selected capture as a standard Docker usage snapshot. A gap shows its reason in the sample selector.
+
 ### Check Docker usage budgets
 
 Run `check-docker-usage` with two snapshots or one portable archive and at least one limit. Each limit applies to the increase of every selected, recorded container matched by full ID. Decreases count as zero. CPU and memory-limit increases are percentage points with up to two decimal places. CPU budgets can exceed 100 points on multicore hosts. Memory used is measured in bytes.

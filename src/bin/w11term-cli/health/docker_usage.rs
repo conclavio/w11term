@@ -125,7 +125,7 @@ pub(crate) fn summarize(args: &[String], stdout: &mut dyn Write) -> Result<()> {
 pub(crate) fn extract(args: &[String], stdout: &mut dyn Write) -> Result<()> {
     let (path, output, offset) = recording_args(args, EXTRACT_VERB)?;
     let offset = offset.context("Provide the scheduled sample offset with --at-seconds")?;
-    let snapshot = Recording::open(path)?.into_snapshot(offset)?;
+    let snapshot = Recording::open(path)?.snapshot_at(offset)?;
     offline::write_report(stdout, output, |file| snapshot.write(file))
 }
 

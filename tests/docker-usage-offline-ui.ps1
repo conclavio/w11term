@@ -15,6 +15,7 @@ $localStamp = [DateTimeOffset]::Parse($stamp).ToLocalTime().ToString(
 $report = Join-Path $State 'docker-usage-offline.json'
 $after = Join-Path $State 'docker-usage-after.json'
 $archive = Join-Path $State 'docker-usage-archive.json'
+$recording = Join-Path $State 'docker-recording-view.json'
 $differentHost = Join-Path $State 'docker-usage-other-host.json'
 $future = Join-Path $State 'future-docker-usage.json'
 $profiles = Join-Path $State 'profiles.json'
@@ -61,6 +62,20 @@ $document.containers = @(
     @{ id = 'd' * 64; name = 'missing worker app'; usage = $null }
 )
 [IO.File]::WriteAllText($after, ($document | ConvertTo-Json -Depth 6))
+$baseline = [IO.File]::ReadAllText($report) | ConvertFrom-Json
+$recordedEnd = [DateTimeOffset]::Parse($stamp).AddSeconds(10)
+$recordedEndLocal = $recordedEnd.ToLocalTime().ToString(
+    'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+[IO.File]::WriteAllText($recording, (@{
+    kind = 'w11term-docker-usage-recording'; schema_version = 1
+    endpoint = $baseline.endpoint; scope = $baseline.scope; sort = 'memory_used'
+    started_at = $stamp; interval_seconds = 5; duration_seconds = 10
+    samples = @(
+        @{ offset_seconds = 0; status = 'captured'; sampled_at = $stamp; containers = $baseline.containers },
+        @{ offset_seconds = 5; status = 'gap'; reason = 'capture-failed' },
+        @{ offset_seconds = 10; status = 'captured'; sampled_at = $recordedEnd.ToString('o'); containers = $document.containers }
+    )
+} | ConvertTo-Json -Depth 7))
 $document.endpoint.host = 'other.example'
 [IO.File]::WriteAllText($differentHost, ($document | ConvertTo-Json -Depth 6))
 [IO.File]::WriteAllText($profiles, '{"profiles":{}}')
@@ -229,6 +244,56 @@ try {
     Click 'Return to diagnostics overview'
     Click 'Reopen docker-usage-archive.json'
     $null = Wait-Until 'recent diagnostics can reopen the portable comparison' { Find-Element $renamedChange }
+    Click 'Return to diagnostics overview'
+    Pick-Report $recording
+    $null = Wait-Until 'Diagnostics opens the recording and shows its first captured sample' {
+        (Find-Element 'Saved Docker usage recording') -and (Find-Element '2 of 3 samples captured') -and
+            (Find-Element "Sampled${dot}$localStamp") -and (Find-Element 'cpu-heavy app')
+    }
+    Select-NativeComboItem 'Docker recording sample' "+5 s${dot}Capture failed" -Close
+    $null = Wait-Until 'the failed slot has no sample rows or export action' {
+        (Find-Element "+5 s${dot}Capture failed") -and !(Find-Element 'cpu-heavy app') -and
+            !(Find-Element ('Save selected Docker sample' + [char]0x2026))
+    }
+    Select-NativeComboItem 'Docker recording sample' "+10 s${dot}Captured" -Close
+    $null = Wait-Until 'a later sample shows its actual timestamp and newer container name' {
+        (Find-Element "Sampled${dot}$recordedEndLocal") -and (Find-Element 'cpu-heavy renamed') -and
+            !(Find-Element 'cpu-heavy app')
+    }
+
+    $sampleFile = Join-Path $State 'selected-docker-recording-sample.json'
+    Click ('Save selected Docker sample' + [char]0x2026)
+    $save = Wait-OwnedDialog 'Save Docker usage snapshot'
+    $null = Wait-Until 'enter the output path for the selected sample' {
+        [FixtureDialog]::SetCommonDialogFilename($save, $sampleFile) -or
+            [FixtureDialog]::SetFilename($save, $sampleFile, 'docker-usage.json')
+    }
+    $null = Wait-Until 'confirm the selected sample export' { [FixtureDialog]::ClickButton($save, 1) }
+    $null = Wait-Until 'the selected sample was exported' { [IO.File]::Exists($sampleFile) }
+    $sample = [IO.File]::ReadAllText($sampleFile) | ConvertFrom-Json
+    if ($sample.kind -cne 'w11term-docker-usage' -or $sample.scope.compose_service -cne 'worker' -or
+        ($sample.containers | Where-Object id -ceq ('b' * 64)).name -cne 'cpu-heavy renamed') {
+        throw 'The selected sample export lost the captured scope or container reading'
+    }
+
+    Select-NativeComboItem 'Sort Docker recording usage' 'CPU usage' -Close
+    $filter = Wait-Until 'Docker recording container filter' { Find-Element 'Filter recording containers' }
+    $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('cpu-heavy renamed')
+    (Wait-CheckBox 'Show recording peaks' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    $null = Wait-Until 'the container peak uses both available readings across the gap' {
+        (Find-Element 'Peak 218.75%') -and (Find-Element "2 measured${dot}2 present${dot}2 captured samples")
+    }
+    Click 'Open peak sample for cpu-heavy renamed'
+    $null = Wait-Until 'jumping to the peak selects the older name by its stable ID' {
+        (Find-Element 'cpu-heavy app') -and (Find-Element "Sampled${dot}$localStamp") -and
+            (Find-Element ('ID ' + ('b' * 64))) -and !(Find-Element 'memory-heavy app')
+    }
+    Click 'Return to diagnostics overview'
+    Click 'Reopen docker-recording-view.json'
+    $null = Wait-Until 'recent diagnostics reopen the recording offline' { Find-Element 'Saved Docker usage recording' }
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $null = Control @('open-diagnostic', '--window', "$windowId", '--kind', 'docker-usage-recording', '--file', $recording)
+    $null = Wait-Until 'the CLI can open the same saved recording' { Find-Element '2 of 3 samples captured' }
     if ((@((Control @('list')).sessions | ForEach-Object { $_.id }) -join ',') -ne $demoPanes) {
         throw 'An offline report opened an additional terminal pane'
     }

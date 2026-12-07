@@ -10,6 +10,7 @@ use w11term::{
 };
 
 mod comparison;
+mod recording;
 
 const TITLE: &str = "Saved Docker usage snapshot";
 const COMPARISON_TITLE: &str = "Docker usage snapshot comparison";
@@ -97,6 +98,7 @@ pub enum Action {
     Sort(Arc<()>, usize),
     ChangesOnly(Arc<()>, bool),
     Export(Arc<()>, Export),
+    Recording(recording::Action),
 }
 
 pub(super) enum State {
@@ -109,12 +111,14 @@ pub(super) enum State {
         changes_only: bool,
     },
     Failed(String, bool),
+    Recording(recording::State),
 }
 
 impl State {
     pub(super) fn pending(&self) -> Option<Arc<()>> {
         match self {
             Self::Loading(ticket, _) => Some(ticket.clone()),
+            Self::Recording(state) => state.pending(),
             _ => None,
         }
     }
@@ -123,14 +127,23 @@ impl State {
         let comparison = match self {
             Self::Loading(_, comparison) | Self::Failed(_, comparison) => *comparison,
             Self::Ready { loaded, .. } => loaded.after.is_some(),
+            Self::Recording(_) => return recording::TITLE,
         };
         if comparison { COMPARISON_TITLE } else { TITLE }
     }
 
-    pub(super) fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn has_filter(&self) -> bool {
+        matches!(
+            self,
+            Self::Ready { .. } | Self::Recording(recording::State::Ready(_))
+        )
+    }
+
+    pub(super) fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
         let body = match self {
             Self::Loading(..) => caption("Opening saved Docker usage…").into(),
             Self::Failed(error, _) => caption(&diagnostics::safe_text(error)).into(),
+            Self::Recording(state) => state.view(export_idle, ctx),
             Self::Ready {
                 visit,
                 loaded,
@@ -173,20 +186,26 @@ fn message(action: Action) -> Message {
     Message::Health(super::Action::SavedDockerUsage(action))
 }
 
-fn matching_rows<'a>(report: &'a Report, query: &str, sort: Sort) -> Vec<&'a Row> {
-    let terms: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
-    let mut rows: Vec<_> = report
-        .containers
+fn matches_container(name: &str, id: &str, terms: &[String]) -> bool {
+    let name = name.to_lowercase();
+    terms
         .iter()
-        .filter(|row| {
-            let name = row.name.to_lowercase();
-            terms
-                .iter()
-                .all(|term| name.contains(term) || row.id.contains(term))
-        })
+        .all(|term| name.contains(term) || id.contains(term))
+}
+
+fn matching_rows<'a>(
+    rows: &'a [Row],
+    original_sort: Sort,
+    query: &str,
+    sort: Sort,
+) -> Vec<&'a Row> {
+    let terms: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
+    let mut rows: Vec<_> = rows
+        .iter()
+        .filter(|row| matches_container(&row.name, &row.id, &terms))
         .collect();
     // Opening the report preserves its exported ordering, including ties.
-    if sort != report.sort {
+    if sort != original_sort {
         let value = |row: &Row| {
             row.usage
                 .as_ref()
@@ -259,7 +278,18 @@ fn report_view(
         ));
     }
     fields.extend(controls(visit, query, sort, false, ctx));
-    let rows = matching_rows(report, query, sort);
+    append_usage_rows(&mut fields, &report.containers, report.sort, query, sort);
+    StackPanel::new().spacing(8.0).keyed_children(fields)
+}
+
+fn append_usage_rows(
+    fields: &mut Vec<KeyedView>,
+    containers: &[Row],
+    original_sort: Sort,
+    query: &str,
+    sort: Sort,
+) {
+    let rows = matching_rows(containers, original_sort, query, sort);
     if rows.is_empty() {
         fields.push(KeyedView::new("empty", caption("No matching containers")));
     }
@@ -281,7 +311,6 @@ fn report_view(
             )),
         )
     }));
-    StackPanel::new().spacing(8.0).keyed_children(fields)
 }
 
 fn usage_summary(row: &Row) -> String {
@@ -409,6 +438,7 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         match action {
+            Action::Recording(action) => self.saved_docker_recording_action(action, ctx),
             Action::Loaded(ticket, result) => {
                 if let Ok(Some(loaded)) = &result {
                     self.diagnostic_control

@@ -19,8 +19,11 @@ pub(super) use archive::ARCHIVE_KIND;
 pub use archive::{Archive, ArchiveView};
 pub use check::{Budget, CheckReport};
 pub use comparison::{Change, Selection, format_points};
-pub(crate) use recording::GapReason;
-pub use recording::Recording;
+pub use recording::{
+    ContainerSummary as RecordingContainer, GapReason, MetricSummary as RecordingMetric,
+    Peak as RecordingPeak, Recording, Sample as RecordingSample, Slot as RecordingSlot,
+};
+pub(super) use recording::{KIND as RECORDING_KIND, MAX_RECORDING_BYTES};
 
 pub(super) const KIND: &str = "w11term-docker-usage";
 const SCHEMA_VERSION: u8 = 1;
@@ -39,14 +42,14 @@ pub struct Report {
     pub containers: Vec<Row>,
 }
 
-#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Endpoint {
     pub host: String,
     pub user: String,
     pub port: u16,
 }
 
-#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scope {
     pub compose_project: Option<String>,
     pub compose_service: Option<String>,
@@ -105,14 +108,14 @@ impl Sort {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Row {
     pub id: String,
     pub name: String,
     pub usage: Option<Reading>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Reading {
     pub cpu_basis_points: Option<u64>,
     pub memory_used_bytes: Option<u64>,

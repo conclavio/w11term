@@ -196,12 +196,8 @@ impl Panel {
             Some(saved::ViewState::HistoryComparison(
                 history_comparison::State::Ready(_)
             ))
-        ) || matches!(
-            &self.saved,
-            Some(saved::ViewState::DockerUsage(
-                saved_docker_usage::State::Ready { .. }
-            ))
-        ) || matches!(&self.saved, Some(saved::ViewState::Log(state)) if state.can_search())
+        ) || matches!(&self.saved, Some(saved::ViewState::DockerUsage(state)) if state.has_filter())
+            || matches!(&self.saved, Some(saved::ViewState::Log(state)) if state.can_search())
             || matches!(
                 &self.saved,
                 Some(saved::ViewState::LogComparison(
