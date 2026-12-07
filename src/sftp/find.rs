@@ -772,6 +772,29 @@ impl<'a> Search<'a> {
                     };
                     if let Some(inventory) = &mut self.inventory {
                         if included {
+                            if !missing_type
+                                && kind == Some(EntryKind::File)
+                                && (attrs.size.is_none() || attrs.mtime.is_none())
+                            {
+                                match self.engine.raw.lstat(&child).await {
+                                    Ok(reply)
+                                        if reply
+                                            .attrs
+                                            .permissions
+                                            .is_some_and(|mode| mode & 0o170000 != 0) =>
+                                    {
+                                        ensure!(
+                                            EntryKind::from_permissions(reply.attrs.permissions)
+                                                == Some(EntryKind::File),
+                                            "The type of {relative_path} changed during the folder scan"
+                                        );
+                                        attrs.size = reply.attrs.size.or(attrs.size);
+                                        attrs.mtime = reply.attrs.mtime.or(attrs.mtime);
+                                    }
+                                    Err(error) if transport_error(&error) => return Err(error.into()),
+                                    _ => {}
+                                }
+                            }
                             inventory.insert(relative_path, &attrs)?;
                         } else {
                             ensure!(

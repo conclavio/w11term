@@ -1,8 +1,8 @@
 use super::*;
 use std::sync::Arc;
 use w11term::sftp::{
-    FILE_VERIFICATION_LIMIT, FolderChange, FolderComparison, FolderContents, FolderInventory,
-    FolderOrigin, Operation, VerifiedFolderFile,
+    FILE_VERIFICATION_LIMIT, FolderChange, FolderComparison, FolderComparisonScope, FolderContents,
+    FolderInventory, FolderOrigin, Operation, VerifiedFolderFile,
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -58,6 +58,13 @@ async fn folder_inventory_compares_nested_metadata_without_opening_files_or_link
     for folder in [&archive, &live] {
         fs::create_dir_all(folder.join("nested")).unwrap();
         fs::write(folder.join("unknown.txt"), []).unwrap();
+        let matching = fs::File::create(folder.join("same.txt")).unwrap();
+        matching
+            .set_times(
+                fs::FileTimes::new()
+                    .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
+            )
+            .unwrap();
         directory_junction(folder, "link", "nested");
     }
     fs::write(archive.join("nested/data"), b"old").unwrap();
@@ -66,7 +73,9 @@ async fn folder_inventory_compares_nested_metadata_without_opening_files_or_link
     fs::write(live.join("added"), []).unwrap();
     fs::create_dir(archive.join("replaced")).unwrap();
     fs::write(live.join("replaced"), []).unwrap();
+    fs::write(root.join("omit-listed-size"), "same.txt").unwrap();
     fs::write(root.join("omit-listed-mtime"), "unknown.txt").unwrap();
+    fs::write(root.join("properties-omit-attrs"), "unknown.txt").unwrap();
     fs::write(root.join("omit-listed-mode"), "link").unwrap();
     let trace = root.join("transfer-trace");
     fs::write(&trace, []).unwrap();
@@ -108,7 +117,13 @@ async fn folder_inventory_compares_nested_metadata_without_opening_files_or_link
     assert_eq!(report.metadata_changed, 1);
     assert_eq!(report.types_changed, 1);
     assert_eq!(report.unknown, 2);
-    assert_eq!(report.matching, 1);
+    assert_eq!(report.matching, 2);
+    assert!(
+        report
+            .matching_files
+            .iter()
+            .any(|file| file.path == "same.txt")
+    );
     assert_eq!(report.differences.len(), 6);
     let changed = report
         .differences
@@ -127,6 +142,118 @@ async fn folder_inventory_compares_nested_metadata_without_opening_files_or_link
     assert!(
         fs::read(trace).unwrap().is_empty(),
         "comparison opened a file"
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn folder_inventory_hydrates_missing_metadata_only_for_included_regular_files() {
+    let (pane, _, remote, _, server) = fixture(false).await;
+    let root = remote.path();
+    let tree = root.join("tree");
+    fs::create_dir_all(tree.join("target")).unwrap();
+    let modified = 1_700_000_000;
+    for name in [
+        "complete",
+        "excluded",
+        "missing-size",
+        "missing-time",
+        "missing-type",
+        "denied",
+    ] {
+        let file = fs::File::create(tree.join(name)).unwrap();
+        (&file).write_all(b"file").unwrap();
+        file.set_times(
+            fs::FileTimes::new()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(u64::from(modified))),
+        )
+        .unwrap();
+    }
+    directory_junction(&tree, "shortcut", "target");
+    fs::write(
+        root.join("omit-listed-size"),
+        "missing-size\nmissing-type\nexcluded\nshortcut\ndenied",
+    )
+    .unwrap();
+    fs::write(root.join("omit-listed-mtime"), "missing-time").unwrap();
+    fs::write(root.join("omit-listed-mode"), "missing-type").unwrap();
+    fs::write(root.join("stale-listed-mtime"), "missing-size").unwrap();
+    fs::write(root.join("deny-rename-check"), "/tree/denied").unwrap();
+    let trace = root.join("properties-trace");
+    fs::write(&trace, []).unwrap();
+    let transfer_trace = root.join("transfer-trace");
+    fs::write(&transfer_trace, []).unwrap();
+
+    let generation = pane.frames.load().connection_generation;
+    let inventory: FolderInventory = serde_json::from_value(
+        guarded_job(
+            &pane,
+            Some(generation),
+            Operation::CaptureFolderComparisonSide {
+                path: "/tree".into(),
+                sha256_paths: Arc::from([]),
+                allow_missing_hash_paths: false,
+                scope: Some(FolderComparisonScope {
+                    exclude_path_prefixes: ["excluded".into(), "target".into()].into(),
+                    ..Default::default()
+                }),
+            },
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    for name in ["complete", "missing-size", "missing-time", "missing-type"] {
+        assert_eq!(inventory.entries[name].size, Some(4), "{name}");
+        assert_eq!(inventory.entries[name].mtime, Some(modified), "{name}");
+    }
+    assert_eq!(inventory.entries["denied"].size, None);
+    assert!(!inventory.entries.contains_key("excluded"));
+    assert!(inventory.entries.contains_key("shortcut"));
+    let trace = fs::read_to_string(&trace).unwrap();
+    let mut stats: Vec<_> = trace.lines().collect();
+    stats.sort_unstable();
+    assert_eq!(
+        stats,
+        [
+            "LSTAT /tree",
+            "LSTAT /tree/denied",
+            "LSTAT /tree/missing-size",
+            "LSTAT /tree/missing-time",
+            "LSTAT /tree/missing-type",
+        ]
+    );
+    assert!(fs::read(transfer_trace).unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn folder_inventory_refuses_type_changes_and_transport_errors_during_hydration() {
+    let (pane, _, remote, _, server) = fixture(false).await;
+    let root = remote.path();
+    fs::create_dir(root.join("tree")).unwrap();
+    fs::write(root.join("tree/entry"), b"file").unwrap();
+    fs::write(root.join("omit-listed-size"), "entry").unwrap();
+    let retarget = root.join("folder-list-file-became-link");
+    let changed_path = "/tree/entry";
+    fs::write(&retarget, changed_path).unwrap();
+    let generation = Some(pane.frames.load().connection_generation);
+    let capture = || Operation::InventoryFolder {
+        path: "/tree".into(),
+        reference: None,
+    };
+    let changed = guarded_job(&pane, generation, capture()).await.unwrap_err();
+    assert!(changed.contains("type of entry changed"), "{changed}");
+
+    fs::remove_file(retarget).unwrap();
+    fs::write(root.join("disconnect-on-lstat"), changed_path).unwrap();
+    let trace = root.join("properties-trace");
+    fs::write(&trace, []).unwrap();
+    assert!(guarded_job(&pane, generation, capture()).await.is_err());
+    let trace = fs::read_to_string(trace).unwrap();
+    assert!(
+        trace.lines().any(|line| line == "LSTAT /tree/entry"),
+        "{trace}"
     );
     server.abort();
 }
