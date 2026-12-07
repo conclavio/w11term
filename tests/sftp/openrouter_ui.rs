@@ -204,6 +204,7 @@ fn serve(listener: TcpListener, directory: &Path) {
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
         let (method, headers, body) = receive(&mut client);
+        fs::write(directory.join(format!("openrouter-request-{index}")), &body).unwrap();
         if index == 0 {
             assert_eq!(method, "GET /api/v1/models HTTP/1.1");
             assert!(!headers.contains("authorization:"));
@@ -335,7 +336,6 @@ fn serve(listener: TcpListener, directory: &Path) {
             }
             assert!(request.get("tools").is_none());
         }
-        fs::write(directory.join(format!("openrouter-request-{index}")), &body).unwrap();
         if index == 3 {
             let cancel = directory.join("openrouter-cancel-seen");
             while !cancel.is_file() {

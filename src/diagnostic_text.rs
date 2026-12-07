@@ -6,20 +6,23 @@ pub fn safe_text(text: &str) -> String {
 
 /// Reveal invisible formatting characters in values the user is asked to approve.
 pub fn approval_text(text: &str) -> String {
+    escape_display(text, approval_requires_escape)
+}
+
+/// Reveal formatting and controls in multiline approval text while keeping LF
+/// as a visual line break. Double literal backslashes to distinguish escapes.
+pub fn approval_multiline_text(text: &str) -> String {
     escape_display(text, |c| {
-        c.is_control()
-            || matches!(
-                c,
-                '\u{00ad}'
-                    | '\u{034f}'
-                    | '\u{180b}'..='\u{180f}'
-                    | '\u{200b}'..='\u{200d}'
-                    | '\u{2060}'..='\u{2065}'
-                    | '\u{206a}'..='\u{206f}'
-                    | '\u{feff}'
-                    | '\u{e0000}'..='\u{e007f}'
-            )
+        c != '\n' && (c == '\\' || approval_requires_escape(c))
     })
+}
+
+fn approval_requires_escape(c: char) -> bool {
+    static FORMAT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"[\p{Cf}\p{Default_Ignorable_Code_Point}]")
+            .expect("fixed Unicode approval character class")
+    });
+    c.is_control() || (!c.is_ascii() && FORMAT.is_match(c.encode_utf8(&mut [0; 4])))
 }
 
 pub(crate) fn escape_display(text: &str, escape_other: impl Fn(char) -> bool) -> String {
@@ -114,6 +117,31 @@ mod tests {
         assert_eq!(
             approval_text("a\t\u{00ad}b\u{200b}c\u{2060}👩\u{200d}💻\u{e0061}"),
             r"a\t\u{ad}b\u{200b}c\u{2060}👩\u{200d}💻\u{e0061}"
+        );
+    }
+
+    #[test]
+    fn approval_escapes_unicode_formatting_but_keeps_literal_backslashes() {
+        assert_eq!(
+            approval_text("C:\\logs\\notes 雪 a\u{301} \u{600}\u{fe0f}\u{e0100}\u{1160}"),
+            concat!(
+                r"C:\logs\notes 雪 ",
+                "a\u{301} ",
+                r"\u{600}\u{fe0f}\u{e0100}\u{1160}",
+            ),
+        );
+    }
+
+    #[test]
+    fn multiline_approval_preserves_lf_and_distinguishes_literal_escapes() {
+        assert_eq!(
+            approval_multiline_text("雪\\u{fe0f}\t\u{2066}\r\ncheck\u{1b}\u{fe0f}\u{2028}\nnormal"),
+            concat!(
+                r"雪\\u{fe0f}\t\u{2066}\r",
+                "\n",
+                r"check\u{1b}\u{fe0f}\u{2028}",
+                "\nnormal",
+            ),
         );
     }
 }

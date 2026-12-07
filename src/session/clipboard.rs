@@ -1,4 +1,4 @@
-use crate::diagnostic_text::approval_text;
+use crate::diagnostic_text::approval_multiline_text;
 use crate::interaction::{Interaction, PasteWarning};
 use crate::saved_commands::valid_command_text;
 use crate::terminal::{ScopedInput, TransportInput};
@@ -86,7 +86,7 @@ impl PastePreview {
             return Self {
                 bytes,
                 lines,
-                text: escaped_preview_text(text),
+                text: approval_multiline_text(text),
                 omitted_bytes: 0,
                 tail: String::new(),
             };
@@ -104,20 +104,11 @@ impl PastePreview {
         Self {
             bytes,
             lines,
-            text: escaped_preview_text(&text[..head_end]),
+            text: approval_multiline_text(&text[..head_end]),
             omitted_bytes: tail_start - head_end,
-            tail: escaped_preview_text(&text[tail_start..]),
+            tail: approval_multiline_text(&text[tail_start..]),
         }
     }
-}
-
-fn escaped_preview_text(text: &str) -> String {
-    // Escape literal backslashes before rendering controls, so their visual
-    // escape spellings can never be mistaken for actual clipboard controls.
-    text.split('\n')
-        .map(|line| approval_text(&line.replace('\\', "\\\\")))
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 type PasteResult = Result<Option<PendingPaste>, String>;

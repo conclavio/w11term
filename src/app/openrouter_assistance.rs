@@ -681,6 +681,17 @@ impl PageState {
                     "review-bytes",
                     format!("{} bytes of reviewed input", review.bytes()),
                 ),
+                line("reviewed-input-heading", "Reviewed input"),
+                KeyedView::new(
+                    "reviewed-input",
+                    ScrollViewer::new().max_height(170.0).content(
+                        TextBlock::new()
+                            .automation_id("openrouter-reviewed-input")
+                            .text(review.preview())
+                            .text_wrapping(TextWrapping::Wrap)
+                            .is_text_selection_enabled(true),
+                    ),
+                ),
                 KeyedView::new(
                     "send",
                     button(

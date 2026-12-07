@@ -52,6 +52,13 @@ function Confirm-NoRequest([int]$Number) {
     }
 }
 
+function Get-ReviewedInput {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $condition = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'openrouter-reviewed-input')
+    $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+}
+
 function Review-VisibleSshPane {
     $local = (Sessions | Where-Object label -eq 'Palette PowerShell').id
     $null = Control @('focus-pane','--pane',"$local")
@@ -88,12 +95,27 @@ function Review-VisibleSshPane {
         if ($seed.Contains($excluded)) { throw "The preview included '$excluded' from outside the focused viewport" }
     }
     Confirm-NoRequest 4
-    $edited = $seed.Replace("`r`n", "`r").Replace("`n", "`r").Replace('redact-this-fixture', '[redacted]')
+    $formatting = 'format=' + [char]0x200b + [char]::ConvertFromUtf32(0xe0061)
+    $edited = $seed.Replace("`r`n", "`r").Replace("`n", "`r").Replace(
+        'redact-this-fixture', "[redacted] $formatting" + ' literal=\u{200b}')
+    $approved = $edited.Replace("`r", "`n")
+    $expectedSnapshot = $approved.Replace('\', '\\').Replace("`t", '\t').Replace($formatting, 'format=\u{200b}\u{e0061}')
+    $byteCount = [Text.Encoding]::UTF8.GetByteCount($approved)
     Set-Field $preview $edited
-    Click 'Review OpenRouter request'
-    $null = Wait-Until 'the edited viewport is ready for Send' { Find-Element 'Send reviewed request' $button }
     Confirm-NoRequest 4
-    [IO.File]::WriteAllText((Join-Path $State 'approved-viewport'), $edited.Replace("`r", "`n"))
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'the read-only viewport approval exposes invisible formatting and shows the original byte count' {
+        $field = Get-ReviewedInput
+        if ($field) {
+            $actual = $field.Current.Name.Replace("`r`n", "`n").Replace("`r", "`n")
+            $field.Current.ControlType -eq [System.Windows.Automation.ControlType]::Text -and
+                $actual -ceq $expectedSnapshot -and
+                (Find-Element 'Reviewed input') -and (Find-Element "$byteCount bytes of reviewed input") -and
+                (Find-Element 'Send reviewed request' $button)
+        }
+    }
+    Confirm-NoRequest 4
+    [IO.File]::WriteAllText((Join-Path $State 'approved-viewport'), $approved)
     Click 'Send reviewed request'
     $null = Wait-Until 'reviewed viewport response' { Find-Element 'explained the reviewed viewport' }
 }
@@ -462,7 +484,9 @@ try {
     }
     Confirm-NoRequest 1
     Set-Field $preview "approved edit`rwith a second line"
-    $null = Wait-Until 'editing invalidates the active Send action' { !(Find-Element 'Send reviewed request' $button) }
+    $null = Wait-Until 'editing removes the old snapshot and invalidates the active Send action' {
+        !(Get-ReviewedInput) -and !(Find-Element 'Send reviewed request' $button)
+    }
     Confirm-NoRequest 1
 
     Click 'Review OpenRouter request'
