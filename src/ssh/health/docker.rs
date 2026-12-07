@@ -17,6 +17,7 @@ mod processes;
 mod restart;
 mod usage;
 mod volume;
+mod volume_disk_usage;
 pub use compose_logs::{
     COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, ComposeLogFailure, ComposeLogSnapshot,
     ComposeLogSource,
@@ -33,6 +34,7 @@ pub use processes::{ContainerProcess, ContainerProcesses};
 pub use restart::{ContainerRestartChange, ContainerRestartPolicy};
 pub use usage::ContainerUsage;
 pub use volume::{DockerVolumeDetails, DockerVolumeName, DockerVolumeTarget};
+pub use volume_disk_usage::DockerVolumeDiskUsage;
 
 const DEADLINE: Duration = Duration::from_secs(7);
 const MAX_CONTAINERS: usize = 4096;

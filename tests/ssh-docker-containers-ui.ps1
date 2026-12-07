@@ -719,6 +719,60 @@ try {
         ((Get-NativeTextLabels) -like "Previous result${dot}*image disk usage list") -and (Find-Element $imageResult)
     }
     Click-Docker 'Back to Docker disk usage'
+    [IO.File]::WriteAllText($volumeMode, 'ready')
+    $volumeDiskTrace = Join-Path $fixture 'docker-volume-disk-trace'
+    if (Read-LiveLogTrace $volumeDiskTrace) { throw 'The Docker summary fetched ranked volumes before they were opened' }
+    Click-Docker 'Local volume disk usage'
+    $null = Wait-Until 'volume disk usage starts on demand' {
+        (Find-Element "Reading volume disk usage$([char]0x2026)") -and (Read-LiveLogTrace $volumeDiskTrace)
+    }
+    Assert-LiveShell 'shell-during-volume-disk-usage/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-volume-disk-release'), '')
+    $null = Wait-Until 'volume sizes are ranked and unknown references stay visible' {
+        $labels = @(Get-NativeTextLabels)
+        $spare = [Array]::IndexOf($labels, 'spare_data')
+        $edge = [Array]::IndexOf($labels, 'edge_data')
+        $unknown = [Array]::IndexOf($labels, 'unknown_data')
+        $spare -ge 0 -and $edge -gt $spare -and $unknown -gt $edge -and
+            ($labels -like "Size${dot}900MB${dot}References${dot}2*") -and
+            ($labels -like "Size${dot}Unavailable${dot}References${dot}Unavailable*")
+    }
+    (Wait-CheckBox 'Unreferenced only' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    $volumeResult = "1 of 3 volumes${dot}Largest sizes first"
+    $null = Wait-Until 'unreferenced volumes exclude unknown reference counts' {
+        (Find-Element $volumeResult) -and (Find-Element 'Inspect volume spare_data' $button) -and
+            !(Find-Element 'Inspect volume unknown_data' $button)
+    }
+    Click-Docker 'Inspect volume spare_data'
+    $null = Wait-Until 'an unreferenced volume opens without a source container' {
+        (Find-Element '0 of 0 attached containers') -and
+            ((Get-NativeTextLabels) -like "*Mountpoint${dot}/var/lib/docker/volumes/spare_data/_data*") -and
+            !(Find-Element 'Attached here')
+    }
+    Click-Docker 'Back to volume disk usage'
+    $null = Wait-Until 'returning from the volume inspector keeps the unreferenced filter' { Find-Element $volumeResult }
+    (Wait-CheckBox 'Unreferenced only' ([System.Windows.Automation.ToggleState]::On)).Toggle()
+    $volumeDiskFilter = Wait-Until 'volume disk usage filter' { Find-Element 'Filter volume disk usage' }
+    $volumeDiskFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('edge local')
+    $null = Wait-Until 'volume name and driver can be filtered together' {
+        (Find-Element $volumeResult) -and (Find-Element 'Inspect volume edge_data' $button)
+    }
+    Click-Docker 'Inspect volume edge_data'
+    $null = Wait-Until 'volume details list both referenced containers including the stopped one' {
+        (Find-Element '2 of 2 attached containers') -and (Find-Element 'Inspect container web' $button) -and
+            (Find-Element 'Inspect container web-shadow' $button) -and ((Get-NativeTextLabels) -like "Exited (0)${dot}alpine*")
+    }
+    Click-Docker 'Inspect container web-shadow'
+    $null = Wait-Until 'the volume consumer opens the full container ID' { Find-Element 'canonical-peer' }
+    Click-Docker 'Back to volume details'
+    Click-Docker 'Back to volume disk usage'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-volume-disk-mode'), 'invalid')
+    Click-Docker 'Refresh volume disk usage'
+    $null = Wait-Until 'a failed volume usage refresh retains the name and driver filter' {
+        ((Get-NativeTextLabels) -like "Previous result${dot}*volume disk usage list") -and
+            (Find-Element $volumeResult) -and (Find-Element 'Inspect volume edge_data' $button)
+    }
+    Click-Docker 'Back to Docker disk usage'
     Click-Docker 'Back to containers'
     $null = Wait-Until 'the original container filter is still selected' { Find-Element '1 of 4 containers' }
     Click-Docker 'Back to Health'

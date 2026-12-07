@@ -22,6 +22,15 @@ def fixture_image(directory):
         input=(
             b"#include <stdio.h>\n#include <string.h>\n#include <unistd.h>\n"
             b"int main(int argc, char **argv) {\n"
+            b"  if (argc > 1 && strcmp(argv[1], \"--write-volume\") == 0) {\n"
+            b"    char block[4096]; memset(block, 'x', sizeof(block));\n"
+            b"    FILE *file = fopen(\"/data/fixture-volume-payload\", \"wb\");\n"
+            b"    if (!file) return 2;\n"
+            b"    for (int i = 0; i < 64; ++i) {\n"
+            b"      if (fwrite(block, sizeof(block), 1, file) != 1) return 2;\n"
+            b"    }\n"
+            b"    return fclose(file) == EOF ? 2 : 0;\n"
+            b"  }\n"
             b"  if (argc > 1 && strcmp(argv[1], \"--wait\") != 0) {\n"
             b"    puts(\"probe stdout\"); fputs(\"probe stderr\\n\", stderr); return 1;\n"
             b"  }\n"
@@ -153,6 +162,8 @@ def check_volume_consumers(tag):
     with ExitStack() as cleanup:
         volume = docker("volume", "create", "--label=private-fixture=hidden", name)
         cleanup.callback(docker, "volume", "rm", volume)
+        spare = docker("volume", "create", f"{name}-spare")
+        cleanup.callback(docker, "volume", "rm", spare)
         ids = []
         for attributes in ("", ",readonly"):
             container = docker("container", "create", "--mount",
@@ -162,6 +173,16 @@ def check_volume_consumers(tag):
         running, stopped = ids
         docker("container", "start", running, stopped)
         docker("container", "stop", "--timeout=0", stopped)
+        docker("container", "exec", running, "/fixture", "--write-volume")
+        usage = docker("system", "df", "--verbose", "--format", projection("volume_disk_usage.gotmpl"))
+        header, *lines = usage.splitlines()
+        assert header == "w11term-docker-volume-disk-v1", usage
+        listed = {row["name"]: row for row in map(json.loads, lines)}
+        attached = listed[volume]
+        assert attached["driver"] == "local" and attached["references"] == "2", attached
+        assert attached["size"].endswith("kB") and abs(float(attached["size"][:-2]) * 1000 - 262144) < 5000, attached
+        assert listed[spare]["references"] == "0", listed[spare]
+        assert set(attached) == {"name", "driver", "size", "references"} and "private-fixture" not in usage, usage
         output = docker("volume", "inspect", "--format", projection("volume.gotmpl"), "--", volume)
         details = json.loads(output)
         assert details["name"] == name and details["driver"] == "local" and details["scope"] == "local", details
@@ -171,6 +192,8 @@ def check_volume_consumers(tag):
                            "--filter", f"volume={volume}", "--format", projection("list.gotmpl"))
         rows = [json.loads(line) for line in inventory.splitlines()]
         assert {row["ID"]: row["State"] for row in rows} == {running: "running", stopped: "exited"}, rows
+        assert not docker("container", "ls", "--all", "--no-trunc",
+                          "--filter", f"volume={spare}", "--format", projection("list.gotmpl"))
         consumer = json.loads(docker("container", "inspect", "--format", projection("inspect.gotmpl"), "--", stopped))
         assert consumer["mounts"] == [{
             "kind": "volume", "name": name, "driver": "local", "source": details["mountpoint"],

@@ -30,7 +30,7 @@ pub use docker::{
     ContainerRestartPolicy, ContainerUsage, DockerContainerDiskUsage, DockerDiskUsage,
     DockerImageConsumers, DockerImageDetails, DockerImageDiskUsage, DockerImageId,
     DockerNetworkDetails, DockerNetworkEndpoint, DockerNetworkId, DockerVolumeDetails,
-    DockerVolumeName, DockerVolumeTarget, ImageDiskRow,
+    DockerVolumeDiskUsage, DockerVolumeName, DockerVolumeTarget, ImageDiskRow,
 };
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};
 pub use journal_boots::{JournalBoot, JournalBootId};

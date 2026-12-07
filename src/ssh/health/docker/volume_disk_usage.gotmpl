@@ -1,0 +1,5 @@
+{{println "w11term-docker-volume-disk-v1"}}
+{{range .Volumes}}
+{"name":{{json .Name}},"driver":{{json .Driver}},"size":{{json .Size}},"references":{{json .Links}}}
+{{println}}
+{{end}}

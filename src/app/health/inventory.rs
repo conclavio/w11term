@@ -6,12 +6,12 @@ use w11term::ssh::health::{
     ContainerHealthCheck, ContainerHealthChecks, ContainerId, ContainerProcess, ContainerProcesses,
     ContainerRestartChange, ContainerRestartPolicy, ContainerUsage, DockerContainerDiskUsage,
     DockerDiskUsage, DockerImageConsumers, DockerImageDetails, DockerImageDiskUsage, DockerImageId,
-    DockerNetworkDetails, DockerNetworkId, DockerVolumeDetails, DockerVolumeName,
-    DockerVolumeTarget, HostJournal, InvocationId, JOURNAL_LINES, Journal, JournalBoot,
-    JournalBootId, JournalFilter, JournalServices, JournalSeverity, LogFollow, LogFollowState,
-    LogRange, ProcessDetails, Service, ServiceDependency, ServiceDetails, ServiceEnablement,
-    ServiceMainProcess, ServiceRunList, ServiceUnit, SystemdTimer, SystemdTimerDetails,
-    SystemdTimerList, Target, TimerControlTarget, TimerUnit,
+    DockerNetworkDetails, DockerNetworkId, DockerVolumeDetails, DockerVolumeDiskUsage,
+    DockerVolumeName, DockerVolumeTarget, HostJournal, InvocationId, JOURNAL_LINES, Journal,
+    JournalBoot, JournalBootId, JournalFilter, JournalServices, JournalSeverity, LogFollow,
+    LogFollowState, LogRange, ProcessDetails, Service, ServiceDependency, ServiceDetails,
+    ServiceEnablement, ServiceMainProcess, ServiceRunList, ServiceUnit, SystemdTimer,
+    SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget, TimerUnit,
 };
 
 mod boots;
@@ -349,6 +349,7 @@ pub enum Data {
     DockerDiskUsage(DockerDiskUsage),
     DockerContainerDiskUsage(DockerContainerDiskUsage),
     DockerImageDiskUsage(DockerImageDiskUsage),
+    DockerVolumeDiskUsage(DockerVolumeDiskUsage),
     ProcessService(ServiceUnit),
     Details(inspection::Details),
     MainProcess(Box<ProcessDetails>),
@@ -402,6 +403,7 @@ enum Request {
     DockerDiskUsage,
     DockerContainerDiskUsage,
     DockerImageDiskUsage,
+    DockerVolumeDiskUsage,
     JournalServices(LogRange, Option<JournalBootId>),
     Log(LogSource, Option<LogRange>),
     JournalBoots,
@@ -448,6 +450,9 @@ impl Request {
             Self::DockerImageDiskUsage => target
                 .docker_image_disk_usage_blocking(canceled)
                 .map(Data::DockerImageDiskUsage),
+            Self::DockerVolumeDiskUsage => target
+                .docker_volume_disk_usage_blocking(canceled)
+                .map(Data::DockerVolumeDiskUsage),
             Self::JournalServices(range, boot) => target
                 .journal_services_blocking(range, boot, canceled)
                 .map(Data::JournalServices),
@@ -1161,7 +1166,7 @@ impl Browser {
         let selection = if let Some(inspection) = &mut self.inspection {
             inspection.edit_container_consumers(visit, edit, can_open)
         } else if let Some(disk_usage) = &mut self.docker_disk_usage {
-            disk_usage.edit_image_consumers(visit, edit, can_open)
+            disk_usage.edit_consumers(visit, edit, can_open)
         } else {
             None
         };
@@ -1539,6 +1544,7 @@ impl Browser {
                 | Request::DockerDiskUsage
                 | Request::DockerContainerDiskUsage
                 | Request::DockerImageDiskUsage
+                | Request::DockerVolumeDiskUsage
                 | Request::Timers { .. }
                 | Request::InspectTimer(_)
                 | Request::CalendarOccurrences(_) => None,
@@ -2590,6 +2596,7 @@ impl TerminalApp {
                         | Data::DockerDiskUsage(_)
                         | Data::DockerContainerDiskUsage(_)
                         | Data::DockerImageDiskUsage(_)
+                        | Data::DockerVolumeDiskUsage(_)
                         | Data::Details(_)
                         | Data::ContainerUsage(_)
                         | Data::ContainerHealthChecks(_)

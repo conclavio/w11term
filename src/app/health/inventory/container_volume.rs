@@ -29,9 +29,9 @@ pub(super) fn picker(
 }
 
 pub(super) struct Panel {
-    pub visit: Arc<()>,
-    pub target: DockerVolumeTarget,
-    pub requested: bool,
+    visit: Arc<()>,
+    target: DockerVolumeTarget,
+    requested: bool,
     bindings: Vec<String>,
     snapshot: Option<DockerVolumeDetails>,
     error: Option<String>,
@@ -61,26 +61,55 @@ impl Panel {
         if bindings.is_empty() {
             return None;
         }
-        Some(Self {
+        let target = DockerVolumeTarget::new(name, Some(container.clone()), driver);
+        Some(Self::from_target(target, bindings, Some(container)))
+    }
+
+    pub fn from_inventory(name: DockerVolumeName, driver: &str) -> Self {
+        Self::from_target(
+            DockerVolumeTarget::new(name, None, Some(driver)),
+            Vec::new(),
+            None,
+        )
+    }
+
+    fn from_target(
+        target: DockerVolumeTarget,
+        bindings: Vec<String>,
+        container: Option<ContainerId>,
+    ) -> Self {
+        Self {
             visit: Arc::new(()),
-            target: DockerVolumeTarget::new(name, container.clone(), driver),
+            target,
             requested: true,
             bindings,
             snapshot: None,
             error: None,
-            consumers: List::new(Some(container)),
-        })
+            consumers: List::new(container),
+        }
     }
 
-    pub fn finish(&mut self, result: Result<DockerVolumeDetails, String>) {
+    pub fn refresh(&mut self) {
+        self.requested = true;
+    }
+
+    pub fn next_request(&mut self) -> Option<Request> {
+        std::mem::take(&mut self.requested).then(|| Request::ContainerVolume(self.target.clone()))
+    }
+
+    pub fn finish(&mut self, request: &Request, result: Result<Data, String>) {
+        if !matches!(request, Request::ContainerVolume(target) if target == &self.target) {
+            return;
+        }
         match result {
-            Ok(snapshot) => {
+            Ok(Data::ContainerVolume(snapshot)) => {
                 self.target.remember(&snapshot);
                 self.consumers.clamp_page(&snapshot.containers);
-                self.snapshot = Some(snapshot);
+                self.snapshot = Some(*snapshot);
                 self.error = None;
             }
             Err(error) => self.error = Some(error),
+            _ => {}
         }
     }
 
@@ -88,22 +117,29 @@ impl Panel {
         self.snapshot.is_some()
     }
 
-    pub fn set_filter(&mut self, query: String) {
-        self.consumers.set_filter(query);
-    }
-
-    pub fn set_page(&mut self, page: usize) {
-        if let Some(snapshot) = &self.snapshot {
-            self.consumers.set_page(page, &snapshot.containers);
-        }
-    }
-
-    pub fn peer_name(&self, id: &ContainerId) -> Option<String> {
-        if self.error.is_some() {
+    pub fn edit_consumers(
+        &mut self,
+        visit: &Arc<()>,
+        edit: container_consumers::Edit,
+        can_open: bool,
+    ) -> Option<(ContainerId, String)> {
+        if !Arc::ptr_eq(&self.visit, visit) {
             return None;
         }
-        self.consumers
-            .peer_name(&self.snapshot.as_ref()?.containers, id)
+        let consumers = &self.snapshot.as_ref()?.containers;
+        use container_consumers::Edit;
+        match edit {
+            Edit::Filter(query) => self.consumers.set_filter(query),
+            Edit::Page(page) => self.consumers.set_page(page, consumers),
+            Edit::Inspect(id) if can_open && self.error.is_none() => {
+                return self
+                    .consumers
+                    .peer_name(consumers, &id)
+                    .map(|name| (id, name));
+            }
+            Edit::Inspect(_) => {}
+        }
+        None
     }
 
     pub fn fields(
@@ -112,13 +148,18 @@ impl Panel {
         can_navigate: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
-        let mut fields = vec![
-            KeyedView::new(
-                "volume-name",
-                detail(self.target.name.as_str(), "Docker volume"),
-            ),
-            inspection::group("docker-volume", "Attached here", self.bindings.clone(), ""),
-        ];
+        let mut fields = vec![KeyedView::new(
+            "volume-name",
+            detail(self.target.name.as_str(), "Docker volume"),
+        )];
+        if !self.bindings.is_empty() {
+            fields.push(inspection::group(
+                "docker-volume",
+                "Attached here",
+                self.bindings.clone(),
+                "",
+            ));
+        }
         if self.requested || pending {
             fields.push(KeyedView::new(
                 "volume-loading",

@@ -8499,6 +8499,20 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-network-trace"), []).unwrap();
     fs::write(root.join("docker-volume-mode"), "hold").unwrap();
     fs::write(root.join("docker-volume-trace"), []).unwrap();
+    fs::write(root.join("docker-volume-disk-mode"), "hold").unwrap();
+    fs::write(root.join("docker-volume-disk-trace"), []).unwrap();
+    let volume_disk_rows = [
+        json!({"name":"edge_data","driver":"local","size":"900MB","references":"2"}),
+        json!({"name":"spare_data","driver":"local","size":"1.25GB","references":"0"}),
+        json!({"name":"unknown_data","driver":"local","size":"N/A","references":"-1"}),
+    ]
+    .map(|row| row.to_string())
+    .join("\n");
+    fs::write(
+        root.join("docker-volume-disk"),
+        format!("w11term-docker-volume-disk-v1\n{volume_disk_rows}\n"),
+    )
+    .unwrap();
     fs::write(root.join("docker-disk-usage-mode"), "hold").unwrap();
     fs::write(root.join("docker-disk-usage-trace"), []).unwrap();
     fs::write(root.join("docker-container-disk-mode"), "hold").unwrap();
@@ -8690,6 +8704,16 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         })
         .collect();
     assert_eq!(image_disk_calls, ["hold", "invalid"]);
+    let volume_disk_trace = fs::read_to_string(root.join("docker-volume-disk-trace")).unwrap();
+    let volume_disk_calls: Vec<_> = volume_disk_trace
+        .lines()
+        .map(|line| {
+            let (channel, mode) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            mode
+        })
+        .collect();
+    assert_eq!(volume_disk_calls, ["hold", "invalid"]);
     let layer_trace = fs::read_to_string(root.join("docker-container-disk-trace")).unwrap();
     let layer_calls: Vec<_> = layer_trace
         .lines()
@@ -8778,19 +8802,31 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         ]
     );
     let peer = fs::read_to_string(root.join("docker-peer-trace")).unwrap();
-    assert_eq!(peer.lines().count(), 5);
+    assert_eq!(peer.lines().count(), 6);
     for line in peer.lines() {
         let (channel, command) = line.split_once(' ').unwrap();
         assert_ne!(channel, shell);
         assert!(command.ends_with(&format!(" -- {sibling}")));
     }
     let volumes = fs::read_to_string(root.join("docker-volume-trace")).unwrap();
-    assert_eq!(volumes.lines().count(), 3);
-    for line in volumes.lines() {
-        let (channel, name) = line.split_once(' ').unwrap();
-        assert_ne!(channel, shell);
-        assert_eq!(name, "edge_data");
-    }
+    let volume_calls: Vec<_> = volumes
+        .lines()
+        .map(|line| {
+            let (channel, name) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            name
+        })
+        .collect();
+    assert_eq!(
+        volume_calls,
+        [
+            "edge_data",
+            "edge_data",
+            "edge_data",
+            "spare_data",
+            "edge_data"
+        ]
+    );
     let image_trace = fs::read_to_string(root.join("docker-image-trace")).unwrap();
     let image_calls: Vec<_> = image_trace
         .lines()
