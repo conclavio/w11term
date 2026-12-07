@@ -1467,6 +1467,22 @@ Open a Docker usage JSON file with **Open saved diagnostic…** in **Diagnostics
 
 Use **Compare saved diagnostics…** to compare two Docker usage snapshots from the same recorded SSH endpoint. Containers match by full ID, including when their names changed. Sort by the size of the CPU, memory, or memory-limit change. The comparison shows each capture’s scope and separates containers present in only one snapshot. Changes require a reading for the metric in both snapshots.
 
+Select **Changes only** to keep renames, containers present in only one snapshot, and changes in CPU, memory, or reading availability. Under **Export Docker usage comparison**, choose **Export comparison as Markdown…** to save the displayed rows, with their full IDs, readings, and signed changes. The export includes both snapshot names, capture scopes, and Windows-local sample times with their offsets.
+
+Choose **Save reopenable Docker usage comparison…** from the same menu to save both complete snapshots in one JSON file. Open it through **Open saved diagnostic…** or recent diagnostics after the source files move. It restores the Before and After order, sort, filter, and **Changes only** selection.
+
+Run `w11term-cli compare-docker-usage BEFORE AFTER` or pass a single comparison archive to produce the same Markdown without opening a terminal window. Use `--filter`, `--sort`, or `--changes-only` to select the rows, and `--archive` to produce a portable comparison file. [Docker usage comparison options](CONTROL.md#compare-saved-docker-usage)
+
+Use `w11term-cli check-docker-usage` to enforce per-container CPU, memory, and memory-limit budgets from the same saved inputs. The JSON verdict includes reading coverage and the largest measured increase for each budget. [Docker usage budget options](CONTROL.md#check-docker-usage-budgets)
+
+Use `w11term-cli ssh-docker-usage-snapshot --pane ID --output-file capture.json` to collect a fresh snapshot from an existing SSH connection, including background panes. [Live Docker capture options](CONTROL.md#capture-a-docker-usage-snapshot)
+
+Use `w11term-cli ssh-docker-usage-record --pane ID --seconds 30 --output-file incident.json` to collect a timed series. The offline summary reports coverage and per-container peaks, and you can extract a successful sample for comparison. [Timed Docker recording options](CONTROL.md#record-docker-usage-over-time)
+
+Reopen the recording in **Diagnostics → Open saved diagnostic…** to navigate scheduled samples and gaps. Filter by container name or ID, use **Show peaks** to jump to a container’s peak by metric, or save the selected sample for a separate comparison.
+
+Choose **Set baseline** on a captured sample, select another captured sample, and choose **Compare with baseline**. Diagnostics uses the baseline as Before and the selected sample as After, in either time order. The comparison supports Markdown and archive export. **Back to recording** restores your place in the recording.
+
 From the selected container, choose **Start**, **Stop**, or **Restart**. Review the SSH endpoint, container name, and full ID before confirming. w11term checks the ID again before submitting the action using the SSH account’s Docker permissions. The container state refreshes after the request returns. If the connection ends without an exit status, check the state before retrying. [Docker start](https://docs.docker.com/reference/cli/docker/container/start/) · [Docker stop](https://docs.docker.com/reference/cli/docker/container/stop/) · [Docker restart](https://docs.docker.com/reference/cli/docker/container/restart/)
 
 In **Container details**, choose **Change restart policy** to select **Never**, **On failure**, **Always**, or **Unless stopped**. Leave the On failure retry limit blank or enter zero for unlimited retries. The review shows the old and new policies, SSH endpoint, and full container ID. w11term checks the previous policy and auto-removal setting before applying the change, then rereads the container. Docker applies the new policy immediately. [Docker restart policies](https://docs.docker.com/engine/containers/start-containers-automatically/) · [Docker update](https://docs.docker.com/reference/cli/docker/container/update/)

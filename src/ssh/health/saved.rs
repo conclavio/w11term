@@ -298,12 +298,16 @@ pub fn artifact_kind(path: &Path) -> Option<Kind> {
     if marker.kind.as_deref() == Some(evidence::KIND) {
         return (size <= evidence::MAX_BYTES).then_some(Kind::GroupHealthWatch);
     }
+    if marker.kind.as_deref() == Some(docker_usage::RECORDING_KIND) {
+        return (size <= docker_usage::MAX_RECORDING_BYTES).then_some(Kind::DockerUsageRecording);
+    }
     if size > history::ARCHIVE_FILE_LIMIT {
         return None;
     }
     match marker.kind.as_deref() {
         Some(KIND) if size <= ARCHIVE_BYTES => Some(Kind::HealthSnapshot),
         Some(docker_usage::KIND) => Some(Kind::DockerUsageSnapshot),
+        Some(docker_usage::ARCHIVE_KIND) => Some(Kind::DockerUsageArchive),
         Some(super::group::report::KIND) if size <= super::group::report::MAX_BYTES => {
             Some(Kind::GroupHealthReport)
         }

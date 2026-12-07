@@ -94,6 +94,8 @@ pub(super) enum Purpose {
     Save(String),
     SaveDockerFile(String),
     DockerUsageSnapshot,
+    DockerUsageArchive,
+    DockerUsageComparisonMarkdown,
     SaveWindowsZip(String),
     SaveSearchResults,
     Scrollback,
@@ -597,6 +599,20 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             w!("Choose after Docker usage snapshot"),
                             Some(COMDLG_FILTERSPEC {
                                 pszName: w!("Docker usage snapshots"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
+                        Kind::DockerUsageArchive => (
+                            w!("Choose Docker usage comparison archive"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("Docker usage comparisons"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
+                        Kind::DockerUsageRecording => (
+                            w!("Choose Docker usage recording"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("Docker usage recordings"),
                                 pszSpec: w!("*.json"),
                             }),
                         ),
@@ -1697,6 +1713,8 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshLogTimelineBundle
             | Purpose::SshOomEvidence
             | Purpose::DockerUsageSnapshot
+            | Purpose::DockerUsageArchive
+            | Purpose::DockerUsageComparisonMarkdown
             | Purpose::SshHealthSnapshot
             | Purpose::SshGroupHealth
             | Purpose::SshGroupHealthRolloutSetup
@@ -1837,6 +1855,16 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         w!("Save Docker usage snapshot"),
                         "docker-usage.json",
                         w!("json"),
+                    ),
+                    Purpose::DockerUsageArchive => (
+                        w!("Save reopenable Docker usage comparison"),
+                        "docker-usage-comparison.json",
+                        w!("json"),
+                    ),
+                    Purpose::DockerUsageComparisonMarkdown => (
+                        w!("Export Docker usage comparison as Markdown"),
+                        "docker-usage-comparison.md",
+                        w!("md"),
                     ),
                     Purpose::SshHealthSnapshot => (
                         w!("Save SSH Health snapshot"),
@@ -2055,6 +2083,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 if matches!(
                     purpose,
                     Purpose::SavePrivatePageMarkdown(_)
+                        | Purpose::DockerUsageComparisonMarkdown
                         | Purpose::SshHealthComparison
                         | Purpose::SshHealthIntervalComparison
                         | Purpose::SshHealthHistoryComparisonMarkdown

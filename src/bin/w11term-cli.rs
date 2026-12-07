@@ -203,6 +203,21 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 );
                 return Ok(Invocation::new(pid, diagnostics::parse(args)?));
             }
+            health::docker_usage::CAPTURE_VERB | health::docker_usage::RECORD_VERB
+                if verb.is_none() =>
+            {
+                ensure!(
+                    payload.is_none()
+                        && path.is_none()
+                        && !no_paste
+                        && connection_generation.is_none(),
+                    "{arg} accepts --pid and --pane before the command"
+                );
+                return Ok(Invocation::new(
+                    pid,
+                    health::docker_usage::parse_live(&arg, args, pane)?,
+                ));
+            }
             health::rollout::OPEN_VERB if verb.is_none() => {
                 ensure!(
                     pane.is_none()
@@ -525,6 +540,12 @@ async fn main() -> ExitCode {
             "w11term-cli [--pid PID] ssh-process-memory-record --pane ID --connection-generation N --process-pid PID --process-start-ticks N --seconds SECONDS [--output-file PATH]"
         );
         println!("{}", health::COMPARE_HELP);
+        println!("{}", health::docker_usage::HELP);
+        println!("{}", health::docker_usage::CHECK_HELP);
+        println!("{}", health::docker_usage::CAPTURE_HELP);
+        println!("{}", health::docker_usage::RECORD_HELP);
+        println!("{}", health::docker_usage::SUMMARY_HELP);
+        println!("{}", health::docker_usage::EXTRACT_HELP);
         println!("{}", health::COMPARE_GROUP_HELP);
         println!("{}", health::COMPARE_GROUP_CHECKS_HELP);
         println!("{}", health::COMPARE_GROUP_WATCHES_HELP);
@@ -662,6 +683,18 @@ async fn main() -> ExitCode {
     }
     if args == ["open-diagnostic", "--help"] || args == ["open-diagnostic", "-h"] {
         println!("{}", diagnostics::HELP);
+        return ExitCode::SUCCESS;
+    }
+    if args == [health::docker_usage::CAPTURE_VERB, "--help"]
+        || args == [health::docker_usage::CAPTURE_VERB, "-h"]
+    {
+        println!("{}", health::docker_usage::CAPTURE_HELP);
+        return ExitCode::SUCCESS;
+    }
+    if args == [health::docker_usage::RECORD_VERB, "--help"]
+        || args == [health::docker_usage::RECORD_VERB, "-h"]
+    {
+        println!("{}", health::docker_usage::RECORD_HELP);
         return ExitCode::SUCCESS;
     }
     if args == [health::rollout::OPEN_VERB, "--help"] || args == [health::rollout::OPEN_VERB, "-h"]

@@ -1,0 +1,345 @@
+use super::{check_exit_code, offline};
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    io::Write,
+    path::{self, Path, PathBuf},
+    process::ExitCode,
+};
+use w11term::{
+    control::Request,
+    ssh::health::{
+        saved::docker_usage::{
+            Archive, ArchiveView, Budget, Recording, Report, Scope, Selection, Sort,
+        },
+        validate_record_duration,
+    },
+};
+
+pub(crate) const VERB: &str = "compare-docker-usage";
+pub(crate) const HELP: &str = concat!(
+    "w11term-cli compare-docker-usage (BEFORE AFTER | ARCHIVE) ",
+    "[--sort cpu|memory|memory-limit] [--filter QUERY] [--changes-only | --all] ",
+    "[--archive] [--output-file PATH]"
+);
+pub(crate) const CHECK_VERB: &str = "check-docker-usage";
+pub(crate) const CHECK_HELP: &str = concat!(
+    "w11term-cli check-docker-usage (BEFORE AFTER | ARCHIVE) ",
+    "[--max-cpu-increase-pp N] [--max-memory-increase-bytes N] ",
+    "[--max-memory-limit-increase-pp N] [--filter QUERY] [--output-file PATH]"
+);
+pub(crate) const CAPTURE_VERB: &str = "ssh-docker-usage-snapshot";
+pub(crate) const CAPTURE_HELP: &str = concat!(
+    "w11term-cli [--pid PID] ssh-docker-usage-snapshot --pane ID [--connection-generation N] ",
+    "[--compose-project NAME [--compose-service NAME]] [--filter QUERY] ",
+    "[--sort cpu|memory|memory-limit] [--output-file PATH]"
+);
+pub(crate) const RECORD_VERB: &str = "ssh-docker-usage-record";
+pub(crate) const RECORD_HELP: &str = concat!(
+    "w11term-cli [--pid PID] ssh-docker-usage-record --pane ID --seconds N --output-file PATH ",
+    "[--connection-generation N] [--compose-project NAME [--compose-service NAME]] ",
+    "[--filter QUERY] [--sort cpu|memory|memory-limit]"
+);
+pub(crate) const SUMMARY_VERB: &str = "summarize-docker-usage-recording";
+pub(crate) const SUMMARY_HELP: &str =
+    "w11term-cli summarize-docker-usage-recording RECORDING [--output-file PATH]";
+pub(crate) const EXTRACT_VERB: &str = "extract-docker-usage-sample";
+pub(crate) const EXTRACT_HELP: &str =
+    "w11term-cli extract-docker-usage-sample RECORDING --at-seconds N [--output-file PATH]";
+
+pub(crate) fn parse_live(
+    verb: &str,
+    mut args: impl Iterator<Item = String>,
+    mut pane: Option<u64>,
+) -> Result<Request> {
+    let (mut generation, mut output, mut sort, mut filter) = (None, None, None, None);
+    let mut seconds = None;
+    let mut scope = Scope::default();
+    while let Some(flag) = args.next() {
+        let value = args
+            .next()
+            .filter(|value| (flag == "--filter" || !value.is_empty()) && !value.starts_with("--"))
+            .with_context(|| format!("{flag} requires a value"))?;
+        let duplicate = match flag.as_str() {
+            "--pane" => pane
+                .replace(
+                    value
+                        .parse()
+                        .context("--pane requires a positive integer")?,
+                )
+                .is_some(),
+            "--connection-generation" => generation
+                .replace(
+                    value
+                        .parse()
+                        .context("--connection-generation requires a positive integer")?,
+                )
+                .is_some(),
+            "--compose-project" => scope.compose_project.replace(value).is_some(),
+            "--compose-service" => scope.compose_service.replace(value).is_some(),
+            "--filter" => filter.replace(value).is_some(),
+            "--sort" => sort.replace(parse_sort(&value)?).is_some(),
+            "--output-file" => output.replace(path::absolute(value)?).is_some(),
+            "--seconds" if verb == RECORD_VERB => seconds
+                .replace(value.parse().context("--seconds requires a whole number")?)
+                .is_some(),
+            _ => bail!("unknown option {flag} for {verb}"),
+        };
+        ensure!(!duplicate, "specify {flag} only once");
+    }
+    ensure!(
+        scope.compose_service.is_none() || scope.compose_project.is_some(),
+        "--compose-service requires --compose-project"
+    );
+    scope.filter = filter.unwrap_or_default();
+    let pane = pane
+        .filter(|&pane| pane > 0)
+        .context("Provide a positive --pane ID")?;
+    let sort = sort.unwrap_or_default();
+    if verb == RECORD_VERB {
+        let seconds = seconds.context("Provide --seconds for the Docker usage recording")?;
+        validate_record_duration(seconds)?;
+        return Ok(Request::SshDockerUsageRecord {
+            pane,
+            connection_generation: generation,
+            scope,
+            sort,
+            seconds,
+            output_file: output.context("Provide --output-file for the Docker usage recording")?,
+        });
+    }
+    Ok(Request::SshDockerUsageSnapshot {
+        pane,
+        connection_generation: generation,
+        scope,
+        sort,
+        output_file: output,
+    })
+}
+
+pub(crate) fn summarize(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let (path, output, _) = recording_args(args, SUMMARY_VERB)?;
+    let recording = Recording::open(path)?;
+    offline::write_report(stdout, output, |file| recording.write_summary(file))
+}
+
+pub(crate) fn extract(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let (path, output, offset) = recording_args(args, EXTRACT_VERB)?;
+    let offset = offset.context("Provide the scheduled sample offset with --at-seconds")?;
+    let snapshot = Recording::open(path)?.snapshot_at(offset)?;
+    offline::write_report(stdout, output, |file| snapshot.write(file))
+}
+
+fn recording_args<'a>(
+    args: &'a [String],
+    verb: &str,
+) -> Result<(&'a Path, Option<&'a str>, Option<u64>)> {
+    let (path, rest) = args
+        .split_first()
+        .filter(|(path, _)| !path.is_empty() && !path.starts_with("--"))
+        .context("Provide a Docker usage recording")?;
+    let mut flags = rest.iter().peekable();
+    let (mut output, mut offset) = (None, None);
+    while let Some(flag) = flags.next() {
+        let value = flags
+            .next_if(|value| !value.is_empty() && !value.starts_with("--"))
+            .with_context(|| format!("{flag} requires a value"))?;
+        let duplicate = match flag.as_str() {
+            "--output-file" => output.replace(value.as_str()).is_some(),
+            "--at-seconds" if verb == EXTRACT_VERB => offset
+                .replace(
+                    value
+                        .parse()
+                        .context("--at-seconds requires a nonnegative integer")?,
+                )
+                .is_some(),
+            _ => bail!("unknown option {flag} for {verb}"),
+        };
+        ensure!(!duplicate, "specify {flag} only once");
+    }
+    Ok((Path::new(path), output, offset))
+}
+
+fn parse_sort(value: &str) -> Result<Sort> {
+    match value {
+        "cpu" => Ok(Sort::Cpu),
+        "memory" => Ok(Sort::Memory),
+        "memory-limit" => Ok(Sort::MemoryLimit),
+        _ => bail!("--sort requires cpu, memory, or memory-limit"),
+    }
+}
+
+fn input_paths(args: &[String]) -> Result<(&str, Option<&str>, &[String])> {
+    let [first, rest @ ..] = args else {
+        bail!("Provide two Docker usage snapshots or one comparison archive");
+    };
+    ensure!(
+        !first.is_empty() && !first.starts_with("--"),
+        "Provide two Docker usage snapshots or one comparison archive"
+    );
+    let (after, flags) = match rest {
+        [after, flags @ ..] if !after.starts_with("--") => {
+            ensure!(!after.is_empty(), "Provide an After Docker usage snapshot");
+            (Some(after.as_str()), flags)
+        }
+        _ => (None, rest),
+    };
+    Ok((first, after, flags))
+}
+
+pub(crate) fn compare(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let (first, after, flags) = input_paths(args)?;
+    let mut sort = None;
+    let mut filter = None;
+    let mut output = None;
+    let mut changes_only = None;
+    let mut archive = false;
+    let mut flags = flags.iter().peekable();
+    while let Some(flag) = flags.next() {
+        let target = match flag.as_str() {
+            "--sort" => &mut sort,
+            "--filter" => &mut filter,
+            "--output-file" => &mut output,
+            "--changes-only" | "--all" => {
+                ensure!(
+                    changes_only.is_none(),
+                    "specify only one of --changes-only or --all"
+                );
+                changes_only = Some(flag == "--changes-only");
+                continue;
+            }
+            "--archive" => {
+                ensure!(!archive, "specify {flag} only once");
+                archive = true;
+                continue;
+            }
+            _ => bail!("unknown option {flag} for {VERB}"),
+        };
+        ensure!(target.is_none(), "specify {flag} only once");
+        *target = Some(
+            flags
+                .next_if(|value| {
+                    (flag == "--filter" || !value.is_empty()) && !value.starts_with("--")
+                })
+                .with_context(|| format!("{flag} requires a value"))?
+                .as_str(),
+        );
+    }
+    let sort = sort.map(parse_sort).transpose()?;
+    let Pair {
+        reports: [before, after],
+        paths,
+        view,
+    } = Pair::open(first, after)?;
+    let paths = paths.each_ref().map(PathBuf::as_path);
+    let selection = Selection {
+        query: filter.unwrap_or(&view.query),
+        sort: sort.unwrap_or(view.sort),
+        changes_only: changes_only.unwrap_or(view.changes_only),
+    };
+    offline::write_report(stdout, output, |file| {
+        if archive {
+            before.write_comparison_archive(&after, paths, selection, file)
+        } else {
+            before.write_comparison_markdown(&after, paths, selection, file)
+        }
+    })
+}
+
+pub(crate) fn check(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
+    let (first, after, flags) = input_paths(args)?;
+    let mut budgets: Vec<Budget> = Vec::new();
+    let (mut filter, mut output) = (None, None);
+    let mut flags = flags.iter().peekable();
+    while let Some(flag) = flags.next() {
+        let mut value = || {
+            flags
+                .next_if(|value| {
+                    (flag == "--filter" || !value.is_empty()) && !value.starts_with("--")
+                })
+                .map(String::as_str)
+                .with_context(|| format!("{flag} requires a value"))
+        };
+        let metric = match flag.as_str() {
+            "--max-cpu-increase-pp" => Sort::Cpu,
+            "--max-memory-increase-bytes" => Sort::Memory,
+            "--max-memory-limit-increase-pp" => Sort::MemoryLimit,
+            "--filter" => {
+                ensure!(filter.is_none(), "specify {flag} only once");
+                filter = Some(value()?);
+                continue;
+            }
+            "--output-file" => {
+                ensure!(output.is_none(), "specify {flag} only once");
+                output = Some(value()?);
+                continue;
+            }
+            _ => bail!("unknown option {flag} for {CHECK_VERB}"),
+        };
+        ensure!(
+            budgets.iter().all(|budget| budget.metric != metric),
+            "specify {flag} only once"
+        );
+        let value = value()?;
+        let maximum = match metric {
+            Sort::Memory => value
+                .parse()
+                .ok()
+                .filter(|_: &u64| value.bytes().all(|byte| byte.is_ascii_digit()))
+                .with_context(|| format!("{flag} requires a nonnegative integer in bytes"))?,
+            Sort::Cpu | Sort::MemoryLimit => offline::parse_unsigned_hundredths(value)
+                .with_context(|| format!("{flag} requires nonnegative percentage points with up to two decimal places"))?,
+        };
+        budgets.push(Budget { metric, maximum });
+    }
+    ensure!(
+        !budgets.is_empty(),
+        "Specify at least one Docker usage budget"
+    );
+    let Pair {
+        reports: [before, after],
+        paths,
+        view,
+    } = Pair::open(first, after)?;
+    let report = before.check_increases(
+        &after,
+        paths.each_ref().map(PathBuf::as_path),
+        filter.unwrap_or(&view.query),
+        &budgets,
+    )?;
+    offline::write_report(stdout, output, |file| report.write(file))?;
+    Ok(check_exit_code(report.outcome))
+}
+
+struct Pair {
+    reports: [Report; 2],
+    paths: [PathBuf; 2],
+    view: ArchiveView,
+}
+
+impl Pair {
+    fn open(first: &str, after: Option<&str>) -> Result<Self> {
+        if let Some(after) = after {
+            let paths: [PathBuf; 2] = [first.into(), after.into()];
+            let before =
+                Report::open(&paths[0]).context("Opening the Before Docker usage snapshot")?;
+            let after =
+                Report::open(&paths[1]).context("Opening the After Docker usage snapshot")?;
+            return Ok(Self {
+                reports: [before, after],
+                paths,
+                view: ArchiveView {
+                    sort: Sort::Cpu,
+                    query: String::new(),
+                    changes_only: false,
+                },
+            });
+        }
+        let archive = Archive::open(Path::new(first))
+            .context("Opening the Docker usage comparison archive")?;
+        Ok(Self {
+            reports: [archive.before.report, archive.after.report],
+            paths: [archive.before.name.into(), archive.after.name.into()],
+            view: archive.view,
+        })
+    }
+}

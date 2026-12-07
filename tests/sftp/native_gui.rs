@@ -9335,11 +9335,17 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
             ("hold", project.clone()),
             ("live", project.clone()),
             ("export", project.clone()),
-            ("hold", project),
+            ("hold", project.clone()),
             (
                 "unavailable",
                 std::collections::BTreeSet::from([selected.as_str()])
             ),
+            ("unavailable", project.clone()),
+            ("ok", project.clone()),
+            ("live", project.clone()),
+            ("ok", project.clone()),
+            ("replaced", project.clone()),
+            ("live", project),
         ]
     );
     assert!(!trace.contains(&sibling));

@@ -86,7 +86,11 @@ jobs:
       - name: Verify native SSH and ConPTY workflows, command notifications, durable panes and accessibility
         env:
           W11TERM_VERIFY_HOSTED_PASTE: '1'
-        run: cargo test --locked --features ui-smoke --test accessibility --test durable_ssh --test sftp -- --ignored --test-threads=1
+        run: cargo test --locked --features ui-smoke --test accessibility --test durable_ssh -- --ignored --test-threads=1
+      - name: Run native SFTP tests, shard 1 of 2
+        env:
+          W11TERM_VERIFY_HOSTED_PASTE: '1'
+        run: ./tests/shard-sftp-native.ps1 -Shard 1
       - name: Verify server-required SSH factors with an independent loopback peer
         run: |
           $env:PYTHONPATH = "$env:RUNNER_TEMP/ssh-factor-fixture"
@@ -136,6 +140,33 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-gui-logs
+          path: |
+            .local/*smoke*/**/*.log
+            .local/*smoke*/**/*.err
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+
+  native-sftp:
+    name: Windows native SFTP tests, shard 2 of 2
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - name: Install Rust
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+      - *cargo-cache
+      - name: Set the desktop size for native resize and accessibility assertions
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: Run native SFTP tests, shard 2 of 2
+        env:
+          W11TERM_VERIFY_HOSTED_PASTE: '1'
+        run: ./tests/shard-sftp-native.ps1 -Shard 2
+      - name: Save failing GUI logs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-sftp-gui-logs
           path: |
             .local/*smoke*/**/*.log
             .local/*smoke*/**/*.err
@@ -307,7 +338,7 @@ jobs:
   publish:
     name: Publish the verified merge build
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [test, native-e2e, durable-linux, shell-directory, kitty-reference, mux-replay, package, release-order]
+    needs: [test, native-e2e, native-sftp, durable-linux, shell-directory, kitty-reference, mux-replay, package, release-order]
     concurrency:
       group: publish-windows-release
       queue: max
