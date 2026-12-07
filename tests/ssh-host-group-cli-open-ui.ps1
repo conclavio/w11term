@@ -288,12 +288,57 @@ try {
     $dialog = Wait-OwnedDialog 'Choose a folder for deployment evidence'
     Select-DialogItem $dialog 'gui evidence'
     $null = Wait-Until 'accept the evidence folder' { [FixtureDialog]::ClickButton($dialog, 1) }
-    $null = Wait-Until 'show the selected evidence folder' {
+    $evidenceFolderLabel = Wait-Until 'show the selected evidence folder' {
         (Get-NativeTextLabels) -like 'Folder *\gui evidence'
     }
     Choose-EarlierDeployment $copiedBundle
+    $westRoot = [IO.Path]::GetDirectoryName([IO.File]::ReadAllText((Join-Path $State 'West-gate')))
+    $eastRoot = [IO.Path]::GetDirectoryName([IO.File]::ReadAllText((Join-Path $State 'East-gate')))
+    $deploymentRoots = @($westRoot, $eastRoot)
+    try {
+        foreach ($fixtureRoot in $deploymentRoots) {
+            [IO.File]::Delete((Join-Path $fixtureRoot 'opendir-paused'))
+            [IO.File]::WriteAllText((Join-Path $fixtureRoot 'hold-opendir'), '/deployment')
+        }
+        Invoke-Button (Wait-Until 'deployment review is ready to run' {
+            $run = Find-Element 'Run deployment check' $button -Visible
+            if ($run -and $run.Current.IsEnabled) { $run }
+        })
+        $null = Wait-Until 'both deployment scans are paused on the SSH fixture' {
+            foreach ($fixtureRoot in $deploymentRoots) {
+                $paused = Join-Path $fixtureRoot 'opendir-paused'
+                if (![IO.File]::Exists($paused) -or [IO.File]::ReadAllText($paused) -cne '/deployment') {
+                    return
+                }
+            }
+            $true
+        }
+        Invoke-Button (Wait-Until 'cancel the held deployment check' {
+            Find-Element 'Cancel check' $button -Visible
+        })
+        $null = Wait-Until 'cancelling keeps the deployment review and enables retry' {
+            $rootField = Find-Element 'Deployment remote folder' $edit -Visible
+            $timeoutField = Find-Element 'Deployment timeout' $edit -Visible
+            $run = Find-Element 'Run deployment check' $button -Visible
+            $rootField -and $rootField.Current.IsEnabled -and $timeoutField -and $timeoutField.Current.IsEnabled -and
+                $run -and $run.Current.IsEnabled -and
+                (Find-Element 'Deployment check cancelled.') -and
+                $rootField.GetCurrentPattern($valuePattern).Current.Value -ceq '/deployment' -and
+                $timeoutField.GetCurrentPattern($valuePattern).Current.Value -ceq '15' -and
+                (Test-DeploymentFileLabel '' $baseline) -and (Test-DeploymentFileLabel '' $policy) -and
+                ((Get-NativeTextLabels) -ccontains $evidenceFolderLabel) -and
+                (Test-DeploymentFileLabel 'Earlier run  ' $copiedBundle)
+        }
+        if (@([IO.Directory]::EnumerateFileSystemEntries($guiEvidence)).Count) {
+            throw 'The cancelled deployment check published evidence before finishing its scans'
+        }
+    } finally {
+        foreach ($fixtureRoot in $deploymentRoots) {
+            [IO.File]::Delete((Join-Path $fixtureRoot 'hold-opendir'))
+        }
+    }
     $unresolvedGate = "Regression gate  Inconclusive${dot}Verified pairs  2${dot}Regressions  0${dot}Unresolved  1"
-    Invoke-Button (Wait-Until 'deployment review is ready to run' {
+    Invoke-Button (Wait-Until 'deployment review is ready to retry after releasing the fixture' {
         $run = Find-Element 'Run deployment check' $button -Visible
         if ($run -and $run.Current.IsEnabled) { $run }
     })
@@ -612,8 +657,6 @@ try {
     if ($LASTEXITCODE -ne 1 -or $empty.ok -or $empty.error -cnotlike '*No checked, shown SSH hosts*') {
         throw 'The batch should reject a roster with no checked hosts shown'
     }
-    $westRoot = [IO.Path]::GetDirectoryName([IO.File]::ReadAllText((Join-Path $State 'West-gate')))
-    $eastRoot = [IO.Path]::GetDirectoryName([IO.File]::ReadAllText((Join-Path $State 'East-gate')))
     $westFile = Join-Path $westRoot 'deployment/verify.txt'
     $eastFile = Join-Path $eastRoot 'deployment/verify.txt'
     $baselineTime = [IO.File]::GetLastWriteTimeUtc($westFile)

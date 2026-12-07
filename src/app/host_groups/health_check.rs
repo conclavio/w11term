@@ -357,6 +357,10 @@ impl Row {
 }
 
 impl State {
+    pub(super) fn is_open(&self) -> bool {
+        self.check.is_some()
+    }
+
     fn install_rollout(&mut self, baseline: RolloutBaseline) {
         self.revision = baseline.revision;
         self.rollout_baseline = Some(baseline);
@@ -1649,5 +1653,44 @@ impl TerminalApp {
             .health_connection_generation()
             .context("SSH is disconnected")?;
         live.session.health_target(generation)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::host_groups::run_search::WindowRunScope;
+
+    #[test]
+    fn open_health_check_blocks_group_command_and_window_run_navigation() {
+        let mut group = HostGroup::default();
+        let run = group
+            .submit(
+                SubmissionContent::Command("show".into()),
+                Vec::new(),
+                GroupTranscript::default(),
+            )
+            .id;
+
+        group.health_check.rollout_restore = Some(Arc::new(()));
+        assert!(group.can_view_run());
+        assert!(group.can_open_window_run(WindowRunScope::All, run));
+        group.health_check.rollout_restore = None;
+
+        let started_at = Local::now().fixed_offset();
+        group.health_check.check = Some(Check::empty(started_at));
+        assert!(!group.can_view_run());
+        assert!(!group.can_open_window_run(WindowRunScope::All, run));
+        group.health_check.check = None;
+        assert!(group.can_view_run());
+        assert!(group.can_open_window_run(WindowRunScope::All, run));
+
+        group.update_live_output(run, live_output::Action::Open);
+        assert!(!group.can_view_run());
+        assert!(group.can_open_window_run(WindowRunScope::ArmedOutputAlerts, run));
+        group.health_check.check = Some(Check::empty(started_at));
+        assert!(!group.can_open_window_run(WindowRunScope::ArmedOutputAlerts, run));
+        group.health_check.check = None;
+        assert!(group.can_open_window_run(WindowRunScope::ArmedOutputAlerts, run));
     }
 }
