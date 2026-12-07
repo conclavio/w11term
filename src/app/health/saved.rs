@@ -137,7 +137,7 @@ impl ViewState {
             return state.view(export_idle, ctx);
         }
         if let Self::LogComparison(state) = self {
-            return state.view(export_idle, app.health.journal_comparison, ctx);
+            return state.view(export_idle, app.health.log_comparison_origin, ctx);
         }
         if let Self::LogTimeline(state) = self {
             return state.view(export_idle, ctx);

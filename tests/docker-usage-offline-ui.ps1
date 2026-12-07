@@ -491,12 +491,13 @@ try {
     }
     Select-NativeComboItem 'Docker recording comparison metric' 'CPU peak change' -Close
     Click 'Compare trends for cpu-heavy renamed'
-    $null = Wait-Until 'the paired trend compares the first readings with their actual timestamps' {
+    $null = Wait-Until 'the paired trend shows both readings but paired log capture is disabled offline' {
+        $compareLogs = Find-Element 'Compare logs around samples' $button
         (Find-Element 'Docker usage trends') -and (Find-Element 'Replacement matched by name') -and
             (Find-Element "Before${dot}218.75%") -and (Find-Element "After${dot}150.00%") -and
             (Find-Element "Before sampled${dot}$localStamp") -and
             (Find-Element "After sampled${dot}$afterLocal") -and
-            (Find-Element "Change $([char]0x2212)68.75 pp")
+            (Find-Element "Change $([char]0x2212)68.75 pp") -and $compareLogs -and !$compareLogs.Current.IsEnabled
     }
     Select-NativeComboItem 'Docker paired trend offset' '+5 s' -Close
     $null = Wait-Until 'the Before gap leaves the After sample available at the same offset' {

@@ -162,10 +162,16 @@ impl State {
     }
 
     pub(super) fn return_from_sample_tool(&mut self) -> Option<inventory::Browser> {
-        if let Self::Recording(recording::State::Ready(browser)) = self {
-            return browser.return_from_sample_tool();
+        match self {
+            Self::Recording(recording::State::Ready(browser)) => browser.return_from_sample_tool(),
+            Self::Recording(recording::State::Comparison(recording::comparison::State::Ready(
+                browser,
+            ))) => {
+                browser.renew_visit();
+                None
+            }
+            _ => None,
         }
-        None
     }
 
     pub(super) fn view(

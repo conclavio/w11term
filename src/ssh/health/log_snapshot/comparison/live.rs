@@ -2,7 +2,7 @@ use super::{Comparison, SourceWatches, TemporarySnapshots, archive};
 use crate::{
     sftp::TransferCancel,
     ssh::health::{
-        InvocationId, JournalSeverity, LogRange, ServiceUnit, Target,
+        ContainerId, InvocationId, JournalSeverity, LogRange, ServiceUnit, Target,
         group::watch::evidence::{
             WatchDocument,
             comparison::{ArchiveSide, Comparison as WatchComparison},
@@ -39,6 +39,10 @@ pub enum CaptureSource {
         invocation: InvocationId,
         severity: JournalSeverity,
         range: Option<LogRange>,
+    },
+    DockerSample {
+        id: ContainerId,
+        range: LogRange,
     },
 }
 
@@ -90,6 +94,7 @@ impl CaptureSource {
             Self::PeakJournal(_) => "peak journal",
             Self::WatchRoundJournal { .. } => "watch round journal",
             Self::ServiceRun { .. } => "service run journal",
+            Self::DockerSample { .. } => "Docker sample logs",
         }
     }
 
@@ -116,6 +121,14 @@ impl Comparison {
         watches: Option<CaptureWatches>,
         cancel: &TransferCancel,
     ) -> Result<Self> {
+        Self::capture_live_with_watches(requests, watches, cancel)
+    }
+
+    pub fn capture_live_with_watches(
+        requests: [CaptureRequest; 2],
+        watches: Option<CaptureWatches>,
+        cancel: &TransferCancel,
+    ) -> Result<Self> {
         let directory = tempfile::tempdir()?;
         let watches = watches.map(|source| {
             SourceWatches::Captured(
@@ -124,7 +137,7 @@ impl Comparison {
                     .map_err(|error| format!("{error:#}")),
             )
         });
-        let paths = capture_journal_files(requests, directory.path(), cancel)?;
+        let paths = capture_live_files(requests, directory.path(), cancel)?;
         let names = paths.each_ref().map(|path| archive::snapshot_name(path));
         let mut model = Self::open(paths, cancel)?;
         for (capture, name) in model.captures.iter_mut().zip(names) {
@@ -146,7 +159,7 @@ pub(crate) fn save_journal_archive(
 ) -> Result<()> {
     let cancel = TransferCancel::default();
     let directory = tempfile::tempdir()?;
-    let paths = capture_journal_files(requests, directory.path(), &cancel)?;
+    let paths = capture_live_files(requests, directory.path(), &cancel)?;
     crate::transcript::save_with(output, false, |file| {
         let mut output = BufWriter::new(file);
         let source = archive::PackInput::Snapshots(paths.each_ref().map(PathBuf::as_path));
@@ -158,7 +171,7 @@ pub(crate) fn save_journal_archive(
     })
 }
 
-fn capture_journal_files(
+fn capture_live_files(
     requests: [CaptureRequest; 2],
     directory: &Path,
     cancel: &TransferCancel,
@@ -168,10 +181,7 @@ fn capture_journal_files(
         directory.join(requests[index].source.snapshot_name(sides[index]))
     });
     for ((request, path), side) in requests.into_iter().zip(&paths).zip(sides) {
-        ensure!(
-            !cancel.is_cancelled(),
-            "SSH journal comparison was canceled"
-        );
+        ensure!(!cancel.is_cancelled(), "SSH log comparison was canceled");
         let label = request.source.name();
         let mut capture = match request.source {
             CaptureSource::PeakJournal(options) => {
@@ -196,6 +206,9 @@ fn capture_journal_files(
                 range,
                 request.canceled,
             ),
+            CaptureSource::DockerSample { id, range } => {
+                Snapshot::collect_container_range(request.target, id, range, request.canceled)
+            }
         }
         .with_context(|| format!("Capturing the {side} {label}"))?;
         let output = BufWriter::new(File::create(path)?);
@@ -212,7 +225,7 @@ struct CaptureWriter<'a> {
 impl Write for CaptureWriter<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if self.cancel.is_cancelled() {
-            return Err(io::Error::other("SSH journal comparison was canceled"));
+            return Err(io::Error::other("SSH log comparison was canceled"));
         }
         self.output.write(bytes)
     }

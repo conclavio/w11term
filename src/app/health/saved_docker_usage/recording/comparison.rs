@@ -28,6 +28,7 @@ pub enum Action {
     Budget(Arc<()>, budget::DraftEdit),
     SaveBudget(Arc<()>),
     Trend(Arc<()>, trend::Edit),
+    CompareLogs(Arc<()>, trend::LogComparisonRequest),
 }
 
 pub enum Export {
@@ -104,10 +105,15 @@ impl State {
         }
     }
 
-    pub(super) fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn view(
+        &self,
+        app: &TerminalApp,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         match self {
             Self::Loading(_) => caption("Opening Docker recordings…").into(),
-            Self::Ready(browser) => browser.view(export_idle, ctx),
+            Self::Ready(browser) => browser.view(app, export_idle, ctx),
             Self::Failed(error) => caption(&diagnostics::safe_text(error)).into(),
         }
     }
@@ -125,6 +131,10 @@ pub(in crate::app::health) struct Browser {
 }
 
 impl Browser {
+    pub(in crate::app::health::saved_docker_usage) fn renew_visit(&mut self) {
+        self.visit = Arc::new(());
+    }
+
     fn options(&self) -> RecordingComparisonOptions<'_> {
         RecordingComparisonOptions {
             filter: &self.query,
@@ -133,9 +143,9 @@ impl Browser {
         }
     }
 
-    fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    fn view(&self, app: &TerminalApp, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
         if let Some(trend) = &self.trend {
-            return trend.view(&self.loaded.recordings, &self.visit, ctx);
+            return trend.view(&self.loaded.recordings, app, &self.visit, ctx);
         }
         let report = match self.loaded.report(self.options()) {
             Ok(report) => report,
@@ -569,6 +579,9 @@ impl TerminalApp {
             };
             return;
         }
+        if let Action::CompareLogs(visit, request) = action {
+            return self.compare_docker_recording_logs(&visit, request, ctx);
+        }
         let Some(saved::ViewState::DockerUsage(super::super::State::Recording(
             super::State::Comparison(State::Ready(browser)),
         ))) = &mut self.health.saved
@@ -585,7 +598,7 @@ impl TerminalApp {
             | Action::Budget(visit, _)
             | Action::Trend(visit, _)
             | Action::SaveBudget(visit) => visit,
-            Action::Loaded(..) => return,
+            Action::Loaded(..) | Action::CompareLogs(..) => return,
         };
         if !Arc::ptr_eq(&browser.visit, visit) {
             return;

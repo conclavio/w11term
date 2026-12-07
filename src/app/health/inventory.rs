@@ -3481,8 +3481,8 @@ impl TerminalApp {
         {
             log.pause_follow();
         }
-        self.compare_health_journals(
-            log_comparison::JournalOrigin::ServiceRuns,
+        self.compare_health_logs(
+            log_comparison::Origin::ServiceRuns,
             targets,
             selection
                 .runs

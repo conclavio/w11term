@@ -434,6 +434,133 @@ function Test-BackgroundRecordingSampleTools([int]$LocalPane) {
     Click-Docker 'Close saved Docker usage'
 }
 
+function Test-RecordingTrendLogs([int]$LocalPane) {
+    $sshProfile = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'
+    $endpoint = @{ host = $sshProfile.host; user = $sshProfile.user; port = $sshProfile.port }
+    $ids = @([IO.File]::ReadAllText((Join-Path $fixture 'docker-id')), (('a' * 63) + '2'))
+    $invariant = [Globalization.CultureInfo]::InvariantCulture
+    $actual = @(
+        [DateTimeOffset]::Parse('2026-01-01T00:07:41.456Z', $invariant),
+        [DateTimeOffset]::Parse('2026-07-01T00:07:52.789Z', $invariant)
+    )
+    $prefix = 'LC_ALL=C docker container logs --timestamps'
+    $expected = @(for ($i = 0; $i -lt 2; $i++) {
+        $since = $actual[$i].AddSeconds(-150).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", $invariant)
+        $until = $actual[$i].AddSeconds(149).ToString("yyyy-MM-dd'T'HH:mm:ss'.999999999Z'", $invariant)
+        "$prefix --since=$since --until=$until -- $($ids[$i])"
+    })
+    $paths = @((Join-Path $State 'docker-trend-before.json'), (Join-Path $State 'docker-trend-after.json'))
+    for ($i = 0; $i -lt 2; $i++) {
+        $started = $actual[$i].AddSeconds(-11)
+        $containers = @(@{
+            id = $ids[$i]; name = 'paired-web'
+            usage = @{
+                cpu_basis_points = 2500; memory_used_bytes = 64MB; memory_limit_basis_points = 5000
+                memory_display = '64MiB / 128MiB'; network_display = '0B / 0B'
+                block_io_display = '0B / 0B'; tasks = 1
+            }
+        })
+        $samples = @(
+            @{ offset_seconds = 0; status = 'captured'; sampled_at = $started.ToString('o'); containers = $containers },
+            @{ offset_seconds = 5; status = 'captured'; sampled_at = $actual[$i].ToString('o'); containers = $containers }
+        )
+        $samples += if ($i -eq 0) {
+            @{ offset_seconds = 10; status = 'gap'; reason = 'capture-failed' }
+        } else {
+            @{ offset_seconds = 10; status = 'captured'; sampled_at = $actual[$i].AddSeconds(5).ToString('o'); containers = $containers }
+        }
+        $recording = @{
+            kind = 'w11term-docker-usage-recording'; schema_version = 1
+            endpoint = $endpoint; scope = @{ filter = '' }; sort = 'cpu'
+            started_at = $started.ToString('o'); duration_seconds = 10; interval_seconds = 5; samples = $samples
+        }
+        [IO.File]::WriteAllText($paths[$i], ($recording | ConvertTo-Json -Depth 7))
+    }
+    $beforeOnly = 'before-only docker event'
+    $afterOnly = 'after-only docker event'
+    $events = @($beforeOnly, $afterOnly)
+    [IO.File]::WriteAllLines((Join-Path $fixture 'log-history-docker-windows'), [string[]]$expected)
+    for ($i = 0; $i -lt 2; $i++) {
+        $stamp = $actual[$i].ToString('o')
+        [IO.File]::WriteAllLines((Join-Path $fixture "log-history-docker-$i-stdout"), [string[]]@("$stamp shared docker event"))
+        [IO.File]::WriteAllLines((Join-Path $fixture "log-history-docker-$i-stderr"), [string[]]@("$stamp $($events[$i])"))
+    }
+    $logTrace = Join-Path $fixture 'log-history-trace'
+    $logMode = Join-Path $fixture 'log-history-mode'
+    [IO.File]::WriteAllText($logTrace, '')
+    [IO.File]::WriteAllText($logMode, 'docker-windows')
+    try {
+        $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+        $receipt = Control @('open-diagnostic','--window',"$windowId",'--kind','docker-usage-recording',
+            '--file',$paths[0],'--compare-with',$paths[1])
+        if (!$receipt.comparison) { throw 'Control did not open the recording comparison' }
+        (Wait-CheckBox 'Match Docker replacements by name' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+        Click-Docker 'Compare trends for paired-web'
+        Select-NativeComboItem 'Docker paired trend offset' '+10 s' -Close
+        $null = Wait-Until 'a missing Before sample prevents any paired log request' {
+            $compare = Find-Element 'Compare logs around samples' $button
+            (Find-Element "Before${dot}Capture failed") -and $compare -and !$compare.Current.IsEnabled
+        }
+        if (Read-LiveLogTrace $logTrace) { throw 'An unavailable sample opened a log request' }
+        Select-NativeComboItem 'Docker paired trend offset' '+5 s' -Close
+        Select-NativeComboItem 'Docker paired trend metric' 'Memory used' -Close
+        Click-Docker 'Compare logs around samples'
+        $summary = "1 new${dot}1 missing${dot}0 frequency changes${dot}1 unchanged"
+        $null = Wait-Until 'the comparison reads both Docker log windows' {
+            (Find-Element 'SSH log comparison') -and (Find-Element $summary) -and
+                (Find-Element "Docker logs for $($ids[0])") -and (Find-Element "Docker logs for $($ids[1])")
+        }
+        Select-NativeComboItem 'Log change category' 'All changes' -Close
+        $null = Wait-Until 'exact Before and After Docker messages appear in the comparison' {
+            (Find-Element $beforeOnly) -and (Find-Element $afterOnly)
+        }
+        $requests = @(Read-LiveLogTrace $logTrace)
+        $commands = @($requests | ForEach-Object { $_.Split(' ', 2)[1] } | Sort-Object)
+        $newline = [Environment]::NewLine
+        if ($requests.Count -ne 2 -or ($commands -join $newline) -cne (($expected | Sort-Object) -join $newline)) {
+            throw "The comparison issued unexpected Docker log commands: $($requests -join ' | ')"
+        }
+        $shellChannels = [IO.File]::ReadAllLines((Join-Path $fixture 'pty-trace'))
+        foreach ($request in $requests) {
+            if ($shellChannels -ccontains $request.Split(' ', 2)[0]) {
+                throw "The paired Docker capture used a shell channel: $request"
+            }
+        }
+        if (!(Sessions | Where-Object { $_.id -eq $LocalPane -and $_.active })) {
+            throw 'Comparing recorded Docker logs changed the active PowerShell pane'
+        }
+        Assert-LiveShell 'shell-during-recorded-docker-log-comparison/'
+
+        Set-NativeExpansion $beforeOnly $true
+        Click-Docker 'Open Before log entry'
+        $null = Wait-Until 'Before entry comes from the original container window' {
+            $text = Read-DisplayedHealthLog $window
+            $text -and $text.Contains($beforeOnly) -and !$text.Contains($afterOnly)
+        }
+        Click-Docker 'Return to SSH log comparison'
+        Set-NativeExpansion $afterOnly $true
+        Click-Docker 'Open After log entry'
+        $null = Wait-Until 'After entry comes from the replacement container window' {
+            $text = Read-DisplayedHealthLog $window
+            $text -and $text.Contains($afterOnly) -and !$text.Contains($beforeOnly)
+        }
+        Click-Docker 'Return to SSH log comparison'
+        Click-Docker 'Back to trend comparison'
+        $beforeTime = $actual[0].ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+        $afterTime = $actual[1].ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+        $null = Wait-Until 'Back restores the selected recording offset and metric' {
+            $metric = Find-Element 'Docker paired trend metric' ([System.Windows.Automation.ControlType]::ComboBox)
+            if ($metric) {
+                $selected = @($metric.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection())
+                $selected.Count -eq 1 -and $selected[0].Current.Name -ceq 'Memory used' -and
+                    (Find-Element "Before sampled${dot}$beforeTime") -and (Find-Element "After sampled${dot}$afterTime")
+            }
+        }
+    } finally {
+        [IO.File]::Delete($logMode)
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -2047,6 +2174,7 @@ try {
     Assert-LiveShell 'original-shell-after-container-exit/'
     $null = Control @('focus-pane','--pane',"$local")
     Test-BackgroundRecordingSampleTools $local
+    Test-RecordingTrendLogs $local
 } catch {
     $failure = $_
     $labels = try { (Get-NativeTextLabels) -join ' | ' } catch { $_.Exception.Message }

@@ -884,6 +884,24 @@ impl server::Handler for Peer {
                     .open(self.root.join("log-history-trace"))?,
                 "{c} {command}"
             )?;
+            if mode == "docker-windows" {
+                let expected = fs::read_to_string(self.root.join("log-history-docker-windows"))?;
+                let Some(index) = expected.lines().position(|expected| expected == command) else {
+                    s.channel_failure(c)?;
+                    return Ok(());
+                };
+                let stdout =
+                    fs::read(self.root.join(format!("log-history-docker-{index}-stdout")))?;
+                let stderr =
+                    fs::read(self.root.join(format!("log-history-docker-{index}-stderr")))?;
+                s.channel_success(c)?;
+                s.data(c, stdout)?;
+                s.extended_data(c, 1, stderr)?;
+                s.exit_status_request(c, 0)?;
+                s.eof(c)?;
+                s.close(c)?;
+                return Ok(());
+            }
             let command_windows = (mode == "command-window")
                 .then(|| fs::read_to_string(self.root.join("log-history-command-windows")).ok())
                 .flatten();
