@@ -19,7 +19,8 @@ pub(crate) mod syscall_capture;
 pub(crate) use batch::{BATCH_SUMMARY_NAME, batch_report_name};
 pub use batch::{TriageBatch, TriageBatchOutcome, TriageBatchStatus, TriageBatchTarget};
 pub use batch_comparison::{
-    TriageBatchComparison, TriageBatchComparisonRow, TriageFleetBudgetReport,
+    TriageBatchComparison, TriageBatchComparisonRow, TriageFleetBudgetIssue,
+    TriageFleetBudgetLimit, TriageFleetBudgetReport, TriageFleetBudgetRow,
 };
 pub(crate) use findings::{CpuRows, DiskRows, InterfaceRows, NamedPeaks, PeakReading, Unit};
 pub use findings::{Delta, Finding, Metric, Resource};

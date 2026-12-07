@@ -5,6 +5,12 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_TRIAGE_BATCH_PICKER_SMOKE_DIR = Join-Path $State 'after batch inputs'
 $null = [IO.Directory]::CreateDirectory($env:W11TERM_TRIAGE_BATCH_PICKER_SMOKE_DIR)
+$env:W11TERM_TRIAGE_FLEET_BUDGET_PICKER_SMOKE_DIR = Join-Path $State 'fleet budget settings'
+$null = [IO.Directory]::CreateDirectory($env:W11TERM_TRIAGE_FLEET_BUDGET_PICKER_SMOKE_DIR)
+$budgetSettings = Join-Path $env:W11TERM_TRIAGE_FLEET_BUDGET_PICKER_SMOKE_DIR 'cpu settings.json'
+[IO.File]::WriteAllText($budgetSettings, (@{
+    schema_version = 1; options = @{ limits = @(@{ metric = 'cpu_busy'; maximum = '10.00' }) }
+} | ConvertTo-Json -Depth 6))
 
 $commandTrace = [IO.File]::ReadAllText((Join-Path $State 'triage-command-path'))
 $configured = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles
@@ -38,6 +44,10 @@ function Test-ComparedBatchRows([hashtable[]]$Expected) {
         $before = [Array]::IndexOf($labels, "Before${separator}$($target.Before)", $position + 1)
         $after = [Array]::IndexOf($labels, "After${separator}$($target.After)", $position + 1)
         if ($before -lt 0 -or $after -le $before -or $after -ge $next) { return $false }
+        if ($target.Budget) {
+            $budget = [Array]::IndexOf($labels, "Budget${separator}$($target.Budget)", $position + 1)
+            if ($budget -lt 0 -or $budget -ge $next) { return $false }
+        }
         if (@($labels | Where-Object { $_ -ceq $target.Endpoint }).Count -ne 1) { return $false }
         $action = Find-Element "Compare reports for $($target.Endpoint)" $button
         if ($target.Before -ceq 'Collected' -and $target.After -ceq 'Collected') {
@@ -237,8 +247,44 @@ try {
             (Find-Element $failureText) -and (Find-Element $afterFailure)
     }
     $null = Wait-Until 'the batch comparison joins reordered generations by normalized endpoint' $compared
-    Invoke-Button (Find-Element "Compare reports for $thirdEndpoint" $button)
     $separator = ' ' + [char]0xb7 + ' '
+    Invoke-NativeMenuAction 'Batch budget actions' "Check budgets$ellipsis"
+    try {
+        $dialog = Wait-OwnedDialog 'Choose Linux triage budget settings'
+    } catch {
+        throw "$_ Fleet comparison labels: $((Get-NativeTextLabels) -join ' | ')"
+    }
+    Enter-OpenDialogPath $dialog $budgetSettings
+    $null = Wait-Until 'accept the saved CPU budget' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $outcomes = @('Inconclusive', 'Inconclusive', 'Exceeded', 'Inconclusive')
+    for ($i = 0; $i -lt $expectedRows.Count; $i++) {
+        $expectedRows[$i].Budget = $outcomes[$i]
+    }
+    $verdictCaption = "Fleet budget verdict${separator}Exceeded"
+    $verdictVisible = {
+        (Find-Element $verdictCaption) -and (Test-ComparedBatchRows $expectedRows)
+    }
+    $null = Wait-Until 'the verified CPU breach and inconclusive rows show in the same fleet verdict' $verdictVisible
+    Invoke-NativeMenuAction 'Batch budget actions' "Save verdict$ellipsis"
+    $nativeVerdict = Join-Path $State 'native fleet budget verdict.json'
+    $dialog = Wait-OwnedDialog 'Save fleet budget verdict'
+    $null = Wait-Until 'enter the fleet verdict destination' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $nativeVerdict) -or
+            [FixtureDialog]::SetFilename($dialog, $nativeVerdict, 'fleet-budget-verdict.json')
+    }
+    $null = Wait-Until 'save the fleet verdict' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the verdict file is published' { [IO.File]::Exists($nativeVerdict) }
+    $cliVerdict = Join-Path $State 'cli fleet budget verdict.json'
+    $null = & $Cli check-linux-triage-batches $savedSummary $afterSummaryPath --settings-file $budgetSettings --output-file $cliVerdict
+    if ($LASTEXITCODE -ne 2 -or ![IO.File]::Exists($cliVerdict) -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($nativeVerdict)) -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes($cliVerdict))) {
+        throw 'The saved Diagnostics fleet verdict differs from the CLI for the same settings and batch files'
+    }
+
+    Invoke-Button (Wait-Until 'the matched reports remain available after saving the verdict' {
+        $action = Find-Element "Compare reports for $thirdEndpoint" $button
+        if ($action -and $action.Current.IsEnabled) { $action }
+    })
     $null = Wait-Until 'the matched host compares its original and reordered report filenames' {
         (Find-Element "Compared Linux triage reports for $thirdEndpoint") -and
             (Find-Element "Before${separator}host-03.json") -and (Find-Element "After${separator}host-01.json") -and
@@ -253,12 +299,14 @@ try {
             (Find-Element $beforeEvidence) -and (Find-Element $afterEvidence)
     }
     Invoke-Button (Find-Element 'Back to batch comparison' $button)
-    $null = Wait-Until 'Back restores the normalized batch union' $compared
+    $null = Wait-Until 'Back restores the normalized batch union and its budget verdict' {
+        (& $compared) -and (Find-Element $verdictCaption)
+    }
     Invoke-Button (Find-Element "Compare reports for $($endpoints[0])" $button)
     $null = Wait-Until 'a rotated host key is refused without losing the fleet comparison' {
         $labels = @(Get-NativeTextLabels)
         ($labels -like '*The Before and After Linux triage reports have different SSH endpoints or host keys*') -and
-            (Test-ComparedBatchRows $expectedRows) -and !(Find-Element 'Back to batch comparison' $button)
+            (& $verdictVisible) -and !(Find-Element 'Back to batch comparison' $button)
     }
     Invoke-Button (Find-Element 'Back to batch' $button)
     $null = Wait-Until 'Back from the fleet comparison restores the original Before batch' {

@@ -5,7 +5,7 @@ use super::{
 use crate::{
     diagnostic_text::safe_text,
     ssh::health::saved::Outcome,
-    triage_comparison::{Budget, Comparison},
+    triage_comparison::{Budget, BudgetMetric, Comparison},
 };
 use anyhow::Result;
 use serde::Serialize;
@@ -23,7 +23,7 @@ pub struct TriageFleetBudgetReport<'a> {
     before: Batch<'a>,
     after: Batch<'a>,
     counts: Counts,
-    rows: Vec<Row<'a>>,
+    rows: Vec<TriageFleetBudgetRow<'a>>,
 }
 
 #[derive(Default, Serialize)]
@@ -54,7 +54,7 @@ impl Counts {
 }
 
 #[derive(Serialize)]
-struct Row<'a> {
+pub struct TriageFleetBudgetRow<'a> {
     endpoint: &'a str,
     before: Side<'a>,
     after: Side<'a>,
@@ -63,16 +63,59 @@ struct Row<'a> {
     evidence: Evidence<'a>,
 }
 
+impl<'a> TriageFleetBudgetRow<'a> {
+    pub fn endpoint(&self) -> &str {
+        self.endpoint
+    }
+
+    pub fn outcome(&self) -> Outcome {
+        self.outcome
+    }
+
+    pub fn issues(&self) -> &[TriageFleetBudgetIssue<'a>] {
+        match &self.evidence {
+            Evidence::Unavailable { issues } => issues,
+            Evidence::Checked { .. } => &[],
+        }
+    }
+
+    pub fn nonpassing_limits(&self) -> &[TriageFleetBudgetLimit] {
+        match &self.evidence {
+            Evidence::Checked {
+                nonpassing_limits, ..
+            } => nonpassing_limits,
+            Evidence::Unavailable { .. } => &[],
+        }
+    }
+}
+
+/// Typed display evidence for a checked limit. The saved report retains the full check.
+pub struct TriageFleetBudgetLimit {
+    pub metric: BudgetMetric,
+    pub label: String,
+    pub outcome: Outcome,
+    pub observed: Option<f64>,
+    pub maximum: f64,
+    pub unit: &'static str,
+    pub reason: Option<&'static str>,
+}
+
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Evidence<'a> {
-    Checked { check: Value },
-    Unavailable { issues: Vec<Issue<'a>> },
+    Checked {
+        check: Value,
+        #[serde(skip)]
+        nonpassing_limits: Vec<TriageFleetBudgetLimit>,
+    },
+    Unavailable {
+        issues: Vec<TriageFleetBudgetIssue<'a>>,
+    },
 }
 
 #[derive(Serialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
-enum Issue<'a> {
+pub enum TriageFleetBudgetIssue<'a> {
     Absent { side: &'static str },
     CollectionFailed { side: &'static str, reason: &'a str },
     ReportPairUnavailable { reason: String },
@@ -92,7 +135,7 @@ impl TriageBatchComparison {
             let targets = [self.side(index, 0), self.side(index, 1)];
             let (outcome, evidence) = self.check_row(index, targets, budgets)?;
             counts.record(outcome);
-            rows.push(Row {
+            rows.push(TriageFleetBudgetRow {
                 endpoint: row.endpoint(),
                 before: targets[0].into(),
                 after: targets[1].into(),
@@ -121,11 +164,13 @@ impl TriageBatchComparison {
             .into_iter()
             .zip(targets)
             .filter_map(|(side, target)| match target.map(|target| &target.status) {
-                None => Some(Issue::Absent { side }),
-                Some(TriageBatchStatus::Failed { error }) => Some(Issue::CollectionFailed {
-                    side,
-                    reason: error,
-                }),
+                None => Some(TriageFleetBudgetIssue::Absent { side }),
+                Some(TriageBatchStatus::Failed { error }) => {
+                    Some(TriageFleetBudgetIssue::CollectionFailed {
+                        side,
+                        reason: error,
+                    })
+                }
                 Some(TriageBatchStatus::Collected { .. }) => None,
             })
             .collect();
@@ -136,22 +181,39 @@ impl TriageBatchComparison {
             Ok(pair) => pair,
             Err(error) => {
                 let reason = safe_text(&format!("{error:#}")).chars().take(512).collect();
-                let issues = vec![Issue::ReportPairUnavailable { reason }];
+                let issues = vec![TriageFleetBudgetIssue::ReportPairUnavailable { reason }];
                 return Ok((Outcome::Inconclusive, Evidence::Unavailable { issues }));
             }
         };
         let comparison = Comparison::new(reports.map(Arc::new), paths.map(Some));
         let check = comparison.check(budgets);
+        let nonpassing_limits = check
+            .nonpassing_limits()
+            .map(|limit| TriageFleetBudgetLimit {
+                metric: limit.metric,
+                label: safe_text(&limit.evidence_label()),
+                outcome: limit.outcome,
+                observed: limit.observed,
+                maximum: limit.maximum,
+                unit: limit.unit_label(),
+                reason: limit.coverage_reason(),
+            })
+            .collect();
         Ok((
             check.outcome,
             Evidence::Checked {
                 check: serde_json::to_value(check)?,
+                nonpassing_limits,
             },
         ))
     }
 }
 
-impl TriageFleetBudgetReport<'_> {
+impl<'a> TriageFleetBudgetReport<'a> {
+    pub fn rows(&self) -> &[TriageFleetBudgetRow<'a>] {
+        &self.rows
+    }
+
     pub fn write(&self, output: &mut dyn Write) -> io::Result<()> {
         serde_json::to_writer_pretty(&mut *output, self)?;
         writeln!(output)
