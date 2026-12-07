@@ -1485,6 +1485,8 @@ In **Health → Docker containers → Usage**, open **Record Docker usage** and 
 
 Reopen the recording in **Diagnostics → Open saved diagnostic…** to navigate scheduled samples and gaps. Filter by container name or ID, use **Show peaks** to jump to a container’s peak by metric, or save the selected sample for a separate comparison.
 
+Use the trend icon beside a container in a sample or the peaks list to chart its CPU, memory, or memory-limit readings. The chart follows the full container ID through renames and gives each scheduled slot a column. Gaps and unavailable readings have their own markers. Captured slots show when the reading was taken in the viewing PC’s time zone. Choose a slot and use **Open selected sample** to inspect its saved reading.
+
 Use the log icon beside a captured container to view its logs for the five minutes centered on that sample’s actual timestamp. w11term uses the full recorded container ID and a live SSH pane with the same host, user, and port. It uses the active pane when it matches or the only matching background pane. **Back to Docker recording** restores the selected sample and review controls.
 
 Expand **Docker peak budgets** to set optional CPU, memory, and memory-limit ceilings for the recording. The check follows the container filter across recorded names and IDs. Open a metric’s peak sample to inspect the reading, or save the same JSON verdict the CLI produces.

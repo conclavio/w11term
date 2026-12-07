@@ -154,14 +154,14 @@ impl State {
     }
 
     pub(super) fn has_filter(&self) -> bool {
-        matches!(
-            self,
+        match self {
+            Self::Recording(recording::State::Ready(browser)) => browser.has_filter(),
             Self::Ready { .. }
-                | Self::Recording(
-                    recording::State::Ready(_)
-                        | recording::State::Comparison(recording::comparison::State::Ready(_))
-                )
-        )
+            | Self::Recording(recording::State::Comparison(recording::comparison::State::Ready(
+                _,
+            ))) => true,
+            _ => false,
+        }
     }
 
     pub(super) fn return_from_logs(&mut self) -> Option<inventory::Browser> {
@@ -177,7 +177,11 @@ impl State {
         export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        let (header_action, back) = if let Some(visit) = self.captured_recording_visit() {
+        let (header_action, back) = if let Self::Recording(recording::State::Ready(browser)) = self
+            && let Some(back) = browser.trend_back(ctx)
+        {
+            (None, Some(back))
+        } else if let Some(visit) = self.captured_recording_visit() {
             let save = visit.clone();
             let visit = visit.clone();
             (
@@ -401,13 +405,24 @@ fn append_usage_rows(
             io,
         ));
         let view = match action(row) {
-            Some(action) => Grid::new()
-                .columns([GridLength::STAR, GridLength::Auto])
-                .children((body, Border::new().grid_column(1).content(action))),
+            Some(action) => usage_row_actions(body, action),
             None => body,
         };
         KeyedView::new(row.id.as_str(), view)
     }));
+}
+
+fn usage_row_actions(body: View, actions: View) -> View {
+    Grid::new()
+        .columns([GridLength::STAR, GridLength::Auto])
+        .column_spacing(6.0)
+        .children((
+            body,
+            Border::new()
+                .grid_column(1)
+                .vertical_alignment(VerticalAlignment::Top)
+                .content(actions),
+        ))
 }
 
 fn usage_summary(row: &Row) -> String {

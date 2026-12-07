@@ -1,13 +1,13 @@
 use super::*;
 use std::path::Path;
-use w11term::{
-    diagnostic_text::bytes,
-    ssh::health::saved::docker_usage::{GapReason, Recording, RecordingSample, RecordingSlot},
+use w11term::ssh::health::saved::docker_usage::{
+    GapReason, Recording, RecordingSample, RecordingSlot,
 };
 
 mod budget;
 pub(super) mod comparison;
 mod logs;
+mod trend;
 
 pub(super) const TITLE: &str = "Saved Docker usage recording";
 const SAVE: &str = "Save selected Docker sample…";
@@ -34,6 +34,7 @@ pub enum Edit {
     Budget(budget::DraftEdit),
     SaveBudget,
     BackToComparison,
+    Trend(trend::Edit),
 }
 
 pub(in crate::app::health) enum State {
@@ -85,6 +86,7 @@ pub(in crate::app::health) struct Browser {
     budget: budget::Draft,
     return_comparison: Option<Box<comparison::Browser>>,
     log_return_inventory: Option<Box<inventory::Browser>>,
+    trend: Option<trend::Trend>,
 }
 
 impl Browser {
@@ -114,6 +116,7 @@ impl Browser {
             budget: budget::Draft::default(),
             return_comparison: None,
             log_return_inventory: None,
+            trend: None,
         }
     }
 
@@ -140,6 +143,9 @@ impl Browser {
     }
 
     fn view(&self, app: &TerminalApp, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+        if let Some(trend) = &self.trend {
+            return trend.view(&self.recording, &self.visit, ctx);
+        }
         let endpoint = self.recording.endpoint();
         let scope = self.recording.scope();
         let select = self.visit.clone();
@@ -326,9 +332,15 @@ impl Browser {
                     &self.query,
                     self.sort,
                     |row| {
-                        source.map(|source| {
+                        let logs = source.map_or_else(View::empty, |source| {
                             self.log_button(row, slot.offset_seconds, source, export_idle, ctx)
-                        })
+                        });
+                        Some(
+                            StackPanel::new()
+                                .orientation(Orientation::Horizontal)
+                                .spacing(4.0)
+                                .children((self.trend_button(&row.id, &row.name, ctx), logs)),
+                        )
                     },
                 );
             }
@@ -423,10 +435,7 @@ impl Browser {
                     let visit = self.visit.clone();
                     let id = row.id.to_owned();
                     let offset = peak.offset_seconds;
-                    let value = match self.sort {
-                        Sort::Memory => bytes(peak.value),
-                        Sort::Cpu | Sort::MemoryLimit => format_percent(peak.value),
-                    };
+                    let value = trend::format_value(self.sort, peak.value);
                     let jump = Button::new()
                         .style(ButtonStyle::Subtle)
                         .horizontal_alignment(HorizontalAlignment::Left)
@@ -439,19 +448,20 @@ impl Browser {
                 }
                 None => ("Peak unavailable".into(), View::empty()),
             };
+            let body = StackPanel::new().spacing(2.0).children((
+                detail(&name, &label),
+                caption(&format!("ID {}", row.id)).is_text_selection_enabled(true),
+                caption(&format!(
+                    "{} measured · {} present · {} captured samples",
+                    metric.measured_samples,
+                    row.present_samples,
+                    self.recording.captured_samples(),
+                )),
+                jump,
+            ));
             fields.push(KeyedView::new(
                 row.id,
-                StackPanel::new().spacing(2.0).children((
-                    detail(&name, &label),
-                    caption(&format!("ID {}", row.id)).is_text_selection_enabled(true),
-                    caption(&format!(
-                        "{} measured · {} present · {} captured samples",
-                        metric.measured_samples,
-                        row.present_samples,
-                        self.recording.captured_samples(),
-                    )),
-                    jump,
-                )),
+                usage_row_actions(body, self.trend_button(row.id, row.name, ctx)),
             ));
         }
         if pages > 1 {
@@ -578,6 +588,7 @@ impl TerminalApp {
                     return;
                 }
                 match action {
+                    Edit::Trend(action) => browser.edit_trend(action),
                     Edit::Select(index)
                         if index != browser.selected
                             && index < browser.recording.scheduled_samples() =>
@@ -604,11 +615,7 @@ impl TerminalApp {
                             .iter()
                             .position(|slot| slot.offset_seconds == offset)
                         {
-                            browser.selected = index;
-                            browser.query = id;
-                            browser.page = 0;
-                            browser.show_peaks = false;
-                            browser.budget.expanded = false;
+                            browser.jump_to_sample(index, id);
                         }
                     }
                     Edit::Baseline => {
