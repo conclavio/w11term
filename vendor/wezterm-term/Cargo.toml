@@ -48,4 +48,5 @@ k9 = "0.12"
 [dependencies.termwiz]
 git = "https://github.com/wezterm/wezterm"
 rev = "e2a98e1b8af156988ad0ac778658ac27b60a55fb"
+default-features = false
 features = ["use_image"]

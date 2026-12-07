@@ -2,6 +2,10 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use w11term::terminal::{self, Snapshot, TransportInput};
 use wezterm_term::{Terminal, TerminalSize, image::ImageDataType};
 
+// Run the vendored formatter's unit tests from this workspace.
+#[path = "../vendor/wezterm-term/src/terminalstate/kitty/reply_text.rs"]
+mod kitty_reply_text;
+
 const PLACEMENTS: &[u8] = include_bytes!("fixtures/kitty/placements.vt");
 const ANIMATION: &[u8] = include_bytes!("fixtures/kitty/animation.vt");
 
