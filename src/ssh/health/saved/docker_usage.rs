@@ -7,7 +7,7 @@ use chrono::{DateTime, FixedOffset, SecondsFormat};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    io::{self, BufWriter, Write},
+    io::{self, Write},
     path::Path,
 };
 
@@ -187,9 +187,12 @@ impl Report {
         Ok(report)
     }
 
-    pub fn write(&self, output: impl Write) -> io::Result<()> {
-        let mut output = BufWriter::new(output);
-        serde_json::to_writer_pretty(&mut output, self).map_err(io::Error::other)?;
+    pub fn write(&self, mut output: impl Write) -> io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        if bytes.len() as u64 >= MAX_BYTES {
+            return Err(io::Error::other("Docker usage snapshot exceeds 1 MiB"));
+        }
+        output.write_all(&bytes)?;
         output.write_all(b"\n")?;
         output.flush()
     }
@@ -251,5 +254,32 @@ mod tests {
         assert!(encoded["memory_used_bytes"].is_null());
         assert!(encoded["memory_limit_basis_points"].is_null());
         assert!(encoded["tasks"].is_null());
+    }
+
+    #[test]
+    fn refuses_to_write_a_snapshot_the_reader_would_reject_for_size() {
+        let report = Report::new(
+            Endpoint {
+                host: "docker.example".into(),
+                user: "test".into(),
+                port: 22,
+            },
+            DateTime::from_timestamp(0, 0).unwrap().fixed_offset(),
+            false,
+            Scope {
+                compose_project: None,
+                compose_service: None,
+                filter: "a".repeat(MAX_BYTES as usize),
+            },
+            Sort::Cpu,
+            vec![Row {
+                id: "a".repeat(64),
+                name: "worker".into(),
+                usage: None,
+            }],
+        );
+        let mut written = Vec::new();
+        assert!(report.write(&mut written).is_err());
+        assert!(written.is_empty());
     }
 }

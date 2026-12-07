@@ -217,7 +217,7 @@ fn report_view(
             )),
         )
     }));
-    StackPanel::new().spacing(8.0).keyed_children(fields).into()
+    StackPanel::new().spacing(8.0).keyed_children(fields)
 }
 
 impl TerminalApp {
