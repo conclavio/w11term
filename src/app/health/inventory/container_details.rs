@@ -166,42 +166,6 @@ fn format_percent(basis_points: u64) -> String {
     format!("{}.{:02}%", basis_points / 100, basis_points % 100)
 }
 
-#[cfg(test)]
-mod usage_history_tests {
-    use super::*;
-
-    #[test]
-    fn preserves_multicore_percentages_and_distinguishes_unknown_from_zero() {
-        assert_eq!(basis_points("218.75%"), Some(21_875));
-        assert_eq!(format_percent(21_875), "218.75%");
-        assert_eq!(basis_points("0.0%"), Some(0));
-        assert_eq!(basis_points("8%"), Some(800));
-        for value in ["--", "-1.00%", "NaN%", "1.0.0%", "18446744073709551615%"] {
-            assert_eq!(basis_points(value), None, "{value}");
-        }
-    }
-
-    #[test]
-    fn retains_recent_samples_and_marks_paused_and_missing_intervals() {
-        let now = Instant::now();
-        let mut history = UsageHistory {
-            samples: VecDeque::from([[Some(0), Some(12)]]),
-            previous: Some(now),
-            paused: true,
-        };
-        history.push(now + HISTORY_INTERVAL, None);
-        assert_eq!(history.samples, [[Some(0), Some(12)], [None; 2], [None; 2]]);
-
-        history.push(now + HISTORY_INTERVAL * 4, None);
-        assert_eq!(history.samples.len(), 6);
-        assert_eq!(history.samples[0], [Some(0), Some(12)]);
-
-        history.push(now + HISTORY_INTERVAL * 150, None);
-        assert_eq!(history.samples.len(), HISTORY_SLOTS);
-        assert!(history.samples.iter().all(|sample| *sample == [None; 2]));
-    }
-}
-
 pub(super) fn fields(
     details: &ContainerDetails,
     image_picker: Option<KeyedView>,
@@ -390,4 +354,40 @@ fn reported(value: Option<&str>) -> Option<&str> {
 fn local_time(value: &str) -> Option<String> {
     let instant = DateTime::parse_from_rfc3339(value).ok()?;
     (instant.timestamp() >= 0).then(|| inspection::local_time(instant.to_utc()))
+}
+
+#[cfg(test)]
+mod usage_history_tests {
+    use super::*;
+
+    #[test]
+    fn preserves_multicore_percentages_and_distinguishes_unknown_from_zero() {
+        assert_eq!(basis_points("218.75%"), Some(21_875));
+        assert_eq!(format_percent(21_875), "218.75%");
+        assert_eq!(basis_points("0.0%"), Some(0));
+        assert_eq!(basis_points("8%"), Some(800));
+        for value in ["--", "-1.00%", "NaN%", "1.0.0%", "18446744073709551615%"] {
+            assert_eq!(basis_points(value), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn retains_recent_samples_and_marks_paused_and_missing_intervals() {
+        let now = Instant::now();
+        let mut history = UsageHistory {
+            samples: VecDeque::from([[Some(0), Some(12)]]),
+            previous: Some(now),
+            paused: true,
+        };
+        history.push(now + HISTORY_INTERVAL, None);
+        assert_eq!(history.samples, [[Some(0), Some(12)], [None; 2], [None; 2]]);
+
+        history.push(now + HISTORY_INTERVAL * 4, None);
+        assert_eq!(history.samples.len(), 6);
+        assert_eq!(history.samples[0], [Some(0), Some(12)]);
+
+        history.push(now + HISTORY_INTERVAL * 150, None);
+        assert_eq!(history.samples.len(), HISTORY_SLOTS);
+        assert!(history.samples.iter().all(|sample| *sample == [None; 2]));
+    }
 }
