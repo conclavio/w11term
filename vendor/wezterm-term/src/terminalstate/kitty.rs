@@ -17,10 +17,12 @@ mod feature_query;
 mod indexed;
 mod placement;
 mod playback;
+mod reply_text;
 mod scroll;
 use indexed::{IndexedImages, IndexedPixels};
 use placement::{Key, ProjectedPlacement};
 use playback::Playback;
+use reply_text::kitty_reply_text;
 use wezterm_cell::image::{ImageCell, ImageDataType};
 use wezterm_escape_parser::apc::{
     KittyFrameCompositionMode, KittyImage, KittyImageCompression, KittyImageData, KittyImageDelete,
@@ -1251,6 +1253,7 @@ impl TerminalState {
             }
         }
 
+        let message = kitty_reply_text(message);
         log::trace!("Query Response: {}", message);
 
         let mut response = String::from("\x1b_G");
@@ -1769,7 +1772,8 @@ fn load_pixels(
         KittyImageCompression::None => Ok(data),
         KittyImageCompression::Deflate => {
             miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&data, 32 * 1024 * 1024)
-                .map_err(|err| anyhow::anyhow!("decompressing data: {err:?}"))
+                // The full error also owns the partially decompressed output.
+                .map_err(|err| anyhow::anyhow!("decompressing data: {:?}", err.status))
         }
     }
 }
