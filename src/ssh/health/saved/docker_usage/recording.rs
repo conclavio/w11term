@@ -14,7 +14,11 @@ use std::{
 mod check;
 mod comparison;
 pub use check::PeakCheckReport;
-pub use comparison::{Comparison as RecordingComparison, Options as RecordingComparisonOptions};
+pub use comparison::{
+    Comparison as RecordingComparison, Direction as RecordingChangeDirection,
+    MatchKind as RecordingMatchKind, Options as RecordingComparisonOptions,
+    Row as RecordingComparisonRow,
+};
 
 pub(in crate::ssh::health::saved) const KIND: &str = "w11term-docker-usage-recording";
 pub(in crate::ssh::health::saved) const MAX_RECORDING_BYTES: u64 =

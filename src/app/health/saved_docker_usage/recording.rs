@@ -6,6 +6,7 @@ use w11term::{
 };
 
 mod budget;
+pub(super) mod comparison;
 
 pub(super) const TITLE: &str = "Saved Docker usage recording";
 const SAVE: &str = "Save selected Docker sample…";
@@ -14,6 +15,7 @@ const PEAKS_PAGE_SIZE: usize = 24;
 pub enum Action {
     Loaded(Arc<()>, Result<Option<(PathBuf, Arc<Recording>)>, String>),
     Edit(Arc<()>, Edit),
+    CompareRecordings(comparison::Action),
 }
 
 pub enum Edit {
@@ -30,12 +32,14 @@ pub enum Edit {
     BudgetExpanded(bool),
     BudgetLimit(usize, String),
     SaveBudget,
+    BackToComparison,
 }
 
 pub(in crate::app::health) enum State {
     Loading(Arc<()>),
     Ready(Box<Browser>),
     Failed(String),
+    Comparison(comparison::State),
 }
 
 impl State {
@@ -46,6 +50,7 @@ impl State {
     pub(super) fn pending(&self) -> Option<Arc<()>> {
         match self {
             Self::Loading(ticket) => Some(ticket.clone()),
+            Self::Comparison(state) => state.pending(),
             _ => None,
         }
     }
@@ -55,6 +60,7 @@ impl State {
             Self::Loading(_) => caption("Opening Docker usage recording…").into(),
             Self::Ready(browser) => browser.view(export_idle, ctx),
             Self::Failed(error) => caption(&diagnostics::safe_text(error)).into(),
+            Self::Comparison(state) => state.view(export_idle, ctx),
         }
     }
 }
@@ -71,6 +77,7 @@ pub(in crate::app::health) struct Browser {
     show_peaks: bool,
     page: usize,
     budget: budget::Draft,
+    return_comparison: Option<Box<comparison::Browser>>,
 }
 
 impl Browser {
@@ -98,11 +105,24 @@ impl Browser {
             show_peaks: false,
             page: 0,
             budget: budget::Draft::default(),
+            return_comparison: None,
         }
     }
 
     pub(super) fn captured_visit(&self) -> Option<&Arc<()>> {
         self.path.is_none().then_some(&self.visit)
+    }
+
+    pub(super) fn comparison_back(
+        &self,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<(&'static str, Callback<()>)> {
+        self.return_comparison.as_ref()?;
+        let visit = self.visit.clone();
+        Some((
+            "Back to recording comparison",
+            ctx.callback(move |_| edit(&visit, Edit::BackToComparison)),
+        ))
     }
 
     fn source_path(&self) -> &Path {
@@ -491,6 +511,9 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         match action {
+            Action::CompareRecordings(action) => {
+                self.docker_recording_comparison_action(action, ctx)
+            }
             Action::Loaded(ticket, result) => {
                 self.diagnostic_control.finish(&ticket, &result);
                 let Some(saved::ViewState::DockerUsage(super::State::Recording(State::Loading(
@@ -635,6 +658,14 @@ impl TerminalApp {
                             },
                             ctx,
                         );
+                    }
+                    Edit::BackToComparison => {
+                        if let Some(comparison) = browser.return_comparison.take() {
+                            self.health.saved =
+                                Some(saved::ViewState::DockerUsage(super::State::Recording(
+                                    State::Comparison(comparison::State::Ready(comparison)),
+                                )));
+                        }
                     }
                     _ => (),
                 }

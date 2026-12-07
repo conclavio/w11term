@@ -16,6 +16,7 @@ $report = Join-Path $State 'docker-usage-offline.json'
 $after = Join-Path $State 'docker-usage-after.json'
 $archive = Join-Path $State 'docker-usage-archive.json'
 $recording = Join-Path $State 'docker-recording-view.json'
+$deployedRecording = Join-Path $State 'docker-recording-deployed.json'
 $differentHost = Join-Path $State 'docker-usage-other-host.json'
 $future = Join-Path $State 'future-docker-usage.json'
 $profiles = Join-Path $State 'profiles.json'
@@ -74,6 +75,25 @@ $recordedEndLocal = $recordedEnd.ToLocalTime().ToString(
         @{ offset_seconds = 0; status = 'captured'; sampled_at = $stamp; containers = $baseline.containers },
         @{ offset_seconds = 5; status = 'gap'; reason = 'capture-failed' },
         @{ offset_seconds = 10; status = 'captured'; sampled_at = $recordedEnd.ToString('o'); containers = $document.containers }
+    )
+} | ConvertTo-Json -Depth 7))
+$replacementId = 'f' * 64
+$deployedEnd = [DateTimeOffset]::Parse($afterStamp).AddSeconds(5)
+$deployedEndLocal = $deployedEnd.ToLocalTime().ToString(
+    'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+[IO.File]::WriteAllText($deployedRecording, (@{
+    kind = 'w11term-docker-usage-recording'; schema_version = 1
+    endpoint = $baseline.endpoint; scope = $baseline.scope; sort = 'cpu'
+    started_at = $afterStamp; interval_seconds = 5; duration_seconds = 5
+    samples = @(
+        @{ offset_seconds = 0; status = 'captured'; sampled_at = $afterStamp; containers = @(
+            @{ id = $replacementId; name = 'cpu-heavy renamed'; usage = (Reading 15000 96MB 3750 '96MiB / 256MiB') },
+            @{ id = $stableId; name = 'stable app'; usage = (Reading 1000 16MB 2000 '16MiB / 80MiB') }
+        ) },
+        @{ offset_seconds = 5; status = 'captured'; sampled_at = $deployedEnd.ToString('o'); containers = @(
+            @{ id = $replacementId; name = 'cpu-heavy renamed'; usage = (Reading 25000 128MB 5000 '128MiB / 256MiB') },
+            @{ id = $stableId; name = 'stable app'; usage = (Reading 1000 16MB 2000 '16MiB / 80MiB') }
+        ) }
     )
 } | ConvertTo-Json -Depth 7))
 $document.endpoint.host = 'other.example'
@@ -386,6 +406,61 @@ try {
     $null = Wait-Until 'the saved recording comparison reopens with both embedded samples' {
         (Find-Element $delta) -and (Find-Element 'docker-recording-view.json (+10 s)') -and
             (Find-Element 'docker-recording-view.json (+0 s)') -and !(Find-Element 'Back to recording')
+    }
+    Click 'Return to diagnostics overview'
+    Invoke-NativeMenuAction 'More diagnostic file actions' ('Compare saved diagnostics' + [char]0x2026)
+    Pick-File 'Choose baseline diagnostic' $recording
+    Pick-File 'Choose after Docker usage recording' $deployedRecording
+    $null = Wait-Until 'whole recordings open with coverage, schedule difference, and exact ID matches' {
+        (Find-Element 'Docker recording comparison') -and (Find-Element 'Sampling schedules differ') -and
+            (Find-Element "2 of 3 samples captured${dot}Compose${dot}edge / worker") -and
+            (Find-Element "1 matched by ID${dot}0 by name${dot}4 Before only${dot}1 After only")
+    }
+    (Wait-CheckBox 'Match Docker replacements by name' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    $null = Wait-Until 'the optional name match keeps the paired change marked as partial evidence' {
+        (Find-Element "Replacement matched by name${dot}Observed change +31.25 pp${dot}Partial evidence") -and
+            (Find-Element "1 matched by ID${dot}1 by name${dot}3 Before only${dot}0 After only")
+    }
+    $pairFilter = Wait-Until 'the recording comparison container filter' { Find-Element 'Filter compared Docker recordings' }
+    $pairFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('bbbbb fffff')
+    $null = Wait-Until 'the filter can match both IDs of the replacement' {
+        Find-Element "0 matched by ID${dot}1 by name${dot}0 Before only${dot}0 After only"
+    }
+    Select-NativeComboItem 'Docker recording comparison metric' 'Memory peak change' -Close
+    $null = Wait-Until 'the selected metric shows the memory peaks from both runs' {
+        Find-Element "Replacement matched by name${dot}Observed change 0 B${dot}Partial evidence"
+    }
+    Select-NativeComboItem 'Docker recording comparison metric' 'CPU peak change' -Close
+    $pairOutput = Join-Path $State 'docker-recording-comparison.json'
+    Click ('Save Docker recording comparison' + [char]0x2026)
+    $save = Wait-OwnedDialog 'Save Docker recording comparison'
+    $null = Wait-Until 'enter the recording comparison output filename' {
+        [FixtureDialog]::SetCommonDialogFilename($save, $pairOutput) -or
+            [FixtureDialog]::SetFilename($save, $pairOutput, 'docker-recording-comparison.json')
+    }
+    $null = Wait-Until 'confirm the recording comparison save' { [FixtureDialog]::ClickButton($save, 1) }
+    $null = Wait-Until 'the recording comparison was saved' { [IO.File]::Exists($pairOutput) }
+    $nativePair = [IO.File]::ReadAllText($pairOutput).Replace("`r`n", "`n").Trim()
+    $cliPair = & $Cli compare-docker-usage-recordings $recording $deployedRecording --match-replacements-by-name --filter 'bbbbb fffff'
+    if ($LASTEXITCODE -ne 0 -or $nativePair -cne ($cliPair -join "`n").Trim()) {
+        throw 'The native recording comparison differed from the CLI JSON'
+    }
+    Click 'Open After peak for cpu-heavy renamed'
+    $null = Wait-Until 'opening the After peak reveals the actual sample and replacement ID' {
+        (Find-Element 'Saved Docker usage recording') -and (Find-Element "Sampled${dot}$deployedEndLocal") -and
+            (Find-Element "ID $replacementId") -and !(Find-Element 'stable app')
+    }
+    Click 'Back to recording comparison'
+    $null = Wait-Until 'going back restores matching and filter settings' {
+        (Find-Element "Replacement matched by name${dot}Observed change +31.25 pp${dot}Partial evidence") -and
+            (Find-Element "0 matched by ID${dot}1 by name${dot}0 Before only${dot}0 After only")
+    }
+    Click 'Return to diagnostics overview'
+    $pair = "Docker usage recordings${dot}docker-recording-view.json $([char]0x2192) docker-recording-deployed.json"
+    Click "Reopen comparison $pair"
+    $null = Wait-Until 'recent Diagnostics reopen the pair in the original order' {
+        (Find-Element 'Docker recording comparison') -and
+            (Find-Element "1 matched by ID${dot}0 by name${dot}4 Before only${dot}1 After only")
     }
     if ((@((Control @('list')).sessions | ForEach-Object { $_.id }) -join ',') -ne $demoPanes) {
         throw 'An offline report opened an additional terminal pane'

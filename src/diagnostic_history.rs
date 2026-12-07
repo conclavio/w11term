@@ -62,7 +62,6 @@ impl Kind {
             self,
             Self::TriageComparisonBundle
                 | Self::DockerUsageArchive
-                | Self::DockerUsageRecording
                 | Self::DeploymentComparisonBundle
                 | Self::HealthComparison
                 | Self::GroupHealthRolloutSetup

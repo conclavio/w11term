@@ -21,8 +21,9 @@ pub use check::{Budget, CheckReport};
 pub use comparison::{Change, Selection, format_points};
 pub use recording::{
     ContainerSummary as RecordingContainer, GapReason, MetricSummary as RecordingMetric,
-    Peak as RecordingPeak, PeakCheckReport, Recording, RecordingComparison,
-    RecordingComparisonOptions, Sample as RecordingSample, Slot as RecordingSlot,
+    Peak as RecordingPeak, PeakCheckReport, Recording, RecordingChangeDirection,
+    RecordingComparison, RecordingComparisonOptions, RecordingComparisonRow, RecordingMatchKind,
+    Sample as RecordingSample, Slot as RecordingSlot,
 };
 pub(super) use recording::{KIND as RECORDING_KIND, MAX_RECORDING_BYTES};
 

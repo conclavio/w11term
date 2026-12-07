@@ -142,6 +142,9 @@ impl State {
         let comparison = match self {
             Self::Loading(_, comparison) | Self::Failed(_, comparison) => *comparison,
             Self::Ready { loaded, .. } => loaded.after.is_some(),
+            Self::Recording(recording::State::Comparison(_)) => {
+                return recording::comparison::TITLE;
+            }
             Self::Recording(_) if self.captured_recording_visit().is_some() => {
                 return "Docker usage recording";
             }
@@ -153,7 +156,11 @@ impl State {
     pub(super) fn has_filter(&self) -> bool {
         matches!(
             self,
-            Self::Ready { .. } | Self::Recording(recording::State::Ready(_))
+            Self::Ready { .. }
+                | Self::Recording(
+                    recording::State::Ready(_)
+                        | recording::State::Comparison(recording::comparison::State::Ready(_))
+                )
         )
     }
 
@@ -196,6 +203,8 @@ impl State {
                     ctx.callback(move |_| message(Action::BackToRecording(visit.clone()))),
                 )),
             )
+        } else if let Self::Recording(recording::State::Ready(browser)) = self {
+            (None, browser.comparison_back(ctx))
         } else {
             (None, None)
         };
