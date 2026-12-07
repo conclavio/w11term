@@ -1,5 +1,8 @@
 use crate::sftp::{
-    FolderComparisonScope, folder_comparison::scope::includes_path, valid_comparison_file_path,
+    FolderComparisonScope,
+    deployment_settings::{DeploymentInput, open_referenced},
+    folder_comparison::scope::includes_path,
+    valid_comparison_file_path,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -7,7 +10,7 @@ use std::{
     collections::BTreeSet,
     fs::File,
     io::{self, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 const FORMAT: &str = "w11term-sftp-folder-check-policy";
@@ -138,10 +141,20 @@ pub fn open_policy(path: &Path) -> Result<Criteria> {
     let context = || format!("Reading folder check policy {}", path.display());
     let file = File::open(path).with_context(context)?;
     ensure!(file.metadata()?.is_file(), "Choose a regular policy file");
+    read_policy(file).with_context(context)
+}
+
+pub fn open_policy_input(input: &DeploymentInput<PathBuf>) -> Result<Criteria> {
+    match input {
+        DeploymentInput::Selected(path) => open_policy(path),
+        DeploymentInput::Referenced(path) => read_policy(open_referenced(path)?)
+            .with_context(|| format!("Reading folder check policy {}", path.display())),
+    }
+}
+
+fn read_policy(file: File) -> Result<Criteria> {
     let mut bytes = Vec::new();
-    file.take(MAX_POLICY_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .with_context(context)?;
+    file.take(MAX_POLICY_BYTES + 1).read_to_end(&mut bytes)?;
     ensure!(
         bytes.len() as u64 <= MAX_POLICY_BYTES,
         "Folder check policy exceeds 1 MiB"

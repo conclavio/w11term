@@ -8,7 +8,7 @@ use std::{
 use w11term::{
     control::{Reply, Request},
     sftp::{
-        TransferCancel,
+        DeploymentInput, TransferCancel,
         deployment_evidence::{
             self, BatchArchive, EarlierEvidence,
             compare::{
@@ -35,7 +35,7 @@ pub(super) const COMPARE_HELP: &str = concat!(
 #[derive(Debug, Default)]
 pub(super) struct BatchOptions {
     pub bundle: Option<PathBuf>,
-    pub compare_with: Option<EarlierEvidence>,
+    pub compare_with: Option<DeploymentInput<EarlierEvidence>>,
     pub require_no_regressions: bool,
 }
 
@@ -56,7 +56,7 @@ impl BatchOptions {
         let cancel = TransferCancel::default();
         let earlier = self
             .compare_with
-            .map(|input| EarlierRun::open(&input, &cancel))
+            .map(|input| EarlierRun::open_input(&input, &cancel))
             .transpose()?;
         let archive = BatchArchive::new(self.bundle, report_directory.clone())?;
         *report_directory = Some(archive.directory().to_owned());

@@ -32,9 +32,10 @@ pub mod deployment_evidence;
 mod deployment_settings;
 pub use deployment_settings::bundle as deployment_settings_bundle;
 pub use deployment_settings::{
-    DeploymentCheckSettings, DeploymentSettingsSourceIssue, DeploymentSettingsVerification,
-    valid_deployment_timeout,
+    DeploymentCheckInputs, DeploymentCheckSettings, DeploymentInput, DeploymentSettingsSourceIssue,
+    DeploymentSettingsVerification, valid_deployment_timeout,
 };
+pub use folder_check::open_policy_input;
 mod directory;
 mod dotfiles;
 mod utilities;
@@ -67,6 +68,8 @@ pub use log_snapshot::{LogChange, LogOutput, LogReport, LogVersion};
 mod find;
 pub mod folder_check;
 mod folder_comparison;
+pub(crate) use folder_comparison::compare as compare_folder_inventories;
+pub use folder_comparison::open_folder_reference_input;
 pub use folder_comparison::scope::FolderComparisonScope;
 pub use folder_comparison::{
     ComparedFolderText, ComparedRemoteContent, FILE_VERIFICATION_LIMIT, FolderChange,
@@ -74,9 +77,6 @@ pub use folder_comparison::{
     FolderInventory, FolderMatchedFile, FolderOrigin, FolderReferenceSource, FolderReportEndpoint,
     VerifiedFolderFile, capture_local_folder, open_folder_reference, valid_comparison_file_path,
     valid_folder_comparison_root, write_folder_comparison_report, write_folder_reference,
-};
-pub(crate) use folder_comparison::{
-    compare as compare_folder_inventories, open_folder_reference_with_digest,
 };
 mod image_preview;
 pub(crate) use find::MAX_PATH_BYTES as MAX_SEARCH_PATH_BYTES;

@@ -2,12 +2,12 @@ use super::*;
 use crate::{
     diagnostic_text::ssh_endpoint,
     sftp::{
-        FolderComparisonReport, FolderComparisonScope, FolderFileCheck, FolderInventory,
-        FolderReportEndpoint, Job, Operation, TransferCancel, VerifiedFolderFile,
+        DeploymentInput, FolderComparisonReport, FolderComparisonScope, FolderFileCheck,
+        FolderInventory, FolderReportEndpoint, Job, Operation, TransferCancel, VerifiedFolderFile,
         compare_folder_inventories,
-        folder_check::{Criteria, DeploymentPolicy, evaluate, open_policy},
-        open_folder_reference_with_digest, valid_comparison_file_path, valid_deployment_timeout,
-        valid_folder_comparison_root, write_folder_reference,
+        folder_check::{Criteria, DeploymentPolicy, evaluate},
+        open_folder_reference_input, open_policy_input, valid_comparison_file_path,
+        valid_deployment_timeout, valid_folder_comparison_root, write_folder_reference,
     },
     ssh::triage::diagnostic_destination,
     transcript,
@@ -221,7 +221,11 @@ impl Registry {
         if let Some(report_file) = &report_file {
             check_output(report_file, "folder comparison report").await?;
         }
-        let (policy, reference) = read_deployment_inputs(reference_file, policy_file).await?;
+        let (policy, reference) = read_deployment_inputs(
+            DeploymentInput::Selected(reference_file),
+            DeploymentInput::Selected(policy_file),
+        )
+        .await?;
         let (after, current) = self
             .capture_deployment_inventory(
                 &reference.inventory,
@@ -366,11 +370,11 @@ impl FolderProbe {
 }
 
 async fn read_deployment_inputs(
-    reference_file: PathBuf,
-    policy_file: PathBuf,
+    reference_file: DeploymentInput<PathBuf>,
+    policy_file: DeploymentInput<PathBuf>,
 ) -> Result<(DeploymentPolicy, CapturedReference)> {
     tokio::task::spawn_blocking(move || {
-        let policy = DeploymentPolicy::new(&policy_file, open_policy(&policy_file)?);
+        let policy = DeploymentPolicy::new(policy_file.value(), open_policy_input(&policy_file)?);
         Ok((policy, open_saved_reference(reference_file)?))
     })
     .await
@@ -458,7 +462,7 @@ async fn read_saved_reference(
     paths: Arc<[String]>,
 ) -> Result<(CapturedReference, Arc<[String]>)> {
     tokio::task::spawn_blocking(move || {
-        let reference = open_saved_reference(file)?;
+        let reference = open_saved_reference(DeploymentInput::Selected(file))?;
         let paths = if paths.is_empty() {
             reference.inventory.sha256.keys().cloned().collect()
         } else {
@@ -475,15 +479,15 @@ async fn read_saved_reference(
     .await?
 }
 
-fn open_saved_reference(file: PathBuf) -> Result<CapturedReference> {
-    let (inventory, digest) = open_folder_reference_with_digest(&file)
-        .with_context(|| format!("Opening folder reference {}", file.display()))?;
+fn open_saved_reference(file: DeploymentInput<PathBuf>) -> Result<CapturedReference> {
+    let (inventory, digest) = open_folder_reference_input(&file)
+        .with_context(|| format!("Opening folder reference {}", file.value().display()))?;
     let source = inventory
         .saved_source
         .as_ref()
         .context("Missing saved folder source")?;
     let receipt = json!({
-        "file": file,
+        "file": file.into_inner(),
         "path": inventory.root,
         "ssh_destination": source.endpoint,
         "saved_unix_seconds": source.saved_unix_seconds,

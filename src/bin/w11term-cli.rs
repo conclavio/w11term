@@ -59,7 +59,7 @@ struct Invocation {
     success_check: Option<SuccessCheck>,
     wireshark: Option<PathBuf>,
     deployment_evidence: deployment_evidence::BatchOptions,
-    deployment_package: Option<w11term::sftp::deployment_settings_bundle::Prepared>,
+    deployment_inputs: Option<w11term::sftp::deployment_settings_bundle::Prepared>,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -82,20 +82,18 @@ impl Invocation {
             success_check: None,
             wireshark: None,
             deployment_evidence: deployment_evidence::BatchOptions::default(),
-            deployment_package: None,
+            deployment_inputs: None,
         }
     }
 
     async fn call(mut self) -> Result<Reply> {
         let evidence = self.deployment_evidence.stage(&mut self.request)?;
         let mut reply = control::call(self.pid, &self.request).await?;
+        if let Some(prepared) = &self.deployment_inputs {
+            sftp_folder_capture::restore_reply_metadata(prepared, &mut reply)?;
+        }
         if let Some(evidence) = evidence {
             evidence.finish(&mut reply);
-        }
-        if let Some(package) = self.deployment_package
-            && let Some(error) = &mut reply.error
-        {
-            *error = package.redact_staging_path(error);
         }
         if let Some(executable) = self.wireshark {
             packet_capture::open_in_wireshark(&mut reply, executable);
@@ -292,7 +290,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 let sftp_folder_capture::Parsed {
                     request,
                     evidence,
-                    package,
+                    prepared,
                 } = sftp_folder_capture::parse(&arg, args)?;
                 let mut invocation = Invocation::new(pid, request);
                 invocation.success_check = match arg.as_str() {
@@ -304,7 +302,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                     _ => None,
                 };
                 invocation.deployment_evidence = evidence;
-                invocation.deployment_package = package;
+                invocation.deployment_inputs = prepared;
                 return Ok(invocation);
             }
             timers::LIST_VERB | timers::INSPECT_VERB if verb.is_none() => {
@@ -1287,6 +1285,7 @@ mod tests {
                 .deployment_evidence
                 .compare_with
                 .unwrap()
+                .value()
                 .path()
                 .ends_with("before.zip")
         );

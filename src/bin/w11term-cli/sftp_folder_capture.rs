@@ -8,9 +8,10 @@ use std::{
     process::ExitCode,
 };
 use w11term::{
-    control::{Request, SftpFolderReference, SftpFolderSelection, SftpRosterSelection},
+    control::{Reply, Request, SftpFolderReference, SftpFolderSelection, SftpRosterSelection},
     sftp::{
-        DEFAULT_TIMEOUT, DeploymentCheckSettings, TransferCancel,
+        DEFAULT_TIMEOUT, DeploymentCheckInputs, DeploymentCheckSettings, DeploymentInput,
+        TransferCancel,
         deployment_evidence::EarlierEvidence,
         deployment_settings_bundle::{self, Prepared},
     },
@@ -120,7 +121,7 @@ fn read_arguments(verb: &str, args: impl Iterator<Item = String>) -> Result<Argu
 pub(super) struct Parsed {
     pub request: Request,
     pub evidence: BatchOptions,
-    pub package: Option<Prepared>,
+    pub prepared: Option<Prepared>,
 }
 
 pub(super) fn parse(verb: &str, args: impl Iterator<Item = String>) -> Result<Parsed> {
@@ -133,7 +134,7 @@ pub(super) fn parse(verb: &str, args: impl Iterator<Item = String>) -> Result<Pa
     let timeout = timeout(&mut options)?;
     let timeout_seconds = timeout.unwrap_or(DEFAULT_TIMEOUT);
     let mut evidence = BatchOptions::default();
-    let mut package = None;
+    let mut prepared = None;
     let request = match verb {
         SAVE_VERB => Request::SaveSftpFolderReference {
             source: source(&mut options, "")?,
@@ -161,15 +162,16 @@ pub(super) fn parse(verb: &str, args: impl Iterator<Item = String>) -> Result<Pa
                 sha256_paths.is_empty(),
                 "The policy selects files to verify for {CHECK_VERB}"
             );
-            let (settings, prepared) = check_settings(&mut options, timeout)?;
-            package = prepared;
+            let (settings, mut staged) = check_settings(&mut options, timeout)?;
             ensure!(
                 settings.earlier_evidence.is_none(),
                 "Use check-sftp-deployments with settings that include earlier evidence"
             );
+            let (reference_file, policy_file) = request_input_paths(&settings, &mut staged)?;
+            prepared = staged;
             Request::CheckSftpDeployment {
-                reference_file: settings.reference_file,
-                policy_file: settings.policy_file,
+                reference_file,
+                policy_file,
                 current: source_at(&mut options, "current-", settings.current_root)?,
                 report_file: options
                     .remove("--report-file")
@@ -183,15 +185,7 @@ pub(super) fn parse(verb: &str, args: impl Iterator<Item = String>) -> Result<Pa
                 sha256_paths.is_empty(),
                 "The policy selects files to verify for {BATCH_VERB}"
             );
-            let (settings, prepared) = check_settings(&mut options, timeout)?;
-            package = prepared;
-            let DeploymentCheckSettings {
-                reference_file,
-                policy_file,
-                current_root: root,
-                timeout_seconds,
-                earlier_evidence,
-            } = settings;
+            let (settings, mut staged) = check_settings(&mut options, timeout)?;
             let report_directory = options
                 .remove("--report-directory")
                 .map(path::absolute)
@@ -204,12 +198,21 @@ pub(super) fn parse(verb: &str, args: impl Iterator<Item = String>) -> Result<Pa
                 report_directory.is_none() || evidence.bundle.is_none(),
                 "Choose --report-directory or --evidence-bundle"
             );
-            evidence.compare_with = take_earlier_evidence(&mut options)?.or(earlier_evidence);
+            evidence.compare_with = take_earlier_evidence(&mut options)?
+                .map(DeploymentInput::Selected)
+                .or_else(|| settings.earlier_evidence.clone());
             ensure!(
                 !require_no_regressions || evidence.compare_with.is_some(),
                 "--require-no-regressions needs earlier evidence from --compare-with, --settings, or --settings-package"
             );
             evidence.require_no_regressions = require_no_regressions;
+            let (reference_file, policy_file) = request_input_paths(&settings, &mut staged)?;
+            prepared = staged;
+            let DeploymentCheckInputs {
+                current_root: root,
+                timeout_seconds,
+                ..
+            } = settings;
             match (options.remove("--window"), options.remove("--tab")) {
                 (Some(window), Some(tab)) => {
                     ensure!(
@@ -261,8 +264,37 @@ pub(super) fn parse(verb: &str, args: impl Iterator<Item = String>) -> Result<Pa
     Ok(Parsed {
         request,
         evidence,
-        package,
+        prepared,
     })
+}
+
+pub(super) fn restore_reply_metadata(prepared: &Prepared, reply: &mut Reply) -> Result<()> {
+    if let Some(error) = &mut reply.error {
+        *error = prepared.redact_staging_path(error);
+    }
+    if let Some(result) = &mut reply.result {
+        if let Some(original) = prepared.original_reference()
+            && let Some(file) = result.pointer_mut("/reference/file")
+            && file.as_str().is_some_and(|file| {
+                path::Path::new(file) == prepared.options().reference_file.as_path()
+            })
+        {
+            *file = serde_json::to_value(original)?;
+        }
+        if let Some(targets) = result
+            .get_mut("targets")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for target in targets {
+                if let Some(error) = target.get_mut("error")
+                    && let Some(message) = error.as_str()
+                {
+                    *error = prepared.redact_staging_path(message).into();
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn save_settings(args: &[String], stdout: &mut dyn Write) -> Result<()> {
@@ -292,7 +324,10 @@ pub(super) fn verify_settings(args: &[String], stdout: &mut dyn Write) -> Result
     };
     let file = path::absolute(settings_path)?;
     let settings = DeploymentCheckSettings::load(&file)?;
-    let verification = settings.verify(&TransferCancel::default())?;
+    let verification = settings
+        .clone()
+        .into_inputs(true)
+        .verify(&TransferCancel::default())?;
     let exit = if verification.ready {
         ExitCode::SUCCESS
     } else {
@@ -311,8 +346,9 @@ pub(super) fn bundle_settings(args: &[String], stdout: &mut dyn Write) -> Result
     };
     ensure!(flag == "--output-file", "{BUNDLE_SETTINGS_HELP}");
     let bundle = path::absolute(destination)?;
-    let settings = DeploymentCheckSettings::load(&path::absolute(settings)?)?;
-    let check = deployment_settings_bundle::pack(&settings, &bundle, &TransferCancel::default())?;
+    let settings = DeploymentCheckSettings::load(&path::absolute(settings)?)?.into_inputs(true);
+    let check =
+        deployment_settings_bundle::pack_inputs(&settings, &bundle, &TransferCancel::default())?;
     super::offline::write_reply(
         stdout,
         serde_json::json!({ "bundle": bundle, "check": check }),
@@ -413,7 +449,7 @@ pub(super) fn compare_settings_bundles(
 fn check_settings(
     options: &mut BTreeMap<String, String>,
     timeout: Option<u64>,
-) -> Result<(DeploymentCheckSettings, Option<Prepared>)> {
+) -> Result<(DeploymentCheckInputs, Option<Prepared>)> {
     let settings = options.remove("--settings");
     let package = options.remove("--settings-package");
     ensure!(
@@ -433,15 +469,37 @@ fn check_settings(
         let path = path::absolute(package)?;
         let package = deployment_settings_bundle::prepare(&path, &TransferCancel::default())
             .with_context(|| format!("Preparing deployment settings package {}", path.display()))?;
-        Ok((package.options().clone(), Some(package)))
+        Ok((package.options().clone().into_inputs(false), Some(package)))
     } else if let Some(file) = settings {
-        Ok((DeploymentCheckSettings::load(&path::absolute(file)?)?, None))
+        let settings = DeploymentCheckSettings::load(&path::absolute(file)?)?.into_inputs(true);
+        Ok((settings, None))
     } else {
         Ok((
-            manual_settings(options, timeout.unwrap_or(DEFAULT_TIMEOUT))?,
+            manual_settings(options, timeout.unwrap_or(DEFAULT_TIMEOUT))?.into_inputs(false),
             None,
         ))
     }
+}
+
+fn request_input_paths(
+    settings: &DeploymentCheckInputs,
+    prepared: &mut Option<Prepared>,
+) -> Result<(PathBuf, PathBuf)> {
+    if settings.reference_file.is_referenced() || settings.policy_file.is_referenced() {
+        *prepared = Some(deployment_settings_bundle::prepare_inputs(
+            settings,
+            &TransferCancel::default(),
+        )?);
+    }
+    Ok(if let Some(prepared) = prepared {
+        let staged = prepared.options();
+        (staged.reference_file.clone(), staged.policy_file.clone())
+    } else {
+        (
+            settings.reference_file.value().clone(),
+            settings.policy_file.value().clone(),
+        )
+    })
 }
 
 fn manual_settings(
@@ -545,6 +603,108 @@ fn source_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{fs, fs::File};
+    use w11term::sftp::{
+        FolderInventory, FolderOrigin,
+        folder_check::{Criteria, write_policy},
+        write_folder_reference,
+    };
+
+    #[test]
+    fn imported_deployment_inputs_are_staged_and_report_the_original_reference() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let original_reference = dir.path().join("known good.w11folder");
+        let original_policy = dir.path().join("rollout policy.json");
+        let settings = dir.path().join("settings.json");
+        let earlier = dir.path().join("earlier.zip");
+        let selected = dir.path().join("selected.zip");
+        write_folder_reference(
+            File::create(&original_reference)?,
+            &FolderInventory {
+                root: "/baseline".into(),
+                origin: FolderOrigin::Remote,
+                entries: BTreeMap::new(),
+                saved_source: None,
+                sha256: BTreeMap::new(),
+                inventory_scope: None,
+            },
+            Some("test@reference.example:22".into()),
+        )?;
+        write_policy(Criteria::default(), &mut File::create(&original_policy)?)?;
+        fs::write(
+            &settings,
+            serde_json::to_vec(&serde_json::json!({
+                "format": "w11term-sftp-deployment-settings",
+                "schema_version": 2,
+                "options": {
+                    "reference_file": original_reference,
+                    "policy_file": original_policy,
+                    "current_root": "/deployment",
+                    "earlier_evidence": earlier,
+                }
+            }))?,
+        )?;
+        let request = |extra: Option<&path::Path>| {
+            let mut arguments = vec![
+                "--settings".into(),
+                settings.to_string_lossy().into_owned(),
+                "--current-pane".into(),
+                "4".into(),
+            ];
+            if let Some(path) = extra {
+                arguments.extend(["--compare-with".into(), path.to_string_lossy().into_owned()]);
+            }
+            parse(BATCH_VERB, arguments.into_iter())
+        };
+
+        let imported = request(None)?;
+        assert!(matches!(
+            imported.evidence.compare_with,
+            Some(DeploymentInput::Referenced(EarlierEvidence::Unpinned(path))) if path == earlier
+        ));
+        let Request::CheckSftpDeployments {
+            reference_file,
+            policy_file,
+            ..
+        } = imported.request
+        else {
+            bail!("Expected deployment batch request");
+        };
+        let prepared = imported
+            .prepared
+            .context("Missing staged deployment inputs")?;
+        assert_ne!(reference_file, original_reference);
+        assert_ne!(policy_file, original_policy);
+        assert_eq!(fs::read(&reference_file)?, fs::read(&original_reference)?);
+        assert_eq!(fs::read(&policy_file)?, fs::read(&original_policy)?);
+        assert_eq!(policy_file.file_name(), original_policy.file_name());
+
+        let error = format!("Opening {}", reference_file.display());
+        let mut reply = Reply::from_result(Ok(serde_json::json!({
+            "reference": { "file": reference_file },
+            "targets": [{ "error": error }],
+        })));
+        restore_reply_metadata(&prepared, &mut reply)?;
+        let result = reply.result.context("Missing deployment reply")?;
+        assert_eq!(
+            result["reference"]["file"],
+            serde_json::json!(original_reference)
+        );
+        let error = result["targets"][0]["error"]
+            .as_str()
+            .context("Missing target error")?;
+        assert!(!error.contains(reference_file.to_string_lossy().as_ref()));
+        drop(prepared);
+        assert!(!reference_file.exists());
+        assert!(!policy_file.exists());
+
+        let overridden = request(Some(&selected))?;
+        assert!(matches!(
+            overridden.evidence.compare_with,
+            Some(DeploymentInput::Selected(EarlierEvidence::Unpinned(path))) if path == selected
+        ));
+        Ok(())
+    }
 
     #[test]
     fn deployment_settings_reject_conflicting_inputs_before_opening_the_file() {

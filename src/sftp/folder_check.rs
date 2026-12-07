@@ -11,7 +11,9 @@ use std::{
 
 mod policy;
 pub(super) use policy::MAX_POLICY_BYTES;
-pub use policy::{Criteria, DeploymentPolicy, SourcePolicy, open_policy, write_policy};
+pub use policy::{
+    Criteria, DeploymentPolicy, SourcePolicy, open_policy, open_policy_input, write_policy,
+};
 
 #[derive(Default)]
 struct Evidence<'a> {

@@ -136,6 +136,69 @@ fn failure(output: Output, expected: &str) {
     );
 }
 
+fn live_failure(output: Output, expected: &str) {
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["ok"], false);
+    assert!(
+        reply["error"].as_str().unwrap().contains(expected),
+        "{reply}"
+    );
+}
+
+#[test]
+fn single_deployment_with_earlier_evidence_rejects_before_staging_inputs() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut settings = inputs(directory.path());
+    let earlier = directory.path().join("earlier.zip");
+    evidence(&earlier, "policy.json");
+    settings.earlier_evidence = Some(EarlierEvidence::Unpinned(earlier));
+    let file = directory.path().join("settings.json");
+    settings.save(&file).unwrap();
+    fs::remove_file(&settings.reference_file).unwrap();
+    live_failure(
+        cli("check-sftp-deployment")
+            .arg("--settings")
+            .arg(&file)
+            .args(["--current-pane", "4"])
+            .output()
+            .unwrap(),
+        "Use check-sftp-deployments with settings that include earlier evidence",
+    );
+}
+
+#[test]
+fn a_referenced_directory_is_rejected_by_verify_pack_and_live_check() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut settings = inputs(directory.path());
+    settings.reference_file = directory.path().join("baseline folder");
+    fs::create_dir(&settings.reference_file).unwrap();
+    let file = directory.path().join("settings.json");
+    settings.save(&file).unwrap();
+    let output = directory.path().join("deployment.w11rollout");
+    let expected = "Unexpected local path type";
+
+    failure(
+        cli("verify-sftp-deployment-settings")
+            .arg(&file)
+            .output()
+            .unwrap(),
+        expected,
+    );
+    failure(bundle(&file, &output), expected);
+    live_failure(
+        cli("check-sftp-deployments")
+            .arg("--settings")
+            .arg(&file)
+            .args(["--current-pane", "4"])
+            .output()
+            .unwrap(),
+        expected,
+    );
+    assert!(!output.exists());
+}
+
 #[test]
 fn restores_exact_inputs_with_a_pin_after_the_source_folder_is_gone() {
     let local = tempfile::tempdir().unwrap();
