@@ -2,15 +2,19 @@ use super::*;
 use crate::profiles::receipt;
 use serde::Deserialize;
 
-#[derive(Deserialize)]
+const APPLIED_REQUIRED: &str = "Choose the reply from an applied dotfile rollout";
+
+#[derive(Serialize, Deserialize)]
 struct Receipt {
     profiles_path: PathBuf,
     candidate_path: PathBuf,
     applied: bool,
+    #[serde(default)]
+    changed_profiles: usize,
     profiles: Vec<ReceiptProfile>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct ReceiptProfile {
     profile: String,
     previous: DotfileSync,
@@ -19,16 +23,51 @@ struct ReceiptProfile {
     changed: bool,
 }
 
+#[derive(Deserialize)]
+struct SealedReceipt {
+    #[serde(flatten)]
+    receipt: Receipt,
+    receipt_authentication: Option<receipt::Seal>,
+}
+
 impl Receipt {
     fn load(path: &Path) -> Result<Self> {
-        receipt::read::<Self>(path, "dotfile")?.checked()
+        let saved: SealedReceipt = receipt::read(path, "dotfile")?;
+        ensure!(saved.receipt.applied, APPLIED_REQUIRED);
+        receipt::verify(
+            receipt::Kind::Dotfile,
+            &saved.receipt,
+            saved.receipt_authentication.as_ref(),
+        )?;
+        saved.receipt.checked()
+    }
+
+    fn from_profiles(
+        profiles_path: &Path,
+        candidate_path: &Path,
+        applied: bool,
+        profiles: &[DotfileRolloutProfile],
+    ) -> Self {
+        Self {
+            profiles_path: profiles_path.to_owned(),
+            candidate_path: candidate_path.to_owned(),
+            applied,
+            changed_profiles: profiles.iter().filter(|entry| entry.changed).count(),
+            profiles: profiles
+                .iter()
+                .map(|entry| ReceiptProfile {
+                    profile: entry.profile.clone(),
+                    previous: entry.previous.clone(),
+                    candidate_bundle_sha256: entry.candidate_bundle_sha256.clone(),
+                    next_pin: entry.next_pin.clone(),
+                    changed: entry.changed,
+                })
+                .collect(),
+        }
     }
 
     fn checked(mut self) -> Result<Self> {
-        ensure!(
-            self.applied,
-            "Choose the reply from an applied dotfile rollout"
-        );
+        ensure!(self.applied, APPLIED_REQUIRED);
         ensure!(
             self.profiles_path.is_absolute() && self.candidate_path.is_absolute(),
             "The rollout receipt must identify the original catalog and bundle paths"
@@ -37,6 +76,10 @@ impl Receipt {
         ensure!(
             !self.profiles.is_empty(),
             "The rollout did not change any profiles"
+        );
+        ensure!(
+            self.changed_profiles == self.profiles.len(),
+            "The rollout receipt's changed profile count does not match its entries"
         );
         self.profiles
             .sort_unstable_by(|a, b| a.profile.cmp(&b.profile));
@@ -71,6 +114,12 @@ impl Receipt {
         }
         Ok(self)
     }
+}
+
+pub(super) fn seal_rollout(rollout: &Rollout<'_>) -> Result<receipt::Seal> {
+    let receipt =
+        Receipt::from_profiles(rollout.catalog, rollout.candidate, true, &rollout.profiles);
+    receipt::seal(receipt::Kind::Dotfile, &receipt)
 }
 
 #[derive(Serialize)]
@@ -205,23 +254,12 @@ impl DotfileRolloutReport {
     }
 
     pub fn rollback(&self, review: Option<&str>) -> Result<DotfileRollbackReport> {
-        let receipt = Receipt {
-            profiles_path: self.profiles_path.clone(),
-            candidate_path: self.candidate_path.clone(),
-            applied: self.applied,
-            profiles: self
-                .profiles
-                .iter()
-                .filter(|entry| entry.changed)
-                .map(|entry| ReceiptProfile {
-                    profile: entry.profile.clone(),
-                    previous: entry.previous.clone(),
-                    candidate_bundle_sha256: entry.candidate_bundle_sha256.clone(),
-                    next_pin: entry.next_pin.clone(),
-                    changed: entry.changed,
-                })
-                .collect(),
-        }
+        let receipt = Receipt::from_profiles(
+            &self.profiles_path,
+            &self.candidate_path,
+            self.applied,
+            &self.profiles,
+        )
         .checked()?;
         let store = ProfileStore::new(receipt.profiles_path.clone())?;
         rollback(&store, receipt, review)
@@ -260,4 +298,69 @@ fn rollback(
         applied: review.is_some(),
         review: token,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::fs;
+
+    #[test]
+    fn sealed_dotfile_receipt_survives_reformatting_and_rejects_changed_approval() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let catalog = root.join("profiles.json");
+        let previous = root.join("original.json");
+        let candidate = root.join("revision.json");
+        let receipt_file = root.join("rollout-reply.json");
+        let fingerprint = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        fs::write(&previous, br##"{"version":1,"bash":"# original"}"##)?;
+        fs::write(&candidate, br##"{"version":1,"bash":"# revision"}"##)?;
+        fs::write(
+            &catalog,
+            json!({"profiles": {"Fleet": {
+                "host": "fleet.example.test", "user": "ops", "port": 22,
+                "auth": "identity", "identity": "identity.key", "host_key": fingerprint,
+                "dotfiles": {
+                    "bundle": &previous, "shell": "bash", "home": "/home/ops",
+                    "host": "fleet.example.test", "user": "ops", "port": 22,
+                    "fingerprint": fingerprint,
+                },
+            }}})
+            .to_string(),
+        )?;
+        let store = ProfileStore::new(catalog.clone())?;
+        let profiles = ["Fleet".to_owned()];
+        let preview = store.rollout_dotfiles(&profiles, &candidate, None)?;
+        assert!(preview.receipt_authentication.is_none());
+        let applied = store.rollout_dotfiles(&profiles, &candidate, Some(&preview.review))?;
+        assert!(applied.receipt_authentication.is_some());
+        applied.save_rollback_receipt(&receipt_file)?;
+        let reply: Value = serde_json::from_slice(&fs::read(&receipt_file)?)?;
+
+        fs::write(&receipt_file, serde_json::to_vec_pretty(&reply)?)?;
+        let restored = store.rollback_dotfile_receipt(&receipt_file, None)?;
+        assert_eq!(restored.profiles[0].restore.bundle, previous);
+        let rolled_out = fs::read(&catalog)?;
+        for (field, value) in [
+            (
+                "/result/profiles/0/previous/bundle",
+                json!(root.join("backup.json")),
+            ),
+            ("/result/profiles/0/profile", json!("Backup")),
+        ] {
+            let mut changed = reply.clone();
+            *changed.pointer_mut(field).unwrap() = value;
+            let parsed: SealedReceipt = serde_json::from_value(changed["result"].clone())?;
+            assert!(parsed.receipt.checked().is_ok());
+            fs::write(&receipt_file, serde_json::to_vec(&changed)?)?;
+            assert!(Receipt::load(&receipt_file).is_err());
+            assert_eq!(fs::read(&catalog)?, rolled_out);
+        }
+
+        let same_run = applied.rollback(None)?;
+        assert_eq!(same_run.review, restored.review);
+        Ok(())
+    }
 }

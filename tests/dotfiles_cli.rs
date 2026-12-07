@@ -5,6 +5,7 @@ use w11term::sftp::{DotfileBundle, DotfileShell};
 fn cli(directory: &Path, verb: &str, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
         .current_dir(directory)
+        .env("W11TERM_DATA_DIR", directory)
         .env_remove("LOCALAPPDATA")
         .arg(verb)
         .args(args)
@@ -934,9 +935,33 @@ fn rollback_checks_the_applied_receipt_approvals_and_reviewed_files() {
             rollout_token,
         ],
     ));
+    assert!(applied["result"]["receipt_authentication"].is_string());
     fs::write(&receipt, applied.to_string()).unwrap();
     let rolled_out_catalog = fs::read_to_string(&catalog).unwrap();
 
+    let mut legacy_receipt = applied.clone();
+    legacy_receipt["result"]
+        .as_object_mut()
+        .unwrap()
+        .remove("receipt_authentication");
+    fs::write(&receipt, legacy_receipt.to_string()).unwrap();
+    let rejected = rollback(root, None);
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("no local authentication"));
+    assert_eq!(fs::read_to_string(&catalog).unwrap(), rolled_out_catalog);
+
+    let other_install = tempfile::tempdir().unwrap();
+    fs::write(
+        other_install.path().join("rollout-reply.json"),
+        applied.to_string(),
+    )
+    .unwrap();
+    let rejected = rollback(other_install.path(), None);
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("local receipt key is unavailable"));
+    assert_eq!(fs::read_to_string(&catalog).unwrap(), rolled_out_catalog);
+
+    fs::write(&receipt, applied.to_string()).unwrap();
     let preview = reply(rollback(root, None));
     assert_eq!(
         preview["result"]["profiles"][1]["restore_status"],
@@ -960,4 +985,25 @@ fn rollback_checks_the_applied_receipt_approvals_and_reviewed_files() {
             .contains("West no longer matches the applied rollout")
     );
     assert_eq!(fs::read_to_string(&catalog).unwrap(), edited.to_string());
+
+    fs::write(&catalog, &rolled_out_catalog).unwrap();
+    let mut recovery = vec![
+        "--profiles",
+        "profiles.json",
+        "--candidate",
+        "previous.json",
+        "--profile",
+        "East",
+    ];
+    let reviewed = reply(cli(root, "rollout-dotfiles-profiles", &recovery));
+    assert_eq!(reviewed["result"]["applied"], false);
+    assert_eq!(fs::read_to_string(&catalog).unwrap(), rolled_out_catalog);
+    recovery.extend(["--review", reviewed["result"]["review"].as_str().unwrap()]);
+    let recovered = reply(cli(root, "rollout-dotfiles-profiles", &recovery));
+    assert_eq!(recovered["result"]["applied"], true);
+    let catalog: Value = serde_json::from_slice(&fs::read(catalog).unwrap()).unwrap();
+    assert_eq!(
+        catalog["profiles"]["East"]["dotfiles"]["bundle"],
+        json!(original)
+    );
 }

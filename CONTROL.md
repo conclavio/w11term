@@ -1778,6 +1778,8 @@ While the Windows rollout result is open, **Review rollback** lists the bundle p
 
 Choose **Save rollout receipt** in the Windows result to keep a JSON file you can use after closing the editor. The receipt includes the local catalog and bundle paths and the profile names and approval metadata. For a CLI rollout, save the JSON reply from the successful apply for the same purpose.
 
+The Windows editor and CLI authenticate the receipt against the w11term data directory and Windows account that created it. Use that directory and account when reopening the receipt for a new rollback review. Older receipts without authentication and receipts from another data directory or account remain readable as JSON. To restore prior approvals from those receipts, select each original dotfile bundle and its affected profiles, then review and apply a new rollout.
+
 To reopen either receipt in Windows, go to **Settings → Edit profile → SSH dotfiles → Review rollout receipt**. Choose a receipt for the profile catalog the window uses. Review the previous paths, pins, and bundle status, then choose **Apply reviewed rollback** to restore the listed approvals.
 
 `rollback-dotfiles-profiles` accepts either receipt and previews the previous bundle paths and pins for the profiles that rollout changed. It uses the catalog recorded in the reply and rejects the whole batch if any of those approvals have since changed. The preview reports whether each previous bundle is available and whether it matches its saved pin. Rollback restores the prior approvals even if a previous bundle is missing. Login sync checks the restored approval and bundle when a new SSH session opens.
@@ -1994,6 +1996,8 @@ By default, the Windows review checks local files and cached executables for eve
 Set **Candidate build requirement** before opening the review to require verified builds for x86-64, ARM64, or every declared architecture. The review shows why Apply is unavailable until each required command has a verified build. Apply rechecks the required files before saving the batch.
 
 From the rollout result, choose **Review tool rollback** to see the manifest paths, pin policies, and file status for each profile. **Apply reviewed tool rollback** restores the previous approvals together. Choose **Save tool rollout receipt** to keep a receipt for later, then reopen it from **Open tool rollout receipt** in the audit. The Windows audit and CLI use the same receipt format. The audit opens receipts for its current profile catalog.
+
+Use the w11term data directory and Windows account that created the receipt to authenticate it and start a new rollback review. Older receipts without authentication and receipts from another data directory or account remain readable as JSON. To restore prior approvals from those receipts, select each original manifest and its affected profiles, then review and apply a new rollout.
 
 ```powershell
 $rollout = @('rollout-tool-profiles', '--candidate', '.\Fleet revision.json', '--profile', 'East', '--profile', 'West')
