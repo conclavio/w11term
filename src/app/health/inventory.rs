@@ -108,6 +108,13 @@ const COMPOSE_LOG_LABELS: LogLabels = LogLabels {
     lines: COMPOSE_LOG_LINES,
 };
 
+const COMPOSE_SERVICE_LOG_LABELS: LogLabels = LogLabels {
+    name: "Compose service logs",
+    loading: "Reading Compose service logs…",
+    empty: "No logs reported by the selected service containers",
+    ..COMPOSE_LOG_LABELS
+};
+
 impl Kind {
     fn labels(self) -> &'static Labels {
         match self {
@@ -563,6 +570,7 @@ impl From<Container> for Row {
             .map(|membership| compose_projects::Member {
                 project: membership.project,
                 service: membership.service,
+                one_off: membership.one_off,
                 running,
                 needs_attention,
             });
@@ -577,6 +585,9 @@ impl From<Container> for Row {
         {
             description.push_str(" · Compose service ");
             description.push_str(service);
+        }
+        if compose.as_ref().is_some_and(|member| member.one_off) {
+            description.push_str(" · One-off");
         }
         Self {
             name: container.name,
@@ -916,12 +927,30 @@ impl Browser {
         self.compose_projects.is_some() && self.compose_project().is_none()
     }
 
+    fn shows_compose_services(&self) -> bool {
+        self.compose_projects
+            .as_ref()
+            .is_some_and(compose_projects::Projects::shows_services)
+    }
+
+    fn compose_service(&self) -> Option<&str> {
+        self.compose_projects
+            .as_ref()
+            .and_then(compose_projects::Projects::service)
+    }
+
+    fn compose_containers_back_label(&self) -> &'static str {
+        if self.compose_service().is_some() {
+            "Back to service containers"
+        } else {
+            "Back to project containers"
+        }
+    }
+
     fn includes_row(&self, row: &Row) -> bool {
-        self.compose_project().is_none_or(|project| {
-            row.compose
-                .as_ref()
-                .is_some_and(|member| member.project == project)
-        })
+        self.compose_projects
+            .as_ref()
+            .is_none_or(|projects| projects.includes(row.compose.as_ref()))
     }
 
     fn edit_compose_projects(&mut self, action: compose_projects::Action) {
@@ -932,6 +961,24 @@ impl Browser {
             return;
         }
         let pending = self.pending();
+        if matches!(
+            action,
+            compose_projects::Action::OpenServices | compose_projects::Action::Services(_)
+        ) {
+            if let Some(projects) = &mut self.compose_projects
+                && projects.edit_services(
+                    &self.rows,
+                    action,
+                    &mut self.query,
+                    &mut self.page,
+                    pending,
+                )
+            {
+                self.visit = Arc::new(());
+                self.update_matches();
+            }
+            return;
+        }
         if let Some(projects) = &mut self.compose_projects
             && let Some(project) = projects.edit(&self.rows, action, pending)
         {
@@ -940,26 +987,27 @@ impl Browser {
                 std::mem::take(&mut self.query),
                 std::mem::take(&mut self.page),
             );
+            self.visit = Arc::new(());
             self.update_matches();
         }
     }
 
     fn leave_compose_view(&mut self) {
-        if let Some((query, page)) = self
+        if self
             .compose_projects
             .as_mut()
-            .and_then(compose_projects::Projects::back_to_index)
+            .is_some_and(|projects| projects.back(&mut self.query, &mut self.page))
         {
-            self.query = query;
-            self.page = page;
             self.update_matches();
         } else {
             self.compose_projects = None;
         }
+        self.visit = Arc::new(());
     }
 
     fn open_compose_logs(&mut self, project: String) {
-        if self.compose_project() != Some(project.as_str())
+        if self.shows_compose_services()
+            || self.compose_project() != Some(project.as_str())
             || !(1..=COMPOSE_LOG_CONTAINERS).contains(&self.matches.len())
         {
             return;
@@ -978,7 +1026,11 @@ impl Browser {
             })
             .collect::<Vec<_>>();
         if !sources.is_empty() {
-            self.select_log(LogSource::Compose(sources.into()), project);
+            let name = self.compose_service().map_or_else(
+                || project.clone(),
+                |service| format!("{project} · {service}"),
+            );
+            self.select_log(LogSource::Compose(sources.into()), name);
         }
     }
 
@@ -1011,6 +1063,10 @@ impl Browser {
             "Process service"
         } else if self.listing() && self.shows_compose_index() {
             "Compose projects"
+        } else if self.listing() && self.shows_compose_services() {
+            "Compose services"
+        } else if self.listing() && self.compose_service().is_some() {
+            "Compose service containers"
         } else if self.listing() && self.compose_project().is_some() {
             "Compose project containers"
         } else {
@@ -1039,6 +1095,10 @@ impl Browser {
                 "Refresh services in interval"
             } else if self.shows_compose_index() {
                 "Refresh Compose projects"
+            } else if self.shows_compose_services() {
+                "Refresh Compose services"
+            } else if self.compose_service().is_some() {
+                "Refresh service containers"
             } else if self.compose_project().is_some() {
                 "Refresh project containers"
             } else {
@@ -1080,6 +1140,9 @@ impl Browser {
 
     fn log_labels(&self) -> &LogLabels {
         match &self.selected {
+            Some((LogSource::Compose(_), _)) if self.compose_service().is_some() => {
+                &COMPOSE_SERVICE_LOG_LABELS
+            }
             Some((LogSource::Compose(_), _)) => &COMPOSE_LOG_LABELS,
             Some((LogSource::Invocation(..), _)) => &INVOCATION_LOG_LABELS,
             Some((LogSource::Timer(..), _)) => &TIMER_LOG_LABELS,
@@ -1361,7 +1424,7 @@ impl Browser {
                 disk_usage.inspection_back_label().into()
             } else if self.listing() {
                 if self.compose_project().is_some() {
-                    "Back to project containers".into()
+                    self.compose_containers_back_label().into()
                 } else {
                     format!("Back to {}", labels.plural)
                 }
@@ -1383,10 +1446,14 @@ impl Browser {
             "Back to project containers".into()
         } else if self.listing() && self.shows_compose_index() {
             "Back to containers".into()
+        } else if self.listing() && self.shows_compose_services() {
+            "Back to project containers".into()
+        } else if self.listing() && self.compose_service().is_some() {
+            "Back to Compose services".into()
         } else if self.listing() && self.compose_project().is_some() {
             "Back to Compose projects".into()
         } else if !self.direct && self.compose_project().is_some() {
-            "Back to project containers".into()
+            self.compose_containers_back_label().into()
         } else if self.listing() || self.direct {
             self.return_label.into()
         } else {
@@ -1771,17 +1838,56 @@ impl Browser {
             body.extend(projects.fields(&self.rows, self.pending(), &self.visit, ctx));
             return;
         }
+        if self.shows_compose_services()
+            && let Some(projects) = &self.compose_projects
+        {
+            body.extend(projects.services_fields(&self.rows, self.pending(), &self.visit, ctx));
+            return;
+        }
         let project = self.compose_project();
+        let service = self.compose_service();
         if let Some(project) = project {
             body.push(KeyedView::new(
                 "project-name",
                 detail(project, "Compose project"),
             ));
-            let count = self.matches.len();
-            let title = if count == 1 {
-                "Project logs (1 container)".to_owned()
+            if let Some(service) = service {
+                body.push(KeyedView::new(
+                    "service-name",
+                    detail(service, "Compose service"),
+                ));
             } else {
-                format!("Project logs ({count} containers)")
+                let visit = self.visit.clone();
+                body.push(KeyedView::new(
+                    "project-services",
+                    Button::new()
+                        .style(ButtonStyle::Subtle)
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .is_enabled(!self.pending())
+                        .on_click(ctx.callback(move |_| {
+                            message(Action::ComposeProjects(
+                                visit.clone(),
+                                compose_projects::Action::OpenServices,
+                            ))
+                        }))
+                        .content("Services"),
+                ));
+            }
+            let count = self.matches.len();
+            let log_label = if service.is_some() {
+                "Service logs"
+            } else {
+                "Project logs"
+            };
+            let scope = if service.is_some() {
+                "service"
+            } else {
+                "project"
+            };
+            let title = if count == 1 {
+                format!("{log_label} (1 container)")
+            } else {
+                format!("{log_label} ({count} containers)")
             };
             let project = project.to_owned();
             let visit = self.visit.clone();
@@ -1789,7 +1895,7 @@ impl Browser {
                 "project-logs",
                 Button::new()
                     .style(ButtonStyle::Subtle)
-                    .automation_name("Project logs")
+                    .automation_name(log_label)
                     .horizontal_alignment(HorizontalAlignment::Left)
                     .is_enabled(!self.pending() && (1..=COMPOSE_LOG_CONTAINERS).contains(&count))
                     .on_click(ctx.callback(move |_| {
@@ -1797,21 +1903,23 @@ impl Browser {
                     }))
                     .content(title),
             ));
-            let visit = self.visit.clone();
-            body.push(KeyedView::new(
-                "project-configuration",
-                Button::new()
-                    .style(ButtonStyle::Subtle)
-                    .horizontal_alignment(HorizontalAlignment::Left)
-                    .is_enabled(!self.pending())
-                    .on_click(ctx.callback(move |_| {
-                        message(Action::OpenComposeConfiguration(visit.clone()))
-                    }))
-                    .content("Configuration sources"),
-            ));
+            if service.is_none() {
+                let visit = self.visit.clone();
+                body.push(KeyedView::new(
+                    "project-configuration",
+                    Button::new()
+                        .style(ButtonStyle::Subtle)
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .is_enabled(!self.pending())
+                        .on_click(ctx.callback(move |_| {
+                            message(Action::OpenComposeConfiguration(visit.clone()))
+                        }))
+                        .content("Configuration sources"),
+                ));
+            }
             if count > COMPOSE_LOG_CONTAINERS {
                 body.push(KeyedView::new("project-logs-limit", caption(&format!(
-                    "Filter to {COMPOSE_LOG_CONTAINERS} or fewer containers to open project logs."
+                    "Filter to {COMPOSE_LOG_CONTAINERS} or fewer containers to open {scope} logs."
                 ))));
             }
         } else if self.kind == Kind::Docker {
@@ -1919,7 +2027,9 @@ impl Browser {
         body.push(KeyedView::new(
             "filter",
             TextBox::new()
-                .automation_name(if project.is_some() {
+                .automation_name(if service.is_some() {
+                    "Filter service containers"
+                } else if project.is_some() {
                     "Filter project containers"
                 } else {
                     labels.filter
@@ -2329,6 +2439,7 @@ impl TerminalApp {
                     && browser.timers.is_none()
                     && browser.listing()
                     && !browser.shows_compose_index()
+                    && !browser.shows_compose_services()
                     && browser.query != query =>
             {
                 browser.query = query;
@@ -2339,6 +2450,7 @@ impl TerminalApp {
                 if browser.inspection.is_none()
                     && browser.timers.is_none()
                     && browser.listing()
+                    && !browser.shows_compose_services()
                     && !browser.shows_compose_index() =>
             {
                 browser.page = page.min(browser.matches.len().saturating_sub(1) / PAGE)
@@ -2348,6 +2460,8 @@ impl TerminalApp {
                     && browser.listing()
                     && browser.inspection.is_none()
                     && !browser.pending()
+                    && !browser.shows_compose_services()
+                    && browser.compose_service().is_none()
                     && let Some(project) = browser.compose_project() =>
             {
                 browser.compose_configuration =
@@ -2402,6 +2516,7 @@ impl TerminalApp {
                     && browser.timers.is_none()
                     && browser.listing()
                     && !browser.shows_compose_index()
+                    && !browser.shows_compose_services()
                     && !browser.pending()
                     && target.available() =>
             {
@@ -2421,6 +2536,7 @@ impl TerminalApp {
                     && browser.can_refresh()
                     && !browser.lists_journal_services()
                     && !browser.shows_compose_index()
+                    && !browser.shows_compose_services()
                     && target.available() =>
             {
                 let name = if browser.listing() {
