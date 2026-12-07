@@ -614,6 +614,7 @@ impl TerminalApp {
             Action::Finished(subject, result) if self.export.pending == Some(subject) => {
                 use w11term::diagnostic_history::Kind;
                 let artifact = match subject {
+                    Subject::DockerUsageSnapshot => Some(Kind::DockerUsageSnapshot),
                     Subject::SshHealthSnapshot => Some(Kind::HealthSnapshot),
                     Subject::SshGroupHealth => Some(Kind::GroupHealthReport),
                     Subject::SshGroupHealthRolloutSetup => Some(Kind::GroupHealthRolloutSetup),

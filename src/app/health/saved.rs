@@ -40,6 +40,7 @@ impl Loaded {
 }
 
 pub(super) enum ViewState {
+    DockerUsage(saved_docker_usage::State),
     GroupHealth(group_saved::State),
     Handles(process_handles::review::State),
     History(saved_view::State),
@@ -79,6 +80,7 @@ impl ViewState {
 
     pub(super) fn pending(&self) -> Option<Arc<()>> {
         match self {
+            Self::DockerUsage(state) => state.pending(),
             Self::GroupHealth(state) => state.pending(),
             Self::Handles(state) => state.pending(),
             Self::History(state) => state.pending(),
@@ -96,6 +98,7 @@ impl ViewState {
 
     pub(super) fn title(&self) -> &'static str {
         let comparison = match self {
+            Self::DockerUsage(_) => return saved_docker_usage::TITLE,
             Self::GroupHealth(state) => return state.title(),
             Self::Handles(state) => return state.title(),
             Self::History(state) => return state.title(),
@@ -115,6 +118,9 @@ impl ViewState {
     pub(super) fn view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
         let export_idle = app.export.pending.is_none();
         let session = app.triage_session();
+        if let Self::DockerUsage(state) = self {
+            return state.view(ctx);
+        }
         if let Self::GroupHealth(state) = self {
             return state.view(app, ctx);
         }
@@ -148,7 +154,8 @@ impl ViewState {
         let mut action = None;
         let mut back = None;
         let body = match self {
-            Self::GroupHealth(_)
+            Self::DockerUsage(_)
+            | Self::GroupHealth(_)
             | Self::Handles(_)
             | Self::History(_)
             | Self::HistoryComparison(_)
