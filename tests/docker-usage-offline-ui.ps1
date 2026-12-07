@@ -294,6 +294,46 @@ try {
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
     $null = Control @('open-diagnostic', '--window', "$windowId", '--kind', 'docker-usage-recording', '--file', $recording)
     $null = Wait-Until 'the CLI can open the same saved recording' { Find-Element '2 of 3 samples captured' }
+    Select-NativeComboItem 'Docker recording sample' "+10 s${dot}Captured" -Close
+    Click 'Set baseline'
+    $null = Wait-Until 'a sample cannot be compared with itself' {
+        $compare = Find-Element 'Compare with baseline'
+        (Find-Element "Baseline${dot}+10 s") -and $compare -and !$compare.Current.IsEnabled
+    }
+    Select-NativeComboItem 'Docker recording sample' "+5 s${dot}Capture failed" -Close
+    $null = Wait-Until 'a failed sample retains the baseline without offering comparison' {
+        (Find-Element "Baseline${dot}+10 s") -and !(Find-Element 'Compare with baseline')
+    }
+    Select-NativeComboItem 'Docker recording sample' "+0 s${dot}Captured" -Close
+    $filter = Wait-Until 'recording filter for comparison' { Find-Element 'Filter recording containers' }
+    $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('bbbbb')
+    Click 'Compare with baseline'
+    $reverse = 'cpu-heavy renamed ' + [char]0x2192 + ' cpu-heavy app'
+    $delta = "CPU +206.25 pp${dot}Memory $([char]0x2212)64.0 MiB${dot}Memory limit Unavailable"
+    $null = Wait-Until 'recorded samples compare in the chosen order using both actual timestamps' {
+        (Find-Element 'Docker usage snapshot comparison') -and (Find-Element $reverse) -and
+            (Find-Element $delta) -and (Find-Element "Sampled${dot}$recordedEndLocal") -and
+            (Find-Element "Sampled${dot}$localStamp") -and !(Find-Element 'memory-heavy app')
+    }
+    $recordingArchive = Join-Path $State 'recording-comparison-archive.json'
+    Save-Comparison 'Save reopenable Docker usage comparison' 'Save reopenable Docker usage comparison' $recordingArchive 'docker-usage-comparison.json'
+    $portable = [IO.File]::ReadAllText($recordingArchive) | ConvertFrom-Json
+    if ($portable.before.name -cne 'docker-recording-view.json (+10 s)' -or
+        $portable.after.name -cne 'docker-recording-view.json (+0 s)' -or $portable.view.query -cne 'bbbbb') {
+        throw 'The comparison archive lost the recording offsets or current filter'
+    }
+    Click 'Back to recording'
+    $null = Wait-Until 'going back restores the selected slot, baseline, and filter' {
+        (Find-Element 'Saved Docker usage recording') -and (Find-Element "Baseline${dot}+10 s") -and
+            (Find-Element "Sampled${dot}$localStamp") -and (Find-Element 'cpu-heavy app') -and
+            !(Find-Element 'memory-heavy app')
+    }
+    Click 'Return to diagnostics overview'
+    Pick-Report $recordingArchive
+    $null = Wait-Until 'the saved recording comparison reopens with both embedded samples' {
+        (Find-Element $delta) -and (Find-Element 'docker-recording-view.json (+10 s)') -and
+            (Find-Element 'docker-recording-view.json (+0 s)') -and !(Find-Element 'Back to recording')
+    }
     if ((@((Control @('list')).sessions | ForEach-Object { $_.id }) -join ',') -ne $demoPanes) {
         throw 'An offline report opened an additional terminal pane'
     }
