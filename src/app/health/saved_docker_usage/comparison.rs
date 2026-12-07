@@ -100,18 +100,15 @@ fn snapshot(label: &str, snapshot: &Snapshot) -> View {
     } else {
         "Sampled"
     };
-    StackPanel::new()
-        .spacing(2.0)
-        .children((
-            detail(
-                label,
-                &diagnostics::safe_text(&snapshot.path.to_string_lossy()),
-            ),
-            caption(&format!("{sample_label} · {}", snapshot.captured())),
-            caption(&diagnostics::safe_text(&source)),
-            filter,
-        ))
-        .into()
+    StackPanel::new().spacing(2.0).children((
+        detail(
+            label,
+            &diagnostics::safe_text(&snapshot.path.to_string_lossy()),
+        ),
+        caption(&format!("{sample_label} · {}", snapshot.captured())),
+        caption(&diagnostics::safe_text(&source)),
+        filter,
+    ))
 }
 
 fn change_row(change: &Change<'_>) -> KeyedView {
