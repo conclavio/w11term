@@ -417,7 +417,7 @@ mod tests {
         let input =
             "42 12.50: cpu-clock:u: ab original (prog)\n43 12.50: cpu-clock:u: ab worker (prog)\n";
         let result = fold(input, None, "prog").unwrap();
-        assert_eq!(result.stacks["prog;original"], 1);
-        assert_eq!(result.stacks["prog;worker"], 1);
+        assert_eq!(result.stacks["prog;original;"], 1);
+        assert_eq!(result.stacks["prog;worker;"], 1);
     }
 }
