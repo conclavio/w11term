@@ -316,6 +316,7 @@ pub enum Action {
     OpenDockerUsageRanking(Arc<()>),
     SortDockerUsage(Arc<()>, usize),
     MonitorDockerUsage(Arc<()>, bool),
+    SaveDockerUsageSnapshot(Arc<()>),
     OpenDockerCatalog(Arc<()>, docker_catalog::Kind),
     DockerCatalog(Arc<()>, docker_catalog::Edit),
     OpenDockerActivity(Arc<()>),
@@ -1696,7 +1697,7 @@ impl Browser {
             return body;
         }
         if let Some(usage) = &self.docker_usage_ranking {
-            body.extend(usage.fields(self, ctx));
+            body.extend(usage.fields(self, can_save, ctx));
             return body;
         }
         if let Some(catalog) = &self.docker_catalog {
@@ -2563,6 +2564,9 @@ impl TerminalApp {
             self.close_health();
             return;
         }
+        if let Action::SaveDockerUsageSnapshot(visit) = &action {
+            return self.save_docker_usage_snapshot(visit, ctx);
+        }
         if let Action::Document(visit, log::Action::Save(kind)) = &action {
             self.save_health_log(visit, *kind, ctx);
             return;
@@ -3276,6 +3280,7 @@ impl TerminalApp {
             Action::SaveOomEvidence(_)
             | Action::FollowDockerActivity(_)
             | Action::OpenContainerShell(_)
+            | Action::SaveDockerUsageSnapshot(_)
             | Action::SaveContainerFile(..) => (),
             Action::Finished(ticket, result) => {
                 let Some(pending) = browser

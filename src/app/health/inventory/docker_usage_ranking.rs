@@ -1,30 +1,10 @@
 use super::{docker_usage_poll::Poll, *};
 use chrono::Local;
+use w11term::ssh::health::saved::docker_usage::Sort;
+
+mod export;
 
 pub(super) const TITLE: &str = "Docker container usage";
-
-#[derive(Clone, Copy)]
-enum Sort {
-    Cpu,
-    Memory,
-    MemoryLimit,
-}
-
-impl Sort {
-    const OPTIONS: [(Self, &'static str); 3] = [
-        (Self::Cpu, "CPU usage"),
-        (Self::Memory, "Memory used"),
-        (Self::MemoryLimit, "Memory limit usage"),
-    ];
-
-    fn value(self, reading: &ContainerUsage) -> Option<u64> {
-        match self {
-            Self::Cpu => reading.cpu_basis_points(),
-            Self::Memory => reading.memory_used_bytes(),
-            Self::MemoryLimit => reading.memory_basis_points(),
-        }
-    }
-}
 
 pub(super) struct Panel {
     subjects: Vec<(ContainerId, String)>,
@@ -92,7 +72,30 @@ impl Panel {
             .find_map(|(candidate, name)| (candidate == id).then_some(name.as_str()))
     }
 
-    pub fn fields(&self, browser: &Browser, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
+    fn ranked_rows(&self, snapshot: &ContainerUsageSnapshot) -> Vec<&(ContainerId, String)> {
+        let metric = Sort::OPTIONS[self.sort].0;
+        let mut rows: Vec<_> = self.subjects.iter().collect();
+        let value = |id| {
+            snapshot
+                .readings
+                .get(id)
+                .and_then(|reading| metric.live_value(reading))
+        };
+        rows.sort_unstable_by(|(left_id, left_name), (right_id, right_name)| {
+            value(right_id)
+                .cmp(&value(left_id))
+                .then_with(|| left_name.cmp(right_name))
+                .then_with(|| left_id.full().cmp(right_id.full()))
+        });
+        rows
+    }
+
+    pub fn fields(
+        &self,
+        browser: &Browser,
+        can_save: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Vec<KeyedView> {
         if self.subjects.len() > CONTAINER_USAGE_LIMIT {
             return vec![KeyedView::new(
                 "limit",
@@ -134,12 +137,30 @@ impl Panel {
         } else {
             View::empty()
         };
+        let save = if self.snapshot.is_some() {
+            const LABEL: &str = "Save Docker usage snapshot";
+            let visit = browser.visit.clone();
+            title_tools::button(LABEL)
+                .grid_column(2)
+                .width(32.0)
+                .is_enabled(can_save)
+                .on_click(
+                    ctx.callback(move |_| message(Action::SaveDockerUsageSnapshot(visit.clone()))),
+                )
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e81c}")
+                        .tooltip_with(title_tools::below(LABEL)),
+                )
+        } else {
+            View::empty()
+        };
         fields.push(KeyedView::new(
             "controls",
             Grid::new()
-                .columns([GridLength::Star(1.0), GridLength::Auto])
+                .columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Auto])
                 .column_spacing(6.0)
-                .children((sort, monitor)),
+                .children((sort, monitor, save)),
         ));
         if self.requested || browser.pending() {
             fields.push(KeyedView::new("loading", caption("Reading Docker usage…")));
@@ -168,21 +189,7 @@ impl Panel {
                     .format("%Y-%m-%d %H:%M:%S %:z"),
             )),
         ));
-        let metric = Sort::OPTIONS[self.sort].0;
-        let mut rows: Vec<_> = self.subjects.iter().collect();
-        let value = |id| {
-            snapshot
-                .readings
-                .get(id)
-                .and_then(|reading| metric.value(reading))
-        };
-        rows.sort_unstable_by(|(left_id, left_name), (right_id, right_name)| {
-            value(right_id)
-                .cmp(&value(left_id))
-                .then_with(|| left_name.cmp(right_name))
-                .then_with(|| left_id.full().cmp(right_id.full()))
-        });
-        fields.extend(rows.into_iter().map(|(id, name)| {
+        fields.extend(self.ranked_rows(snapshot).into_iter().map(|(id, name)| {
             let name = diagnostics::safe_text(name);
             let summary = snapshot.readings.get(id).map_or_else(
                 || "No usage reported".into(),

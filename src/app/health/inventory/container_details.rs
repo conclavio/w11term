@@ -1,6 +1,7 @@
 use super::{docker_usage_poll::Poll, inspection, *};
 use chrono::{DateTime, Local};
 use std::collections::VecDeque;
+use w11term::ssh::health::saved::docker_usage::format_percent;
 use w11term::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS};
 
 #[derive(Clone, Copy)]
@@ -270,10 +271,6 @@ impl Component for PeakLogsMenu {
                 }),
             ))
     }
-}
-
-fn format_percent(basis_points: u64) -> String {
-    format!("{}.{:02}%", basis_points / 100, basis_points % 100)
 }
 
 pub(super) fn fields(
