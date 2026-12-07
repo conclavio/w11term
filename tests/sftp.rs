@@ -1303,9 +1303,13 @@ impl server::Handler for Peer {
             let query = ["15m", "1h", "24h"].into_iter().find_map(|window| {
                 let bounds = format!("LC_ALL=C docker events --since={window} --until=-1s ");
                 let options = command.strip_prefix(&bounds)?;
-                if options.starts_with(&format!("--filter=type=container --filter=container={id} --format ")) {
+                if options.starts_with(&format!(
+                    "--filter=type=container --filter=container={id} --format "
+                )) {
                     Some((window, "docker-events", false))
-                } else if options.starts_with("--format ") && options.contains(r#"index .Actor.Attributes "name""#) {
+                } else if options.starts_with("--format ")
+                    && options.contains(r#"index .Actor.Attributes "name""#)
+                {
                     Some((window, "docker-activity", true))
                 } else {
                     None

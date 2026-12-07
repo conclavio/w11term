@@ -8542,18 +8542,27 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         "id":"edge_data","kind":"volume","scope":"local","action":"mount",
         "time":1782864300,"time_nano":1782864300001020299i64,
     })];
-    activity.extend((0..25).map(|index| json!({
-        "id":format!("spare-{index}"),"kind":"volume","scope":"local","action":"create",
-        "time":1782864300,"time_nano":1782864300001020300i64 + index,
-    })));
+    activity.extend((0..25).map(|index| {
+        json!({
+            "id":format!("spare-{index}"),"kind":"volume","scope":"local","action":"create",
+            "time":1782864300,"time_nano":1782864300001020300i64 + index,
+        })
+    }));
     activity.extend([
         json!({"id":sibling,"name":"web-shadow","kind":"container","scope":"local","action":"die",
             "time":1782864300,"time_nano":1782864300001020330i64,"exit_code":"137"}),
         json!({"id":"b".repeat(64),"name":"edge-front","kind":"network","scope":"swarm","action":"connect",
             "time":1782864300,"time_nano":1782864300001020331i64}),
     ]);
-    fs::write(root.join("docker-activity"), activity.iter().map(ToString::to_string)
-        .collect::<Vec<_>>().join("\n")).unwrap();
+    fs::write(
+        root.join("docker-activity"),
+        activity
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
     fs::write(root.join("docker-processes-mode"), "hold").unwrap();
     fs::write(root.join("docker-processes-trace"), []).unwrap();
     let network_id = "b".repeat(64);
