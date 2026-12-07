@@ -1503,6 +1503,8 @@ When the example has observed peaks on both sides, **Compare peak logs** and **C
 
 The evidence view and its exports retain the selected container’s original budget verdict, limit, observed increase, and any reason the verdict was inconclusive. If you swap Before and After, the cards label their original verdict roles.
 
+Use `w11term-cli compare-ssh-docker-peak-evidence` to capture the logs or events for two exact container peaks through a background SSH pane and save them with the budget verdict for offline review. [Capture Docker peak evidence from a script](CONTROL.md#capture-docker-peak-evidence-from-a-script)
+
 In Diagnostics, use **Compare saved diagnostics…** to choose two Docker recordings. Filter the containers, switch between CPU and memory metrics, and open a Before or After peak at its recorded sample. Use **Match replacements by name** for unambiguous replacements. The export menu saves either the JSON report or a reopenable archive with both complete recordings and the current comparison settings.
 
 Use **Compare trends** on a matched container to see Before and After on the same scale. The charts align by scheduled time since each recording began. A shorter run shows where its schedule ends, and a failed capture shows as a gap. Select an offset to see each actual capture time, the change when both sides have a reading, and links to the exact saved samples.

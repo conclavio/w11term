@@ -1,9 +1,10 @@
 use super::*;
+use crate::sftp::TransferCancel;
 use crate::ssh::{
     CaptureStop, TriageReport, TriageTarget,
     health::{
-        InvocationId, JournalBootId, JournalSeverity, LogRange, OomIncrease, ProcessScope,
-        ServiceRunList, ServiceUnit, SystemdTimer, Target as HealthTarget, TimerUnit,
+        ContainerId, InvocationId, JournalBootId, JournalSeverity, LogRange, OomIncrease,
+        ProcessScope, ServiceRunList, ServiceUnit, SystemdTimer, Target as HealthTarget, TimerUnit,
         group::{
             SnapshotPlan,
             report::Report as GroupHealthReport,
@@ -18,9 +19,12 @@ use crate::ssh::{
         },
         log_snapshot::{
             capture as health_log,
-            comparison::{CaptureRequest, CaptureSource, save_journal_archive},
+            comparison::{CaptureRequest, CaptureSource, save_journal_archive, save_live_archive},
         },
-        saved::docker_usage::{Scope as DockerUsageScope, Sort as DockerUsageSort},
+        saved::docker_usage::{
+            Budget as DockerBudget, DockerPeakEvidencePlan, DockerPeakEvidenceSample,
+            Scope as DockerUsageScope, Sort as DockerUsageSort,
+        },
         saved::history::{
             SavedHistory, SavedOomIncrease,
             oom::{latest_increase, select_increase},
@@ -40,6 +44,14 @@ use std::{
 pub(super) struct CapturePaths {
     pub capture: PathBuf,
     pub report: Option<PathBuf>,
+}
+
+struct CancelDockerPeakCapture(TransferCancel);
+
+impl Drop for CancelDockerPeakCapture {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
 }
 
 pub struct RetainedGroupRollout {
@@ -882,6 +894,100 @@ impl Registry {
             }))
         })
         .await?
+    }
+
+    pub(super) async fn compare_ssh_docker_peak_evidence(
+        &self,
+        request: DockerPeakEvidenceRequest,
+    ) -> Result<Value> {
+        let DockerPeakEvidenceRequest {
+            pane,
+            connection_generation,
+            before,
+            after,
+            before_id,
+            after_id,
+            metric,
+            maximum,
+            source,
+            output_file,
+        } = request;
+        ensure!(
+            before.is_absolute() && after.as_ref().is_none_or(|path| path.is_absolute()),
+            "Choose absolute paths for the Docker recordings or comparison archive"
+        );
+        let before_id = ContainerId::parse(before_id).context("Invalid Before container ID")?;
+        let after_id = after_id
+            .map(ContainerId::parse)
+            .transpose()
+            .context("Invalid After container ID")?
+            .unwrap_or_else(|| before_id.clone());
+        let before_target = self.ssh_health_target(pane, connection_generation).await?;
+        let generation = NonZeroU64::new(before_target.connection_generation())
+            .context("Missing SSH connection generation")?;
+        let after_target = self.ssh_health_target(pane, Some(generation)).await?;
+        let (_cancel_before, before_canceled) = oneshot::channel();
+        let (_cancel_after, after_canceled) = oneshot::channel();
+        let cancel_capture = CancelDockerPeakCapture(TransferCancel::default());
+        let cancel = cancel_capture.0.clone();
+        tokio::task::spawn_blocking(move || {
+            let artifact = "Docker peak evidence comparison bundle";
+            diagnostic_destination(&output_file, artifact)?;
+            let plan = DockerPeakEvidencePlan::open(
+                &before,
+                after.as_deref(),
+                [&before_id, &after_id],
+                DockerBudget { metric, maximum },
+            )?;
+            let (host, user, port) = before_target.endpoint();
+            ensure!(
+                plan.endpoint.host.eq_ignore_ascii_case(host)
+                    && plan.endpoint.user == user
+                    && plan.endpoint.port == port,
+                "The selected SSH pane does not match the Docker recording endpoint {}",
+                crate::diagnostic_text::safe_text(&crate::diagnostic_text::ssh_endpoint(
+                    &plan.endpoint.user,
+                    &plan.endpoint.host,
+                    plan.endpoint.port,
+                ))
+            );
+            let endpoint = json!({ "host": host, "user": user, "port": port });
+            let [before_info, after_info] = plan.samples.each_ref().map(|capture| {
+                json!({
+                    "container_id": capture.id.full(),
+                    "sampled_at": capture.sample.sampled_at.to_rfc3339_opts(SecondsFormat::AutoSi, true),
+                    "offset_seconds": capture.sample.offset_seconds,
+                    "range": health_log::Bounds::from(capture.range),
+                })
+            });
+            let capture_request = |target, capture: DockerPeakEvidenceSample, canceled| {
+                let DockerPeakEvidenceSample { id, range, sample } = capture;
+                let source = match source {
+                    DockerPeakEvidenceSource::Logs => CaptureSource::DockerSample { id, range, sample },
+                    DockerPeakEvidenceSource::Events => CaptureSource::DockerSampleEvents { id, range, sample },
+                };
+                CaptureRequest { target, source, canceled }
+            };
+            let [before_sample, after_sample] = plan.samples;
+            let requests = [
+                capture_request(before_target, before_sample, before_canceled),
+                capture_request(after_target, after_sample, after_canceled),
+            ];
+            save_live_archive(requests, &output_file, None, &cancel)?;
+            Ok(json!({
+                "pane": pane,
+                "connection_generation": generation,
+                "endpoint": endpoint,
+                "source": source,
+                "metric": metric,
+                "verdict": plan.verdict,
+                "before": before_info,
+                "after": after_info,
+                "path": output_file,
+            }))
+        })
+        .await
+        .context("Saving the Docker peak evidence comparison")?
     }
 
     pub(super) async fn get_retained_group_rollout(

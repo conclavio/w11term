@@ -164,18 +164,37 @@ pub(crate) fn save_journal_archive(
     output: &Path,
     source_watches: Option<&Path>,
 ) -> Result<()> {
-    let cancel = TransferCancel::default();
+    save_live_archive(requests, output, source_watches, &TransferCancel::default())
+}
+
+pub(crate) fn save_live_archive(
+    requests: [CaptureRequest; 2],
+    output: &Path,
+    source_watches: Option<&Path>,
+    cancel: &TransferCancel,
+) -> Result<()> {
     let directory = tempfile::tempdir()?;
-    let paths = capture_live_files(requests, directory.path(), &cancel)?;
-    crate::transcript::save_with(output, false, |file| {
-        let mut output = BufWriter::new(file);
-        let source = archive::PackInput::Snapshots(paths.each_ref().map(PathBuf::as_path));
-        match source_watches {
-            Some(path) => archive::attach_watches(&mut output, source, [path; 2], &cancel),
-            None => archive::pack(&mut output, source, archive::Grouping::Keep, false, &cancel),
-        }
-        .map_err(io::Error::other)
-    })
+    let paths = capture_live_files(requests, directory.path(), cancel)?;
+    crate::transcript::save_with_before_publish(
+        output,
+        false,
+        |file| {
+            let mut output = CaptureWriter {
+                output: BufWriter::new(file),
+                cancel,
+            };
+            let source = archive::PackInput::Snapshots(paths.each_ref().map(PathBuf::as_path));
+            match source_watches {
+                Some(path) => archive::attach_watches(&mut output, source, [path; 2], cancel),
+                None => archive::pack(&mut output, source, archive::Grouping::Keep, false, cancel),
+            }
+            .map_err(io::Error::other)
+        },
+        || {
+            ensure!(!cancel.is_cancelled(), "SSH log comparison was canceled");
+            Ok(())
+        },
+    )
 }
 
 fn capture_live_files(
@@ -237,12 +256,12 @@ fn capture_live_files(
     Ok(paths)
 }
 
-struct CaptureWriter<'a> {
-    output: BufWriter<File>,
+struct CaptureWriter<'a, W> {
+    output: W,
     cancel: &'a TransferCancel,
 }
 
-impl Write for CaptureWriter<'_> {
+impl<W: Write> Write for CaptureWriter<'_, W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if self.cancel.is_cancelled() {
             return Err(io::Error::other("SSH log comparison was canceled"));

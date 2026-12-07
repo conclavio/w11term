@@ -203,7 +203,9 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 );
                 return Ok(Invocation::new(pid, diagnostics::parse(args)?));
             }
-            health::docker_usage::CAPTURE_VERB | health::docker_usage::RECORD_VERB
+            health::docker_usage::CAPTURE_VERB
+            | health::docker_usage::RECORD_VERB
+            | health::docker_usage::PEAK_EVIDENCE_VERB
                 if verb.is_none() =>
             {
                 ensure!(
@@ -213,10 +215,12 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                         && connection_generation.is_none(),
                     "{arg} accepts --pid and --pane before the command"
                 );
-                return Ok(Invocation::new(
-                    pid,
-                    health::docker_usage::parse_live(&arg, args, pane)?,
-                ));
+                let request = if arg == health::docker_usage::PEAK_EVIDENCE_VERB {
+                    health::docker_usage::parse_peak_evidence(args, pane)?
+                } else {
+                    health::docker_usage::parse_live(&arg, args, pane)?
+                };
+                return Ok(Invocation::new(pid, request));
             }
             health::rollout::OPEN_VERB if verb.is_none() => {
                 ensure!(
@@ -545,6 +549,7 @@ async fn main() -> ExitCode {
         println!("{}", health::docker_usage::CHECK_RECORDING_HELP);
         println!("{}", health::docker_usage::COMPARE_RECORDINGS_HELP);
         println!("{}", health::docker_usage::CHECK_RECORDINGS_HELP);
+        println!("{}", health::docker_usage::PEAK_EVIDENCE_HELP);
         println!("{}", health::docker_usage::CAPTURE_HELP);
         println!("{}", health::docker_usage::RECORD_HELP);
         println!("{}", health::docker_usage::SUMMARY_HELP);
@@ -698,6 +703,12 @@ async fn main() -> ExitCode {
         || args == [health::docker_usage::RECORD_VERB, "-h"]
     {
         println!("{}", health::docker_usage::RECORD_HELP);
+        return ExitCode::SUCCESS;
+    }
+    if args == [health::docker_usage::PEAK_EVIDENCE_VERB, "--help"]
+        || args == [health::docker_usage::PEAK_EVIDENCE_VERB, "-h"]
+    {
+        println!("{}", health::docker_usage::PEAK_EVIDENCE_HELP);
         return ExitCode::SUCCESS;
     }
     if args == [health::rollout::OPEN_VERB, "--help"] || args == [health::rollout::OPEN_VERB, "-h"]
@@ -869,6 +880,128 @@ mod tests {
     fn parse(args: impl IntoIterator<Item = String>) -> Result<(Option<u32>, Request)> {
         let invocation = parse_invocation(args)?;
         Ok((invocation.pid, invocation.request))
+    }
+
+    #[test]
+    fn docker_peak_evidence_preserves_both_recordings_and_the_exact_capture_options() {
+        use w11term::{control::DockerPeakEvidenceSource, ssh::health::saved::docker_usage::Sort};
+
+        let before_id = "a".repeat(64);
+        let after_id = "b".repeat(64);
+        let invocation = parse_invocation(
+            [
+                "--pid",
+                "27",
+                "--pane",
+                "4",
+                health::docker_usage::PEAK_EVIDENCE_VERB,
+                "before recording.json",
+                "after recording.json",
+                "--connection-generation",
+                "6",
+                "--before-id",
+                &before_id,
+                "--after-id",
+                &after_id,
+                "--logs",
+                "--max-cpu-increase-pp",
+                "34.99",
+                "--output-file",
+                "peak evidence.w11log",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        )
+        .unwrap();
+
+        let Request::CompareSshDockerPeakEvidence(request) = invocation.request else {
+            panic!("expected a Docker peak evidence capture");
+        };
+        assert_eq!(invocation.pid, Some(27));
+        assert_eq!(request.pane, 4);
+        assert_eq!(
+            request.connection_generation.map(std::num::NonZeroU64::get),
+            Some(6)
+        );
+        assert_eq!(
+            request.before,
+            std::path::absolute("before recording.json").unwrap()
+        );
+        assert_eq!(
+            request.after,
+            Some(std::path::absolute("after recording.json").unwrap())
+        );
+        assert_eq!(request.before_id, before_id);
+        assert_eq!(request.after_id, Some(after_id));
+        assert!(matches!(request.source, DockerPeakEvidenceSource::Logs));
+        assert_eq!(request.metric, Sort::Cpu);
+        assert_eq!(request.maximum, 3499);
+        assert_eq!(
+            request.output_file,
+            std::path::absolute("peak evidence.w11log").unwrap()
+        );
+        for outcome in ["exceeded", "inconclusive"] {
+            let reply =
+                Reply::from_result(Ok(serde_json::json!({ "verdict": { "outcome": outcome } })));
+            assert_eq!(
+                cli_exit_code(&reply, invocation.success_check),
+                ExitCode::SUCCESS
+            );
+        }
+    }
+
+    #[test]
+    fn docker_peak_evidence_accepts_an_archive_and_rejects_ambiguous_inputs() {
+        use w11term::{control::DockerPeakEvidenceSource, ssh::health::saved::docker_usage::Sort};
+
+        let before_id = "a".repeat(64);
+        let uppercase_id = before_id.to_ascii_uppercase();
+        let command = format!(
+            "{} pair.json --pane 4 --before-id {before_id} --events --max-memory-limit-increase-pp 0 --output-file peak.w11log",
+            health::docker_usage::PEAK_EVIDENCE_VERB,
+        );
+        let parse_line = |line: &str| parse(line.split_ascii_whitespace().map(str::to_owned));
+        let (_, Request::CompareSshDockerPeakEvidence(request)) = parse_line(&command).unwrap()
+        else {
+            panic!("expected a Docker peak evidence capture");
+        };
+        assert_eq!(request.before, std::path::absolute("pair.json").unwrap());
+        assert_eq!(request.after, None);
+        assert_eq!(request.after_id, None);
+        assert!(matches!(request.source, DockerPeakEvidenceSource::Events));
+        assert_eq!(request.metric, Sort::MemoryLimit);
+        assert_eq!(request.maximum, 0);
+
+        for (valid, invalid) in [
+            ("pair.json", ""),
+            ("pair.json", "one.json two.json three.json"),
+            ("--pane 4", ""),
+            ("--pane 4", "--pane 0"),
+            ("--pane 4", "--pane 4 --pane 5"),
+            ("--pane 4", "--pane 4 --connection-generation 0"),
+            (before_id.as_str(), "abc"),
+            (before_id.as_str(), uppercase_id.as_str()),
+            ("--events", ""),
+            ("--events", "--events --logs"),
+            ("--events", "--events --after-id invalid"),
+            ("--max-memory-limit-increase-pp 0", ""),
+            (
+                "--max-memory-limit-increase-pp 0",
+                "--max-cpu-increase-pp 0.001",
+            ),
+            (
+                "--max-memory-limit-increase-pp 0",
+                "--max-memory-increase-bytes 1 --max-cpu-increase-pp 0",
+            ),
+            ("--output-file peak.w11log", ""),
+            (
+                "--output-file peak.w11log",
+                "--output-file peak.w11log --output-file second.w11log",
+            ),
+        ] {
+            let invalid_command = command.replacen(valid, invalid, 1);
+            assert!(parse_line(&invalid_command).is_err(), "{invalid_command}");
+        }
     }
 
     #[test]
