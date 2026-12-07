@@ -16,6 +16,19 @@ pub struct Budget {
     pub maximum: u64,
 }
 
+impl Budget {
+    pub fn parse(metric: Sort, text: &str) -> Option<Self> {
+        let maximum = match metric {
+            Sort::Memory if text.bytes().all(|byte| byte.is_ascii_digit()) => text.parse().ok()?,
+            Sort::Memory => return None,
+            Sort::Cpu | Sort::MemoryLimit => {
+                crate::diagnostic_text::parse_unsigned_hundredths(text)?
+            }
+        };
+        Some(Self { metric, maximum })
+    }
+}
+
 #[derive(Serialize)]
 pub struct CheckReport<'a> {
     kind: &'static str,

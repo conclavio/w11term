@@ -326,24 +326,19 @@ fn budget_options<'a>(flags: &'a [String], verb: &str) -> Result<BudgetOptions<'
             budgets.iter().all(|budget| budget.metric != metric),
             "specify {flag} only once"
         );
-        let value = value()?;
-        let maximum = match metric {
-            Sort::Memory => value
-                .parse()
-                .ok()
-                .filter(|_: &u64| value.bytes().all(|byte| byte.is_ascii_digit()))
-                .with_context(|| format!("{flag} requires a nonnegative integer in bytes"))?,
-            Sort::Cpu | Sort::MemoryLimit => {
-                offline::parse_unsigned_hundredths(value).with_context(|| {
-                    if verb == CHECK_RECORDING_VERB {
-                        format!("{flag} requires a nonnegative percentage with up to two decimal places")
-                    } else {
-                        format!("{flag} requires nonnegative percentage points with up to two decimal places")
-                    }
-                })?
-            }
-        };
-        budgets.push(Budget { metric, maximum });
+        budgets.push(
+            Budget::parse(metric, value()?).with_context(|| match metric {
+                Sort::Memory => format!("{flag} requires a nonnegative integer in bytes"),
+                _ if verb == CHECK_RECORDING_VERB => {
+                    format!(
+                        "{flag} requires a nonnegative percentage with up to two decimal places"
+                    )
+                }
+                _ => format!(
+                    "{flag} requires nonnegative percentage points with up to two decimal places"
+                ),
+            })?,
+        );
     }
     ensure!(
         !budgets.is_empty(),

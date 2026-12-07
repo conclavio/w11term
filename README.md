@@ -1485,6 +1485,8 @@ In **Health → Docker containers → Usage**, open **Record Docker usage** and 
 
 Reopen the recording in **Diagnostics → Open saved diagnostic…** to navigate scheduled samples and gaps. Filter by container name or ID, use **Show peaks** to jump to a container’s peak by metric, or save the selected sample for a separate comparison.
 
+Expand **Docker peak budgets** to set optional CPU, memory, and memory-limit ceilings for the recording. The check follows the container filter across recorded names and IDs. Open a metric’s peak sample to inspect the reading, or save the same JSON verdict the CLI produces.
+
 Choose **Set baseline** on a captured sample, select another captured sample, and choose **Compare with baseline**. Diagnostics uses the baseline as Before and the selected sample as After, in either time order. The comparison supports Markdown and archive export. **Back to recording** restores your place in the recording.
 
 From the selected container, choose **Start**, **Stop**, or **Restart**. Review the SSH endpoint, container name, and full ID before confirming. w11term checks the ID again before submitting the action using the SSH account’s Docker permissions. The container state refreshes after the request returns. If the connection ends without an exit status, check the state before retrying. [Docker start](https://docs.docker.com/reference/cli/docker/container/start/) · [Docker stop](https://docs.docker.com/reference/cli/docker/container/stop/) · [Docker restart](https://docs.docker.com/reference/cli/docker/container/restart/)

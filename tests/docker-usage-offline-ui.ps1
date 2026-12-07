@@ -328,6 +328,59 @@ try {
             (Find-Element "Sampled${dot}$localStamp") -and (Find-Element 'cpu-heavy app') -and
             !(Find-Element 'memory-heavy app')
     }
+    Select-NativeComboItem 'Docker recording sample' "+10 s${dot}Captured" -Close
+    $filter = Wait-Until 'recording filter for budgets' { Find-Element 'Filter recording containers' }
+    $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('cpu-heavy renamed')
+    Set-NativeExpansion 'Docker peak budgets' $true
+    $editType = [System.Windows.Automation.ControlType]::Edit
+    $cpuLimit = Wait-Until 'Docker CPU budget field' { Find-Element 'Max CPU (%)' $editType }
+    $cpuLimit = $cpuLimit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $cpuLimit.SetValue('200.001')
+    $null = Wait-Until 'the budget rejects an inexact percentage' {
+        (Find-Element 'Enter a nonnegative percentage with up to two decimal places for Max CPU (%).') -and
+            !(Find-Element ('Save Docker budget report' + [char]0x2026) $button)
+    }
+    $cpuLimit.SetValue('300')
+    $null = Wait-Until 'the missing sample makes a higher limit inconclusive' {
+        (Find-Element 'Docker budget inconclusive') -and
+            (Find-Element "CPU${dot}Inconclusive${dot}Limit 300.00%")
+    }
+    $cpuLimit.SetValue('200')
+    $memoryLimit = Wait-Until 'Docker memory budget field' { Find-Element 'Max memory used (bytes)' $editType }
+    $memoryLimit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('134217728')
+    $null = Wait-Until 'an earlier measured breach is still decisive with a gap and a renamed container' {
+        (Find-Element 'Docker budget exceeded') -and
+            (Find-Element "cpu-heavy renamed${dot}Peak 218.75%${dot}+0 s") -and
+            (Find-Element "Memory used${dot}Inconclusive${dot}Limit 134217728 B")
+    }
+    $budgetFile = Join-Path $State 'docker-recording-budget.json'
+    Click ('Save Docker budget report' + [char]0x2026)
+    $save = Wait-OwnedDialog 'Save Docker budget report'
+    $null = Wait-Until 'enter the budget output filename' {
+        [FixtureDialog]::SetCommonDialogFilename($save, $budgetFile) -or
+            [FixtureDialog]::SetFilename($save, $budgetFile, 'docker-usage-budget.json')
+    }
+    $null = Wait-Until 'confirm the Docker budget report save' { [FixtureDialog]::ClickButton($save, 1) }
+    $null = Wait-Until 'the budget report was saved' { [IO.File]::Exists($budgetFile) }
+    $priorNativePreference = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $cliReport = & $Cli check-docker-usage-recording $recording --filter 'cpu-heavy renamed' --max-cpu-percent 200 --max-memory-bytes 134217728
+        if ($LASTEXITCODE -ne 2) { throw 'The CLI did not detect the same budget breach' }
+    } finally {
+        $PSNativeCommandUseErrorActionPreference = $priorNativePreference
+    }
+    $guiReport = [IO.File]::ReadAllText($budgetFile).Replace("`r`n", "`n").Trim()
+    if ($guiReport -cne ($cliReport -join "`n").Trim()) { throw 'The native budget report differed from the CLI JSON' }
+    Click 'Open CPU peak sample'
+    $null = Wait-Until 'jumping from the budget selects the exact earlier sample and container' {
+        (Find-Element "Sampled${dot}$localStamp") -and (Find-Element 'cpu-heavy app') -and
+            (Find-Element ('ID ' + ('b' * 64))) -and !(Find-Element 'memory-heavy app') -and
+            !(Find-Element ('Save Docker budget report' + [char]0x2026) $button)
+    }
+    Set-NativeExpansion 'Docker peak budgets' $true
+    $null = Wait-Until 'the budget stays active after visiting its sample' { Find-Element 'Docker budget exceeded' }
+    Set-NativeExpansion 'Docker peak budgets' $false
     Click 'Return to diagnostics overview'
     Pick-Report $recordingArchive
     $null = Wait-Until 'the saved recording comparison reopens with both embedded samples' {

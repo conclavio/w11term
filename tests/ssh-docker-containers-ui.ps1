@@ -258,6 +258,16 @@ function Test-NativeUsageRecording {
             (Find-Element 'Captured in SSH Health') -and (Find-Element '2 of 2 samples captured') -and
                 (Find-Element 'Capture filter') -and (Find-Element 'gateway') -and !(Find-Element 'web-shadow')
         }
+        Set-NativeExpansion 'Docker peak budgets' $true
+        $cpuLimit = Wait-Until 'CPU limit on the in-memory recording' {
+            Find-Element 'Max CPU (%)' ([System.Windows.Automation.ControlType]::Edit)
+        }
+        $cpuLimit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('218.75')
+        $null = Wait-Until 'the complete recording passes at its exact peak limit' {
+            (Find-Element 'Docker budgets passed') -and
+                (Find-Element "CPU${dot}Passed${dot}Limit 218.75%")
+        }
+        Set-NativeExpansion 'Docker peak budgets' $false
         Click-Docker 'Set baseline'
         Select-NativeComboItem 'Docker recording sample' "+5 s${dot}Captured" -Close
         Click-Docker 'Compare with baseline'

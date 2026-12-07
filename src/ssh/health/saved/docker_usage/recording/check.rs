@@ -25,34 +25,34 @@ pub struct PeakCheckReport<'a> {
     captured_samples: usize,
     gaps: Vec<Gap>,
     filter: &'a str,
-    selected_containers: usize,
-    checks: Vec<MetricCheck<'a>>,
+    pub selected_containers: usize,
+    pub checks: Vec<MetricCheck<'a>>,
 }
 
 #[derive(Serialize)]
-struct MetricCheck<'a> {
-    metric: Sort,
+pub struct MetricCheck<'a> {
+    pub metric: Sort,
     unit: &'static str,
-    maximum: u64,
-    outcome: Outcome,
-    containers: Vec<ContainerCheck<'a>>,
+    pub maximum: u64,
+    pub outcome: Outcome,
+    pub containers: Vec<ContainerCheck<'a>>,
 }
 
 #[derive(Serialize)]
-struct ContainerCheck<'a> {
-    id: &'a str,
-    name: &'a str,
-    outcome: Outcome,
-    present_samples: usize,
-    measured_samples: usize,
-    peak: Option<ObservedPeak<'a>>,
+pub struct ContainerCheck<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub outcome: Outcome,
+    pub present_samples: usize,
+    pub measured_samples: usize,
+    pub peak: Option<ObservedPeak<'a>>,
 }
 
 #[derive(Serialize)]
-struct ObservedPeak<'a> {
-    value: u64,
-    offset_seconds: u64,
-    sampled_at: &'a str,
+pub struct ObservedPeak<'a> {
+    pub value: u64,
+    pub offset_seconds: u64,
+    pub sampled_at: &'a str,
 }
 
 impl Recording {
