@@ -2512,6 +2512,18 @@ Add `--compare-with AFTER` to either command to compare two saved SSH logs offli
 
 Use `w11term-cli compare-ssh-health BEFORE AFTER` to compare saved snapshots from the command line. One self-contained comparison file is also accepted as input. The default output is Markdown. Add `--changes-only` to keep just changed readings and coverage changes, or use `--format json` to create a self-contained file for the viewer. Use `--output-file PATH` to save to a new file.
 
+### Compare saved Docker usage
+
+Give `compare-docker-usage` two JSON snapshots from **Save Docker usage snapshot…** with the same recorded SSH endpoint. The command runs offline and matches rows by full container ID.
+
+```powershell
+w11term-cli compare-docker-usage before.json after.json --sort memory --filter worker --changes-only --output-file report.md
+```
+
+The default sort is largest absolute CPU change. Use `--sort memory` for bytes used or `--sort memory-limit` for percentage points of the memory limit. `--filter QUERY` requires every space-separated term to match the Before name, After name, or container ID, ignoring case. `--changes-only` keeps renames, one-sided rows, and changes in numeric readings or their availability. Missing readings are marked unavailable in the report.
+
+The command writes Markdown to stdout by default. `--output-file PATH` saves a new file atomically and prints a JSON receipt with `result.path`. Exit code `1` reports an error on stderr.
+
 ### Collect an SSH group Health snapshot
 
 Use `list-ssh-groups` to find the window and tab IDs, then collect a snapshot from the checked hosts shown by that group's current roster filter. The command captures the roster order and connection generations at launch and leaves the active pane in place.

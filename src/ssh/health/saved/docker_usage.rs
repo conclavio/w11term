@@ -12,7 +12,7 @@ use std::{
 };
 
 mod comparison;
-pub use comparison::Change;
+pub use comparison::{Change, Selection, format_points};
 
 pub(super) const KIND: &str = "w11term-docker-usage";
 const SCHEMA_VERSION: u8 = 1;
@@ -45,6 +45,16 @@ pub struct Scope {
     pub filter: String,
 }
 
+impl Scope {
+    pub fn label(&self) -> String {
+        match (&self.compose_project, &self.compose_service) {
+            (Some(project), Some(service)) => format!("Compose · {project} / {service}"),
+            (Some(project), None) => format!("Compose · {project}"),
+            _ => "Docker container list".into(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Sort {
@@ -60,6 +70,14 @@ impl Sort {
         (Self::Memory, "Memory used"),
         (Self::MemoryLimit, "Memory limit usage"),
     ];
+
+    pub fn comparison_label(self) -> &'static str {
+        match self {
+            Self::Cpu => "Largest CPU change",
+            Self::Memory => "Largest memory change",
+            Self::MemoryLimit => "Largest memory limit change",
+        }
+    }
 
     pub fn live_value(self, reading: &ContainerUsage) -> Option<u64> {
         match self {

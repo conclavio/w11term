@@ -30,6 +30,103 @@ fn compare(directory: &Path, args: &[&str]) -> Output {
     run(directory, "compare-ssh-health", args)
 }
 
+fn docker_snapshot(host: &str, name: &str, memory: u64) -> Value {
+    let usage = |memory_used_bytes| {
+        json!({
+            "cpu_basis_points": 5000, "memory_used_bytes": memory_used_bytes,
+            "memory_limit_basis_points": null, "memory_display": "",
+            "network_display": "", "block_io_display": "", "tasks": null
+        })
+    };
+    json!({
+        "kind": "w11term-docker-usage", "schema_version": 1,
+        "endpoint": {"user": "ops", "host": host, "port": 2222},
+        "sampled_at": "2026-11-01T10:22:33+02:00", "stale": false,
+        "scope": {"compose_project": "dev", "compose_service": null, "filter": ""},
+        "sort": "cpu", "reported_containers": 2,
+        "containers": [
+            {"id": "a".repeat(64), "name": name, "usage": usage(memory)},
+            {"id": "b".repeat(64), "name": "stable", "usage": usage(4096)}
+        ]
+    })
+}
+
+#[test]
+fn docker_comparison_writes_the_same_selection_to_stdout_and_to_a_new_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    fs::write(
+        dir.join("before.json"),
+        docker_snapshot("dev.example", "worker old", 2048).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("after.json"),
+        docker_snapshot("dev.example", "worker new", 1024).to_string(),
+    )
+    .unwrap();
+    let args = [
+        "before.json",
+        "after.json",
+        "--sort",
+        "memory",
+        "--filter",
+        "OLD aaaaa",
+        "--changes-only",
+    ];
+    let report = run(dir, "compare-docker-usage", &args);
+    assert!(report.status.success(), "{report:?}");
+    let markdown = std::str::from_utf8(&report.stdout).unwrap();
+    for text in [
+        "ops@dev.example:2222",
+        "Largest memory change",
+        "OLD aaaaa",
+        "1 of 2 · Changes only",
+        "worker old → worker new",
+        "| Memory used | 2048 B | 1024 B | −1024 B |",
+        "| Memory limit usage | Unavailable | Unavailable | Unavailable |",
+    ] {
+        assert!(markdown.contains(text), "{text}\n{markdown}");
+    }
+    assert!(!markdown.contains("stable"));
+    let mut save_args = args.to_vec();
+    save_args.extend(["--output-file", "report.md"]);
+    let saved = run(dir, "compare-docker-usage", &save_args);
+    assert!(saved.status.success(), "{saved:?}");
+    let receipt: Value = serde_json::from_slice(&saved.stdout).unwrap();
+    assert_eq!(
+        Path::new(receipt["result"]["path"].as_str().unwrap()),
+        dir.join("report.md")
+    );
+    let repeated = run(dir, "compare-docker-usage", &save_args);
+    assert_eq!(repeated.status.code(), Some(1), "{repeated:?}");
+    assert_eq!(fs::read(dir.join("report.md")).unwrap(), report.stdout);
+}
+
+#[test]
+fn docker_comparison_rejects_mismatched_endpoints_before_creating_a_report() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    for (file, host) in [
+        ("before.json", "one.example"),
+        ("after.json", "two.example"),
+    ] {
+        fs::write(
+            dir.join(file),
+            docker_snapshot(host, "worker", 2048).to_string(),
+        )
+        .unwrap();
+    }
+    let result = run(
+        dir,
+        "compare-docker-usage",
+        &["before.json", "after.json", "--output-file", "report.md"],
+    );
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert!(String::from_utf8_lossy(&result.stderr).contains("must have the same SSH endpoint"));
+    assert!(!dir.join("report.md").exists());
+}
+
 fn group_report(hosts: &[Value]) -> Value {
     json!({
         "kind": "w11term-ssh-group-health",

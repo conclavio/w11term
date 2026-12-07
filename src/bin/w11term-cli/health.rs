@@ -17,6 +17,8 @@ use w11term::ssh::health::{
 
 #[path = "health/descriptor.rs"]
 pub(super) mod descriptor;
+#[path = "health/docker_usage.rs"]
+pub(super) mod docker_usage;
 #[path = "health/live_group.rs"]
 pub(super) mod live_group;
 #[path = "health/oom.rs"]

@@ -1,9 +1,12 @@
 use super::*;
-use chrono::{DateTime, FixedOffset, Local};
+use chrono::{DateTime, FixedOffset};
 use std::path::PathBuf;
 use w11term::{
     diagnostic_history::Kind,
-    ssh::health::saved::docker_usage::{Report, Row, Sort, format_percent},
+    ssh::health::saved::{
+        docker_usage::{Report, Row, Selection, Sort, format_percent},
+        history::format_sample_time,
+    },
 };
 
 mod comparison;
@@ -29,10 +32,7 @@ impl Snapshot {
     }
 
     fn captured(&self) -> String {
-        self.sampled_at
-            .with_timezone(&Local)
-            .format("%Y-%m-%d %H:%M:%S %:z")
-            .to_string()
+        format_sample_time(self.sampled_at)
     }
 }
 
@@ -92,7 +92,7 @@ impl State {
                     visit,
                     &loaded.before,
                     after,
-                    comparison::Selection {
+                    Selection {
                         query,
                         sort: *sort,
                         changes_only: *changes_only,
@@ -262,7 +262,7 @@ fn controls(
     let filter_visit = visit.clone();
     let sort_visit = visit.clone();
     let labels = if compare {
-        Sort::OPTIONS.map(|(sort, _)| comparison::sort_label(sort))
+        Sort::OPTIONS.map(|(sort, _)| sort.comparison_label())
     } else {
         Sort::OPTIONS.map(|(_, label)| label)
     };
@@ -468,14 +468,20 @@ impl TerminalApp {
                 self.begin_text_export(
                     text_export::Subject::DockerUsageComparisonMarkdown,
                     move |file| {
-                        comparison::write_markdown(
-                            file,
-                            &loaded,
-                            comparison::Selection {
+                        let Some(after) = &loaded.after else {
+                            return Err(std::io::Error::other(
+                                "Choose two Docker usage snapshots to compare",
+                            ));
+                        };
+                        loaded.before.report.write_comparison_markdown(
+                            &after.report,
+                            [&loaded.before.path, &after.path],
+                            Selection {
                                 query: &query,
                                 sort,
                                 changes_only,
                             },
+                            file,
                         )
                     },
                     ctx,

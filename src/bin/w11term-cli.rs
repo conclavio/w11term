@@ -525,6 +525,7 @@ async fn main() -> ExitCode {
             "w11term-cli [--pid PID] ssh-process-memory-record --pane ID --connection-generation N --process-pid PID --process-start-ticks N --seconds SECONDS [--output-file PATH]"
         );
         println!("{}", health::COMPARE_HELP);
+        println!("{}", health::docker_usage::HELP);
         println!("{}", health::COMPARE_GROUP_HELP);
         println!("{}", health::COMPARE_GROUP_CHECKS_HELP);
         println!("{}", health::COMPARE_GROUP_WATCHES_HELP);

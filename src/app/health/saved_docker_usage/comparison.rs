@@ -1,19 +1,8 @@
 use super::*;
-use w11term::diagnostic_text::signed_delta;
-use w11term::ssh::health::saved::docker_usage::Change;
-
-mod markdown;
-pub(super) use markdown::write_markdown;
+use w11term::ssh::health::saved::docker_usage::{Change, format_points};
 
 const EXPORT: &str = "Export comparison as Markdown…";
 const CHANGES_ONLY: &str = "Changes only";
-
-#[derive(Clone, Copy)]
-pub(super) struct Selection<'a> {
-    pub query: &'a str,
-    pub sort: Sort,
-    pub changes_only: bool,
-}
 
 pub(super) fn view(
     visit: &Arc<()>,
@@ -84,7 +73,7 @@ pub(super) fn view(
                     .content(EXPORT),
             )),
     ));
-    select_changes(&mut changes, selection);
+    selection.apply(&mut changes);
     if changes.is_empty() {
         let empty = if selection.changes_only {
             "No matching changes"
@@ -95,42 +84,6 @@ pub(super) fn view(
     }
     fields.extend(changes.iter().map(change_row));
     StackPanel::new().spacing(8.0).keyed_children(fields)
-}
-
-fn select_changes(changes: &mut Vec<Change<'_>>, selection: Selection<'_>) {
-    let terms: Vec<_> = selection
-        .query
-        .split_whitespace()
-        .map(str::to_lowercase)
-        .collect();
-    changes.retain(|change| {
-        if selection.changes_only && !change.has_changes() {
-            return false;
-        }
-        let row = change.row();
-        let name = row.name.to_lowercase();
-        let former = change.before().map(|before| before.name.to_lowercase());
-        terms.iter().all(|term| {
-            name.contains(term)
-                || row.id.contains(term)
-                || former.as_ref().is_some_and(|name| name.contains(term))
-        })
-    });
-    let magnitude = |change: &Change<'_>| change.delta(selection.sort).map(i128::unsigned_abs);
-    changes.sort_unstable_by(|left, right| {
-        magnitude(right)
-            .cmp(&magnitude(left))
-            .then_with(|| left.row().name.cmp(&right.row().name))
-            .then_with(|| left.row().id.cmp(&right.row().id))
-    });
-}
-
-pub(super) fn sort_label(sort: Sort) -> &'static str {
-    match sort {
-        Sort::Cpu => "Largest CPU change",
-        Sort::Memory => "Largest memory change",
-        Sort::MemoryLimit => "Largest memory limit change",
-    }
 }
 
 fn snapshot(label: &str, snapshot: &Snapshot) -> View {
@@ -155,37 +108,20 @@ fn snapshot(label: &str, snapshot: &Snapshot) -> View {
             &diagnostics::safe_text(&snapshot.path.to_string_lossy()),
         ),
         caption(&format!("{sample_label} · {}", snapshot.captured())),
-        caption(&diagnostics::safe_text(&capture_scope(snapshot))),
+        caption(&diagnostics::safe_text(&scope.label())),
         filter,
     ))
 }
 
-fn capture_scope(snapshot: &Snapshot) -> String {
-    let scope = &snapshot.report.scope;
-    match (&scope.compose_project, &scope.compose_service) {
-        (Some(project), Some(service)) => format!("Compose · {project} / {service}"),
-        (Some(project), None) => format!("Compose · {project}"),
-        _ => "Docker container list".into(),
-    }
-}
-
-fn change_name(change: &Change<'_>) -> String {
-    let row = change.row();
-    match change.before() {
-        Some(before) if before.name != row.name => format!("{} → {}", before.name, row.name),
-        _ => row.name.clone(),
-    }
-}
-
 fn change_row(change: &Change<'_>) -> KeyedView {
     let row = change.row();
-    let name = change_name(change);
+    let name = change.display_name();
     let summary = match (change.before(), change.after()) {
         (Some(_), Some(_)) => format!(
             "CPU {} · Memory {} · Memory limit {}",
-            format_change(change, Sort::Cpu, percentage_points),
-            format_change(change, Sort::Memory, bytes),
-            format_change(change, Sort::MemoryLimit, percentage_points),
+            change.format_delta(Sort::Cpu, format_points),
+            change.format_delta(Sort::Memory, bytes),
+            change.format_delta(Sort::MemoryLimit, format_points),
         ),
         (Some(_), None) => "Only in Before snapshot".into(),
         _ => "Only in After snapshot".into(),
@@ -205,19 +141,4 @@ fn reading(label: &str, row: Option<&Row>) -> View {
     row.map_or_else(View::empty, |row| {
         caption(&format!("{label} · {}", usage_summary(row))).into()
     })
-}
-
-fn percentage_points(points: u64) -> String {
-    format!("{}.{:02} pp", points / 100, points % 100)
-}
-
-fn format_change(
-    change: &Change<'_>,
-    metric: Sort,
-    magnitude: impl FnOnce(u64) -> String,
-) -> String {
-    change.readings(metric).map_or_else(
-        || "Unavailable".into(),
-        |(before, after)| signed_delta(before, after, magnitude),
-    )
 }
