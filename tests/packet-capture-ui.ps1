@@ -19,6 +19,7 @@ $viewer = Join-Path $State 'Fixture Wireshark.exe'
 $startMarker = [IO.File]::ReadAllText((Join-Path $State 'pcap-start-marker'))
 $saveLabel = 'Capture and save' + [char]0x2026
 $reuseLabel = 'Reuse capture settings'
+$verifyReportLabel = 'Verify capture report' + [char]0x2026
 $repeatCompareLabel = 'Compare with original capture'
 $openCaptureLabel = 'Open capture file' + [char]0x2026
 $compareCaptureLabel = 'Compare captures' + [char]0x2026
@@ -246,7 +247,7 @@ function Select-Capture([string]$Path, [string]$Trigger = $openCaptureLabel, [st
 }
 
 function Select-CaptureReport([string]$Path, [string]$Suggested) {
-    Click ('Verify capture report' + [char]0x2026)
+    Click $verifyReportLabel
     $dialog = Wait-Until 'owned packet capture verification picker' { Find-OwnedDialog 'Open packet capture report' }
     $null = Wait-Until 'select the packet report path' {
         [FixtureDialog]::SetFilename($dialog, $Path, $Suggested) -or
@@ -1421,6 +1422,38 @@ try {
             (Find-Element 'Details from capture report') -and
             (Find-Element "Capture filter${dot}udp and dst port 4321") -and
             (Find-Element "Stopped by request${dot}2 packets saved")
+    }
+    Click $verifyReportLabel
+    $dialog = Wait-Until 'owned packet capture verification picker to cancel' {
+        Find-OwnedDialog 'Open packet capture report'
+    }
+    $null = Wait-Until 'cancel verification of a replacement packet report' {
+        [FixtureDialog]::ClickButton($dialog, 2)
+    }
+    $null = Wait-Until 'cancelled verification keeps the verified report and its reuse action' {
+        $verify = Find-Element $verifyReportLabel $button
+        $reuse = Find-Element $reuseLabel $button
+        !(Find-OwnedDialog 'Open packet capture report') -and
+            $verify -and $verify.Current.IsEnabled -and $reuse -and $reuse.Current.IsEnabled -and
+            (Find-Element "Capture matches report${dot}64 bytes verified") -and
+            (Find-Element 'Details from capture report') -and
+            (Find-Element "Capture filter${dot}udp and dst port 4321")
+    }
+
+    $mismatchPath = Join-Path $State 'packet report with a mismatched checksum.json'
+    $mismatch = [IO.File]::ReadAllText($reportPath) | ConvertFrom-Json
+    $mismatch.sha256 = '0' * 64
+    $mismatch.reviewed.options.filter = 'udp and dst port 9999'
+    [IO.File]::WriteAllText($mismatchPath, ($mismatch | ConvertTo-Json -Depth 8))
+    Select-CaptureReport $mismatchPath $reportName
+    $null = Wait-Until 'checksum failure retains the original report and its reuse action' {
+        $reuse = Find-Element $reuseLabel $button
+        $reuse -and $reuse.Current.IsEnabled -and
+            (Find-Element 'File SHA-256 differs from the expected digest') -and
+            (Find-Element "Capture matches report${dot}64 bytes verified") -and
+            (Find-Element 'Details from capture report') -and
+            (Find-Element "Capture filter${dot}udp and dst port 4321") -and
+            !(Find-Element "Capture filter${dot}udp and dst port 9999")
     }
     Set-Field 'Capture filter (optional)' 'udp and dst port 2345'
     Click $reuseLabel

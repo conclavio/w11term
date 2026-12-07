@@ -7,6 +7,7 @@ $destination = Join-Path $State 'stopped capture.strace'
 $started = [IO.File]::ReadAllText((Join-Path $State 'syscall-start-marker'))
 $saveLabel = 'Trace and save' + [char]0x2026
 $repeatLabel = 'Repeat capture' + [char]0x2026
+$verifyLabel = 'Verify capture report' + [char]0x2026
 $compareOriginal = 'Compare with original trace'
 $saveSettings = 'Save settings' + [char]0x2026
 $loadSettings = 'Load settings' + [char]0x2026
@@ -73,6 +74,14 @@ function Find-TraceText([string]$Prefix) {
     }
 }
 
+function Test-VerifiedTraceReport([string]$Digest) {
+    $verify = Find-Element $verifyLabel $button
+    $repeat = Find-Element $repeatLabel $button
+    $verify -and $verify.Current.IsEnabled -and $repeat -and $repeat.Current.IsEnabled -and
+        (Find-Element "Capture coverage${dot}Partial${dot}Stopped by request") -and
+        (Find-TraceText 'Recorded SSH ') -and (Find-Element "SHA-256 $Digest")
+}
+
 function Choose-Settings([string]$Path, [switch]$Save) {
     $title = if ($Save) { 'Save syscall capture settings' } else { 'Open syscall capture settings' }
     if ($Save) { Click $saveSettings } else { Click $loadSettings }
@@ -95,10 +104,14 @@ function Choose-Report([string]$Path, [string]$Trace, [switch]$Save, [string]$Si
         Click "Verify $($Side.ToLowerInvariant()) capture report$ellipsis"
     } else {
         Set-NativeExpansion 'Syscall capture report' $true
-        if ($Save) { Click "Save capture report$ellipsis" } else { Click "Verify capture report$ellipsis" }
+        if ($Save) { Click "Save capture report$ellipsis" } else { Click $verifyLabel }
     }
     $title = if ($Save) { 'Save syscall capture report' } else { 'Open syscall capture report' }
     $dialog = Wait-OwnedDialog $title
+    if (!$Path) {
+        $null = Wait-Until 'cancel the capture report picker' { [FixtureDialog]::ClickButton($dialog, 2) }
+        return
+    }
     $suggestion = [IO.Path]::GetFileName($Trace) + '.json'
     $null = Wait-Until "enter the filename in '$title'" {
         [FixtureDialog]::SetFilename($dialog, $Path, $suggestion) -or
@@ -303,6 +316,26 @@ try {
             [FixtureDialog]::SameFile($_.paths[0], $renamed) -and
             [FixtureDialog]::SameFile($_.capture_report, $captureReport) }
     }
+    Choose-Report '' $renamed
+    $null = Wait-Until 'canceling replacement keeps the verified report and Repeat available' {
+        Test-VerifiedTraceReport $report.sha256
+    }
+
+    $wrongReportPath = Join-Path $State 'Wrong syscall capture checksum.json'
+    $wrongReport = [IO.File]::ReadAllText($captureReport) | ConvertFrom-Json
+    $wrongReport.sha256 = '0' * 64
+    [IO.File]::WriteAllText($wrongReportPath, ($wrongReport | ConvertTo-Json -Depth 9))
+    Choose-Report $wrongReportPath $renamed
+    $null = Wait-Until 'a wrong replacement reports the checksum error and preserves the verified report' {
+        (Find-TraceText 'Trace SHA-256 differs from the syscall capture report') -and
+            (Test-VerifiedTraceReport $report.sha256)
+    }
+    $entry = ([IO.File]::ReadAllText($captureHistory) | ConvertFrom-Json).entries |
+        Where-Object { $_.paths.Count -eq 1 -and [FixtureDialog]::SameFile($_.paths[0], $renamed) } |
+        Select-Object -First 1
+    if (!$entry.capture_report -or ![FixtureDialog]::SameFile($entry.capture_report, $captureReport)) {
+        throw 'A failed replacement changed the remembered capture report'
+    }
     Click $repeatLabel
     Wait-RepeatDraft
     Click 'Review syscall capture'
@@ -358,10 +391,9 @@ try {
     $modified[0] = [byte]($modified[0] -bxor 1)
     [IO.File]::WriteAllBytes($renamed, $modified)
     Choose-Report $captureReport $renamed
-    $null = Wait-Until 'a modified trace is rejected and clears the old verification' {
+    $null = Wait-Until 'the modified file is rejected while the loaded trace retains its verification' {
         (Find-TraceText 'Trace SHA-256 differs from the syscall capture report') -and
-            !(Find-TraceText 'Recorded SSH ') -and !(Find-Element $repeatLabel $button) -and
-            !(Find-TraceText 'Capture coverage')
+            (Test-VerifiedTraceReport $report.sha256)
     }
 
     [IO.File]::Copy($destination, $renamed, $true)

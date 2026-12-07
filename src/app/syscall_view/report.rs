@@ -109,7 +109,6 @@ impl TerminalApp {
             };
             Some(capture.clone())
         } else {
-            trace.clear_verified_capture_report();
             None
         };
         let purpose = report_picker(&trace, save);
