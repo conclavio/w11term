@@ -8,6 +8,7 @@ pub enum DiskEntry {
         name: DockerVolumeName,
         driver: String,
     },
+    BuildCache(String),
 }
 
 impl DiskEntry {
@@ -16,6 +17,7 @@ impl DiskEntry {
             Self::Container(id) => id.full(),
             Self::Image(id) => id.as_str(),
             Self::Volume { name, .. } => name.as_str(),
+            Self::BuildCache(id) => id,
         }
     }
 }
@@ -24,7 +26,7 @@ pub(super) struct Ranked {
     pub(super) reading: Reading<Snapshot>,
     scope: Scope,
     query: String,
-    only_unreferenced: bool,
+    inactive_only: bool,
     page: usize,
 }
 
@@ -38,7 +40,7 @@ struct Row {
     name: String,
     summary: String,
     search: String,
-    unreferenced: bool,
+    inactive: bool,
 }
 
 impl From<DockerContainerDiskUsage> for Snapshot {
@@ -66,7 +68,7 @@ impl From<DockerContainerDiskUsage> for Snapshot {
                         name: row.name,
                         summary: format!("Writable layer · {size}\n{status} · {image}"),
                         search,
-                        unreferenced: false,
+                        inactive: false,
                     }
                 })
                 .collect(),
@@ -89,7 +91,7 @@ impl From<DockerImageDiskUsage> for Snapshot {
                     name: row.name,
                     summary: format!("Unique · {unique}\nShared · {shared} · Total · {size}\nContainers · {containers}"),
                     search,
-                    unreferenced: false,
+                    inactive: false,
                 }
             }).collect(),
         }
@@ -121,10 +123,34 @@ impl From<DockerVolumeDiskUsage> for Snapshot {
                             "Size · {size} · References · {references}\nDriver · {driver}"
                         ),
                         search,
-                        unreferenced: row.references == Some(0),
+                        inactive: row.references == Some(0),
                     }
                 })
                 .collect(),
+        }
+    }
+}
+
+impl From<DockerBuildCacheDiskUsage> for Snapshot {
+    fn from(snapshot: DockerBuildCacheDiskUsage) -> Self {
+        Self {
+            sampled: snapshot.sampled,
+            rows: snapshot.rows.into_iter().map(|row| {
+                let name = row.id.clone();
+                let search = format!("{name} {}", row.kind).to_lowercase();
+                let size = row.size.as_deref().unwrap_or("Unavailable");
+                let kind = diagnostics::safe_text(&row.kind);
+                let activity = if row.in_use { "In use" } else { "Idle" };
+                let sharing = if row.shared { "Shared" } else { "Unshared" };
+                let last_used = row.last_used.map(inspection::local_time).unwrap_or_else(|| "Unavailable".into());
+                Row {
+                    entry: DiskEntry::BuildCache(row.id),
+                    name,
+                    summary: format!("Size · {size} · {kind}\n{activity} · {sharing} · Uses · {}\nLast used · {last_used}", row.uses),
+                    search,
+                    inactive: !row.in_use,
+                }
+            }).collect(),
         }
     }
 }
@@ -135,7 +161,7 @@ impl Ranked {
             scope,
             reading: Reading::new(),
             query: String::new(),
-            only_unreferenced: false,
+            inactive_only: false,
             page: 0,
         }
     }
@@ -153,10 +179,11 @@ impl Ranked {
                 self.query = query;
                 self.page = 0;
             }
-            Edit::OnlyUnreferenced(enabled)
-                if matches!(self.scope, Scope::Volumes) && self.only_unreferenced != enabled =>
+            Edit::InactiveOnly(enabled)
+                if matches!(self.scope, Scope::Volumes | Scope::BuildCache)
+                    && self.inactive_only != enabled =>
             {
-                self.only_unreferenced = enabled;
+                self.inactive_only = enabled;
                 self.page = 0;
             }
             Edit::Page(page) => {
@@ -184,7 +211,7 @@ impl Ranked {
             .collect();
         rows.iter()
             .filter(|row| {
-                (!self.only_unreferenced || row.unreferenced)
+                (!self.inactive_only || row.inactive)
                     && terms.iter().all(|term| row.search.contains(term))
             })
             .collect()
@@ -218,6 +245,13 @@ impl Ranked {
                 "volumes",
                 "Largest sizes first",
             ),
+            Scope::BuildCache => (
+                "Reading build cache disk usage…",
+                "Filter build cache disk usage",
+                "Filter by cache ID or type",
+                "records",
+                "Largest sizes first",
+            ),
         };
         let mut fields = self.reading.status(loading, loading_text);
         let Some(snapshot) = &self.reading.snapshot else {
@@ -239,18 +273,30 @@ impl Ranked {
                     .on_text_changed(ctx.callback(move |query| filter(Edit::Filter(query)))),
             ),
         ]);
-        if matches!(self.scope, Scope::Volumes) {
+        let activity_filter = match self.scope {
+            Scope::Volumes => Some("Unreferenced only"),
+            Scope::BuildCache => Some("Not in use only"),
+            _ => None,
+        };
+        if let Some(label) = activity_filter {
             let toggle = act.clone();
             fields.push(KeyedView::new(
-                "disk-ranked-unreferenced",
+                "disk-ranked-activity",
                 CheckBox::new()
-                    .automation_name("Unreferenced only")
-                    .is_checked(self.only_unreferenced)
+                    .automation_name(label)
+                    .is_checked(self.inactive_only)
                     .on_is_checked_changed(
-                        ctx.callback(move |enabled| toggle(Edit::OnlyUnreferenced(enabled))),
+                        ctx.callback(move |enabled| toggle(Edit::InactiveOnly(enabled))),
                     )
-                    .content("Unreferenced only"),
+                    .content(label),
             ));
+        }
+        if matches!(self.scope, Scope::BuildCache) && snapshot.rows.is_empty() {
+            fields.push(KeyedView::new(
+                "disk-ranked-count",
+                caption("No build cache records reported"),
+            ));
+            return fields;
         }
         fields.push(KeyedView::new(
             "disk-ranked-count",
@@ -287,31 +333,28 @@ impl Ranked {
                 .take(PAGE)
                 .map(|row| {
                     let name = diagnostics::safe_text(&row.name);
-                    let (entry, label) = match &row.entry {
-                        DiskEntry::Container(id) => (
-                            DiskEntry::Container(id.clone()),
-                            format!("Inspect container {name}"),
-                        ),
-                        DiskEntry::Image(id) => (
-                            DiskEntry::Image(id.clone()),
-                            format!("Inspect image {name}"),
-                        ),
-                        DiskEntry::Volume { .. } => {
-                            (row.entry.clone(), format!("Inspect volume {name}"))
-                        }
+                    let kind = match &row.entry {
+                        DiskEntry::Container(_) => Some("container"),
+                        DiskEntry::Image(_) => Some("image"),
+                        DiskEntry::Volume { .. } => Some("volume"),
+                        DiskEntry::BuildCache(_) => None,
                     };
-                    let act = act.clone();
-                    KeyedView::new(
-                        row.entry.id(),
+                    let content = detail(&name, &row.summary);
+                    let view = if let Some(kind) = kind {
+                        let entry = row.entry.clone();
+                        let act = act.clone();
                         Button::new()
                             .style(ButtonStyle::Subtle)
                             .horizontal_alignment(HorizontalAlignment::Stretch)
                             .horizontal_content_alignment(HorizontalAlignment::Stretch)
-                            .automation_name(label)
+                            .automation_name(format!("Inspect {kind} {name}"))
                             .is_enabled(!loading)
                             .on_click(ctx.callback(move |_| act(Edit::Inspect(entry.clone()))))
-                            .content(detail(&name, &row.summary)),
-                    )
+                            .content(content)
+                    } else {
+                        content
+                    };
+                    KeyedView::new(format!("disk-entry-{}", row.entry.id()), view)
                 }),
         );
         fields

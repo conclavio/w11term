@@ -4,6 +4,8 @@ use serde::Deserialize;
 use std::{collections::HashSet, time::Duration};
 use tokio::sync::oneshot;
 
+mod build_cache_disk_usage;
+mod compose_configuration;
 mod compose_logs;
 mod container_disk_usage;
 mod disk_usage;
@@ -18,6 +20,8 @@ mod restart;
 mod usage;
 mod volume;
 mod volume_disk_usage;
+pub use build_cache_disk_usage::DockerBuildCacheDiskUsage;
+pub use compose_configuration::{ComposeConfiguration, ComposeConfigurationSource};
 pub use compose_logs::{
     COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, ComposeLogFailure, ComposeLogSnapshot,
     ComposeLogSource,
@@ -118,22 +122,23 @@ impl Container {
 pub struct ComposeMembership {
     pub project: String,
     pub service: Option<String>,
+    pub one_off: bool,
 }
 
 impl ComposeMembership {
-    fn from_labels(project: String, service: String) -> Option<Self> {
-        let mut bytes = project.bytes();
-        let alnum = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
-        if !bytes.next().is_some_and(alnum)
-            || !bytes.all(|byte| alnum(byte) || matches!(byte, b'-' | b'_'))
-        {
-            return None;
-        }
-        Some(Self {
+    fn from_labels(project: String, service: String, one_off: &str) -> Option<Self> {
+        valid_compose_project(&project).then_some(Self {
             project,
             service: (!service.is_empty()).then_some(service),
+            one_off: one_off.eq_ignore_ascii_case("true"),
         })
     }
+}
+
+fn valid_compose_project(project: &str) -> bool {
+    let mut bytes = project.bytes();
+    let alnum = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    bytes.next().is_some_and(alnum) && bytes.all(|byte| alnum(byte) || matches!(byte, b'-' | b'_'))
 }
 
 #[derive(Deserialize)]
@@ -151,6 +156,8 @@ struct Record {
     compose_project: String,
     #[serde(default)]
     compose_service: String,
+    #[serde(default)]
+    compose_one_off: String,
 }
 
 impl Target {
@@ -238,7 +245,11 @@ fn parse(bytes: &[u8]) -> Result<Vec<Container>> {
             state: wire.state,
             status: wire.status,
             ports: wire.ports,
-            compose: ComposeMembership::from_labels(wire.compose_project, wire.compose_service),
+            compose: ComposeMembership::from_labels(
+                wire.compose_project,
+                wire.compose_service,
+                &wire.compose_one_off,
+            ),
         });
     }
     rows.sort_by(|left, right| {
@@ -298,15 +309,17 @@ mod tests {
             Some(ComposeMembership {
                 project: "edge-prod".into(),
                 service: Some("gateway".into()),
+                one_off: false,
             })
         );
         assert!(rows[1].compose.is_none());
-        assert!(ComposeMembership::from_labels("-invalid".into(), "web".into()).is_none());
+        assert!(ComposeMembership::from_labels("-invalid".into(), "web".into(), "").is_none());
         assert_eq!(
-            ComposeMembership::from_labels("a_project".into(), String::new()),
+            ComposeMembership::from_labels("a_project".into(), String::new(), "True"),
             Some(ComposeMembership {
                 project: "a_project".into(),
                 service: None,
+                one_off: true,
             })
         );
         assert!(ContainerId::parse("a".repeat(12)).is_err());

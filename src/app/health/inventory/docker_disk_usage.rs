@@ -10,12 +10,13 @@ pub enum Scope {
     Containers,
     Images,
     Volumes,
+    BuildCache,
 }
 
 pub enum Edit {
     Open(Scope),
     Filter(String),
-    OnlyUnreferenced(bool),
+    InactiveOnly(bool),
     Page(usize),
     Inspect(DiskEntry),
 }
@@ -28,6 +29,7 @@ pub(super) struct Panel {
     containers: ranked::Ranked,
     images: ranked::Ranked,
     volumes: ranked::Ranked,
+    build_cache: ranked::Ranked,
     detail: Option<Detail>,
 }
 
@@ -84,6 +86,7 @@ impl Panel {
             containers: ranked::Ranked::new(Scope::Containers),
             images: ranked::Ranked::new(Scope::Images),
             volumes: ranked::Ranked::new(Scope::Volumes),
+            build_cache: ranked::Ranked::new(Scope::BuildCache),
             detail: None,
         }
     }
@@ -98,6 +101,7 @@ impl Panel {
             Some(Scope::Containers) => "Container disk usage",
             Some(Scope::Images) => "Image disk usage",
             Some(Scope::Volumes) => "Volume disk usage",
+            Some(Scope::BuildCache) => "Build cache disk usage",
             None => TITLE,
         }
     }
@@ -112,6 +116,7 @@ impl Panel {
             Some(Scope::Containers) => "Refresh container disk usage",
             Some(Scope::Images) => "Refresh image disk usage",
             Some(Scope::Volumes) => "Refresh volume disk usage",
+            Some(Scope::BuildCache) => "Refresh build cache disk usage",
             None => "Refresh Docker disk usage",
         }
     }
@@ -178,6 +183,7 @@ impl Panel {
             Some(Scope::Containers) => Request::DockerContainerDiskUsage,
             Some(Scope::Images) => Request::DockerImageDiskUsage,
             Some(Scope::Volumes) => Request::DockerVolumeDiskUsage,
+            Some(Scope::BuildCache) => Request::DockerBuildCacheDiskUsage,
             None => Request::DockerDiskUsage,
         })
     }
@@ -203,6 +209,7 @@ impl Panel {
                         name, &driver,
                     )));
                 }
+                DiskEntry::BuildCache(_) => {}
             }
         } else if let Edit::Open(scope) = edit
             && !pending
@@ -239,6 +246,7 @@ impl Panel {
             Scope::Containers => &self.containers,
             Scope::Images => &self.images,
             Scope::Volumes => &self.volumes,
+            Scope::BuildCache => &self.build_cache,
         }
     }
 
@@ -247,6 +255,7 @@ impl Panel {
             Scope::Containers => &mut self.containers,
             Scope::Images => &mut self.images,
             Scope::Volumes => &mut self.volumes,
+            Scope::BuildCache => &mut self.build_cache,
         }
     }
 
@@ -275,6 +284,9 @@ impl Panel {
             Ok(Data::DockerContainerDiskUsage(snapshot)) => self.containers.accept(snapshot.into()),
             Ok(Data::DockerImageDiskUsage(snapshot)) => self.images.accept(snapshot.into()),
             Ok(Data::DockerVolumeDiskUsage(snapshot)) => self.volumes.accept(snapshot.into()),
+            Ok(Data::DockerBuildCacheDiskUsage(snapshot)) => {
+                self.build_cache.accept(snapshot.into())
+            }
             Err(error) => *self.error() = Some(error),
             _ => {}
         }
@@ -306,6 +318,7 @@ impl Panel {
                     "Containers" => Some((Scope::Containers, "Container writable layers")),
                     "Images" => Some((Scope::Images, "Image disk usage")),
                     "Local Volumes" => Some((Scope::Volumes, "Local volume disk usage")),
+                    "Build Cache" => Some((Scope::BuildCache, "Build cache disk usage")),
                     _ => None,
                 };
                 let view = if let Some((scope, label)) = scope {

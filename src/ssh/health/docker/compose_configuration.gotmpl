@@ -1,0 +1,5 @@
+{{$labels := index .Config "Labels"}}
+{"id":{{json .Id}},"name":{{json .Name}},
+"project":{{with $labels}}{{json (index . "com.docker.compose.project")}}{{else}}null{{end}},
+"directory":{{with $labels}}{{json (index . "com.docker.compose.project.working_dir")}}{{else}}null{{end}},
+"files":{{with $labels}}{{json (index . "com.docker.compose.project.config_files")}}{{else}}null{{end}}}
