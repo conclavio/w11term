@@ -501,7 +501,7 @@ impl TerminalApp {
             && loaded.live_comparison()
         {
             self.health.saved = None;
-            self.health.next_sample = None;
+            self.health.refresh_live_sample();
         }
     }
 

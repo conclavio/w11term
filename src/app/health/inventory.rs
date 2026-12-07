@@ -2932,7 +2932,7 @@ impl TerminalApp {
                     self.close_health();
                 } else if !self.return_from_saved_health_logs() {
                     self.health.inventory = None;
-                    self.health.next_sample = None;
+                    self.health.refresh_live_sample();
                 }
             }
             Action::Refresh if browser.can_refresh() => {

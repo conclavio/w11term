@@ -13,6 +13,7 @@ mod history_comparison;
 mod inventory;
 mod inventory_control;
 mod journal_services;
+mod live_sampling;
 pub(super) mod log_bookmarks;
 mod log_comparison;
 mod log_timeline;
@@ -37,7 +38,6 @@ pub(super) use saved::artifact_kind as saved_artifact_kind;
 
 pub(super) const LABEL: &str = "SSH Health";
 const POLL: Duration = w11term::ssh::health::HISTORY_INTERVAL;
-const RETRY: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Connection {
@@ -125,6 +125,7 @@ struct Pending {
     ticket: Arc<()>,
     _cancel: oneshot::Sender<()>,
     processes: ProcessScope,
+    slot_at: Instant,
     started_at: chrono::DateTime<chrono::FixedOffset>,
 }
 
@@ -170,8 +171,7 @@ pub(super) struct Panel {
     expanded: [bool; 6],
     timer: Option<crate::ui_timer::RetryTimer>,
     pending: Option<Pending>,
-    next_sample: Option<Instant>,
-    last_process_start: Option<Instant>,
+    sampling: live_sampling::Schedule,
     history: resource_history::History,
     recording: recording::State,
     network_history: Option<network::InterfaceId>,
@@ -279,8 +279,7 @@ impl Panel {
         self.reading = None;
         self.disk = None;
         self.device_mounts = None;
-        self.next_sample = None;
-        self.last_process_start = None;
+        self.sampling = live_sampling::Schedule::default();
         self.history = resource_history::History::default();
         self.network_history = None;
         self.disk_history = None;
@@ -320,11 +319,6 @@ impl Panel {
         }
     }
 
-    fn next_process_sample(&self, now: Instant) -> Instant {
-        self.last_process_start
-            .map_or(now, |last| now.max(last + POLL))
-    }
-
     fn set_expanded(&mut self, index: usize, open: bool) {
         let was_sampling_processes = self.process_scope();
         self.expanded[index] = open;
@@ -348,11 +342,7 @@ impl Panel {
         if canceled {
             self.pending = None;
         }
-        if next != ProcessScope::None {
-            self.next_sample = Some(self.next_process_sample(now));
-        } else if canceled {
-            self.next_sample = Some(now + POLL);
-        }
+        self.sampling.scope_changed(next, canceled, now);
     }
 
     fn open_processes(&mut self, order: process_list::Order) {
@@ -426,8 +416,7 @@ impl Panel {
     fn finish(
         &mut self,
         result: Result<Box<Snapshot>, String>,
-        processes: ProcessScope,
-        started_at: chrono::DateTime<chrono::FixedOffset>,
+        pending: Pending,
         ctx: &ComponentContext<TerminalApp>,
     ) {
         let Some(connection) = self.connection else {
@@ -450,8 +439,11 @@ impl Panel {
                 let reading = Reading::new(
                     Arc::from(snapshot),
                     &mut self.history,
-                    now,
-                    started_at,
+                    resource_history::SampleTime {
+                        slot_at: pending.slot_at,
+                        observed_at: now,
+                    },
+                    pending.started_at,
                     self.reading.as_ref(),
                     connection,
                     ctx.sender(),
@@ -478,20 +470,21 @@ impl Panel {
                 }
                 self.error = None;
                 let requested = self.process_scope();
-                self.next_sample = Some(
-                    if processes != requested && requested != ProcessScope::None {
-                        self.next_process_sample(now)
-                    } else {
-                        now + POLL
-                    },
-                );
+                self.sampling
+                    .completed(pending.slot_at, pending.processes, requested, now);
             }
-            Err(error) => {
-                self.history.interrupt();
-                self.error = Some(error);
-                self.next_sample = Some(now + RETRY);
-            }
+            Err(error) => self.sample_failed(error, now),
         }
+    }
+
+    fn sample_failed(&mut self, error: String, now: Instant) {
+        self.history.interrupt();
+        self.error = Some(error);
+        self.sampling.failed(now);
+    }
+
+    fn refresh_live_sample(&mut self) {
+        self.sampling.refresh();
     }
 }
 
@@ -499,7 +492,7 @@ impl Reading {
     fn new(
         snapshot: Arc<Snapshot>,
         history: &mut resource_history::History,
-        now: Instant,
+        sample_time: resource_history::SampleTime,
         started_at: chrono::DateTime<chrono::FixedOffset>,
         previous: Option<&Self>,
         connection: Connection,
@@ -525,7 +518,7 @@ impl Reading {
         let timestamp = chrono::Local::now().fixed_offset();
         let (current_oom, oom_increase) = oom::observe(&snapshot, previous, started_at, timestamp);
         let sample = history.observe(
-            now,
+            sample_time,
             (timestamp, current_oom),
             &snapshot,
             before.map(Arc::as_ref),
@@ -792,7 +785,7 @@ impl TerminalApp {
                     self.close_empty_diagnostics_window(ctx);
                 }
             }
-            Action::Refresh => self.health.next_sample = None,
+            Action::Refresh => self.health.refresh_live_sample(),
             Action::Expanded(index, open) => self.health.set_expanded(index, open),
             Action::Disk(action)
                 if self.health.inventory.is_none() && self.health.processes.is_none() =>
@@ -945,8 +938,7 @@ impl TerminalApp {
                     .is_some_and(|pending| Arc::ptr_eq(&pending.ticket, &ticket)) =>
             {
                 let pending = self.health.pending.take().unwrap();
-                self.health
-                    .finish(result, pending.processes, pending.started_at, ctx);
+                self.health.finish(result, pending, ctx);
             }
             _ => {}
         }
@@ -1050,36 +1042,30 @@ impl TerminalApp {
                 .disk
                 .as_ref()
                 .is_some_and(disk::Navigation::scanning)
-            || self
-                .health
-                .next_sample
-                .is_some_and(|next| Instant::now() < next)
+            || self.health.sampling.is_waiting(Instant::now())
         {
             return;
         }
         let Some(session) = self.triage_session() else {
             return;
         };
-        let started_at = chrono::Local::now().fixed_offset();
         let target = match session.health_target(connection.generation) {
             Ok(target) => target,
             Err(error) => {
-                self.health
-                    .finish(Err(error.to_string()), ProcessScope::None, started_at, ctx);
+                self.health.sample_failed(error.to_string(), Instant::now());
                 return;
             }
         };
         let (cancel, canceled) = oneshot::channel();
         let ticket = Arc::new(());
         let processes = self.health.process_scope();
-        if processes != ProcessScope::None {
-            self.health.last_process_start = Some(Instant::now());
-        }
+        let slot_at = self.health.sampling.begin(processes, Instant::now());
         self.health.pending = Some(Pending {
             ticket: ticket.clone(),
             _cancel: cancel,
             processes,
-            started_at,
+            slot_at,
+            started_at: chrono::Local::now().fixed_offset(),
         });
         let rejected = Message::Health(Action::Sample(
             ticket.clone(),
