@@ -9281,7 +9281,7 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
             .lines()
             .filter(|line| line.contains("docker container inspect --format"))
             .count(),
-        3
+        5
     );
     assert!(!trace.contains(&sibling));
     assert!(

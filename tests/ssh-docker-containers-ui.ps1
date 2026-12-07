@@ -1486,12 +1486,12 @@ try {
     $null = Wait-Until 'PowerShell becomes the active pane' { (Sessions | Where-Object id -eq $local).active }
     Wait-LiveLogClose $followTrace $channel
     if (Find-Element 'Container logs') { throw 'The old container log survived switching to PowerShell' }
-    Click-Docker 'Close SSH Health'
     $null = Control @('focus-pane','--pane',"$remote")
-    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'SSH Health')
-    Click-Docker 'Docker containers'
+    $null = Wait-Until 'returning to the original SSH pane restores its Health sidebar' {
+        (Sessions | Where-Object id -eq $remote).active -and (Find-Element 'Inspect container web' $button)
+    }
     Click-Docker 'Inspect container web'
-    $null = Wait-Until 'a container that is restarting has no shell action' {
+    $null = Wait-Until 'a nonrunning container has no shell action' {
         (Get-DockerDetails 'runtime') -and !(Find-Element 'Open container shell' $button)
     }
     [IO.File]::WriteAllText((Join-Path $fixture 'docker-inspect-mode'), 'running')
