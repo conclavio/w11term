@@ -1489,6 +1489,8 @@ Expand **Docker peak budgets** to set optional CPU, memory, and memory-limit cei
 
 Use `w11term-cli compare-docker-usage-recordings BEFORE AFTER` to compare per-container peaks and capture coverage across two runs. For a deployment that recreates containers, `--match-replacements-by-name` pairs clearly identified replacements and records both IDs. [Compare Docker recordings](CONTROL.md#compare-peaks-across-docker-recordings)
 
+Use `w11term-cli check-docker-usage-recordings` to gate peak increases between two captures or from a comparison archive. The verdict includes each container’s measured change and coverage. [Recording regression checks](CONTROL.md#check-peak-regressions-between-docker-recordings)
+
 In Diagnostics, use **Compare saved diagnostics…** to choose two Docker recordings. Filter the containers, switch between CPU and memory metrics, and open a Before or After peak at its recorded sample. Use **Match replacements by name** for unambiguous replacements. The export menu saves either the JSON report or a reopenable archive with both complete recordings and the current comparison settings.
 
 Choose **Set baseline** on a captured sample, select another captured sample, and choose **Compare with baseline**. Diagnostics uses the baseline as Before and the selected sample as After, in either time order. The comparison supports Markdown and archive export. **Back to recording** restores your place in the recording.

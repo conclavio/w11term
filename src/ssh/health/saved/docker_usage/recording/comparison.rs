@@ -9,6 +9,9 @@ use std::{
     path::Path,
 };
 
+mod gate;
+pub use gate::PeakRegressionReport;
+
 #[derive(Default, Serialize)]
 pub struct Options<'a> {
     pub filter: &'a str,

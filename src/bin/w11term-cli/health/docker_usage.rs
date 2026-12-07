@@ -40,6 +40,13 @@ pub(crate) const COMPARE_RECORDINGS_HELP: &str = concat!(
     "[--sort cpu|memory|memory-limit] [--filter QUERY] ",
     "[--match-replacements-by-name | --match-by-id] [--archive] [--output-file PATH]"
 );
+pub(crate) const CHECK_RECORDINGS_VERB: &str = "check-docker-usage-recordings";
+pub(crate) const CHECK_RECORDINGS_HELP: &str = concat!(
+    "w11term-cli check-docker-usage-recordings (BEFORE AFTER | ARCHIVE) ",
+    "[--max-cpu-increase-pp N] [--max-memory-increase-bytes N] ",
+    "[--max-memory-limit-increase-pp N] [--filter QUERY] [--sort cpu|memory|memory-limit] ",
+    "[--match-replacements-by-name | --match-by-id] [--output-file PATH]"
+);
 pub(crate) const CAPTURE_VERB: &str = "ssh-docker-usage-snapshot";
 pub(crate) const CAPTURE_HELP: &str = concat!(
     "w11term-cli [--pid PID] ssh-docker-usage-snapshot --pane ID [--connection-generation N] ",
@@ -291,6 +298,15 @@ pub(crate) fn check_recording(args: &[String], stdout: &mut dyn Write) -> Result
 }
 
 pub(crate) fn compare_recordings(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    recording_pair(args, stdout, COMPARE_RECORDINGS_VERB).map(|_| ())
+}
+
+pub(crate) fn check_recordings(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
+    recording_pair(args, stdout, CHECK_RECORDINGS_VERB)
+}
+
+fn recording_pair(args: &[String], stdout: &mut dyn Write, verb: &str) -> Result<ExitCode> {
+    let checking = verb == CHECK_RECORDINGS_VERB;
     let [first, rest @ ..] = args else {
         bail!("Provide Before and After Docker usage recordings or an archive");
     };
@@ -308,8 +324,17 @@ pub(crate) fn compare_recordings(args: &[String], stdout: &mut dyn Write) -> Res
     let (mut sort, mut filter, mut output) = (None, None, None);
     let mut match_names = None;
     let mut archive = false;
+    let mut budgets = Vec::new();
     let mut flags = rest.iter().peekable();
     while let Some(flag) = flags.next() {
+        let mut value = || {
+            flags
+                .next_if(|value| {
+                    (flag == "--filter" || !value.is_empty()) && !value.starts_with("--")
+                })
+                .map(String::as_str)
+                .with_context(|| format!("{flag} requires a value"))
+        };
         let target = match flag.as_str() {
             "--sort" => &mut sort,
             "--filter" => &mut filter,
@@ -322,23 +347,26 @@ pub(crate) fn compare_recordings(args: &[String], stdout: &mut dyn Write) -> Res
                 match_names = Some(flag == "--match-replacements-by-name");
                 continue;
             }
-            "--archive" => {
+            "--archive" if !checking => {
                 ensure!(!archive, "specify {flag} only once");
                 archive = true;
                 continue;
             }
-            _ => bail!("unknown option {flag} for {COMPARE_RECORDINGS_VERB}"),
+            _ if checking => {
+                let metric = budget_metric(flag, false)
+                    .with_context(|| format!("unknown option {flag} for {verb}"))?;
+                add_budget(&mut budgets, false, metric, flag, value()?)?;
+                continue;
+            }
+            _ => bail!("unknown option {flag} for {verb}"),
         };
         ensure!(target.is_none(), "specify {flag} only once");
-        *target = Some(
-            flags
-                .next_if(|value| {
-                    (flag == "--filter" || !value.is_empty()) && !value.starts_with("--")
-                })
-                .with_context(|| format!("{flag} requires a value"))?
-                .as_str(),
-        );
+        *target = Some(value()?);
     }
+    ensure!(
+        !checking || !budgets.is_empty(),
+        "Specify at least one Docker usage budget"
+    );
     let (paths, [before, after], view) = if let Some(after) = after {
         let paths = [PathBuf::from(first), PathBuf::from(after)];
         let before =
@@ -358,12 +386,19 @@ pub(crate) fn compare_recordings(args: &[String], stdout: &mut dyn Write) -> Res
     };
     let paths = paths.each_ref().map(PathBuf::as_path);
     if archive {
-        return offline::write_report(stdout, output, |file| {
+        offline::write_report(stdout, output, |file| {
             before.write_comparison_archive(&after, paths, options, file)
-        });
+        })?;
+        return Ok(ExitCode::SUCCESS);
     }
     let comparison = before.compare_peaks(&after, paths, options)?;
-    offline::write_report(stdout, output, |file| comparison.write(file))
+    if checking {
+        let report = comparison.check_increases(&budgets)?;
+        offline::write_report(stdout, output, |file| report.write(file))?;
+        return Ok(check_exit_code(report.outcome));
+    }
+    offline::write_report(stdout, output, |file| comparison.write(file))?;
+    Ok(ExitCode::SUCCESS)
 }
 
 struct BudgetOptions<'a> {
@@ -373,6 +408,7 @@ struct BudgetOptions<'a> {
 }
 
 fn budget_options<'a>(flags: &'a [String], verb: &str) -> Result<BudgetOptions<'a>> {
+    let absolute = verb == CHECK_RECORDING_VERB;
     let mut budgets: Vec<Budget> = Vec::new();
     let (mut filter, mut output) = (None, None);
     let mut flags = flags.iter().peekable();
@@ -385,43 +421,21 @@ fn budget_options<'a>(flags: &'a [String], verb: &str) -> Result<BudgetOptions<'
                 .map(String::as_str)
                 .with_context(|| format!("{flag} requires a value"))
         };
-        let metric = match (verb, flag.as_str()) {
-            (CHECK_VERB, "--max-cpu-increase-pp") | (CHECK_RECORDING_VERB, "--max-cpu-percent") => {
-                Sort::Cpu
-            }
-            (CHECK_VERB, "--max-memory-increase-bytes")
-            | (CHECK_RECORDING_VERB, "--max-memory-bytes") => Sort::Memory,
-            (CHECK_VERB, "--max-memory-limit-increase-pp")
-            | (CHECK_RECORDING_VERB, "--max-memory-limit-percent") => Sort::MemoryLimit,
-            (_, "--filter") => {
+        match flag.as_str() {
+            "--filter" => {
                 ensure!(filter.is_none(), "specify {flag} only once");
                 filter = Some(value()?);
-                continue;
             }
-            (_, "--output-file") => {
+            "--output-file" => {
                 ensure!(output.is_none(), "specify {flag} only once");
                 output = Some(value()?);
-                continue;
             }
-            _ => bail!("unknown option {flag} for {verb}"),
-        };
-        ensure!(
-            budgets.iter().all(|budget| budget.metric != metric),
-            "specify {flag} only once"
-        );
-        budgets.push(
-            Budget::parse(metric, value()?).with_context(|| match metric {
-                Sort::Memory => format!("{flag} requires a nonnegative integer in bytes"),
-                _ if verb == CHECK_RECORDING_VERB => {
-                    format!(
-                        "{flag} requires a nonnegative percentage with up to two decimal places"
-                    )
-                }
-                _ => format!(
-                    "{flag} requires nonnegative percentage points with up to two decimal places"
-                ),
-            })?,
-        );
+            _ => {
+                let metric = budget_metric(flag, absolute)
+                    .with_context(|| format!("unknown option {flag} for {verb}"))?;
+                add_budget(&mut budgets, absolute, metric, flag, value()?)?;
+            }
+        }
     }
     ensure!(
         !budgets.is_empty(),
@@ -432,6 +446,38 @@ fn budget_options<'a>(flags: &'a [String], verb: &str) -> Result<BudgetOptions<'
         filter,
         output,
     })
+}
+
+fn budget_metric(flag: &str, absolute: bool) -> Option<Sort> {
+    match (absolute, flag) {
+        (false, "--max-cpu-increase-pp") | (true, "--max-cpu-percent") => Some(Sort::Cpu),
+        (false, "--max-memory-increase-bytes") | (true, "--max-memory-bytes") => Some(Sort::Memory),
+        (false, "--max-memory-limit-increase-pp") | (true, "--max-memory-limit-percent") => {
+            Some(Sort::MemoryLimit)
+        }
+        _ => None,
+    }
+}
+
+fn add_budget(
+    budgets: &mut Vec<Budget>,
+    absolute: bool,
+    metric: Sort,
+    flag: &str,
+    value: &str,
+) -> Result<()> {
+    ensure!(
+        budgets.iter().all(|budget| budget.metric != metric),
+        "specify {flag} only once"
+    );
+    budgets.push(Budget::parse(metric, value).with_context(|| match metric {
+        Sort::Memory => format!("{flag} requires a nonnegative integer in bytes"),
+        _ if absolute => {
+            format!("{flag} requires a nonnegative percentage with up to two decimal places")
+        }
+        _ => format!("{flag} requires nonnegative percentage points with up to two decimal places"),
+    })?);
+    Ok(())
 }
 
 struct Pair {

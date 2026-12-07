@@ -25,9 +25,10 @@ pub(super) use recording::{
 };
 pub use recording::{
     ContainerSummary as RecordingContainer, GapReason, MetricSummary as RecordingMetric,
-    Peak as RecordingPeak, PeakCheckReport, Recording, RecordingArchive, RecordingArchiveView,
-    RecordingChangeDirection, RecordingComparison, RecordingComparisonOptions,
-    RecordingComparisonRow, RecordingMatchKind, Sample as RecordingSample, Slot as RecordingSlot,
+    Peak as RecordingPeak, PeakCheckReport, PeakRegressionReport, Recording, RecordingArchive,
+    RecordingArchiveView, RecordingChangeDirection, RecordingComparison,
+    RecordingComparisonOptions, RecordingComparisonRow, RecordingMatchKind,
+    Sample as RecordingSample, Slot as RecordingSlot,
 };
 
 pub(super) const KIND: &str = "w11term-docker-usage";
@@ -92,6 +93,13 @@ impl Sort {
         match self {
             Self::Memory => "bytes",
             Self::Cpu | Self::MemoryLimit => "hundredths-of-a-percent",
+        }
+    }
+
+    fn increase_unit(self) -> &'static str {
+        match self {
+            Self::Memory => "bytes",
+            Self::Cpu | Self::MemoryLimit => "hundredths-of-a-percentage-point",
         }
     }
 
