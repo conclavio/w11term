@@ -1901,18 +1901,18 @@ async fn native_active_port_forwards_manages_background_listeners() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "configures and restores an opted-in loopback forward on a background SSH pane"]
+#[ignore = "restores and hands off an opted-in loopback forward across background SSH panes"]
 async fn native_saved_forward_starts_and_restores_in_a_background_tab() {
     use w11term::options::LocalForwardPreset;
 
     let accepted = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(mut ssh), root, shells, server) =
-        fixture_counting_accepts(false, 2, accepted.clone()).await
+        fixture_counting_accepts(false, 4, accepted.clone()).await
     else {
         unreachable!();
     };
     let state = tempfile::tempdir().unwrap();
-    let (remote, service) = serve_forward_http(state.path(), root.path(), 3).await;
+    let (remote, service) = serve_forward_http(state.path(), root.path(), 4).await;
     let reserve = || std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
     let (automatic, manual, occupied) = (reserve(), reserve(), reserve());
     let port = |socket: &std::net::TcpListener| socket.local_addr().unwrap().port();
@@ -1942,7 +1942,7 @@ async fn native_saved_forward_starts_and_restores_in_a_background_tab() {
             .await
             .unwrap()
             .unwrap(),
-        [1, 1, 1]
+        [1, 1, 1, 2]
     );
     let origins = fs::read_to_string(state.path().join("client-ports")).unwrap();
     let trace = fs::read_to_string(root.path().join("forward-trace")).unwrap();
@@ -1953,8 +1953,8 @@ async fn native_saved_forward_starts_and_restores_in_a_background_tab() {
             .map(|source| format!("127.0.0.1:{remote} 127.0.0.1:{source}"))
             .collect::<Vec<_>>()
     );
-    assert_eq!(accepted.load(Ordering::Relaxed), 2);
-    assert_eq!(shells.load(Ordering::Relaxed), 2);
+    assert_eq!(accepted.load(Ordering::Relaxed), 4);
+    assert_eq!(shells.load(Ordering::Relaxed), 4);
     server.abort();
 }
 

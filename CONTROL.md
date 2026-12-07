@@ -1217,18 +1217,20 @@ $started.forward.local_address
 
 `start-local-forward` opens a Windows IPv4 loopback listener for the current SSH connection and forwards its clients to the given IPv4 loopback port on the SSH host. Omit `--local-port` to let Windows assign a port, or pass a port from 1 through 65535. The reply includes `pane`, `connection_generation`, and `forward`. The `forward` object contains `id`, `name`, `local_port`, `remote_port`, `local_address`, `remote_address`, `stopping`, `active_clients`, and `last_error`. The `name` field holds the optional name of the matching saved port pair.
 
-`list-local-forwards` returns the active listeners in `forwards`, together with `pane`, `connection_generation`, and any `automatic_errors` for that generation. Each automatic error identifies the local and remote ports and why the listener could not start. An open listener can report an SSH channel error from a forwarded client in `last_error`.
+`list-local-forwards` returns the active listeners owned by the requested pane in `forwards`, together with `pane`, `connection_generation`, and any `automatic_errors` for that generation. Each automatic error identifies the local and remote ports and why the listener could not start. An open listener can report an SSH channel error from a forwarded client in `last_error`.
 
 Use `wait-local-forward --pane ID --local-port PORT [--connection-generation N] [--timeout SECONDS]` after `wait-ssh-connected` when a script needs a saved listener to be ready. The wait returns the same `forward` object as a successful start once the Windows listener is accepting connections. A known automatic-start error for that port ends the wait with its reason. The wait stays on the initial authenticated connection, including when you omit `--connection-generation`. Disconnecting or closing that pane ends the wait. The timeout defaults to 30 seconds and accepts 1–3600 seconds.
 
 Use `--name NAME` with `start-local-forward` or `wait-local-forward` to select a saved port pair from the pane's launch profile. Names are case-sensitive, and the command reports an ambiguity if two different pairs share a name. Starting a saved pair returns its existing listener when it is already running. Waiting matches both ports of the saved pair.
+
+Panes with matching automatic port pairs and verified SSH routes share one listener. Moving its owner to another window preserves the listener and its clients. If the owner closes or disconnects, another matching pane can bind the port after the old listener releases it. A shared `wait-local-forward` or named `start-local-forward` reply identifies the actual owner in `pane` and `connection_generation`. The generation supplied in the request still belongs to the requesting pane.
 
 ```powershell
 $ready = (& $ctl --pid 12345 wait-local-forward --pane 2 --name 'Dev dashboard' --connection-generation $connection.connection_generation | ConvertFrom-Json).result
 $ready.forward.local_address
 ```
 
-`stop-local-forward` waits for the listener and its clients to close, then returns `pane`, `connection_generation`, `forward_id`, and `stopped: true`. Use `--connection-generation` to reject a connection that has changed since the script last inspected it. A forward ID belongs to the pane and connection that started it. Stopping an automatic listener lasts for the current connection.
+`stop-local-forward` waits for the listener and its clients to close, then returns `pane`, `connection_generation`, `forward_id`, and `stopped: true`. For a shared forward, pass the owner pane, owner generation, and forward ID from the ready reply. An explicit stop suppresses automatic takeover by connections that were already authenticated. You can start the saved forward again manually, or let a newly authenticated SSH connection start it.
 
 Send the same commands as JSON objects over the pipe. In a numeric start request, omit `local_port` to assign an available Windows port. Omit `connection_generation` to use the pane's current authenticated connection.
 

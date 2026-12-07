@@ -38,10 +38,10 @@ function Expect-ControlFailure([string[]]$Command, [string]$ErrorPattern) {
     }
 }
 
-function Wait-ForAutomaticForward {
+function Wait-ForAutomaticForward([uint64]$OwnerPane) {
     $null = Wait-Until 'a listener and the occupied-port error in the background' {
         $stop = Find-Element "Stop forwarding port $automatic" $button -Visible
-        $owner = Find-Element "Focus pane $pane for port $automatic" $button -Visible
+        $owner = Find-Element "Focus pane $OwnerPane for port $automatic" $button -Visible
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
         $type = [System.Windows.Automation.PropertyCondition]::new(
             [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $text)
@@ -52,13 +52,23 @@ function Wait-ForAutomaticForward {
     }
 }
 
+function Confirm-ForwardOwner($Expected, $Observed) {
+    if ($Observed.pane -ne $Expected.pane -or
+        $Observed.connection_generation -ne $Expected.connection_generation -or
+        $Observed.forward.id -ne $Expected.forward.id -or $Observed.forward.stopping) {
+        throw "The saved forward owner or listener changed: $($Observed | ConvertTo-Json -Depth 4 -Compress)"
+    }
+}
+
 $arguments = @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '110', '--rows', '32')
 $app = Start-Process -FilePath $Gui -ArgumentList $arguments -WindowStyle Hidden -PassThru `
     -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control manifest' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
-    $demo = (Control @('list')).sessions[0].id
+    $demoSession = (Control @('list')).sessions[0]
+    $demo = $demoSession.id
+    $originalWindow = $demoSession.window_id
     Run-Palette 'Settings'
     Click 'Edit profile palette-ssh'
     Set-NativeExpansion 'Saved local forwards' $true
@@ -100,7 +110,7 @@ try {
     Expect-ControlFailure @('wait-local-forward','--pane',"$pane",'--local-port',"$occupied",'--timeout','10') "*Could not listen on 127.0.0.1:$occupied*"
     Wait-Focus $demo
     Run-Palette $overview
-    Wait-ForAutomaticForward
+    Wait-ForAutomaticForward $pane
     $reported = Control @('list-local-forwards','--pane',"$pane",'--connection-generation',"$generation")
     if (@($reported.forwards).Count -ne 1 -or $reported.forwards[0].local_port -ne $automatic -or
         $reported.forwards[0].name -cne $forwardName -or
@@ -121,37 +131,82 @@ try {
         $restored.forward.name -cne $forwardName -or $session.active) {
         throw 'The replacement listener did not belong to a fresh SSH connection in the background'
     }
-    Wait-ForAutomaticForward
+    Wait-ForAutomaticForward $pane
     $second = Open-Client $automatic
     Confirm-HttpEcho $second
     Expect-Refused $manual
 
-    Click "Stop forwarding port $automatic"
+    $standby = (Control @('open','--profile','palette-ssh','--window',"$originalWindow")).pane
+    $standbyGeneration = (Control @('wait-ssh-connected','--pane',"$standby",'--timeout','15')).connection_generation
+    $standbyScope = @('--pane',"$standby",'--connection-generation',"$standbyGeneration")
+    $waitNamed = @('--name',$forwardName,'--timeout','10')
+    Confirm-ForwardOwner $restored (Control (@('wait-local-forward') + $standbyScope + $waitNamed))
+    Confirm-ForwardOwner $restored (Control (@('start-local-forward') + $standbyScope + @('--name',$forwardName)))
+    Expect-ControlFailure (@('wait-local-forward') + $standbyScope + @('--local-port',"$occupied",'--timeout','10')) "*Could not listen on 127.0.0.1:$occupied*"
+    $standbyInventory = Control (@('list-local-forwards') + $standbyScope)
+    if (@($standbyInventory.forwards).Count -ne 0 -or
+        @($standbyInventory.automatic_errors | Where-Object local_port -eq $automatic).Count -ne 0) {
+        throw 'The second pane claimed the same profile listener or reported it as a port conflict'
+    }
+
+    $moved = Control @('move-tab','--pane',"$pane",'--new-window')
+    if ($moved.window_id -eq $originalWindow -or ($moved.panes -join ',') -cne "$pane") {
+        throw 'Moving the forward owner did not preserve its pane in a new window'
+    }
+    $null = Wait-Until 'the same SSH connection is published in the destination window' {
+        $owner = (Control @('list')).sessions | Where-Object id -eq $pane
+        $owner.window_id -eq $moved.window_id -and $owner.connection_generation -eq $restored.connection_generation
+    }
+    Confirm-ForwardOwner $restored (Control (@('wait-local-forward') + $standbyScope + $waitNamed))
+    Confirm-ForwardOwner $restored (Control ($wait + @('--connection-generation',"$($restored.connection_generation)")))
+    Confirm-HttpEcho $second
+
+    # The pane control leaves closing a window's last tab to the window controls.
+    $null = Control @('open','--profile','Palette PowerShell','--window',"$($moved.window_id)")
+    $null = Control @('close-pane','--pane',"$pane")
     Expect-Closed $second
+    $handoff = Control (@('wait-local-forward') + $standbyScope + $waitNamed)
+    if ($handoff.pane -ne $standby -or $handoff.connection_generation -ne $standbyGeneration -or
+        $handoff.forward.id -eq $restored.forward.id -or $handoff.forward.local_port -ne $automatic -or
+        $handoff.forward.remote_port -ne $remote) {
+        throw 'Closing the owner did not hand the saved forward to the existing SSH connection'
+    }
+    $handoffClient = Open-Client $automatic
+    Confirm-HttpEcho $handoffClient
+
+    $observer = (Control @('open','--profile','palette-ssh','--window',"$originalWindow")).pane
+    $observerGeneration = (Control @('wait-ssh-connected','--pane',"$observer",'--timeout','15')).connection_generation
+    $observerScope = @('--pane',"$observer",'--connection-generation',"$observerGeneration")
+    Confirm-ForwardOwner $handoff (Control (@('wait-local-forward') + $observerScope + $waitNamed))
+    $null = Control @('focus-pane','--pane',"$demo")
+    Wait-Focus $demo
+    Run-Palette $overview
+    Wait-ForAutomaticForward $standby
+    Click "Stop forwarding port $automatic"
+    Expect-Closed $handoffClient
     $null = Wait-Until 'the stopped listener is removed' {
         !(Find-Element "Stop forwarding port $automatic" $button)
     }
-    Start-Sleep -Milliseconds 600
+    Expect-ControlFailure (@('wait-local-forward') + $observerScope + @('--name',$forwardName,'--timeout','1')) '*Timed out waiting for local forward*'
     Expect-Refused $automatic
     Expect-Refused $manual
 
-    $scope = @('--pane',"$pane",'--connection-generation',"$($restored.connection_generation)")
-    $wrong = (Control (@('start-local-forward') + $scope + @('--local-port',"$automatic",'--remote-port','1'))).forward
-    Expect-ControlFailure (@('wait-local-forward') + $scope + @('--name',$forwardName,'--timeout','1')) '*Timed out waiting for local forward*'
-    $null = Control (@('stop-local-forward') + $scope + @('--forward',"$($wrong.id)"))
-    $manualStart = Control ($startNamed + @('--connection-generation',"$($restored.connection_generation)"))
-    if ($manualStart.forward.id -eq $restored.forward.id -or $manualStart.forward.local_port -ne $automatic -or
+    $wrong = (Control (@('start-local-forward') + $standbyScope + @('--local-port',"$automatic",'--remote-port','1'))).forward
+    Expect-ControlFailure (@('wait-local-forward') + $standbyScope + @('--name',$forwardName,'--timeout','1')) '*Timed out waiting for local forward*'
+    $null = Control (@('stop-local-forward') + $standbyScope + @('--forward',"$($wrong.id)"))
+    $manualStart = Control (@('start-local-forward') + $standbyScope + @('--name',$forwardName))
+    if ($manualStart.forward.id -eq $handoff.forward.id -or $manualStart.forward.local_port -ne $automatic -or
         $manualStart.forward.remote_port -ne $remote -or $manualStart.forward.name -cne $forwardName) {
         throw 'Starting by name did not open the saved port pair'
     }
     $third = Open-Client $automatic
     Confirm-HttpEcho $third
-    $null = Control (@('stop-local-forward') + $scope + @('--forward',"$($manualStart.forward.id)"))
+    $null = Control (@('stop-local-forward') + $standbyScope + @('--forward',"$($manualStart.forward.id)"))
     Expect-Closed $third
     Expect-Refused $automatic
 
-    $null = Control @('focus-pane','--pane',"$pane")
-    Wait-Focus $pane
+    $null = Control @('focus-pane','--pane',"$standby")
+    Wait-Focus $standby
     Run-Palette ('Forward a local port' + [char]0x2026)
     Invoke-Button (Get-NativeMenuAction ('Use saved forward' + [char]0x2026) "$forwardName $dot $pair")
     $null = Wait-Until 'the named preset fills both ports' {
