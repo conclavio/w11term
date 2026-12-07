@@ -148,10 +148,7 @@ impl UsageHistory {
             .min((HISTORY_SLOTS - 1) as u64) as usize;
         let sample = usage.map(|usage| UsageReading {
             at: sampled_at,
-            values: [
-                basis_points(&usage.cpu),
-                basis_points(&usage.memory_percent),
-            ],
+            values: [usage.cpu_basis_points(), usage.memory_basis_points()],
         });
         let discarded = (self.samples.len() + gaps + 1).saturating_sub(HISTORY_SLOTS);
         self.samples.drain(..discarded);
@@ -275,21 +272,6 @@ impl Component for PeakLogsMenu {
                 }),
             ))
     }
-}
-
-fn basis_points(percent: &str) -> Option<u64> {
-    let percent = percent.trim().strip_suffix('%')?;
-    let (whole, fraction) = percent.split_once('.').unwrap_or((percent, ""));
-    let whole = whole.parse::<u64>().ok()?.checked_mul(100)?;
-    let fraction = match fraction.as_bytes() {
-        [] => 0,
-        [tens @ b'0'..=b'9'] => u64::from(tens - b'0') * 10,
-        [tens @ b'0'..=b'9', ones @ b'0'..=b'9'] => {
-            u64::from(tens - b'0') * 10 + u64::from(ones - b'0')
-        }
-        _ => return None,
-    };
-    whole.checked_add(fraction)
 }
 
 fn format_percent(basis_points: u64) -> String {
@@ -491,14 +473,9 @@ mod usage_history_tests {
     use super::*;
 
     #[test]
-    fn preserves_multicore_percentages_and_distinguishes_unknown_from_zero() {
-        assert_eq!(basis_points("218.75%"), Some(21_875));
+    fn shows_multicore_percentages_without_clamping() {
+        assert_eq!(format_percent(0), "0.00%");
         assert_eq!(format_percent(21_875), "218.75%");
-        assert_eq!(basis_points("0.0%"), Some(0));
-        assert_eq!(basis_points("8%"), Some(800));
-        for value in ["--", "-1.00%", "NaN%", "1.0.0%", "18446744073709551615%"] {
-            assert_eq!(basis_points(value), None, "{value}");
-        }
     }
 
     #[test]

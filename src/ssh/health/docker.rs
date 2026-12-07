@@ -48,7 +48,7 @@ pub use network::{
 };
 pub use processes::{ContainerProcess, ContainerProcesses};
 pub use restart::{ContainerRestartChange, ContainerRestartPolicy};
-pub use usage::ContainerUsage;
+pub use usage::{CONTAINER_USAGE_LIMIT, ContainerUsage, ContainerUsageSnapshot};
 pub use volume::{DockerVolumeDetails, DockerVolumeName, DockerVolumeRow, DockerVolumeTarget};
 pub use volume_disk_usage::DockerVolumeDiskUsage;
 

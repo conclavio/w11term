@@ -453,6 +453,65 @@ try {
     if (@(Read-LiveLogTrace $trace).Count -ne $requestsBeforeProjects) {
         throw 'Browsing Compose projects issued a remote request before inspection'
     }
+    $rankingMode = Join-Path $fixture 'docker-ranking-mode'
+    [IO.File]::WriteAllText($rankingMode, 'ok')
+    $projectFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
+    $null = Wait-Until 'both project containers are eligible for usage comparison' {
+        Find-Element '2 of 2 containers'
+    }
+    Click-Docker 'Compare Docker usage'
+    $gatewayUsage = "CPU 218.75%${dot}Memory 32MiB / 64MiB (50.00%)"
+    $workerUsage = "CPU 23.75%${dot}Memory 1.25GiB / 4GiB (31.25%)"
+    $null = Wait-Until 'Docker usage ranks the matching project containers by CPU' {
+        $labels = @(Get-NativeTextLabels)
+        $gatewayIndex = [Array]::IndexOf($labels, $gatewayUsage)
+        $workerIndex = [Array]::IndexOf($labels, $workerUsage)
+        ($labels -like 'Usage reported for 2 of 2 containers*') -and
+            $gatewayIndex -ge 0 -and $workerIndex -gt $gatewayIndex -and !(Find-Element 'staging-gateway')
+    }
+    Select-NativeComboItem 'Sort Docker usage' 'Memory used' -Close
+    $null = Wait-Until 'Docker usage compares memory across binary units' {
+        $labels = @(Get-NativeTextLabels)
+        $gatewayIndex = [Array]::IndexOf($labels, $gatewayUsage)
+        $workerIndex = [Array]::IndexOf($labels, $workerUsage)
+        $workerIndex -ge 0 -and $gatewayIndex -gt $workerIndex
+    }
+    Assert-LiveShell 'shell-alongside-docker-usage/'
+    [IO.File]::WriteAllText($rankingMode, 'replaced')
+    Click-Docker 'Refresh Docker usage'
+    $null = Wait-Until 'the usage comparison retains its snapshot after a mismatched ID' {
+        ((Get-NativeTextLabels) -like "Previous result${dot}*unexpected or duplicate container ID*") -and
+            (Find-Element $workerUsage) -and (Find-Element $gatewayUsage)
+    }
+    [IO.File]::WriteAllText($rankingMode, 'unavailable')
+    Click-Docker 'Refresh Docker usage'
+    $null = Wait-Until 'a missing usage reading stays in the scope without becoming zero usage' {
+        ((Get-NativeTextLabels) -like 'Usage reported for 1 of 2 containers*') -and
+            (Find-Element 'No usage reported') -and !(Find-Element $workerUsage)
+    }
+    Click-Docker 'Inspect container web'
+    $null = Wait-Until 'the usage row inspects its exact container' {
+        Find-Element ('ID ' + [IO.File]::ReadAllText((Join-Path $fixture 'docker-id')))
+    }
+    Click-Docker 'Back to Docker usage'
+    $null = Wait-Until 'returning from the inspector preserves the usage snapshot' {
+        Find-Element 'No usage reported'
+    }
+    Click-Docker 'Back to project containers'
+    $projectFilter = Wait-Until 'returning to the original container filter' { Find-Element 'Filter project containers' }
+    $projectFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('gateway')
+    $null = Wait-Until 'the scope is narrowed to one container' { Find-Element '1 of 2 containers' }
+    Click-Docker 'Compare Docker usage'
+    $null = Wait-Until 'the narrowed comparison excludes the worker' {
+        ((Get-NativeTextLabels) -like 'Usage reported for 1 of 1 containers*') -and
+            (Find-Element $gatewayUsage) -and !(Find-Element 'Inspect container web-shadow' $button)
+    }
+    Click-Docker 'Back to project containers'
+    $null = Wait-Until 'closing the usage comparison restores the container filter' {
+        $filter = Find-Element 'Filter project containers'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'gateway'
+    }
+    [IO.File]::Delete($rankingMode)
     Click-Docker 'Project logs'
     $null = Wait-Until 'the project log request uses the current filtered roster' {
         $text = Get-ContainerLog
