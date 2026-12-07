@@ -48,7 +48,9 @@ def fixture_image(directory):
             b"    if (!file || fputs(\"changed\", file) < 0 || fclose(file) == EOF) return 2;\n"
             b"    if (unlink(\"/fixture-obsolete\") != 0) return 2;\n"
             b"    file = fopen(\"/new file\\nD fake path\", \"wb\");\n"
-            b"    if (!file || fclose(file) == EOF) return 2;\n"
+            b"    const char bytes[] = {'w', 0, 'z', '\\n'};\n"
+            b"    if (!file || fwrite(bytes, sizeof(bytes), 1, file) != 1 || fclose(file) == EOF) return 2;\n"
+            b"    if (symlink(\"/fixture-base\", \"/fixture-link\") != 0) return 2;\n"
             b"    for (int i = 0; i < 96; ++i) {\n"
             b"      char path[64]; snprintf(path, sizeof(path), \"/fixture-added-%03d\", i);\n"
             b"      file = fopen(path, \"wb\");\n"
@@ -406,6 +408,15 @@ def check_container_filesystem_changes(tag):
             assert changes["/new file\nD fake path"] == 1 and "/fake path" not in changes, changes
             assert changes["/fixture-obsolete"] == 2, changes
             assert all(changes.get(f"/fixture-added-{i:03}") == 1 for i in range(96)), changes
+            saved = subprocess.check_output(["sh", probe, target, "/new file\nD fake path"], timeout=15)
+            with tarfile.open(fileobj=io.BytesIO(saved), mode="r:") as archive:
+                (entry,) = archive
+                assert entry.name == "new file\nD fake path" and entry.isfile(), entry
+                assert archive.extractfile(entry).read() == b"w\0z\n"
+        link = subprocess.check_output(["sh", probe, target, "/fixture-link"], timeout=15)
+        with tarfile.open(fileobj=io.BytesIO(link), mode="r:") as archive:
+            (entry,) = archive
+            assert entry.name == "fixture-link" and entry.issym(), entry
 
         name = uuid.uuid4().hex + uuid.uuid4().hex
         substitute = docker("container", "create", "--name", name, tag, "/fixture")

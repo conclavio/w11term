@@ -69,6 +69,22 @@ impl Panel {
         self.page = page.min(self.matching().count().saturating_sub(1) / PAGE);
     }
 
+    pub fn export_name(&self, visit: &Arc<()>, path: &str) -> Option<&str> {
+        if self.requested || !Arc::ptr_eq(visit, &self.visit) {
+            return None;
+        }
+        self.matching()
+            .skip(self.page * PAGE)
+            .take(PAGE)
+            .find_map(|(_, row)| {
+                if row.path == path {
+                    row.export_name()
+                } else {
+                    None
+                }
+            })
+    }
+
     fn matching(&self) -> impl Iterator<Item = (usize, &ContainerFilesystemChange)> {
         let kind = KINDS[self.kind].0;
         let query = self.filter.trim().to_lowercase();
@@ -90,7 +106,12 @@ impl Panel {
             })
     }
 
-    pub fn fields(&self, pending: bool, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
+    pub fn fields(
+        &self,
+        pending: bool,
+        save_allowed: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Vec<KeyedView> {
         let filter = self.visit.clone();
         let kind = self.visit.clone();
         let mut fields = vec![
@@ -185,12 +206,90 @@ impl Panel {
                 .skip(self.page * PAGE)
                 .take(PAGE)
                 .map(|(index, row)| {
-                    KeyedView::new(
-                        format!("container-filesystem-change:{index}"),
-                        detail(&row.path.escape_debug().to_string(), row.kind.label()),
-                    )
+                    let path = row.path.escape_debug().to_string();
+                    let label = detail(&path, row.kind.label());
+                    let content = if row.export_name().is_some() {
+                        let visit = self.visit.clone();
+                        let remote = row.path.clone();
+                        let save_label = format!("Save container file {path}");
+                        Grid::new()
+                            .columns([GridLength::Star(1.0), GridLength::Auto])
+                            .children((
+                                label,
+                                title_tools::button(&save_label)
+                                    .grid_column(1)
+                                    .width(32.0)
+                                    .height(32.0)
+                                    .vertical_alignment(VerticalAlignment::Center)
+                                    .is_enabled(!pending && !self.requested && save_allowed)
+                                    .on_click(ctx.callback(move |_| {
+                                        message(Action::SaveContainerFile(
+                                            visit.clone(),
+                                            remote.clone(),
+                                        ))
+                                    }))
+                                    .content(
+                                        FontIcon::new()
+                                            .glyph("\u{e74e}")
+                                            .tooltip_with(title_tools::below("Save file…")),
+                                    ),
+                            ))
+                            .into()
+                    } else {
+                        label
+                    };
+                    KeyedView::new(format!("container-filesystem-change:{index}"), content)
                 }),
         );
         fields
+    }
+}
+
+impl TerminalApp {
+    pub(super) fn save_container_file(
+        &mut self,
+        visit: &Arc<()>,
+        path: &str,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.export.pending.is_some() {
+            return;
+        }
+        let Some((id, name)) = self
+            .health
+            .inventory
+            .as_ref()
+            .filter(|browser| !browser.pending() && browser.action_review.is_none())
+            .and_then(|browser| browser.inspection.as_ref())
+            .and_then(|inspection| inspection.container_file_target(visit, path))
+        else {
+            return;
+        };
+        let target = self.health.connection.and_then(|connection| {
+            let session = self
+                .health_log_session()
+                .filter(|session| session.pane_id == connection.pane)?;
+            session.health_target(connection.generation).ok()
+        });
+        let Some(target) = target else {
+            self.export.status = Some("The selected SSH connection is unavailable".into());
+            return;
+        };
+        let suggestion = if w11term::sftp::validate_download_name(name).is_ok() {
+            name.to_owned()
+        } else {
+            "container-file".into()
+        };
+        let id = id.clone();
+        let path = path.to_owned();
+        self.begin_docker_file_export(
+            suggestion,
+            move |file| {
+                target
+                    .copy_container_file_blocking(&id, &path, file)
+                    .map_err(std::io::Error::other)
+            },
+            ctx,
+        );
     }
 }

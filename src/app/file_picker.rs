@@ -92,6 +92,7 @@ pub(super) enum Purpose {
     DeploymentEvidenceFolder,
     DeploymentSettingsParent,
     Save(String),
+    SaveDockerFile(String),
     SaveWindowsZip(String),
     SaveSearchResults,
     Scrollback,
@@ -1387,6 +1388,16 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
                 let suggested: Vec<u16> = suggestion.encode_utf16().chain(Some(0)).collect();
                 dialog.SetFileName(PCWSTR(suggested.as_ptr()))?;
+                None
+            }
+            Purpose::SaveDockerFile(suggestion) => {
+                #[cfg(feature = "ui-smoke")]
+                fixture_picker_folder(&dialog, "W11TERM_EXPORT_SMOKE_DIR")?;
+                dialog.SetTitle(w!("Save container file"))?;
+                let suggested: Vec<u16> = suggestion.encode_utf16().chain(Some(0)).collect();
+                dialog.SetFileName(PCWSTR(suggested.as_ptr()))?;
+                options &= !FOS_OVERWRITEPROMPT;
+                options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE | FOS_DONTADDTORECENT;
                 None
             }
             purpose @ (Purpose::SaveEditorCopy(_) | Purpose::SaveEditorComparison) => {

@@ -335,6 +335,7 @@ pub enum Action {
     OpenContainerShell(Arc<()>),
     ContainerEventsWindow(Arc<()>, ContainerEventsWindow),
     OpenContainerFilesystemChanges(Arc<()>),
+    SaveContainerFile(Arc<()>, String),
     ContainerFilesystemChanges(Arc<()>, container_filesystem_changes::Edit),
     OpenContainerProcesses(Arc<()>),
     ContainerProcesses(Arc<()>, container_processes::Edit),
@@ -2526,6 +2527,9 @@ impl TerminalApp {
         if let Action::OpenContainerShell(visit) = &action {
             return self.open_container_shell(visit, ctx);
         }
+        if let Action::SaveContainerFile(visit, path) = &action {
+            return self.save_container_file(visit, path, ctx);
+        }
         if let Action::OpenUnitFile(visit, path) = &action {
             return self.open_health_unit_file(visit, path, ctx);
         }
@@ -3135,7 +3139,8 @@ impl TerminalApp {
             }
             Action::SaveOomEvidence(_)
             | Action::FollowDockerActivity(_)
-            | Action::OpenContainerShell(_) => (),
+            | Action::OpenContainerShell(_)
+            | Action::SaveContainerFile(..) => (),
             Action::Finished(ticket, result) => {
                 let Some(pending) = browser
                     .pending

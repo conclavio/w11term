@@ -331,6 +331,18 @@ impl Inspection {
         }
     }
 
+    pub fn container_file_target(
+        &self,
+        visit: &Arc<()>,
+        path: &str,
+    ) -> Option<(&ContainerId, &str)> {
+        let Section::ContainerFilesystemChanges(panel) = &self.view else {
+            return None;
+        };
+        let name = panel.export_name(visit, path)?;
+        Some((self.current_container()?.0, name))
+    }
+
     pub fn edit_container_restart_policy(
         &mut self,
         visit: &Arc<()>,
@@ -734,7 +746,7 @@ impl Inspection {
             Section::ContainerHealth(history) => Some(history.fields(pending.is_some(), ctx)),
             Section::ContainerEvents(history) => Some(history.fields(pending.is_some(), ctx)),
             Section::ContainerFilesystemChanges(panel) => {
-                Some(panel.fields(pending.is_some(), ctx))
+                Some(panel.fields(pending.is_some(), app.export.pending.is_none(), ctx))
             }
             Section::ContainerProcesses(panel) => Some(panel.fields(pending.is_some(), ctx)),
             Section::ContainerNetwork(panel) => {

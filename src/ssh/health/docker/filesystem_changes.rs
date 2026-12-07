@@ -1,7 +1,11 @@
 use super::{ContainerId, Target, triage};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
-use std::time::Duration;
+use std::{
+    io::{Read, Seek, Write},
+    time::Duration,
+};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::oneshot;
 
 const PROBE: &str = include_str!("filesystem_changes.sh");
@@ -9,6 +13,9 @@ const DEADLINE: Duration = Duration::from_secs(12);
 const MAX_OUTPUT: usize = 1024 * 1024;
 const MAX_HEADER_BYTES: usize = 8 * 1024;
 const MAX_CHANGES: usize = 16_384;
+const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_ARCHIVE_BYTES: usize = MAX_FILE_BYTES as usize + 128 * 1024;
+const COPY_DEADLINE: Duration = Duration::from_secs(45);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FilesystemChangeKind {
@@ -33,6 +40,15 @@ pub struct ContainerFilesystemChange {
     pub kind: FilesystemChangeKind,
 }
 
+impl ContainerFilesystemChange {
+    pub fn export_name(&self) -> Option<&str> {
+        if self.kind == FilesystemChangeKind::Deleted {
+            return None;
+        }
+        file_name(&self.path)
+    }
+}
+
 impl Target {
     pub fn container_filesystem_changes_blocking(
         self,
@@ -48,6 +64,79 @@ impl Target {
         )?;
         parse(&bytes)
     }
+
+    pub fn copy_container_file_blocking(
+        self,
+        id: &ContainerId,
+        path: &str,
+        output: &mut impl Write,
+    ) -> Result<()> {
+        let expected = file_name(path).context("Choose an absolute container file path")?;
+        let command = format!("{} {}", command(id), triage::quote(path));
+        let mut archive = crate::ssh::NETWORK.block_on(async {
+            let mut spool = tokio::fs::File::from_std(
+                tempfile::tempfile().context("Staging the Docker archive")?,
+            );
+            self.read_on_connection_into(
+                "SSH Docker file copy",
+                command,
+                COPY_DEADLINE,
+                MAX_ARCHIVE_BYTES,
+                false,
+                &mut spool,
+            )
+            .await?;
+            spool.flush().await.context("Flushing the Docker archive")?;
+            Ok::<_, anyhow::Error>(spool.into_std().await)
+        })?;
+        archive.rewind()?;
+        write_file(archive, expected, output)
+    }
+}
+
+fn file_name(path: &str) -> Option<&str> {
+    let relative = path.strip_prefix('/')?;
+    if path.contains('\0')
+        || relative
+            .split('/')
+            .any(|part| matches!(part, "" | "." | ".."))
+    {
+        return None;
+    }
+    relative.rsplit('/').next()
+}
+
+fn write_file(archive: impl Read, expected: &str, output: &mut impl Write) -> Result<()> {
+    let mut archive = tar::Archive::new(archive);
+    archive.set_ignore_zeros(true);
+    let mut entries = archive
+        .entries()
+        .context("Reading the Docker file archive")?;
+    let mut entry = entries
+        .next()
+        .context("Docker returned an empty archive")??;
+    ensure!(
+        entry.header().entry_type().is_file(),
+        "Choose a regular container file"
+    );
+    ensure!(
+        entry.path_bytes().as_ref() == expected.as_bytes(),
+        "Docker returned a different container file"
+    );
+    let size = entry.size();
+    ensure!(
+        size <= MAX_FILE_BYTES,
+        "Container files are limited to 64 MiB"
+    );
+    ensure!(
+        std::io::copy(&mut entry, output).context("Writing the container file")? == size,
+        "Docker returned an incomplete container file"
+    );
+    ensure!(
+        entries.next().transpose()?.is_none(),
+        "Docker returned more than one archive entry"
+    );
+    Ok(())
 }
 
 fn command(id: &ContainerId) -> String {
@@ -171,6 +260,57 @@ fn response_body(bytes: &[u8]) -> Result<&[u8]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn archive(entries: &[(&str, tar::EntryType, &[u8])]) -> Vec<u8> {
+        let mut archive = tar::Builder::new(Vec::new());
+        for (path, kind, bytes) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(*kind);
+            header.set_size(bytes.len() as u64);
+            if kind.is_symlink() {
+                header.set_link_name("elsewhere").unwrap();
+            }
+            archive.append_data(&mut header, path, *bytes).unwrap();
+        }
+        archive.into_inner().unwrap()
+    }
+
+    #[test]
+    fn copies_only_the_selected_regular_file_and_preserves_binary_bytes() -> Result<()> {
+        let name = "new file\nD forged";
+        let bytes = b"w\0z\n";
+        assert_eq!(file_name("/data/new file\nD forged"), Some(name));
+        for invalid in [
+            "",
+            "relative",
+            "/",
+            "/data/",
+            "/data/../file",
+            "/data/./file",
+            "/data//file",
+            "/bad\0path",
+        ] {
+            assert!(file_name(invalid).is_none(), "{invalid:?}");
+        }
+        let tar = archive(&[(name, tar::EntryType::Regular, bytes)]);
+        let mut output = Vec::new();
+        write_file(&tar[..], name, &mut output)?;
+        assert_eq!(output, bytes);
+        assert!(write_file(&tar[..], "different name", &mut Vec::new()).is_err());
+        assert!(write_file(&tar[..513], name, &mut Vec::new()).is_err());
+        let with_extra = archive(&[
+            (name, tar::EntryType::Regular, bytes),
+            ("second", tar::EntryType::Regular, b"second"),
+        ]);
+        assert!(write_file(&with_extra[..], name, &mut Vec::new()).is_err());
+        for kind in [tar::EntryType::Symlink, tar::EntryType::Directory] {
+            let tar = archive(&[(name, kind, b"")]);
+            let mut output = Vec::new();
+            assert!(write_file(&tar[..], name, &mut output).is_err());
+            assert!(output.is_empty());
+        }
+        Ok(())
+    }
 
     #[test]
     fn parses_all_change_kinds_and_preserves_line_breaks_in_paths() -> Result<()> {

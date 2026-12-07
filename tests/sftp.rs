@@ -1274,6 +1274,16 @@ impl server::Handler for Peer {
             let probe = include_str!("../src/ssh/health/docker/filesystem_changes.sh")
                 .replace('\'', "'\\''");
             let expected = format!("/bin/sh -c '{probe}' w11term-docker-filesystem {id}");
+            let copy = format!("{expected} '/data/new file\nD forged'");
+            if command == copy.as_bytes() {
+                trace_live_log(&self.root, &format!("filesystem-copy {c} {id}"))?;
+                s.channel_success(c)?;
+                s.data(c, fs::read(self.root.join("docker-filesystem-copy.tar"))?)?;
+                s.exit_status_request(c, 0)?;
+                s.eof(c)?;
+                s.close(c)?;
+                return Ok(());
+            }
             if command != expected.as_bytes() {
                 s.channel_failure(c)?;
                 return Ok(());
