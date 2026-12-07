@@ -609,6 +609,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                                 pszSpec: w!("*.json"),
                             }),
                         ),
+                        Kind::DockerUsageRecording => (
+                            w!("Choose Docker usage recording"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("Docker usage recordings"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
                         Kind::HealthSnapshot | Kind::HealthComparison => (
                             w!("Choose after SSH Health snapshot"),
                             Some(COMDLG_FILTERSPEC {

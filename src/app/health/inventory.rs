@@ -636,6 +636,7 @@ impl From<Container> for Row {
     fn from(container: Container) -> Self {
         let running = container.state == "running";
         let needs_attention = container.needs_attention();
+        let (status, description) = container.inventory_labels();
         let compose = container
             .compose
             .map(|membership| compose_projects::Member {
@@ -645,25 +646,10 @@ impl From<Container> for Row {
                 running,
                 needs_attention,
             });
-        let mut description = container.image;
-        if !container.ports.is_empty() {
-            description.push_str(" · ");
-            description.push_str(&container.ports);
-        }
-        if let Some(service) = compose
-            .as_ref()
-            .and_then(|member| member.service.as_deref())
-        {
-            description.push_str(" · Compose service ");
-            description.push_str(service);
-        }
-        if compose.as_ref().is_some_and(|member| member.one_off) {
-            description.push_str(" · One-off");
-        }
         Self {
             name: container.name,
             target: InventoryTarget::Container(container.id),
-            status: format!("{} · {}", container.state, container.status),
+            status,
             description,
             compose,
         }
