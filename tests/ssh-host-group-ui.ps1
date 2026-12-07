@@ -113,18 +113,8 @@ function Combo-Popup([string]$ControlName, [string]$Expected) {
     }
 }
 function Select-ComboValue([string]$ControlName, [string]$Name) {
-    (Combo-Popup $ControlName '').Expand()
-    $choice = Wait-Until "combo item '$Name'" {
-        $entry = Find-Element $Name ([System.Windows.Automation.ControlType]::ListItem)
-        $provider = $null
-        if ($entry -and $entry.Current.IsEnabled -and !$entry.Current.IsOffscreen -and
-            $entry.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$provider)) {
-            $provider
-        }
-    }
-    $choice.Select()
-    $popup = Combo-Popup $ControlName $Name
-    if ($popup.Current.ExpandCollapseState -eq 'Expanded') { $popup.Collapse() }
+    Select-NativeComboItem $ControlName $Name -Close
+    $null = Combo-Popup $ControlName $Name
 }
 function Set-ResultFilter([string]$Name) {
     Select-ComboValue 'Filter submission results' $Name
