@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::command_reference::dotfiles::comparison::{code_details, diff_text};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use w11term::profiles::{
     DotfileRestoreStatus, DotfileRollbackReport, DotfileRolloutBaseline, DotfileRolloutReport,
     ProfileStore,
@@ -541,6 +541,42 @@ impl TerminalApp {
         action: Action,
         ctx: &ComponentContext<Self>,
     ) {
+        if let Action::Completed(_, Ok(review)) = &action
+            && review.report.applied
+        {
+            adopt_dotfile_bindings(
+                &mut self.tabs,
+                &self.store,
+                review
+                    .report
+                    .profiles
+                    .iter()
+                    .filter(|entry| entry.changed)
+                    .map(|entry| {
+                        let mut after = entry.previous.clone();
+                        after.bundle.clone_from(&review.report.candidate_path);
+                        after.bundle_sha256.clone_from(&entry.next_pin);
+                        (entry.profile.as_str(), &entry.previous, after)
+                    }),
+            );
+            self.refresh_profiles();
+        }
+        if let Action::RollbackCompleted(_, Ok(rollback)) = &action
+            && rollback.applied
+        {
+            adopt_dotfile_bindings(
+                &mut self.tabs,
+                &self.store,
+                rollback.profiles.iter().map(|entry| {
+                    (
+                        entry.profile.as_str(),
+                        &entry.current,
+                        entry.restore.clone(),
+                    )
+                }),
+            );
+            self.refresh_profiles();
+        }
         let catalog = self.store.path().to_owned();
         let owner = self.keyboard.hwnd();
         let Some(Page::NewProfile(draft)) = self.tabs.get_mut(id).map(|tab| &mut tab.page) else {
@@ -699,24 +735,7 @@ impl TerminalApp {
                 if matches!(panel.work, Work::Reviewing | Work::Applying) =>
             {
                 match result {
-                    Ok(review) if review.report.applied => {
-                        panel.work = Work::Applied(review.clone());
-                        self.refresh_dotfile_origin(
-                            id,
-                            review
-                                .report
-                                .profiles
-                                .iter()
-                                .filter(|entry| entry.changed)
-                                .map(|entry| {
-                                    let mut after = entry.previous.clone();
-                                    after.bundle = review.report.candidate_path.clone();
-                                    after.bundle_sha256 = entry.next_pin.clone();
-                                    (entry.profile.as_str(), &entry.previous, after)
-                                }),
-                        );
-                        self.refresh_profiles();
-                    }
+                    Ok(review) if review.report.applied => panel.work = Work::Applied(review),
                     Ok(review) => panel.work = Work::Reviewed(review),
                     Err(error) => {
                         panel.work = Work::Editing;
@@ -775,17 +794,6 @@ impl TerminalApp {
                 match result {
                     Ok(rollback) if rollback.applied => {
                         panel.work = Work::RolledBack(rollback.changed_profiles);
-                        self.refresh_dotfile_origin(
-                            id,
-                            rollback.profiles.iter().map(|entry| {
-                                (
-                                    entry.profile.as_str(),
-                                    &entry.current,
-                                    entry.restore.clone(),
-                                )
-                            }),
-                        );
-                        self.refresh_profiles();
                     }
                     Ok(rollback) => {
                         panel.work = Work::Rollback {
@@ -819,43 +827,142 @@ impl TerminalApp {
             _ => {}
         }
     }
+}
 
-    fn refresh_dotfile_origin<'a>(
-        &mut self,
-        id: TabId,
-        mut changes: impl Iterator<Item = (&'a str, &'a DotfileSync, DotfileSync)>,
-    ) {
-        let Some(Page::NewProfile(draft)) = self.tabs.get_mut(id).map(|tab| &mut tab.page) else {
-            return;
+fn adopt_dotfile_bindings<'a>(
+    tabs: &mut w11term::tabs::Tabs<AppTab>,
+    store: &ProfileStore,
+    changes: impl Iterator<Item = (&'a str, &'a DotfileSync, DotfileSync)>,
+) {
+    let changes: BTreeMap<_, _> = changes
+        .map(|(name, before, after)| (name, (before, after)))
+        .collect();
+    let ids: Vec<_> = tabs.entries().iter().map(|tab| tab.id).collect();
+    let base_dir = store.path().parent().unwrap_or(Path::new("."));
+    for id in ids {
+        let Some(Page::NewProfile(draft)) = tabs.get_mut(id).map(|tab| &mut tab.page) else {
+            continue;
         };
         let Some(base) = draft.origin.editing() else {
-            return;
+            continue;
         };
-        let Some((_, before, after)) = changes.find(|(name, _, _)| *name == base.name) else {
-            return;
+        let Some(&(before, ref after)) = changes.get(base.name.as_str()) else {
+            continue;
         };
         if base.options.dotfiles.as_deref() != Some(before) {
-            return;
+            continue;
         }
         let mut expected = base.options.clone();
-        expected.dotfiles = Some(Box::new(after));
-        let Ok((_, saved)) = self.store.inspect_catalog(&base.name) else {
-            return;
+        expected.dotfiles = Some(Box::new(after.clone()));
+        let Ok((_, saved)) = store.inspect_catalog(&base.name) else {
+            continue;
         };
         if saved.options != expected {
-            return;
+            continue;
         }
-        if draft.dotfiles.approved == base.options.dotfiles {
-            let base_dir = self.store.path().parent().unwrap_or(Path::new("."));
-            if base_dir.join(draft.dotfiles.bundle.trim()) == before.bundle
-                && let Some(restored) = saved.options.dotfiles.as_ref()
-            {
-                draft.dotfiles.bundle = restored.bundle.to_string_lossy().into_owned();
+        if draft.dotfiles.approved.as_deref() == Some(before) {
+            if base_dir.join(draft.dotfiles.bundle.trim()) == base_dir.join(&before.bundle) {
+                draft
+                    .dotfiles
+                    .select_bundle(after.bundle.to_string_lossy().into_owned());
             }
             draft.dotfiles.approved = saved.options.dotfiles.clone();
-            draft.dotfiles.snapshot_version = None;
-            draft.dotfiles.preview = review::Preview::Closed;
         }
         draft.origin = DraftOrigin::Edit(saved);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn adopt_dotfile_bindings_preserves_draft_edits_and_saved_profile_conflicts() {
+        let state = tempfile::tempdir().unwrap();
+        let path = state.path().join("profiles.json");
+        let key = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let profile = json!({
+            "host": "example.test", "user": "operator", "auth": "agent", "host_key": key,
+            "dotfiles": {
+                "host": "example.test", "user": "operator", "port": 22, "fingerprint": key,
+                "home": "/home/operator", "shell": "bash", "bundle": "baseline.json",
+            },
+        });
+        std::fs::write(
+            &path,
+            json!({"profiles": {"Adopt": profile.clone(), "Conflict": profile}}).to_string(),
+        )
+        .unwrap();
+        let store = ProfileStore::new(path).unwrap();
+        let (_, original) = store.inspect_catalog("Adopt").unwrap();
+        let (_, conflict) = store.inspect_catalog("Conflict").unwrap();
+        let before = original.options.dotfiles.as_deref().unwrap();
+        let mut after = before.clone();
+        after.bundle = state.path().join("reviewed.json");
+        let mut updated = original.options.clone();
+        updated.dotfiles = Some(Box::new(after.clone()));
+        store.update("Adopt", &updated).unwrap();
+        let mut separately_updated = updated.clone();
+        separately_updated.font_size = Some(24.try_into().unwrap());
+        store.update("Conflict", &separately_updated).unwrap();
+
+        let mut tabs = w11term::tabs::Tabs::default();
+        let mut insert = |base: &w11term::profiles::ProfileSnapshot,
+                          edit: fn(&mut ProfileDraft)| {
+            let mut draft = ProfileDraft::from_options(base.name.clone(), &base.options);
+            draft.origin = DraftOrigin::Edit(base.clone());
+            edit(&mut draft);
+            tabs.insert(AppTab {
+                label: base.name.clone(),
+                page: Page::NewProfile(draft),
+            })
+        };
+        let adopting = insert(&original, |draft| draft.font_size = "19".into());
+        let staged = insert(&original, |draft| {
+            draft.dotfiles.bundle = "staged.json".into();
+            draft.dotfiles.snapshot_version = Some("staged version".into());
+        });
+        let disabled = insert(&original, |draft| draft.dotfiles.approved = None);
+        let conflicting = insert(&conflict, |_| {});
+
+        adopt_dotfile_bindings(
+            &mut tabs,
+            &store,
+            [
+                ("Adopt", before, after.clone()),
+                ("Conflict", before, after.clone()),
+            ]
+            .into_iter(),
+        );
+
+        let draft = |id| match &tabs.get(id).unwrap().page {
+            Page::NewProfile(draft) => draft,
+            _ => unreachable!(),
+        };
+        assert_eq!(draft(adopting).origin.editing().unwrap().options, updated);
+        assert_eq!(draft(adopting).font_size, "19");
+        assert_eq!(draft(adopting).dotfiles.approved.as_deref(), Some(&after));
+        assert_eq!(
+            Path::new(&draft(adopting).dotfiles.bundle),
+            after.bundle.as_path()
+        );
+        assert_eq!(draft(staged).origin.editing().unwrap().options, updated);
+        assert_eq!(draft(staged).dotfiles.approved.as_deref(), Some(&after));
+        assert_eq!(draft(staged).dotfiles.bundle, "staged.json");
+        assert_eq!(
+            draft(staged).dotfiles.snapshot_version.as_deref(),
+            Some("staged version")
+        );
+        assert_eq!(draft(disabled).origin.editing().unwrap().options, updated);
+        assert!(draft(disabled).dotfiles.approved.is_none());
+        assert_eq!(
+            draft(conflicting).origin.editing().unwrap().options,
+            conflict.options
+        );
+        assert_eq!(
+            draft(conflicting).dotfiles.approved.as_deref(),
+            Some(before)
+        );
     }
 }

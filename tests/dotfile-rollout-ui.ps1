@@ -4,10 +4,14 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 
 $menu = [System.Windows.Automation.ControlType]::MenuItem
+$tab = [System.Windows.Automation.ControlType]::TabItem
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
+$selection = [System.Windows.Automation.SelectionItemPattern]::Pattern
 $on = [System.Windows.Automation.ToggleState]::On
 $off = [System.Windows.Automation.ToggleState]::Off
+$westScrollback = 16543
+$dot = ' ' + [char]0xb7 + ' '
 $candidate = Join-Path $State 'revision.json'
 $previous = Join-Path $State 'previous.json'
 $receipt = Join-Path $State 'Approved rollout.json'
@@ -28,6 +32,28 @@ function Wait-Control([string]$Name, $Type = $button) {
     }
 }
 function Click([string]$Name, $Type = $button) { Invoke-Button (Wait-Control $Name $Type) }
+function Save-ProfileDraft {
+    Invoke-Button (Wait-Until 'the profile save action is enabled' {
+        $save = Find-Element 'Save profile changes' $button
+        if ($save -and $save.Current.IsEnabled) { $save }
+    })
+}
+function Select-Tab([string]$Name) {
+    $item = Wait-Until "open '$Name' tab" { Find-Element $Name $tab }
+    $item.GetCurrentPattern($selection).Select()
+}
+function Wait-WestDraft([string]$ExpectedBundle) {
+    $null = Wait-Until "the West draft keeps its scrollback edit and approval for '$ExpectedBundle'" {
+        $name = Find-Element 'Profile name' $edit
+        $bundle = Find-Element 'Dotfiles bundle' $edit
+        $scrollback = Find-Element 'Scrollback lines' $edit
+        $name -and $bundle -and $scrollback -and
+            $name.GetCurrentPattern($value).Current.Value -ceq 'West' -and
+            $bundle.GetCurrentPattern($value).Current.Value -ceq $ExpectedBundle -and
+            $scrollback.GetCurrentPattern($value).Current.Value -ceq [string]$westScrollback -and
+            (Find-Element "Approved for operator@west.example.test:22${dot}/home/operator")
+    }
+}
 function Open-RolloutReceipt([string]$Path) {
     Click 'Review rollout receipt'
     $dialog = Wait-OwnedDialog 'Open dotfile rollout receipt'
@@ -40,6 +66,18 @@ try {
     $window = Wait-InputWindow
     Click 'Tab menu'
     Click 'Settings' $menu
+    Click 'Edit profile West'
+    $scrollback = Wait-Control 'Scrollback lines' $edit
+    $scrollback.SetFocus()
+    $null = Wait-Until 'the West scrollback field is focused' {
+        $field = Find-Element 'Scrollback lines' $edit
+        $field -and $field.Current.HasKeyboardFocus
+    }
+    (Find-Element 'Scrollback lines' $edit).GetCurrentPattern($value).SetValue([string]$westScrollback)
+    Set-NativeExpansion 'SSH dotfiles' $true
+    Wait-WestDraft $previous
+
+    Select-Tab 'Settings'
     Click 'Edit profile East'
     Set-NativeExpansion 'SSH dotfiles' $true
     $bundle = Wait-Control 'Dotfiles bundle' $edit
@@ -88,6 +126,10 @@ try {
             $saved.Other.dotfiles.bundle -ceq 'previous.json'
     }
     $rolledOut = [IO.File]::ReadAllText($profiles)
+
+    Select-Tab 'Edit West'
+    Wait-WestDraft $candidate
+    Select-Tab 'Edit East'
     Click 'Save rollout receipt'
     $dialog = Wait-OwnedDialog 'Save dotfile rollout receipt'
     $null = Wait-Until 'cancel the receipt picker' { [FixtureDialog]::ClickButton($dialog, 2) }
@@ -185,11 +227,23 @@ try {
     }
     Click 'Close rollout receipt'
     $null = Wait-Until 'the initiating draft shows its restored pin' { Find-Element "Pinned dotfile version $oldPin" }
-    Invoke-Button (Wait-Until 'the profile save action is enabled' {
-        $save = Find-Element 'Save profile changes' $button
-        if ($save -and $save.Current.IsEnabled) { $save }
-    })
+    Save-ProfileDraft
     $null = Wait-Until 'the initiating draft can still be saved' { Find-Element 'Changes saved.' }
+
+    Select-Tab 'Edit West'
+    Wait-WestDraft $previous
+    Save-ProfileDraft
+    $saved = Wait-Until 'the existing West draft saves its scrollback edit after rollback' {
+        if (Find-Element 'Changes saved.') {
+            $catalog = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles
+            if ($catalog.West.scrollback_lines -eq $westScrollback) { $catalog }
+        }
+    }
+    if ($saved.West.dotfiles.bundle -cne $previous -or $saved.West.dotfiles.bundle_sha256 -or
+        $saved.East.dotfiles.bundle -cne $previous -or $saved.East.dotfiles.bundle_sha256 -cne $oldPin -or
+        $saved.Other.dotfiles.bundle -cne 'previous.json') {
+        throw 'Saving the West draft lost its edit or altered a restored dotfiles approval'
+    }
 } finally {
     if ($app) { Close-FixtureApp $app }
 }
