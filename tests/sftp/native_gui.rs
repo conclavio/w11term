@@ -395,6 +395,49 @@ async fn native_ssh_health_samples_without_blocking_the_shell() {
     server.abort();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "preserves a live systemd inventory reply while inspecting a saved SSH Health recording"]
+async fn native_ssh_health_returns_to_the_completed_service_inventory() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 1, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, content) in [
+        ("health-mode", "sample"),
+        ("health-trace", ""),
+        (
+            "health-sample",
+            concat!(
+                "w11term-health-v1\nboot-id\t0b95c6a7-b869-42c8-9a3c-061d23ac6001\n",
+                "uptime\t100.25\nload\t1.0\t0.5\t0.1\ncpu\tcpu\t50\t0\t0\t150\n",
+                "memory\tMemTotal\t8192\nmemory\tMemFree\t4096\nmemory\tMemAvailable\t6144\nend\n",
+            ),
+        ),
+        ("services-mode", "hold"),
+        ("services-trace", ""),
+        (
+            "services-output",
+            concat!(
+                "w11term-systemd-services-v1\nloaded\n",
+                "overlay-worker.service loaded active running Overlay worker\n",
+                "installed\noverlay-worker.service enabled enabled\nend\n",
+            ),
+        ),
+    ] {
+        fs::write(root.join(name), content).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-resume-inventory-ui.ps1", &ssh, state.path());
+    let requests = fs::read_to_string(root.join("services-trace")).unwrap();
+    assert_eq!(requests.lines().count(), 1, "{requests}");
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
 #[test]
 #[ignore = "opens two saved process I/O histories and verifies their native comparison"]
 fn native_saved_process_storage_histories_compare_on_one_scale() {

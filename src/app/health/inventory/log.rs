@@ -369,8 +369,12 @@ impl Document {
         self.visit.clone()
     }
 
+    pub(super) fn matches_visit(&self, visit: &Arc<()>) -> bool {
+        Arc::ptr_eq(&self.visit, visit)
+    }
+
     pub(super) fn can_follow(&self, visit: &Arc<()>) -> bool {
-        Arc::ptr_eq(visit, &self.visit) && self.follow.is_none()
+        self.matches_visit(visit) && self.follow.is_none()
     }
 
     pub(super) fn start_follow(&mut self, stream: LogFollow, ctx: &ComponentContext<TerminalApp>) {
@@ -606,7 +610,7 @@ impl Document {
         action: Action,
         ctx: &ComponentContext<TerminalApp>,
     ) {
-        if !Arc::ptr_eq(&self.visit, visit) {
+        if !self.matches_visit(visit) {
             return;
         }
         if matches!(action, Action::PauseFollow) {
