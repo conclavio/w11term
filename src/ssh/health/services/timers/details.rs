@@ -2,7 +2,7 @@ use super::{
     Activations, QUERY_DEADLINE, SystemdTimer, Target, TimerControlTarget, TimerUnit,
     UnitFileAction, activations, inspector_query, triage, validate_timer_name,
 };
-use crate::ssh::health::services::inspect::parse_drop_ins;
+use crate::ssh::health::services::{inspect::parse_drop_ins, parse_unit_name_list};
 use anyhow::{Context, Result, ensure};
 use std::collections::{BTreeMap, HashSet};
 use tokio::sync::oneshot;
@@ -139,9 +139,10 @@ fn parse(requested: &str, output: &[u8]) -> Result<SystemdTimerDetails> {
     let timer = match (scheduled.next(), scheduled.next()) {
         (Some(timer), None) if timer.name == requested => timer,
         (None, None) => SystemdTimer {
-            activates: activations(property("Triggers").map(|names| {
-                Activations::Names(names.split_ascii_whitespace().map(str::to_owned).collect())
-            }))?,
+            activates: activations(Some(Activations::Names(parse_unit_name_list(
+                property("Triggers").unwrap_or_default(),
+                "Invalid activated unit name",
+            )?)))?,
             ..SystemdTimer::outside_schedule(requested.to_owned())
         },
         _ => anyhow::bail!("Systemd no longer reports the selected timer"),
@@ -255,6 +256,39 @@ mod tests {
         assert_eq!(details.rules[0].0, "OnCalendar");
         let removed = input.replace("LoadState=loaded", "LoadState=not-found");
         assert!(parse("backup.timer", removed.as_bytes()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn preserves_escaped_targets_outside_the_loaded_schedule() -> Result<()> {
+        let prefix = concat!(
+            "[]\n--w11term-timer-properties--\n",
+            "Id=backup.timer\nLoadState=loaded\nUnitFileState=disabled\nTriggers=",
+        );
+        let expected = ["backup.target", r"worker@a\x2db.service"];
+        for targets in [
+            r"backup.target worker@a\x2db.service",
+            r#""worker@a\\x2db.service" backup.target worker@a\x2db.service"#,
+        ] {
+            let input = format!("{prefix}{targets}\n");
+            let details = parse("backup.timer", input.as_bytes())?;
+            assert_eq!(details.control_target().unwrap().activates(), expected);
+            assert_eq!(
+                details.timer.activates[1].service.as_ref().unwrap().name(),
+                expected[1]
+            );
+        }
+        for malformed in [
+            r#""worker@a\x2db.service""#,
+            r#""worker@a\\x2db.service"#,
+            r#"worker""@a\x2db.service"#,
+        ] {
+            let input = format!("{prefix}{malformed}\n");
+            assert!(
+                parse("backup.timer", input.as_bytes()).is_err(),
+                "{malformed}"
+            );
+        }
         Ok(())
     }
 

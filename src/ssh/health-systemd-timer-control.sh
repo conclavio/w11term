@@ -27,13 +27,33 @@ if [ "$id" != "$unit" ] || [ -z "$load" ] || [ "$load" = not-found ]; then
     exit 1
 fi
 
-# Triggers is a space-separated list of escaped systemd unit names.
-set -f
-current=$(printf '%s\n' $triggers | sort -u) || exit "$?"
-if [ "$reported" != yes ] || [ "$current" != "$expected" ]; then
+activations_changed() {
     printf '%s\n' 'The units activated by this timer changed. Refresh timer details.' >&2
     exit 1
+}
+
+# Match the decoder for systemctl unit name lists in the client. Pass the text
+# on stdin so awk does not interpret the unit name backslashes as escapes.
+if [ "$reported" != yes ] || ! names=$(printf '%s\n' "$triggers" | awk '
+    {
+        for (i = 1; i <= NF; i++) {
+            name = $i
+            if (name ~ /^"([[:alnum:]:_.@-]|\\\\)+"$/) {
+                count = split(substr(name, 2, length(name) - 2), parts, /\\\\/)
+                name = parts[1]
+                for (part = 2; part <= count; part++)
+                    name = name "\\" parts[part]
+            }
+            if (name !~ /^[[:alnum:]:_.@\\-]+$/)
+                exit 1
+            print name
+        }
+    }
+'); then
+    activations_changed
 fi
+current=$(printf '%s\n' "$names" | sort -u) || exit "$?"
+[ "$current" = "$expected" ] || activations_changed
 if [ -n "$file_state" ] && { [ "$load" != loaded ] || [ "$installed" != "$file_state" ]; }; then
     printf '%s\n' 'The reviewed timer file state changed. Refresh timer details.' >&2
     exit 1

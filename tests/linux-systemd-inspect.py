@@ -427,21 +427,71 @@ def check_timers():
         root("systemctl", "stop", "--", calendar + ".timer")
 
 
+def check_timer_control_encodings():
+    unit = r"worker@a\x2db.timer"
+    service = r"worker@a\x2db.service"
+    target = r"worker@a\\x2db.target"
+    reviewed = f"{target}\n{service}"
+    control = PROBE.with_name("health-systemd-timer-control.sh")
+    with tempfile.TemporaryDirectory() as scratch:
+        command = Path(scratch, "systemctl")
+        command.write_text(
+            "#!/bin/sh\n"
+            "case \"$*\" in\n"
+            "    *' show -- '*) printf '%s\\n' \"$TIMER_PROPERTIES\" ;;\n"
+            "    *) printf '%s\\n' \"$@\" ;;\n"
+            "esac\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        command.chmod(0o755)
+        env = dict(os.environ, PATH=scratch + os.pathsep + os.environ["PATH"])
+        properties = f"Id={unit}\nLoadState=loaded\nUnitFileState=disabled\n"
+        for triggers, expected, succeeds in (
+            (f"Triggers={service} {target} {service}", reviewed, True),
+            (r'Triggers="worker@a\\x2db.service" "worker@a\\\\x2db.target"', reviewed, True),
+            ("Triggers=", "", True),
+            ("", "", False),
+            (f'Triggers={service} "{target}', reviewed, False),
+            (f'Triggers={service} "{service}"', service, False),
+            (f"Triggers={target} {service}", reviewed.replace(r"\x2d", "-"), False),
+        ):
+            result = subprocess.run(
+                ["sh", "-c", 'exec sh "$1" "$2" enable "$TIMER_REVIEWED_TARGETS"',
+                 "timer-control-fixture", control, unit],
+                env=dict(env, TIMER_PROPERTIES=properties + triggers, TIMER_REVIEWED_TARGETS=expected),
+                capture_output=True, text=True, timeout=12,
+            )
+            if succeeds:
+                assert result.returncode == 0, result
+                assert result.stdout.splitlines() == [
+                    "--system", "--no-ask-password", "--no-pager", "enable", "--", unit,
+                ], result
+            else:
+                assert result.returncode == 1 and not result.stdout, result
+                assert "The units activated by this timer changed" in result.stderr, result
+
+
 def check_installed_timer():
     name = f"w11term-inactive-{uuid.uuid4().hex}.timer"
+    service = name.removesuffix(".timer") + r"\x2djob.service"
     installed = Path("/etc/systemd/system", name)
+    installed_service = installed.with_name(service)
     probe = PROBE.with_name("health-systemd-timers.sh")
     details = probe.with_name("health-systemd-timer-details.sh")
     with tempfile.TemporaryDirectory() as scratch:
         fixture = Path(scratch, name)
+        service_fixture = Path(scratch, service)
+        service_fixture.write_text("[Service]\nType=oneshot\nExecStart=/usr/bin/true\n", encoding="utf-8")
         fixture.write_text(
             "[Unit]\nDescription=Inactive timer fixture\n"
-            "[Timer]\nOnCalendar=2099-07-01 00:05:00 UTC\nUnit=systemd-journald.service\n"
+            f"[Timer]\nOnCalendar=2099-07-01 00:05:00 UTC\nUnit={service}\n"
             "[Install]\nWantedBy=timers.target\n",
             encoding="utf-8",
         )
-        root("install", "-m", "0644", "--", str(fixture), str(installed))
         try:
+            root("install", "-m", "0644", "--", str(service_fixture), str(installed_service))
+            root("install", "-m", "0644", "--", str(fixture), str(installed))
             root("systemctl", "daemon-reload")
             output = subprocess.check_output(["sh", probe, "installed"], text=True, timeout=12)
             schedule, files = output.split("\n--w11term-installed-timers--\n", 1)
@@ -457,37 +507,38 @@ def check_installed_timer():
             properties = lines.splitlines()
             assert f"Id={name}" in properties, lines
             assert "ActiveState=inactive" in properties, lines
-            assert "Triggers=systemd-journald.service" in properties, lines
+            quoted_service = '"' + service.replace("\\", "\\\\") + '"'
+            assert f"Triggers={service}" in properties or f"Triggers={quoted_service}" in properties, lines
             assert any(line.startswith("TimersCalendar={ OnCalendar=") for line in properties), lines
 
             control = probe.with_name("health-systemd-timer-control.sh")
             wrong = subprocess.run(
-                ["sudo", "-n", "sh", control, name, "start", "unreviewed.service"],
+                ["sudo", "-n", "sh", control, name, "start", service.replace(r"\x2d", "-")],
                 capture_output=True, text=True, timeout=12,
             )
             assert wrong.returncode != 0 and "The units activated by this timer changed" in wrong.stderr, wrong
             current = subprocess.check_output(["sh", details, name], text=True, timeout=12)
             assert "ActiveState=inactive" in current.splitlines(), current
 
-            root("sh", control, name, "enable", "systemd-journald.service")
+            root("sh", control, name, "enable", service)
             current = subprocess.check_output(["sh", details, name], text=True, timeout=12)
             assert "UnitFileState=enabled" in current.splitlines(), current
             assert "ActiveState=inactive" in current.splitlines(), current
             stale = subprocess.run(
-                ["sudo", "-n", "sh", control, name, "enable", "systemd-journald.service"],
+                ["sudo", "-n", "sh", control, name, "enable", service],
                 capture_output=True, text=True, timeout=12,
             )
             assert stale.returncode != 0 and "The reviewed timer file state changed" in stale.stderr, stale
 
-            root("sh", control, name, "start", "systemd-journald.service")
-            root("sh", control, name, "disable", "systemd-journald.service")
+            root("sh", control, name, "start", service)
+            root("sh", control, name, "disable", service)
             current = subprocess.check_output(["sh", details, name], text=True, timeout=12)
             assert "UnitFileState=disabled" in current.splitlines(), current
             assert "ActiveState=active" in current.splitlines(), current
-            root("sh", control, name, "stop", "systemd-journald.service")
+            root("sh", control, name, "stop", service)
 
             for action, expected in (("start", "active"), ("restart", "active"), ("stop", "inactive")):
-                root("sh", control, name, action, "systemd-journald.service")
+                root("sh", control, name, action, service)
                 current = subprocess.check_output(["sh", details, name], text=True, timeout=12)
                 assert f"ActiveState={expected}" in current.splitlines(), current
         finally:
@@ -497,7 +548,7 @@ def check_installed_timer():
                 try:
                     root("systemctl", "disable", "--", name)
                 finally:
-                    root("rm", "-f", "--", str(installed))
+                    root("rm", "-f", "--", str(installed), str(installed_service))
                     root("systemctl", "daemon-reload")
 
 
@@ -577,6 +628,7 @@ if __name__ == "__main__":
         check_process_handle_path()
     check_invocation_journal()
     check_timers()
+    check_timer_control_encodings()
     check_installed_timer()
     check_service_enablement()
     check_calendar_occurrences()
