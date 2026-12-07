@@ -168,18 +168,15 @@ impl State {
                     );
                     if return_recording.is_some() {
                         let visit = visit.clone();
-                        StackPanel::new()
-                            .spacing(8.0)
-                            .children((
-                                Button::new()
-                                    .horizontal_alignment(HorizontalAlignment::Left)
-                                    .on_click(ctx.callback(move |_| {
-                                        message(Action::BackToRecording(visit.clone()))
-                                    }))
-                                    .content("Back to recording"),
-                                body,
-                            ))
-                            .into()
+                        StackPanel::new().spacing(8.0).children((
+                            Button::new()
+                                .horizontal_alignment(HorizontalAlignment::Left)
+                                .on_click(ctx.callback(move |_| {
+                                    message(Action::BackToRecording(visit.clone()))
+                                }))
+                                .content("Back to recording"),
+                            body,
+                        ))
                     } else {
                         body
                     }
