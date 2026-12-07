@@ -4411,10 +4411,14 @@ impl russh_sftp::server::Handler for Files {
     }
     async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, StatusCode> {
         self.trace_properties("LSTAT", &path)?;
-        if self.root.join("deny-rename-check").exists() {
+        if fs::read_to_string(self.root.join("deny-rename-check"))
+            .is_ok_and(|target| target.is_empty() || target == path)
+        {
             return Err(StatusCode::PermissionDenied);
         }
-        if self.root.join("disconnect-on-lstat").exists() {
+        if fs::read_to_string(self.root.join("disconnect-on-lstat"))
+            .is_ok_and(|target| target.is_empty() || target == path)
+        {
             let _ = self
                 .ssh
                 .disconnect(
@@ -4443,6 +4447,11 @@ impl russh_sftp::server::Handler for Files {
         }
         if path == "/tree/socket" {
             attrs.permissions = Some(0o140600);
+        }
+        if fs::read_to_string(self.root.join("folder-list-file-became-link"))
+            .is_ok_and(|target| target == path)
+        {
+            attrs.permissions = Some(0o120777);
         }
         if self.root.join("omit-lstat-permissions").is_file() {
             attrs.permissions = None;
@@ -4573,6 +4582,7 @@ impl russh_sftp::server::Handler for Files {
         let omit_mode = fs::read_to_string(self.root.join("omit-listed-mode")).ok();
         let omit_size = fs::read_to_string(self.root.join("omit-listed-size")).ok();
         let omit_mtime = fs::read_to_string(self.root.join("omit-listed-mtime")).ok();
+        let stale_mtime = fs::read_to_string(self.root.join("stale-listed-mtime")).ok();
         if path == "/tree"
             && let Ok(names) = fs::read_to_string(self.root.join("tree-test-names"))
         {
@@ -4593,7 +4603,9 @@ impl russh_sftp::server::Handler for Files {
                 let name = e.file_name();
                 let name = name.to_string_lossy();
                 let mut attrs = entry_attrs(&e.path())?;
-                if Some(name.as_ref()) == omit_size.as_deref()
+                if omit_size
+                    .as_deref()
+                    .is_some_and(|names| names.lines().any(|entry| entry == name))
                     || self.root.join("tree-unknown-size").is_file()
                 {
                     attrs.size = None;
@@ -4603,6 +4615,9 @@ impl russh_sftp::server::Handler for Files {
                 {
                     attrs.atime = None;
                     attrs.mtime = None;
+                } else if Some(name.as_ref()) == stale_mtime.as_deref() {
+                    attrs.atime = Some(1);
+                    attrs.mtime = Some(1);
                 }
                 if Some(name.as_ref()) == omit_mode.as_deref() || name == "socket" {
                     attrs.permissions = None;
