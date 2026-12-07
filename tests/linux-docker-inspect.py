@@ -176,15 +176,17 @@ def check_attached_network(container, peer):
     network_format = "".join(line.strip() for line in (templates / "network.gotmpl").read_text().splitlines())
     list_format = "".join(line.strip() for line in (templates / "network_list.gotmpl").read_text().splitlines())
     container_format = "".join(line.strip() for line in (templates / "inspect.gotmpl").read_text().splitlines())
+    event_format = "".join(line.strip() for line in (templates / "events.gotmpl").read_text().splitlines())
     name = f"w11term-network-{uuid.uuid4().hex}"
     with ExitStack() as cleanup:
         network = docker("network", "create", "--driver=bridge", "--internal",
-                         "--label=private-fixture=hidden", "--label=com.docker.compose.project=fixture-project", name)
+                         "--label=private-fixture=hidden", "--label=com.docker.compose.project=fixture-project",
+                         "--label=com.docker.compose.network=frontend", name)
         cleanup.callback(docker, "network", "rm", network)
         inventory = docker("network", "ls", "--no-trunc", "--format", list_format)
         row = next(record for record in map(json.loads, inventory.splitlines()) if record["name"] == name)
         assert row == {"id": network, "name": name, "driver": "bridge", "scope": "local",
-                       "compose_project": "fixture-project"}, row
+                       "compose_project": "fixture-project", "compose_network": "frontend"}, row
         assert "private-fixture" not in inventory
         empty_network = docker("network", "inspect", "--format", network_format, "--", row["id"])
         assert not json.loads(empty_network)["endpoints"], empty_network
@@ -199,6 +201,10 @@ def check_attached_network(container, peer):
         assert details["subnets"][0]["gateway"], details
         addresses = {row["id"]: row["ipv4"] for row in details["endpoints"]}
         assert {container, peer} == addresses.keys() and all(addresses.values()), details
+        events = docker("events", "--since=1h", "--until=-1s", "--filter=type=network",
+                        "--filter", f"network={network}", "--format", event_format)
+        assert any(event["id"] == network and event["name"] == name and event["action"] == "connect"
+                   for event in map(json.loads, events.splitlines())), events
         inspected = json.loads(docker("container", "inspect", "--format", container_format, "--", container))
         attached = next(row for row in inspected["networks"] if row["name"] == name)
         assert attached["network_id"] == network and attached["ipv4"] == addresses[container].split("/")[0]
@@ -253,6 +259,13 @@ def check_volume_consumers(tag):
                            "--filter", f"volume={volume}", "--format", projection("list.gotmpl"))
         rows = [json.loads(line) for line in inventory.splitlines()]
         assert {row["ID"]: row["State"] for row in rows} == {running: "running", stopped: "exited"}, rows
+        attachment_rows = [json.loads(line) for line in docker(
+            "container", "inspect", "--format", projection("compose_resources.gotmpl"), "--", running, stopped
+        ).splitlines()]
+        assert {row["id"] for row in attachment_rows} == {running, stopped}, attachment_rows
+        for attachment_row in attachment_rows:
+            assert set(attachment_row) == {"id", "project", "network_ids", "volumes"}, attachment_row
+            assert attachment_row["volumes"] == [{"name": volume, "driver": "local"}], attachment_row
         assert not docker("container", "ls", "--all", "--no-trunc",
                           "--filter", f"volume={spare}", "--format", projection("list.gotmpl"))
         consumer = json.loads(docker("container", "inspect", "--format", projection("inspect.gotmpl"), "--", stopped))
@@ -371,6 +384,10 @@ def check_image_consumers(tag, container, contents):
         alias = f"{alias_repository}:release"
         docker("image", "tag", pinned, alias)
         cleanup.callback(docker, "image", "rm", alias)
+        events = docker("events", "--since=1h", "--until=-1s", "--filter=type=image",
+                        "--format", projection("events.gotmpl"))
+        assert any(event["id"] == pinned and event["name"] == alias and event["action"] == "tag"
+                   for event in map(json.loads, events.splitlines())), events
         untagged = docker("image", "import", "--change", f"LABEL fixture.catalog={label}", "-", data=contents)
         cleanup.callback(docker, "image", "rm", untagged)
         catalog = docker("image", "ls", "--no-trunc", "--digests", "--format", projection("image_list.gotmpl"))
@@ -429,6 +446,19 @@ def check_compose_inventory(directory, tag, standalone):
         ], members
         assert all(row["ComposeOneOff"].lower() == "false" for row in members if row is not one_off), members
         assert all(len(row["ID"]) == 64 for row in members), members
+        event_format = "".join(line.strip() for line in template.with_name("events.gotmpl").read_text().splitlines())
+        activity_args = ("events", "--since=1h", "--until=-1s", "--filter=type=container",
+                         "--filter", f"label=com.docker.compose.project={project}")
+        for service in (None, "worker"):
+            service_filter = ("--filter", f"label=com.docker.compose.service={service}") if service else ()
+            activity = docker(*activity_args, *service_filter, "--format", event_format)
+            events = [json.loads(line) for line in activity.splitlines()]
+            expected = {row["ID"] for row in members if service is None or row["ComposeService"] == service}
+            assert {event["id"] for event in events} == expected, events
+            assert all(event["kind"] == "container" and event["compose_project"] == project for event in events), events
+            services = {event["compose_service"] for event in events}
+            assert services == ({"gateway", "worker"} if service is None else {"worker"}), events
+            assert "w11term-unrequested-compose-label" not in activity
         separate = next(row for row in rows if row["ID"] == standalone)
         assert not any(separate[name] for name in ("ComposeProject", "ComposeService", "ComposeOneOff")), separate
         assert "w11term-unrequested-compose-label" not in output
@@ -436,6 +466,17 @@ def check_compose_inventory(directory, tag, standalone):
         ids = docker("container", "ls", "--all", "--no-trunc",
                      "--filter", f"label=com.docker.compose.project={project}", "--format", "{{.ID}}").splitlines()
         assert set(ids) == {row["ID"] for row in members}, ids
+        attachment_format = "".join(line.strip() for line in template.with_name("compose_resources.gotmpl").read_text().splitlines())
+        attachments = [json.loads(line) for line in docker(
+            "container", "inspect", "--format", attachment_format, "--", *ids
+        ).splitlines()]
+        assert {attachment["id"] for attachment in attachments} == set(ids), attachments
+        assert all(attachment["project"] == project for attachment in attachments), attachments
+        compose_network = docker("network", "ls", "--no-trunc", "--filter", f"label=com.docker.compose.project={project}",
+                                 "--format", "{{.ID}}")
+        gateway_ids = {row["ID"] for row in members if row["ComposeService"] == "gateway" and row["State"] == "running"}
+        assert gateway_ids and all(compose_network in attachment["network_ids"] for attachment in attachments
+                                   if attachment["id"] in gateway_ids), attachments
         config_output = docker("container", "inspect", "--format", config_projection, "--", *ids)
         configurations = [json.loads(line) for line in config_output.splitlines()]
         assert {row["id"] for row in configurations} == set(ids), configurations
