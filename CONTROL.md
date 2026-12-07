@@ -3680,7 +3680,15 @@ $second = (& $ctl --pid 12345 preview-linux-triage --pane 11 | ConvertFrom-Json)
 
 Every selection must still match its reviewed generation and represent a distinct SSH endpoint. w11term checks the selections and destination before starting the collectors. Each collector runs the existing read-only probes on a separate SSH channel. The interactive shells and window focus stay available during collection.
 
-The new directory contains `summary.json` and a standard Linux triage report for each successful target, named by selection order as `host-01.json`, `host-02.json`, and so on. A failed target has an error in the summary and leaves a gap in the report numbering. Open any report with `open-diagnostic --kind triage-report --file PATH`. A report can include individual probe failures, such as permission denied reading the kernel log.
+The new directory contains `summary.json` and a standard Linux triage report for each successful target, named by selection order as `host-01.json`, `host-02.json`, and so on. A failed target has an error in the summary and leaves a gap in the report numbering. A collected report can include individual probe failures, such as permission denied reading the kernel log.
+
+In **Diagnostics → Open saved diagnostic**, choose `summary.json` to see every target in selection order. Choose **Open report** beside a collected host, then **Back** to return to the batch. Keep the report files beside the summary when moving the batch. A missing or mismatched report shows an error while the remaining rows stay available. The batch and reports can be opened after all SSH sessions close.
+
+```powershell
+& $ctl --pid 12345 open-diagnostic --window 1 --kind triage-batch --file '.\fleet-triage\summary.json'
+```
+
+Use `open-diagnostic --kind triage-report --file PATH` to open an individual report directly.
 
 The JSON pipe request uses `verb: "linux-triage-many"`, a `targets` array of `{pane, connection_generation}` objects, and an absolute `output_directory`. The result includes the absolute `path` and `summary_path`, an `outcome`, and the same ordered `targets` array written to the summary. Each result row includes the original pane and generation, the verified `endpoint`, and either `status: "collected"` with a relative `report` or `status: "failed"` with an `error`.
 

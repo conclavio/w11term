@@ -1,33 +1,19 @@
 use super::{LinuxTriageTarget, TransferCancel, TriageReport, diagnostic_destination};
-use crate::{diagnostic_text::safe_text, local_files::publish_new_directory};
+use crate::{
+    diagnostic_text::safe_text,
+    local_files::publish_new_directory,
+    ssh::triage::{
+        BATCH_SUMMARY_NAME, TriageBatch, TriageBatchStatus, TriageBatchTarget, batch_report_name,
+    },
+};
 use anyhow::{Context, Result, ensure};
-use serde::Serialize;
 use serde_json::{Value, json};
-use std::{fs::File, io::Write, num::NonZeroU64, path::Path};
-
-const SUMMARY: &str = "summary.json";
-const MAX_ERROR_CHARS: usize = 512;
+use std::{fs::File, io::Write, path::Path};
 
 pub(super) struct Capture {
     pub target: LinuxTriageTarget,
     pub endpoint: String,
     pub result: Result<TriageReport>,
-}
-
-#[derive(Serialize)]
-struct TargetSummary {
-    pane: NonZeroU64,
-    connection_generation: NonZeroU64,
-    endpoint: String,
-    #[serde(flatten)]
-    status: Status,
-}
-
-#[derive(Serialize)]
-#[serde(tag = "status", rename_all = "lowercase")]
-enum Status {
-    Collected { report: String },
-    Failed { error: String },
 }
 
 pub(super) fn publish(
@@ -46,43 +32,31 @@ pub(super) fn publish(
         .tempdir_in(parent)
         .context("Staging the Linux triage batch")?;
 
-    let mut collected = 0;
     let mut targets = Vec::with_capacity(captures.len());
     for (index, capture) in captures.into_iter().enumerate() {
         check_cancel(cancel)?;
         let status = match capture.result {
             Ok(report) => {
-                let name = format!("host-{:02}.json", index + 1);
+                let name = batch_report_name(index);
                 report
                     .save(&stage.path().join(&name))
                     .with_context(|| format!("Staging the triage report {name}"))?;
-                collected += 1;
-                Status::Collected { report: name }
+                TriageBatchStatus::Collected { report: name }
             }
-            Err(error) => Status::Failed {
-                error: bounded_error(&error),
+            Err(error) => TriageBatchStatus::Failed {
+                error: format!("{error:#}"),
             },
         };
-        targets.push(TargetSummary {
+        targets.push(TriageBatchTarget {
             pane: capture.target.pane,
             connection_generation: capture.target.connection_generation,
             endpoint: safe_text(&capture.endpoint),
             status,
         });
     }
-    let outcome = match collected {
-        0 => "failed",
-        count if count == targets.len() => "complete",
-        _ => "partial",
-    };
-    let summary = json!({
-        "kind": "w11term-linux-triage-batch",
-        "schema_version": 1,
-        "outcome": outcome,
-        "targets": &targets,
-    });
+    let summary = TriageBatch::new(output_directory.join(BATCH_SUMMARY_NAME), targets)?;
     {
-        let mut output = File::create(stage.path().join(SUMMARY))
+        let mut output = File::create(stage.path().join(BATCH_SUMMARY_NAME))
             .context("Creating the Linux triage batch summary")?;
         serde_json::to_writer_pretty(&mut output, &summary)?;
         writeln!(output)?;
@@ -90,9 +64,9 @@ pub(super) fn publish(
     }
     let receipt = json!({
         "path": serde_json::to_value(output_directory)?,
-        "summary_path": serde_json::to_value(output_directory.join(SUMMARY))?,
-        "outcome": outcome,
-        "targets": targets,
+        "summary_path": serde_json::to_value(summary.path())?,
+        "outcome": summary.outcome(),
+        "targets": summary.targets(),
     });
     check_cancel(cancel)?;
     publish_new_directory(stage.path(), output_directory)
@@ -110,18 +84,11 @@ fn check_cancel(cancel: &TransferCancel) -> Result<()> {
     Ok(())
 }
 
-fn bounded_error(error: &anyhow::Error) -> String {
-    let displayed: String = format!("{error:#}").chars().take(MAX_ERROR_CHARS).collect();
-    safe_text(&displayed)
-        .chars()
-        .take(MAX_ERROR_CHARS)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use crate::ssh::TriageBatchOutcome;
+    use std::{fs, num::NonZeroU64};
 
     fn capture(pane: u64, result: Result<TriageReport>) -> Capture {
         Capture {
@@ -175,13 +142,14 @@ mod tests {
             ],
             &TransferCancel::default(),
         )?;
-        let manifest: Value = serde_json::from_slice(&fs::read(output.join(SUMMARY))?)?;
+        let summary_path = output.join(BATCH_SUMMARY_NAME);
+        let manifest: Value = serde_json::from_slice(&fs::read(&summary_path)?)?;
         assert_eq!(manifest["kind"], "w11term-linux-triage-batch");
         assert_eq!(manifest["schema_version"], 1);
         assert_eq!(manifest["outcome"], "partial");
         assert_eq!(receipt["outcome"], manifest["outcome"]);
         assert_eq!(receipt["path"], json!(output));
-        assert_eq!(receipt["summary_path"], json!(output.join(SUMMARY)));
+        assert_eq!(receipt["summary_path"], json!(summary_path));
         assert_eq!(receipt["targets"], manifest["targets"]);
         let targets = manifest["targets"].as_array().unwrap();
         assert_eq!(targets.len(), 3);
@@ -195,7 +163,7 @@ mod tests {
         assert!(targets[1].get("report").is_none());
         let error = targets[1]["error"].as_str().unwrap();
         assert!(error.starts_with("tool refused\\u{1b}"));
-        assert_eq!(error.chars().count(), MAX_ERROR_CHARS);
+        assert_eq!(error.chars().count(), 512);
         assert_eq!(targets[2]["pane"], 19);
         assert_eq!(targets[2]["report"], "host-03.json");
         assert!(!output.join("host-02.json").exists());
@@ -205,12 +173,19 @@ mod tests {
                 .host,
             "host-31.example"
         );
-        assert_eq!(
-            TriageReport::load(&output.join("host-03.json"))?
-                .target
-                .host,
-            "host-19.example"
-        );
+        let loaded = TriageBatch::load(&summary_path)?;
+        assert_eq!(loaded.outcome(), TriageBatchOutcome::Partial);
+        assert_eq!(loaded.targets()[0].pane.get(), 31);
+        assert!(loaded.load_report(1).is_err());
+        let (report, path) = loaded.load_report(2)?;
+        assert_eq!(report.target.host, "host-19.example");
+        assert_eq!(path, output.join("host-03.json"));
+        fs::copy(&path, output.join("host-01.json"))?;
+        assert!(loaded.load_report(0).is_err());
+        let mut replaced: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        replaced["target"]["connection_generation"] = json!(24);
+        fs::write(&path, serde_json::to_vec(&replaced)?)?;
+        assert!(loaded.load_report(2).is_err());
         Ok(())
     }
 
@@ -226,7 +201,7 @@ mod tests {
             assert!(
                 publish(
                     destination,
-                    vec![capture(9, report(9))],
+                    vec![capture(9, report(9)), capture(12, report(12))],
                     &TransferCancel::default()
                 )
                 .is_err()
@@ -234,7 +209,7 @@ mod tests {
         }
         assert_eq!(fs::read(folder.join("sentinel"))?, b"original folder");
         assert_eq!(fs::read(file)?, b"original file");
-        assert!(!folder.join(SUMMARY).exists());
+        assert!(!folder.join(BATCH_SUMMARY_NAME).exists());
         Ok(())
     }
 
@@ -250,7 +225,7 @@ mod tests {
             ],
             &TransferCancel::default(),
         )?;
-        let manifest: Value = serde_json::from_slice(&fs::read(output.join(SUMMARY))?)?;
+        let manifest: Value = serde_json::from_slice(&fs::read(output.join(BATCH_SUMMARY_NAME))?)?;
         assert_eq!(receipt["outcome"], "failed");
         assert_eq!(manifest["outcome"], "failed");
         assert_eq!(manifest["targets"], receipt["targets"]);
@@ -267,7 +242,7 @@ mod tests {
         cancel.cancel();
         let result = publish(
             &directory.path().join("batch"),
-            vec![capture(9, report(9))],
+            vec![capture(9, report(9)), capture(12, report(12))],
             &cancel,
         );
         assert!(result.is_err());

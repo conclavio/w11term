@@ -10,11 +10,12 @@ use w11term::{
 
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] open-diagnostic --window ID ",
-    "--kind cpu-profile|triage-report|triage-comparison-bundle|health-snapshot|health-comparison|health-history|health-oom-evidence|health-history-comparison|health-process-handles|health-process-memory|health-process-memory-history|health-process-memory-history-comparison|health-process-memory-comparison|health-process-storage-history|health-process-storage-comparison|health-log|health-log-comparison|health-log-timeline|syscall-trace|packet-capture",
+    "--kind cpu-profile|triage-report|triage-comparison-bundle|triage-batch|health-snapshot|health-comparison|health-history|health-oom-evidence|health-history-comparison|health-process-handles|health-process-memory|health-process-memory-history|health-process-memory-history-comparison|health-process-memory-comparison|health-process-storage-history|health-process-storage-comparison|health-log|health-log-comparison|health-log-timeline|syscall-trace|packet-capture",
     "|group-health-report|group-health-rollout-setup|group-health-check|group-health-watch|group-health-watch-comparison|deployment-evidence|deployment-comparison-bundle|deployment-settings-package|docker-usage-recording ",
     "--file PATH [--file PATH ...] [--compare-with PATH ...]\n",
     "Syscall capture reports: [--working-report PATH] [--failing-report PATH]\n",
     "CPU or packet capture reports: [--before-report PATH] [--after-report PATH]\n",
+    "Open a Linux triage batch with --kind triage-batch and one --file PATH for its manifest.\n",
     "Open a single SSH log snapshot with --kind health-log (--line N | --at-time TIME)",
 );
 
@@ -186,6 +187,10 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
     ensure!(!paths.is_empty(), "Provide at least one --file PATH");
     let kind = kind.context("Provide --kind")?;
     ensure!(
+        kind != Kind::TriageBatch || (paths.len() == 1 && compare_with.is_empty()),
+        "Open a Linux triage batch with one --file PATH"
+    );
+    ensure!(
         (line.is_none() && at_time.is_none())
             || (kind == Kind::HealthLog && paths.len() == 1 && compare_with.is_empty()),
         "--line and --at-time require a single saved SSH log snapshot"
@@ -225,6 +230,31 @@ pub(super) fn capture_report_arg(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_diagnostic_sends_one_triage_batch_manifest() -> Result<()> {
+        let base = [
+            "--window",
+            "7",
+            "--kind",
+            "triage-batch",
+            "--file",
+            "manifest.json",
+        ];
+        let request = parse(base.into_iter().map(str::to_owned))?;
+        let value = serde_json::to_value(request)?;
+        assert_eq!(value["verb"], "open-diagnostic");
+        assert_eq!(value["artifact"]["kind"], "triage-batch");
+        assert_eq!(
+            value["artifact"]["paths"],
+            serde_json::to_value([path::absolute("manifest.json")?])?
+        );
+        assert!(!Kind::TriageBatch.supports_comparison());
+        for extra in [["--file", "other.json"], ["--compare-with", "other.json"]] {
+            assert!(parse(base.into_iter().chain(extra).map(str::to_owned)).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn open_diagnostic_sends_a_line_only_for_a_single_saved_log() -> Result<()> {

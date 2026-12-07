@@ -14,6 +14,14 @@ $null = [IO.Directory]::CreateDirectory($existing)
 $witness = Join-Path $existing 'keep.txt'
 [IO.File]::WriteAllText($witness, 'existing evidence')
 
+function Test-SavedBatchRows([string[]]$Endpoints, [string]$FailureText) {
+    $labels = @(Get-NativeTextLabels)
+    $positions = @($Endpoints | ForEach-Object { [Array]::IndexOf($labels, $_) })
+    $positions[0] -ge 0 -and $positions[0] -lt $positions[1] -and $positions[1] -lt $positions[2] -and
+        ($labels -ccontains $FailureText) -and ($labels -ccontains ('Partial ' + [char]0xb7 + ' 2 of 3 reports collected')) -and
+        @($labels | Where-Object { $_ -ceq 'Collected' }).Count -eq 2 -and ($labels -ccontains 'Failed')
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),
     '--profile','"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 $oldNativePreference = $PSNativeCommandUseErrorActionPreference
@@ -98,6 +106,58 @@ try {
     $null = Wait-Until 'the fleet report opens after both SSH panes are closed' {
         Find-Element 'Opened Linux triage report'
     }
+
+    $relocatedBatch = Join-Path $State 'relocated saved fleet batch'
+    $null = [IO.Directory]::CreateDirectory($relocatedBatch)
+    $firstReport = Join-Path $relocatedBatch 'host-01.json'
+    [IO.File]::Copy($reportPath, $firstReport)
+    $thirdReport = [IO.File]::ReadAllText($reportPath) | ConvertFrom-Json
+    $thirdReport.target.host = 'offline-third.example'
+    $thirdReport.target.user = 'ops'
+    $thirdReport.target.port = 2222
+    $thirdReport.target.connection_generation = $requested[0].Generation + 100
+    $thirdEndpoint = 'ops@offline-third.example:2222'
+    [IO.File]::WriteAllText((Join-Path $relocatedBatch 'host-03.json'), ($thirdReport | ConvertTo-Json -Depth 12))
+    $summary.targets = @($summary.targets) + @(@{
+        pane = $refused + 100; connection_generation = $thirdReport.target.connection_generation
+        endpoint = $thirdEndpoint; status = 'collected'; report = 'host-03.json'
+    })
+    $savedSummary = Join-Path $relocatedBatch 'summary.json'
+    [IO.File]::WriteAllText($savedSummary, ($summary | ConvertTo-Json -Depth 8))
+    $endpoints = @($summary.targets | ForEach-Object endpoint)
+    $failureText = $summary.targets[1].error
+    $batchReply = Control @('open-diagnostic','--window',"$windowId",'--kind','triage-batch','--file',$savedSummary)
+    if ($batchReply.kind -cne 'triage-batch' -or $batchReply.comparison) {
+        throw 'Control did not identify the saved triage batch'
+    }
+    $null = Wait-Until 'the relocated batch shows both reports and the failed endpoint in capture order' {
+        (Find-Element 'Opened Linux triage batch') -and (Test-SavedBatchRows $endpoints $failureText) -and
+            (Find-Element "Open report for $($endpoints[0])" $button) -and
+            !(Find-Element "Open report for $($endpoints[1])" $button) -and
+            (Find-Element "Open report for $thirdEndpoint" $button)
+    }
+    $thirdReportEndpoint = "$thirdEndpoint`nHost key $($thirdReport.target.host_key_fingerprint)"
+    $thirdReportOpened = {
+        (Find-Element 'Opened Linux triage report') -and (Find-Element $thirdReportEndpoint) -and
+            (Find-Element 'Back to batch' $button)
+    }
+    Invoke-Button (Find-Element "Open report for $thirdEndpoint" $button)
+    $null = Wait-Until 'the third batch row opens its own Linux triage report' $thirdReportOpened
+    Invoke-Button (Find-Element 'Back to batch' $button)
+    $null = Wait-Until 'Back restores the same saved batch and target order' {
+        (Find-Element 'Opened Linux triage batch') -and (Test-SavedBatchRows $endpoints $failureText)
+    }
+
+    [IO.File]::Move($firstReport, "$firstReport.moved")
+    Invoke-Button (Find-Element "Open report for $($endpoints[0])" $button)
+    $null = Wait-Until 'a missing report shows an error and leaves the other batch rows accessible' {
+        $available = Find-Element "Open report for $thirdEndpoint" $button
+        $reports = @(Get-NativeTextLabels)
+        ($reports -like 'Locating the Linux triage report beside its summary*') -and
+            (Test-SavedBatchRows $endpoints $failureText) -and $available -and $available.Current.IsEnabled
+    }
+    Invoke-Button (Find-Element "Open report for $thirdEndpoint" $button)
+    $null = Wait-Until 'the third report still opens after the missing sibling error' $thirdReportOpened
     $sessions = @(Sessions)
     if ($sessions.Count -ne 1 -or $sessions[0].id -ne $local -or !$sessions[0].active) {
         throw 'Collecting or opening fleet evidence changed the active PowerShell pane'

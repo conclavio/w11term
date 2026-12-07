@@ -2,13 +2,16 @@ use super::*;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use w11term::diagnostic_history::Kind as ArtifactKind;
-use w11term::ssh::{CaptureStop, TriagePlan, TriageReport, TriageResource, TriageSampleStatus};
+use w11term::ssh::{
+    CaptureStop, TriageBatch, TriagePlan, TriageReport, TriageResource, TriageSampleStatus,
+};
 pub(super) use w11term::triage_comparison::display_output;
 use w11term::triage_comparison::{
     Comparison as TriageComparison, Scope, local_sample_output, local_window, status_label,
 };
 
 pub(super) const LABEL: &str = "Linux performance triage";
+mod batch;
 mod compare;
 mod processes;
 use flame_graph::Connection;
@@ -23,6 +26,9 @@ pub enum Action {
     Progress(Arc<()>, usize, usize),
     Stop(Arc<()>),
     OpenReport(Option<PathBuf>),
+    OpenBatch(PathBuf),
+    OpenBatchReport(Arc<TriageBatch>, usize),
+    BackToBatch,
     OpenBundle(PathBuf),
     SaveReport,
     CompareReport,
@@ -51,6 +57,12 @@ pub enum Outcome {
         path: Option<PathBuf>,
         source: Option<Connection>,
     },
+    OpenedBatch(Arc<TriageBatch>),
+    OpenedBatchReport {
+        batch: Arc<TriageBatch>,
+        report: Arc<TriageReport>,
+        path: PathBuf,
+    },
     Saved(PathBuf),
     Compared {
         comparison: Box<compare::Comparison>,
@@ -69,6 +81,7 @@ struct Review {
 
 enum Content {
     Review(Review),
+    Batch(Arc<TriageBatch>),
     Report {
         report: Arc<TriageReport>,
         path: Option<PathBuf>,
@@ -80,6 +93,7 @@ pub(super) struct Panel {
     pub(super) open: bool,
     pub(super) activity: Option<diagnostics::Activity>,
     content: Option<Content>,
+    batch_return: Option<Arc<TriageBatch>>,
     repeat: Option<Review>,
     comparison: Option<compare::Comparison>,
     sample: usize,
@@ -133,6 +147,7 @@ impl Panel {
         self.busy_processes = source.map_or_else(Vec::new, |_| processes::busy_processes(&report));
         self.profile_source = source;
         self.content = Some(Content::Report { report, path });
+        self.batch_return = None;
         self.repeat = None;
         self.comparison = None;
         self.sample = 0;
@@ -162,7 +177,10 @@ impl Panel {
                 .content(label)
         };
         let mut fields = Vec::new();
-        if self.comparison.is_none() && self.repeat.is_none() {
+        if self.comparison.is_none()
+            && self.repeat.is_none()
+            && !matches!(self.content, Some(Content::Batch(_)))
+        {
             fields.extend([
                 KeyedView::new(
                     "files",
@@ -309,6 +327,9 @@ impl Panel {
                 ));
                 self.report_view(report, active, &mut fields, ctx);
             }
+            (None, Some(Content::Batch(batch)), None) => {
+                fields.extend(batch::fields(batch, idle, ctx));
+            }
             (None, None, None) if self.status.is_none() => {
                 fields.push(detail(
                     "empty",
@@ -317,17 +338,23 @@ impl Panel {
             }
             (None, None, None) => (),
         }
+        let back_to_batch =
+            self.batch_return.is_some() && self.comparison.is_none() && self.repeat.is_none();
         Grid::new()
             .rows([GridLength::Auto, GridLength::Star(1.0)])
             .keyed_children([
                 KeyedView::new(
                     "heading",
-                    Border::new().margin(12.0).content(diagnostics::header(
-                        LABEL,
-                        "Close performance triage",
-                        send(|| Action::Close),
-                        ctx,
-                    )),
+                    Border::new()
+                        .margin(12.0)
+                        .content(diagnostics::header_with_action(
+                            LABEL,
+                            "Close performance triage",
+                            send(|| Action::Close),
+                            None,
+                            back_to_batch.then(|| ("Back to batch", send(|| Action::BackToBatch))),
+                            ctx,
+                        )),
                 ),
                 KeyedView::new(
                     "body",
@@ -710,6 +737,7 @@ impl TerminalApp {
                         self.triage.repeat = Some(review);
                     } else {
                         self.triage.activity = None;
+                        self.triage.batch_return = None;
                         self.triage.content = Some(Content::Review(review));
                     }
                     self.triage.status = None;
@@ -924,7 +952,19 @@ impl TerminalApp {
                     comparison.set_scope(&marker, scope);
                 }
             }
+            Action::BackToBatch if panel.pending.is_none() => {
+                if let Some(batch) = panel.batch_return.take() {
+                    panel.load_batch(batch);
+                }
+            }
+            Action::OpenBatchReport(batch, index)
+                if panel.pending.is_none()
+                    && matches!(&panel.content, Some(Content::Batch(current)) if Arc::ptr_eq(&batch, current)) =>
+            {
+                panel.open_batch_report(batch, index, ctx);
+            }
             Action::OpenReport(_)
+            | Action::OpenBatch(_)
             | Action::OpenBundle(_)
             | Action::SaveReport
             | Action::CompareReport
@@ -932,7 +972,7 @@ impl TerminalApp {
             {
                 let recent = match &action {
                     Action::OpenReport(path) => path.clone(),
-                    Action::OpenBundle(path) => Some(path.clone()),
+                    Action::OpenBatch(path) | Action::OpenBundle(path) => Some(path.clone()),
                     _ => None,
                 };
                 if (panel.comparison.is_some() || panel.repeat.is_some()) && recent.is_none() {
@@ -944,6 +984,7 @@ impl TerminalApp {
                 let compare = matches!(action, Action::CompareReport);
                 let save = matches!(action, Action::SaveReport);
                 let bundle = matches!(action, Action::OpenBundle(_));
+                let batch = matches!(action, Action::OpenBatch(_));
                 let report = if save || compare {
                     let Some(Content::Report { report, path }) = &panel.content else {
                         return;
@@ -965,6 +1006,8 @@ impl TerminalApp {
                 };
                 let ticket = panel.begin(if bundle {
                     "Opening Linux triage comparison…"
+                } else if batch {
+                    "Opening Linux triage batch…"
                 } else if recent.is_some() {
                     "Opening Linux triage report…"
                 } else {
@@ -1011,6 +1054,9 @@ impl TerminalApp {
                                         )),
                                         path: file,
                                     }
+                                }
+                                None if batch => {
+                                    Outcome::OpenedBatch(Arc::new(TriageBatch::load(&file)?))
                                 }
                                 None => Outcome::Report {
                                     report: Arc::new(TriageReport::load(&file)?),
@@ -1063,6 +1109,21 @@ impl TerminalApp {
                             panel.status = Some("Opened Linux triage report".into());
                             self.remember_diagnostic(ArtifactKind::TriageReport, [path], ctx);
                         }
+                    }
+                    Ok(Some(Outcome::OpenedBatch(batch))) => {
+                        let path = batch.path().to_owned();
+                        panel.load_batch(batch);
+                        self.remember_diagnostic(ArtifactKind::TriageBatch, [path], ctx);
+                    }
+                    Ok(Some(Outcome::OpenedBatchReport {
+                        batch,
+                        report,
+                        path,
+                    })) => {
+                        panel.load_report(report, Some(path.clone()), None);
+                        panel.batch_return = Some(batch);
+                        panel.status = Some("Opened Linux triage report".into());
+                        self.remember_diagnostic(ArtifactKind::TriageReport, [path], ctx);
                     }
                     Ok(Some(Outcome::Saved(path))) => {
                         if let Some(Content::Report { path: source, .. }) = &mut panel.content {
