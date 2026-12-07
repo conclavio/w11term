@@ -968,6 +968,47 @@ try {
         throw 'The passing watch did not emit both verdicts and a passing summary'
     }
 
+    $writeFailure = Join-Path $State 'watch blocked sample write'
+    $writeFailureEvidence = Join-Path $State 'watch blocked sample evidence.json'
+    $retainedSample = Join-Path $writeFailure 'sample-01.json'
+    $blockedSample = Join-Path $writeFailure 'sample-02.json'
+    $sentinel = 'existing sample destination'
+    $firstSample = @{ sha256 = $null }
+    $writeEvents = @(Invoke-HealthWatch $writeFailure 3 4 1 $watchLimits {
+        $sharing = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+        $completed = [IO.File]::Open($retainedSample, [IO.FileMode]::Open, [IO.FileAccess]::Read, $sharing)
+        try { $firstSample.sha256 = (Get-FileHash -InputStream $completed).Hash } finally { $completed.Dispose() }
+        $file = [IO.StreamWriter]::new([IO.File]::Open($blockedSample, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write))
+        try { $file.Write($sentinel) } finally { $file.Dispose() }
+    } -EvidenceFile $writeFailureEvidence)
+    $writeFinished = $writeEvents[-1]
+    if (($writeEvents.type -join ',') -cne 'sample,finished' -or $writeEvents[0].index -ne 1 -or
+        $writeEvents[0].report.outcome -cne 'passed' -or
+        ![FixtureDialog]::SameFile($retainedSample, $writeEvents[0].path) -or
+        $writeFinished.samples_completed -ne 1 -or $writeFinished.samples_requested -ne 3 -or
+        $writeFinished.reason -cne 'collection_failed' -or $writeFinished.outcome -cne 'inconclusive' -or
+        $writeFinished.error -notlike '*sample-02.json*' -or
+        ![FixtureDialog]::SameFile($writeFailureEvidence, $writeFinished.evidence_path)) {
+        throw 'The watch did not report its completed sample and the failed report write'
+    }
+    if ((Get-FileHash -LiteralPath $retainedSample).Hash -cne $firstSample.sha256 -or
+        [IO.File]::ReadAllText($blockedSample) -cne $sentinel -or
+        [IO.File]::Exists((Join-Path $writeFailure 'sample-03.json'))) {
+        throw 'The failed watch changed an existing sample file or kept collecting'
+    }
+    $writeArchive = [IO.File]::ReadAllText($writeFailureEvidence) | ConvertFrom-Json
+    if ($writeArchive.watch.status -cne 'failed' -or $writeArchive.watch.outcome -cne 'inconclusive' -or
+        $writeArchive.watch.error -cne $writeFinished.error -or @($writeArchive.rounds).Count -ne 1 -or
+        $writeArchive.rounds[0].outcome -cne 'passed') {
+        throw 'The saved watch did not preserve its completed round and report write failure'
+    }
+    $writeSummary = & $Cli summarize-ssh-group-health-watch $writeFailureEvidence | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$writeSummary.ok -or $writeSummary.result.samples_completed -ne 1 -or
+        $writeSummary.result.watch.status -cne 'failed' -or $writeSummary.result.watch.error -cne $writeFinished.error -or
+        $writeSummary.result.rounds[0].outcome -cne 'passed') {
+        throw 'The CLI could not reload the completed sample and write failure from saved evidence'
+    }
+
     $incomplete = Join-Path $State 'watch missing readings'
     $gapEvents = @(Invoke-HealthWatch $incomplete 2 1 1 @('--max-cpu-increase-pp', '5'))
     if (($gapEvents.type -join ',') -cne 'sample,sample,finished' -or
