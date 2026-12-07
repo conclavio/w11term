@@ -126,6 +126,17 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_file: Option<PathBuf>,
     },
+    SshDockerUsageRecord {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<NonZeroU64>,
+        #[serde(default)]
+        scope: crate::ssh::health::saved::docker_usage::Scope,
+        #[serde(default)]
+        sort: crate::ssh::health::saved::docker_usage::Sort,
+        seconds: u64,
+        output_file: PathBuf,
+    },
     SshGroupHealthSnapshot {
         window_id: NonZeroU64,
         tab_id: NonZeroU64,
@@ -1964,6 +1975,24 @@ impl Registry {
                 self.get_retained_group_rollout(window_id.get(), tab_id.get())
                     .await
             }
+            Request::SshDockerUsageRecord {
+                pane,
+                connection_generation,
+                scope,
+                sort,
+                seconds,
+                output_file,
+            } => {
+                self.ssh_docker_usage_record(
+                    pane,
+                    connection_generation,
+                    scope,
+                    sort,
+                    seconds,
+                    output_file,
+                )
+                .await
+            }
             Request::SshHealthHistory {
                 pane,
                 connection_generation,
@@ -3398,6 +3427,7 @@ async fn serve(
                     r,
                     Request::SshHealthSnapshot { .. }
                         | Request::SshDockerUsageSnapshot { .. }
+                        | Request::SshDockerUsageRecord { .. }
                         | Request::SshGroupHealthSnapshot { .. }
                         | Request::SshHealthHistory { .. }
                         | Request::SshHealthLog { .. }
@@ -3846,6 +3876,7 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
                 ..
             } => (*seconds).min(crate::ssh::health::RECORD_MAX_SECONDS) + TIMEOUT.as_secs() + 85,
             Request::SshHealthRecord { seconds, .. }
+            | Request::SshDockerUsageRecord { seconds, .. }
             | Request::SshDescriptorRecord { seconds, .. }
             | Request::SshProcessMemoryRecord { seconds, .. }
             | Request::SshProcessStorageRecord { seconds, .. } => {

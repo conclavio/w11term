@@ -152,6 +152,70 @@ function Test-UsageCapture([int]$LocalPane) {
     }
 }
 
+function Test-UsageRecording([int]$LocalPane) {
+    $rankingMode = Join-Path $fixture 'docker-ranking-mode'
+    $rankingTrace = Join-Path $fixture 'docker-ranking-trace'
+    $recording = Join-Path $State 'docker-recording.json'
+    $replyPath = Join-Path $State 'docker-recording-reply.json'
+    $id = [IO.File]::ReadAllText((Join-Path $fixture 'docker-id'))
+    $previous = @(Read-LiveLogTrace $rankingTrace).Count
+    [IO.File]::WriteAllText($rankingMode, 'ok')
+    $start = @{
+        FilePath = $Cli; RedirectStandardOutput = $replyPath; PassThru = $true; WindowStyle = 'Hidden'
+        ArgumentList = @('--pid', "$($app.Id)", 'ssh-docker-usage-record', '--pane', "$remote",
+            '--seconds', '10', '--compose-project', 'edge-prod', '--output-file', ('"' + $recording + '"'))
+    }
+    $process = Start-Process @start
+    try {
+        $null = $process.Handle
+        $null = Wait-Until 'the Docker recording reads its initial sample' {
+            $requests = @(Read-LiveLogTrace $rankingTrace)
+            $requests.Count -gt $previous -and $requests[$previous] -like '* ok *'
+        }
+        [IO.File]::WriteAllText($rankingMode, 'replaced')
+        Assert-LiveShell 'shell-during-background-docker-recording/'
+        $null = Wait-Until 'the recording reaches the sample with a replaced container ID' {
+            $requests = @(Read-LiveLogTrace $rankingTrace)
+            $requests.Count -gt ($previous + 1) -and $requests[$previous + 1] -like '* replaced *'
+        }
+        [IO.File]::WriteAllText($rankingMode, 'live')
+        if (!$process.WaitForExit(20000) -or $process.ExitCode -ne 0) {
+            throw "The CLI did not finish the Docker recording: $([IO.File]::ReadAllText($replyPath))"
+        }
+        $receipt = [IO.File]::ReadAllText($replyPath) | ConvertFrom-Json
+        if (!$receipt.ok -or $receipt.result.recording_path -cne $recording -or
+            $receipt.result.scheduled_samples -ne 3 -or $receipt.result.captured_samples -ne 2) {
+            throw 'The recording reply lost the output path or timed sample coverage'
+        }
+        $summary = & $Cli summarize-docker-usage-recording $recording | ConvertFrom-Json
+        $row = $summary.containers | Where-Object id -ceq $id
+        $memory = $row.metrics | Where-Object metric -ceq 'memory_used'
+        if ($LASTEXITCODE -ne 0 -or $summary.scheduled_samples -ne 3 -or $summary.captured_samples -ne 2 -or
+            $summary.gaps.Count -ne 1 -or $summary.gaps[0].offset_seconds -ne 5 -or
+            $summary.gaps[0].reason -cne 'capture-failed' -or $row.present_samples -ne 2 -or
+            $memory.measured_samples -ne 2 -or $memory.peak.offset_seconds -ne 10 -or $memory.peak.value -ne 64MB) {
+            throw 'The offline summary did not retain the failed slot and peak of the timed recording'
+        }
+        $before = Join-Path $State 'docker-recording-start.json'
+        $after = Join-Path $State 'docker-recording-end.json'
+        $null = & $Cli extract-docker-usage-sample $recording --at-seconds 0 --output-file $before
+        if ($LASTEXITCODE -ne 0) { throw 'Could not extract the first Docker sample' }
+        $null = & $Cli extract-docker-usage-sample $recording --at-seconds 10 --output-file $after
+        if ($LASTEXITCODE -ne 0) { throw 'Could not extract the final Docker sample' }
+        $verdict = & $Cli check-docker-usage $before $after --max-memory-increase-bytes 0 | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 2 -or $verdict.checks[0].largest_increase.increase -ne 32MB) {
+            throw 'The extracted snapshots did not support the existing Docker budget check'
+        }
+        if (!(Sessions | Where-Object { $_.id -eq $LocalPane -and $_.active })) {
+            throw 'The timed recording changed the active PowerShell pane'
+        }
+    } finally {
+        if (!$process.HasExited) { $process.Kill(); $process.WaitForExit() }
+        $process.Dispose()
+        [IO.File]::Delete($rankingMode)
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -1735,6 +1799,7 @@ try {
     Wait-LiveLogClose $followTrace $channel
     if (Find-Element 'Container logs') { throw 'The old container log survived switching to PowerShell' }
     Test-UsageCapture $local
+    Test-UsageRecording $local
     $null = Control @('focus-pane','--pane',"$remote")
     $null = Wait-Until 'returning to the original SSH pane restores its Health sidebar' {
         (Sessions | Where-Object id -eq $remote).active -and (Find-Element 'Inspect container web' $button)

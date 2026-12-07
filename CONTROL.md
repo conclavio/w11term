@@ -2538,6 +2538,24 @@ The command writes Markdown to stdout by default. `--output-file PATH` saves a n
 
 Use `--archive` to produce the same portable JSON as **Save reopenable Docker usage comparison…**. Give `compare-docker-usage ARCHIVE` a single archive to render it after the source files move. The saved order, sort, filter, and changes-only setting are the defaults. Use `--all` to include unchanged rows and `--filter ""` to clear the saved filter.
 
+### Record Docker usage over time
+
+Use `ssh-docker-usage-record` on a connected pane with the same scope and sort options as a single snapshot. Specify a multiple of five seconds from 5 through 115. The recording schedules a sample at the start and every five seconds through the requested endpoint. It lists and matches the containers again at each sample, so replacements and disappearances remain visible as changes in full container IDs.
+
+```powershell
+w11term-cli --pid 12345 ssh-docker-usage-record --pane 7 --seconds 30 --compose-project edge --output-file incident.json
+w11term-cli summarize-docker-usage-recording incident.json
+w11term-cli extract-docker-usage-sample incident.json --at-seconds 25 --output-file sample-25.json
+```
+
+Samples use the same SSH connection throughout and run one at a time. A later failed or missed sample leaves a gap. The last read can finish after its scheduled time. The recording is saved to a new file after the capture completes. A failed initial sample, a changed connection, or a canceled capture before completion prevents publication of a recording.
+
+Direct control clients use `"verb":"ssh-docker-usage-record"` with the same fields as a live snapshot, plus `seconds` and a required absolute `output_file`. The reply includes `result.recording_path`, the connection generation, and the scheduled and captured sample counts.
+
+The versioned summary reports captured and scheduled counts, gap reasons, and per-container sample coverage and peaks. Peak offsets identify scheduled sample positions, and each saved sample also records its actual Windows-local completion time. CPU and memory-limit values use hundredths of a percent, and memory used is in bytes. Extract a successful slot as a normal Docker snapshot for comparison or budget checks. Use `--output-file` with either offline command to save a new JSON file.
+
+Open a recording with **Diagnostics → Open saved diagnostic…** or `w11term-cli open-diagnostic --window ID --kind docker-usage-recording --file incident.json`. Select a scheduled sample, jump to a container’s peak, or save the selected capture as a standard Docker usage snapshot. A gap shows its reason in the sample selector.
+
 ### Check Docker usage budgets
 
 Run `check-docker-usage` with two snapshots or one portable archive and at least one limit. Each limit applies to the increase of every selected, recorded container matched by full ID. Decreases count as zero. CPU and memory-limit increases are percentage points with up to two decimal places. CPU budgets can exceed 100 points on multicore hosts. Memory used is measured in bytes.

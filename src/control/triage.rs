@@ -857,6 +857,33 @@ impl Registry {
         }
     }
 
+    pub(super) async fn ssh_docker_usage_record(
+        &self,
+        pane: u64,
+        generation: Option<NonZeroU64>,
+        scope: DockerUsageScope,
+        sort: DockerUsageSort,
+        seconds: u64,
+        output_file: PathBuf,
+    ) -> Result<Value> {
+        validate_record_duration(seconds)?;
+        diagnostic_destination(&output_file, "Docker usage recording")?;
+        let target = self.ssh_health_target(pane, generation).await?;
+        let connection_generation = target.connection_generation();
+        let recording = target.record_docker_usage(scope, sort, seconds).await?;
+        tokio::task::spawn_blocking(move || {
+            crate::transcript::save_with(&output_file, false, |file| recording.write(file))?;
+            Ok(json!({
+                "pane": pane,
+                "connection_generation": connection_generation,
+                "recording_path": output_file,
+                "scheduled_samples": recording.scheduled_samples(),
+                "captured_samples": recording.captured_samples(),
+            }))
+        })
+        .await?
+    }
+
     pub(super) async fn get_retained_group_rollout(
         &self,
         window_id: WindowId,
