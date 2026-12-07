@@ -251,6 +251,7 @@ pub struct Review {
     task: Task,
     preferences: Preferences,
     evidence: String,
+    preview: String,
 }
 
 impl Review {
@@ -263,6 +264,7 @@ impl Review {
         Ok(Self {
             task,
             preferences,
+            preview: crate::diagnostic_text::approval_multiline_text(&evidence),
             evidence,
         })
     }
@@ -281,6 +283,10 @@ impl Review {
 
     pub fn bytes(&self) -> usize {
         self.evidence.len()
+    }
+
+    pub fn preview(&self) -> &str {
+        &self.preview
     }
 
     fn body(&self) -> Result<Vec<u8>> {
@@ -448,6 +454,44 @@ mod tests {
         );
         assert!(body.get("tools").is_none());
         assert_eq!(body["stream"], false);
+    }
+
+    #[test]
+    fn reviewed_preview_reveals_controls_and_invisible_formatting_without_rewriting_evidence() {
+        let evidence = "pane\u{200b}\u{e0061}\t literal \\u{200b}\n雪\u{fe0f}\u{115f}";
+        let review = Review::prepare(
+            Task::Explain,
+            Preferences {
+                model: "provider/model".into(),
+                ..Preferences::default()
+            },
+            evidence.into(),
+        )
+        .unwrap();
+        assert_eq!(
+            review.preview(),
+            "pane\\u{200b}\\u{e0061}\\t literal \\\\u{200b}\n雪\\u{fe0f}\\u{115f}"
+        );
+        assert_eq!(review.bytes(), evidence.len());
+        let body: Value = serde_json::from_slice(&review.body().unwrap()).unwrap();
+        assert_eq!(body["messages"][1]["content"], evidence);
+    }
+
+    #[test]
+    fn reviewed_preview_includes_the_end_of_input_at_its_byte_limit() {
+        let prefix = "雪".repeat(MAX_INPUT / '雪'.len_utf8());
+        let evidence = format!("{prefix}X");
+        assert_eq!(evidence.len(), MAX_INPUT);
+        let review = Review::prepare(
+            Task::Explain,
+            Preferences {
+                model: "provider/model".into(),
+                ..Preferences::default()
+            },
+            evidence.clone(),
+        )
+        .unwrap();
+        assert_eq!(review.preview(), evidence);
     }
 
     #[test]
