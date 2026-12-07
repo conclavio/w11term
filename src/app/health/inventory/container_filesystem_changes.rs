@@ -234,7 +234,6 @@ impl Panel {
                                             .tooltip_with(title_tools::below("Save file…")),
                                     ),
                             ))
-                            .into()
                     } else {
                         label
                     };
