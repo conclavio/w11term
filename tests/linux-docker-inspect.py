@@ -334,21 +334,40 @@ def check_compose_inventory(directory, tag, standalone):
             "worker": {"image": tag, "command": ["/fixture", "emit"]},
         },
     }), encoding="utf-8")
+    override_file = Path(directory) / "compose.override.yaml"
+    override_file.write_text("services: {}\n", encoding="utf-8")
     project = f"w11term-compose-{uuid.uuid4().hex}"
-    compose = ("compose", "-f", str(compose_file), "-p", project)
+    compose = ("compose", "-f", str(compose_file), "-f", str(override_file), "-p", project)
     try:
         docker(*compose, "create", "--scale", "gateway=2")
         docker(*compose, "start", "gateway")
+        one_off_name = f"{project}-gateway-job"
+        docker(*compose, "run", "--detach", "--no-deps", "--name", one_off_name, "gateway")
         output = docker("container", "ls", "--all", "--no-trunc", "--format", projection)
         rows = [json.loads(line) for line in output.splitlines()]
         members = [row for row in rows if row["ComposeProject"] == project]
-        assert sorted((row["ComposeService"], row["State"]) for row in members) == [
+        one_off = next(row for row in members if row["Names"] == one_off_name)
+        assert one_off["ComposeService"] == "gateway" and one_off["ComposeOneOff"].lower() == "true", one_off
+        assert sorted((row["ComposeService"], row["State"]) for row in members if row is not one_off) == [
             ("gateway", "running"), ("gateway", "running"), ("worker", "created"),
         ], members
+        assert all(row["ComposeOneOff"].lower() == "false" for row in members if row is not one_off), members
         assert all(len(row["ID"]) == 64 for row in members), members
         separate = next(row for row in rows if row["ID"] == standalone)
-        assert not separate["ComposeProject"] and not separate["ComposeService"], separate
+        assert not any(separate[name] for name in ("ComposeProject", "ComposeService", "ComposeOneOff")), separate
         assert "w11term-unrequested-compose-label" not in output
+        config_projection = "".join(line.strip() for line in template.with_name("compose_configuration.gotmpl").read_text().splitlines())
+        ids = docker("container", "ls", "--all", "--no-trunc",
+                     "--filter", f"label=com.docker.compose.project={project}", "--format", "{{.ID}}").splitlines()
+        assert set(ids) == {row["ID"] for row in members}, ids
+        config_output = docker("container", "inspect", "--format", config_projection, "--", *ids)
+        configurations = [json.loads(line) for line in config_output.splitlines()]
+        assert {row["id"] for row in configurations} == set(ids), configurations
+        for source in configurations:
+            assert source["project"] == project and source["directory"] == directory, source
+            assert source["files"] == f"{compose_file},{override_file}", source
+            assert set(source) == {"id", "name", "project", "directory", "files"}, source
+        assert "w11term-unrequested-compose-label" not in config_output
         worker = next(row["ID"] for row in members if row["ComposeService"] == "worker")
         docker(*compose, "start", "worker")
         assert docker("container", "wait", worker) == "1"
@@ -360,7 +379,7 @@ def check_compose_inventory(directory, tag, standalone):
             timestamp, message = stream.strip().split(" ", 1)
             assert "T" in timestamp and timestamp.endswith("Z") and message == expected, stream
     finally:
-        docker(*compose, "down", "--timeout", "0")
+        docker(*compose, "down", "--timeout", "0", "--remove-orphans")
 
 
 def check_container_processes(container, tag, private_argument):

@@ -1,16 +1,21 @@
 use super::{Action as BrowserAction, *};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod services;
+
 pub enum Action {
     Open,
     Filter(String),
     Page(usize),
     Select(String),
+    OpenServices,
+    Services(services::Action),
 }
 
 pub(super) struct Member {
     pub project: String,
     pub service: Option<String>,
+    pub one_off: bool,
     pub running: bool,
     pub needs_attention: bool,
 }
@@ -26,6 +31,7 @@ struct Selection {
     name: String,
     containers_query: String,
     containers_page: usize,
+    services: Option<services::Roster>,
 }
 
 impl Projects {
@@ -40,12 +46,88 @@ impl Projects {
             name,
             containers_query,
             containers_page,
+            services: None,
         });
     }
 
-    pub fn back_to_index(&mut self) -> Option<(String, usize)> {
-        let selection = self.selection.take()?;
-        Some((selection.containers_query, selection.containers_page))
+    pub fn service(&self) -> Option<&str> {
+        self.selection.as_ref()?.services.as_ref()?.service()
+    }
+
+    pub fn shows_services(&self) -> bool {
+        self.selection
+            .as_ref()
+            .is_some_and(|selection| selection.services.is_some())
+            && self.service().is_none()
+    }
+
+    pub fn includes(&self, member: Option<&Member>) -> bool {
+        self.project().is_none_or(|project| {
+            member.is_some_and(|member| {
+                member.project == project
+                    && self
+                        .service()
+                        .is_none_or(|service| member.is_replica(service))
+            })
+        })
+    }
+
+    pub fn services_fields(
+        &self,
+        rows: &[Row],
+        pending: bool,
+        visit: &Arc<()>,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Vec<KeyedView> {
+        let Some(selection) = &self.selection else {
+            return Vec::new();
+        };
+        selection.services.as_ref().map_or_else(Vec::new, |roster| {
+            roster.fields(&selection.name, rows, pending, visit, ctx)
+        })
+    }
+
+    pub fn edit_services(
+        &mut self,
+        rows: &[Row],
+        action: Action,
+        query: &mut String,
+        page: &mut usize,
+        pending: bool,
+    ) -> bool {
+        let Some(selection) = &mut self.selection else {
+            return false;
+        };
+        match action {
+            Action::OpenServices if !pending && selection.services.is_none() => {
+                selection.services = Some(services::Roster::default());
+                true
+            }
+            Action::Services(action) => selection.services.as_mut().is_some_and(|roster| {
+                roster.edit(&selection.name, rows, action, query, page, pending)
+            }),
+            _ => false,
+        }
+    }
+
+    pub fn back(&mut self, query: &mut String, page: &mut usize) -> bool {
+        if let Some(selection) = &mut self.selection
+            && let Some(roster) = &mut selection.services
+        {
+            if let Some((project_query, project_page)) = roster.back_to_roster() {
+                *query = project_query;
+                *page = project_page;
+            } else {
+                selection.services = None;
+            }
+            return true;
+        }
+        let Some(selection) = self.selection.take() else {
+            return false;
+        };
+        *query = selection.containers_query;
+        *page = selection.containers_page;
+        true
     }
 
     pub fn edit(&mut self, rows: &[Row], action: Action, pending: bool) -> Option<String> {
@@ -82,7 +164,9 @@ impl Projects {
             summary.containers += 1;
             summary.running += usize::from(member.running);
             summary.attention += usize::from(member.needs_attention);
-            if let Some(service) = &member.service {
+            if !member.one_off
+                && let Some(service) = &member.service
+            {
                 summary.services.insert(service);
             }
         }
@@ -218,6 +302,12 @@ impl Projects {
             )
         }));
         fields
+    }
+}
+
+impl Member {
+    fn is_replica(&self, service: &str) -> bool {
+        !self.one_off && self.service.as_deref() == Some(service)
     }
 }
 

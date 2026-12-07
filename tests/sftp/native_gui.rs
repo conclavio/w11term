@@ -8479,6 +8479,7 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         json!({"ID":selected,"Names":"web","Image":"nginx:latest","State":"restarting","Status":"Restarting (1)","Ports":"127.0.0.1:8080->80/tcp","ComposeProject":"edge-prod","ComposeService":"gateway"}),
         json!({"ID":"b".repeat(64),"Names":"staging-gateway","Image":"nginx:latest","State":"running","Status":"Up 4 minutes","Ports":"","ComposeProject":"edge-staging","ComposeService":"gateway"}),
         json!({"ID":"c".repeat(64),"Names":"plain","Image":"alpine:latest","State":"running","Status":"Up 2 minutes","Ports":""}),
+        json!({"ID":"d".repeat(64),"Names":"staging-job","Image":"nginx:latest","State":"running","Status":"Up 1 minute","Ports":"","ComposeProject":"edge-staging","ComposeService":"gateway","ComposeOneOff":"True"}),
     ];
     fs::write(
         root.join("docker-list"),
@@ -8487,6 +8488,50 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     .unwrap();
     fs::write(root.join("docker-mode"), "hold").unwrap();
     fs::write(root.join("docker-inspect-mode"), "ok").unwrap();
+    fs::write(root.join("docker-compose-config-mode"), "hold").unwrap();
+    fs::write(root.join("docker-compose-config-trace"), []).unwrap();
+    fs::write(
+        root.join("docker-compose-config-ids"),
+        format!("{selected}\n{sibling}\n"),
+    )
+    .unwrap();
+    let site = root.join("srv").join("edge stack");
+    fs::create_dir_all(&site).unwrap();
+    fs::write(
+        site.join("compose.yaml"),
+        b"services:\n  web:\n    image: nginx:latest\n",
+    )
+    .unwrap();
+    fs::write(
+        site.join("override.yaml"),
+        b"# exact compose override from SSH\nservices: {}\n",
+    )
+    .unwrap();
+    let primary = json!({
+        "id": selected, "name": "/web", "project": "edge-prod", "directory": "/srv/edge stack",
+        "files": "/srv/edge stack/compose.yaml,/srv/edge stack/override.yaml",
+    });
+    let mut replica = primary.clone();
+    replica["id"] = sibling.clone().into();
+    replica["name"] = "/web-shadow".into();
+    fs::write(
+        root.join("docker-compose-config-hold"),
+        format!("{replica}\n{primary}\n"),
+    )
+    .unwrap();
+    replica["directory"] = "C:\\edge".into();
+    replica["files"] = "https://example.test/override.yaml,-".into();
+    fs::write(
+        root.join("docker-compose-config-mixed"),
+        format!("{primary}\n{replica}\n"),
+    )
+    .unwrap();
+    replica["id"] = "c".repeat(64).into();
+    fs::write(
+        root.join("docker-compose-config-replaced"),
+        format!("{primary}\n{replica}\n"),
+    )
+    .unwrap();
     fs::write(root.join("docker-health-mode"), "hold").unwrap();
     fs::write(root.join("docker-health-trace"), []).unwrap();
     fs::write(root.join("docker-events-mode"), "hold").unwrap();
@@ -8701,6 +8746,26 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
     let shell = pty.lines().next().unwrap();
     assert_eq!(pty.lines().count(), 1);
+    let config_trace = fs::read_to_string(root.join("docker-compose-config-trace")).unwrap();
+    let config_calls: Vec<_> = config_trace
+        .lines()
+        .map(|line| {
+            let (channel, operation) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            operation
+        })
+        .collect();
+    assert_eq!(
+        config_calls,
+        [
+            "list hold",
+            "inspect hold",
+            "list mixed",
+            "inspect mixed",
+            "list replaced",
+            "inspect replaced"
+        ]
+    );
     let disk_trace = fs::read_to_string(root.join("docker-disk-usage-trace")).unwrap();
     let disk_calls: Vec<_> = disk_trace
         .lines()
@@ -8798,6 +8863,7 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     let mut expected = [
         format!("{selected} recent"),
         format!("{selected} recent"),
+        format!("{sibling} recent"),
         format!("{sibling} recent"),
         format!("{selected} ranged"),
         format!("{selected} ranged"),
