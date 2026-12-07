@@ -2,10 +2,13 @@ use super::{Container, ContainerId, DEADLINE, LIST_FORMAT, Target, triage};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
+use std::collections::HashSet;
 use tokio::sync::oneshot;
 
 const FORMAT: &str = include_str!("volume.gotmpl");
-const MAX_OUTPUT: usize = 768 * 1024;
+const VOLUME_LIST_FORMAT: &str = include_str!("volume_list.gotmpl");
+pub(super) const MAX_OUTPUT: usize = 768 * 1024;
+const MAX_VOLUMES: usize = 2_048;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct DockerVolumeName(String);
@@ -31,6 +34,7 @@ pub struct DockerVolumeTarget {
     pub name: DockerVolumeName,
     container: Option<ContainerId>,
     driver: Option<String>,
+    scope: Option<String>,
     created: Option<DateTime<Utc>>,
 }
 
@@ -46,6 +50,7 @@ impl DockerVolumeTarget {
             driver: driver
                 .filter(|driver| !driver.is_empty())
                 .map(str::to_owned),
+            scope: None,
             created: None,
         }
     }
@@ -54,6 +59,32 @@ impl DockerVolumeTarget {
         self.created = snapshot.created_at();
         self.driver = Some(snapshot.driver.clone());
     }
+}
+
+#[derive(Debug)]
+pub struct DockerVolumeRow {
+    pub name: DockerVolumeName,
+    pub driver: String,
+    pub scope: String,
+    pub compose_project: String,
+    pub compose_volume: String,
+}
+
+impl DockerVolumeRow {
+    pub fn target(&self) -> DockerVolumeTarget {
+        let mut target = DockerVolumeTarget::new(self.name.clone(), None, Some(&self.driver));
+        target.scope = (!self.scope.is_empty()).then(|| self.scope.clone());
+        target
+    }
+}
+
+#[derive(Deserialize)]
+struct VolumeRecord {
+    name: String,
+    driver: String,
+    scope: String,
+    compose_project: String,
+    compose_volume: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -75,6 +106,20 @@ impl DockerVolumeDetails {
 }
 
 impl Target {
+    pub fn docker_volumes_blocking(
+        self,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<Vec<DockerVolumeRow>> {
+        let bytes = self.read_blocking(
+            "SSH Docker volume list",
+            list_command(),
+            DEADLINE,
+            MAX_OUTPUT,
+            cancel,
+        )?;
+        parse_list(&bytes)
+    }
+
     pub fn docker_volume_blocking(
         self,
         target: DockerVolumeTarget,
@@ -89,6 +134,42 @@ impl Target {
         )?;
         parse(&target, &bytes)
     }
+}
+
+pub(super) fn list_command() -> String {
+    let template: String = VOLUME_LIST_FORMAT.lines().map(str::trim).collect();
+    format!(
+        "LC_ALL=C docker volume ls --format {}",
+        triage::quote(&template)
+    )
+}
+
+pub(super) fn parse_list(bytes: &[u8]) -> Result<Vec<DockerVolumeRow>> {
+    let text = std::str::from_utf8(bytes).context("Invalid UTF-8 in Docker volume list")?;
+    let mut rows = Vec::new();
+    let mut names = HashSet::new();
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        ensure!(
+            rows.len() < MAX_VOLUMES,
+            "Docker volume list exceeds {MAX_VOLUMES} volumes"
+        );
+        let record: VolumeRecord =
+            serde_json::from_str(line).context("Invalid Docker volume list row")?;
+        let name = DockerVolumeName::parse(&record.name).context("Invalid Docker volume name")?;
+        ensure!(
+            names.insert(record.name),
+            "Docker returned a duplicate volume name"
+        );
+        rows.push(DockerVolumeRow {
+            name,
+            driver: record.driver,
+            scope: record.scope,
+            compose_project: record.compose_project,
+            compose_volume: record.compose_volume,
+        });
+    }
+    rows.sort_unstable_by(|left, right| left.name.as_str().cmp(right.name.as_str()));
+    Ok(rows)
 }
 
 fn command(name: &DockerVolumeName) -> String {
@@ -122,6 +203,10 @@ fn parse(target: &DockerVolumeTarget, bytes: &[u8]) -> Result<DockerVolumeDetail
                 .as_ref()
                 .is_none_or(|driver| driver == &snapshot.driver)
             && target
+                .scope
+                .as_ref()
+                .is_none_or(|scope| snapshot.scope.as_ref() == Some(scope))
+            && target
                 .created
                 .is_none_or(|created| snapshot.created_at() == Some(created)),
         "Docker no longer reports the selected volume identity"
@@ -141,6 +226,34 @@ fn parse(target: &DockerVolumeTarget, bytes: &[u8]) -> Result<DockerVolumeDetail
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn catalog_volume_target_checks_driver_and_scope_without_requiring_a_consumer() -> Result<()> {
+        let row = |name| {
+            json!({
+                "name": name, "driver": "example-driver", "scope": "global",
+                "compose_project": "fixture", "compose_volume": "store",
+            })
+        };
+        let record = row("fixture_store");
+        let rows = parse_list(format!("{record}\n{}\n", row("archive")).as_bytes())?;
+        assert_eq!(rows[0].name.as_str(), "archive");
+        assert_eq!(rows[1].compose_volume, "store");
+        assert_eq!(rows[1].compose_project, "fixture");
+        let target = rows[1].target();
+        let mut header =
+            json!({"name": "fixture_store", "driver": "example-driver", "scope": "global"});
+        assert!(
+            parse(&target, format!("{header}\n").as_bytes())?
+                .containers
+                .is_empty()
+        );
+        header["scope"] = json!("local");
+        assert!(parse(&target, format!("{header}\n").as_bytes()).is_err());
+        assert!(parse_list(format!("{record}\n{record}").as_bytes()).is_err());
+        assert!(parse_list(row("--help").to_string().as_bytes()).is_err());
+        Ok(())
+    }
 
     #[test]
     fn verifies_the_volume_and_counts_stopped_containers() -> Result<()> {

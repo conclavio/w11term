@@ -7,6 +7,7 @@ use tokio::sync::oneshot;
 mod build_cache_disk_usage;
 mod compose_configuration;
 mod compose_logs;
+mod compose_resources;
 mod container_disk_usage;
 mod disk_usage;
 mod events;
@@ -26,11 +27,14 @@ pub use compose_logs::{
     COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, ComposeLogFailure, ComposeLogSnapshot,
     ComposeLogSource,
 };
+pub use compose_resources::{ComposeResourceUse, ComposeResources};
 pub use container_disk_usage::{ContainerDiskRow, DockerContainerDiskUsage};
 pub use disk_usage::DockerDiskUsage;
-pub use events::{ContainerEvent, ContainerEventsWindow};
+pub use events::{
+    ComposeActivityScope, ContainerEvent, ContainerEventsWindow, DockerEvent, DockerEventResource,
+};
 pub use health::{ContainerHealthCheck, ContainerHealthChecks};
-pub use image::{DockerImageConsumers, DockerImageDetails, DockerImageId};
+pub use image::{DockerImageConsumers, DockerImageDetails, DockerImageId, DockerImageRow};
 pub use image_disk_usage::{DockerImageDiskUsage, ImageDiskRow};
 pub use inspect::ContainerDetails;
 pub use network::{
@@ -39,7 +43,7 @@ pub use network::{
 pub use processes::{ContainerProcess, ContainerProcesses};
 pub use restart::{ContainerRestartChange, ContainerRestartPolicy};
 pub use usage::ContainerUsage;
-pub use volume::{DockerVolumeDetails, DockerVolumeName, DockerVolumeTarget};
+pub use volume::{DockerVolumeDetails, DockerVolumeName, DockerVolumeRow, DockerVolumeTarget};
 pub use volume_disk_usage::DockerVolumeDiskUsage;
 
 const DEADLINE: Duration = Duration::from_secs(7);

@@ -224,9 +224,28 @@ impl SearchHits {
     }
 }
 
-struct Follow {
+pub(super) struct Follow {
     stream: LogFollow,
     _timer: Option<crate::ui_timer::RetryTimer>,
+}
+
+impl Follow {
+    pub(super) fn new(stream: LogFollow, ctx: &ComponentContext<TerminalApp>) -> Self {
+        let sender = ctx.sender();
+        let timer = crate::ui_timer::RetryTimer::with_next_delay(FOLLOW_POLL_MS, move || {
+            sender.send(Message::Health(crate::app::health::Action::Poll));
+            FOLLOW_POLL_MS
+        })
+        .ok();
+        Self {
+            stream,
+            _timer: timer,
+        }
+    }
+
+    pub(super) fn poll(&mut self) -> Option<w11term::ssh::health::LogFollowUpdate> {
+        self.stream.poll()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -363,16 +382,7 @@ impl Document {
         self.page_view.take();
         self.follow_status = Some("Starting live follow…".into());
         self.follow_sources = None;
-        let sender = ctx.sender();
-        let timer = crate::ui_timer::RetryTimer::with_next_delay(FOLLOW_POLL_MS, move || {
-            sender.send(Message::Health(crate::app::health::Action::Poll));
-            FOLLOW_POLL_MS
-        })
-        .ok();
-        self.follow = Some(Follow {
-            stream,
-            _timer: timer,
-        });
+        self.follow = Some(Follow::new(stream, ctx));
     }
 
     pub(super) fn pause_follow(&mut self) -> bool {
@@ -388,7 +398,7 @@ impl Document {
         if self.scroll_to_end && self.end.request_bring_into_view() {
             self.scroll_to_end = false;
         }
-        let Some(update) = self.follow.as_mut().and_then(|follow| follow.stream.poll()) else {
+        let Some(update) = self.follow.as_mut().and_then(Follow::poll) else {
             return;
         };
         self.follow_sources = update.sources;
