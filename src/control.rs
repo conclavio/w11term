@@ -3531,6 +3531,8 @@ async fn serve(
                         | Request::CompareSshWatchJournals(_)
                         | Request::CompareSshDockerPeakEvidence(_)
                         | Request::CompareSshServiceRuns { .. }
+                        | Request::CompareSftpFolders { .. }
+                        | Request::SaveSftpFolderReference { .. }
                         | Request::CheckSftpDeployment { .. }
                         | Request::CheckSftpDeployments { .. }
                         | Request::CheckSshGroupDeployments { .. }
