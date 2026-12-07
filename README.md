@@ -1471,7 +1471,7 @@ Select **Changes only** to keep renames, containers present in only one snapshot
 
 Choose **Save reopenable Docker usage comparison…** from the same menu to save both complete snapshots in one JSON file. Open it through **Open saved diagnostic…** or recent diagnostics after the source files move. It restores the Before and After order, sort, filter, and **Changes only** selection.
 
-Run `w11term-cli compare-docker-usage BEFORE AFTER` to produce the same Markdown from saved snapshots without opening a terminal window. Use `--filter`, `--sort`, or `--changes-only` to select the rows, and `--output-file PATH` to save the report. [Docker usage comparison options](CONTROL.md#compare-saved-docker-usage)
+Run `w11term-cli compare-docker-usage BEFORE AFTER` or pass a single comparison archive to produce the same Markdown without opening a terminal window. Use `--filter`, `--sort`, or `--changes-only` to select the rows, and `--archive` to produce a portable comparison file. [Docker usage comparison options](CONTROL.md#compare-saved-docker-usage)
 
 From the selected container, choose **Start**, **Stop**, or **Restart**. Review the SSH endpoint, container name, and full ID before confirming. w11term checks the ID again before submitting the action using the SSH account’s Docker permissions. The container state refreshes after the request returns. If the connection ends without an exit status, check the state before retrying. [Docker start](https://docs.docker.com/reference/cli/docker/container/start/) · [Docker stop](https://docs.docker.com/reference/cli/docker/container/stop/) · [Docker restart](https://docs.docker.com/reference/cli/docker/container/restart/)
 

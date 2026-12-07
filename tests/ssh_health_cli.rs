@@ -127,6 +127,72 @@ fn docker_comparison_rejects_mismatched_endpoints_before_creating_a_report() {
     assert!(!dir.join("report.md").exists());
 }
 
+#[test]
+fn docker_comparison_archive_restores_the_saved_view_after_the_source_files_move() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    fs::write(
+        dir.join("before.json"),
+        docker_snapshot("dev.example", "worker old", 2048).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("after.json"),
+        docker_snapshot("dev.example", "worker new", 1024).to_string(),
+    )
+    .unwrap();
+    let selection = [
+        "before.json",
+        "after.json",
+        "--sort",
+        "memory",
+        "--filter",
+        "OLD aaaaa",
+        "--changes-only",
+    ];
+    let original = run(dir, "compare-docker-usage", &selection);
+    assert!(original.status.success(), "{original:?}");
+    let mut save = selection.to_vec();
+    save.extend(["--archive", "--output-file", "portable.json"]);
+    let saved = run(dir, "compare-docker-usage", &save);
+    assert!(saved.status.success(), "{saved:?}");
+
+    for filename in ["before.json", "after.json"] {
+        fs::rename(dir.join(filename), dir.join(format!("{filename}.moved"))).unwrap();
+    }
+    let archived = run(dir, "compare-docker-usage", &["portable.json"]);
+    assert!(archived.status.success(), "{archived:?}");
+    assert_eq!(archived.stdout, original.stdout);
+    let all = run(
+        dir,
+        "compare-docker-usage",
+        &[
+            "portable.json",
+            "--filter",
+            "",
+            "--all",
+            "--sort",
+            "memory-limit",
+        ],
+    );
+    assert!(all.status.success(), "{all:?}");
+    let markdown = std::str::from_utf8(&all.stdout).unwrap();
+    assert!(markdown.contains("Largest memory limit change"));
+    assert!(markdown.contains("2 of 2 · All containers"));
+    assert!(markdown.contains("stable"));
+
+    let repacked = run(
+        dir,
+        "compare-docker-usage",
+        &["portable.json", "--archive", "--output-file", "copy.json"],
+    );
+    assert!(repacked.status.success(), "{repacked:?}");
+    assert_eq!(
+        fs::read(dir.join("copy.json")).unwrap(),
+        fs::read(dir.join("portable.json")).unwrap()
+    );
+}
+
 fn group_report(hosts: &[Value]) -> Value {
     json!({
         "kind": "w11term-ssh-group-health",

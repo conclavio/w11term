@@ -2524,6 +2524,8 @@ The default sort is largest absolute CPU change. Use `--sort memory` for bytes u
 
 The command writes Markdown to stdout by default. `--output-file PATH` saves a new file atomically and prints a JSON receipt with `result.path`. Exit code `1` reports an error on stderr.
 
+Use `--archive` to produce the same portable JSON as **Save reopenable Docker usage comparison…**. Give `compare-docker-usage ARCHIVE` a single archive to render it after the source files move. The saved order, sort, filter, and changes-only setting are the defaults. Use `--all` to include unchanged rows and `--filter ""` to clear the saved filter.
+
 ### Collect an SSH group Health snapshot
 
 Use `list-ssh-groups` to find the window and tab IDs, then collect a snapshot from the checked hosts shown by that group's current roster filter. The command captures the roster order and connection generations at launch and leaves the active pane in place.
