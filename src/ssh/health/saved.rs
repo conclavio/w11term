@@ -1,4 +1,4 @@
-use super::{BlockIoTiming, Report};
+use super::{BlockIoTiming, FilesystemScan, Report};
 use crate::diagnostic_history::Kind;
 use crate::diagnostic_text::{bytes, safe_text, ssh_endpoint};
 use anyhow::{Context, Result, ensure};
@@ -41,6 +41,8 @@ struct Snapshot {
     memory: Memory,
     pressure: Pressure,
     mounts: Vec<Mount>,
+    mount_coverage: Option<FilesystemScan>,
+    capacity_coverage: Option<FilesystemScan>,
     block_io: Option<Collection<Disk>>,
     network: Option<Network>,
     processes: Processes,
@@ -588,10 +590,30 @@ impl Snapshot {
         )
     }
 
+    fn mount_summary(&self) -> String {
+        let mount_warning = filesystem_warning(self.mount_coverage);
+        let mut summary = Vec::new();
+        if !self.mounts.is_empty() || mount_warning.is_none() {
+            let label = match (mount_warning.is_some(), self.mounts.len()) {
+                (true, 1) => "mountpoint reported",
+                (true, _) => "mountpoints reported",
+                (false, _) => "mountpoints",
+            };
+            summary.push(format!("{} {label}", self.mounts.len()));
+        }
+        if let Some(warning) = mount_warning {
+            summary.push(format!("Mount scan {warning}"));
+        }
+        if let Some(warning) = filesystem_warning(self.capacity_coverage) {
+            summary.push(format!("Capacity scan {warning}"));
+        }
+        summary.join(" · ")
+    }
+
     fn mounts(&self) -> Section {
         Section::new(
             "Mounts",
-            format!("{} mountpoints", self.mounts.len()),
+            self.mount_summary(),
             self.mounts.iter().map(|mount| {
                 let mut reading = display(&mount.filesystem);
                 if let Some(number) = &mount.device_number {
@@ -704,9 +726,129 @@ fn coverage(count: usize, singular: &str, plural: &str, partial: bool) -> String
     format!("{count} {subject}{suffix}")
 }
 
+fn filesystem_warning(scan: Option<FilesystemScan>) -> Option<&'static str> {
+    match scan {
+        None | Some(FilesystemScan::Complete) => None,
+        Some(FilesystemScan::Partial) => Some("partial"),
+        Some(FilesystemScan::TimedOut) => Some("timed out"),
+        Some(FilesystemScan::Unavailable) => Some("unavailable"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ssh::health::ReportSample;
+
+    fn filesystem_snapshot() -> crate::ssh::health::Snapshot {
+        super::super::parse(
+            b"w11term-health-v1\nuptime\t10\nload\t0\t0\t0\ncpu\tcpu\t1\t0\t1\t2\n\
+              memory\tMemTotal\t8192\nmemory\tMemFree\t4096\n\
+              mount\t17\t/\text4\t8:1\nmount\t29\t/data\txfs\nmount\t31\t/net\tnfs4\n\
+              space\t1024\t512\t512\t/\nspace\t2048\t1024\t1024\t/data\nend\n",
+        )
+        .unwrap()
+    }
+
+    fn report(snapshot: crate::ssh::health::Snapshot) -> Report {
+        let cpu = snapshot.cpu_usage(None);
+        Report::new(
+            ("fixture.test", "user", 22),
+            ReportSample {
+                snapshot: Arc::new(snapshot),
+                timestamp: DateTime::parse_from_rfc3339("2026-01-20T12:00:00-08:00").unwrap(),
+            },
+            None,
+            cpu,
+            false,
+        )
+    }
+
+    fn mount_section(document: &Document) -> &Section {
+        document
+            .sections
+            .iter()
+            .find(|section| section.title == "Mounts")
+            .unwrap()
+    }
+
+    #[test]
+    fn saved_mounts_keep_scan_coverage_and_legacy_snapshots_keep_their_counts() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("snapshot.json");
+        let legacy = report(filesystem_snapshot());
+        let value = legacy.document();
+        assert!(value.get("mount_coverage").is_none());
+        assert!(value.get("capacity_coverage").is_none());
+        legacy.write(File::create(&path).unwrap()).unwrap();
+        let saved = Document::open(&path).unwrap();
+        let section = mount_section(&saved);
+        assert_eq!(section.summary, "3 mountpoints");
+        assert_eq!(section.rows.len(), 3);
+
+        let mut snapshot = filesystem_snapshot();
+        snapshot.mounts.truncate(1);
+        snapshot.mount_coverage = Some(FilesystemScan::Partial);
+        snapshot.capacity_coverage = Some(FilesystemScan::TimedOut);
+        let partial = report(snapshot);
+        let value = partial.document();
+        assert_eq!(value["mount_coverage"], "partial");
+        assert_eq!(value["capacity_coverage"], "timed_out");
+        partial.write(File::create(&path).unwrap()).unwrap();
+        let saved = Document::open(&path).unwrap();
+        let section = mount_section(&saved);
+        assert_eq!(
+            section.summary,
+            "1 mountpoint reported · Mount scan partial · Capacity scan timed out"
+        );
+        assert_eq!(section.rows.len(), 1);
+        assert_eq!(section.rows[0].0, "/");
+        assert!(section.rows[0].1.contains("512 B free of 1.0 KiB"));
+
+        let mut snapshot = filesystem_snapshot();
+        snapshot.mounts.clear();
+        snapshot.mount_coverage = Some(FilesystemScan::TimedOut);
+        snapshot.capacity_coverage = Some(FilesystemScan::Unavailable);
+        report(snapshot)
+            .write(File::create(&path).unwrap())
+            .unwrap();
+        let saved = Document::open(&path).unwrap();
+        let section = mount_section(&saved);
+        assert_eq!(
+            section.summary,
+            "Mount scan timed out · Capacity scan unavailable"
+        );
+        assert!(section.rows.is_empty());
+    }
+
+    #[test]
+    fn mount_comparisons_distinguish_missing_measurements_from_confirmed_changes() {
+        let mut before = filesystem_snapshot();
+        before.mount_coverage = Some(FilesystemScan::Complete);
+        before.capacity_coverage = Some(FilesystemScan::Complete);
+        let before =
+            Snapshot::parse(&serde_json::to_vec(&report(before).document()).unwrap()).unwrap();
+        let mut after = filesystem_snapshot();
+        after.mounts.truncate(2);
+        after.mounts[0].space.as_mut().unwrap().available = 384;
+        after.mounts[1].space = None;
+        after.mount_coverage = Some(FilesystemScan::Partial);
+        after.capacity_coverage = Some(FilesystemScan::TimedOut);
+        let after =
+            Snapshot::parse(&serde_json::to_vec(&report(after).document()).unwrap()).unwrap();
+        let comparison = compare::build(&before, &after).unwrap();
+        let mounts = mount_section(&comparison);
+        let changes = mounts.changes.as_ref().unwrap();
+        assert!(changes.summary);
+        assert_eq!(&*changes.rows, [0]);
+        assert!(mounts.rows[0].1.contains("Change −128 B"));
+        assert!(mounts.rows[1].1.contains("After Unavailable"));
+        assert!(
+            mounts.rows[2]
+                .1
+                .contains("Not observed in After (mount scan incomplete)")
+        );
+    }
 
     #[test]
     fn recognizes_other_versions_before_interpreting_the_readings() {

@@ -6,7 +6,38 @@ printf 'w11term-health-v1\n'
 if [ -r /proc/sys/kernel/random/boot_id ] && IFS= read -r boot_id < /proc/sys/kernel/random/boot_id; then
     printf 'boot-id\t%s\n' "$boot_id"
 fi
-awk 'function network(    path, line, scan, row, separator, name, counters, index_path, ifindex, status) {
+filesystem_bytes=49152
+filesystem_rows=2048
+# Save room for the coverage marker in each section.
+filesystem_data_bytes=$((filesystem_bytes - 32))
+awk -v max_mount_bytes="$filesystem_data_bytes" -v max_mount_rows="$filesystem_rows" '
+     function mounts(    path, line, scan, row, fields, count, i, entry, size, bytes, rows, status) {
+         path = "/proc/self/mountinfo"
+         status = "complete"
+         for (row = 0; (scan = getline line < path) > 0; row++) {
+             if (row >= 8192 || rows >= max_mount_rows) { status = "partial"; break }
+             count = split(line, fields, /[[:blank:]]+/)
+             for (i = 7; i < count && fields[i] != "-"; i++) {}
+             if (i + 3 > count || fields[1] !~ /^[0-9]+$/ || fields[5] !~ /^\// ||
+                 fields[3] !~ /^[0-9]+:[0-9]+$/) {
+                 status = "partial"
+                 continue
+             }
+             entry = "mount\t" fields[1] "\t" fields[5] "\t" fields[i + 1] "\t" fields[3]
+             size = length(entry) + 1
+             if (bytes + size > max_mount_bytes) {
+                 status = "partial"
+                 continue
+             }
+             print entry
+             bytes += size
+             rows++
+         }
+         close(path)
+         if (scan < 0) status = row == 0 ? "unavailable" : "partial"
+         printf "mount-end\t%s\n", status
+     }
+     function network(    path, line, scan, row, separator, name, counters, index_path, ifindex, status) {
          path = "/proc/net/dev"
          for (row = 0; row < 2; row++) {
              if ((getline line < path) <= 0) { close(path); return }
@@ -82,11 +113,8 @@ awk 'function network(    path, line, scan, row, separator, name, counters, inde
          sub(/:$/, "", $1)
          printf "memory\t%s\t%s\n", $1, $2
      }
-     FILENAME == "/proc/self/mountinfo" {
-         for (i = 7; i < NF; i++)
-             if ($i == "-") { printf "mount\t%s\t%s\t%s\t%s\n", $1, $5, $(i + 1), $3; break }
-     }
      END {
+         mounts()
          network()
          block_io()
          path = "/proc/vmstat"
@@ -109,18 +137,57 @@ awk 'function network(    path, line, scan, row, separator, name, counters, inde
              }
              close(path)
          }
-     }' /proc/uptime /proc/loadavg /proc/stat /proc/meminfo /proc/self/mountinfo
+     }' /proc/uptime /proc/loadavg /proc/stat /proc/meminfo
 
 # The inventory above includes remote mounts. Only ask local filesystems for
 # capacity, and keep slow devices or missing GNU implementations optional.
-if command -v timeout >/dev/null 2>&1 && command -v df >/dev/null 2>&1; then
-    if space=$(timeout -k 1 1 df --local --block-size=1 --output=size,used,avail,target 2>/dev/null); then
-        printf '%s\n' "$space" | awk 'NR > 1 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ {
-            total = $1; used = $2; available = $3
-            sub(/^[[:blank:]]*[^[:blank:]]+[[:blank:]]+[^[:blank:]]+[[:blank:]]+[^[:blank:]]+[[:blank:]]+/, "")
-            if ($0 ~ /^\//) printf "space\t%s\t%s\t%s\t%s\n", total, used, available, $0
+if command -v timeout >/dev/null 2>&1 && command -v df >/dev/null 2>&1 &&
+    command -v head >/dev/null 2>&1; then
+    # Append the status without a leading newline, so it cannot finish a cut row.
+    # Bound raw input even when df returns a huge table or one oversized line.
+    (
+        status=0
+        timeout -k 1 1 df --local --block-size=1 --output=size,used,avail,target 2>/dev/null || status=$?
+        printf '\t%s\t%s\tend\n' w11term-df-exit "$status"
+    ) | head -c 262144 | awk -v max_bytes="$filesystem_data_bytes" -v max_rows="$filesystem_rows" '
+        function fits_u64(value) {
+            sub(/^0+/, "", value)
+            return length(value) < 20 ||
+                (length(value) == 20 && "x" value <= "x18446744073709551615")
+        }
+        function space(line,    total, used, available, entry, size, values) {
+            if (line !~ /^[[:blank:]]*[0-9]+[[:blank:]]+[0-9]+[[:blank:]]+[0-9]+[[:blank:]]+\//) {
+                partial = 1
+                return
+            }
+            sub(/^[[:blank:]]+/, "", line)
+            split(line, values, /[[:blank:]]+/)
+            total = values[1]; used = values[2]; available = values[3]
+            if (!fits_u64(total) || !fits_u64(used) || !fits_u64(available)) { partial = 1; return }
+            sub(/^[0-9]+[[:blank:]]+[0-9]+[[:blank:]]+[0-9]+[[:blank:]]+/, "", line)
+            entry = "space\t" total "\t" used "\t" available "\t" line
+            size = length(entry) + 1
+            if (rows >= max_rows || bytes + size > max_bytes) { partial = 1; return }
+            print entry
+            rows++
+            bytes += size
+        }
+        # Only the next line proves that this physical row ended before the cut.
+        NR > 2 { space(previous) }
+        { previous = $0 }
+        END {
+            if (match(previous, /\tw11term-df-exit\t[0-9]+\tend$/)) {
+                if (RSTART > 1) partial = 1
+                code = substr(previous, RSTART + length("\tw11term-df-exit\t")) + 0
+                if (code == 124 || code == 137) status = "timed-out"
+                else status = code == 0 && !partial ? "complete" : "partial"
+            } else {
+                status = "partial"
+            }
+            printf "space-end\t%s\n", status
         }'
-    fi
+else
+    printf 'space-end\tunavailable\n'
 fi
 
 if [ "${1:-}" = processes ] || [ "${1:-}" = processes-io ]; then

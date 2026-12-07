@@ -425,14 +425,17 @@ impl Panel {
         let now = Instant::now();
         match result {
             Ok(snapshot) => {
-                if self
-                    .disk
+                if self.disk.as_ref().is_some_and(|disk| {
+                    !disk.valid_for_sample(
+                        &snapshot,
+                        self.reading
+                            .as_ref()
+                            .map(|reading| reading.snapshot.as_ref()),
+                    )
+                }) || self
+                    .device_mounts
                     .as_ref()
-                    .is_some_and(|disk| !disk.mount_exists(&snapshot.mounts))
-                    || self
-                        .device_mounts
-                        .as_ref()
-                        .is_some_and(|mounts| !mounts.available(&snapshot))
+                    .is_some_and(|mounts| !mounts.available(&snapshot))
                 {
                     self.disk = None;
                 }
@@ -1402,7 +1405,7 @@ fn health_resources(
         )
     };
     let memory = &snapshot.memory;
-    let disk = snapshot
+    let mut disk = snapshot
         .mounts
         .iter()
         .rev()
@@ -1413,6 +1416,9 @@ fn health_resources(
             || format!("{} mountpoints", snapshot.mounts.len()),
             |used| format!("/ · {used}% used"),
         );
+    if disk::coverage_incomplete(snapshot) {
+        disk.push_str(" · Incomplete coverage");
+    }
     let seconds = snapshot.uptime_seconds;
     let [one, five, fifteen] = snapshot.load;
     [
@@ -1472,14 +1478,15 @@ fn health_resources(
             },
         ),
         expand(Resource::Disk, "Disk", disk, &|| {
-            health.disk.as_ref().map_or_else(
+            let body = health.disk.as_ref().map_or_else(
                 || {
                     ItemsRepeater::new()
                         .virtual_source(reading.mounts.all.clone())
                         .into()
                 },
                 |disk| disk.view(ctx),
-            )
+            );
+            disk::with_coverage(snapshot, body)
         }),
         expand(
             Resource::BlockIo,

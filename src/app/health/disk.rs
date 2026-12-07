@@ -1,6 +1,6 @@
 use super::*;
 use std::collections::BTreeMap;
-use w11term::ssh::health::{BlockIoSample, DiskUsage, Mount, RemotePath};
+use w11term::ssh::health::{BlockIoSample, DiskUsage, FilesystemScan, Mount, RemotePath};
 
 pub enum Action {
     DeviceMounts {
@@ -26,6 +26,41 @@ pub enum Action {
 
 pub use w11term::ssh::health::saved::history::DeviceId as Device;
 
+fn inventory_incomplete(snapshot: &Snapshot) -> bool {
+    snapshot
+        .mount_coverage
+        .is_some_and(|scan| scan != FilesystemScan::Complete)
+}
+
+pub(super) fn coverage_incomplete(snapshot: &Snapshot) -> bool {
+    inventory_incomplete(snapshot)
+        || snapshot
+            .capacity_coverage
+            .is_some_and(|scan| scan != FilesystemScan::Complete)
+}
+
+pub(super) fn with_coverage(snapshot: &Snapshot, body: View) -> View {
+    if !coverage_incomplete(snapshot) {
+        return body;
+    }
+    let inventory: View = match snapshot.mount_coverage {
+        Some(FilesystemScan::Partial) => caption("Mount inventory is partial.").into(),
+        Some(FilesystemScan::Unavailable | FilesystemScan::TimedOut) => {
+            caption("Mount inventory is unavailable.").into()
+        }
+        _ => View::empty(),
+    };
+    let capacity: View = match snapshot.capacity_coverage {
+        Some(FilesystemScan::Partial) => caption("Filesystem capacity is partial.").into(),
+        Some(FilesystemScan::TimedOut) => caption("Filesystem capacity sampling timed out.").into(),
+        Some(FilesystemScan::Unavailable) => caption("Filesystem capacity is unavailable.").into(),
+        _ => View::empty(),
+    };
+    StackPanel::new()
+        .spacing(5.0)
+        .children((inventory, capacity, body))
+}
+
 pub(super) struct DeviceMounts {
     device: Device,
     visit: Arc<()>,
@@ -50,13 +85,16 @@ impl DeviceMounts {
         let (major, minor) = self.number();
         let body = match health.reading.as_ref() {
             Some(reading) if self.available(&reading.snapshot) => {
-                if let Some(scan) = &health.disk {
+                let mounts = if let Some(scan) = &health.disk {
                     scan.view(ctx)
                 } else if let Some(rows) = reading.mounts.for_device(self.number()) {
                     ItemsRepeater::new().virtual_source(rows.clone()).into()
+                } else if inventory_incomplete(&reading.snapshot) {
+                    caption("No matching mountpoints in the available inventory.").into()
                 } else {
                     caption("No matching mountpoints in the latest sample.").into()
-                }
+                };
+                with_coverage(&reading.snapshot, mounts)
             }
             _ => caption("The selected block device changed or is unavailable.").into(),
         };
@@ -225,15 +263,24 @@ impl Navigation {
         matches!(self.phase, Phase::Scanning { .. })
     }
 
-    pub(super) fn mount_exists(&self, mounts: &[Mount]) -> bool {
-        mounts.iter().any(|mount| {
-            mount.id == self.location.mount_id
-                && mount.path == self.location.root
+    pub(super) fn valid_for_sample(
+        &self,
+        snapshot: &Snapshot,
+        previous: Option<&Snapshot>,
+    ) -> bool {
+        if let Some(mount) = snapshot
+            .mounts
+            .iter()
+            .find(|mount| mount.id == self.location.mount_id)
+        {
+            return mount.path == self.location.root
                 && self
                     .location
                     .device_number
-                    .is_none_or(|number| mount.device_number == Some(number))
-        })
+                    .is_none_or(|number| mount.device_number == Some(number));
+        }
+        inventory_incomplete(snapshot)
+            && previous.is_some_and(|before| snapshot.can_compare_counters(before))
     }
 
     fn apply(&mut self, result: Result<Box<DiskUsage>, String>, sender: LocalSender<Message>) {

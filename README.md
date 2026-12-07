@@ -1224,6 +1224,8 @@ Run `w11term-cli check-packet-captures` or `check-packet-excerpts` to enforce CI
 
 Expand **Disk I/O** in SSH Health to see per-device read and write rates, time spent busy during the sample interval, and requests currently in flight. The list puts the busiest devices first. Device and partition rows can show activity from the same storage stack. A new or reset device needs two comparable readings for rates. The regular **Disk** section shows mount capacity and directory sizes. [Linux block I/O statistics](https://docs.kernel.org/admin-guide/iostats.html)
 
+The **Disk** section flags partial or unavailable mount inventories and filesystem capacity readings. Valid capacity rows and the rest of the Health sample stay visible when a filesystem probe fails, times out, or reaches its output limit.
+
 **Read wait** and **Write wait** show how long completed requests spent in the Linux block layer on average. A dash means the interval had no completed requests in that direction or Linux did not provide a comparable timing. **Avg queue** estimates the average number of requests in flight over the sample interval. Saved SSH Health snapshots and their comparisons carry all three measurements. [Snapshot fields](CONTROL.md#collect-an-ssh-health-snapshot)
 
 Open a device's two-minute history to see how its waits and queue depth changed. In a saved history or recording, **Jump to peak** opens the bucket with the highest measured wait or queue depth. History comparisons track coverage separately for each measurement and keep replacement devices separate. [Compare saved SSH Health histories](CONTROL.md#compare-saved-ssh-health-histories)

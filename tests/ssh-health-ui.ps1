@@ -12,7 +12,7 @@ $diskTrace = Join-Path $fixture 'disk-trace'
 $diskRelease = Join-Path $fixture 'disk-release'
 $tick = [char]9
 
-function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced) {
+function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced, [switch]$PartialDisk) {
     $sampleTime = if ($Cooled) { '86471.60' } elseif ($Second) { '86466.35' } else { '86461.10' }
     $totalUser = if ($Second -or $Cooled) { 1200 } else { 1000 }
     $totalIdle = if ($Cooled) { 3800 } elseif ($Second) { 3000 } else { 2400 }
@@ -36,6 +36,10 @@ function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced) {
         "mount${tick}23${tick}/archive-bind${tick}xfs${tick}259:0", "mount${tick}42${tick}/net${tick}nfs4${tick}0:50",
         "space${tick}10000000000${tick}2100000000${tick}7900000000${tick}/"
     )
+    if ($PartialDisk) {
+        $lines = @($lines | Where-Object { !($_.StartsWith("mount${tick}22${tick}")) })
+        $lines += @("mount-end${tick}partial", "space-end${tick}timed-out")
+    }
     if (($Second -or $Cooled) -and !$Replaced) {
         $cpuPressure = if ($Cooled) { '1.25' } else { '15.25' }
         $lines += @(
@@ -333,6 +337,25 @@ try {
         $logs = Find-Element 'Scan directory logs' $button -Visible
         $media = Find-Element 'Scan directory media' $button -Visible
         $logs -and $media -and $logs.Current.BoundingRectangle.Top -lt $media.Current.BoundingRectangle.Top
+    }
+    Write-Snapshot -Cooled -PartialDisk
+    Click-Health 'Refresh SSH Health'
+    $null = Wait-Until 'the incomplete disk sample keeps the current directory scan' {
+        (Find-Element 'Mount inventory is partial.') -and
+            (Find-Element 'Filesystem capacity sampling timed out.') -and
+            (Find-Element 'Scan directory logs' $button)
+    }
+    $partial = (Control @('ssh-health-snapshot','--pane',"$remote")).snapshot
+    $diskRoot = $partial.mounts | Where-Object path -eq '/'
+    if ($partial.mount_coverage -ne 'partial' -or $partial.capacity_coverage -ne 'timed_out' -or
+        $diskRoot.space.available_bytes -ne 7900000000 -or $partial.memory.available_bytes -ne 5368709120 -or
+        @($partial.cpu.logical_cpus).Count -ne 8) {
+        throw 'The snapshot reply lost disk coverage or valid disk, CPU, or memory readings'
+    }
+    Write-Snapshot -Cooled
+    Click-Health 'Refresh SSH Health'
+    $null = Wait-Until 'complete disk coverage returns without leaving the scan' {
+        (Find-Element 'Scan directory logs' $button) -and !(Find-Element 'Mount inventory is partial.')
     }
     Click-Health 'Scan directory logs'
     $null = Wait-Until 'a partial child scan still shows finished directories' {
