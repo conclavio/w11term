@@ -34,7 +34,7 @@ impl Comparison {
             self.table(category).as_ref()
         });
         let [new, missing, frequency] = ordered.map(|table| table.len);
-        let metadata = json!({
+        let mut metadata = json!({
             "view": view_metadata(&rows),
             "grouping_regex": self.grouping.as_deref(),
             "before": capture_metadata(&self.captures[before]),
@@ -47,6 +47,13 @@ impl Comparison {
                 "unchanged": self.unchanged,
             },
         });
+        if let Some(recorded) = self.docker_peak_verdict() {
+            metadata["docker_peak_verdict"] = json!({
+                "metric": recorded.metric,
+                "verdict": recorded.verdict,
+                "original_before": if before == recorded.original_before { "before" } else { "after" },
+            });
+        }
         output
             .write_all(b"{\"kind\":\"w11term-ssh-log-comparison\",\"version\":1,\"metadata\":")?;
         serde_json::to_writer(&mut output, &metadata)?;

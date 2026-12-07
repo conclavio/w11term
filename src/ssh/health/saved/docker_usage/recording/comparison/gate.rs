@@ -1,7 +1,7 @@
 use super::{Comparison, Direction, Row, Sort};
 use crate::ssh::health::saved::{Outcome, docker_usage::Budget};
 use anyhow::{Result, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 
 #[derive(Serialize)]
@@ -32,7 +32,7 @@ pub struct ContainerCheck<'a> {
     pub reason: Option<Reason>,
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Reason {
     DifferentCaptureScopes,

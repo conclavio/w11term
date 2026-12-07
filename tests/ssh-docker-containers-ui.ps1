@@ -449,20 +449,35 @@ function Assert-RecordingEvidenceRequests([string]$Trace, [string[]]$Expected) {
     }
 }
 
-function Test-RecordingEvidenceContext([string[]]$Recordings, [string[]]$Details) {
+function Test-RecordingEvidenceContext([string[]]$Recordings, [string[]]$Details, [string[]]$Sources,
+        [string]$Verdict, [switch]$ReversedVerdict) {
     $labels = @(Get-NativeTextLabels)
-    $beforeRecording = [Array]::IndexOf($labels, "Recording${dot}$($Recordings[0])")
-    $afterRecording = [Array]::IndexOf($labels, "Recording${dot}$($Recordings[1])")
-    $beforeDetail = [Array]::IndexOf($labels, $Details[0])
-    $afterDetail = [Array]::IndexOf($labels, $Details[1])
-    $beforeRecording -ge 0 -and $beforeDetail -ge 0 -and
-        [Math]::Max($beforeRecording, $beforeDetail) -lt [Math]::Min($afterRecording, $afterDetail)
+    $before = @("Recording${dot}$($Recordings[0])", $Details[0], $Sources[0])
+    $after = @("Recording${dot}$($Recordings[1])", $Details[1], $Sources[1])
+    if ($ReversedVerdict) {
+        $before += "Original verdict side${dot}After"
+        $after += "Original verdict side${dot}Before"
+    } elseif ($labels -clike "Original verdict side${dot}*") {
+        return $false
+    }
+    $beforeIndices = @($before | ForEach-Object { [Array]::IndexOf($labels, $_) })
+    $afterIndices = @($after | ForEach-Object { [Array]::IndexOf($labels, $_) })
+    if ($beforeIndices -contains -1 -or $afterIndices -contains -1) { return $false }
+    if ($Verdict) {
+        $verdictIndex = [Array]::IndexOf($labels, $Verdict)
+        if ($verdictIndex -lt 0 -or $verdictIndex -ge ($beforeIndices | Measure-Object -Minimum).Minimum) { return $false }
+    } elseif ($labels -clike "Recorded * verdict${dot}*") {
+        return $false
+    }
+    ($beforeIndices | Measure-Object -Maximum).Maximum -lt ($afterIndices | Measure-Object -Minimum).Minimum
 }
 
 function Test-RecordingTrendEvidence([int]$LocalPane) {
     $sshProfile = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'
     $endpoint = @{ host = $sshProfile.host; user = $sshProfile.user; port = $sshProfile.port }
     $ids = @([IO.File]::ReadAllText((Join-Path $fixture 'docker-id')), (('a' * 63) + '2'))
+    $logSources = @($ids | ForEach-Object { "Docker logs for $_" })
+    $eventSources = @($ids | ForEach-Object { "Docker events for $_" })
     $invariant = [Globalization.CultureInfo]::InvariantCulture
     $actual = @(
         [DateTimeOffset]::Parse('2026-01-01T00:07:41.456Z', $invariant),
@@ -578,8 +593,7 @@ function Test-RecordingTrendEvidence([int]$LocalPane) {
         $summary = "1 new${dot}1 missing${dot}0 frequency changes${dot}1 unchanged"
         $null = Wait-Until 'the trend log comparison retains both recorded memory samples' {
             (Find-Element 'SSH log comparison') -and (Find-Element $summary) -and
-                (Find-Element "Docker logs for $($ids[0])") -and (Find-Element "Docker logs for $($ids[1])") -and
-                (Test-RecordingEvidenceContext $recordingNames $trendDetails)
+                (Test-RecordingEvidenceContext $recordingNames $trendDetails $logSources)
         }
         Select-NativeComboItem 'Log change category' 'All changes' -Close
         $null = Wait-Until 'exact Before and After Docker messages appear in the comparison' {
@@ -620,8 +634,7 @@ function Test-RecordingTrendEvidence([int]$LocalPane) {
         Click-Docker 'Compare events around samples'
         $null = Wait-Until 'the event comparison retains both recorded memory samples across replacement IDs' {
             (Find-Element 'Docker event comparison') -and (Find-Element $summary) -and
-                (Find-Element "Docker events for $($ids[0])") -and (Find-Element "Docker events for $($ids[1])") -and
-                (Test-RecordingEvidenceContext $recordingNames $trendDetails)
+                (Test-RecordingEvidenceContext $recordingNames $trendDetails $eventSources)
         }
         Select-NativeComboItem 'Log change category' 'All changes' -Close
         $die = "die${dot}Exit 137"
@@ -657,6 +670,7 @@ function Test-RecordingTrendEvidence([int]$LocalPane) {
         $peakAfterLocal = $starts[1].ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
         $verdict = "CPU${dot}Exceeded${dot}Limit 34.99 pp"
         $example = "paired-web${dot}Observed increase 35.00 pp"
+        $recordedVerdict = "Recorded CPU verdict${dot}Exceeded${dot}Limit 34.99 pp${dot}Observed increase 35.00 pp"
         $null = Wait-Until 'the CPU verdict names peaks at different offsets across replacements' {
             (Find-Element $verdict) -and (Find-Element $example) -and
                 (Find-Element "Before observed peak 25.00%${dot}+5 s${dot}$beforeTime") -and
@@ -664,22 +678,25 @@ function Test-RecordingTrendEvidence([int]$LocalPane) {
         }
         $expected = & $setWindows @($actual[0], $starts[1])
         $captures = @(
-            @{ Kind = 'logs'; Title = 'SSH log comparison'; Trace = $logTrace; Commands = $expected.Logs },
-            @{ Kind = 'events'; Title = 'Docker event comparison'; Trace = $eventTrace; Commands = $expected.Events }
+            @{ Kind = 'logs'; Title = 'SSH log comparison'; Trace = $logTrace; Commands = $expected.Logs; Sources = $logSources },
+            @{ Kind = 'events'; Title = 'Docker event comparison'; Trace = $eventTrace; Commands = $expected.Events; Sources = $eventSources }
         )
         $peakDetails = @(
             "Observed CPU peak 25.00%${dot}+5 s${dot}$beforeTime",
             "Observed CPU peak 60.00%${dot}+0 s${dot}$peakAfterLocal"
         )
+        $swappedEvidence = {
+            (Find-Element 'Docker event comparison') -and (Find-Element $summary) -and
+                (Test-RecordingEvidenceContext $recordingNames[1,0] $peakDetails[1,0] $eventSources[1,0] `
+                    -Verdict $recordedVerdict -ReversedVerdict)
+        }
         $archive = Join-Path $State 'docker-peak-events.w11log'
         foreach ($capture in $captures) {
             if ($capture.Kind -eq 'events') { [IO.File]::Delete($logMode) }
             Click-Docker "Compare CPU peak $($capture.Kind)"
-            $null = Wait-Until "peak $($capture.Kind) show the independently selected CPU samples" {
+            $null = Wait-Until "peak $($capture.Kind) preserve the verdict and its original CPU samples" {
                 (Find-Element $capture.Title) -and (Find-Element $summary) -and
-                    (Find-Element "Docker $($capture.Kind) for $($ids[0])") -and
-                    (Find-Element "Docker $($capture.Kind) for $($ids[1])") -and
-                    (Test-RecordingEvidenceContext $recordingNames $peakDetails)
+                    (Test-RecordingEvidenceContext $recordingNames $peakDetails $capture.Sources -Verdict $recordedVerdict)
             }
             Assert-RecordingEvidenceRequests $capture.Trace $capture.Commands
             if (!(Sessions | Where-Object { $_.id -eq $LocalPane -and $_.active })) {
@@ -687,6 +704,8 @@ function Test-RecordingTrendEvidence([int]$LocalPane) {
             }
             Assert-LiveShell "shell-during-docker-peak-$($capture.Kind)-comparison/"
             if ($capture.Kind -eq 'events') {
+                Click-Docker 'Swap Before and After events'
+                $null = Wait-Until 'swapping event cards keeps the recorded outcome, amounts, and original roles' $swappedEvidence
                 Invoke-NativeMenuAction 'Export log comparison' ('Save reopenable log comparison' + [char]0x2026)
                 $dialog = Wait-OwnedDialog 'Save SSH log comparison'
                 $null = Wait-Until 'enter the Docker peak event archive path' {
@@ -721,11 +740,8 @@ function Test-RecordingTrendEvidence([int]$LocalPane) {
         if ($receipt.kind -cne 'health-log-comparison' -or !$receipt.comparison) {
             throw 'Control did not reopen the Docker peak comparison archive'
         }
-        $null = Wait-Until 'the archive restores both independent peak samples without the original recordings' {
-            (Find-Element 'Docker event comparison') -and (Find-Element $summary) -and
-                (Find-Element "Docker events for $($ids[0])") -and (Find-Element "Docker events for $($ids[1])") -and
-                (Test-RecordingEvidenceContext $recordingNames $peakDetails) -and
-                !(Find-Element 'Back to regression verdict' $button)
+        $null = Wait-Until 'the archive restores the original verdict and reversed cards without the recordings' {
+            (& $swappedEvidence) -and !(Find-Element 'Back to regression verdict' $button)
         }
         Assert-RecordingEvidenceRequests $logTrace $expected.Logs
         Assert-RecordingEvidenceRequests $eventTrace $expected.Events

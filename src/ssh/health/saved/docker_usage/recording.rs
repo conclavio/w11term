@@ -18,12 +18,12 @@ mod comparison;
 pub(in crate::ssh::health::saved) use archive::{ARCHIVE_KIND, MAX_ARCHIVE_BYTES};
 pub use archive::{Archive as RecordingArchive, View as RecordingArchiveView};
 pub use check::PeakCheckReport;
-pub use comparison::PeakRegressionReport;
 pub use comparison::{
     Comparison as RecordingComparison, Direction as RecordingChangeDirection,
     MatchKind as RecordingMatchKind, Options as RecordingComparisonOptions,
     Row as RecordingComparisonRow,
 };
+pub use comparison::{PeakRegressionReason, PeakRegressionReport};
 
 pub(in crate::ssh::health::saved) const KIND: &str = "w11term-docker-usage-recording";
 pub(in crate::ssh::health::saved) const MAX_RECORDING_BYTES: u64 =

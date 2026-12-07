@@ -1,5 +1,11 @@
 use super::*;
-use w11term::ssh::health::saved::{Outcome, docker_usage::PeakRegressionReport};
+use w11term::ssh::health::{
+    log_snapshot::DockerBudgetVerdict,
+    saved::{
+        Outcome,
+        docker_usage::{PeakRegressionReason, PeakRegressionReport},
+    },
+};
 
 const SAVE: &str = "Save Docker regression verdict…";
 
@@ -17,7 +23,7 @@ struct Example<'a> {
     maximum: u64,
     outcome: Outcome,
     increase: Option<u64>,
-    reason: Option<&'static str>,
+    reason: Option<PeakRegressionReason>,
     samples: [Option<PeakSample>; 2],
 }
 
@@ -145,7 +151,7 @@ fn example<'a>(report: &PeakRegressionReport<'a>, metric: Sort) -> Option<Exampl
         maximum: check.maximum,
         outcome: check.outcome,
         increase: result.observed_increase,
-        reason: result.reason.map(|reason| reason.label()),
+        reason: result.reason,
         samples: [0, 1].map(|side| {
             let peak = samples[side]?.peak.as_ref()?;
             Some(PeakSample {
@@ -173,7 +179,7 @@ impl Example<'_> {
                     format!("Observed increase {}", amount(self.metric, increase))
                 })
             },
-            str::to_owned,
+            |reason| reason.label().into(),
         );
         let metric_name = metric_label(self.metric);
         let side = |index: usize, side: &'static str, button| {
@@ -307,15 +313,41 @@ impl TerminalApp {
         {
             return;
         }
-        let Some(samples) = capture_samples(&browser.loaded, &witness.samples, witness.metric)
+        let Some([mut before, mut after]) =
+            capture_samples(&browser.loaded, &witness.samples, witness.metric)
         else {
             return;
         };
+        let Some(observed_increase) = example.increase else {
+            return;
+        };
+        if DockerSampleContext::attach_peak_verdict(
+            [
+                (&before.id, &mut before.sample),
+                (&after.id, &mut after.sample),
+            ],
+            DockerBudgetVerdict {
+                maximum: example.maximum,
+                outcome: example.outcome,
+                observed_increase,
+                reason: example.reason,
+            },
+        )
+        .is_err()
+        {
+            return;
+        }
         let origin = match request.evidence {
             Evidence::Logs => Origin::DockerPeakLogs,
             Evidence::Events => Origin::DockerPeakEvents,
         };
-        self.compare_docker_evidence(request.source, samples, request.evidence, origin, ctx);
+        self.compare_docker_evidence(
+            request.source,
+            [before, after],
+            request.evidence,
+            origin,
+            ctx,
+        );
     }
 }
 

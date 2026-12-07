@@ -194,6 +194,10 @@ impl Report {
             output,
             "Counts refer to captured entries after removing recognized leading timestamps. Time ranges use the Windows time zone.\n"
         )?;
+        let verdict = self.model.docker_peak_verdict();
+        if let Some(verdict) = &verdict {
+            writeln!(output, "- {}", docker_verdict_caption(verdict))?;
+        }
         if let Some(pattern) = self.model.grouping.as_deref() {
             writeln!(output, "- Grouping regex {}", literal(pattern))?;
             writeln!(output, "- Matching text replaced with `*` before counting")?;
@@ -237,17 +241,20 @@ impl Report {
             )?;
         }
         let [before, after] = self.sides;
+        let [before_role, after_role] = reversed_verdict_roles(verdict.as_ref(), before);
         write_capture(
             &mut output,
             "Before",
             &self.model.captures[before],
             &self.ranges[0],
+            before_role,
         )?;
         write_capture(
             &mut output,
             "After",
             &self.model.captures[after],
             &self.ranges[1],
+            after_role,
         )?;
         self.sections(|group, table| self.write_section(&mut output, group, table))?;
         output.flush()
@@ -301,9 +308,13 @@ fn write_capture(
     side: &str,
     capture: &Capture,
     range: &str,
+    original_role: Option<&str>,
 ) -> io::Result<()> {
     let header = &capture.header;
     writeln!(output, "\n## {side}\n")?;
+    if let Some(role) = original_role {
+        writeln!(output, "- Original verdict side · {role}")?;
+    }
     writeln!(output, "- File {}", literal(&capture.name()))?;
     writeln!(output, "- SSH endpoint {}", literal(&header.endpoint))?;
     writeln!(output, "- Source {}", literal(&header.source))?;

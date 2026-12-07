@@ -2452,6 +2452,10 @@ For journal comparisons captured from saved watch rounds, the Before and After m
 
 Comparisons captured from Docker recording trends or regression peaks include a `docker_sample` object for each side. It contains the recording basename in `recording_name`, the selection `kind` of `trend` or `observed_peak`, scheduled `offset_seconds`, observed `sampled_at` in UTC RFC 3339, and the `metric` of `cpu`, `memory_used`, or `memory_limit`. The optional `value` is in bytes for memory used and hundredths of a percent for CPU and memory limit usage. The viewer displays the sample time in the Windows time zone.
 
+Evidence captured from a budget verdict can also include `docker_sample.recorded_verdict` on both sides. Its `original_side` is `before` or `after`, and `binding_sha256` ties the decision to the two recorded samples. The nested `verdict` contains the selected container’s `maximum`, `observed_increase`, `outcome`, and optional `reason`. Increases and limits use bytes for memory used and hundredths of a percentage point for the two percentage metrics. Swapping changes the display order while each sample keeps its original role in the decision.
+
+When both captured sides agree on the recorded verdict, `metadata.docker_peak_verdict` includes the `metric`, `verdict`, and `original_before`. The last field names the displayed side, `before` or `after`, that was the original baseline.
+
 Use `--category timing` on two ranged captures for messages whose first captured occurrence moved, including messages with the same count. `--sort change` sorts this category by the absolute timing shift. Timing rows have category `timing`; `first_entry_timing` gives `before_ms` and `after_ms` measured from the start of their respective windows, and signed `delta_ms` equal to After minus Before. Both first entries must have recognized timestamps inside their windows. The default report keeps count changes in `rows` and includes a separate `timing_rows` array for two ranged inputs. Count-change rows also include `first_entry_timing` when both paired timestamps are available.
 
 #### Save an SSH log comparison bundle
