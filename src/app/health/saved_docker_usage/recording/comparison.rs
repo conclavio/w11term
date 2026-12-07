@@ -3,6 +3,7 @@ use w11term::ssh::health::saved::docker_usage::{
     RecordingArchive, RecordingArchiveView, RecordingChangeDirection, RecordingComparison,
     RecordingComparisonOptions, RecordingComparisonRow, RecordingMatchKind, format_points,
 };
+mod regression;
 
 pub(in crate::app::health) const TITLE: &str = "Docker recording comparison";
 const SAVE: &str = "Save Docker recording comparison…";
@@ -23,6 +24,8 @@ pub enum Action {
     Page(Arc<()>, usize),
     Jump(Arc<()>, usize, u64, String),
     Save(Arc<()>, Export),
+    Budget(Arc<()>, budget::DraftEdit),
+    SaveBudget(Arc<()>),
 }
 
 pub enum Export {
@@ -115,6 +118,7 @@ pub(in crate::app::health) struct Browser {
     metric: usize,
     match_names: bool,
     page: usize,
+    budget: budget::Draft,
 }
 
 impl Browser {
@@ -267,14 +271,18 @@ impl Browser {
                     )),
             ));
         }
-        fields.extend(
-            report
-                .containers
-                .iter()
-                .skip(page * PAGE_SIZE)
-                .take(PAGE_SIZE)
-                .map(|row| self.row(row, ctx)),
-        );
+        let rows: Vec<_> = report
+            .containers
+            .iter()
+            .skip(page * PAGE_SIZE)
+            .take(PAGE_SIZE)
+            .map(|row| self.row(row, ctx))
+            .collect();
+        fields.push(KeyedView::new(
+            "regression-budget",
+            regression::view(self, report, export_idle, ctx),
+        ));
+        fields.extend(rows);
         StackPanel::new().spacing(8.0).keyed_children(fields)
     }
 
@@ -530,6 +538,7 @@ impl TerminalApp {
                                 metric,
                                 match_names: loaded.initial_view.match_replacements_by_name,
                                 page: 0,
+                                budget: budget::Draft::default(),
                                 loaded,
                             }),
                         ))),
@@ -554,7 +563,9 @@ impl TerminalApp {
             | Action::MatchNames(visit, _)
             | Action::Page(visit, _)
             | Action::Jump(visit, ..)
-            | Action::Save(visit, _) => visit,
+            | Action::Save(visit, _)
+            | Action::Budget(visit, _)
+            | Action::SaveBudget(visit) => visit,
             Action::Loaded(..) => return,
         };
         if !Arc::ptr_eq(&browser.visit, visit) {
@@ -574,6 +585,34 @@ impl TerminalApp {
                 browser.page = 0;
             }
             Action::Page(_, page) => browser.page = page,
+            Action::Budget(_, change) => browser.budget.update(change),
+            Action::SaveBudget(_) if browser.budget.expanded => {
+                let Ok(limits) = browser.budget.budgets(budget::Kind::Increase) else {
+                    return;
+                };
+                if limits.is_empty() {
+                    return;
+                }
+                let loaded = browser.loaded.clone();
+                let query = browser.query.clone();
+                let sort = Sort::OPTIONS[browser.metric].0;
+                let match_replacements_by_name = browser.match_names;
+                self.begin_text_export(
+                    text_export::Subject::DockerUsageRecordingRegression,
+                    move |file| {
+                        loaded
+                            .report(RecordingComparisonOptions {
+                                filter: &query,
+                                sort,
+                                match_replacements_by_name,
+                            })
+                            .and_then(|report| report.check_increases(&limits))
+                            .map_err(std::io::Error::other)?
+                            .write(file)
+                    },
+                    ctx,
+                );
+            }
             Action::Save(_, format) => {
                 let loaded = browser.loaded.clone();
                 let query = browser.query.clone();

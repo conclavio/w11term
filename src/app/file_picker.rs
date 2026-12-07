@@ -98,6 +98,7 @@ pub(super) enum Purpose {
     DockerUsageRecordingCheck,
     DockerUsageRecordingComparison,
     DockerUsageRecordingArchive,
+    DockerUsageRecordingRegression,
     DockerUsageArchive,
     DockerUsageComparisonMarkdown,
     SaveWindowsZip(String),
@@ -1728,6 +1729,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::DockerUsageRecordingCheck
             | Purpose::DockerUsageRecordingComparison
             | Purpose::DockerUsageRecordingArchive
+            | Purpose::DockerUsageRecordingRegression
             | Purpose::DockerUsageArchive
             | Purpose::DockerUsageComparisonMarkdown
             | Purpose::SshHealthSnapshot
@@ -1889,6 +1891,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::DockerUsageRecordingArchive => (
                         w!("Save reopenable Docker recording comparison"),
                         "docker-recording-comparison-archive.json",
+                        w!("json"),
+                    ),
+                    Purpose::DockerUsageRecordingRegression => (
+                        w!("Save Docker regression verdict"),
+                        "docker-recording-regression.json",
                         w!("json"),
                     ),
                     Purpose::DockerUsageArchive => (

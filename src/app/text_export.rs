@@ -70,6 +70,7 @@ pub enum Subject {
     DockerUsageRecordingCheck,
     DockerUsageRecordingComparison,
     DockerUsageRecordingArchive,
+    DockerUsageRecordingRegression,
     DockerUsageArchive,
     DockerUsageComparisonMarkdown,
     Scrollback(u64),
@@ -179,6 +180,7 @@ impl Subject {
             Self::DockerUsageRecordingCheck => "Docker budget report".into(),
             Self::DockerUsageRecordingComparison => "Docker recording comparison".into(),
             Self::DockerUsageRecordingArchive => "Docker recording comparison archive".into(),
+            Self::DockerUsageRecordingRegression => "Docker regression verdict".into(),
             Self::DockerUsageArchive => "Docker usage comparison archive".into(),
             Self::DockerUsageComparisonMarkdown => "Docker usage comparison Markdown".into(),
             Self::Scrollback(pane) => format!("scrollback for pane {pane}"),
@@ -301,6 +303,9 @@ impl Subject {
                 file_picker::Purpose::DockerUsageRecordingComparison
             }
             Self::DockerUsageRecordingArchive => file_picker::Purpose::DockerUsageRecordingArchive,
+            Self::DockerUsageRecordingRegression => {
+                file_picker::Purpose::DockerUsageRecordingRegression
+            }
             Self::DockerUsageArchive => file_picker::Purpose::DockerUsageArchive,
             Self::DockerUsageComparisonMarkdown => {
                 file_picker::Purpose::DockerUsageComparisonMarkdown

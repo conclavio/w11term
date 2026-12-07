@@ -9,38 +9,51 @@ pub struct PeakRegressionReport<'a> {
     kind: &'static str,
     schema_version: u8,
     pub outcome: Outcome,
-    comparison: Comparison<'a>,
-    checks: Vec<MetricCheck<'a>>,
+    pub comparison: Comparison<'a>,
+    pub checks: Vec<MetricCheck<'a>>,
 }
 
 #[derive(Serialize)]
-struct MetricCheck<'a> {
-    metric: Sort,
+pub struct MetricCheck<'a> {
+    pub metric: Sort,
     unit: &'static str,
-    maximum: u64,
-    outcome: Outcome,
-    containers: Vec<ContainerCheck<'a>>,
+    pub maximum: u64,
+    pub outcome: Outcome,
+    pub containers: Vec<ContainerCheck<'a>>,
 }
 
 #[derive(Serialize)]
-struct ContainerCheck<'a> {
+pub struct ContainerCheck<'a> {
     before_id: Option<&'a str>,
     after_id: Option<&'a str>,
-    observed_increase: Option<u64>,
-    outcome: Outcome,
+    pub observed_increase: Option<u64>,
+    pub outcome: Outcome,
     #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<Reason>,
+    pub reason: Option<Reason>,
 }
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "kebab-case")]
-enum Reason {
+pub enum Reason {
     DifferentCaptureScopes,
     DifferentSamplingSchedules,
     UnpairedContainer,
     MissingPeak,
     IncompleteBefore,
     IncompleteAfter,
+}
+
+impl Reason {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DifferentCaptureScopes => "Capture scopes differ",
+            Self::DifferentSamplingSchedules => "Sampling schedules differ",
+            Self::UnpairedContainer => "No matching container in the other run",
+            Self::MissingPeak => "Before or After peak unavailable",
+            Self::IncompleteBefore => "Incomplete Before readings",
+            Self::IncompleteAfter => "Incomplete After readings",
+        }
+    }
 }
 
 impl<'a> Comparison<'a> {

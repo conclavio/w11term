@@ -1,26 +1,67 @@
 use super::*;
 use w11term::ssh::health::saved::{Outcome, docker_usage::Budget};
 
-const TITLE: &str = "Docker peak budgets";
 const SAVE: &str = "Save Docker budget report…";
-const METRICS: [(Sort, &str); 3] = [
-    (Sort::Cpu, "Max CPU (%)"),
-    (Sort::Memory, "Max memory used (bytes)"),
-    (Sort::MemoryLimit, "Max memory limit usage (%)"),
-];
+
+#[derive(Clone, Copy)]
+pub(super) enum Kind {
+    Peak,
+    Increase,
+}
+
+impl Kind {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Peak => "Docker peak budgets",
+            Self::Increase => "Docker peak increase budgets",
+        }
+    }
+
+    fn labels(self) -> [&'static str; 3] {
+        match self {
+            Self::Peak => [
+                "Max CPU (%)",
+                "Max memory used (bytes)",
+                "Max memory limit usage (%)",
+            ],
+            Self::Increase => [
+                "Max CPU peak increase (pp)",
+                "Max memory peak increase (bytes)",
+                "Max memory limit peak increase (pp)",
+            ],
+        }
+    }
+}
+
+pub enum DraftEdit {
+    Expanded(bool),
+    Limit(usize, String),
+}
 
 #[derive(Default)]
 pub(super) struct Draft {
     pub expanded: bool,
-    pub limits: [String; METRICS.len()],
+    limits: [String; 3],
 }
 
 impl Draft {
-    pub(super) fn budgets(&self) -> Result<Vec<Budget>, String> {
-        METRICS
-            .iter()
+    pub(super) fn update(&mut self, edit: DraftEdit) {
+        match edit {
+            DraftEdit::Expanded(expanded) => self.expanded = expanded,
+            DraftEdit::Limit(index, value) => {
+                if let Some(limit) = self.limits.get_mut(index) {
+                    *limit = value;
+                }
+            }
+        }
+    }
+
+    pub(super) fn budgets(&self, kind: Kind) -> Result<Vec<Budget>, String> {
+        Sort::OPTIONS
+            .into_iter()
+            .zip(kind.labels())
             .zip(&self.limits)
-            .filter_map(|(&(metric, label), text)| {
+            .filter_map(|(((metric, _), label), text)| {
                 let text = text.trim();
                 if text.is_empty() {
                     return None;
@@ -28,6 +69,9 @@ impl Draft {
                 Some(Budget::parse(metric, text).ok_or_else(|| {
                     let expected = match metric {
                         Sort::Memory => "a nonnegative whole number of bytes",
+                        _ if matches!(kind, Kind::Increase) => {
+                            "nonnegative percentage points with up to two decimal places"
+                        }
                         _ => "a nonnegative percentage with up to two decimal places",
                     };
                     format!("Enter {expected} for {label}.")
@@ -43,9 +87,24 @@ impl Draft {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let visit = browser.visit.clone();
+        self.panel(
+            Kind::Peak,
+            move |change| edit(&visit, Edit::Budget(change)),
+            || self.result(browser, export_idle, ctx),
+            ctx,
+        )
+    }
+
+    pub(super) fn panel(
+        &self,
+        kind: Kind,
+        on_edit: impl Fn(DraftEdit) -> Message + Clone + 'static,
+        result: impl FnOnce() -> View,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let body = if self.expanded {
-            let fields = METRICS.iter().enumerate().map(|(index, &(_, label))| {
-                let visit = browser.visit.clone();
+            let fields = kind.labels().into_iter().enumerate().map(|(index, label)| {
+                let on_edit = on_edit.clone();
                 KeyedView::new(
                     label,
                     Grid::new()
@@ -59,35 +118,33 @@ impl Draft {
                                 .automation_name(label)
                                 .text(&self.limits[index])
                                 .on_text_changed(ctx.callback(move |value| {
-                                    edit(&visit, Edit::BudgetLimit(index, value))
+                                    on_edit(DraftEdit::Limit(index, value))
                                 })),
                         )),
                 )
             });
             StackPanel::new()
                 .spacing(6.0)
-                .keyed_children(fields.chain(std::iter::once(KeyedView::new(
-                    "result",
-                    self.result(browser, export_idle, ctx),
-                ))))
+                .keyed_children(fields.chain(std::iter::once(KeyedView::new("result", result()))))
         } else {
             View::empty()
         };
+        let title = kind.title();
         Expander::new()
-            .automation_name(TITLE)
+            .automation_name(title)
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .is_expanded(self.expanded)
             .on_is_expanded_changed(
-                ctx.callback(move |expanded| edit(&visit, Edit::BudgetExpanded(expanded))),
+                ctx.callback(move |expanded| on_edit(DraftEdit::Expanded(expanded))),
             )
             .slots([
-                SlotView::new(ExpanderSlot::Header, caption(TITLE)),
+                SlotView::new(ExpanderSlot::Header, caption(title)),
                 SlotView::new(ExpanderSlot::Content, body),
             ])
     }
 
     fn result(&self, browser: &Browser, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
-        let limits = match self.budgets() {
+        let limits = match self.budgets(Kind::Peak) {
             Ok(budgets) if budgets.is_empty() => {
                 return caption("Enter at least one limit.").into();
             }
