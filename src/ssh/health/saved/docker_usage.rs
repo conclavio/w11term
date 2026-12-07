@@ -11,7 +11,10 @@ use std::{
     path::Path,
 };
 
+mod archive;
 mod comparison;
+pub(super) use archive::ARCHIVE_KIND;
+pub use archive::{Archive, ArchiveView};
 pub use comparison::{Change, Selection, format_points};
 
 pub(super) const KIND: &str = "w11term-docker-usage";
@@ -167,30 +170,35 @@ impl Report {
     fn parse(bytes: &[u8]) -> Result<Self> {
         let report: Self =
             serde_json::from_slice(bytes).context("Invalid Docker usage snapshot JSON")?;
-        ensure!(report.kind == KIND, "Choose a Docker usage snapshot");
+        report.validate()?;
+        Ok(report)
+    }
+
+    fn validate(&self) -> Result<()> {
+        ensure!(self.kind == KIND, "Choose a Docker usage snapshot");
         ensure!(
-            report.schema_version == SCHEMA_VERSION,
+            self.schema_version == SCHEMA_VERSION,
             "Unsupported Docker usage snapshot version {}",
-            report.schema_version
+            self.schema_version
         );
-        report.sampled_at()?;
+        self.sampled_at()?;
         ensure!(
-            !report.endpoint.host.trim().is_empty()
-                && !report.endpoint.user.trim().is_empty()
-                && report.endpoint.port != 0,
+            !self.endpoint.host.trim().is_empty()
+                && !self.endpoint.user.trim().is_empty()
+                && self.endpoint.port != 0,
             "Invalid Docker usage snapshot SSH endpoint"
         );
         ensure!(
-            report.scope.compose_service.is_none() || report.scope.compose_project.is_some(),
+            self.scope.compose_service.is_none() || self.scope.compose_project.is_some(),
             "Docker usage snapshot service has no Compose project"
         );
         ensure!(
-            (1..=CONTAINER_USAGE_LIMIT).contains(&report.containers.len()),
+            (1..=CONTAINER_USAGE_LIMIT).contains(&self.containers.len()),
             "Invalid container count in Docker usage snapshot"
         );
         ensure!(
-            report.reported_containers
-                == report
+            self.reported_containers
+                == self
                     .containers
                     .iter()
                     .filter(|row| row.usage.is_some())
@@ -198,14 +206,14 @@ impl Report {
             "Docker usage snapshot coverage does not match its readings"
         );
         let mut seen = HashSet::new();
-        for row in &report.containers {
+        for row in &self.containers {
             let id = ContainerId::parse(row.id.clone())?;
             ensure!(
                 seen.insert(id),
                 "Duplicate container ID in Docker usage snapshot"
             );
         }
-        Ok(report)
+        Ok(())
     }
 
     pub fn write(&self, mut output: impl Write) -> io::Result<()> {

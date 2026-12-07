@@ -94,6 +94,7 @@ pub(super) enum Purpose {
     Save(String),
     SaveDockerFile(String),
     DockerUsageSnapshot,
+    DockerUsageArchive,
     DockerUsageComparisonMarkdown,
     SaveWindowsZip(String),
     SaveSearchResults,
@@ -598,6 +599,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             w!("Choose after Docker usage snapshot"),
                             Some(COMDLG_FILTERSPEC {
                                 pszName: w!("Docker usage snapshots"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
+                        Kind::DockerUsageArchive => (
+                            w!("Choose Docker usage comparison archive"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("Docker usage comparisons"),
                                 pszSpec: w!("*.json"),
                             }),
                         ),
@@ -1698,6 +1706,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshLogTimelineBundle
             | Purpose::SshOomEvidence
             | Purpose::DockerUsageSnapshot
+            | Purpose::DockerUsageArchive
             | Purpose::DockerUsageComparisonMarkdown
             | Purpose::SshHealthSnapshot
             | Purpose::SshGroupHealth
@@ -1838,6 +1847,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::DockerUsageSnapshot => (
                         w!("Save Docker usage snapshot"),
                         "docker-usage.json",
+                        w!("json"),
+                    ),
+                    Purpose::DockerUsageArchive => (
+                        w!("Save reopenable Docker usage comparison"),
+                        "docker-usage-comparison.json",
                         w!("json"),
                     ),
                     Purpose::DockerUsageComparisonMarkdown => (

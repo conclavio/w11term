@@ -14,6 +14,7 @@ $localStamp = [DateTimeOffset]::Parse($stamp).ToLocalTime().ToString(
     'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
 $report = Join-Path $State 'docker-usage-offline.json'
 $after = Join-Path $State 'docker-usage-after.json'
+$archive = Join-Path $State 'docker-usage-archive.json'
 $differentHost = Join-Path $State 'docker-usage-other-host.json'
 $future = Join-Path $State 'future-docker-usage.json'
 $profiles = Join-Path $State 'profiles.json'
@@ -80,6 +81,17 @@ function Pick-File([string]$Title, [string]$Path) {
     $picker = Wait-OwnedDialog $Title
     Enter-OpenDialogPath $picker $Path
     $null = Wait-Until 'the diagnostic picker accepts the report' { [FixtureDialog]::ClickButton($picker, 1) }
+}
+
+function Save-Comparison([string]$Action, [string]$DialogTitle, [string]$Path, [string]$Suggested) {
+    Invoke-NativeMenuAction 'Export Docker usage comparison' ($Action + [char]0x2026)
+    $save = Wait-OwnedDialog $DialogTitle
+    $null = Wait-Until "enter the filename for '$Action'" {
+        [FixtureDialog]::SetCommonDialogFilename($save, $Path) -or
+            [FixtureDialog]::SetFilename($save, $Path, $Suggested)
+    }
+    $null = Wait-Until "confirm '$Action'" { [FixtureDialog]::ClickButton($save, 1) }
+    $null = Wait-Until "'$Action' writes its output" { [IO.File]::Exists($Path) }
 }
 
 $launch = @('--demo', '--profiles', ('"' + $profiles + '"'))
@@ -157,14 +169,7 @@ try {
         (Find-Element $renamed) -and !(Find-Element 'memory-heavy app')
     }
     $comparisonFile = Join-Path $State 'docker-usage-selected-comparison.md'
-    Click ('Export comparison as Markdown' + [char]0x2026)
-    $save = Wait-OwnedDialog 'Export Docker usage comparison as Markdown'
-    $null = Wait-Until 'enter a name for the Docker comparison export' {
-        [FixtureDialog]::SetCommonDialogFilename($save, $comparisonFile) -or
-            [FixtureDialog]::SetFilename($save, $comparisonFile, 'docker-usage-comparison.md')
-    }
-    $null = Wait-Until 'confirm the Docker comparison export' { [FixtureDialog]::ClickButton($save, 1) }
-    $null = Wait-Until 'the Docker comparison Markdown is saved' { [IO.File]::Exists($comparisonFile) }
+    Save-Comparison 'Export comparison as Markdown' 'Export Docker usage comparison as Markdown' $comparisonFile 'docker-usage-comparison.md'
     $markdown = [IO.File]::ReadAllText($comparisonFile)
     $cpuDelta = "$([char]0x2212)206.25 pp"
     foreach ($expected in @(
@@ -183,6 +188,14 @@ try {
         $markdown.Contains($workerId)) {
         throw 'The export included containers outside the selected comparison view'
     }
+    Save-Comparison 'Save reopenable Docker usage comparison' 'Save reopenable Docker usage comparison' $archive 'docker-usage-comparison.json'
+    $portable = [IO.File]::ReadAllText($archive) | ConvertFrom-Json
+    if ($portable.kind -ne 'w11term-docker-usage-comparison' -or
+        $portable.before.name -cne 'docker-usage-offline.json' -or
+        $portable.after.name -cne 'docker-usage-after.json' -or
+        $portable.before.report.containers.Count -ne 4 -or $portable.after.report.containers.Count -ne 4) {
+        throw 'The archive must contain both complete snapshots with the original names'
+    }
     Click 'Return to diagnostics overview'
     $pair = "Docker usage snapshots${dot}docker-usage-offline.json $([char]0x2192) docker-usage-after.json"
     Click "Reopen comparison $pair"
@@ -194,6 +207,28 @@ try {
     $null = Wait-Until 'files from different SSH endpoints are rejected as a comparison' {
         Find-Element 'Docker usage snapshots must have the same SSH endpoint'
     }
+    [IO.File]::Move($report, "$report.moved")
+    [IO.File]::Move($after, "$after.moved")
+    Click 'Return to diagnostics overview'
+    Pick-Report $archive
+    $null = Wait-Until 'the comparison reopens with its saved selection after the sources move' {
+        $filter = Find-Element 'Filter saved Docker containers'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -eq 'cpu-heavy app bbbbb' -and
+            (Find-Element $renamedChange) -and !(Find-Element 'memory-heavy app') -and
+            (Find-Element 'docker-usage-offline.json') -and (Find-Element 'docker-usage-after.json')
+    }
+    $null = Wait-CheckBox 'Changes only' ([System.Windows.Automation.ToggleState]::On)
+    $filter = Find-Element 'Filter saved Docker containers'
+    $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
+    $null = Wait-Until 'the archive also retained rows excluded when it was saved' {
+        $labels = @(Get-NativeTextLabels)
+        $memoryIndex = [Array]::IndexOf($labels, 'memory-heavy app')
+        $memoryIndex -ge 0 -and [Array]::IndexOf($labels, $renamed) -gt $memoryIndex -and
+            !(Find-Element "ID $stableId")
+    }
+    Click 'Return to diagnostics overview'
+    Click 'Reopen docker-usage-archive.json'
+    $null = Wait-Until 'recent diagnostics can reopen the portable comparison' { Find-Element $renamedChange }
     if ((@((Control @('list')).sessions | ForEach-Object { $_.id }) -join ',') -ne $demoPanes) {
         throw 'An offline report opened an additional terminal pane'
     }

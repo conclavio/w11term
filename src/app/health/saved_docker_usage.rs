@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use w11term::{
     diagnostic_history::Kind,
     ssh::health::saved::{
-        docker_usage::{Report, Row, Selection, Sort, format_percent},
+        docker_usage::{Archive, ArchiveView, Report, Row, Selection, Sort, format_percent},
         history::format_sample_time,
     },
 };
@@ -23,6 +23,10 @@ struct Snapshot {
 impl Snapshot {
     fn open(path: PathBuf) -> anyhow::Result<Self> {
         let report = Report::open(&path)?;
+        Self::from_report(path, report)
+    }
+
+    fn from_report(path: PathBuf, report: Report) -> anyhow::Result<Self> {
         let sampled_at = report.sampled_at()?;
         Ok(Self {
             path,
@@ -39,6 +43,52 @@ impl Snapshot {
 pub struct Loaded {
     before: Snapshot,
     after: Option<Snapshot>,
+    archive: Option<(PathBuf, ArchiveView)>,
+}
+
+enum Input {
+    Files(PathBuf, Option<PathBuf>),
+    Archive(PathBuf),
+}
+
+impl Input {
+    fn is_comparison(&self) -> bool {
+        matches!(self, Self::Files(_, Some(_)) | Self::Archive(_))
+    }
+
+    fn open(self) -> anyhow::Result<Loaded> {
+        match self {
+            Self::Files(before, after) => {
+                let before = Snapshot::open(before)?;
+                let after = after.map(Snapshot::open).transpose()?;
+                if let Some(after) = &after {
+                    before.report.compare(&after.report)?;
+                }
+                Ok(Loaded {
+                    before,
+                    after,
+                    archive: None,
+                })
+            }
+            Self::Archive(path) => {
+                let archive = Archive::open(&path)?;
+                let before =
+                    Snapshot::from_report(archive.before.name.into(), archive.before.report)?;
+                let after = Snapshot::from_report(archive.after.name.into(), archive.after.report)?;
+                Ok(Loaded {
+                    before,
+                    after: Some(after),
+                    archive: Some((path, archive.view)),
+                })
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Export {
+    Markdown,
+    Archive,
 }
 
 pub enum Action {
@@ -46,7 +96,7 @@ pub enum Action {
     Filter(Arc<()>, String),
     Sort(Arc<()>, usize),
     ChangesOnly(Arc<()>, bool),
-    ExportMarkdown(Arc<()>),
+    Export(Arc<()>, Export),
 }
 
 pub(super) enum State {
@@ -300,7 +350,15 @@ impl TerminalApp {
         path: PathBuf,
         ctx: &ComponentContext<Self>,
     ) {
-        self.begin_saved_docker_usage(path, None, ctx);
+        self.begin_saved_docker_usage(Input::Files(path, None), ctx);
+    }
+
+    pub(in crate::app) fn open_archived_docker_usage(
+        &mut self,
+        path: PathBuf,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.begin_saved_docker_usage(Input::Archive(path), ctx);
     }
 
     pub(in crate::app) fn compare_saved_docker_usage(
@@ -311,16 +369,11 @@ impl TerminalApp {
         if self.health.snapshot_ticket().is_some() {
             return false;
         }
-        self.begin_saved_docker_usage(before, Some(after), ctx);
+        self.begin_saved_docker_usage(Input::Files(before, Some(after)), ctx);
         true
     }
 
-    fn begin_saved_docker_usage(
-        &mut self,
-        path: PathBuf,
-        after: Option<PathBuf>,
-        ctx: &ComponentContext<Self>,
-    ) {
+    fn begin_saved_docker_usage(&mut self, input: Input, ctx: &ComponentContext<Self>) {
         self.close_health();
         self.command_reference.close();
         self.set_diagnostics_drawer(None);
@@ -328,7 +381,7 @@ impl TerminalApp {
         self.health.open = true;
         self.health.saved = Some(saved::ViewState::DockerUsage(State::Loading(
             ticket.clone(),
-            after.is_some(),
+            input.is_comparison(),
         )));
         let rejected = message(Action::Loaded(
             ticket.clone(),
@@ -339,15 +392,10 @@ impl TerminalApp {
                 let result = if scope.is_cancelled() {
                     Ok(None)
                 } else {
-                    let open = || -> anyhow::Result<_> {
-                        let before = Snapshot::open(path)?;
-                        let after = after.map(Snapshot::open).transpose()?;
-                        if let Some(after) = &after {
-                            before.report.compare(&after.report)?;
-                        }
-                        Ok(Some(Arc::new(Loaded { before, after })))
-                    };
-                    open().map_err(|error| format!("{error:#}"))
+                    input
+                        .open()
+                        .map(|loaded| Some(Arc::new(loaded)))
+                        .map_err(|error| format!("{error:#}"))
                 };
                 message(Action::Loaded(ticket, result))
             },
@@ -377,33 +425,42 @@ impl TerminalApp {
                 }
                 self.health.saved = match result {
                     Ok(Some(loaded)) => {
-                        self.remember_diagnostic(
-                            Kind::DockerUsageSnapshot,
-                            [loaded.before.path.clone()],
-                            ctx,
-                        );
-                        if let Some(after) = &loaded.after {
+                        if let Some((path, _)) = &loaded.archive {
+                            self.remember_diagnostic(Kind::DockerUsageArchive, [path.clone()], ctx);
+                        } else {
                             self.remember_diagnostic(
                                 Kind::DockerUsageSnapshot,
-                                [after.path.clone()],
+                                [loaded.before.path.clone()],
                                 ctx,
                             );
-                            self.remember_diagnostic_comparison(
-                                Kind::DockerUsageSnapshot,
-                                [vec![loaded.before.path.clone()], vec![after.path.clone()]],
-                                ctx,
-                            );
+                            if let Some(after) = &loaded.after {
+                                self.remember_diagnostic(
+                                    Kind::DockerUsageSnapshot,
+                                    [after.path.clone()],
+                                    ctx,
+                                );
+                                self.remember_diagnostic_comparison(
+                                    Kind::DockerUsageSnapshot,
+                                    [vec![loaded.before.path.clone()], vec![after.path.clone()]],
+                                    ctx,
+                                );
+                            }
                         }
+                        let defaults = if loaded.after.is_some() {
+                            Sort::Cpu
+                        } else {
+                            loaded.before.report.sort
+                        };
+                        let (query, sort, changes_only) = loaded.archive.as_ref().map_or_else(
+                            || (String::new(), defaults, false),
+                            |(_, view)| (view.query.clone(), view.sort, view.changes_only),
+                        );
                         Some(saved::ViewState::DockerUsage(State::Ready {
                             visit: ticket,
-                            sort: if loaded.after.is_some() {
-                                Sort::Cpu
-                            } else {
-                                loaded.before.report.sort
-                            },
+                            sort,
                             loaded,
-                            query: String::new(),
-                            changes_only: false,
+                            query,
+                            changes_only,
                         }))
                     }
                     Err(error) => Some(saved::ViewState::DockerUsage(State::Failed(
@@ -449,7 +506,7 @@ impl TerminalApp {
                     *changes_only = enabled;
                 }
             }
-            Action::ExportMarkdown(visit) => {
+            Action::Export(visit, format) => {
                 let Some(saved::ViewState::DockerUsage(State::Ready {
                     visit: current,
                     loaded,
@@ -465,24 +522,39 @@ impl TerminalApp {
                 }
                 let (loaded, query, sort, changes_only) =
                     (loaded.clone(), query.clone(), *sort, *changes_only);
+                let subject = match format {
+                    Export::Markdown => text_export::Subject::DockerUsageComparisonMarkdown,
+                    Export::Archive => text_export::Subject::DockerUsageArchive,
+                };
                 self.begin_text_export(
-                    text_export::Subject::DockerUsageComparisonMarkdown,
+                    subject,
                     move |file| {
                         let Some(after) = &loaded.after else {
                             return Err(std::io::Error::other(
                                 "Choose two Docker usage snapshots to compare",
                             ));
                         };
-                        loaded.before.report.write_comparison_markdown(
-                            &after.report,
-                            [&loaded.before.path, &after.path],
-                            Selection {
-                                query: &query,
-                                sort,
-                                changes_only,
-                            },
-                            file,
-                        )
+                        let before = &loaded.before.report;
+                        let paths = [loaded.before.path.as_path(), after.path.as_path()];
+                        let selection = Selection {
+                            query: &query,
+                            sort,
+                            changes_only,
+                        };
+                        match format {
+                            Export::Markdown => before.write_comparison_markdown(
+                                &after.report,
+                                paths,
+                                selection,
+                                file,
+                            ),
+                            Export::Archive => before.write_comparison_archive(
+                                &after.report,
+                                paths,
+                                selection,
+                                file,
+                            ),
+                        }
                     },
                     ctx,
                 );

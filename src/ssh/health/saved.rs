@@ -304,6 +304,7 @@ pub fn artifact_kind(path: &Path) -> Option<Kind> {
     match marker.kind.as_deref() {
         Some(KIND) if size <= ARCHIVE_BYTES => Some(Kind::HealthSnapshot),
         Some(docker_usage::KIND) => Some(Kind::DockerUsageSnapshot),
+        Some(docker_usage::ARCHIVE_KIND) => Some(Kind::DockerUsageArchive),
         Some(super::group::report::KIND) if size <= super::group::report::MAX_BYTES => {
             Some(Kind::GroupHealthReport)
         }

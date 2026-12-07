@@ -1467,7 +1467,9 @@ Open a Docker usage JSON file with **Open saved diagnostic…** in **Diagnostics
 
 Use **Compare saved diagnostics…** to compare two Docker usage snapshots from the same recorded SSH endpoint. Containers match by full ID, including when their names changed. Sort by the size of the CPU, memory, or memory-limit change. The comparison shows each capture’s scope and separates containers present in only one snapshot. Changes require a reading for the metric in both snapshots.
 
-Select **Changes only** to keep renames, containers present in only one snapshot, and changes in CPU, memory, or reading availability. Choose **Export comparison as Markdown…** to save the rows in the displayed filter and sort order, with their full IDs, readings, and signed changes. The export includes both snapshot names, capture scopes, and Windows-local sample times with their offsets.
+Select **Changes only** to keep renames, containers present in only one snapshot, and changes in CPU, memory, or reading availability. Under **Export Docker usage comparison**, choose **Export comparison as Markdown…** to save the displayed rows, with their full IDs, readings, and signed changes. The export includes both snapshot names, capture scopes, and Windows-local sample times with their offsets.
+
+Choose **Save reopenable Docker usage comparison…** from the same menu to save both complete snapshots in one JSON file. Open it through **Open saved diagnostic…** or recent diagnostics after the source files move. It restores the Before and After order, sort, filter, and **Changes only** selection.
 
 Run `w11term-cli compare-docker-usage BEFORE AFTER` to produce the same Markdown from saved snapshots without opening a terminal window. Use `--filter`, `--sort`, or `--changes-only` to select the rows, and `--output-file PATH` to save the report. [Docker usage comparison options](CONTROL.md#compare-saved-docker-usage)
 

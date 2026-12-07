@@ -1,7 +1,9 @@
 use super::*;
 use w11term::ssh::health::saved::docker_usage::{Change, format_points};
 
-const EXPORT: &str = "Export comparison as Markdown…";
+const EXPORT_MENU: &str = "Export Docker usage comparison";
+const EXPORT_MARKDOWN: &str = "Export comparison as Markdown…";
+const SAVE_ARCHIVE: &str = "Save reopenable Docker usage comparison…";
 const CHANGES_ONLY: &str = "Changes only";
 
 pub(super) fn view(
@@ -51,7 +53,6 @@ pub(super) fn view(
     }
     fields.extend(controls(visit, selection.query, selection.sort, true, ctx));
     let toggle = visit.clone();
-    let export = visit.clone();
     fields.push(KeyedView::new(
         "comparison-actions",
         StackPanel::new()
@@ -65,12 +66,10 @@ pub(super) fn view(
                         message(Action::ChangesOnly(toggle.clone(), enabled))
                     }))
                     .content(CHANGES_ONLY),
-                Button::new()
-                    .automation_name(EXPORT)
-                    .on_click(
-                        ctx.callback(move |_| message(Action::ExportMarkdown(export.clone()))),
-                    )
-                    .content(EXPORT),
+                View::component::<ExportMenu>(ExportMenuInput {
+                    visit: visit.clone(),
+                    sender: ctx.sender(),
+                }),
             )),
     ));
     selection.apply(&mut changes);
@@ -84,6 +83,55 @@ pub(super) fn view(
     }
     fields.extend(changes.iter().map(change_row));
     StackPanel::new().spacing(8.0).keyed_children(fields)
+}
+
+#[derive(Clone)]
+struct ExportMenuInput {
+    visit: Arc<()>,
+    sender: LocalSender<Message>,
+}
+
+impl PartialEq for ExportMenuInput {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.visit, &other.visit)
+    }
+}
+
+struct ExportMenu;
+
+impl Component for ExportMenu {
+    type Input = ExportMenuInput;
+    type Message = ();
+
+    fn create(_: &Self::Input, _: &ComponentContext<Self>) -> Self {
+        Self
+    }
+
+    fn view(&self, input: &Self::Input, _: &mut ViewContext<Self>) -> View {
+        let visit = input.visit.clone();
+        crate::app::title_tools::button(EXPORT_MENU)
+            .width(32.0)
+            .height(32.0)
+            .content(
+                FontIcon::new()
+                    .glyph("\u{e72d}")
+                    .tooltip_with(crate::app::title_tools::below(EXPORT_MENU)),
+            )
+            .menu(Menu::new(
+                vec![
+                    MenuItem::item("markdown", EXPORT_MARKDOWN),
+                    MenuItem::item("archive", SAVE_ARCHIVE),
+                ],
+                input.sender.callback(move |label: String| {
+                    let format = match label.as_str() {
+                        EXPORT_MARKDOWN => Export::Markdown,
+                        SAVE_ARCHIVE => Export::Archive,
+                        _ => return Message::ControlIdle,
+                    };
+                    message(Action::Export(visit.clone(), format))
+                }),
+            ))
+    }
 }
 
 fn snapshot(label: &str, snapshot: &Snapshot) -> View {
