@@ -377,46 +377,33 @@ impl Snapshot {
                 JournalFilter::default(),
             ),
         };
-        let body = if let Some(range) = range {
-            Body::Range(match destination {
-                Destination::Host(scope, filter) => {
-                    target.journal_range_blocking(scope.journal(&filter), range, &mut cancel)?
+        let (body, dropped, shortened) = match destination {
+            Destination::Container(id) => {
+                let body = if let Some(range) = range {
+                    Body::Range(target.container_log_range_blocking(id, range, &mut cancel)?)
+                } else {
+                    Body::Text(target.container_logs_blocking(id, cancel)?)
+                };
+                (body, 0, false)
+            }
+            destination => {
+                let journal = match &destination {
+                    Destination::Host(scope, filter) => scope.journal(filter),
+                    Destination::Service(unit, filter) => Journal::Service(unit, filter),
+                    Destination::Invocation(unit, id, filter) => {
+                        Journal::Invocation(unit, id, filter)
+                    }
+                    Destination::Timer(unit, filter) => Journal::Timer(unit, filter),
+                    Destination::Container(_) => unreachable!(),
+                };
+                if let Some(range) = range {
+                    let body = target.journal_range_blocking(journal, range, &mut cancel)?;
+                    (Body::Range(body), 0, false)
+                } else {
+                    let recent = target.journal_snapshot_blocking(journal, cancel)?;
+                    (Body::Text(recent.text), recent.dropped, recent.shortened)
                 }
-                Destination::Service(unit, filter) => target.journal_range_blocking(
-                    Journal::Service(&unit, &filter),
-                    range,
-                    &mut cancel,
-                )?,
-                Destination::Invocation(unit, id, filter) => target.journal_range_blocking(
-                    Journal::Invocation(&unit, &id, &filter),
-                    range,
-                    &mut cancel,
-                )?,
-                Destination::Timer(unit, filter) => target.journal_range_blocking(
-                    Journal::Timer(&unit, &filter),
-                    range,
-                    &mut cancel,
-                )?,
-                Destination::Container(id) => {
-                    target.container_log_range_blocking(id, range, &mut cancel)?
-                }
-            })
-        } else {
-            Body::Text(match destination {
-                Destination::Host(scope, filter) => {
-                    target.journal_blocking(scope.journal(&filter), cancel)?
-                }
-                Destination::Service(unit, filter) => {
-                    target.journal_blocking(Journal::Service(&unit, &filter), cancel)?
-                }
-                Destination::Invocation(unit, id, filter) => {
-                    target.journal_blocking(Journal::Invocation(&unit, &id, &filter), cancel)?
-                }
-                Destination::Timer(unit, filter) => {
-                    target.journal_blocking(Journal::Timer(&unit, &filter), cancel)?
-                }
-                Destination::Container(id) => target.container_logs_blocking(id, cancel)?,
-            })
+            }
         };
         Ok(Self {
             header: Header {
@@ -433,8 +420,8 @@ impl Snapshot {
                 } else {
                     Clock::Windows
                 },
-                dropped: 0,
-                shortened: false,
+                dropped,
+                shortened,
                 body_offset: 0,
             },
             body,
@@ -466,6 +453,58 @@ mod tests {
     use super::*;
     use crate::ssh::health::log_snapshot::text::{leading_timestamp, without_timestamp};
     use serde_json::json;
+
+    #[test]
+    fn recent_journal_retention_metadata_round_trips_outside_the_saved_body() -> Result<()> {
+        let body = "2026-07-10T12:00:00Z first retained\n2026-07-10T12:00:01Z newest retained\n";
+        let mut snapshot = Snapshot {
+            header: Header {
+                endpoint: "dev@example:22".into(),
+                source: "Systemd journal for worker.service".into(),
+                container_id: None,
+                severity: JournalSeverity::Warning,
+                boot: None,
+                watch_round: None,
+                docker_sample: None,
+                scope: Scope::Recent,
+                clock: Clock::Original,
+                dropped: 42,
+                shortened: true,
+                body_offset: 0,
+            },
+            body: Body::Text(body.into()),
+        };
+        let mut output = Vec::new();
+        snapshot.write(&mut output)?;
+        let output = String::from_utf8(output)?;
+        assert!(output.contains("42 earlier journal lines omitted\n"));
+        assert!(output.contains("Unterminated final journal line omitted\n\n"));
+        let mut input = output.as_bytes();
+        let saved = Header::read(&mut input)?;
+        assert_eq!(saved.scope, Scope::Recent);
+        assert_eq!(saved.dropped, 42);
+        assert!(saved.shortened);
+        assert_eq!(
+            saved.shortened_label(),
+            "Unterminated final journal line omitted"
+        );
+        assert_eq!(input, body.as_bytes());
+        assert_eq!(&output.as_bytes()[saved.body_offset as usize..], input);
+
+        let legacy = output
+            .replace(
+                "earlier journal lines omitted",
+                "earlier live lines dropped",
+            )
+            .replace(
+                "Unterminated final journal line omitted",
+                "Some live lines were shortened",
+            );
+        let legacy_header = Header::read(&mut legacy.as_bytes())?;
+        assert_eq!(legacy_header.dropped, 42);
+        assert!(legacy_header.shortened);
+        Ok(())
+    }
 
     #[test]
     fn container_event_snapshot_preserves_identity_time_and_event_details() -> Result<()> {

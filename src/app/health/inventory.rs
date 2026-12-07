@@ -458,25 +458,25 @@ impl LogSource {
             }?;
             Ok((log::Snapshot::from_file(file, &mut cancel)?, Vec::new()))
         } else {
-            let text = match self {
-                Self::Host(scope, filter) => {
-                    target.journal_blocking(scope.journal(&filter), cancel)
-                }
-                Self::Timer(unit, filter) => {
-                    target.journal_blocking(Journal::Timer(&unit, &filter), cancel)
-                }
-                Self::Invocation(unit, id, filter) => {
-                    target.journal_blocking(Journal::Invocation(&unit, &id, &filter), cancel)
-                }
-                Self::Target(InventoryTarget::Service(unit), filter) => {
-                    target.journal_blocking(Journal::Service(&unit, &filter), cancel)
-                }
-                Self::Target(InventoryTarget::Container(id), _) => {
-                    target.container_logs_blocking(id, cancel)
-                }
+            let snapshot = match self {
+                Self::Host(scope, filter) => target
+                    .journal_snapshot_blocking(scope.journal(&filter), cancel)
+                    .map(log::Snapshot::from_journal),
+                Self::Timer(unit, filter) => target
+                    .journal_snapshot_blocking(Journal::Timer(&unit, &filter), cancel)
+                    .map(log::Snapshot::from_journal),
+                Self::Invocation(unit, id, filter) => target
+                    .journal_snapshot_blocking(Journal::Invocation(&unit, &id, &filter), cancel)
+                    .map(log::Snapshot::from_journal),
+                Self::Target(InventoryTarget::Service(unit), filter) => target
+                    .journal_snapshot_blocking(Journal::Service(&unit, &filter), cancel)
+                    .map(log::Snapshot::from_journal),
+                Self::Target(InventoryTarget::Container(id), _) => target
+                    .container_logs_blocking(id, cancel)
+                    .map(|text| log::Snapshot::new(&text)),
                 Self::Compose(_) => unreachable!("Compose sources have their own bounded reader"),
             }?;
-            Ok((log::Snapshot::new(&text), Vec::new()))
+            Ok((snapshot, Vec::new()))
         }
     }
 }

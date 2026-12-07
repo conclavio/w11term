@@ -138,13 +138,18 @@ async fn save_ssh_health_log(
         crate::transcript::save_with(&output_file, false, |file| {
             snapshot.write(std::io::BufWriter::new(file))
         })?;
-        Ok(json!({
+        let mut receipt = json!({
             "pane": pane,
             "connection_generation": generation,
             "endpoint": snapshot.header.endpoint,
             "source": snapshot.header.source,
             "snapshot_path": output_file,
-        }))
+        });
+        if snapshot.header.dropped != 0 || snapshot.header.shortened {
+            receipt["dropped_lines"] = json!(snapshot.header.dropped);
+            receipt["some_lines_shortened"] = json!(snapshot.header.shortened);
+        }
+        Ok(receipt)
     })
     .await
     .context("Collecting the SSH log snapshot")?

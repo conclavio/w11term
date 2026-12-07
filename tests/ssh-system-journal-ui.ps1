@@ -16,6 +16,9 @@ $warningOutput = Join-Path $fixture 'live-log-warning-output'
 $errorOutput = Join-Path $fixture 'live-log-error-output'
 $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
 $dot = ' ' + [char]0xb7 + ' '
+$recentOutput = Join-Path $fixture 'system-journal-output'
+$oversized = '2026-07-01T00:04:59+0000 kernel: oversized old entry ' + ('x' * (256 * 1024))
+[IO.File]::WriteAllText($recentOutput, $oversized + "`n" + [IO.File]::ReadAllText($recentOutput))
 
 function Click-Journal([string]$Name) {
     $scroll = @{ scroll = $null }
@@ -72,18 +75,21 @@ try {
         (Read-LiveLogTrace $services) -like 'services *'
     }
     Click-Journal 'System journal'
-    Wait-Journal 'kernel: recent system event'
+    Wait-Journal 'kernel: recent system event' 'oversized old entry'
     Wait-Journal 'sshd[22]: recent system login'
+    $null = Wait-Until 'the recent journal identifies its omitted prefix' {
+        Find-Element '1 earlier log line omitted from this snapshot'
+    }
     Set-Field 'Find in system journal' 'recent system login'
     Click-Journal 'Find'
     $null = Wait-Until 'whole-journal search includes the SSH daemon entry' {
-        Find-Element "Match 1 of 1${dot}line 2"
+        Find-Element "Match 1 of 1${dot}line 3"
     }
     Click-Journal 'Show matches'
     $null = Wait-Until 'the live journal lists only the matching entry' {
-        (Find-Element 'Open matching line 2' $button) -and !(Find-Element 'Open matching line 1' $button)
+        (Find-Element 'Open matching line 3' $button) -and !(Find-Element 'Open matching line 2' $button)
     }
-    Click-Journal 'Open matching line 2'
+    Click-Journal 'Open matching line 3'
     Wait-Journal 'kernel: recent system event'
     Wait-Journal 'sshd[22]: recent system login'
     $invariant = [Globalization.CultureInfo]::InvariantCulture
@@ -91,7 +97,7 @@ try {
     Set-Field 'Log timestamp' $firstTime
     Click-Journal 'Go to time'
     $null = Wait-Until 'the in-memory journal opens the entry at the Windows-local time' {
-        (Find-Element 'Showing line 1') -and (Read-DisplayedHealthLog $window) -like '*1  *kernel: recent system event*'
+        (Find-Element 'Showing line 2') -and (Read-DisplayedHealthLog $window) -like '*2  *kernel: recent system event*'
     }
     $null = Wait-Until 'the highlighted entry can be copied from the live journal' {
         $copy = Find-Element 'Copy log entry' $button
@@ -101,7 +107,7 @@ try {
     [IO.File]::WriteAllText($mode, 'denied')
     Select-NativeComboItem 'Journal severity' 'Warnings and above' -Close
     $null = Wait-Until 'permission denial retains the previous journal' {
-        (Find-Element "Match 1 of 1${dot}line 2") -and
+        (Find-Element "Match 1 of 1${dot}line 3") -and
             (Find-Element "Displayed result${dot}All severities") -and
             (Get-NativeTextLabels | Where-Object { $_ -like '*Failed to open system journals: Permission denied*' })
     }

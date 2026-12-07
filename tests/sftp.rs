@@ -421,6 +421,9 @@ impl server::Handler for Peer {
         s: &mut server::Session,
     ) -> anyhow::Result<()> {
         trace_session_channel(&self.root, "exec", c)?;
+        if recent_journal::respond(&self.root, command, c, s)? {
+            return Ok(());
+        }
         if command.starts_with(b"LC_ALL=C docker container logs --timestamps ")
             && let Ok(id) = fs::read_to_string(self.root.join("docker-log-streams-id"))
         {
@@ -5203,6 +5206,8 @@ mod native_gui;
 mod process_recordings;
 #[path = "sftp/properties.rs"]
 mod properties;
+#[path = "sftp/recent_journal.rs"]
+mod recent_journal;
 #[path = "sftp/remote_copy.rs"]
 mod remote_copy;
 #[path = "sftp/remove.rs"]

@@ -3,7 +3,7 @@ use crate::app::log_text::{self, Query, TimestampFormat};
 use chrono::{DateTime, Utc};
 use std::{borrow::Cow, cell::OnceCell, num::NonZeroUsize, path::Path};
 use w11term::sftp::TransferCancel;
-use w11term::ssh::health::LogFollowState;
+use w11term::ssh::health::{JournalSnapshot, LogFollowState};
 
 mod bookmark_report;
 mod bookmarks;
@@ -52,6 +52,14 @@ impl Snapshot {
         Self {
             shortened,
             ..Self::new(output)
+        }
+    }
+
+    pub(super) fn from_journal(snapshot: JournalSnapshot) -> Self {
+        Self {
+            first: snapshot.dropped,
+            shortened: snapshot.shortened,
+            ..Self::new(&snapshot.text)
         }
     }
 
@@ -891,16 +899,25 @@ impl Document {
             body.push(KeyedView::new("log-follow-status", caption(status)));
         }
         if self.snapshot.first != 0 {
-            body.push(KeyedView::new(
-                "log-retention",
-                caption("Older lines dropped from the live buffer"),
-            ));
+            let retained = if self.snapshot.from_follow {
+                "Older lines dropped from the live buffer".into()
+            } else if self.snapshot.first == 1 {
+                "1 earlier log line omitted from this snapshot".into()
+            } else {
+                format!(
+                    "{} earlier log lines omitted from this snapshot",
+                    self.snapshot.first
+                )
+            };
+            body.push(KeyedView::new("log-retention", caption(&retained)));
         }
         if self.snapshot.shortened {
-            body.push(KeyedView::new(
-                "log-shortened",
-                caption("Long live log lines are shortened"),
-            ));
+            let shortened = if self.snapshot.from_follow {
+                "Long live log lines are shortened"
+            } else {
+                "Some log lines were omitted or shortened"
+            };
+            body.push(KeyedView::new("log-shortened", caption(shortened)));
         }
         if !self.can_search() {
             body.push(KeyedView::new("log-empty", caption(empty)));
@@ -1204,6 +1221,23 @@ fn find(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_journal_uses_the_original_line_numbers_after_omitting_a_prefix() {
+        let snapshot = Snapshot::from_journal(JournalSnapshot {
+            text: "retained first\nretained second\n".into(),
+            dropped: 17,
+            shortened: true,
+        });
+        assert_eq!(snapshot.len(), 2);
+        assert!(snapshot.shortened);
+        assert!(!snapshot.from_follow);
+        assert_eq!(
+            log_text::line_index("18", snapshot.first, snapshot.len()).unwrap(),
+            0
+        );
+        assert!(log_text::line_index("17", snapshot.first, snapshot.len()).is_err());
+    }
 
     #[test]
     fn matches_lines_across_the_capture_and_respects_search_options() {

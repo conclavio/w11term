@@ -351,7 +351,7 @@ fn write_capture(
         writeln!(output, "- {} lines over 64 KiB skipped", capture.skipped)?;
     }
     if header.shortened {
-        writeln!(output, "- Some live lines were shortened")?;
+        writeln!(output, "- {}", header.shortened_label())?;
     }
     Ok(())
 }
