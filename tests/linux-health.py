@@ -715,6 +715,76 @@ cgroup_mount_id() {
         self.assertLessEqual(int(entry[8]), int(own[9]))
         self.assertIn(b"process-end\tcomplete", lines)
 
+    def test_process_identity_uses_inherited_tools_and_reports_missing_cat(self):
+        real_cat = shutil.which("cat")
+        if real_cat is None:
+            self.skipTest("The Linux runner needs cat to read the process fixture")
+        identity = (SSH / "health-process-identity.sh").read_bytes()
+        comm = Path("/proc/self/comm")
+        original_comm = comm.read_bytes().removesuffix(b"\n")
+        pid = str(os.getpid())
+        with tempfile.TemporaryDirectory(prefix="w11term-process-path-") as directory:
+            root = Path(directory)
+            conventional = root / "conventional"
+            alternate = root / "alternate"
+            conventional.mkdir()
+            alternate.mkdir()
+            cat = alternate / "cat"
+            cat.write_text(
+                '#!/bin/sh\nprintf "%s\\n" "$1" > "$W11TERM_TEST_CAT_TRACE"\n'
+                'exec "$W11TERM_TEST_REAL_CAT" "$@"\n',
+                encoding="ascii",
+            )
+            cat.chmod(0o700)
+            trace = root / "cat.trace"
+            probe = identity.replace(
+                b"/usr/sbin:/usr/bin:/sbin:/bin", os.fsencode(conventional)
+            ) + b'\ncheck_process\nprintf "%s\\n" "$process_start"\n'
+            env = os.environ | {
+                "PATH": str(alternate),
+                "W11TERM_TEST_CAT_TRACE": str(trace),
+                "W11TERM_TEST_REAL_CAT": os.path.abspath(real_cat),
+            }
+
+            def check(started, probe=probe, env=env):
+                return subprocess.run(
+                    ["/bin/sh", "-s", "--", pid, str(started)],
+                    input=probe, env=env, cwd=root, capture_output=True, timeout=5,
+                )
+
+            try:
+                # An embedded newline and closing parenthesis must survive the stat read.
+                comm.write_bytes(b"wk) x\nworker")
+                ticks = int(Path("/proc/self/stat").read_bytes().rsplit(b") ", 1)[1].split()[19])
+                current = check(ticks)
+                reused = check(ticks + 1)
+            finally:
+                comm.write_bytes(original_comm)
+            self.assertEqual(current.returncode, 0, current.stderr)
+            self.assertEqual(current.stdout.strip(), str(ticks).encode())
+            self.assertEqual(trace.read_text(encoding="ascii").strip(), f"/proc/{pid}/stat")
+            self.assertEqual(reused.returncode, 82)
+            self.assertIn(b"different process", reused.stderr)
+
+            ordinary_cat = conventional / "cat"
+            ordinary_cat.symlink_to(os.path.abspath(real_cat))
+            trace.unlink()
+            self.assertEqual(check(ticks).returncode, 0)
+            self.assertFalse(trace.exists())
+            ordinary_cat.unlink()
+
+            missing_process = probe.replace(b"process=/proc/$pid", b"process=./missing/$pid")
+            gone = check(ticks, probe=missing_process)
+            self.assertEqual(gone.returncode, 81)
+            self.assertIn(b"no longer visible", gone.stderr)
+
+            # An explicitly empty inherited path must not add a current-directory entry.
+            cat.rename(root / "cat")
+            missing_tool = check(ticks, env=env | {"PATH": ""})
+            self.assertEqual(missing_tool.returncode, 1)
+            self.assertIn(b"needs cat", missing_tool.stderr)
+            self.assertNotIn(b"no longer visible", missing_tool.stderr)
+
     def test_handle_probe_reads_the_kernel_boot_id_and_accepts_an_unavailable_id(self):
         ssh = ROOT / "src/ssh"
         probe = (ssh / "health-process-identity.sh").read_bytes() + (ssh / "health-process-handles.sh").read_bytes()

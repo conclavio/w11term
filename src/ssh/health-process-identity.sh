@@ -1,5 +1,5 @@
 set -efu
-export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}
 pid=$1
 started=$2
 process=/proc/$pid
@@ -8,6 +8,7 @@ fail() { printf '%s\n' "$1" >&2; exit 1; }
 identity_lost() { printf '%s\n' "$2" >&2; exit "$1"; }
 
 read_process_stat() {
+    command -v cat >/dev/null 2>&1 || fail 'The host needs cat to read the selected process identity.'
     if ! entry=$(cat "$process/stat" 2>/dev/null); then
         if [ -x /proc ] && [ -r /proc/self/stat ] && [ ! -e "$process/stat" ] &&
             { [ ! -d "$process" ] || [ -x "$process" ]; }; then
