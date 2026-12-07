@@ -360,7 +360,6 @@ impl TerminalApp {
         let excerpt = |text: &str| {
             TextBlock::new()
                 .text(text)
-                .font_family("Consolas")
                 .text_wrapping(TextWrapping::Wrap)
         };
         let tail = if preview.omitted_bytes == 0 {
