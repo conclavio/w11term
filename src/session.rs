@@ -20,7 +20,7 @@ mod group_prompt;
 mod launch;
 #[cfg(test)]
 mod recording_tests;
-pub use clipboard::{ClipboardPaste, ClipboardReply, PendingPaste, history_text_allowed};
+pub use clipboard::{ClipboardPaste, ClipboardReply, PendingPaste};
 pub use folder_comparison::{FolderComparisonSide, compare_remote_folder_sides};
 #[cfg(test)]
 mod pane_search_tests;

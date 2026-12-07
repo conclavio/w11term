@@ -336,7 +336,7 @@ impl Panel {
                 } else {
                     content
                 };
-                KeyedView::new(row.category.as_str(), view)
+                KeyedView::new(DockerRow::DiskUsageCategory.key(&row.category), view)
             }));
         }
         fields
