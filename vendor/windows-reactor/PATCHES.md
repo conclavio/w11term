@@ -36,3 +36,6 @@ form submission can consume the latest value before WinUI raises TextChanged.
 RichTextBlock supports a font family and per-run foreground colors. The
 native projection uses the FontFamily factory and text element setters from
 the Windows App SDK 2.4.0 WinMD.
+
+RichTextBlock renders a hyperlink as plain text if the native URI or
+navigation property cannot be set. The rest of the paragraph still renders.

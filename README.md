@@ -531,9 +531,11 @@ Use **More folder actions → Default upload folder** to choose a separate start
 
 Select a regular file and choose **Preview text…** to read it over the pane’s existing SSH connection. You can select and copy text from the preview. It accepts UTF-8 files up to 256 KiB, including empty files. **Close preview** returns to the listing.
 
-Markdown files add **Source** and **Preview**. Both use the same captured file, and **Edit** opens the source text. Preview formats headings, lists, tables, and fenced code. HTTP and HTTPS links are clickable. Image alt text and embedded HTML are displayed as text.
+Markdown files add **Source** and **Preview**. Both use the same captured file, and **Edit** opens the source text. Preview formats headings, lists, tables, and fenced code. Click the displayed HTTP or HTTPS address to follow a link. Image alt text and embedded HTML are displayed as text.
 
 From **Edit**, choose **Open in VS Code** to open a local working copy of an existing remote text file. Save in VS Code, then choose **Review saved changes** to compare the proposed upload with the captured remote text. **Upload reviewed changes** sends that reviewed snapshot after checking for remote edits. **Use in editor** brings the reviewed draft into the built-in editor. The handoff uses the standard Windows VS Code installation locations or a Code.exe on PATH and is available when w11term runs without administrator rights.
+
+Remote `.code-workspace` files open as local text copies. Uploads use the original SSH filename. For an older working copy with the original extension, choose **Edit copy → Save as text copy** before opening it in VS Code.
 
 To resume after closing w11term, reopen the same remote file in **Edit** and choose **Recover VS Code copy…**. Pick from the registered copies for that file, ordered by modification time in the Windows time zone. Selecting a copy shows its local path. Choose **Review copy** when the authenticated SSH destination, remote path, and original remote bytes match.
 

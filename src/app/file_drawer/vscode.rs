@@ -22,6 +22,7 @@ const WORK_DIRECTORY: &str = "work";
 const COPY_SCAN_LIMIT: usize = 1024;
 const COPY_DISPLAY_LIMIT: usize = 64;
 const MAX_VERSION_NAME_CHARS: usize = 80;
+const CODE_WORKSPACE_SUFFIX: &str = ".code-workspace";
 
 pub struct Review {
     pub(super) draft: TextDraft,
@@ -179,6 +180,7 @@ pub enum Update {
 
 pub(super) struct Recovery {
     directory: PathBuf,
+    names: WorkingNames,
     record: RecoveryRecord,
     original: String,
     index: Option<recent::Registration>,
@@ -293,6 +295,7 @@ impl Recovery {
         original: &str,
     ) -> Result<Self> {
         let target_sha256 = target_digest(peer, remote_path)?;
+        let names = WorkingNames::new(name);
         Ok(Self {
             directory: data.join("editor-work").join(&target_sha256),
             original: original.into(),
@@ -301,10 +304,11 @@ impl Recovery {
                 version: RECOVERY_VERSION,
                 target_sha256,
                 original_sha256: sha256(original.as_bytes()),
-                filename: working_name(name),
+                filename: names.current.clone(),
                 rollback: false,
                 name: None,
             },
+            names,
         })
     }
 
@@ -376,7 +380,8 @@ impl Recovery {
     pub(super) fn review(self, copy: PathBuf) -> Result<Update> {
         Ok(match self.read(&copy)? {
             MergeCandidate::Ready(review) => Update::Reviewed {
-                can_reopen: deployment::confirmed_draft(&copy)?.is_none(),
+                can_reopen: !is_workspace_copy(&copy)
+                    && deployment::confirmed_draft(&copy)?.is_none(),
                 copy,
                 review: Arc::new(review),
             },
@@ -391,7 +396,7 @@ impl Recovery {
         catalog(
             &self.directory,
             &self.record.target_sha256,
-            &self.record.filename,
+            &self.names,
             Some(&self.record.original_sha256),
             false,
         )
@@ -409,13 +414,14 @@ impl Recovery {
             .zip(fs::canonicalize(&self.directory).ok())
             .is_some_and(|(parent, directory)| parent == directory);
         ensure!(
-            registered
-                && path
-                    .file_name()
-                    .is_some_and(|name| name == self.record.filename.as_str()),
+            registered,
             "Choose a VS Code working copy created for this SSH file"
         );
         let record = self.registered_record(draft)?;
+        ensure!(
+            path.file_name() == Some(std::ffi::OsStr::new(&record.filename)),
+            "Choose a VS Code working copy created for this SSH file"
+        );
         ensure!(
             !archived_copy(draft)?,
             "Return this version to active copies from Archived versions before recovering it"
@@ -441,7 +447,7 @@ impl Recovery {
     }
 
     fn registered_record(&self, draft: &Path) -> Result<RecoveryRecord> {
-        registered_record(draft, &self.record.target_sha256, &self.record.filename)
+        registered_record(draft, &self.record.target_sha256, &self.names)
     }
 }
 
@@ -497,7 +503,7 @@ fn read_original(draft: &Path, record: &RecoveryRecord) -> Result<String> {
 fn catalog(
     directory: &Path,
     target: &str,
-    filename: &str,
+    names: &WorkingNames,
     current_hash: Option<&str>,
     archived: bool,
 ) -> Result<Catalog> {
@@ -518,7 +524,7 @@ fn catalog(
         }
         let Ok(entry) = entry else { continue };
         let draft = entry.path();
-        let Ok(record) = registered_record(&draft, target, filename) else {
+        let Ok(record) = registered_record(&draft, target, names) else {
             continue;
         };
         if archived_copy(&draft).ok() != Some(archived) {
@@ -564,7 +570,7 @@ fn archived_copy(draft: &Path) -> Result<bool> {
     }
 }
 
-fn registered_record(draft: &Path, target: &str, filename: &str) -> Result<RecoveryRecord> {
+fn registered_record(draft: &Path, target: &str, names: &WorkingNames) -> Result<RecoveryRecord> {
     ensure!(
         regular_directory(draft) && regular_directory(&draft.join(WORK_DIRECTORY)),
         "Choose a VS Code working copy created for this SSH file"
@@ -577,7 +583,7 @@ fn registered_record(draft: &Path, target: &str, filename: &str) -> Result<Recov
     ensure!(
         record.version == RECOVERY_VERSION
             && record.target_sha256 == target
-            && record.filename == filename,
+            && names.contains(&record.filename),
         "Choose a VS Code working copy created for this SSH file"
     );
     record.name = record
@@ -636,7 +642,49 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn working_name(name: &str) -> String {
+struct WorkingNames {
+    current: String,
+    legacy: Option<String>,
+}
+
+impl WorkingNames {
+    fn new(name: &str) -> Self {
+        let old_name = local_filename(name);
+        if let Some(stem) = workspace_stem(&old_name) {
+            let stem = if stem.is_empty() { "remote-file" } else { stem };
+            Self {
+                current: format!("{stem}.txt"),
+                legacy: Some(old_name),
+            }
+        } else {
+            Self {
+                current: old_name,
+                legacy: None,
+            }
+        }
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        self.current == name || self.legacy.as_deref() == Some(name)
+    }
+}
+
+fn workspace_stem(name: &str) -> Option<&str> {
+    let (stem, suffix) =
+        name.split_at_checked(name.len().checked_sub(CODE_WORKSPACE_SUFFIX.len())?)?;
+    suffix
+        .eq_ignore_ascii_case(CODE_WORKSPACE_SUFFIX)
+        .then_some(stem)
+}
+
+fn is_workspace_copy(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .and_then(workspace_stem)
+        .is_some()
+}
+
+fn local_filename(name: &str) -> String {
     if validate_download_name(name).is_ok() {
         return name.into();
     }
@@ -665,6 +713,10 @@ pub(super) fn reopen(path: PathBuf) -> Result<PathBuf> {
 }
 
 fn launch(path: &Path) -> Result<()> {
+    ensure!(
+        !is_workspace_copy(path),
+        "Use Edit copy to save this older working copy as text before opening it in VS Code"
+    );
     #[cfg(feature = "ui-smoke")]
     if let Some(trace) = std::env::var_os("W11TERM_TEST_CODE_TRACE") {
         std::fs::write(trace, path.to_str().context("Invalid working-copy path")?)?;
@@ -735,10 +787,93 @@ mod tests {
         let review = Review::read(&path, TextDraft::new(original), original)?;
         assert!(review.changed);
         assert_eq!(review.draft.contents(), "\u{feff}keep\r\nnew\nlast\r\n");
-        assert_eq!(working_name("bad:name.rs"), "remote-file.rs");
-        assert_eq!(working_name("quoted name [雪].md"), "quoted name [雪].md");
+        assert_eq!(WorkingNames::new("bad:name.rs").current, "remote-file.rs");
+        assert_eq!(
+            WorkingNames::new("quoted name [雪].md").current,
+            "quoted name [雪].md"
+        );
         std::fs::write(&path, b"not\0text")?;
         assert!(Review::read(&path, TextDraft::new(original), original).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn remote_workspace_documents_use_text_working_names() {
+        for (remote, working) in [
+            ("project.code-workspace", "project.txt"),
+            ("雪.CoDe-WoRkSpAcE", "雪.txt"),
+            (".code-workspace", "remote-file.txt"),
+        ] {
+            let names = WorkingNames::new(remote);
+            assert_eq!(names.current, working);
+            assert!(names.contains(remote));
+            assert!(is_workspace_copy(Path::new(remote)));
+            assert!(!is_workspace_copy(Path::new(working)));
+        }
+        let already_text = WorkingNames::new("project.code-workspace.txt");
+        assert_eq!(already_text.current, "project.code-workspace.txt");
+        assert!(!already_text.contains("project.code-workspace"));
+    }
+
+    #[test]
+    fn older_workspace_copies_still_recover_as_text() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let peer = peer("server", "alice", 22, "SHA256:key")?;
+        let remote = "/project/settings.code-workspace";
+        let name = "settings.code-workspace";
+        let original = "{\"label\":\"original\"}\n";
+        let edited = "{\"label\":\"recovered\"}\n";
+        let recovery = Recovery::new(data.path(), &peer, remote, name, original)?;
+        let legacy_record = RecoveryRecord {
+            version: RECOVERY_VERSION,
+            target_sha256: recovery.record.target_sha256.clone(),
+            original_sha256: recovery.record.original_sha256.clone(),
+            filename: name.into(),
+            rollback: false,
+            name: None,
+        };
+        let (legacy, old_copy) =
+            create_working_copy(&recovery.directory, &legacy_record, Some(original), edited)?;
+        recovery
+            .index
+            .as_ref()
+            .unwrap()
+            .publish(&legacy_record.target_sha256, legacy.path())?;
+        let new_copy = recovery.save_local_copy(edited)?;
+        assert_eq!(new_copy.file_name().unwrap(), "settings.txt");
+        assert_eq!(fs::read_to_string(&new_copy)?, edited);
+        assert_eq!(recovery.catalog()?.copies.len(), 2);
+
+        let files = recent::list(data.path(), &peer)?;
+        assert_eq!(files.paths[0].path, remote);
+        let target = &files.paths[0].target;
+        assert_eq!(target.review(&old_copy)?.text, edited);
+        assert_eq!(target.review(&new_copy)?.text, edited);
+        let wrong_copy = old_copy.with_file_name("settings.txt");
+        fs::write(&wrong_copy, edited)?;
+        assert!(target.review(&wrong_copy).is_err());
+
+        let error = target.reopen(old_copy.clone()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("save this older working copy as text")
+        );
+        let Update::Reviewed {
+            can_reopen, review, ..
+        } = recovery.review(old_copy.clone())?
+        else {
+            panic!("expected a review of the original-version working copy");
+        };
+        assert!(!can_reopen);
+        assert_eq!(review.draft.contents(), edited);
+        assert_eq!(fs::read_to_string(&old_copy)?, edited);
+
+        let source = target.edit_source(&old_copy)?;
+        assert!(source.requires_text_copy);
+        let (entry, _, _) = target.save_edit(&source, source.text.clone())?;
+        assert_eq!(entry.path.file_name().unwrap(), "settings.txt");
+        assert_eq!(fs::read_to_string(&entry.path)?, edited);
         Ok(())
     }
 

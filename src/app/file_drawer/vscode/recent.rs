@@ -79,7 +79,7 @@ impl SavedFile {
 pub(in crate::app::file_drawer) struct LocalTarget {
     directory: PathBuf,
     pub digest: String,
-    filename: String,
+    names: WorkingNames,
     index: Option<(PathBuf, String)>,
 }
 
@@ -98,6 +98,7 @@ pub struct LocalComparison {
 
 pub(crate) struct EditSource {
     pub text: String,
+    pub requires_text_copy: bool,
     original: Arc<CapturedOriginal>,
 }
 
@@ -241,13 +242,13 @@ impl LocalTarget {
         Self {
             directory: data.join("editor-work").join(&digest),
             digest,
-            filename: working_name(name),
+            names: WorkingNames::new(name),
             index: None,
         }
     }
 
     pub(in crate::app::file_drawer) fn catalog(&self) -> Result<Catalog> {
-        catalog(&self.directory, &self.digest, &self.filename, None, false)
+        catalog(&self.directory, &self.digest, &self.names, None, false)
     }
 
     pub(in crate::app::file_drawer) fn catalog_with(
@@ -257,13 +258,7 @@ impl LocalTarget {
     ) -> Result<Catalog> {
         let (draft, record) = self.validate(&path)?;
         let entry = snapshot_entry(&path, draft, &record, archived)?;
-        let mut catalog = catalog(
-            &self.directory,
-            &self.digest,
-            &self.filename,
-            None,
-            archived,
-        )?;
+        let mut catalog = catalog(&self.directory, &self.digest, &self.names, None, archived)?;
         if let Some(existing) = catalog
             .copies
             .iter_mut()
@@ -346,6 +341,7 @@ impl LocalTarget {
         let text = deployment::saved_text(draft, path)?;
         Ok(EditSource {
             text,
+            requires_text_copy: is_workspace_copy(path),
             original: CapturedOriginal::load(draft, &record),
         })
     }
@@ -356,7 +352,7 @@ impl LocalTarget {
         text: String,
     ) -> Result<(CopyEntry, Catalog, LocalReview)> {
         ensure!(
-            text != source.text,
+            source.requires_text_copy || text != source.text,
             "Make a change before saving a new copy"
         );
         let (entry, catalog) = self.save_version(&source.original, &text, None)?;
@@ -438,7 +434,7 @@ impl LocalTarget {
             version: RECOVERY_VERSION,
             target_sha256: self.digest.clone(),
             original_sha256: original.sha256.clone(),
-            filename: self.filename.clone(),
+            filename: self.names.current.clone(),
             rollback: original.rollback,
             name,
         };
@@ -553,7 +549,7 @@ impl LocalTarget {
         self.validate(source)?;
         let Some(selection) = file_picker::pick(
             owner,
-            file_picker::Purpose::SaveEditorCopy(self.filename.clone()),
+            file_picker::Purpose::SaveEditorCopy(self.names.current.clone()),
         )?
         else {
             return Ok(None);
@@ -577,16 +573,15 @@ impl LocalTarget {
             .filter(|draft| draft.parent() == Some(&self.directory))
             .context("Choose a registered copy for this SSH file")?;
         ensure!(
-            regular_directory(&self.directory)
-                && path
-                    .file_name()
-                    .is_some_and(|name| name == self.filename.as_str()),
+            regular_directory(&self.directory),
             "Choose a registered copy for this SSH file"
         );
-        Ok((
-            draft,
-            registered_record(draft, &self.digest, &self.filename)?,
-        ))
+        let record = registered_record(draft, &self.digest, &self.names)?;
+        ensure!(
+            path.file_name() == Some(std::ffi::OsStr::new(&record.filename)),
+            "Choose a registered copy for this SSH file"
+        );
+        Ok((draft, record))
     }
 }
 
@@ -770,7 +765,7 @@ fn indexed_file(
         "Missing working-copy directory"
     );
     let draft = target.directory.join(&record.draft);
-    let record_for_copy = registered_record(&draft, &target.digest, &target.filename)?;
+    let record_for_copy = registered_record(&draft, &target.digest, &target.names)?;
     let archived = archived_copy(&draft)?;
     let local_path = draft.join(WORK_DIRECTORY).join(&record_for_copy.filename);
     let entry = CopyEntry::for_registered(

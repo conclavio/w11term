@@ -5,6 +5,7 @@ use url::Url;
 const MAX_EVENTS: usize = 6_000;
 const MAX_DEPTH: usize = 32;
 const MAX_COLUMNS: usize = 24;
+const MAX_WEB_LINK_BYTES: usize = 2_048;
 
 #[derive(Clone)]
 pub enum Action {
@@ -309,8 +310,23 @@ fn append_inlines(nodes: &[Node], bold: bool, italic: bool, out: &mut Vec<RichTe
             Node::Group(Tag::Link { dest_url, .. }, nodes) => {
                 if let Some(uri) = web_link(dest_url) {
                     let label = plain(nodes);
-                    let text = if label.is_empty() { uri.clone() } else { label };
-                    out.push(RichTextInline::Hyperlink(RichTextHyperlink { text, uri }));
+                    let show_label =
+                        !label.trim().is_empty() && label != dest_url.as_ref() && label != uri;
+                    if show_label {
+                        append_inlines(nodes, bold, italic, out);
+                    }
+                    // Isolate the destination's left-to-right display from nearby text.
+                    let (start, end) = if show_label {
+                        (" \u{2066}(", ")\u{2069}")
+                    } else {
+                        ("\u{2066}", "\u{2069}")
+                    };
+                    out.push(run(start.into(), bold, italic));
+                    out.push(RichTextInline::Hyperlink(RichTextHyperlink {
+                        text: uri.clone(),
+                        uri,
+                    }));
+                    out.push(run(end.into(), bold, italic));
                 } else {
                     append_inlines(nodes, bold, italic, out);
                 }
@@ -357,8 +373,12 @@ fn event_text<'a>(event: &'a Event<'_>) -> Option<&'a str> {
 }
 
 fn web_link(target: &str) -> Option<String> {
-    let (scheme, _) = target.split_once("://")?;
+    if target.len() > MAX_WEB_LINK_BYTES {
+        return None;
+    }
+    let (scheme, authority_and_path) = target.split_once("://")?;
     if (!scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https"))
+        || authority_and_path.starts_with('/')
         || target.contains('\\')
         || target.contains(char::is_control)
     {
@@ -368,8 +388,9 @@ fn web_link(target: &str) -> Option<String> {
     (matches!(url.scheme(), "https" | "http")
         && url.has_host()
         && url.username().is_empty()
-        && url.password().is_none())
-    .then(|| url.into())
+        && url.password().is_none()
+        && url.as_str().len() <= MAX_WEB_LINK_BYTES)
+        .then(|| url.into())
 }
 
 #[cfg(test)]
@@ -423,17 +444,60 @@ mod tests {
         let mut text = String::new();
         for inline in inlines {
             match inline {
-                RichTextInline::Hyperlink(link) => links.push(link.uri),
+                RichTextInline::Hyperlink(link) => {
+                    assert_eq!(link.text, link.uri);
+                    links.push(link.uri);
+                }
                 RichTextInline::Run(run) => text.push_str(&run.text),
                 RichTextInline::LineBreak => {}
             }
         }
         assert_eq!(links, ["https://example.com/guide"]);
+        assert!(text.contains("Documentation"));
         assert!(text.contains("local script [Image: tracker]"));
         assert!(text.contains("<img src=\"https://example.net/a\">"));
         assert_eq!(web_link("https://user@example.com/a"), None);
         assert_eq!(web_link("https:example.com/a"), None);
         assert_eq!(web_link("../README.md"), None);
         Ok(())
+    }
+
+    #[test]
+    fn autolinks_show_the_canonical_destination_once() -> Result<()> {
+        let document = Document::parse(
+            "<https://EXAMPLE.com> [](http://example.org)",
+            &TransferCancel::default(),
+        )?;
+        let mut inlines = Vec::new();
+        append_inlines(&document.0, false, false, &mut inlines);
+        let links: Vec<_> = inlines
+            .into_iter()
+            .filter_map(|inline| match inline {
+                RichTextInline::Hyperlink(link) => {
+                    assert_eq!(link.text, link.uri);
+                    Some(link.uri)
+                }
+                RichTextInline::Run(run) => {
+                    assert!(!run.text.contains("example"));
+                    None
+                }
+                RichTextInline::LineBreak => None,
+            })
+            .collect();
+        assert_eq!(links, ["https://example.com/", "http://example.org/"]);
+        Ok(())
+    }
+
+    #[test]
+    fn markdown_bounds_both_the_supplied_and_canonical_url() {
+        const PREFIX: &str = "https://example.com/";
+        let size = MAX_WEB_LINK_BYTES - PREFIX.len();
+        let url = format!("{PREFIX}{}", "a".repeat(size));
+        assert_eq!(web_link(&url).as_deref(), Some(url.as_str()));
+        assert!(web_link(&format!("{url}a")).is_none());
+
+        let unicode = format!("{PREFIX}{}", "é".repeat(size / 4));
+        assert!(unicode.len() <= MAX_WEB_LINK_BYTES);
+        assert!(web_link(&unicode).is_none());
     }
 }
