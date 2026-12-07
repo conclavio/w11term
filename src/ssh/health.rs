@@ -25,16 +25,18 @@ pub use disk::{RemotePath, Usage as DiskUsage};
 pub use docker::{
     COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, CONTAINER_LOG_LINES, ComposeActivityScope,
     ComposeConfiguration, ComposeConfigurationSource, ComposeDependencies, ComposeDependency,
-    ComposeLogFailure, ComposeLogSnapshot, ComposeLogSource, ComposeReplicaSummary,
-    ComposeResourceUse, ComposeResources, Container, ContainerDetails, ContainerDiskRow,
-    ContainerEvent, ContainerEventsWindow, ContainerHealthCheck, ContainerHealthChecks,
-    ContainerId, ContainerProcess, ContainerProcesses, ContainerRestartChange,
-    ContainerRestartPolicy, ContainerUsage, DockerBuildCacheDiskUsage, DockerContainerDiskUsage,
-    DockerDiskUsage, DockerEvent, DockerEventResource, DockerImageConsumers, DockerImageDetails,
-    DockerImageDiskUsage, DockerImageId, DockerImageRow, DockerNetworkDetails,
-    DockerNetworkEndpoint, DockerNetworkId, DockerNetworkRow, DockerVolumeDetails,
-    DockerVolumeDiskUsage, DockerVolumeName, DockerVolumeRow, DockerVolumeTarget, ImageDiskRow,
+    ComposeDependencyReplica, ComposeLogFailure, ComposeLogSnapshot, ComposeLogSource,
+    ComposeReplicaSummary, ComposeResourceUse, ComposeResources, Container, ContainerDetails,
+    ContainerDiskRow, ContainerEvent, ContainerEventsWindow, ContainerHealthCheck,
+    ContainerHealthChecks, ContainerId, ContainerProcess, ContainerProcesses,
+    ContainerRestartChange, ContainerRestartPolicy, ContainerUsage, DockerBuildCacheDiskUsage,
+    DockerContainerDiskUsage, DockerDiskUsage, DockerEvent, DockerEventResource,
+    DockerImageConsumers, DockerImageDetails, DockerImageDiskUsage, DockerImageId, DockerImageRow,
+    DockerNetworkDetails, DockerNetworkEndpoint, DockerNetworkId, DockerNetworkRow,
+    DockerVolumeDetails, DockerVolumeDiskUsage, DockerVolumeName, DockerVolumeRow,
+    DockerVolumeTarget, ImageDiskRow,
 };
+pub use docker::{ContainerFilesystemChange, FilesystemChangeKind};
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};
 pub use journal_boots::{JournalBoot, JournalBootId};
 pub use log_range::{LOG_RANGE_MAX_BYTES, LogRange, parse_time as parse_log_time};
@@ -160,7 +162,7 @@ impl Target {
     fn read_blocking(
         self,
         operation: &'static str,
-        command: String,
+        command: impl Into<triage::DiagnosticCommand>,
         deadline: Duration,
         limit: usize,
         cancel: oneshot::Receiver<()>,
@@ -171,7 +173,7 @@ impl Target {
     fn read_output(
         self,
         operation: &'static str,
-        command: String,
+        command: impl Into<triage::DiagnosticCommand>,
         deadline: Duration,
         limit: usize,
         mut cancel: oneshot::Receiver<()>,
@@ -189,7 +191,7 @@ impl Target {
     async fn read_on_connection(
         &self,
         operation: &'static str,
-        command: String,
+        command: impl Into<triage::DiagnosticCommand>,
         deadline: Duration,
         limit: usize,
         combined: bool,
@@ -203,7 +205,7 @@ impl Target {
     async fn read_on_connection_into(
         &self,
         operation: &'static str,
-        command: String,
+        command: impl Into<triage::DiagnosticCommand>,
         deadline: Duration,
         limit: usize,
         combined: bool,

@@ -16,7 +16,10 @@ use w11term::ssh::health::{
     ServiceEnablement, ServiceMainProcess, ServiceRunList, ServiceUnit, SystemdTimer,
     SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget, TimerUnit,
 };
-use w11term::ssh::health::{ComposeDependencies, ComposeDependency, ComposeReplicaSummary};
+use w11term::ssh::health::{
+    ComposeDependencies, ComposeDependency, ComposeDependencyReplica, ComposeReplicaSummary,
+};
+use w11term::ssh::health::{ContainerFilesystemChange, FilesystemChangeKind};
 
 mod boots;
 mod compose_configuration;
@@ -25,6 +28,7 @@ mod compose_projects;
 mod container_consumers;
 mod container_details;
 mod container_events;
+mod container_filesystem_changes;
 mod container_health;
 mod container_image;
 mod container_network;
@@ -328,7 +332,11 @@ pub enum Action {
     OpenContainerHealthChecks(Arc<()>),
     SelectContainerHealthCheck(Arc<()>, usize),
     OpenContainerEvents(Arc<()>),
+    OpenContainerShell(Arc<()>),
     ContainerEventsWindow(Arc<()>, ContainerEventsWindow),
+    OpenContainerFilesystemChanges(Arc<()>),
+    SaveContainerFile(Arc<()>, String),
+    ContainerFilesystemChanges(Arc<()>, container_filesystem_changes::Edit),
     OpenContainerProcesses(Arc<()>),
     ContainerProcesses(Arc<()>, container_processes::Edit),
     OpenContainerNetwork(Arc<()>, DockerNetworkId),
@@ -393,6 +401,7 @@ pub enum Data {
     ContainerUsage(Option<Box<ContainerUsage>>),
     ContainerHealthChecks(Box<ContainerHealthChecks>),
     ContainerEvents(Vec<ContainerEvent>),
+    ContainerFilesystemChanges(Vec<ContainerFilesystemChange>),
     ContainerProcesses(Box<ContainerProcesses>),
     ContainerNetwork(Box<DockerNetworkDetails>),
     ContainerVolume(Box<DockerVolumeDetails>),
@@ -463,6 +472,7 @@ enum Request {
     ContainerUsage(ContainerId),
     ContainerHealthChecks(ContainerId),
     ContainerEvents(ContainerId, ContainerEventsWindow),
+    ContainerFilesystemChanges(ContainerId),
     ContainerProcesses(ContainerId),
     ContainerNetwork(DockerNetworkId),
     ContainerVolume(DockerVolumeTarget),
@@ -562,6 +572,9 @@ impl Request {
             Self::ContainerEvents(id, window) => target
                 .container_events_blocking(id, window, canceled)
                 .map(Data::ContainerEvents),
+            Self::ContainerFilesystemChanges(id) => target
+                .container_filesystem_changes_blocking(id, canceled)
+                .map(Data::ContainerFilesystemChanges),
             Self::ContainerProcesses(id) => target
                 .container_processes_blocking(id, canceled)
                 .map(|snapshot| Data::ContainerProcesses(Box::new(snapshot))),
@@ -1136,8 +1149,8 @@ impl Browser {
             activity.title()
         } else if self.compose_configuration.is_some() {
             "Compose configuration"
-        } else if self.compose_dependencies.is_some() {
-            "Compose dependencies"
+        } else if let Some(dependencies) = &self.compose_dependencies {
+            dependencies.title()
         } else if self.is_process_service() {
             "Process service"
         } else if self.listing() && self.shows_compose_index() {
@@ -1523,6 +1536,8 @@ impl Browser {
                 catalog.inspection_back_label().into()
             } else if let Some(activity) = &self.docker_activity {
                 activity.inspection_back_label().into()
+            } else if self.compose_dependencies.is_some() {
+                "Back to dependency replicas".into()
             } else if self.listing() {
                 if self.compose_project().is_some() {
                     self.compose_containers_back_label().into()
@@ -1549,8 +1564,8 @@ impl Browser {
             activity.back_label().into()
         } else if self.compose_configuration.is_some() {
             "Back to project containers".into()
-        } else if self.compose_dependencies.is_some() {
-            "Back to Compose services".into()
+        } else if let Some(dependencies) = &self.compose_dependencies {
+            dependencies.back_label().into()
         } else if self.listing() && self.shows_compose_index() {
             "Back to containers".into()
         } else if self.listing() && self.shows_compose_services() {
@@ -1780,6 +1795,7 @@ impl Browser {
                 | Request::ContainerUsage(_)
                 | Request::ContainerHealthChecks(_)
                 | Request::ContainerEvents(..)
+                | Request::ContainerFilesystemChanges(_)
                 | Request::ContainerProcesses(_)
                 | Request::ContainerNetwork(_)
                 | Request::ContainerVolume(_)
@@ -2364,6 +2380,91 @@ impl Browser {
 }
 
 impl TerminalApp {
+    fn container_shell_source(&self) -> Option<(&LiveTab, w11term::ssh::ConnectionShare)> {
+        let source = self.health.connection?;
+        let Page::Terminal(live) = &self.tabs.active()?.page else {
+            return None;
+        };
+        if live.session.pane_id != source.pane
+            || live.session.health_connection_generation() != Some(source.generation)
+        {
+            return None;
+        }
+        Some((live, live.session.ssh_connection_at(source.generation)?))
+    }
+
+    fn open_container_shell(&mut self, visit: &Arc<()>, ctx: &ComponentContext<Self>) {
+        if self.health.inventory_control.busy()
+            || self.incoming.is_some()
+            || self.existing_destination_blocked()
+        {
+            return;
+        }
+        let Some((id, name)) = self
+            .health
+            .inventory
+            .as_ref()
+            .filter(|browser| !browser.pending() && browser.action_review.is_none())
+            .and_then(|browser| browser.inspection.as_ref())
+            .and_then(|inspection| inspection.container_shell_target(visit))
+        else {
+            return;
+        };
+        let Some((live, connection)) = self.container_shell_source() else {
+            self.window_error =
+                Some("The SSH connection changed. Reopen the container details.".into());
+            return;
+        };
+        let Source::Ssh(pane) = &live.source else {
+            return;
+        };
+        let options = SshOptions {
+            terminal_type: pane.terminal_type.clone(),
+            scrollback_lines: pane.scrollback_lines,
+            color_scheme: live.color_scheme,
+            font_size: pane.font_size,
+            local_forwards: Vec::new(),
+            dotfiles: None,
+            tool_bundle: None,
+            group_prompt: None,
+            durable: false,
+            player: live.session.player.read().unwrap().clone(),
+            ..connection.options().clone()
+        };
+        let startup = match w11term::workspace::SshStartup::new(
+            &options,
+            String::new(),
+            id.shell_command(),
+        ) {
+            Ok(startup) => startup,
+            Err(error) => {
+                self.window_error = Some(error.to_string());
+                return;
+            }
+        };
+        let (host, user, port, _) = connection.verified_endpoint();
+        let label = format!(
+            "Docker · {} · {}",
+            diagnostics::safe_text(name),
+            diagnostics::ssh_endpoint(user, host, port),
+        );
+        let font_size = live.pane_font_size.get();
+        let preferences = self.appearance.read().unwrap().pane_preferences();
+        let session = Session::start_ssh_on_connection_with_startup(
+            options.clone(),
+            TerminalSize::default(),
+            preferences,
+            startup.clone(),
+            connection,
+        );
+        let mut child = live_tab_for_session(label, Source::Ssh(options), session);
+        if let Page::Terminal(live) = &mut child.page {
+            live.pane_font_size.set(font_size);
+            live.startup = Some(Box::new(startup));
+        }
+        self.insert_tab(child, ctx);
+    }
+
     pub(super) fn open_health_inventory(&mut self, browser: Browser) {
         self.health.pending = None;
         self.health.history.interrupt();
@@ -2422,6 +2523,12 @@ impl TerminalApp {
         }
         if let Action::FollowDockerActivity(visit) = &action {
             return self.follow_docker_activity(visit, ctx);
+        }
+        if let Action::OpenContainerShell(visit) = &action {
+            return self.open_container_shell(visit, ctx);
+        }
+        if let Action::SaveContainerFile(visit, path) = &action {
+            return self.save_container_file(visit, path, ctx);
         }
         if let Action::OpenUnitFile(visit, path) = &action {
             return self.open_health_unit_file(visit, path, ctx);
@@ -2516,6 +2623,18 @@ impl TerminalApp {
                     inspection.open_container_processes(&visit);
                 }
             }
+            Action::OpenContainerFilesystemChanges(visit)
+                if !browser.pending() && browser.action_review.is_none() =>
+            {
+                if let Some(inspection) = &mut browser.inspection {
+                    inspection.open_container_filesystem_changes(&visit);
+                }
+            }
+            Action::ContainerFilesystemChanges(visit, edit) => {
+                if let Some(inspection) = &mut browser.inspection {
+                    inspection.edit_container_filesystem_changes(&visit, edit);
+                }
+            }
             Action::ContainerProcesses(visit, edit) => {
                 if let Some(inspection) = &mut browser.inspection {
                     inspection.edit_container_processes(&visit, edit);
@@ -2601,10 +2720,12 @@ impl TerminalApp {
                 browser.pending = None;
                 browser.visit = Arc::new(());
             }
-            Action::Back if browser.compose_dependencies.is_some() => {
-                browser.compose_dependencies = None;
+            Action::Back if let Some(dependencies) = &mut browser.compose_dependencies => {
+                if !dependencies.close_replicas() {
+                    browser.compose_dependencies = None;
+                    browser.visit = Arc::new(());
+                }
                 browser.pending = None;
-                browser.visit = Arc::new(());
             }
             Action::Back if !browser.listing() && !browser.direct => {
                 browser.pending = None;
@@ -2706,9 +2827,12 @@ impl TerminalApp {
                     Some(compose_dependencies::Panel::new(project.to_owned()));
                 browser.visit = Arc::new(());
             }
-            Action::ComposeDependencies(visit, edit) => {
-                if let Some(dependencies) = &mut browser.compose_dependencies {
-                    dependencies.edit(&visit, edit);
+            Action::ComposeDependencies(visit, edit) if browser.inspection.is_none() => {
+                let pending = browser.pending();
+                if let Some(dependencies) = &mut browser.compose_dependencies
+                    && let Some((id, name)) = dependencies.edit(&visit, edit, pending)
+                {
+                    browser.inspect_peer(id, name);
                 }
             }
             Action::OpenComposeResources(visit)
@@ -3013,7 +3137,10 @@ impl TerminalApp {
                     log.update(&visit, action, ctx);
                 }
             }
-            Action::SaveOomEvidence(_) | Action::FollowDockerActivity(_) => (),
+            Action::SaveOomEvidence(_)
+            | Action::FollowDockerActivity(_)
+            | Action::OpenContainerShell(_)
+            | Action::SaveContainerFile(..) => (),
             Action::Finished(ticket, result) => {
                 let Some(pending) = browser
                     .pending
@@ -3121,6 +3248,7 @@ impl TerminalApp {
                         | Data::ContainerUsage(_)
                         | Data::ContainerHealthChecks(_)
                         | Data::ContainerEvents(_)
+                        | Data::ContainerFilesystemChanges(_)
                         | Data::ContainerProcesses(_)
                         | Data::ContainerNetwork(_)
                         | Data::ContainerVolume(_)

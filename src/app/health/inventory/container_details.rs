@@ -1,12 +1,14 @@
 use super::{inspection, *};
 use chrono::{DateTime, Local};
-use w11term::ssh::health::HISTORY_INTERVAL;
+use std::collections::VecDeque;
+use w11term::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS};
 
 #[derive(Default)]
 pub(super) struct Usage {
     next: Option<Instant>,
     sample: Option<(DateTime<Local>, Option<Box<ContainerUsage>>)>,
     error: Option<String>,
+    history: UsageHistory,
 }
 
 impl Usage {
@@ -15,10 +17,16 @@ impl Usage {
     }
 
     pub fn monitor(&mut self, enabled: bool) {
+        if !enabled && self.next.is_some() {
+            self.history.paused = true;
+        }
         self.next = enabled.then(Instant::now);
     }
 
     pub fn finish(&mut self, result: Result<Option<Box<ContainerUsage>>, String>) {
+        let now = Instant::now();
+        self.history
+            .push(now, result.as_ref().ok().and_then(Option::as_deref));
         match result {
             Ok(usage) => {
                 self.sample = Some((Local::now(), usage));
@@ -27,7 +35,7 @@ impl Usage {
             Err(error) => self.error = Some(error),
         }
         if self.next.is_some() {
-            self.next = Some(Instant::now() + HISTORY_INTERVAL);
+            self.next = Some(now + HISTORY_INTERVAL);
         }
     }
 
@@ -84,7 +92,78 @@ impl Usage {
         if !lines.is_empty() {
             fields.push(inspection::group("docker", "Usage", lines, ""));
         }
+        self.history.fields(fields);
     }
+}
+
+#[derive(Default)]
+struct UsageHistory {
+    samples: VecDeque<[Option<u64>; 2]>,
+    previous: Option<Instant>,
+    paused: bool,
+}
+
+impl UsageHistory {
+    fn push(&mut self, now: Instant, usage: Option<&ContainerUsage>) {
+        let skipped = self.previous.map_or(0, |previous| {
+            (now.duration_since(previous).as_secs() / HISTORY_INTERVAL.as_secs()).saturating_sub(1)
+        });
+        let gaps = skipped
+            .max(u64::from(self.paused))
+            .min((HISTORY_SLOTS - 1) as u64) as usize;
+        let sample = usage.map_or([None; 2], |usage| {
+            [
+                basis_points(&usage.cpu),
+                basis_points(&usage.memory_percent),
+            ]
+        });
+        let discarded = (self.samples.len() + gaps + 1).saturating_sub(HISTORY_SLOTS);
+        self.samples.drain(..discarded);
+        self.samples.extend(std::iter::repeat_n([None; 2], gaps));
+        self.samples.push_back(sample);
+        self.previous = Some(now);
+        self.paused = false;
+    }
+
+    fn fields(&self, fields: &mut Vec<KeyedView>) {
+        for (index, name) in ["CPU", "Memory limit usage"].into_iter().enumerate() {
+            let points: Vec<_> = self.samples.iter().map(|sample| sample[index]).collect();
+            let Some(peak) = points.iter().copied().flatten().max() else {
+                continue;
+            };
+            let Some(chart) =
+                resource_history::chart(name, points, peak.max(10_000), 12.0, format_percent)
+            else {
+                continue;
+            };
+            fields.push(KeyedView::new(
+                name,
+                StackPanel::new().spacing(2.0).children((
+                    TextBlock::new().text(format!("{name} peak · {}", format_percent(peak))),
+                    chart,
+                )),
+            ));
+        }
+    }
+}
+
+fn basis_points(percent: &str) -> Option<u64> {
+    let percent = percent.trim().strip_suffix('%')?;
+    let (whole, fraction) = percent.split_once('.').unwrap_or((percent, ""));
+    let whole = whole.parse::<u64>().ok()?.checked_mul(100)?;
+    let fraction = match fraction.as_bytes() {
+        [] => 0,
+        [tens @ b'0'..=b'9'] => u64::from(tens - b'0') * 10,
+        [tens @ b'0'..=b'9', ones @ b'0'..=b'9'] => {
+            u64::from(tens - b'0') * 10 + u64::from(ones - b'0')
+        }
+        _ => return None,
+    };
+    whole.checked_add(fraction)
+}
+
+fn format_percent(basis_points: u64) -> String {
+    format!("{}.{:02}%", basis_points / 100, basis_points % 100)
 }
 
 pub(super) fn fields(
@@ -275,4 +354,40 @@ fn reported(value: Option<&str>) -> Option<&str> {
 fn local_time(value: &str) -> Option<String> {
     let instant = DateTime::parse_from_rfc3339(value).ok()?;
     (instant.timestamp() >= 0).then(|| inspection::local_time(instant.to_utc()))
+}
+
+#[cfg(test)]
+mod usage_history_tests {
+    use super::*;
+
+    #[test]
+    fn preserves_multicore_percentages_and_distinguishes_unknown_from_zero() {
+        assert_eq!(basis_points("218.75%"), Some(21_875));
+        assert_eq!(format_percent(21_875), "218.75%");
+        assert_eq!(basis_points("0.0%"), Some(0));
+        assert_eq!(basis_points("8%"), Some(800));
+        for value in ["--", "-1.00%", "NaN%", "1.0.0%", "18446744073709551615%"] {
+            assert_eq!(basis_points(value), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn retains_recent_samples_and_marks_paused_and_missing_intervals() {
+        let now = Instant::now();
+        let mut history = UsageHistory {
+            samples: VecDeque::from([[Some(0), Some(12)]]),
+            previous: Some(now),
+            paused: true,
+        };
+        history.push(now + HISTORY_INTERVAL, None);
+        assert_eq!(history.samples, [[Some(0), Some(12)], [None; 2], [None; 2]]);
+
+        history.push(now + HISTORY_INTERVAL * 4, None);
+        assert_eq!(history.samples.len(), 6);
+        assert_eq!(history.samples[0], [Some(0), Some(12)]);
+
+        history.push(now + HISTORY_INTERVAL * 150, None);
+        assert_eq!(history.samples.len(), HISTORY_SLOTS);
+        assert!(history.samples.iter().all(|sample| *sample == [None; 2]));
+    }
 }

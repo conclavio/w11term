@@ -52,7 +52,7 @@ impl Target {
     pub fn journal_boots_blocking(self, cancel: oneshot::Receiver<()>) -> Result<Vec<JournalBoot>> {
         let bytes = self.read_blocking(
             "SSH system journal boot list",
-            COMMAND.into(),
+            COMMAND.to_owned(),
             Duration::from_secs(7),
             MAX_BYTES,
             cancel,

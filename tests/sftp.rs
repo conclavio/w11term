@@ -1228,14 +1228,76 @@ impl server::Handler for Peer {
             } else {
                 selected
             };
+            let cpu = if mode == "multicore" {
+                "218.75%"
+            } else {
+                "23.75%"
+            };
             let usage = json!({
-                "ID": id, "CPUPerc": "23.75%", "MemUsage": "32MiB / 256MiB", "MemPerc": "12.50%",
+                "ID": id, "CPUPerc": cpu, "MemUsage": "32MiB / 256MiB", "MemPerc": "12.50%",
                 "NetIO": "20kB / 5kB", "BlockIO": "9kB / 3kB", "PIDs": "7"
             });
             s.data(c, serde_json::to_vec(&usage)?)?;
             s.exit_status_request(c, 0)?;
             s.eof(c)?;
             s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-docker-container-shell-v1")
+            && self.root.join("docker-shell-trace").is_file()
+        {
+            let id = fs::read_to_string(self.root.join("docker-id"))?;
+            let probe =
+                include_str!("../src/ssh/health/docker/container_shell.sh").replace('\'', "'\\''");
+            let expected = format!("/bin/sh -c '{probe}' w11term-docker-container-shell {id}");
+            if command != expected.as_bytes() {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            let ptys = fs::read_to_string(self.root.join("pty-trace"))?;
+            if !ptys.lines().skip(1).any(|channel| channel == c.to_string()) {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            fs::write(self.root.join(format!("docker-shell-{c}")), [])?;
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-shell-trace"))?,
+                "{c} {id}"
+            )?;
+            s.channel_success(c)?;
+            s.data(c, b"container-shell-ready\r\n".as_slice())?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-docker-filesystem-v1")
+            && let Ok(mode) = fs::read_to_string(self.root.join("docker-filesystem-mode"))
+        {
+            let id = fs::read_to_string(self.root.join("docker-id"))?;
+            let probe = include_str!("../src/ssh/health/docker/filesystem_changes.sh")
+                .replace('\'', "'\\''");
+            let expected = format!("/bin/sh -c '{probe}' w11term-docker-filesystem {id}");
+            let copy = format!("{expected} '/data/new file\nD forged'");
+            if command == copy.as_bytes() {
+                trace_live_log(&self.root, &format!("filesystem-copy {c} {id}"))?;
+                s.channel_success(c)?;
+                s.data(c, fs::read(self.root.join("docker-filesystem-copy.tar"))?)?;
+                s.exit_status_request(c, 0)?;
+                s.eof(c)?;
+                s.close(c)?;
+                return Ok(());
+            }
+            if command != expected.as_bytes() {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            fs::write(
+                self.root.join(format!("docker-filesystem-request-{c}")),
+                mode,
+            )?;
+            s.channel_success(c)?;
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
@@ -2198,6 +2260,8 @@ impl server::Handler for Peer {
             if fixture == "docker-inspect" && mode == "replaced" {
                 reply["id"] = format!("{}2", "a".repeat(63)).into();
                 reply["restarts"] = 999.into();
+            } else if fixture == "docker-inspect" && mode == "running" {
+                reply["status"] = "running".into();
             }
             s.channel_success(c)?;
             s.data(c, serde_json::to_vec(&reply)?)?;
@@ -3493,6 +3557,80 @@ impl server::Handler for Peer {
         data: &[u8],
         s: &mut server::Session,
     ) -> anyhow::Result<()> {
+        #[cfg(feature = "ui-smoke")]
+        if self.root.join(format!("docker-shell-{c}")).is_file() {
+            match data {
+                b"container-probe\r" => s.data(c, b"container-shell-reply\r\n".as_slice())?,
+                b"exit\r" => {
+                    trace_live_log(&self.root, &format!("container-shell-exit {c}"))?;
+                    s.data(c, b"container-shell-ended\r\n".as_slice())?;
+                    s.exit_status_request(c, 0)?;
+                    s.eof(c)?;
+                    s.close(c)?;
+                }
+                _ => (),
+            }
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) =
+            fs::read_to_string(self.root.join(format!("docker-filesystem-request-{c}")))
+        {
+            fs::remove_file(self.root.join(format!("docker-filesystem-request-{c}")))?;
+            let id = fs::read_to_string(self.root.join("docker-id"))?;
+            let request = format!(
+                "GET /containers/{id}/changes HTTP/1.0\r\nHost: docker\r\nConnection: close\r\n\r\n"
+            );
+            if data != request.as_bytes() {
+                s.exit_status_request(c, 1)?;
+                s.eof(c)?;
+                s.close(c)?;
+                return Ok(());
+            }
+            trace_live_log(&self.root, &format!("filesystem-changes {c} {mode} {id}"))?;
+            let body = if mode == "hold" {
+                fs::read(self.root.join("docker-filesystem-changes"))?
+            } else {
+                b"[]".to_vec()
+            };
+            let mut response = format!(
+                "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                body.len(),
+            )
+            .into_bytes();
+            response.extend(body);
+            let release = self.root.join("docker-filesystem-release");
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(10), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, response).await;
+                if mode == "replaced" {
+                    let _ = handle
+                        .extended_data(
+                            c,
+                            1,
+                            b"Docker no longer reports the selected container ID\n".to_vec(),
+                        )
+                        .await;
+                }
+                let _ = handle
+                    .exit_status_request(c, u32::from(mode == "replaced"))
+                    .await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
         if data == b"stop\n" {
             let profile = self.root.join(format!("profile-stop-{c}"));
             if let Ok(report) = fs::read(&profile) {
