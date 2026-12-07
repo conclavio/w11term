@@ -8,5 +8,5 @@
 "one_off":{{with $labels}}{{json (index . "com.docker.compose.oneoff")}}{{else}}null{{end}},
 "depends_on":{{if $reported}}{{json $depends}}{{else}}null{{end}},
 "state":{{json .State.Status}},
-"health":{{with .State.Health}}{{json .Status}}{{else}}null{{end}},
-"exit_code":{{json .State.ExitCode}}}
+"health":{{with index .State "Health"}}{{json .Status}}{{else}}null{{end}},
+"exit_code":{{json (index .State "ExitCode")}}}

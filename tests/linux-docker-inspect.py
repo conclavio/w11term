@@ -473,9 +473,10 @@ def check_compose_inventory(directory, tag, standalone):
         dependency_format = "".join(line.strip() for line in template.with_name("compose_dependencies.gotmpl").read_text().splitlines())
         dependency_output = docker("container", "inspect", "--format", dependency_format, "--", *ids, standalone)
         dependency_rows = [json.loads(line) for line in dependency_output.splitlines()]
-        assert len(dependency_rows) == len(ids) + 1, dependency_rows
+        assert {row["id"] for row in dependency_rows} == {*ids, standalone}, dependency_rows
         for row in dependency_rows:
             assert set(row) == {"id", "project", "service", "one_off", "depends_on", "state", "health", "exit_code"}, row
+            assert row["health"] is None and row["exit_code"] == 0, row
             if row["id"] in gateway_ids:
                 assert row["project"] == project and row["state"] == "running" and row["service"] == "gateway", row
                 assert row["depends_on"] == "worker:service_completed_successfully:true", row
