@@ -1,0 +1,6 @@
+[advisories]
+unsound = "all"
+ignore = [
+    # Keep the informational notice scoped to the existing date/time consumers.
+    { id = "RUSTSEC-2026-0543", reason = "Chrono has no maintained release. w11term uses it for timestamps, and the SSH and SFTP dependencies still require it.", allow = ["w11term", "russh-sftp", "russh-util"] },
+]
