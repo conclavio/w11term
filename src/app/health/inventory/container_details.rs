@@ -1,11 +1,29 @@
-use super::{inspection, *};
+use super::{docker_usage_poll::Poll, inspection, *};
 use chrono::{DateTime, Local};
 use std::collections::VecDeque;
+use w11term::ssh::health::saved::docker_usage::format_percent;
 use w11term::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS};
+
+#[derive(Clone, Copy)]
+pub enum UsageMetric {
+    Cpu,
+    Memory,
+}
+
+impl UsageMetric {
+    const ALL: [Self; 2] = [Self::Cpu, Self::Memory];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Cpu => "CPU peak",
+            Self::Memory => "Memory peak",
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Usage {
-    next: Option<Instant>,
+    poll: Poll,
     sample: Option<(DateTime<Local>, Option<Box<ContainerUsage>>)>,
     error: Option<String>,
     history: UsageHistory,
@@ -13,47 +31,57 @@ pub(super) struct Usage {
 
 impl Usage {
     pub fn due(&self) -> bool {
-        self.next.is_some_and(|next| Instant::now() >= next)
+        self.poll.due(Instant::now())
+    }
+
+    pub fn peak_log_range(&self, metric: UsageMetric) -> Option<LogRange> {
+        LogRange::around_sample(self.history.peak(metric)?.1)
     }
 
     pub fn monitor(&mut self, enabled: bool) {
-        if !enabled && self.next.is_some() {
+        if !enabled && self.poll.enabled() {
             self.history.paused = true;
         }
-        self.next = enabled.then(Instant::now);
+        self.poll.set_enabled(enabled, Instant::now());
     }
 
     pub fn finish(&mut self, result: Result<Option<Box<ContainerUsage>>, String>) {
         let now = Instant::now();
-        self.history
-            .push(now, result.as_ref().ok().and_then(Option::as_deref));
+        let sampled_at = Local::now();
+        self.history.push(
+            now,
+            sampled_at,
+            result.as_ref().ok().and_then(Option::as_deref),
+        );
         match result {
             Ok(usage) => {
-                self.sample = Some((Local::now(), usage));
+                self.sample = Some((sampled_at, usage));
                 self.error = None;
             }
             Err(error) => self.error = Some(error),
         }
-        if self.next.is_some() {
-            self.next = Some(now + HISTORY_INTERVAL);
-        }
+        self.poll.finished(now);
     }
 
     pub fn fields(
         &self,
         fields: &mut Vec<KeyedView>,
         visit: &Arc<()>,
+        can_open_logs: bool,
         ctx: &ViewContext<TerminalApp>,
     ) {
-        let enabled = self.next.is_some();
-        let visit = visit.clone();
+        let enabled = self.poll.enabled();
+        let monitor_visit = visit.clone();
         fields.push(KeyedView::new(
             "monitor-usage",
             Button::new()
                 .style(ButtonStyle::Subtle)
                 .horizontal_alignment(HorizontalAlignment::Left)
                 .on_click(ctx.callback(move |_| {
-                    message(Action::MonitorContainerUsage(visit.clone(), !enabled))
+                    message(Action::MonitorContainerUsage(
+                        monitor_visit.clone(),
+                        !enabled,
+                    ))
                 }))
                 .content(if enabled {
                     "Pause live usage"
@@ -92,78 +120,157 @@ impl Usage {
         if !lines.is_empty() {
             fields.push(inspection::group("docker", "Usage", lines, ""));
         }
-        self.history.fields(fields);
+        self.history.fields(fields, visit, can_open_logs, ctx);
     }
 }
 
 #[derive(Default)]
 struct UsageHistory {
-    samples: VecDeque<[Option<u64>; 2]>,
+    samples: VecDeque<Option<UsageReading>>,
     previous: Option<Instant>,
     paused: bool,
 }
 
+#[derive(Clone, Copy)]
+struct UsageReading {
+    at: DateTime<Local>,
+    values: [Option<u64>; 2],
+}
+
 impl UsageHistory {
-    fn push(&mut self, now: Instant, usage: Option<&ContainerUsage>) {
+    fn push(&mut self, now: Instant, sampled_at: DateTime<Local>, usage: Option<&ContainerUsage>) {
         let skipped = self.previous.map_or(0, |previous| {
             (now.duration_since(previous).as_secs() / HISTORY_INTERVAL.as_secs()).saturating_sub(1)
         });
         let gaps = skipped
             .max(u64::from(self.paused))
             .min((HISTORY_SLOTS - 1) as u64) as usize;
-        let sample = usage.map_or([None; 2], |usage| {
-            [
-                basis_points(&usage.cpu),
-                basis_points(&usage.memory_percent),
-            ]
+        let sample = usage.map(|usage| UsageReading {
+            at: sampled_at,
+            values: [usage.cpu_basis_points(), usage.memory_basis_points()],
         });
         let discarded = (self.samples.len() + gaps + 1).saturating_sub(HISTORY_SLOTS);
         self.samples.drain(..discarded);
-        self.samples.extend(std::iter::repeat_n([None; 2], gaps));
+        self.samples.extend(std::iter::repeat_n(None, gaps));
         self.samples.push_back(sample);
         self.previous = Some(now);
         self.paused = false;
     }
 
-    fn fields(&self, fields: &mut Vec<KeyedView>) {
-        for (index, name) in ["CPU", "Memory limit usage"].into_iter().enumerate() {
-            let points: Vec<_> = self.samples.iter().map(|sample| sample[index]).collect();
-            let Some(peak) = points.iter().copied().flatten().max() else {
+    fn peak(&self, metric: UsageMetric) -> Option<(u64, DateTime<Local>)> {
+        self.samples
+            .iter()
+            .flatten()
+            .filter_map(|sample| Some((sample.values[metric as usize]?, sample.at)))
+            .max_by_key(|&(value, _)| value)
+    }
+
+    fn fields(
+        &self,
+        fields: &mut Vec<KeyedView>,
+        visit: &Arc<()>,
+        can_open_logs: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) {
+        let mut available = [false; 2];
+        for (metric, name) in UsageMetric::ALL
+            .into_iter()
+            .zip(["CPU", "Memory limit usage"])
+        {
+            let Some((peak, at)) = self.peak(metric) else {
                 continue;
             };
+            let points: Vec<_> = self
+                .samples
+                .iter()
+                .map(|sample| sample.and_then(|sample| sample.values[metric as usize]))
+                .collect();
             let Some(chart) =
                 resource_history::chart(name, points, peak.max(10_000), 12.0, format_percent)
             else {
                 continue;
             };
+            let caption = format!(
+                "{name} peak · {} at {}",
+                format_percent(peak),
+                at.format("%Y-%m-%d %H:%M:%S %:z")
+            );
             fields.push(KeyedView::new(
                 name,
                 StackPanel::new().spacing(2.0).children((
-                    TextBlock::new().text(format!("{name} peak · {}", format_percent(peak))),
+                    TextBlock::new()
+                        .text(caption)
+                        .text_wrapping(TextWrapping::Wrap),
                     chart,
                 )),
+            ));
+            available[metric as usize] = LogRange::around_sample(at).is_some();
+        }
+        if available.contains(&true) {
+            fields.push(KeyedView::new(
+                "logs-around-usage-peak",
+                View::component::<PeakLogsMenu>(PeakLogsMenuInput {
+                    visit: visit.clone(),
+                    enabled: can_open_logs,
+                    available,
+                    sender: ctx.sender(),
+                }),
             ));
         }
     }
 }
 
-fn basis_points(percent: &str) -> Option<u64> {
-    let percent = percent.trim().strip_suffix('%')?;
-    let (whole, fraction) = percent.split_once('.').unwrap_or((percent, ""));
-    let whole = whole.parse::<u64>().ok()?.checked_mul(100)?;
-    let fraction = match fraction.as_bytes() {
-        [] => 0,
-        [tens @ b'0'..=b'9'] => u64::from(tens - b'0') * 10,
-        [tens @ b'0'..=b'9', ones @ b'0'..=b'9'] => {
-            u64::from(tens - b'0') * 10 + u64::from(ones - b'0')
-        }
-        _ => return None,
-    };
-    whole.checked_add(fraction)
+#[derive(Clone)]
+struct PeakLogsMenuInput {
+    visit: Arc<()>,
+    enabled: bool,
+    available: [bool; 2],
+    sender: LocalSender<Message>,
 }
 
-fn format_percent(basis_points: u64) -> String {
-    format!("{}.{:02}%", basis_points / 100, basis_points % 100)
+impl PartialEq for PeakLogsMenuInput {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.visit, &other.visit)
+            && self.enabled == other.enabled
+            && self.available == other.available
+    }
+}
+
+struct PeakLogsMenu;
+
+impl Component for PeakLogsMenu {
+    type Input = PeakLogsMenuInput;
+    type Message = ();
+
+    fn create(_: &Self::Input, _: &ComponentContext<Self>) -> Self {
+        Self
+    }
+
+    fn view(&self, input: &Self::Input, _: &mut ViewContext<Self>) -> View {
+        let visit = input.visit.clone();
+        let metrics = UsageMetric::ALL
+            .into_iter()
+            .zip(input.available)
+            .filter_map(|(metric, available)| available.then_some(metric));
+        Button::new()
+            .style(ButtonStyle::Subtle)
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .is_enabled(input.enabled)
+            .content("Logs around peak")
+            .menu(Menu::new(
+                metrics
+                    .clone()
+                    .map(|metric| MenuItem::item(metric.label(), metric.label())),
+                input.sender.callback(move |label: String| {
+                    metrics
+                        .clone()
+                        .find(|metric| metric.label() == label)
+                        .map_or(Message::ControlIdle, |metric| {
+                            message(Action::OpenContainerUsageLogs(visit.clone(), metric))
+                        })
+                }),
+            ))
+    }
 }
 
 pub(super) fn fields(
@@ -361,33 +468,55 @@ mod usage_history_tests {
     use super::*;
 
     #[test]
-    fn preserves_multicore_percentages_and_distinguishes_unknown_from_zero() {
-        assert_eq!(basis_points("218.75%"), Some(21_875));
+    fn shows_multicore_percentages_without_clamping() {
+        assert_eq!(format_percent(0), "0.00%");
         assert_eq!(format_percent(21_875), "218.75%");
-        assert_eq!(basis_points("0.0%"), Some(0));
-        assert_eq!(basis_points("8%"), Some(800));
-        for value in ["--", "-1.00%", "NaN%", "1.0.0%", "18446744073709551615%"] {
-            assert_eq!(basis_points(value), None, "{value}");
-        }
     }
 
     #[test]
     fn retains_recent_samples_and_marks_paused_and_missing_intervals() {
         let now = Instant::now();
+        let at = Local::now();
         let mut history = UsageHistory {
-            samples: VecDeque::from([[Some(0), Some(12)]]),
+            samples: VecDeque::from([Some(UsageReading {
+                at,
+                values: [Some(0), Some(12)],
+            })]),
             previous: Some(now),
             paused: true,
         };
-        history.push(now + HISTORY_INTERVAL, None);
-        assert_eq!(history.samples, [[Some(0), Some(12)], [None; 2], [None; 2]]);
+        history.push(now + HISTORY_INTERVAL, at, None);
+        assert_eq!(history.samples.len(), 3);
+        assert!(history.samples.iter().skip(1).all(Option::is_none));
 
-        history.push(now + HISTORY_INTERVAL * 4, None);
+        history.push(now + HISTORY_INTERVAL * 4, at, None);
         assert_eq!(history.samples.len(), 6);
-        assert_eq!(history.samples[0], [Some(0), Some(12)]);
+        assert_eq!(history.peak(UsageMetric::Cpu), Some((0, at)));
 
-        history.push(now + HISTORY_INTERVAL * 150, None);
+        history.push(now + HISTORY_INTERVAL * 150, at, None);
         assert_eq!(history.samples.len(), HISTORY_SLOTS);
-        assert!(history.samples.iter().all(|sample| *sample == [None; 2]));
+        assert!(history.samples.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn tracks_each_peak_time_and_prefers_the_latest_equal_reading() {
+        let first = Local::now();
+        let last = first + chrono::TimeDelta::seconds(5);
+        let history = UsageHistory {
+            samples: VecDeque::from([
+                Some(UsageReading {
+                    at: first,
+                    values: [Some(21_875), Some(1_250)],
+                }),
+                None,
+                Some(UsageReading {
+                    at: last,
+                    values: [Some(2_375), Some(1_250)],
+                }),
+            ]),
+            ..UsageHistory::default()
+        };
+        assert_eq!(history.peak(UsageMetric::Cpu), Some((21_875, first)));
+        assert_eq!(history.peak(UsageMetric::Memory), Some((1_250, last)));
     }
 }

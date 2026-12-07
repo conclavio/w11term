@@ -23,18 +23,18 @@ pub use block_io::{
 pub use change::{ChangeOutcome, ControlAction, ControlAction as ServiceAction};
 pub use disk::{RemotePath, Usage as DiskUsage};
 pub use docker::{
-    COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, CONTAINER_LOG_LINES, ComposeActivityScope,
-    ComposeConfiguration, ComposeConfigurationSource, ComposeDependencies, ComposeDependency,
-    ComposeDependencyReplica, ComposeLogFailure, ComposeLogSnapshot, ComposeLogSource,
-    ComposeReplicaSummary, ComposeResourceUse, ComposeResources, Container, ContainerDetails,
-    ContainerDiskRow, ContainerEvent, ContainerEventsWindow, ContainerHealthCheck,
-    ContainerHealthChecks, ContainerId, ContainerProcess, ContainerProcesses,
-    ContainerRestartChange, ContainerRestartPolicy, ContainerUsage, DockerBuildCacheDiskUsage,
-    DockerContainerDiskUsage, DockerDiskUsage, DockerEvent, DockerEventResource,
-    DockerImageConsumers, DockerImageDetails, DockerImageDiskUsage, DockerImageId, DockerImageRow,
-    DockerNetworkDetails, DockerNetworkEndpoint, DockerNetworkId, DockerNetworkRow,
-    DockerVolumeDetails, DockerVolumeDiskUsage, DockerVolumeName, DockerVolumeRow,
-    DockerVolumeTarget, ImageDiskRow,
+    COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, CONTAINER_LOG_LINES, CONTAINER_USAGE_LIMIT,
+    ComposeActivityScope, ComposeConfiguration, ComposeConfigurationSource, ComposeDependencies,
+    ComposeDependency, ComposeDependencyReplica, ComposeLogFailure, ComposeLogSnapshot,
+    ComposeLogSource, ComposeReplicaSummary, ComposeResourceUse, ComposeResources, Container,
+    ContainerDetails, ContainerDiskRow, ContainerEvent, ContainerEventsWindow,
+    ContainerHealthCheck, ContainerHealthChecks, ContainerId, ContainerProcess, ContainerProcesses,
+    ContainerRestartChange, ContainerRestartPolicy, ContainerUsage, ContainerUsageSnapshot,
+    DockerBuildCacheDiskUsage, DockerContainerDiskUsage, DockerDiskUsage, DockerEvent,
+    DockerEventResource, DockerImageConsumers, DockerImageDetails, DockerImageDiskUsage,
+    DockerImageId, DockerImageRow, DockerNetworkDetails, DockerNetworkEndpoint, DockerNetworkId,
+    DockerNetworkRow, DockerVolumeDetails, DockerVolumeDiskUsage, DockerVolumeName,
+    DockerVolumeRow, DockerVolumeTarget, ImageDiskRow,
 };
 pub use docker::{ContainerFilesystemChange, FilesystemChangeKind};
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};

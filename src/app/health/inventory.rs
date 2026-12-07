@@ -1,20 +1,21 @@
 use super::*;
 use std::num::NonZeroU32;
 use w11term::ssh::health::{
-    COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, CONTAINER_LOG_LINES, ComposeActivityScope,
-    ComposeConfiguration, ComposeConfigurationSource, ComposeLogFailure, ComposeLogSource,
-    ComposeResourceUse, ComposeResources, Container, ContainerDetails, ContainerEvent,
-    ContainerEventsWindow, ContainerHealthCheck, ContainerHealthChecks, ContainerId,
-    ContainerProcess, ContainerProcesses, ContainerRestartChange, ContainerRestartPolicy,
-    ContainerUsage, DockerBuildCacheDiskUsage, DockerContainerDiskUsage, DockerDiskUsage,
-    DockerEvent, DockerEventResource, DockerImageConsumers, DockerImageDetails,
-    DockerImageDiskUsage, DockerImageId, DockerImageRow, DockerNetworkDetails, DockerNetworkId,
-    DockerNetworkRow, DockerVolumeDetails, DockerVolumeDiskUsage, DockerVolumeName,
-    DockerVolumeRow, DockerVolumeTarget, HostJournal, InvocationId, JOURNAL_LINES, Journal,
-    JournalBoot, JournalBootId, JournalFilter, JournalServices, JournalSeverity, LogFollow,
-    LogFollowState, LogRange, ProcessDetails, Service, ServiceDependency, ServiceDetails,
-    ServiceEnablement, ServiceMainProcess, ServiceRunList, ServiceUnit, SystemdTimer,
-    SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget, TimerUnit,
+    COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, CONTAINER_LOG_LINES, CONTAINER_USAGE_LIMIT,
+    ComposeActivityScope, ComposeConfiguration, ComposeConfigurationSource, ComposeLogFailure,
+    ComposeLogSource, ComposeResourceUse, ComposeResources, Container, ContainerDetails,
+    ContainerEvent, ContainerEventsWindow, ContainerHealthCheck, ContainerHealthChecks,
+    ContainerId, ContainerProcess, ContainerProcesses, ContainerRestartChange,
+    ContainerRestartPolicy, ContainerUsage, ContainerUsageSnapshot, DockerBuildCacheDiskUsage,
+    DockerContainerDiskUsage, DockerDiskUsage, DockerEvent, DockerEventResource,
+    DockerImageConsumers, DockerImageDetails, DockerImageDiskUsage, DockerImageId, DockerImageRow,
+    DockerNetworkDetails, DockerNetworkId, DockerNetworkRow, DockerVolumeDetails,
+    DockerVolumeDiskUsage, DockerVolumeName, DockerVolumeRow, DockerVolumeTarget, HostJournal,
+    InvocationId, JOURNAL_LINES, Journal, JournalBoot, JournalBootId, JournalFilter,
+    JournalServices, JournalSeverity, LogFollow, LogFollowState, LogRange, ProcessDetails, Service,
+    ServiceDependency, ServiceDetails, ServiceEnablement, ServiceMainProcess, ServiceRunList,
+    ServiceUnit, SystemdTimer, SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget,
+    TimerUnit,
 };
 use w11term::ssh::health::{
     ComposeDependencies, ComposeDependency, ComposeDependencyReplica, ComposeReplicaSummary,
@@ -38,6 +39,8 @@ mod container_volume;
 mod docker_activity;
 mod docker_catalog;
 mod docker_disk_usage;
+mod docker_usage_poll;
+mod docker_usage_ranking;
 mod history;
 mod inspection;
 mod log;
@@ -310,6 +313,10 @@ pub enum Action {
     OpenComposeLocation(Arc<()>, compose_configuration::Location),
     OpenDockerDiskUsage(Arc<()>),
     DockerDiskUsage(Arc<()>, docker_disk_usage::Edit),
+    OpenDockerUsageRanking(Arc<()>),
+    SortDockerUsage(Arc<()>, usize),
+    MonitorDockerUsage(Arc<()>, bool),
+    SaveDockerUsageSnapshot(Arc<()>),
     OpenDockerCatalog(Arc<()>, docker_catalog::Kind),
     DockerCatalog(Arc<()>, docker_catalog::Edit),
     OpenDockerActivity(Arc<()>),
@@ -329,6 +336,7 @@ pub enum Action {
     InspectMainProcess(Arc<()>, ServiceMainProcess),
     BrowseMainProcessDirectory(Arc<()>),
     MonitorContainerUsage(Arc<()>, bool),
+    OpenContainerUsageLogs(Arc<()>, container_details::UsageMetric),
     OpenContainerHealthChecks(Arc<()>),
     SelectContainerHealthCheck(Arc<()>, usize),
     OpenContainerEvents(Arc<()>),
@@ -399,6 +407,7 @@ pub enum Data {
     ServiceRuns(ServiceRunList),
     ServiceDependencies(Vec<ServiceDependency>),
     ContainerUsage(Option<Box<ContainerUsage>>),
+    ContainerUsageSnapshot(ContainerUsageSnapshot),
     ContainerHealthChecks(Box<ContainerHealthChecks>),
     ContainerEvents(Vec<ContainerEvent>),
     ContainerFilesystemChanges(Vec<ContainerFilesystemChange>),
@@ -470,6 +479,7 @@ enum Request {
     PeerServices(Connection),
     ServiceDependencies(ServiceUnit),
     ContainerUsage(ContainerId),
+    ContainerUsageSnapshot(Vec<ContainerId>),
     ContainerHealthChecks(ContainerId),
     ContainerEvents(ContainerId, ContainerEventsWindow),
     ContainerFilesystemChanges(ContainerId),
@@ -566,6 +576,9 @@ impl Request {
             Self::ContainerUsage(id) => target
                 .container_usage_blocking(id, canceled)
                 .map(|usage| Data::ContainerUsage(usage.map(Box::new))),
+            Self::ContainerUsageSnapshot(ids) => target
+                .container_usage_snapshot_blocking(&ids, canceled)
+                .map(Data::ContainerUsageSnapshot),
             Self::ContainerHealthChecks(id) => target
                 .container_health_checks_blocking(id, canceled)
                 .map(|checks| Data::ContainerHealthChecks(Box::new(checks))),
@@ -677,6 +690,7 @@ pub(super) struct Browser {
     compose_configuration: Option<compose_configuration::Panel>,
     compose_dependencies: Option<compose_dependencies::Panel>,
     docker_disk_usage: Option<docker_disk_usage::Panel>,
+    docker_usage_ranking: Option<docker_usage_ranking::Panel>,
     docker_catalog: Option<docker_catalog::Panel>,
     docker_activity: Option<docker_activity::History>,
     compose_log_failures: Vec<ComposeLogFailure>,
@@ -810,6 +824,7 @@ impl Browser {
             compose_configuration: None,
             compose_dependencies: None,
             docker_disk_usage: None,
+            docker_usage_ranking: None,
             docker_catalog: None,
             docker_activity: None,
             compose_log_failures: Vec::new(),
@@ -931,6 +946,9 @@ impl Browser {
         }
         if let Some(disk_usage) = &mut self.docker_disk_usage {
             return disk_usage.next_request();
+        }
+        if let Some(usage) = &mut self.docker_usage_ranking {
+            return usage.next_request();
         }
         if let Some(catalog) = &mut self.docker_catalog {
             return catalog.next_request();
@@ -1143,6 +1161,8 @@ impl Browser {
             scope.label()
         } else if let Some(disk_usage) = &self.docker_disk_usage {
             disk_usage.title()
+        } else if self.docker_usage_ranking.is_some() {
+            docker_usage_ranking::TITLE
         } else if let Some(catalog) = &self.docker_catalog {
             catalog.title()
         } else if let Some(activity) = &self.docker_activity {
@@ -1180,6 +1200,8 @@ impl Browser {
             }
         } else if let Some(disk_usage) = &self.docker_disk_usage {
             disk_usage.refresh_label()
+        } else if self.docker_usage_ranking.is_some() {
+            "Refresh Docker usage"
         } else if let Some(catalog) = &self.docker_catalog {
             catalog.refresh_label()
         } else if self.docker_activity.is_some() {
@@ -1212,6 +1234,7 @@ impl Browser {
     pub(super) fn listing(&self) -> bool {
         self.selected.is_none()
             && self.docker_disk_usage.is_none()
+            && self.docker_usage_ranking.is_none()
             && self.docker_catalog.is_none()
             && self.docker_activity.is_none()
             && self.compose_configuration.is_none()
@@ -1228,6 +1251,28 @@ impl Browser {
             && !self.pending()
     }
 
+    fn can_compare_docker_usage(&self) -> bool {
+        self.kind == Kind::Docker
+            && self.listing()
+            && self.list_loaded
+            && self.inspection.is_none()
+            && !self.matches.is_empty()
+            && !self.pending()
+            && self.start_range.is_none()
+            && !self.shows_compose_index()
+            && !self.shows_compose_services()
+    }
+
+    fn compare_docker_usage_button(&self, ctx: &ViewContext<TerminalApp>) -> View {
+        let visit = self.visit.clone();
+        Button::new()
+            .style(ButtonStyle::Subtle)
+            .automation_name("Compare Docker usage")
+            .is_enabled(self.can_compare_docker_usage())
+            .on_click(ctx.callback(move |_| message(Action::OpenDockerUsageRanking(visit.clone()))))
+            .content("Usage")
+    }
+
     fn host_journal(&self) -> Option<HostJournal> {
         match &self.selected {
             Some((LogSource::Host(scope, _), _)) => Some(*scope),
@@ -1237,6 +1282,10 @@ impl Browser {
 
     fn invocation_journal(&self) -> bool {
         matches!(self.selected, Some((LogSource::Invocation(..), _)))
+    }
+
+    fn usage_peak_log(&self) -> bool {
+        self.kind == Kind::Docker && self.return_browser.is_some()
     }
 
     fn log_labels(&self) -> &LogLabels {
@@ -1292,6 +1341,16 @@ impl Browser {
 
     pub(super) fn pending(&self) -> bool {
         self.pending.is_some()
+    }
+
+    fn reading_docker_usage(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| matches!(pending.request, Request::ContainerUsageSnapshot(_)))
+    }
+
+    fn can_inspect_target(&self) -> bool {
+        self.can_refresh() || self.reading_docker_usage()
     }
 
     pub(super) fn handle_identity(&self, owner: &Arc<()>) -> Option<(NonZeroU32, u64)> {
@@ -1530,6 +1589,8 @@ impl Browser {
                 label.into()
             } else if !self.inspection_path.is_empty() {
                 "Back to dependencies".into()
+            } else if self.docker_usage_ranking.is_some() {
+                "Back to Docker usage".into()
             } else if let Some(disk_usage) = &self.docker_disk_usage {
                 disk_usage.inspection_back_label().into()
             } else if let Some(catalog) = &self.docker_catalog {
@@ -1558,6 +1619,12 @@ impl Browser {
             }
         } else if let Some(disk_usage) = &self.docker_disk_usage {
             disk_usage.back_label().into()
+        } else if self.docker_usage_ranking.is_some() {
+            if self.compose_project().is_some() {
+                self.compose_containers_back_label().into()
+            } else {
+                "Back to containers".into()
+            }
         } else if let Some(catalog) = &self.docker_catalog {
             catalog.back_label().into()
         } else if let Some(activity) = &self.docker_activity {
@@ -1627,6 +1694,10 @@ impl Browser {
                 self.inspection_path.len() < MAX_INSPECTION_DEPTH,
                 ctx,
             ));
+            return body;
+        }
+        if let Some(usage) = &self.docker_usage_ranking {
+            body.extend(usage.fields(self, can_save, ctx));
             return body;
         }
         if let Some(catalog) = &self.docker_catalog {
@@ -1715,6 +1786,7 @@ impl Browser {
                     self.selected_target_view(&mut body, target, change_allowed, ctx);
                     if target.available()
                         && self.action_review.is_none()
+                        && !self.usage_peak_log()
                         && !self.lists_journal_services()
                     {
                         body.push(KeyedView::new(
@@ -1776,6 +1848,7 @@ impl Browser {
                 Request::Log(..) => Some(log_labels.loading),
                 Request::JournalBoots
                 | Request::DockerDiskUsage
+                | Request::ContainerUsageSnapshot(_)
                 | Request::DockerNetworks
                 | Request::DockerVolumes
                 | Request::DockerImages
@@ -2057,6 +2130,7 @@ impl Browser {
                                 message(Action::OpenComposeActivity(activity_visit.clone()))
                             }))
                             .content("Activity"),
+                        self.compare_docker_usage_button(ctx),
                     )),
             ));
             if service.is_none() {
@@ -2168,6 +2242,11 @@ impl Browser {
                             catalog_button(docker_catalog::Kind::Image, "Images", "Docker images"),
                             disk_usage,
                             activity,
+                            if self.start_range.is_none() {
+                                self.compare_docker_usage_button(ctx)
+                            } else {
+                                View::empty()
+                            },
                         )),
                 )),
             ));
@@ -2354,13 +2433,14 @@ impl Browser {
         let target = target.clone();
         let action = ctx.callback(move |_| message(Action::Inspect(visit.clone(), target.clone())));
         let label = format!("Inspect {noun} {name}");
+        let enabled = self.can_inspect_target();
         if icon {
             title_tools::button(&label)
                 .grid_column(1)
                 .width(32.0)
                 .height(32.0)
                 .vertical_alignment(VerticalAlignment::Center)
-                .is_enabled(self.can_refresh())
+                .is_enabled(enabled)
                 .on_click(action)
                 .content(
                     FontIcon::new()
@@ -2372,7 +2452,7 @@ impl Browser {
                 .automation_name(&label)
                 .style(ButtonStyle::Subtle)
                 .horizontal_alignment(HorizontalAlignment::Left)
-                .is_enabled(self.can_refresh())
+                .is_enabled(enabled)
                 .on_click(action)
                 .content(format!("Inspect {noun}"))
         }
@@ -2484,6 +2564,9 @@ impl TerminalApp {
             self.close_health();
             return;
         }
+        if let Action::SaveDockerUsageSnapshot(visit) = &action {
+            return self.save_docker_usage_snapshot(visit, ctx);
+        }
         if let Action::Document(visit, log::Action::Save(kind)) = &action {
             self.save_health_log(visit, *kind, ctx);
             return;
@@ -2526,6 +2609,9 @@ impl TerminalApp {
         }
         if let Action::OpenContainerShell(visit) = &action {
             return self.open_container_shell(visit, ctx);
+        }
+        if let Action::OpenContainerUsageLogs(visit, metric) = &action {
+            return self.open_container_usage_logs(visit, *metric);
         }
         if let Action::SaveContainerFile(visit, path) = &action {
             return self.save_container_file(visit, path, ctx);
@@ -2703,6 +2789,11 @@ impl TerminalApp {
                 }
                 browser.pending = None;
             }
+            Action::Back if browser.docker_usage_ranking.is_some() => {
+                browser.docker_usage_ranking = None;
+                browser.pending = None;
+                browser.visit = Arc::new(());
+            }
             Action::Back if let Some(catalog) = &mut browser.docker_catalog => {
                 if !catalog.close_details() {
                     browser.docker_catalog = None;
@@ -2762,6 +2853,10 @@ impl TerminalApp {
                 }
                 if let Some(disk_usage) = &mut browser.docker_disk_usage {
                     disk_usage.refresh();
+                    return;
+                }
+                if let Some(usage) = &mut browser.docker_usage_ranking {
+                    usage.refresh();
                     return;
                 }
                 if let Some(catalog) = &mut browser.docker_catalog {
@@ -2871,6 +2966,41 @@ impl TerminalApp {
                 browser.docker_catalog = Some(docker_catalog::Panel::new(kind));
                 browser.visit = Arc::new(());
             }
+            Action::OpenDockerUsageRanking(visit)
+                if Arc::ptr_eq(&visit, &browser.visit) && browser.can_compare_docker_usage() =>
+            {
+                let subjects = browser
+                    .matches
+                    .iter()
+                    .take(CONTAINER_USAGE_LIMIT + 1)
+                    .filter_map(|&index| {
+                        let row = &browser.rows[index];
+                        let InventoryTarget::Container(id) = &row.target else {
+                            return None;
+                        };
+                        Some((id.clone(), row.name.clone()))
+                    })
+                    .collect();
+                browser.docker_usage_ranking = Some(docker_usage_ranking::Panel::new(subjects));
+                browser.visit = Arc::new(());
+            }
+            Action::SortDockerUsage(visit, index)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && browser.inspection.is_none()
+                    && let Some(usage) = &mut browser.docker_usage_ranking =>
+            {
+                usage.set_sort(index);
+            }
+            Action::MonitorDockerUsage(visit, enabled)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && browser.inspection.is_none()
+                    && let Some(usage) = &mut browser.docker_usage_ranking =>
+            {
+                usage.monitor(enabled);
+                if !enabled && browser.reading_docker_usage() {
+                    browser.pending = None;
+                }
+            }
             Action::DockerCatalog(visit, edit)
                 if browser.inspection.is_none()
                     && let Some(catalog) = &mut browser.docker_catalog =>
@@ -2961,13 +3091,19 @@ impl TerminalApp {
                     && browser.inspection.is_none()
                     && browser.timers.is_none()
                     && browser.action_review.is_none()
-                    && browser.can_refresh()
+                    && !browser.usage_peak_log()
+                    && browser.can_inspect_target()
                     && !browser.lists_journal_services()
                     && !browser.shows_compose_index()
                     && !browser.shows_compose_services()
                     && target.available() =>
             {
-                let name = if browser.listing() {
+                let name = if let Some(usage) = &browser.docker_usage_ranking {
+                    match &target {
+                        InventoryTarget::Container(id) => usage.name(id),
+                        InventoryTarget::Service(_) => None,
+                    }
+                } else if browser.listing() {
                     browser
                         .rows
                         .iter()
@@ -2985,7 +3121,11 @@ impl TerminalApp {
                         })
                 };
                 if let Some(name) = name {
-                    browser.inspection = Some(inspection::Inspection::new(target, name.to_owned()));
+                    let inspection = inspection::Inspection::new(target, name.to_owned());
+                    if browser.reading_docker_usage() {
+                        browser.pending = None;
+                    }
+                    browser.inspection = Some(inspection);
                 }
             }
             Action::MonitorContainerUsage(visit, enabled)
@@ -3140,6 +3280,7 @@ impl TerminalApp {
             Action::SaveOomEvidence(_)
             | Action::FollowDockerActivity(_)
             | Action::OpenContainerShell(_)
+            | Action::SaveDockerUsageSnapshot(_)
             | Action::SaveContainerFile(..) => (),
             Action::Finished(ticket, result) => {
                 let Some(pending) = browser
@@ -3158,6 +3299,10 @@ impl TerminalApp {
                 }
                 if let Some(disk_usage) = &mut browser.docker_disk_usage {
                     disk_usage.finish(&pending.request, result);
+                    return;
+                }
+                if let Some(usage) = &mut browser.docker_usage_ranking {
+                    usage.finish(result);
                     return;
                 }
                 if let Some(catalog) = &mut browser.docker_catalog {
@@ -3246,6 +3391,7 @@ impl TerminalApp {
                         | Data::ComposeResources(_)
                         | Data::Details(_)
                         | Data::ContainerUsage(_)
+                        | Data::ContainerUsageSnapshot(_)
                         | Data::ContainerHealthChecks(_)
                         | Data::ContainerEvents(_)
                         | Data::ContainerFilesystemChanges(_)
@@ -3359,6 +3505,51 @@ impl TerminalApp {
             LogSource::Invocation(unit, id, JournalFilter::default()),
             name,
         );
+        self.health.inventory = Some(browser);
+    }
+
+    fn open_container_usage_logs(
+        &mut self,
+        visit: &Arc<()>,
+        metric: container_details::UsageMetric,
+    ) {
+        let Some((target, name, range)) =
+            self.health
+                .inventory
+                .as_ref()
+                .filter(|browser| {
+                    browser.action_review.is_none()
+                        && browser.return_browser.is_none()
+                        && browser.pending.as_ref().is_none_or(|pending| {
+                            matches!(pending.request, Request::ContainerUsage(_))
+                        })
+                })
+                .and_then(|browser| {
+                    browser
+                        .inspection
+                        .as_ref()?
+                        .container_usage_log_target(visit, metric)
+                })
+        else {
+            return;
+        };
+        let mut parent = self
+            .health
+            .inventory
+            .take()
+            .expect("container inspection is open");
+        parent.pending = None;
+        if let Some(log) = &mut parent.log {
+            log.pause_follow();
+        }
+        let mut browser = Browser {
+            return_browser: Some(Box::new(parent)),
+            return_label: "Back to container details",
+            start_range: Some(range),
+            direct: true,
+            ..Browser::new(Kind::Docker)
+        };
+        browser.select_target_log(target, name);
         self.health.inventory = Some(browser);
     }
 
@@ -3547,6 +3738,8 @@ impl TerminalApp {
                     timers.finish(&request, Err(error.to_string()));
                 } else if let Some(disk_usage) = &mut browser.docker_disk_usage {
                     disk_usage.finish(&request, Err(error.to_string()));
+                } else if let Some(usage) = &mut browser.docker_usage_ranking {
+                    usage.finish(Err(error.to_string()));
                 } else if let Some(catalog) = &mut browser.docker_catalog {
                     catalog.finish(&request, Err(error.to_string()));
                 } else if let Some(activity) = &mut browser.docker_activity {

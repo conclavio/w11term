@@ -453,6 +453,124 @@ try {
     if (@(Read-LiveLogTrace $trace).Count -ne $requestsBeforeProjects) {
         throw 'Browsing Compose projects issued a remote request before inspection'
     }
+    $rankingMode = Join-Path $fixture 'docker-ranking-mode'
+    [IO.File]::WriteAllText($rankingMode, 'ok')
+    $projectFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
+    $null = Wait-Until 'both project containers are eligible for usage comparison' {
+        Find-Element '2 of 2 containers'
+    }
+    Click-Docker 'Compare Docker usage'
+    $gatewayUsage = "CPU 218.75%${dot}Memory 32MiB / 64MiB (50.00%)"
+    $workerUsage = "CPU 23.75%${dot}Memory 1.25GiB / 4GiB (31.25%)"
+    $null = Wait-Until 'Docker usage ranks the matching project containers by CPU' {
+        $labels = @(Get-NativeTextLabels)
+        $gatewayIndex = [Array]::IndexOf($labels, $gatewayUsage)
+        $workerIndex = [Array]::IndexOf($labels, $workerUsage)
+        ($labels -like 'Usage reported for 2 of 2 containers*') -and
+            $gatewayIndex -ge 0 -and $workerIndex -gt $gatewayIndex -and !(Find-Element 'staging-gateway')
+    }
+    Select-NativeComboItem 'Sort Docker usage' 'Memory used' -Close
+    $null = Wait-Until 'Docker usage compares memory across binary units' {
+        $labels = @(Get-NativeTextLabels)
+        $gatewayIndex = [Array]::IndexOf($labels, $gatewayUsage)
+        $workerIndex = [Array]::IndexOf($labels, $workerUsage)
+        $workerIndex -ge 0 -and $gatewayIndex -gt $workerIndex
+    }
+    Assert-LiveShell 'shell-alongside-docker-usage/'
+    [IO.File]::WriteAllText($rankingMode, 'replaced')
+    Click-Docker 'Refresh Docker usage'
+    $null = Wait-Until 'the usage comparison retains its snapshot after a mismatched ID' {
+        ((Get-NativeTextLabels) -like "Previous result${dot}*unexpected or duplicate container ID*") -and
+            (Find-Element $workerUsage) -and (Find-Element $gatewayUsage)
+    }
+    [IO.File]::WriteAllText($rankingMode, 'unavailable')
+    Click-Docker 'Refresh Docker usage'
+    $null = Wait-Until 'a missing usage reading stays in the scope without becoming zero usage' {
+        ((Get-NativeTextLabels) -like 'Usage reported for 1 of 2 containers*') -and
+            (Find-Element 'No usage reported') -and !(Find-Element $workerUsage)
+    }
+    $rankingTrace = Join-Path $fixture 'docker-ranking-trace'
+    $healthTrace = Join-Path $fixture 'health-trace'
+    [IO.File]::WriteAllText($rankingMode, 'hold')
+    Click-Docker 'Start live Docker comparison'
+    $inspectHeld = Wait-Until 'an opted-in read starts without clicking Refresh' {
+        $entry = Read-LiveLogTrace $rankingTrace | Where-Object { $_ -like '* hold *' } | Select-Object -First 1
+        if ($entry) { $entry.Split(' ')[0] }
+    }
+    Assert-LiveShell 'shell-during-live-usage-comparison/'
+    Click-Docker 'Inspect container web'
+    $null = Wait-Until 'the usage row inspects its exact container' {
+        (Find-Element ('ID ' + [IO.File]::ReadAllText((Join-Path $fixture 'docker-id')))) -and
+            (Read-LiveLogTrace $healthTrace | Where-Object { $_ -ceq "close $inspectHeld" })
+    }
+    [IO.File]::WriteAllText($rankingMode, 'live')
+    Click-Docker 'Back to Docker usage'
+    $liveUsage = "CPU 128.50%${dot}Memory 64MiB / 128MiB (50.00%)"
+    $null = Wait-Until 'Back resumes live comparison with the same memory order' {
+        $labels = @(Get-NativeTextLabels)
+        $gatewayIndex = [Array]::IndexOf($labels, $liveUsage)
+        $workerIndex = [Array]::IndexOf($labels, $workerUsage)
+        $workerIndex -ge 0 -and $gatewayIndex -gt $workerIndex -and
+            (Find-Element 'Pause live Docker comparison' $button)
+    }
+    $usageFile = Join-Path $State 'saved-usage.json'
+    Click-Docker 'Save Docker usage snapshot'
+    $usageDialog = Wait-OwnedDialog 'Save Docker usage snapshot'
+    [IO.File]::WriteAllText($rankingMode, 'export')
+    $updatedUsage = "CPU 64.25%${dot}Memory 32MiB / 64MiB (50.00%)"
+    $null = Wait-Until 'the live ranking keeps updating while Save is open' { Find-Element $updatedUsage }
+    [IO.File]::WriteAllText($rankingMode, 'hold')
+    $null = Wait-Until 'the usage snapshot filename is entered' {
+        [FixtureDialog]::SetCommonDialogFilename($usageDialog, $usageFile) -or
+            [FixtureDialog]::SetFilename($usageDialog, $usageFile, 'docker-usage.json')
+    }
+    $null = Wait-Until 'confirm the usage snapshot save' { [FixtureDialog]::ClickButton($usageDialog, 1) }
+    $null = Wait-Until 'the versioned usage snapshot is saved' { [IO.File]::Exists($usageFile) }
+    $report = [IO.File]::ReadAllText($usageFile) | ConvertFrom-Json
+    $profile = ([IO.File]::ReadAllText((Join-Path $State 'profiles.json')) | ConvertFrom-Json).profiles.'palette-ssh'
+    $frozen = $report.containers | Where-Object { $_.name -ceq 'web' }
+    if ($report.kind -cne 'w11term-docker-usage' -or $report.schema_version -ne 1 -or
+        $report.stale -or $report.sort -cne 'memory_used' -or $report.reported_containers -ne 2 -or
+        $report.endpoint.host -cne $profile.host -or $report.endpoint.user -cne $profile.user -or
+        $report.endpoint.port -ne $profile.port -or $report.scope.compose_project -cne 'edge-prod' -or
+        $null -ne $report.scope.compose_service -or $report.scope.filter -cne '' -or
+        $report.containers.Count -ne 2 -or $report.containers[0].name -cne 'web-shadow' -or
+        $frozen.id -cne [IO.File]::ReadAllText((Join-Path $fixture 'docker-id')) -or
+        $frozen.usage.cpu_basis_points -ne 12850 -or $frozen.usage.memory_used_bytes -ne 67108864 -or
+        $frozen.usage.memory_limit_basis_points -ne 5000 -or $frozen.usage.tasks -ne 7 -or
+        $report.sampled_at -notmatch '[-+]\d{2}:\d{2}$') {
+        throw 'The saved usage snapshot did not preserve the sample and scope shown when Save was opened'
+    }
+    $pauseHeld = Wait-Until 'the next periodic read starts without an action' {
+        $entries = @(Read-LiveLogTrace $rankingTrace | Where-Object { $_ -like '* hold *' })
+        if ($entries.Count -ge 2) { $entries[1].Split(' ')[0] }
+    }
+    Click-Docker 'Pause live Docker comparison'
+    $null = Wait-Until 'pausing closes the tools channel and retains the snapshot' {
+        (Read-LiveLogTrace $healthTrace | Where-Object { $_ -ceq "close $pauseHeld" }) -and
+            (Find-Element $updatedUsage) -and (Find-Element 'Start live Docker comparison' $button)
+    }
+    [IO.File]::WriteAllText($rankingMode, 'unavailable')
+    $pausedRequests = @(Read-LiveLogTrace $rankingTrace).Count
+    Start-Sleep -Milliseconds 5500
+    if (@(Read-LiveLogTrace $rankingTrace).Count -ne $pausedRequests) {
+        throw 'Pausing live Docker usage allowed an unsolicited refresh'
+    }
+    Click-Docker 'Back to project containers'
+    $projectFilter = Wait-Until 'returning to the original container filter' { Find-Element 'Filter project containers' }
+    $projectFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('gateway')
+    $null = Wait-Until 'the scope is narrowed to one container' { Find-Element '1 of 2 containers' }
+    Click-Docker 'Compare Docker usage'
+    $null = Wait-Until 'the narrowed comparison excludes the worker' {
+        ((Get-NativeTextLabels) -like 'Usage reported for 1 of 1 containers*') -and
+            (Find-Element $gatewayUsage) -and !(Find-Element 'Inspect container web-shadow' $button)
+    }
+    Click-Docker 'Back to project containers'
+    $null = Wait-Until 'closing the usage comparison restores the container filter' {
+        $filter = Find-Element 'Filter project containers'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'gateway'
+    }
+    [IO.File]::Delete($rankingMode)
     Click-Docker 'Project logs'
     $null = Wait-Until 'the project log request uses the current filtered roster' {
         $text = Get-ContainerLog
@@ -954,6 +1072,45 @@ try {
     $null = Wait-Until 'Docker CPU history includes readings over 100 percent' {
         Find-Element "CPU history${dot}Peak 218.75%"
     }
+    [IO.File]::WriteAllText($usageMode, 'ok')
+    $null = Wait-Until 'the current reading falls below the recorded CPU peak' {
+        $usage = Get-DockerDetails 'usage'
+        $usage -and $usage.Contains("CPU${dot}23.75%")
+    }
+    Click-Docker 'Pause live usage'
+    $prefix = "CPU peak${dot}218.75% at "
+    $peak = Wait-Until 'the peak has a Windows-local sample time' {
+        Get-NativeTextLabels | Where-Object { $_.StartsWith($prefix, [StringComparison]::Ordinal) } |
+            Select-Object -First 1
+    }
+    $invariant = [Globalization.CultureInfo]::InvariantCulture
+    $at = [DateTimeOffset]::ParseExact($peak.Substring($prefix.Length), 'yyyy-MM-dd HH:mm:ss zzz', $invariant).ToUniversalTime()
+    $dockerFrom = $at.AddSeconds(-150).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", $invariant)
+    $dockerUntil = $at.AddSeconds(149).ToString("yyyy-MM-dd'T'HH:mm:ss'.999999999Z'", $invariant)
+    $peakTrace = Join-Path $fixture 'log-history-trace'
+    [IO.File]::WriteAllLines((Join-Path $fixture 'log-history-command-windows'), [string[]]@('', "--since=$dockerFrom --until=$dockerUntil"))
+    [IO.File]::WriteAllText($peakTrace, '')
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-mode'), 'command-window')
+    Click-Docker 'Logs around peak'
+    $menu = [System.Windows.Automation.ControlType]::MenuItem
+    $null = Wait-Until 'memory is also available in the peak menu' { Find-Element 'Memory peak' $menu }
+    Invoke-Button (Wait-Until 'the CPU peak log action' { Find-Element 'CPU peak' $menu })
+    $null = Wait-Until 'the CPU peak opens the historical Docker logs' {
+        (Get-ContainerLog) -like '*command window docker stderr*'
+    }
+    $id = [IO.File]::ReadAllText((Join-Path $fixture 'docker-id'))
+    $expected = "LC_ALL=C docker container logs --timestamps --since=$dockerFrom --until=$dockerUntil -- $id"
+    $requests = @(Read-LiveLogTrace $peakTrace | ForEach-Object { $_.Split(' ', 2)[1] })
+    if ($requests.Count -ne 1 -or $requests[0] -cne $expected) {
+        throw "Expected the CPU peak to open '$expected'. Actual requests: $($requests -join ' | ')"
+    }
+    Assert-LiveShell 'shell-during-docker-peak-logs/'
+    Click-Docker 'Back to container details'
+    $null = Wait-Until 'going back restores the paused history and its original peak time' {
+        $usage = Get-DockerDetails 'usage'
+        $usage -and $usage.Contains("Paused${dot}") -and (Find-Element $peak)
+    }
+    [IO.File]::Delete((Join-Path $fixture 'log-history-mode'))
     Click-Docker 'Back to project containers'
     $null = Wait-Until 'return from inspection keeps the project filter' {
         $filter = Find-Element 'Filter project containers'

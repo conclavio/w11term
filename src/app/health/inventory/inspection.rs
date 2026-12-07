@@ -620,6 +620,22 @@ impl Inspection {
         self.usage.monitor(enabled);
     }
 
+    pub fn container_usage_log_target(
+        &self,
+        visit: &Arc<()>,
+        metric: container_details::UsageMetric,
+    ) -> Option<(InventoryTarget, String, LogRange)> {
+        (self.showing_details()
+            && Arc::ptr_eq(&self.visit, visit)
+            && matches!(self.target, InventoryTarget::Container(_)))
+        .then_some(())?;
+        Some((
+            self.target.clone(),
+            self.name.clone(),
+            self.usage.peak_log_range(metric)?,
+        ))
+    }
+
     pub fn configuration_location<'a>(&self, path: &'a str) -> Option<(&'a str, &'a str)> {
         self.current_service()?.configuration_location(path)
     }
@@ -867,7 +883,12 @@ impl Inspection {
                             .content("Change restart policy…"),
                     ));
                 }
-                self.usage.fields(&mut fields, &self.visit, ctx);
+                self.usage.fields(
+                    &mut fields,
+                    &self.visit,
+                    pending.is_none_or(|request| matches!(request, Request::ContainerUsage(_))),
+                    ctx,
+                );
                 let image_picker = self.current_container().and_then(|_| {
                     container_image::picker(details, &self.visit, pending.is_none(), ctx)
                 });

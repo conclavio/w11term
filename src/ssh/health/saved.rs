@@ -11,6 +11,7 @@ pub use archive::Archive;
 mod check;
 pub use check::{Budget, Metric, Outcome, Report as CheckReport};
 mod compare;
+pub mod docker_usage;
 pub mod history;
 mod markdown;
 mod process_faults;
@@ -302,6 +303,7 @@ pub fn artifact_kind(path: &Path) -> Option<Kind> {
     }
     match marker.kind.as_deref() {
         Some(KIND) if size <= ARCHIVE_BYTES => Some(Kind::HealthSnapshot),
+        Some(docker_usage::KIND) => Some(Kind::DockerUsageSnapshot),
         Some(super::group::report::KIND) if size <= super::group::report::MAX_BYTES => {
             Some(Kind::GroupHealthReport)
         }
