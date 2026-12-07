@@ -1,8 +1,11 @@
 use super::*;
+use std::path::Path;
 use w11term::{
     diagnostic_text::bytes,
     ssh::health::saved::docker_usage::{GapReason, Recording, RecordingSample, RecordingSlot},
 };
+
+mod budget;
 
 pub(super) const TITLE: &str = "Saved Docker usage recording";
 const SAVE: &str = "Save selected Docker sample…";
@@ -24,6 +27,9 @@ pub enum Edit {
     Compare,
     Save,
     SaveRecording,
+    BudgetExpanded(bool),
+    BudgetLimit(usize, String),
+    SaveBudget,
 }
 
 pub(in crate::app::health) enum State {
@@ -64,6 +70,7 @@ pub(in crate::app::health) struct Browser {
     sort: Sort,
     show_peaks: bool,
     page: usize,
+    budget: budget::Draft,
 }
 
 impl Browser {
@@ -90,11 +97,18 @@ impl Browser {
             query: String::new(),
             show_peaks: false,
             page: 0,
+            budget: budget::Draft::default(),
         }
     }
 
     pub(super) fn captured_visit(&self) -> Option<&Arc<()>> {
         self.path.is_none().then_some(&self.visit)
+    }
+
+    fn source_path(&self) -> &Path {
+        self.path
+            .as_deref()
+            .unwrap_or_else(|| Path::new("Docker usage recording"))
     }
 
     fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
@@ -193,6 +207,10 @@ impl Browser {
                     )),
             ),
         ]);
+        fields.push(KeyedView::new(
+            "budget",
+            self.budget.view(self, export_idle, ctx),
+        ));
         if self.show_peaks {
             self.append_peaks(&mut fields, ctx);
         } else if let Some(slot) = self.recording.slots().get(self.selected) {
@@ -290,14 +308,11 @@ impl Browser {
     fn comparison(&self) -> Option<Loaded> {
         let before = self.baseline?;
         let after = self.selected_capture().filter(|offset| *offset != before)?;
-        let name = self.path.as_ref().map_or_else(
-            || "Docker usage recording".into(),
-            |path| {
-                path.file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy()
-            },
-        );
+        let path = self.source_path();
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
         let snapshot = |offset| {
             Snapshot::from_report(
                 PathBuf::from(format!("{name} (+{offset} s)")),
@@ -543,6 +558,7 @@ impl TerminalApp {
                             browser.query = id;
                             browser.page = 0;
                             browser.show_peaks = false;
+                            browser.budget.expanded = false;
                         }
                     }
                     Edit::Baseline => {
@@ -592,6 +608,33 @@ impl TerminalApp {
                     Edit::SaveRecording if browser.captured_visit().is_some() => {
                         let recording = browser.recording.clone();
                         self.save_docker_usage_recording(recording, ctx);
+                    }
+                    Edit::BudgetExpanded(expanded) => browser.budget.expanded = expanded,
+                    Edit::BudgetLimit(index, text) => {
+                        if let Some(limit) = browser.budget.limits.get_mut(index) {
+                            *limit = text;
+                        }
+                    }
+                    Edit::SaveBudget if browser.budget.expanded => {
+                        let Ok(limits) = browser.budget.budgets() else {
+                            return;
+                        };
+                        if limits.is_empty() {
+                            return;
+                        }
+                        let recording = browser.recording.clone();
+                        let path = browser.source_path().to_path_buf();
+                        let query = browser.query.clone();
+                        self.begin_text_export(
+                            text_export::Subject::DockerUsageRecordingCheck,
+                            move |file| {
+                                recording
+                                    .check_peaks(&path, &query, &limits)
+                                    .map_err(std::io::Error::other)?
+                                    .write(file)
+                            },
+                            ctx,
+                        );
                     }
                     _ => (),
                 }

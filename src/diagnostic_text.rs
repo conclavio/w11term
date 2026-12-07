@@ -1,4 +1,4 @@
-//! Text formatting shared by the diagnostic viewers and CLI.
+//! Text formatting and number parsing shared by the diagnostic viewers and CLI.
 
 pub fn safe_text(text: &str) -> String {
     let mut safe = String::with_capacity(text.len());
@@ -43,6 +43,29 @@ pub fn signed_delta(before: u64, after: u64, magnitude: impl FnOnce(u64) -> Stri
         std::cmp::Ordering::Greater => "+",
     };
     format!("{sign}{}", magnitude(after.abs_diff(before)))
+}
+
+/// Parse a nonnegative decimal with up to two fractional digits into exact hundredths.
+pub fn parse_unsigned_hundredths(value: &str) -> Option<u64> {
+    let (whole, fraction) = value
+        .split_once('.')
+        .map_or((value, ""), |(whole, fraction)| (whole, fraction));
+    let decimal_places = fraction.len();
+    if whole.is_empty()
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || decimal_places > 2
+        || (decimal_places == 0 && value.contains('.'))
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let whole = whole.parse::<u64>().ok()?;
+    let hundredths = match decimal_places {
+        0 => 0,
+        1 => fraction.parse::<u64>().ok()? * 10,
+        _ => fraction.parse::<u64>().ok()?,
+    };
+    whole.checked_mul(100)?.checked_add(hundredths)
 }
 
 pub fn markdown_literal(text: &str) -> String {

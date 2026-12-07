@@ -9,7 +9,10 @@ use std::{
     path::{self, Path, PathBuf},
     process::ExitCode,
 };
-use w11term::{control::Reply, options::default_profiles_path, profiles::ProfileStore, transcript};
+use w11term::{
+    control::Reply, diagnostic_text::parse_unsigned_hundredths, options::default_profiles_path,
+    profiles::ProfileStore, transcript,
+};
 
 type OfflineCommand = fn(&[String], &mut dyn Write) -> Result<()>;
 
@@ -541,28 +544,6 @@ pub(super) fn parse_percentage_points(flag: &str, value: &str) -> Result<u16> {
         .with_context(|| {
             format!("{flag} requires a number from 0 to 100 with up to two decimal places")
         })
-}
-
-pub(super) fn parse_unsigned_hundredths(value: &str) -> Option<u64> {
-    let (whole, fraction) = value
-        .split_once('.')
-        .map_or((value, ""), |(whole, fraction)| (whole, fraction));
-    let decimal_places = fraction.len();
-    if whole.is_empty()
-        || !whole.bytes().all(|byte| byte.is_ascii_digit())
-        || decimal_places > 2
-        || (decimal_places == 0 && value.contains('.'))
-        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return None;
-    }
-    let whole = whole.parse::<u64>().ok()?;
-    let hundredths = match decimal_places {
-        0 => 0,
-        1 => fraction.parse::<u64>().ok()? * 10,
-        _ => fraction.parse::<u64>().ok()?,
-    };
-    whole.checked_mul(100)?.checked_add(hundredths)
 }
 
 pub(super) fn write_report(

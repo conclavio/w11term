@@ -2573,6 +2573,8 @@ Exit code `0` means every selected container has readings for the requested metr
 
 Use `check-docker-usage-recording` with a saved recording and at least one peak limit. The check uses every captured sample. CPU and memory-limit ceilings are percentages with up to two decimal places. CPU ceilings can exceed 100% on multicore hosts. Memory used is measured in bytes. A reading equal to the ceiling passes.
 
+The recording viewer exposes the same check under **Docker peak budgets**. It uses the current container filter and can jump from each metric to its peak sample. **Save Docker budget report…** exports the versioned verdict.
+
 ```powershell
 w11term-cli check-docker-usage-recording incident.json --filter worker --max-cpu-percent 175.25 --max-memory-bytes 67108864 --output-file verdict.json
 w11term-cli check-docker-usage-recording incident.json --max-memory-limit-percent 85
