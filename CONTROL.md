@@ -2585,6 +2585,16 @@ w11term-cli compare-docker-usage-recordings portable.json
 w11term-cli open-diagnostic --window 1 --kind docker-usage-recording-archive --file portable.json
 ```
 
+### Extract a full Docker recording
+
+In **Export Docker recording comparison**, choose **Save Before recording…** or **Save After recording…**. Each action saves the complete recording with its original scope, samples, and gaps, including containers outside the comparison filter. It works with embedded recordings after the original files move.
+
+```powershell
+w11term-cli extract-docker-usage-recording portable.json --side after --output-file next-baseline.json
+```
+
+Choose `--side before` or `--side after` for a saved comparison archive, including a checked repeat archive. The command writes the recording JSON to stdout by default. Pass `--output-file` to save to a new path and print a JSON receipt. The extracted recording is ready for Diagnostics, offline checks, or a new baseline repeat.
+
 ### Check Docker usage budgets
 
 Run `check-docker-usage` with two snapshots or one portable archive and at least one limit. Each limit applies to the increase of every selected, recorded container matched by full ID. Decreases count as zero. CPU and memory-limit increases are percentage points with up to two decimal places. CPU budgets can exceed 100 points on multicore hosts. Memory used is measured in bytes.

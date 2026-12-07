@@ -15,6 +15,8 @@ mod trend;
 pub(in crate::app::health) const TITLE: &str = "Docker recording comparison";
 const SAVE: &str = "Save Docker recording comparison…";
 const SAVE_ARCHIVE: &str = "Save reopenable Docker recording comparison…";
+const SAVE_BEFORE_RECORDING: &str = "Save Before recording…";
+const SAVE_AFTER_RECORDING: &str = "Save After recording…";
 const EXPORT_MENU: &str = "Export Docker recording comparison";
 const PAGE_SIZE: usize = 12;
 const METRICS: [&str; 3] = [
@@ -83,6 +85,8 @@ fn matching_connection(recording: &Recording, app: &TerminalApp) -> Option<Conne
 pub enum Export {
     Report,
     Archive,
+    BeforeRecording,
+    AfterRecording,
 }
 
 enum Input {
@@ -521,11 +525,16 @@ impl Component for ExportMenu {
                 [
                     MenuItem::item("report", SAVE),
                     MenuItem::item("archive", SAVE_ARCHIVE),
+                    MenuItem::separator("recordings"),
+                    MenuItem::item("before-recording", SAVE_BEFORE_RECORDING),
+                    MenuItem::item("after-recording", SAVE_AFTER_RECORDING),
                 ],
                 input.sender.callback(move |label: String| {
                     let format = match label.as_str() {
                         SAVE => Export::Report,
                         SAVE_ARCHIVE => Export::Archive,
+                        SAVE_BEFORE_RECORDING => Export::BeforeRecording,
+                        SAVE_AFTER_RECORDING => Export::AfterRecording,
                         _ => return Message::ControlIdle,
                     };
                     message(Action::Save(visit.clone(), format))
@@ -746,6 +755,9 @@ impl TerminalApp {
                 let subject = match format {
                     Export::Report => text_export::Subject::DockerUsageRecordingComparison,
                     Export::Archive => text_export::Subject::DockerUsageRecordingArchive,
+                    Export::BeforeRecording | Export::AfterRecording => {
+                        text_export::Subject::DockerUsageRecording
+                    }
                 };
                 self.begin_text_export(
                     subject,
@@ -775,6 +787,8 @@ impl TerminalApp {
                                 options,
                                 file,
                             ),
+                            Export::BeforeRecording => loaded.recordings[0].write(file),
+                            Export::AfterRecording => loaded.recordings[1].write(file),
                         }
                     },
                     ctx,

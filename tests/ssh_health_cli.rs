@@ -11,7 +11,10 @@ use w11term::ssh::health::{
         report::Report as GroupReport,
         watch::{Schedule, evidence},
     },
-    saved::{Document, Outcome},
+    saved::{
+        Document, Outcome,
+        docker_usage::{Budget, Recording, RecordingComparisonOptions, Sort as DockerSort},
+    },
 };
 
 const SAVE_ROLLOUT_SETUP: &str = "save-ssh-group-health-rollout-setup";
@@ -644,6 +647,137 @@ fn docker_recording_archive_restores_the_comparison_after_the_originals_move() {
     assert_eq!(report["counts"]["matched_by_name"], 0);
     assert_eq!(report["counts"]["before_only"], 1);
     assert_eq!(report["counts"]["after_only"], 1);
+}
+
+#[test]
+fn extracts_full_docker_recordings_from_checked_and_legacy_archives() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let originals = dir.join("originals");
+    fs::create_dir(&originals).unwrap();
+    let before = docker_recording_with_middle_peak();
+    let mut after = before.clone();
+    after["sort"] = json!("memory_used");
+    after["started_at"] = json!("2026-12-03T07:00:00.987-08:00");
+    after["samples"][0]["sampled_at"] = after["started_at"].clone();
+    after["samples"][0]["containers"][0]["id"] = json!("d".repeat(64));
+    after["samples"][0]["containers"][1]["usage"]["cpu_basis_points"] = json!(9001);
+    after["samples"][1] = json!({
+        "offset_seconds": 5, "status": "gap", "reason": "capture-failed"
+    });
+    after["samples"][2]["sampled_at"] = json!("2026-12-03T07:00:14.654321-08:00");
+    after["samples"][2]["containers"][0]["id"] = json!("e".repeat(64));
+    after["samples"][2]["containers"][0]["name"] = json!("worker candidate");
+    let [before_path, after_path] = ["before.json", "after.json"].map(|name| originals.join(name));
+    fs::write(&before_path, before.to_string()).unwrap();
+    fs::write(&after_path, after.to_string()).unwrap();
+    let before_recording = Recording::open(&before_path).unwrap();
+    let after_recording = Recording::open(&after_path).unwrap();
+    let view = || RecordingComparisonOptions {
+        filter: "stable",
+        sort: DockerSort::Cpu,
+        match_replacements_by_name: true,
+    };
+    let paths = [before_path.as_path(), after_path.as_path()];
+    let checked = before_recording
+        .checked_comparison_archive(
+            &after_recording,
+            paths,
+            view(),
+            &[Budget {
+                metric: DockerSort::Cpu,
+                maximum: 4000,
+            }],
+        )
+        .unwrap();
+    assert_eq!(checked.gate().unwrap().outcome, Outcome::Exceeded);
+    let checked_path = dir.join("checked.json");
+    checked
+        .write(fs::File::create(&checked_path).unwrap())
+        .unwrap();
+    let legacy_path = dir.join("legacy.json");
+    before_recording
+        .write_comparison_archive(
+            &after_recording,
+            paths,
+            view(),
+            fs::File::create(&legacy_path).unwrap(),
+        )
+        .unwrap();
+    let checked_bytes = fs::read(&checked_path).unwrap();
+    let legacy_bytes = fs::read(&legacy_path).unwrap();
+    fs::rename(originals, dir.join("moved")).unwrap();
+    assert!(!before_path.exists() && !after_path.exists());
+
+    let extract = |args: &[&str]| run(dir, "extract-docker-usage-recording", args);
+    let output = extract(&["checked.json", "--side", "before"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        before
+    );
+
+    let output = extract(&[
+        "checked.json",
+        "--side",
+        "after",
+        "--output-file",
+        "restored.json",
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["ok"], true);
+    let receipt_path = Path::new(receipt["result"]["path"].as_str().unwrap());
+    assert!(receipt_path.is_absolute());
+    assert!(receipt_path.ends_with("restored.json"));
+    let restored_path = dir.join("restored.json");
+    let restored = fs::read(&restored_path).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&restored).unwrap(), after);
+
+    let output = extract(&["legacy.json", "--side", "after"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        after
+    );
+
+    for destination in ["restored.json", "checked.json"] {
+        let output = extract(&[
+            "checked.json",
+            "--side",
+            "before",
+            "--output-file",
+            destination,
+        ]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+    assert_eq!(fs::read(restored_path).unwrap(), restored);
+
+    let mut tampered: Value = serde_json::from_slice(&checked_bytes).unwrap();
+    tampered["gate"]["outcome"] = json!("passed");
+    fs::write(dir.join("tampered.json"), tampered.to_string()).unwrap();
+    let output = extract(&[
+        "tampered.json",
+        "--side",
+        "after",
+        "--output-file",
+        "rejected.json",
+    ]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("Stored Docker gate outcome"),
+        "{output:?}"
+    );
+    assert!(!dir.join("rejected.json").exists());
+
+    for invalid in [&[][..], &["--side", "middle"][..]] {
+        let args = [&["checked.json", "--output-file", "invalid.json"], invalid].concat();
+        let output = extract(&args);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(!dir.join("invalid.json").exists());
+    }
+    assert_eq!(fs::read(checked_path).unwrap(), checked_bytes);
+    assert_eq!(fs::read(legacy_path).unwrap(), legacy_bytes);
 }
 
 #[test]

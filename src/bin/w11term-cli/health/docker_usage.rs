@@ -1,4 +1,5 @@
 use super::{check_exit_code, offline};
+use crate::diagnostics::read_capture_flags;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     io::Write,
@@ -85,6 +86,9 @@ pub(crate) const SUMMARY_HELP: &str =
 pub(crate) const EXTRACT_VERB: &str = "extract-docker-usage-sample";
 pub(crate) const EXTRACT_HELP: &str =
     "w11term-cli extract-docker-usage-sample RECORDING --at-seconds N [--output-file PATH]";
+pub(crate) const EXTRACT_ARCHIVE_VERB: &str = "extract-docker-usage-recording";
+pub(crate) const EXTRACT_ARCHIVE_HELP: &str =
+    "w11term-cli extract-docker-usage-recording ARCHIVE --side before|after [--output-file PATH]";
 
 pub(crate) fn parse_live(
     verb: &str,
@@ -323,6 +327,32 @@ pub(crate) fn extract(args: &[String], stdout: &mut dyn Write) -> Result<()> {
     let offset = offset.context("Provide the scheduled sample offset with --at-seconds")?;
     let snapshot = Recording::open(path)?.snapshot_at(offset)?;
     offline::write_report(stdout, output, |file| snapshot.write(file))
+}
+
+pub(crate) fn extract_archive(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let [archive, flags @ ..] = args else {
+        bail!("{EXTRACT_ARCHIVE_HELP}");
+    };
+    ensure!(
+        !archive.is_empty() && !archive.starts_with("--"),
+        "{EXTRACT_ARCHIVE_HELP}"
+    );
+    let options = read_capture_flags(EXTRACT_ARCHIVE_VERB, flags.iter().cloned(), |flag| {
+        matches!(flag, "--side" | "--output-file")
+    })?
+    .flags;
+    let side = match options.get("--side").map(String::as_str) {
+        Some("before") => 0,
+        Some("after") => 1,
+        _ => bail!("--side requires before or after"),
+    };
+    let output = options.get("--output-file").map(String::as_str);
+    ensure!(
+        output.is_none_or(|path| !path.is_empty() && !path.starts_with("--")),
+        "--output-file requires a path"
+    );
+    let (_, recordings, _) = RecordingArchive::open(Path::new(archive))?.into_parts();
+    offline::write_report(stdout, output, |file| recordings[side].write(file))
 }
 
 fn recording_args<'a>(
