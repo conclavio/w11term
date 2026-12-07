@@ -22,6 +22,8 @@ mod report;
 mod source_watch;
 
 pub(super) const TITLE: &str = "SSH log comparison";
+const DOCKER_EVENT_TITLE: &str = "Docker event comparison";
+const DOCKER_EVENT_RETENTION: &str = "Shows Docker events still retained by the daemon.";
 const PAGE_SIZE: usize = 20;
 const SWAP: &str = "Swap Before and After logs";
 
@@ -83,6 +85,7 @@ pub enum Origin {
     SingleWatch,
     ServiceRuns,
     DockerSamples,
+    DockerEventSamples,
 }
 
 impl Origin {
@@ -92,7 +95,7 @@ impl Origin {
             Self::WatchRounds => "Back to watch host history",
             Self::SingleWatch => "Back to watch round",
             Self::ServiceRuns => "Back to service runs",
-            Self::DockerSamples => "Back to trend comparison",
+            Self::DockerSamples | Self::DockerEventSamples => "Back to trend comparison",
         }
     }
 
@@ -104,6 +107,7 @@ impl Origin {
             }
             Self::ServiceRuns => "Capturing the selected service run journals…",
             Self::DockerSamples => "Capturing logs around the selected Docker samples…",
+            Self::DockerEventSamples => "Capturing Docker events around the selected samples…",
         }
     }
 }
@@ -144,6 +148,17 @@ impl State {
         origin: Option<Origin>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        let docker_events = origin == Some(Origin::DockerEventSamples)
+            || matches!(self, Self::Ready(browser) if is_docker_event_comparison(&browser.model));
+        let (title, close, swap) = if docker_events {
+            (
+                DOCKER_EVENT_TITLE,
+                "Close Docker event comparison",
+                "Swap Before and After events",
+            )
+        } else {
+            (TITLE, "Close SSH log comparison", SWAP)
+        };
         let back = origin.map(|origin| {
             (
                 origin.back_label(),
@@ -163,7 +178,7 @@ impl State {
                         .orientation(Orientation::Horizontal)
                         .children((
                             saved::comparison_button(
-                                SWAP,
+                                swap,
                                 "\u{e8ab}",
                                 browser.pending.is_none(),
                                 browser.callback(Change::Swap, ctx),
@@ -195,8 +210,8 @@ impl State {
                 Border::new()
                     .margin(10.0)
                     .content(diagnostics::header_with_action(
-                        TITLE,
-                        "Close SSH log comparison",
+                        title,
+                        close,
                         ctx.callback(|_| Message::Health(super::Action::Close)),
                         action,
                         back,
@@ -503,6 +518,14 @@ impl Browser {
         let mut rows = vec![
             KeyedView::new("before", card("Before", before)),
             KeyedView::new("after", card("After", after)),
+            KeyedView::new(
+                "event-retention",
+                if is_docker_event_comparison(&self.model) {
+                    caption(DOCKER_EVENT_RETENTION).into()
+                } else {
+                    View::empty()
+                },
+            ),
             KeyedView::new(
                 "totals",
                 caption(&format!(
@@ -895,6 +918,13 @@ fn timing_caption(timing: FirstTiming) -> String {
     )
 }
 
+fn is_docker_event_comparison(model: &Comparison) -> bool {
+    model
+        .captures
+        .iter()
+        .all(|capture| capture.header.is_docker_events())
+}
+
 fn capture_card(side: &str, capture: &Capture, watch_action: View) -> View {
     let header = &capture.header;
     let scope = match header.scope {
@@ -1175,7 +1205,8 @@ impl TerminalApp {
                         Origin::HealthPeaks
                         | Origin::WatchRounds
                         | Origin::SingleWatch
-                        | Origin::DockerSamples => {
+                        | Origin::DockerSamples
+                        | Origin::DockerEventSamples => {
                             self.return_from_saved_health_logs();
                         }
                         Origin::ServiceRuns => self.health.saved = None,

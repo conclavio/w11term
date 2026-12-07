@@ -44,6 +44,10 @@ pub enum CaptureSource {
         id: ContainerId,
         range: LogRange,
     },
+    DockerSampleEvents {
+        id: ContainerId,
+        range: LogRange,
+    },
 }
 
 /// The watch documents used to choose the journal windows.
@@ -95,6 +99,7 @@ impl CaptureSource {
             Self::WatchRoundJournal { .. } => "watch round journal",
             Self::ServiceRun { .. } => "service run journal",
             Self::DockerSample { .. } => "Docker sample logs",
+            Self::DockerSampleEvents { .. } => "Docker sample events",
         }
     }
 
@@ -208,6 +213,9 @@ fn capture_live_files(
             ),
             CaptureSource::DockerSample { id, range } => {
                 Snapshot::collect_container_range(request.target, id, range, request.canceled)
+            }
+            CaptureSource::DockerSampleEvents { id, range } => {
+                Snapshot::collect_container_events(request.target, id, range, request.canceled)
             }
         }
         .with_context(|| format!("Capturing the {side} {label}"))?;

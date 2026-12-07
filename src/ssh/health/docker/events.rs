@@ -2,6 +2,7 @@ use super::{
     ContainerId, DEADLINE, DockerImageId, DockerNetworkId, DockerVolumeName, LogFollow, LogRange,
     Target, triage, valid_compose_project,
 };
+use crate::diagnostic_text::safe_text;
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -47,6 +48,19 @@ pub struct ContainerEvent {
     pub action: String,
     pub exit_code: Option<i64>,
     pub signal: Option<String>,
+}
+
+impl ContainerEvent {
+    pub fn description(&self) -> String {
+        let mut description = safe_text(&self.action);
+        if let Some(code) = self.exit_code {
+            description.push_str(&format!(" · Exit {code}"));
+        }
+        if let Some(signal) = &self.signal {
+            description.push_str(&format!(" · Signal {}", safe_text(signal)));
+        }
+        description
+    }
 }
 
 #[derive(Debug)]

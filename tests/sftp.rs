@@ -1541,14 +1541,38 @@ impl server::Handler for Peer {
                 s.channel_failure(c)?;
                 return Ok(());
             };
-            let selected = fs::read_to_string(self.root.join("docker-id"))?;
-            let expected = fs::read_to_string(self.root.join("docker-events-range-window"))?;
-            if id != selected
-                || format!("{since} {through}") != expected
-                || !projection.contains(r#"index .Actor.Attributes "exitCode""#)
+            if !projection.contains(r#"index .Actor.Attributes "exitCode""#)
                 || projection.contains("{{json .Actor}}")
                 || projection.contains("{{json .Actor.Attributes}}")
             {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            let paired_windows = self.root.join("docker-events-paired-windows");
+            if paired_windows.is_file() {
+                let request = format!("{since} {through} {id}");
+                let expected = fs::read_to_string(paired_windows)?;
+                writeln!(
+                    fs::OpenOptions::new()
+                        .append(true)
+                        .open(self.root.join("docker-events-paired-trace"))?,
+                    "{c} {request}"
+                )?;
+                let Some(index) = expected.lines().position(|window| window == request) else {
+                    s.channel_failure(c)?;
+                    return Ok(());
+                };
+                let events = fs::read(self.root.join(format!("docker-events-paired-{index}")))?;
+                s.channel_success(c)?;
+                s.data(c, events)?;
+                s.exit_status_request(c, 0)?;
+                s.eof(c)?;
+                s.close(c)?;
+                return Ok(());
+            }
+            let selected = fs::read_to_string(self.root.join("docker-id"))?;
+            let expected = fs::read_to_string(self.root.join("docker-events-range-window"))?;
+            if id != selected || format!("{since} {through}") != expected {
                 s.channel_failure(c)?;
                 return Ok(());
             }

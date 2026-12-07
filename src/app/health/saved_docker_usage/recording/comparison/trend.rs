@@ -1,14 +1,68 @@
 use super::super::trend::{Point, paired_charts};
 use super::*;
 use crate::app::health::log_comparison::Origin;
-use w11term::ssh::health::{ContainerId, log_snapshot::comparison::CaptureSource};
+use w11term::ssh::health::{ContainerId, LogRange, log_snapshot::comparison::CaptureSource};
 
 const SIDE_NAMES: [&str; 2] = ["Before", "After"];
-const COMPARE_LOGS: &str = "Compare logs around samples";
 
-pub struct LogComparisonRequest {
+#[derive(Clone, Copy)]
+enum Evidence {
+    Logs,
+    Events,
+}
+
+impl Evidence {
+    fn button(
+        self,
+        visit: &Arc<()>,
+        source: Option<Connection>,
+        offset: u64,
+        enabled: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let (label, automation_name) = match self {
+            Self::Logs => ("Compare logs", "Compare logs around samples"),
+            Self::Events => ("Compare events", "Compare events around samples"),
+        };
+        let visit = visit.clone();
+        Button::new()
+            .style(ButtonStyle::Subtle)
+            .automation_name(automation_name)
+            .is_enabled(enabled)
+            .on_click(ctx.callback(move |_| {
+                source.map_or(Message::ControlIdle, |source| {
+                    message(Action::CompareEvidence(
+                        visit.clone(),
+                        EvidenceRequest {
+                            source,
+                            offset,
+                            evidence: self,
+                        },
+                    ))
+                })
+            }))
+            .content(label)
+    }
+
+    fn capture_source(self, id: ContainerId, range: LogRange) -> CaptureSource {
+        match self {
+            Self::Logs => CaptureSource::DockerSample { id, range },
+            Self::Events => CaptureSource::DockerSampleEvents { id, range },
+        }
+    }
+
+    fn origin(self) -> Origin {
+        match self {
+            Self::Logs => Origin::DockerSamples,
+            Self::Events => Origin::DockerEventSamples,
+        }
+    }
+}
+
+pub struct EvidenceRequest {
     source: Connection,
     offset: u64,
+    evidence: Evidence,
 }
 
 pub enum Edit {
@@ -51,14 +105,14 @@ impl Trend {
         );
         let metric = visit.clone();
         let select = visit.clone();
-        let compare = visit.clone();
         let offset = self.offsets[self.selected];
-        let source = log_connection(&recordings[0], app);
+        let source = matching_connection(&recordings[0], app);
         let comparable = [before, after]
             .into_iter()
-            .all(|point| log_source(point).is_some());
-        let log_note = if comparable && source.is_none() {
-            caption("Use a matching SSH pane to compare these logs").into()
+            .all(|point| sample_range(point).is_some());
+        let enabled = comparable && source.is_some() && app.export.pending.is_none();
+        let evidence_note = if comparable && source.is_none() {
+            caption("Use a matching SSH pane to compare logs or events").into()
         } else {
             View::empty()
         };
@@ -111,20 +165,15 @@ impl Trend {
             )),
             self.sample(0, before, visit, ctx),
             self.sample(1, after, visit, ctx),
-            Button::new()
-                .style(ButtonStyle::Subtle)
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
                 .horizontal_alignment(HorizontalAlignment::Left)
-                .is_enabled(comparable && source.is_some() && app.export.pending.is_none())
-                .on_click(ctx.callback(move |_| {
-                    source.map_or(Message::ControlIdle, |source| {
-                        message(Action::CompareLogs(
-                            compare.clone(),
-                            LogComparisonRequest { source, offset },
-                        ))
-                    })
-                }))
-                .content(COMPARE_LOGS),
-            log_note,
+                .spacing(4.0)
+                .children((
+                    Evidence::Logs.button(visit, source, offset, enabled, ctx),
+                    Evidence::Events.button(visit, source, offset, enabled, ctx),
+                )),
+            evidence_note,
         ))
     }
 
@@ -132,12 +181,16 @@ impl Trend {
         &self,
         recordings: &[Arc<Recording>; 2],
         offset: u64,
+        evidence: Evidence,
     ) -> Option<[CaptureSource; 2]> {
         if self.offsets.get(self.selected) != Some(&offset) {
             return None;
         }
-        let [before, after] = [0, 1]
-            .map(|side| log_source(&point_at(recordings[side].slots(), offset, &self.ids[side])));
+        let [before, after] = [0, 1].map(|side| {
+            let point = point_at(recordings[side].slots(), offset, &self.ids[side]);
+            let (id, range) = sample_range(&point)?;
+            Some(evidence.capture_source(id, range))
+        });
         Some([before?, after?])
     }
 
@@ -267,10 +320,10 @@ impl Browser {
 }
 
 impl TerminalApp {
-    pub(super) fn compare_docker_recording_logs(
+    pub(super) fn compare_docker_recording_evidence(
         &mut self,
         visit: &Arc<()>,
-        request: LogComparisonRequest,
+        request: EvidenceRequest,
         ctx: &ComponentContext<Self>,
     ) {
         if !self.health.open || self.export.pending.is_some() {
@@ -284,14 +337,14 @@ impl TerminalApp {
         };
         let recordings = &browser.loaded.recordings;
         if !Arc::ptr_eq(visit, &browser.visit)
-            || log_connection(&recordings[0], self) != Some(request.source)
+            || matching_connection(&recordings[0], self) != Some(request.source)
         {
             return;
         }
         let Some(sources) = browser
             .trend
             .as_ref()
-            .and_then(|trend| trend.capture_sources(recordings, request.offset))
+            .and_then(|trend| trend.capture_sources(recordings, request.offset, request.evidence))
         else {
             return;
         };
@@ -305,22 +358,19 @@ impl TerminalApp {
                     session.health_target(source.generation)?,
                 ])
             });
-        self.compare_logs_from_saved_view(Origin::DockerSamples, targets, sources, None, ctx);
+        self.compare_logs_from_saved_view(request.evidence.origin(), targets, sources, None, ctx);
     }
 }
 
-fn log_connection(recording: &Recording, app: &TerminalApp) -> Option<Connection> {
+fn matching_connection(recording: &Recording, app: &TerminalApp) -> Option<Connection> {
     let endpoint = recording.endpoint();
     app.saved_log_connection((&endpoint.host, &endpoint.user, endpoint.port))
 }
 
-fn log_source(point: &Point<'_>) -> Option<CaptureSource> {
+fn sample_range(point: &Point<'_>) -> Option<(ContainerId, LogRange)> {
     let id = ContainerId::parse(point.row()?.id.clone()).ok()?;
     let time = DateTime::parse_from_rfc3339(point.sampled_at()?).ok()?;
-    Some(CaptureSource::DockerSample {
-        id,
-        range: saved_logs::range_around(time)?,
-    })
+    Some((id, saved_logs::range_around(time)?))
 }
 
 fn aligned_offsets(slots: [&[RecordingSlot]; 2]) -> Vec<u64> {

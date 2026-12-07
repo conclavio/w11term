@@ -1503,7 +1503,7 @@ In Diagnostics, use **Compare saved diagnostics…** to choose two Docker record
 
 Use **Compare trends** on a matched container to see Before and After on the same scale. The charts align by scheduled time since each recording began. A shorter run shows where its schedule ends, and a failed capture shows as a gap. Select an offset to see each actual capture time, the change when both sides have a reading, and links to the exact saved samples.
 
-When both sides captured that container at the selected offset, use **Compare logs around samples** on a matching SSH connection. The log comparison reads five minutes around each side’s actual capture time and uses each side’s full container ID. **Back to trend comparison** restores the same offset and metric.
+When both sides captured that container at the selected offset, use **Compare logs** or **Compare events** on a matching SSH connection. Each comparison reads five minutes around each side’s actual capture time and uses each side’s full container ID. The event comparison shows differences in lifecycle actions, exit codes, and signals and can include retained events for removed containers. **Back to trend comparison** restores the same offset and metric.
 
 Choose **Set baseline** on a captured sample, select another captured sample, and choose **Compare with baseline**. Diagnostics uses the baseline as Before and the selected sample as After, in either time order. The comparison supports Markdown and archive export. **Back to recording** restores your place in the recording.
 
