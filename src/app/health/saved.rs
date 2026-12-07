@@ -98,7 +98,7 @@ impl ViewState {
 
     pub(super) fn title(&self) -> &'static str {
         let comparison = match self {
-            Self::DockerUsage(_) => return saved_docker_usage::TITLE,
+            Self::DockerUsage(state) => return state.title(),
             Self::GroupHealth(state) => return state.title(),
             Self::Handles(state) => return state.title(),
             Self::History(state) => return state.title(),

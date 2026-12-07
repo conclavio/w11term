@@ -594,7 +594,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             }),
                         ),
                         Kind::DockerUsageSnapshot => (
-                            w!("Open Docker usage snapshot"),
+                            w!("Choose after Docker usage snapshot"),
                             Some(COMDLG_FILTERSPEC {
                                 pszName: w!("Docker usage snapshots"),
                                 pszSpec: w!("*.json"),
