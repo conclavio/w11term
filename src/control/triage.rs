@@ -43,6 +43,7 @@ use std::{
 };
 
 mod fleet;
+pub use fleet::LinuxTriageBatchReceipt;
 
 pub(super) struct CapturePaths {
     pub capture: PathBuf,
@@ -1394,11 +1395,13 @@ impl Registry {
         Ok(json!({ "pane": pane, "report_path": path }))
     }
 
-    pub(super) async fn linux_triage_many(
+    /// Collect and publish Linux triage for pinned SSH panes in the caller's order.
+    /// Dropping the future aborts outstanding captures and cancels publication before the final check.
+    pub async fn collect_linux_triage(
         &self,
         targets: Vec<LinuxTriageTarget>,
         output_directory: PathBuf,
-    ) -> Result<Value> {
+    ) -> Result<LinuxTriageBatchReceipt> {
         validate_linux_triage_targets(&targets)?;
         let output_directory = tokio::task::spawn_blocking(move || {
             diagnostic_destination(&output_directory, "Linux triage output directory")?;
@@ -1420,21 +1423,17 @@ impl Registry {
                 Ok::<_, anyhow::Error>((index, selection, target))
             });
         }
-        let mut endpoints = BTreeSet::new();
         let mut prepared = Vec::new();
         while let Some(lease) = leases.join_next().await {
             let (index, selection, target) = lease.context("Resolving Linux triage panes")??;
             let plan = target.preview();
-            ensure!(
-                endpoints.insert((plan.host.to_ascii_lowercase(), plan.user.clone(), plan.port)),
-                "Choose distinct SSH endpoints for Linux triage"
-            );
-            let endpoint = crate::diagnostic_text::ssh_endpoint(&plan.user, &plan.host, plan.port);
-            prepared.push((index, selection, endpoint, target));
+            prepared.push((index, selection, plan, target));
         }
+        validate_linux_triage_endpoints(prepared.iter().map(|(_, _, plan, _)| plan))?;
 
         let mut workers = tokio::task::JoinSet::new();
-        for (index, selection, endpoint, target) in prepared {
+        for (index, selection, plan, target) in prepared {
+            let endpoint = crate::diagnostic_text::ssh_endpoint(&plan.user, &plan.host, plan.port);
             workers.spawn(async move {
                 let result = target.collect().await;
                 (

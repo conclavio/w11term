@@ -50,6 +50,7 @@ pub(super) fn view(
             upload: transfer::Direction::Upload.available(selected),
             download: transfer::Direction::Download.available(selected),
             export_variables: environment::available(page, selected),
+            triage: (2..=4).contains(&selected.len()) && selected.iter().all(|host| host.connected),
             recipient_sets: page.saved.origin().is_some(),
             rollout_baseline: page.health_check.rollout_check_revision(),
             rollout_restoring: page.health_check.rollout_restore_pending(),
@@ -98,6 +99,7 @@ struct Scope {
     upload: bool,
     download: bool,
     export_variables: bool,
+    triage: bool,
     recipient_sets: bool,
     rollout_baseline: Option<u64>,
     rollout_restoring: bool,
@@ -124,6 +126,9 @@ impl Scope {
             }
             health_check::MENU_LABEL if !self.checked.is_empty() && !self.rollout_restoring => {
                 Action::HealthCheck(id, health_check::Action::Open(self.checked.clone()))
+            }
+            triage::MENU_LABEL if self.triage => {
+                Action::Triage(id, triage::Action::Open(self.checked.clone()))
             }
             health_check::ROLLOUT_RESTORE_LABEL
                 if !self.checked.is_empty() && !self.rollout_restoring =>
@@ -188,6 +193,7 @@ impl Component for RosterMenu {
                 health_check::MENU_LABEL,
                 !scope.checked.is_empty() && !scope.rollout_restoring,
             ),
+            command_menu_item("linux-triage", triage::MENU_LABEL, scope.triage),
             command_menu_item(
                 "restore-rollout-baseline",
                 health_check::ROLLOUT_RESTORE_LABEL,
