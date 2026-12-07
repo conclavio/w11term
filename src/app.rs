@@ -4462,6 +4462,20 @@ impl TerminalApp {
                 .fold(wezterm_term::Progress::None, taskbar::most_important);
             self.taskbar.borrow_mut().show(hwnd, state);
         }
+        // The keyboard bridge also reads these targets while the title tools are hidden.
+        let exited = self.tabs.active().and_then(AppTab::exited_pane);
+        let arrangement = self.pane_arrangement();
+        let directory_split = self.directory_split_origin();
+        let previous = previous_pane::target(&self.tabs);
+        let recordings = self.recording_choices();
+        let menu_callback = self.caret_menu_callback(
+            context,
+            exited,
+            arrangement.clone(),
+            directory_split.clone(),
+            previous,
+            recordings,
+        );
         if self.windows.borrow().focus_mode() {
             let title = self
                 .window_name
@@ -4580,19 +4594,6 @@ impl TerminalApp {
                 }),
             );
         let plus = title_tools::new_tab_button(self.profile_items(), context);
-        let exited = self.tabs.active().and_then(AppTab::exited_pane);
-        let arrangement = self.pane_arrangement();
-        let directory_split = self.directory_split_origin();
-        let previous = previous_pane::target(&self.tabs);
-        let recordings = self.recording_choices();
-        let menu_callback = self.caret_menu_callback(
-            context,
-            exited,
-            arrangement.clone(),
-            directory_split.clone(),
-            previous,
-            recordings,
-        );
         let more = title_tools::button("Tab menu")
             .automation_id("w11term-title-more")
             .content(

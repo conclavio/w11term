@@ -7618,7 +7618,7 @@ async fn native_powershell_directory_actions_inherit_cwd_and_preserve_the_mixed_
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens tabs and splits from verified OSC 7 paths on real SSH channels"]
 async fn native_ssh_directory_actions_open_on_the_original_transport() {
-    for destination in ["right", "below", "tab"] {
+    for destination in ["focus-right", "right", "below", "tab"] {
         check_ssh_directory_action(destination, false).await;
     }
 }

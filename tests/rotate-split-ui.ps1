@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","rotate_split":"F8","zoom_pane":"F6"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","rotate_split":"F8","zoom_pane":"F6","focus_mode":"F14"}}')
 $profiles = Join-Path $State 'profiles.json'
 $recipes = Join-Path $env:W11TERM_DATA_DIR 'workspaces.json'
 $rotate = 'Rotate split    F8'
@@ -123,6 +123,32 @@ try {
     $solo = (Control @('open','--profile','Palette PowerShell','--activate')).pane
     Wait-Focus $solo
     Expect-Disabled
+    Press-Key 0x7d # F14, Focus mode
+    $null = Wait-Until 'focus mode hides the tab menu while there is only one pane in this tab' {
+        (Find-Element 'Exit focus mode' $button -Visible) -and !(Find-Element 'Tab menu' $button -Visible)
+    }
+    $single = Control @('get-tab-layout','--pane',"$solo")
+    if (!$single.selected -or $single.focused_pane -ne $solo -or $single.layout.Count -ne 1) {
+        throw 'Expected to enter focus mode on a single-pane tab'
+    }
+    $child = (Control @('split-pane','--pane',"$solo",'--profile','Palette PowerShell','--axis','columns','--activate')).pane
+    Wait-Focus $child
+    foreach ($id in @($solo,$child)) { $null = Control @('wait-for-text','--pane',"$id",'--timeout','15','PS ') }
+    $split = Control @('get-tab-layout','--pane',"$child")
+    if ($split.layout[0].axis -cne 'columns') { throw 'Expected a side-by-side split in focus mode' }
+    Press-Key 0x77 # F8, Rotate split
+    $null = Wait-Until 'F8 rotates the newly created split and keeps its focused pane in focus mode' {
+        $tabLayout = Control @('get-tab-layout','--pane',"$child")
+        $rootNode = $tabLayout.layout[0]
+        $tabLayout.selected -and $tabLayout.focused_pane -eq $child -and
+            $tabLayout.tab_id -eq $single.tab_id -and $tabLayout.window_id -eq $single.window_id -and
+            $tabLayout.layout.Count -eq 3 -and $rootNode.kind -ceq 'split' -and $rootNode.axis -ceq 'rows' -and
+            $tabLayout.layout[$rootNode.first].pane -eq $solo -and $tabLayout.layout[$rootNode.second].pane -eq $child -and
+            (Find-Element 'Exit focus mode' $button -Visible)
+    }
+    $null = Control @('close-pane','--pane',"$child")
+    Wait-Focus $solo
+    Press-Key 0x7d # F14, leave Focus mode
     $menu = [System.Windows.Automation.ControlType]::MenuItem
     Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' $button })
     $panesMenu = Wait-Until 'Panes submenu' { Find-Element 'Panes' $menu }
