@@ -21,8 +21,8 @@ pub use check::{Budget, CheckReport};
 pub use comparison::{Change, Selection, format_points};
 pub use recording::{
     ContainerSummary as RecordingContainer, GapReason, MetricSummary as RecordingMetric,
-    Peak as RecordingPeak, PeakCheckReport, Recording, Sample as RecordingSample,
-    Slot as RecordingSlot,
+    Peak as RecordingPeak, PeakCheckReport, Recording, RecordingComparison,
+    RecordingComparisonOptions, Sample as RecordingSample, Slot as RecordingSlot,
 };
 pub(super) use recording::{KIND as RECORDING_KIND, MAX_RECORDING_BYTES};
 
@@ -83,6 +83,13 @@ impl Sort {
         (Self::Memory, "Memory used"),
         (Self::MemoryLimit, "Memory limit usage"),
     ];
+
+    fn absolute_unit(self) -> &'static str {
+        match self {
+            Self::Memory => "bytes",
+            Self::Cpu | Self::MemoryLimit => "hundredths-of-a-percent",
+        }
+    }
 
     pub fn comparison_label(self) -> &'static str {
         match self {

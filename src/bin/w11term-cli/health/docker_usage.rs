@@ -9,7 +9,8 @@ use w11term::{
     control::Request,
     ssh::health::{
         saved::docker_usage::{
-            Archive, ArchiveView, Budget, Recording, Report, Scope, Selection, Sort,
+            Archive, ArchiveView, Budget, Recording, RecordingComparisonOptions, Report, Scope,
+            Selection, Sort,
         },
         validate_record_duration,
     },
@@ -32,6 +33,12 @@ pub(crate) const CHECK_RECORDING_HELP: &str = concat!(
     "w11term-cli check-docker-usage-recording RECORDING ",
     "[--max-cpu-percent N] [--max-memory-bytes N] [--max-memory-limit-percent N] ",
     "[--filter QUERY] [--output-file PATH]"
+);
+pub(crate) const COMPARE_RECORDINGS_VERB: &str = "compare-docker-usage-recordings";
+pub(crate) const COMPARE_RECORDINGS_HELP: &str = concat!(
+    "w11term-cli compare-docker-usage-recordings BEFORE AFTER ",
+    "[--sort cpu|memory|memory-limit] [--filter QUERY] ",
+    "[--match-replacements-by-name] [--output-file PATH]"
 );
 pub(crate) const CAPTURE_VERB: &str = "ssh-docker-usage-snapshot";
 pub(crate) const CAPTURE_HELP: &str = concat!(
@@ -281,6 +288,53 @@ pub(crate) fn check_recording(args: &[String], stdout: &mut dyn Write) -> Result
         recording.check_peaks(path, options.filter.unwrap_or_default(), &options.budgets)?;
     offline::write_report(stdout, options.output, |file| report.write(file))?;
     Ok(check_exit_code(report.outcome))
+}
+
+pub(crate) fn compare_recordings(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let [before, after, rest @ ..] = args else {
+        bail!("Provide Before and After Docker usage recordings");
+    };
+    ensure!(
+        [before, after]
+            .into_iter()
+            .all(|path| !path.is_empty() && !path.starts_with("--")),
+        "Provide Before and After Docker usage recordings"
+    );
+    let (mut sort, mut filter, mut output) = (None, None, None);
+    let mut match_replacements_by_name = false;
+    let mut flags = rest.iter().peekable();
+    while let Some(flag) = flags.next() {
+        let target = match flag.as_str() {
+            "--sort" => &mut sort,
+            "--filter" => &mut filter,
+            "--output-file" => &mut output,
+            "--match-replacements-by-name" => {
+                ensure!(!match_replacements_by_name, "specify {flag} only once");
+                match_replacements_by_name = true;
+                continue;
+            }
+            _ => bail!("unknown option {flag} for {COMPARE_RECORDINGS_VERB}"),
+        };
+        ensure!(target.is_none(), "specify {flag} only once");
+        *target = Some(
+            flags
+                .next_if(|value| {
+                    (flag == "--filter" || !value.is_empty()) && !value.starts_with("--")
+                })
+                .with_context(|| format!("{flag} requires a value"))?
+                .as_str(),
+        );
+    }
+    let options = RecordingComparisonOptions {
+        filter: filter.unwrap_or_default(),
+        sort: sort.map(parse_sort).transpose()?.unwrap_or_default(),
+        match_replacements_by_name,
+    };
+    let paths = [Path::new(before), Path::new(after)];
+    let before = Recording::open(paths[0]).context("Opening the Before Docker usage recording")?;
+    let after = Recording::open(paths[1]).context("Opening the After Docker usage recording")?;
+    let comparison = before.compare_peaks(&after, paths, options)?;
+    offline::write_report(stdout, output, |file| comparison.write(file))
 }
 
 struct BudgetOptions<'a> {

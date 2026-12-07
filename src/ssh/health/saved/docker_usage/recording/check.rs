@@ -1,11 +1,11 @@
-use super::{ContainerSummary, Endpoint, Gap, Recording, Sample, Scope, Sort};
+use super::{ContainerSummary, Endpoint, Gap, ObservedPeak, Recording, Scope, Sort};
 use crate::ssh::health::saved::{Outcome, docker_usage::Budget};
 use anyhow::{Result, ensure};
 use serde::Serialize;
 use std::{
     borrow::Cow,
     cmp::Reverse,
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     io::{self, Write},
     path::Path,
 };
@@ -48,13 +48,6 @@ pub struct ContainerCheck<'a> {
     pub peak: Option<ObservedPeak<'a>>,
 }
 
-#[derive(Serialize)]
-pub struct ObservedPeak<'a> {
-    pub value: u64,
-    pub offset_seconds: u64,
-    pub sampled_at: &'a str,
-}
-
 impl Recording {
     pub fn check_peaks<'a>(
         &'a self,
@@ -67,17 +60,9 @@ impl Recording {
             "Specify at least one Docker usage budget"
         );
         let mut selected = self.container_summaries();
-        self.filter_containers(filter, &mut selected);
-        let observed_times: BTreeMap<_, _> = self
-            .slots()
-            .iter()
-            .filter_map(|slot| match &slot.sample {
-                Sample::Captured { sampled_at, .. } => {
-                    Some((slot.offset_seconds, sampled_at.as_str()))
-                }
-                Sample::Gap { .. } => None,
-            })
-            .collect();
+        let terms: Vec<_> = filter.split_whitespace().map(str::to_lowercase).collect();
+        selected.retain(|container| terms.iter().all(|term| container.matches_term(term)));
+        let observed_times = self.observed_times();
         let complete = observed_times.len() == self.scheduled_samples();
         let checks: Vec<_> = budgets
             .iter()
@@ -104,32 +89,6 @@ impl Recording {
             checks,
         })
     }
-
-    fn filter_containers(&self, filter: &str, selected: &mut Vec<ContainerSummary<'_>>) {
-        let terms: Vec<_> = filter.split_whitespace().map(str::to_lowercase).collect();
-        if terms.is_empty() {
-            return;
-        }
-        let mut names: HashMap<&str, Vec<String>> = HashMap::new();
-        for slot in self.slots() {
-            if let Sample::Captured { containers, .. } = &slot.sample {
-                for row in containers {
-                    names
-                        .entry(&row.id)
-                        .or_default()
-                        .push(row.name.to_lowercase());
-                }
-            }
-        }
-        selected.retain(|container| {
-            terms.iter().all(|term| {
-                container.id.contains(term)
-                    || names
-                        .get(container.id)
-                        .is_some_and(|names| names.iter().any(|name| name.contains(term)))
-            })
-        });
-    }
 }
 
 impl<'a> MetricCheck<'a> {
@@ -147,13 +106,7 @@ impl<'a> MetricCheck<'a> {
                     .iter()
                     .find(|metric| metric.metric == budget.metric)
                     .expect("container summaries include each Docker usage metric");
-                let peak = metric.peak.as_ref().and_then(|peak| {
-                    Some(ObservedPeak {
-                        value: peak.value,
-                        offset_seconds: peak.offset_seconds,
-                        sampled_at: observed_times.get(&peak.offset_seconds)?,
-                    })
-                });
+                let peak = metric.observed_peak(observed_times);
                 let outcome = if peak
                     .as_ref()
                     .is_some_and(|peak| peak.value > budget.maximum)
@@ -179,10 +132,7 @@ impl<'a> MetricCheck<'a> {
         });
         Self {
             metric: budget.metric,
-            unit: match budget.metric {
-                Sort::Memory => "bytes",
-                Sort::Cpu | Sort::MemoryLimit => "hundredths-of-a-percent",
-            },
+            unit: budget.metric.absolute_unit(),
             maximum: budget.maximum,
             outcome: summarize(containers.iter().map(|container| container.outcome)),
             containers,

@@ -6,13 +6,15 @@ use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, FixedOffset, SecondsFormat};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Write},
     path::Path,
 };
 
 mod check;
+mod comparison;
 pub use check::PeakCheckReport;
+pub use comparison::{Comparison as RecordingComparison, Options as RecordingComparisonOptions};
 
 pub(in crate::ssh::health::saved) const KIND: &str = "w11term-docker-usage-recording";
 pub(in crate::ssh::health::saved) const MAX_RECORDING_BYTES: u64 =
@@ -230,6 +232,18 @@ impl Recording {
         containers.into_values().collect()
     }
 
+    fn observed_times(&self) -> BTreeMap<u64, &str> {
+        self.samples
+            .iter()
+            .filter_map(|slot| match &slot.sample {
+                Sample::Captured { sampled_at, .. } => {
+                    Some((slot.offset_seconds, sampled_at.as_str()))
+                }
+                Sample::Gap { .. } => None,
+            })
+            .collect()
+    }
+
     pub fn write_summary(&self, mut out: impl Write) -> io::Result<()> {
         let summary = Summary {
             kind: "w11term-docker-usage-recording-summary",
@@ -286,6 +300,8 @@ pub struct ContainerSummary<'a> {
     pub name: &'a str,
     pub present_samples: usize,
     pub metrics: [MetricSummary; 3],
+    #[serde(skip)]
+    previous_names: BTreeSet<&'a str>,
 }
 
 impl<'a> ContainerSummary<'a> {
@@ -294,6 +310,7 @@ impl<'a> ContainerSummary<'a> {
             id: &row.id,
             name: &row.name,
             present_samples: 0,
+            previous_names: BTreeSet::new(),
             metrics: Sort::OPTIONS.map(|(metric, _)| MetricSummary {
                 metric,
                 measured_samples: 0,
@@ -303,7 +320,11 @@ impl<'a> ContainerSummary<'a> {
     }
 
     fn observe(&mut self, row: &'a Row, offset_seconds: u64) {
-        self.name = &row.name;
+        if self.name != row.name {
+            self.previous_names.insert(self.name);
+            self.name = &row.name;
+            self.previous_names.remove(self.name);
+        }
         self.present_samples += 1;
         if let Some(reading) = &row.usage {
             for metric in &mut self.metrics {
@@ -319,6 +340,14 @@ impl<'a> ContainerSummary<'a> {
             }
         }
     }
+
+    fn names(&self) -> impl Iterator<Item = &'a str> + '_ {
+        std::iter::once(self.name).chain(self.previous_names.iter().copied())
+    }
+
+    fn matches_term(&self, term: &str) -> bool {
+        self.id.contains(term) || self.names().any(|name| name.to_lowercase().contains(term))
+    }
 }
 
 #[derive(Serialize)]
@@ -328,8 +357,26 @@ pub struct MetricSummary {
     pub peak: Option<Peak>,
 }
 
+impl MetricSummary {
+    fn observed_peak<'a>(&self, times: &BTreeMap<u64, &'a str>) -> Option<ObservedPeak<'a>> {
+        let peak = self.peak.as_ref()?;
+        Some(ObservedPeak {
+            value: peak.value,
+            offset_seconds: peak.offset_seconds,
+            sampled_at: times.get(&peak.offset_seconds)?,
+        })
+    }
+}
+
 #[derive(Serialize)]
 pub struct Peak {
     pub offset_seconds: u64,
     pub value: u64,
+}
+
+#[derive(Serialize)]
+pub struct ObservedPeak<'a> {
+    pub value: u64,
+    pub offset_seconds: u64,
+    pub sampled_at: &'a str,
 }
