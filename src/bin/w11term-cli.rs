@@ -526,6 +526,7 @@ async fn main() -> ExitCode {
         );
         println!("{}", health::COMPARE_HELP);
         println!("{}", health::docker_usage::HELP);
+        println!("{}", health::docker_usage::CHECK_HELP);
         println!("{}", health::COMPARE_GROUP_HELP);
         println!("{}", health::COMPARE_GROUP_CHECKS_HELP);
         println!("{}", health::COMPARE_GROUP_WATCHES_HELP);

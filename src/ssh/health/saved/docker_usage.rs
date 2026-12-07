@@ -12,9 +12,11 @@ use std::{
 };
 
 mod archive;
+mod check;
 mod comparison;
 pub(super) use archive::ARCHIVE_KIND;
 pub use archive::{Archive, ArchiveView};
+pub use check::{Budget, CheckReport};
 pub use comparison::{Change, Selection, format_points};
 
 pub(super) const KIND: &str = "w11term-docker-usage";

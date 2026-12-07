@@ -52,6 +52,199 @@ fn docker_snapshot(host: &str, name: &str, memory: u64) -> Value {
 }
 
 #[test]
+fn docker_usage_check_applies_inclusive_limits_and_saves_an_exact_verdict() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let mut before = docker_snapshot("dev.example", "worker old", 2048);
+    let mut after = docker_snapshot("dev.example", "worker new", 4096);
+    before["containers"][0]["usage"]["memory_limit_basis_points"] = json!(2000);
+    after["containers"][0]["usage"]["memory_limit_basis_points"] = json!(3234);
+    after["containers"][0]["usage"]["cpu_basis_points"] = json!(17525);
+    fs::write(dir.join("before.json"), before.to_string()).unwrap();
+    fs::write(dir.join("after.json"), after.to_string()).unwrap();
+
+    let mut args = [
+        "before.json",
+        "after.json",
+        "--filter",
+        "OLD aaaaa",
+        "--max-cpu-increase-pp",
+        "125.25",
+        "--max-memory-increase-bytes",
+        "2048",
+        "--max-memory-limit-increase-pp",
+        "12.34",
+    ];
+    let result = run(dir, "check-docker-usage", &args);
+    assert!(result.status.success(), "{result:?}");
+    let passed: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(passed["kind"], "w11term-docker-usage-check");
+    assert_eq!(passed["outcome"], "passed");
+    assert_eq!(passed["selected_containers"], 1);
+    assert_eq!(passed["checks"][0]["largest_increase"]["increase"], 12525);
+    assert_eq!(passed["checks"][1]["largest_increase"]["increase"], 2048);
+    assert_eq!(passed["checks"][2]["largest_increase"]["increase"], 1234);
+
+    args[5] = "125.24";
+    let mut args = args.to_vec();
+    args.extend(["--output-file", "docker-verdict.json"]);
+    let result = run(dir, "check-docker-usage", &args);
+    assert_eq!(result.status.code(), Some(2), "{result:?}");
+    let report: Value =
+        serde_json::from_slice(&fs::read(dir.join("docker-verdict.json")).unwrap()).unwrap();
+    assert_eq!(report["outcome"], "exceeded");
+    assert_eq!(report["checks"][0]["maximum"], 12524);
+    assert_eq!(
+        report["checks"][0]["over_limit_container_ids"],
+        json!(["a".repeat(64)])
+    );
+    assert_eq!(report["checks"][1]["outcome"], "passed");
+    assert_eq!(report["checks"][0]["largest_increase"]["before"], 5000);
+    assert_eq!(report["checks"][0]["largest_increase"]["after"], 17525);
+}
+
+#[test]
+fn docker_usage_check_reports_incomplete_coverage_and_uncomparable_captures() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let before = docker_snapshot("dev.example", "worker", 2048);
+    let mut after = docker_snapshot("dev.example", "worker", 4096);
+    after["containers"][1]["id"] = json!("c".repeat(64));
+    fs::write(dir.join("before.json"), before.to_string()).unwrap();
+    fs::write(dir.join("after.json"), after.to_string()).unwrap();
+    let run_check = |limit| {
+        let output = run(
+            dir,
+            "check-docker-usage",
+            &[
+                "before.json",
+                "after.json",
+                "--max-memory-increase-bytes",
+                limit,
+            ],
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output.status.code(), report)
+    };
+
+    let (code, incomplete) = run_check("2048");
+    assert_eq!(code, Some(1));
+    assert_eq!(incomplete["outcome"], "inconclusive");
+    assert_eq!(incomplete["selected_containers"], 3);
+    assert_eq!(incomplete["checks"][0]["measured_containers"], 1);
+    assert_eq!(
+        incomplete["checks"][0]["missing_container_ids"],
+        json!(["b".repeat(64), "c".repeat(64)])
+    );
+    assert_eq!(run_check("2047").0, Some(2));
+
+    after["scope"]["compose_project"] = json!("another-project");
+    after["stale"] = json!(true);
+    fs::write(dir.join("after.json"), after.to_string()).unwrap();
+    let (code, mismatched) = run_check("0");
+    assert_eq!(code, Some(1));
+    assert_eq!(
+        mismatched["reasons"],
+        json!(["stale-snapshot", "different-capture-scopes"])
+    );
+    assert_eq!(mismatched["checks"][0]["outcome"], "inconclusive");
+
+    for flags in [
+        &[][..],
+        &["--max-cpu-increase-pp", "1.001"][..],
+        &["--max-cpu-increase-pp", "184467440737095516.16"][..],
+        &["--max-cpu-increase-pp", "1", "--max-cpu-increase-pp", "1"][..],
+    ] {
+        let mut args = vec!["before.json", "after.json"];
+        args.extend_from_slice(flags);
+        let result = run(dir, "check-docker-usage", &args);
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert!(result.stdout.is_empty());
+        assert!(!result.stderr.is_empty());
+    }
+}
+
+#[test]
+fn archived_docker_usage_check_inherits_the_filter_and_checks_unchanged_rows() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    for (path, memory) in [("before.json", 1024), ("after.json", 2048)] {
+        fs::write(
+            dir.join(path),
+            docker_snapshot("dev.example", "worker", memory).to_string(),
+        )
+        .unwrap();
+    }
+    let saved = run(
+        dir,
+        "compare-docker-usage",
+        &[
+            "before.json",
+            "after.json",
+            "--archive",
+            "--changes-only",
+            "--filter",
+            "stable",
+            "--output-file",
+            "portable.json",
+        ],
+    );
+    assert!(saved.status.success(), "{saved:?}");
+    for path in ["before.json", "after.json"] {
+        fs::rename(dir.join(path), dir.join(format!("{path}.moved"))).unwrap();
+    }
+    let passed = run(
+        dir,
+        "check-docker-usage",
+        &["portable.json", "--max-memory-increase-bytes", "0"],
+    );
+    assert!(passed.status.success(), "{passed:?}");
+    let report: Value = serde_json::from_slice(&passed.stdout).unwrap();
+    assert_eq!(report["filter"], "stable");
+    assert_eq!(
+        report["checks"][0]["largest_increase"]["container_id"],
+        json!("b".repeat(64))
+    );
+    assert_eq!(report["checks"][0]["largest_increase"]["increase"], 0);
+
+    let missing = run(
+        dir,
+        "check-docker-usage",
+        &["portable.json", "--max-memory-limit-increase-pp", "0"],
+    );
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    let report: Value = serde_json::from_slice(&missing.stdout).unwrap();
+    assert_eq!(report["checks"][0]["largest_increase"], Value::Null);
+
+    let expanded = run(
+        dir,
+        "check-docker-usage",
+        &[
+            "portable.json",
+            "--max-memory-increase-bytes",
+            "0",
+            "--filter",
+            "",
+        ],
+    );
+    assert_eq!(expanded.status.code(), Some(2), "{expanded:?}");
+    let empty = run(
+        dir,
+        "check-docker-usage",
+        &[
+            "portable.json",
+            "--max-memory-increase-bytes",
+            "0",
+            "--filter",
+            "unknown",
+        ],
+    );
+    assert_eq!(empty.status.code(), Some(1), "{empty:?}");
+    let report: Value = serde_json::from_slice(&empty.stdout).unwrap();
+    assert_eq!(report["reasons"], json!(["no-selected-containers"]));
+}
+
+#[test]
 fn docker_comparison_writes_the_same_selection_to_stdout_and_to_a_new_file() {
     let directory = tempfile::tempdir().unwrap();
     let dir = directory.path();

@@ -1,10 +1,13 @@
-use super::offline;
+use super::{check_exit_code, offline};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     io::Write,
     path::{Path, PathBuf},
+    process::ExitCode,
 };
-use w11term::ssh::health::saved::docker_usage::{Archive, ArchiveView, Report, Selection, Sort};
+use w11term::ssh::health::saved::docker_usage::{
+    Archive, ArchiveView, Budget, Report, Selection, Sort,
+};
 
 pub(crate) const VERB: &str = "compare-docker-usage";
 pub(crate) const HELP: &str = concat!(
@@ -12,8 +15,14 @@ pub(crate) const HELP: &str = concat!(
     "[--sort cpu|memory|memory-limit] [--filter QUERY] [--changes-only | --all] ",
     "[--archive] [--output-file PATH]"
 );
+pub(crate) const CHECK_VERB: &str = "check-docker-usage";
+pub(crate) const CHECK_HELP: &str = concat!(
+    "w11term-cli check-docker-usage (BEFORE AFTER | ARCHIVE) ",
+    "[--max-cpu-increase-pp N] [--max-memory-increase-bytes N] ",
+    "[--max-memory-limit-increase-pp N] [--filter QUERY] [--output-file PATH]"
+);
 
-pub(crate) fn compare(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+fn input_paths(args: &[String]) -> Result<(&str, Option<&str>, &[String])> {
     let [first, rest @ ..] = args else {
         bail!("Provide two Docker usage snapshots or one comparison archive");
     };
@@ -28,6 +37,11 @@ pub(crate) fn compare(args: &[String], stdout: &mut dyn Write) -> Result<()> {
         }
         _ => (None, rest),
     };
+    Ok((first, after, flags))
+}
+
+pub(crate) fn compare(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let (first, after, flags) = input_paths(args)?;
     let mut sort = None;
     let mut filter = None;
     let mut output = None;
@@ -89,6 +103,71 @@ pub(crate) fn compare(args: &[String], stdout: &mut dyn Write) -> Result<()> {
             before.write_comparison_markdown(&after, paths, selection, file)
         }
     })
+}
+
+pub(crate) fn check(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
+    let (first, after, flags) = input_paths(args)?;
+    let mut budgets: Vec<Budget> = Vec::new();
+    let (mut filter, mut output) = (None, None);
+    let mut flags = flags.iter().peekable();
+    while let Some(flag) = flags.next() {
+        let mut value = || {
+            flags
+                .next_if(|value| {
+                    (flag == "--filter" || !value.is_empty()) && !value.starts_with("--")
+                })
+                .map(String::as_str)
+                .with_context(|| format!("{flag} requires a value"))
+        };
+        let metric = match flag.as_str() {
+            "--max-cpu-increase-pp" => Sort::Cpu,
+            "--max-memory-increase-bytes" => Sort::Memory,
+            "--max-memory-limit-increase-pp" => Sort::MemoryLimit,
+            "--filter" => {
+                ensure!(filter.is_none(), "specify {flag} only once");
+                filter = Some(value()?);
+                continue;
+            }
+            "--output-file" => {
+                ensure!(output.is_none(), "specify {flag} only once");
+                output = Some(value()?);
+                continue;
+            }
+            _ => bail!("unknown option {flag} for {CHECK_VERB}"),
+        };
+        ensure!(
+            budgets.iter().all(|budget| budget.metric != metric),
+            "specify {flag} only once"
+        );
+        let value = value()?;
+        let maximum = match metric {
+            Sort::Memory => value
+                .parse()
+                .ok()
+                .filter(|_: &u64| value.bytes().all(|byte| byte.is_ascii_digit()))
+                .with_context(|| format!("{flag} requires a nonnegative integer in bytes"))?,
+            Sort::Cpu | Sort::MemoryLimit => offline::parse_unsigned_hundredths(value)
+                .with_context(|| format!("{flag} requires nonnegative percentage points with up to two decimal places"))?,
+        };
+        budgets.push(Budget { metric, maximum });
+    }
+    ensure!(
+        !budgets.is_empty(),
+        "Specify at least one Docker usage budget"
+    );
+    let Pair {
+        reports: [before, after],
+        paths,
+        view,
+    } = Pair::open(first, after)?;
+    let report = before.check_increases(
+        &after,
+        paths.each_ref().map(PathBuf::as_path),
+        filter.unwrap_or(&view.query),
+        &budgets,
+    )?;
+    offline::write_report(stdout, output, |file| report.write(file))?;
+    Ok(check_exit_code(report.outcome))
 }
 
 struct Pair {

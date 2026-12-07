@@ -60,6 +60,13 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
     if verb == health::CHECK_VERB {
         return Some(run_command(args, health::CHECK_HELP, health::check_files));
     }
+    if verb == health::docker_usage::CHECK_VERB {
+        return Some(run_command(
+            args,
+            health::docker_usage::CHECK_HELP,
+            health::docker_usage::check,
+        ));
+    }
     if verb == health::CHECK_GROUP_VERB {
         return Some(run_command(
             args,
@@ -513,8 +520,15 @@ impl CaptureReportPaths {
 }
 
 pub(super) fn parse_percentage_points(flag: &str, value: &str) -> Result<u16> {
-    let invalid =
-        || anyhow::anyhow!("{flag} requires a number from 0 to 100 with up to two decimal places");
+    parse_unsigned_hundredths(value)
+        .filter(|&hundredths| hundredths <= 10_000)
+        .map(|hundredths| hundredths as u16)
+        .with_context(|| {
+            format!("{flag} requires a number from 0 to 100 with up to two decimal places")
+        })
+}
+
+pub(super) fn parse_unsigned_hundredths(value: &str) -> Option<u64> {
     let (whole, fraction) = value
         .split_once('.')
         .map_or((value, ""), |(whole, fraction)| (whole, fraction));
@@ -525,17 +539,15 @@ pub(super) fn parse_percentage_points(flag: &str, value: &str) -> Result<u16> {
         || (decimal_places == 0 && value.contains('.'))
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
     {
-        return Err(invalid());
+        return None;
     }
-    let whole = whole.parse::<u8>().map_err(|_| invalid())?;
+    let whole = whole.parse::<u64>().ok()?;
     let hundredths = match decimal_places {
         0 => 0,
-        1 => fraction.parse::<u16>()? * 10,
-        _ => fraction.parse::<u16>()?,
+        1 => fraction.parse::<u64>().ok()? * 10,
+        _ => fraction.parse::<u64>().ok()?,
     };
-    let hundredths = u16::from(whole) * 100 + hundredths;
-    ensure!(hundredths <= 10_000, invalid());
-    Ok(hundredths)
+    whole.checked_mul(100)?.checked_add(hundredths)
 }
 
 pub(super) fn write_report(

@@ -2526,6 +2526,19 @@ The command writes Markdown to stdout by default. `--output-file PATH` saves a n
 
 Use `--archive` to produce the same portable JSON as **Save reopenable Docker usage comparison…**. Give `compare-docker-usage ARCHIVE` a single archive to render it after the source files move. The saved order, sort, filter, and changes-only setting are the defaults. Use `--all` to include unchanged rows and `--filter ""` to clear the saved filter.
 
+### Check Docker usage budgets
+
+Run `check-docker-usage` with two snapshots or one portable archive and at least one limit. Each limit applies to the increase of every selected, recorded container matched by full ID. Decreases count as zero. CPU and memory-limit increases are percentage points with up to two decimal places. CPU budgets can exceed 100 points on multicore hosts. Memory used is measured in bytes.
+
+```powershell
+w11term-cli check-docker-usage before.json after.json --filter worker --max-cpu-increase-pp 20 --max-memory-increase-bytes 67108864 --output-file verdict.json
+w11term-cli check-docker-usage incident.json --max-memory-limit-increase-pp 10
+```
+
+The archive's saved filter is used by default, and `--filter ""` selects all recorded containers. Checks include unchanged containers. The versioned `w11term-docker-usage-check` JSON records the capture scopes and timestamps, measured coverage, IDs with missing readings, and the largest observed increase and IDs over each limit. Each limit is inclusive. The command writes JSON to stdout or saves a new file atomically with `--output-file` and prints a JSON receipt.
+
+Exit code `0` means every selected container has readings for the requested metrics and meets every limit. Exit code `2` reports a measured breach across fresh captures with identical capture scopes. Exit code `1` covers errors or inconclusive results, including stale snapshots, differing capture scopes, an empty selection, or missing readings without a measured breach.
+
 ### Collect an SSH group Health snapshot
 
 Use `list-ssh-groups` to find the window and tab IDs, then collect a snapshot from the checked hosts shown by that group's current roster filter. The command captures the roster order and connection generations at launch and leaves the active pane in place.
