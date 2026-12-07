@@ -9,6 +9,7 @@ impl Evidence {
         visit: &Arc<()>,
         source: Option<Connection>,
         offset: u64,
+        metric: Sort,
         enabled: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
@@ -28,6 +29,7 @@ impl Evidence {
                         EvidenceRequest {
                             source,
                             offset,
+                            metric,
                             evidence: self,
                         },
                     ))
@@ -47,6 +49,7 @@ impl Evidence {
 pub struct EvidenceRequest {
     source: Connection,
     offset: u64,
+    metric: Sort,
     evidence: Evidence,
 }
 
@@ -75,13 +78,18 @@ impl Trend {
 
     pub(super) fn view(
         &self,
-        recordings: &[Arc<Recording>; 2],
+        loaded: &Loaded,
         app: &TerminalApp,
         visit: &Arc<()>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        let series = [0, 1]
-            .map(|side| aligned_points(recordings[side].slots(), &self.offsets, &self.ids[side]));
+        let series = [0, 1].map(|side| {
+            aligned_points(
+                loaded.recordings[side].slots(),
+                &self.offsets,
+                &self.ids[side],
+            )
+        });
         let [before, after] = series.each_ref().map(|points| &points[self.selected]);
         let [before_chart, after_chart] = paired_charts(
             series.each_ref().map(Vec::as_slice),
@@ -91,10 +99,19 @@ impl Trend {
         let metric = visit.clone();
         let select = visit.clone();
         let offset = self.offsets[self.selected];
-        let source = matching_connection(&recordings[0], app);
+        let source = matching_connection(&loaded.recordings[0], app);
         let comparable = [before, after]
             .into_iter()
-            .all(|point| point_range(point).is_some());
+            .enumerate()
+            .all(|(side, point)| {
+                EvidenceSample::for_point(
+                    &loaded.paths[side],
+                    point,
+                    DockerSampleKind::Trend,
+                    self.metric,
+                )
+                .is_some()
+            });
         let enabled = comparable && source.is_some() && app.export.pending.is_none();
         let evidence_note = if comparable && source.is_none() {
             caption("Use a matching SSH pane to compare logs or events").into()
@@ -155,23 +172,26 @@ impl Trend {
                 .horizontal_alignment(HorizontalAlignment::Left)
                 .spacing(4.0)
                 .children((
-                    Evidence::Logs.trend_button(visit, source, offset, enabled, ctx),
-                    Evidence::Events.trend_button(visit, source, offset, enabled, ctx),
+                    Evidence::Logs.trend_button(visit, source, offset, self.metric, enabled, ctx),
+                    Evidence::Events.trend_button(visit, source, offset, self.metric, enabled, ctx),
                 )),
             evidence_note,
         ))
     }
 
-    fn evidence_ranges(
+    fn evidence_samples(
         &self,
-        recordings: &[Arc<Recording>; 2],
+        loaded: &Loaded,
         offset: u64,
-    ) -> Option<EvidenceRanges> {
-        if self.offsets.get(self.selected) != Some(&offset) {
+        metric: Sort,
+    ) -> Option<[EvidenceSample; 2]> {
+        if self.offsets.get(self.selected) != Some(&offset) || self.metric != metric {
             return None;
         }
-        let [before, after] = [0, 1]
-            .map(|side| point_range(&point_at(recordings[side].slots(), offset, &self.ids[side])));
+        let [before, after] = [0, 1].map(|side| {
+            let point = point_at(loaded.recordings[side].slots(), offset, &self.ids[side]);
+            EvidenceSample::for_point(&loaded.paths[side], &point, DockerSampleKind::Trend, metric)
+        });
         Some([before?, after?])
     }
 
@@ -310,25 +330,19 @@ impl TerminalApp {
         let Some(browser) = self.docker_evidence_browser(visit, request.source) else {
             return;
         };
-        let Some(ranges) = browser
-            .trend
-            .as_ref()
-            .and_then(|trend| trend.evidence_ranges(&browser.loaded.recordings, request.offset))
-        else {
+        let Some(samples) = browser.trend.as_ref().and_then(|trend| {
+            trend.evidence_samples(&browser.loaded, request.offset, request.metric)
+        }) else {
             return;
         };
         self.compare_docker_evidence(
             request.source,
-            ranges,
+            samples,
             request.evidence,
             request.evidence.trend_origin(),
             ctx,
         );
     }
-}
-
-fn point_range(point: &Point<'_>) -> Option<(ContainerId, LogRange)> {
-    sample_range(&point.row()?.id, point.sampled_at()?)
 }
 
 fn aligned_offsets(slots: [&[RecordingSlot]; 2]) -> Vec<u64> {

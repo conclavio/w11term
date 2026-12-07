@@ -917,8 +917,94 @@ fn check_cancel(cancel: &TransferCancel) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::MAGIC;
+    use super::super::{
+        Clock, DOCKER_EVENTS_SOURCE_PREFIX, DOCKER_LOGS_SOURCE_PREFIX, DockerSampleContext,
+        DockerSampleKind, MAGIC,
+    };
     use super::*;
+    use crate::ssh::health::{JournalSeverity, LogRange, saved::docker_usage::Sort as DockerSort};
+    use chrono::DateTime;
+
+    #[test]
+    fn archive_and_json_keep_the_sample_context_with_its_side() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let paths = ["before.txt", "after.txt"].map(|file| directory.path().join(file));
+        let sampled_at = [
+            DateTime::parse_from_rfc3339("2026-11-01T01:30:05.240889001-07:00")?.to_utc(),
+            DateTime::parse_from_rfc3339("2026-11-01T01:30:06.125-08:00")?.to_utc(),
+        ];
+        let samples = [
+            DockerSampleContext::new(
+                "/private/base.json",
+                DockerSampleKind::Trend,
+                10,
+                sampled_at[0],
+                DockerSort::Cpu,
+                None,
+            )?,
+            DockerSampleContext::new(
+                r"C:\secret\after.json",
+                DockerSampleKind::ObservedPeak,
+                25,
+                sampled_at[1],
+                DockerSort::Memory,
+                Some(64 * 1024 * 1024),
+            )?,
+        ];
+        let ids = ["a".repeat(64), "b".repeat(64)];
+        let prefixes = [DOCKER_LOGS_SOURCE_PREFIX, DOCKER_EVENTS_SOURCE_PREFIX];
+        for (side, path) in paths.iter().enumerate() {
+            let id = &ids[side];
+            let header = Header {
+                endpoint: "ops@example:22".into(),
+                source: format!("{}{id}", prefixes[side]),
+                container_id: Some(id.clone()),
+                severity: JournalSeverity::All,
+                boot: None,
+                watch_round: None,
+                docker_sample: Some(samples[side].clone()),
+                scope: Scope::Range(LogRange::around_sample(sampled_at[side]).unwrap()),
+                clock: Clock::Original,
+                dropped: 0,
+                shortened: false,
+                body_offset: 0,
+            };
+            let mut file = File::create(path)?;
+            writeln!(file, "{MAGIC}")?;
+            header.write_metadata(&mut file, header.clock.label())?;
+            writeln!(file, "\n{} start", sampled_at[side].to_rfc3339())?;
+        }
+        let cancel = TransferCancel::default();
+        let comparison = Comparison::open(paths, &cancel)?;
+        let path = directory.path().join("saved.w11logs");
+        comparison.write_archive(&mut File::create(&path)?, [1, 0])?;
+        let archived = Comparison::open_archive(path, &cancel)?;
+        for (capture, sample) in archived.captures.iter().zip(samples.iter().rev()) {
+            assert_eq!(capture.header.docker_sample.as_ref(), Some(sample));
+        }
+        let mut report = Vec::new();
+        archived.write_json(&mut report, false, JsonRows::All)?;
+        let report: serde_json::Value = serde_json::from_slice(&report)?;
+        let before = &report["metadata"]["before"];
+        let after = &report["metadata"]["after"];
+        assert_eq!(before["container_id"].as_str(), Some(ids[1].as_str()));
+        assert_eq!(after["container_id"].as_str(), Some(ids[0].as_str()));
+        assert_eq!(
+            before["docker_sample"],
+            serde_json::json!({
+                "kind": "observed_peak", "metric": "memory_used", "recording_name": "after.json",
+                "offset_seconds": 25, "sampled_at": "2026-11-01T09:30:06.125Z", "value": 67108864,
+            })
+        );
+        assert_eq!(
+            after["docker_sample"],
+            serde_json::json!({
+                "kind": "trend", "metric": "cpu", "recording_name": "base.json",
+                "offset_seconds": 10, "sampled_at": "2026-11-01T08:30:05.240889001Z",
+            })
+        );
+        Ok(())
+    }
 
     #[test]
     fn combines_counts_and_first_lines_across_many_spills_and_pages() -> Result<()> {

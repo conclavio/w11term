@@ -449,6 +449,16 @@ function Assert-RecordingEvidenceRequests([string]$Trace, [string[]]$Expected) {
     }
 }
 
+function Test-RecordingEvidenceContext([string[]]$Recordings, [string[]]$Details) {
+    $labels = @(Get-NativeTextLabels)
+    $beforeRecording = [Array]::IndexOf($labels, "Recording${dot}$($Recordings[0])")
+    $afterRecording = [Array]::IndexOf($labels, "Recording${dot}$($Recordings[1])")
+    $beforeDetail = [Array]::IndexOf($labels, $Details[0])
+    $afterDetail = [Array]::IndexOf($labels, $Details[1])
+    $beforeRecording -ge 0 -and $beforeDetail -ge 0 -and
+        [Math]::Max($beforeRecording, $beforeDetail) -lt [Math]::Min($afterRecording, $afterDetail)
+}
+
 function Test-RecordingTrendEvidence([int]$LocalPane) {
     $sshProfile = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'
     $endpoint = @{ host = $sshProfile.host; user = $sshProfile.user; port = $sshProfile.port }
@@ -459,6 +469,7 @@ function Test-RecordingTrendEvidence([int]$LocalPane) {
         [DateTimeOffset]::Parse('2026-07-01T00:07:52.789Z', $invariant)
     )
     $paths = @((Join-Path $State 'docker-trend-before.json'), (Join-Path $State 'docker-trend-after.json'))
+    $recordingNames = @($paths | ForEach-Object { [IO.Path]::GetFileName($_) })
     $cpu = @(@(1000, 2500, 1500), @(6000, 4000, $null))
     $starts = @($actual[0].AddSeconds(-11), $actual[1].AddSeconds(-11))
     for ($i = 0; $i -lt 2; $i++) {
@@ -557,11 +568,18 @@ function Test-RecordingTrendEvidence([int]$LocalPane) {
         }
         Select-NativeComboItem 'Docker paired trend offset' '+5 s' -Close
         Select-NativeComboItem 'Docker paired trend metric' 'Memory used' -Close
+        $beforeTime = $actual[0].ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+        $afterTime = $actual[1].ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+        $trendDetails = @(
+            "Memory used 67108864 B${dot}+5 s${dot}$beforeTime",
+            "Memory used 67108864 B${dot}+5 s${dot}$afterTime"
+        )
         Click-Docker 'Compare logs around samples'
         $summary = "1 new${dot}1 missing${dot}0 frequency changes${dot}1 unchanged"
-        $null = Wait-Until 'the comparison reads both Docker log windows' {
+        $null = Wait-Until 'the trend log comparison retains both recorded memory samples' {
             (Find-Element 'SSH log comparison') -and (Find-Element $summary) -and
-                (Find-Element "Docker logs for $($ids[0])") -and (Find-Element "Docker logs for $($ids[1])")
+                (Find-Element "Docker logs for $($ids[0])") -and (Find-Element "Docker logs for $($ids[1])") -and
+                (Test-RecordingEvidenceContext $recordingNames $trendDetails)
         }
         Select-NativeComboItem 'Log change category' 'All changes' -Close
         $null = Wait-Until 'exact Before and After Docker messages appear in the comparison' {
@@ -588,8 +606,6 @@ function Test-RecordingTrendEvidence([int]$LocalPane) {
         }
         Click-Docker 'Return to SSH log comparison'
         Click-Docker 'Back to trend comparison'
-        $beforeTime = $actual[0].ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
-        $afterTime = $actual[1].ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
         $selectionRestored = {
             $metric = Find-Element 'Docker paired trend metric' ([System.Windows.Automation.ControlType]::ComboBox)
             if ($metric) {
@@ -602,9 +618,10 @@ function Test-RecordingTrendEvidence([int]$LocalPane) {
 
         [IO.File]::Delete($logMode)
         Click-Docker 'Compare events around samples'
-        $null = Wait-Until 'the comparison groups retained events across replacement IDs' {
+        $null = Wait-Until 'the event comparison retains both recorded memory samples across replacement IDs' {
             (Find-Element 'Docker event comparison') -and (Find-Element $summary) -and
-                (Find-Element "Docker events for $($ids[0])") -and (Find-Element "Docker events for $($ids[1])")
+                (Find-Element "Docker events for $($ids[0])") -and (Find-Element "Docker events for $($ids[1])") -and
+                (Test-RecordingEvidenceContext $recordingNames $trendDetails)
         }
         Select-NativeComboItem 'Log change category' 'All changes' -Close
         $die = "die${dot}Exit 137"
@@ -650,19 +667,35 @@ function Test-RecordingTrendEvidence([int]$LocalPane) {
             @{ Kind = 'logs'; Title = 'SSH log comparison'; Trace = $logTrace; Commands = $expected.Logs },
             @{ Kind = 'events'; Title = 'Docker event comparison'; Trace = $eventTrace; Commands = $expected.Events }
         )
+        $peakDetails = @(
+            "Observed CPU peak 25.00%${dot}+5 s${dot}$beforeTime",
+            "Observed CPU peak 60.00%${dot}+0 s${dot}$peakAfterLocal"
+        )
+        $archive = Join-Path $State 'docker-peak-events.w11log'
         foreach ($capture in $captures) {
             if ($capture.Kind -eq 'events') { [IO.File]::Delete($logMode) }
             Click-Docker "Compare CPU peak $($capture.Kind)"
-            $null = Wait-Until "peak $($capture.Kind) load for both exact container IDs" {
+            $null = Wait-Until "peak $($capture.Kind) show the independently selected CPU samples" {
                 (Find-Element $capture.Title) -and (Find-Element $summary) -and
                     (Find-Element "Docker $($capture.Kind) for $($ids[0])") -and
-                    (Find-Element "Docker $($capture.Kind) for $($ids[1])")
+                    (Find-Element "Docker $($capture.Kind) for $($ids[1])") -and
+                    (Test-RecordingEvidenceContext $recordingNames $peakDetails)
             }
             Assert-RecordingEvidenceRequests $capture.Trace $capture.Commands
             if (!(Sessions | Where-Object { $_.id -eq $LocalPane -and $_.active })) {
                 throw "Comparing Docker peak $($capture.Kind) changed the active PowerShell pane"
             }
             Assert-LiveShell "shell-during-docker-peak-$($capture.Kind)-comparison/"
+            if ($capture.Kind -eq 'events') {
+                Invoke-NativeMenuAction 'Export log comparison' ('Save reopenable log comparison' + [char]0x2026)
+                $dialog = Wait-OwnedDialog 'Save SSH log comparison'
+                $null = Wait-Until 'enter the Docker peak event archive path' {
+                    [FixtureDialog]::SetCommonDialogFilename($dialog, $archive) -or
+                        [FixtureDialog]::SetFilename($dialog, $archive, 'ssh-log-comparison.w11log')
+                }
+                $null = Wait-Until 'save the Docker peak event archive' { [FixtureDialog]::ClickButton($dialog, 1) }
+                $null = Wait-Until 'the Docker peak comparison was archived' { [IO.File]::Exists($archive) }
+            }
             Click-Docker 'Back to regression verdict'
             $null = Wait-CheckBox 'Match Docker replacements by name' ([System.Windows.Automation.ToggleState]::On)
             $null = Wait-Until "Back from peak $($capture.Kind) restores the verdict, filter, and comparator metric" {
@@ -675,6 +708,29 @@ function Test-RecordingTrendEvidence([int]$LocalPane) {
                 $field -and $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'paired-web' -and
                     $selected -ceq 'Memory peak change' -and (Find-Element $verdict) -and (Find-Element $example)
             }
+        }
+        $archiveText = [IO.File]::ReadAllText($archive)
+        foreach ($path in $paths) {
+            $encodedPath = (ConvertTo-Json -InputObject $path -Compress).Trim('"')
+            if ($archiveText.Contains($path) -or $archiveText.Contains($encodedPath)) {
+                throw 'The portable comparison exposed a local recording path'
+            }
+            [IO.File]::Move($path, "$path.moved")
+        }
+        $receipt = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log-comparison','--file',$archive)
+        if ($receipt.kind -cne 'health-log-comparison' -or !$receipt.comparison) {
+            throw 'Control did not reopen the Docker peak comparison archive'
+        }
+        $null = Wait-Until 'the archive restores both independent peak samples without the original recordings' {
+            (Find-Element 'Docker event comparison') -and (Find-Element $summary) -and
+                (Find-Element "Docker events for $($ids[0])") -and (Find-Element "Docker events for $($ids[1])") -and
+                (Test-RecordingEvidenceContext $recordingNames $peakDetails) -and
+                !(Find-Element 'Back to regression verdict' $button)
+        }
+        Assert-RecordingEvidenceRequests $logTrace $expected.Logs
+        Assert-RecordingEvidenceRequests $eventTrace $expected.Events
+        if (!(Sessions | Where-Object { $_.id -eq $LocalPane -and $_.active })) {
+            throw 'Reopening the Docker peak comparison archive changed the active PowerShell pane'
         }
     } finally {
         [IO.File]::Delete($eventWindows)

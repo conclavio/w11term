@@ -1,6 +1,7 @@
 //! Snapshots collected on the authenticated pane's sibling SSH channel.
 use super::{
-    Clock, DOCKER_EVENTS_SOURCE_PREFIX, Header, MAGIC, Scope,
+    Clock, DOCKER_EVENTS_SOURCE_PREFIX, DOCKER_LOGS_SOURCE_PREFIX, DockerSampleContext, Header,
+    MAGIC, Scope,
     text::{TimestampFormat, write_log},
 };
 use crate::{
@@ -277,27 +278,35 @@ impl Snapshot {
         target: Target,
         id: ContainerId,
         range: LogRange,
+        sample: DockerSampleContext,
         cancel: oneshot::Receiver<()>,
     ) -> Result<Self> {
-        Self::collect_destination(
+        sample.validate_range(range)?;
+        let mut snapshot = Self::collect_destination(
             target,
             Destination::Container(id),
             Some(range),
             false,
             cancel,
-        )
+        )?;
+        snapshot.header.docker_sample = Some(sample);
+        Ok(snapshot)
     }
 
     pub(crate) fn collect_container_events(
         target: Target,
         id: ContainerId,
         range: LogRange,
+        sample: DockerSampleContext,
         cancel: oneshot::Receiver<()>,
     ) -> Result<Self> {
+        sample.validate_range(range)?;
         let (host, user, port, _) = target.link.verified_endpoint();
         let endpoint = safe_text(&ssh_endpoint(user, host, port));
         let events = target.container_event_range_blocking(id.clone(), range, cancel)?;
-        Self::from_container_events(endpoint, &id, range, events)
+        let mut snapshot = Self::from_container_events(endpoint, &id, range, events)?;
+        snapshot.header.docker_sample = Some(sample);
+        Ok(snapshot)
     }
 
     fn from_container_events(
@@ -327,6 +336,7 @@ impl Snapshot {
                 severity: JournalSeverity::All,
                 boot: None,
                 watch_round: None,
+                docker_sample: None,
                 scope: Scope::Range(range),
                 clock: Clock::Windows,
                 dropped: 0,
@@ -362,7 +372,7 @@ impl Snapshot {
                 filter.clone(),
             ),
             Destination::Container(id) => (
-                format!("Docker logs for {}", id.full()),
+                format!("{DOCKER_LOGS_SOURCE_PREFIX}{}", id.full()),
                 Some(id.full().into()),
                 JournalFilter::default(),
             ),
@@ -416,6 +426,7 @@ impl Snapshot {
                 severity: filter.severity,
                 boot: filter.boot,
                 watch_round: None,
+                docker_sample: None,
                 scope: range.map_or(Scope::Recent, Scope::Range),
                 clock: if original_timestamps {
                     Clock::Original

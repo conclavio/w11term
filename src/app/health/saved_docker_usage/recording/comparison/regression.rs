@@ -210,7 +210,7 @@ impl Example<'_> {
             return View::empty();
         };
         let samples = [before.clone(), after.clone()];
-        if peak_ranges(&browser.loaded.recordings, &samples).is_none() {
+        if capture_samples(&browser.loaded, &samples, self.metric).is_none() {
             return View::empty();
         }
         let witness = Arc::new(PeakWitness {
@@ -253,18 +253,25 @@ impl Example<'_> {
     }
 }
 
-fn peak_ranges(
-    recordings: &[Arc<Recording>; 2],
+fn capture_samples(
+    loaded: &Loaded,
     samples: &[PeakSample; 2],
-) -> Option<EvidenceRanges> {
+    metric: Sort,
+) -> Option<[EvidenceSample; 2]> {
     let [before, after] = [0, 1].map(|side| {
         let sample = &samples[side];
-        let point = trend::point_at(recordings[side].slots(), sample.offset, &sample.id);
-        let sampled_at = point.sampled_at()?;
-        if sampled_at != sample.sampled_at {
+        let point = trend::point_at(loaded.recordings[side].slots(), sample.offset, &sample.id);
+        if point.sampled_at() != Some(sample.sampled_at.as_str())
+            || point.value(metric) != Some(sample.value)
+        {
             return None;
         }
-        sample_range(&point.row()?.id, sampled_at)
+        EvidenceSample::for_point(
+            &loaded.paths[side],
+            &point,
+            DockerSampleKind::ObservedPeak,
+            metric,
+        )
     });
     Some([before?, after?])
 }
@@ -300,14 +307,15 @@ impl TerminalApp {
         {
             return;
         }
-        let Some(ranges) = peak_ranges(&browser.loaded.recordings, &witness.samples) else {
+        let Some(samples) = capture_samples(&browser.loaded, &witness.samples, witness.metric)
+        else {
             return;
         };
         let origin = match request.evidence {
             Evidence::Logs => Origin::DockerPeakLogs,
             Evidence::Events => Origin::DockerPeakEvents,
         };
-        self.compare_docker_evidence(request.source, ranges, request.evidence, origin, ctx);
+        self.compare_docker_evidence(request.source, samples, request.evidence, origin, ctx);
     }
 }
 

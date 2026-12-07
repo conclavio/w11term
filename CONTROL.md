@@ -2450,6 +2450,8 @@ Each entry in `rows` contains `category`, `message`, numeric `before_count` and 
 
 For journal comparisons captured from saved watch rounds, the Before and After metadata include a `watch_round` object with `watch_name`, `watch_sha256`, `round`, and `completed_at`. The completion uses the viewing machine’s Windows time zone. The SHA-256 covers the watch JSON after removing leading and trailing whitespace. For a paired watch archive, each side fingerprints its own embedded watch.
 
+Comparisons captured from Docker recording trends or regression peaks include a `docker_sample` object for each side. It contains the recording basename in `recording_name`, the selection `kind` of `trend` or `observed_peak`, scheduled `offset_seconds`, observed `sampled_at` in UTC RFC 3339, and the `metric` of `cpu`, `memory_used`, or `memory_limit`. The optional `value` is in bytes for memory used and hundredths of a percent for CPU and memory limit usage. The viewer displays the sample time in the Windows time zone.
+
 Use `--category timing` on two ranged captures for messages whose first captured occurrence moved, including messages with the same count. `--sort change` sorts this category by the absolute timing shift. Timing rows have category `timing`; `first_entry_timing` gives `before_ms` and `after_ms` measured from the start of their respective windows, and signed `delta_ms` equal to After minus Before. Both first entries must have recognized timestamps inside their windows. The default report keeps count changes in `rows` and includes a separate `timing_rows` array for two ranged inputs. Count-change rows also include `first_entry_timing` when both paired timestamps are available.
 
 #### Save an SSH log comparison bundle
