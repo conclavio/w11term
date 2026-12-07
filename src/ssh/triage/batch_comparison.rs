@@ -9,7 +9,9 @@ use std::{
 
 mod budget;
 mod export;
-pub use budget::TriageFleetBudgetReport;
+pub use budget::{
+    TriageFleetBudgetIssue, TriageFleetBudgetLimit, TriageFleetBudgetReport, TriageFleetBudgetRow,
+};
 
 pub struct TriageBatchComparison {
     batches: [Arc<TriageBatch>; 2],

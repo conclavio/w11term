@@ -79,20 +79,36 @@ pub(super) fn fields(
 
 pub(super) fn comparison_fields(
     comparison: &Arc<TriageBatchComparison>,
+    verdict: Option<&Arc<batch_budget::Verdict>>,
     idle: bool,
     ctx: &ViewContext<TerminalApp>,
 ) -> Vec<KeyedView> {
     let [before, after] = comparison.paths();
-    let mut fields = vec![
-        detail(
-            "batch-before",
-            display_output(&format!("Before · {}", before.display())),
-        ),
-        detail(
-            "batch-after",
-            display_output(&format!("After · {}", after.display())),
-        ),
-    ];
+    let mut fields = vec![KeyedView::new(
+        "batch-sources",
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(8.0)
+            .children((
+                StackPanel::new().spacing(4.0).keyed_children([
+                    detail(
+                        "batch-before",
+                        display_output(&format!("Before · {}", before.display())),
+                    ),
+                    detail(
+                        "batch-after",
+                        display_output(&format!("After · {}", after.display())),
+                    ),
+                ]),
+                Border::new()
+                    .grid_column(1)
+                    .vertical_alignment(VerticalAlignment::Top)
+                    .content(batch_budget::menu(comparison, verdict, idle, ctx)),
+            )),
+    )];
+    if let Some(verdict) = verdict {
+        fields.extend(verdict.summary());
+    }
     for (index, row) in comparison.rows().iter().enumerate() {
         let endpoint = row.endpoint();
         let open = if comparison.has_report_pair(index) {
@@ -111,6 +127,7 @@ pub(super) fn comparison_fields(
         };
         let before = side("Before", comparison.side(index, 0));
         let after = side("After", comparison.side(index, 1));
+        let budget = verdict.map_or_else(View::empty, |verdict| verdict.row_view(index));
         fields.push(KeyedView::new(
             format!("compare-batch-target-{index}"),
             StackPanel::new().spacing(3.0).children((
@@ -128,6 +145,7 @@ pub(super) fn comparison_fields(
                     .columns([GridLength::STAR, GridLength::STAR])
                     .column_spacing(8.0)
                     .children((before, Border::new().grid_column(1).content(after))),
+                budget,
             )),
         ));
     }
@@ -162,7 +180,10 @@ impl Panel {
     pub(super) fn load_batch_comparison(&mut self, comparison: Arc<TriageBatchComparison>) {
         self.load_batch(comparison.before().clone());
         self.status = Some(COMPARED_BATCHES.into());
-        self.content = Some(Content::BatchComparison(comparison));
+        self.content = Some(Content::BatchComparison {
+            model: comparison,
+            verdict: None,
+        });
     }
 
     pub(super) fn compare_batch(

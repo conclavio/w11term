@@ -186,6 +186,8 @@ pub(super) enum Purpose {
     OpenTriageReport(PathBuf),
     CompareTriageReport(PathBuf),
     CompareTriageBatch(PathBuf),
+    CheckTriageBatchBudget(PathBuf),
+    SaveTriageBatchBudget(PathBuf),
     SaveTriageReport(PathBuf),
     SaveCpuProfile(PathBuf),
     VerifyRawPerfData(PathBuf),
@@ -464,6 +466,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::VerifyRawPerfData(_)
                 | Purpose::CompareTriageReport(_)
                 | Purpose::CompareTriageBatch(_)
+                | Purpose::CheckTriageBatchBudget(_)
                 | Purpose::OpenPacketCapture(_)
                 | Purpose::PacketExcerptFolder { .. }
                 | Purpose::CaptureReport { save: false, .. }
@@ -528,6 +531,9 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
         #[cfg(feature = "ui-smoke")]
         let fixture_start_folder = match &purpose {
             Purpose::CompareTriageBatch(_) => Some("W11TERM_TRIAGE_BATCH_PICKER_SMOKE_DIR"),
+            Purpose::CheckTriageBatchBudget(_) | Purpose::SaveTriageBatchBudget(_) => {
+                Some("W11TERM_TRIAGE_FLEET_BUDGET_PICKER_SMOKE_DIR")
+            }
             Purpose::GroupTriageParent(_) => Some("W11TERM_GROUP_TRIAGE_PICKER_SMOKE_DIR"),
             Purpose::RestoreLogTimelineBundle(_) => Some("W11TERM_TIMELINE_RESTORE_SMOKE_DIR"),
             Purpose::OpenDiagnostic { .. }
@@ -1182,6 +1188,31 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 dialog.SetDefaultExtension(w!("json"))?;
                 options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 if let Some(folder) = before.parent() {
+                    local_folder(&dialog, folder);
+                }
+                None
+            }
+            Purpose::CheckTriageBatchBudget(ref current)
+            | Purpose::SaveTriageBatchBudget(ref current) => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                let description = if matches!(&purpose, Purpose::SaveTriageBatchBudget(_)) {
+                    dialog.SetTitle(w!("Save fleet budget verdict"))?;
+                    dialog.SetFileName(w!("fleet-budget-verdict.json"))?;
+                    options &= !FOS_OVERWRITEPROMPT;
+                    options |= FOS_NOTESTFILECREATE;
+                    w!("Fleet budget verdicts")
+                } else {
+                    dialog.SetTitle(w!("Choose Linux triage budget settings"))?;
+                    options |= FOS_FILEMUSTEXIST;
+                    w!("Linux triage budget settings")
+                };
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: description,
+                    pszSpec: w!("*.json"),
+                }])?;
+                dialog.SetDefaultExtension(w!("json"))?;
+                if let Some(folder) = current.parent() {
                     local_folder(&dialog, folder);
                 }
                 None

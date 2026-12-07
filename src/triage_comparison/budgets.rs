@@ -40,8 +40,8 @@ pub struct BudgetReport<'a> {
 }
 
 #[derive(Serialize)]
-struct Limit<'a> {
-    metric: BudgetMetric,
+pub(crate) struct Limit<'a> {
+    pub(crate) metric: BudgetMetric,
     #[serde(skip_serializing_if = "Option::is_none")]
     device: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -53,12 +53,12 @@ struct Limit<'a> {
     probe: &'static str,
     unit: Unit,
     direction: Direction,
-    maximum: f64,
+    pub(crate) maximum: f64,
     before: Option<Reading<'a>>,
     after: Option<Reading<'a>>,
     delta: Option<f64>,
-    observed: Option<f64>,
-    outcome: Outcome,
+    pub(crate) observed: Option<f64>,
+    pub(crate) outcome: Outcome,
     reason: Option<CoverageIssue>,
 }
 
@@ -82,6 +82,27 @@ enum CoverageIssue {
     ProcessNotObserved,
     MeasurementUnavailable,
     DifferentSubject,
+}
+
+impl CoverageIssue {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::DifferentEndpoint => "The reports identify different SSH endpoints",
+            Self::IncompleteCollection => "At least one collection was incomplete",
+            Self::ChangedRecipe => "The reports used different probe commands or sampling settings",
+            Self::IncompleteProbe => "The required probe was incomplete in at least one report",
+            Self::DeviceNotObserved => "The selected device was absent from at least one report",
+            Self::CpuNotObserved => "The selected logical CPU was absent from at least one report",
+            Self::InterfaceNotObserved => {
+                "The selected interface was absent from at least one report"
+            }
+            Self::ProcessNotObserved => "The selected process was absent from at least one report",
+            Self::MeasurementUnavailable => {
+                "The measurement was unavailable in at least one report"
+            }
+            Self::DifferentSubject => "The reports measured different subjects",
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -162,6 +183,12 @@ impl Comparison {
 }
 
 impl BudgetReport<'_> {
+    pub(crate) fn nonpassing_limits(&self) -> impl Iterator<Item = &Limit<'_>> {
+        self.limits
+            .iter()
+            .filter(|limit| limit.outcome != Outcome::Passed)
+    }
+
     pub fn write(&self, output: &mut dyn Write) -> io::Result<()> {
         serde_json::to_writer_pretty(&mut *output, self)?;
         writeln!(output)
@@ -169,6 +196,41 @@ impl BudgetReport<'_> {
 }
 
 impl<'a> Limit<'a> {
+    pub(crate) fn evidence_label(&self) -> String {
+        let direction = match self.direction {
+            Direction::Increase => "increase",
+            Direction::Drop => "drop",
+        };
+        let label = format!("{} {direction}", self.metric.label());
+        if let Some(device) = self.device {
+            format!("{label} · {device}")
+        } else if let Some(cpu) = self.cpu {
+            format!("{label} · CPU {cpu}")
+        } else if let Some(interface) = self.interface {
+            format!("{label} · {interface}")
+        } else if let Some(process) = self.process {
+            format!("{label} · {} (UID {})", process.command, process.uid)
+        } else {
+            label
+        }
+    }
+
+    pub(crate) fn unit_label(&self) -> &'static str {
+        match self.unit {
+            Unit::Percent => "pp",
+            Unit::Tasks => "tasks",
+            Unit::Mebibytes => "MiB",
+            Unit::KibibytesPerSecond => "KiB/s",
+            Unit::Queue => "requests",
+            Unit::Milliseconds => "ms",
+            Unit::EventsPerSecond => "events/s",
+        }
+    }
+
+    pub(crate) fn coverage_reason(&self) -> Option<&'static str> {
+        self.reason.as_ref().map(CoverageIssue::label)
+    }
+
     fn evaluate(
         reports: [&'a TriageReport; 2],
         rows: [&ProbeRows<'a>; 2],
