@@ -318,10 +318,7 @@ impl Panel {
         let Some(reporters) = report.relationships.get(edge) else {
             return vec![KeyedView::new(
                 "compose-replica-selection",
-                detail(
-                    &title,
-                    "Relationship absent from the latest snapshot.",
-                ),
+                detail(&title, "Relationship absent from the latest snapshot."),
             )];
         };
         let rows = self.selected_replicas();
