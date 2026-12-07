@@ -7,7 +7,9 @@ use std::{
     sync::Arc,
 };
 
+mod budget;
 mod export;
+pub use budget::TriageFleetBudgetReport;
 
 pub struct TriageBatchComparison {
     batches: [Arc<TriageBatch>; 2],
@@ -146,6 +148,10 @@ mod tests {
     use crate::ssh::triage::{
         BATCH_SUMMARY_NAME, Collection, DEADLINE, Output, PROBES, Plan, Probe, STREAM_BYTES,
         Sample, SampleStatus, batch_report_name,
+    };
+    use crate::{
+        ssh::health::saved::Outcome,
+        triage_comparison::{Budget, BudgetMetric},
     };
     use serde_json::{Value, json};
     use std::{fs, num::NonZeroU64};
@@ -411,6 +417,121 @@ mod tests {
             },
             findings: Vec::new(),
         }
+    }
+
+    #[test]
+    fn fleet_budgets_keep_failed_rows_and_continue_to_verified_report_pairs() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let before = saved_batch(
+            root,
+            "before",
+            &[
+                (1, "ops@realm@refused.example:2222", Some("exec refused")),
+                (2, "ops@realm@stable.example:2222", None),
+                (3, "ops@realm@busy.example:2222", None),
+                (4, "ops@realm@unreadable.example:2222", None),
+            ],
+        )?;
+        let after = saved_batch(
+            root,
+            "after",
+            &[
+                (5, "ops@realm@unreadable.example:2222", None),
+                (6, "ops@realm@stable.example:2222", None),
+                (7, "ops@realm@new.example:2222", Some("not connected")),
+                (8, "ops@realm@busy.example:2222", None),
+            ],
+        )?;
+        let save_cpu = |batch: &TriageBatch, index: usize, host, user_cpu| -> Result<()> {
+            let generation = batch.targets()[index].connection_generation.get();
+            let mut report = report(generation, host, "SHA256:same");
+            let vmstat = report
+                .collection
+                .samples
+                .iter_mut()
+                .find(|sample| sample.id == "vmstat")
+                .unwrap();
+            vmstat.stdout.text = format!(
+                "r b si so us sy id wa st\n99 1 42 42 95 4 1 0 0\n3 0 0 8 {user_cpu} 10 30 1 1\n"
+            );
+            // An unrelated incomplete probe must not disqualify the selected CPU budget.
+            let dmesg = report
+                .collection
+                .samples
+                .iter_mut()
+                .find(|sample| sample.id == "dmesg")
+                .unwrap();
+            dmesg.status = SampleStatus::PermissionDenied;
+            dmesg.exit_status = Some(1);
+            report.save(
+                &batch
+                    .path()
+                    .parent()
+                    .unwrap()
+                    .join(batch_report_name(index)),
+            )
+        };
+        save_cpu(&before, 1, "stable.example", 30)?;
+        save_cpu(&after, 1, "stable.example", 32)?;
+        save_cpu(&before, 2, "busy.example", 20)?;
+        save_cpu(&after, 3, "busy.example", 60)?;
+
+        let comparison = TriageBatchComparison::new(before, after)?;
+        let budget = |maximum_hundredths| Budget {
+            metric: BudgetMetric::CpuBusy,
+            maximum_hundredths,
+            device: None,
+            cpu: None,
+            interface: None,
+            process: None,
+        };
+        assert!(comparison.check_budgets(&[]).is_err());
+        assert!(
+            comparison
+                .check_budgets(&[budget(500), budget(600)])
+                .is_err()
+        );
+        let report = comparison.check_budgets(&[budget(500)])?;
+        assert_eq!(report.outcome, Outcome::Exceeded);
+        let mut bytes = Vec::new();
+        report.write(&mut bytes)?;
+        let json: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(json["kind"], "w11term-linux-triage-batch-check");
+        assert_eq!(json["schema_version"], 1);
+        assert_eq!(json["before"]["outcome"], "partial");
+        assert_eq!(json["after"]["outcome"], "partial");
+        assert_eq!(
+            json["counts"],
+            json!({"passed": 1, "exceeded": 1, "inconclusive": 3})
+        );
+        let rows = json["rows"].as_array().unwrap();
+        assert_eq!(rows[0]["before"]["error"], "exec refused");
+        assert_eq!(
+            rows[0]["issues"],
+            json!([
+                {"code": "collection_failed", "side": "before", "reason": "exec refused"},
+                {"code": "absent", "side": "after"},
+            ])
+        );
+        assert!(rows[0].get("check").is_none());
+        assert_eq!(rows[1]["check"]["kind"], "w11term-linux-triage-check");
+        assert_eq!(rows[1]["check"]["outcome"], "passed");
+        assert!(rows[1].get("issues").is_none());
+        assert_eq!(rows[2]["check"]["outcome"], "exceeded");
+        assert_eq!(rows[3]["before"]["status"], "collected");
+        assert_eq!(rows[3]["after"]["status"], "collected");
+        assert_eq!(rows[3]["issues"][0]["code"], "report_pair_unavailable");
+        assert_eq!(rows[4]["endpoint"], "ops@realm@new.example:2222");
+        assert_eq!(
+            rows[4]["issues"][0],
+            json!({"code": "absent", "side": "before"})
+        );
+        assert_eq!(
+            comparison.check_budgets(&[budget(4000)])?.outcome,
+            Outcome::Inconclusive
+        );
+        Ok(())
     }
 
     #[test]

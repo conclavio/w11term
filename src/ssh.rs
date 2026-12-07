@@ -62,7 +62,7 @@ pub use triage::{
     Delta as TriageDelta, Finding as TriageFinding, Plan as TriagePlan, Report as TriageReport,
     Resource as TriageResource, SampleStatus as TriageSampleStatus, Target as TriageTarget,
     TriageBatch, TriageBatchComparison, TriageBatchComparisonRow, TriageBatchOutcome,
-    TriageBatchStatus, TriageBatchTarget,
+    TriageBatchStatus, TriageBatchTarget, TriageFleetBudgetReport,
 };
 
 const SESSION_SETUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);

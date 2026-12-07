@@ -3712,6 +3712,19 @@ Exit code `0` means `complete`, `2` means `partial`, and `1` means `failed` or a
 
 Valid summaries produce a matrix and exit `0` even when collection failed. An ambiguous endpoint, a missing or mismatched report for a selected host, or a request error exits `1`.
 
+#### Check fleet regression budgets
+
+`check-linux-triage-batches` applies the same limits and settings files as `check-linux-triage` to every endpoint in either saved batch. Supply inline limit flags or a file from `save-linux-triage-budget-settings`. [Linux triage limits and settings](#collect-linux-performance-triage)
+
+```powershell
+& $ctl check-linux-triage-batches '.\before\summary.json' '.\after\summary.json' `
+    --max-cpu-busy-increase-pp 10 --output-file '.\fleet-budget-check.json'
+```
+
+The version 1 JSON report contains the aggregate `outcome`, counts by verdict, and host rows in Before order followed by After-only hosts. Each row retains both collection statuses. A verified pair includes the individual limit readings and evidence. An absent host, failed collection, unavailable report, or changed host key makes that row inconclusive.
+
+Exit `2` means at least one verified pair exceeded a limit. Otherwise, exit `1` means at least one row was inconclusive or the request failed. Exit `0` means every host passed. Valid checks produce a report for all three verdicts. Use `--output-file` to save it to a new file and receive its path in the JSON reply.
+
 ### Review terminal text with OpenRouter
 
 Open **Settings → OpenRouter assistance** to save an API key protected by Windows and enter a model ID. **Refresh model catalog** fetches the public model list. **Save OpenRouter settings** remembers the model and routing preference. Zero Data Retention routing is required by default, and each request asks OpenRouter to exclude providers that collect data. [OpenRouter routing and data collection](https://openrouter.ai/docs/guides/routing/provider-selection) · [Zero Data Retention](https://openrouter.ai/docs/guides/features/zdr)

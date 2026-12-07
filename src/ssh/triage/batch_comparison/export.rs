@@ -1,4 +1,4 @@
-use super::{TriageBatchComparison, TriageBatchStatus, TriageBatchTarget};
+use super::{TriageBatch, TriageBatchComparison, TriageBatchStatus, TriageBatchTarget};
 use crate::{diagnostic_text::safe_text, ssh::TriageBatchOutcome};
 use serde::Serialize;
 use std::{
@@ -17,9 +17,18 @@ struct Matrix<'a> {
 }
 
 #[derive(Serialize)]
-struct Batch<'a> {
+pub(super) struct Batch<'a> {
     path: &'a Path,
     outcome: TriageBatchOutcome,
+}
+
+impl<'a> From<&'a TriageBatch> for Batch<'a> {
+    fn from(batch: &'a TriageBatch) -> Self {
+        Self {
+            path: batch.path(),
+            outcome: batch.outcome(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -32,7 +41,7 @@ struct Row<'a> {
 
 #[derive(Serialize)]
 #[serde(untagged)]
-enum Side<'a> {
+pub(super) enum Side<'a> {
     Present {
         pane: NonZeroU64,
         connection_generation: NonZeroU64,
@@ -60,10 +69,10 @@ impl<'a> From<Option<&'a TriageBatchTarget>> for Side<'a> {
 impl TriageBatchComparison {
     /// Export the saved target matrix without opening per-target reports.
     pub fn write_json(&self, mut output: &mut dyn Write) -> io::Result<()> {
-        let [before, after] = self.batches.each_ref().map(|batch| Batch {
-            path: batch.path(),
-            outcome: batch.outcome(),
-        });
+        let [before, after] = self
+            .batches
+            .each_ref()
+            .map(|batch| Batch::from(batch.as_ref()));
         let matrix = Matrix {
             kind: "w11term-linux-triage-batch-comparison",
             schema_version: 1,

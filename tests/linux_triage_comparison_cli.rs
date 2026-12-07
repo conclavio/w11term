@@ -91,11 +91,33 @@ const BATCH_BEFORE: &str = "batch before/summary.json";
 const BATCH_AFTER: &str = "batch after/summary.json";
 
 fn compare_batches(directory: &Path, options: &[&str]) -> Output {
+    batch_cli(directory, "compare-linux-triage-batches", options)
+}
+
+fn check_batches(directory: &Path, options: &[&str]) -> Output {
+    batch_cli(directory, "check-linux-triage-batches", options)
+}
+
+fn batch_cli(directory: &Path, verb: &str, options: &[&str]) -> Output {
     cli(directory)
-        .args(["compare-linux-triage-batches", BATCH_BEFORE, BATCH_AFTER])
+        .args([verb, BATCH_BEFORE, BATCH_AFTER])
         .args(options)
         .output()
         .unwrap()
+}
+
+fn write_batch_summary(directory: &Path, summary: &str, outcome: &str, targets: Value) {
+    let path = directory.join(summary);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        path,
+        serde_json::to_vec(&json!({
+            "kind": "w11term-linux-triage-batch", "schema_version": 1,
+            "outcome": outcome, "targets": targets,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
 }
 
 fn write_batch_fixtures(directory: &Path) {
@@ -123,17 +145,282 @@ fn write_batch_fixtures(directory: &Path) {
             ]),
         ),
     ] {
-        let path = directory.join(summary);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(
+        write_batch_summary(directory, summary, "partial", targets);
+    }
+}
+
+#[test]
+fn triage_batch_budgets_prioritize_breaches_and_save_inconclusive_evidence() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    write_batch_fixtures(path);
+    for (summary, pane, generation, host) in [
+        (BATCH_BEFORE, 14, 24, "missing.example"),
+        (BATCH_AFTER, 34, 44, "MISSING.example"),
+    ] {
+        let file = path.join(summary);
+        let mut summary: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        summary["targets"].as_array_mut().unwrap().push(json!({
+            "endpoint": format!("operator@{host}:2224"), "pane": pane, "connection_generation": generation,
+            "status": "collected", "report": "host-04.json",
+        }));
+        fs::write(file, serde_json::to_vec(&summary).unwrap()).unwrap();
+    }
+    for (file, generation, host, port, after, key) in [
+        (
+            "batch before/host-01.json",
+            21,
+            "lab.example",
+            22,
+            false,
+            "fixture-key",
+        ),
+        (
+            "batch after/host-03.json",
+            43,
+            "LAB.EXAMPLE",
+            22,
+            true,
+            "fixture-key",
+        ),
+        (
+            "batch before/host-03.json",
+            23,
+            "rotate.example",
+            2200,
+            false,
+            "original-key",
+        ),
+        (
+            "batch after/host-01.json",
+            41,
+            "ROTATE.example",
+            2200,
+            true,
+            "replacement-key",
+        ),
+        (
+            "batch before/host-04.json",
+            24,
+            "missing.example",
+            2224,
+            false,
+            "fixture-key",
+        ),
+    ] {
+        let mut report = fixture(after);
+        report["target"]["connection_generation"] = json!(generation);
+        report["target"]["host"] = json!(host);
+        report["target"]["port"] = json!(port);
+        report["target"]["host_key_fingerprint"] = json!(format!("SHA256:{key}"));
+        fs::write(path.join(file), serde_json::to_vec(&report).unwrap()).unwrap();
+    }
+
+    for (maximum, expected_exit, outcome, passed, exceeded, saved_name) in [
+        ("31.99", 2, "exceeded", 0, 1, "breach.json"),
+        ("32.00", 1, "inconclusive", 1, 0, "inconclusive.json"),
+    ] {
+        let budget = ["--max-cpu-busy-increase-pp", maximum];
+        let output = check_batches(path, &budget);
+        assert_eq!(output.status.code(), Some(expected_exit), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["kind"], "w11term-linux-triage-batch-check");
+        assert_eq!(report["schema_version"], 1);
+        assert_eq!(report["before"]["outcome"], "partial");
+        assert_eq!(report["after"]["outcome"], "partial");
+        assert_eq!(report["outcome"], outcome);
+        assert_eq!(
+            report["counts"],
+            json!({"passed":passed,"exceeded":exceeded,"inconclusive":4})
+        );
+        let rows = report["rows"].as_array().unwrap();
+        let endpoints: Vec<_> = rows
+            .iter()
+            .map(|row| row["endpoint"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            endpoints,
+            [
+                "operator@lab.example:22",
+                "operator@old.example:2222",
+                "operator@rotate.example:2200",
+                "operator@missing.example:2224",
+                "operator@new.example:2223",
+            ]
+        );
+        assert_eq!(
+            rows[0]["before"],
+            json!({"status":"collected","pane":11,"connection_generation":21,"report":"host-01.json"})
+        );
+        assert_eq!(
+            rows[0]["after"],
+            json!({"status":"collected","pane":33,"connection_generation":43,"report":"host-03.json"})
+        );
+        let direct = cli(path)
+            .args([
+                "check-linux-triage",
+                "batch before/host-01.json",
+                "batch after/host-03.json",
+            ])
+            .args(budget)
+            .output()
+            .unwrap();
+        assert_eq!(
+            direct.status.code(),
+            Some(if exceeded == 1 { 2 } else { 0 }),
+            "{direct:?}"
+        );
+        let single: Value = serde_json::from_slice(&direct.stdout).unwrap();
+        assert_eq!(rows[0]["check"], single);
+        assert_eq!(rows[0]["outcome"], single["outcome"]);
+        assert_eq!(rows[0]["check"]["limits"][0]["observed"], 32.0);
+        assert!(rows[0].get("issues").is_none());
+
+        for row in &rows[1..] {
+            assert_eq!(row["outcome"], "inconclusive");
+            assert!(row.get("check").is_none(), "{row}");
+        }
+        assert_eq!(
+            rows[1]["issues"],
+            json!([
+                {"code":"collection_failed", "side":"before", "reason":"The old endpoint refused collection"},
+                {"code":"absent", "side":"after"},
+            ])
+        );
+        for (row, reason) in [
+            (&rows[2], "different SSH endpoints or host keys"),
+            (&rows[3], "Opening the After Linux triage report"),
+        ] {
+            let issues = row["issues"].as_array().unwrap();
+            assert_eq!(issues.len(), 1);
+            assert_eq!(issues[0]["code"], "report_pair_unavailable");
+            assert!(issues[0].get("side").is_none());
+            assert!(
+                issues[0]["reason"].as_str().unwrap().contains(reason),
+                "{row}"
+            );
+        }
+        assert_eq!(
+            rows[4]["issues"],
+            json!([
+                {"code":"absent", "side":"before"},
+                {"code":"collection_failed", "side":"after", "reason":"The new endpoint did not respond"},
+            ])
+        );
+
+        let save = [&budget[..], &["--output-file", saved_name]].concat();
+        let saved = check_batches(path, &save);
+        assert_eq!(saved.status.code(), Some(expected_exit), "{saved:?}");
+        assert!(saved.stderr.is_empty(), "{saved:?}");
+        let receipt: Value = serde_json::from_slice(&saved.stdout).unwrap();
+        assert_eq!(receipt["ok"], true);
+        assert_eq!(receipt["result"]["path"], json!(path.join(saved_name)));
+        let original = fs::read(path.join(saved_name)).unwrap();
+        assert_eq!(original, output.stdout);
+        let collision = check_batches(path, &save);
+        assert_eq!(collision.status.code(), Some(1), "{collision:?}");
+        let collision: Value = serde_json::from_slice(&collision.stderr).unwrap();
+        assert_eq!(collision["ok"], false);
+        assert_eq!(fs::read(path.join(saved_name)).unwrap(), original);
+    }
+}
+
+#[test]
+fn triage_batch_budgets_pass_with_verified_pairs_and_replay_saved_settings() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    for (summary, hosts) in [
+        (
+            BATCH_BEFORE,
+            [
+                ("lab.example", 11, 21, false),
+                ("quiet.example", 12, 22, false),
+            ],
+        ),
+        (
+            BATCH_AFTER,
+            [
+                ("QUIET.EXAMPLE", 32, 42, false),
+                ("LAB.EXAMPLE", 33, 43, true),
+            ],
+        ),
+    ] {
+        let folder = path.join(summary).parent().unwrap().to_path_buf();
+        fs::create_dir(&folder).unwrap();
+        let mut targets = Vec::new();
+        for (index, (host, pane, generation, after)) in hosts.into_iter().enumerate() {
+            let name = format!("host-{:02}.json", index + 1);
+            let mut report = fixture(after);
+            report["target"]["host"] = json!(host);
+            report["target"]["connection_generation"] = json!(generation);
+            fs::write(folder.join(&name), serde_json::to_vec(&report).unwrap()).unwrap();
+            targets.push(json!({
+                "endpoint":format!("operator@{host}:22"), "pane":pane, "connection_generation":generation,
+                "status":"collected", "report":name,
+            }));
+        }
+        write_batch_summary(path, summary, "complete", json!(targets));
+    }
+    let budget = ["--max-cpu-busy-increase-pp", "32.00"];
+    let inline = check_batches(path, &budget);
+    assert_eq!(inline.status.code(), Some(0), "{inline:?}");
+    let report: Value = serde_json::from_slice(&inline.stdout).unwrap();
+    assert_eq!(report["outcome"], "passed");
+    assert_eq!(
+        report["counts"],
+        json!({"passed":2,"exceeded":0,"inconclusive":0})
+    );
+    for (row, (endpoint, amount)) in report["rows"].as_array().unwrap().iter().zip([
+        ("operator@lab.example:22", 32.0),
+        ("operator@quiet.example:22", 0.0),
+    ]) {
+        assert_eq!(row["endpoint"], endpoint);
+        assert_eq!(row["outcome"], "passed");
+        assert_eq!(row["check"]["limits"][0]["observed"], amount);
+    }
+    let settings = save_budget_settings(path, &budget);
+    assert!(settings.status.success(), "{settings:?}");
+    fs::write(path.join("budget settings.json"), &settings.stdout).unwrap();
+    let replay = check_batches(path, &["--settings-file", "budget settings.json"]);
+    assert_eq!(replay.status.code(), Some(0), "{replay:?}");
+    assert_eq!(replay.stdout, inline.stdout);
+}
+
+#[test]
+fn triage_batch_budgets_reject_invalid_or_ambiguous_input_without_publishing() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    write_batch_fixtures(path);
+    let before = path.join(BATCH_BEFORE);
+    let original: Value = serde_json::from_slice(&fs::read(&before).unwrap()).unwrap();
+    let mut invalid_version = original.clone();
+    invalid_version["schema_version"] = json!(99);
+    let mut duplicate = original;
+    duplicate["targets"][1]["endpoint"] = json!("operator@LAB.EXAMPLE:22");
+    for (summary, reason) in [
+        (invalid_version, "Unsupported Linux triage batch format"),
+        (
+            duplicate,
+            "Before Linux triage batch repeats an SSH endpoint",
+        ),
+    ] {
+        fs::write(&before, serde_json::to_vec(&summary).unwrap()).unwrap();
+        let rejected = check_batches(
             path,
-            serde_json::to_vec(&json!({
-                "kind": "w11term-linux-triage-batch", "schema_version": 1,
-                "outcome": "partial", "targets": targets,
-            }))
-            .unwrap(),
-        )
-        .unwrap();
+            &[
+                "--max-cpu-busy-increase-pp",
+                "32",
+                "--output-file",
+                "rejected budget.json",
+            ],
+        );
+        assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+        assert!(rejected.stdout.is_empty(), "{rejected:?}");
+        let reply: Value = serde_json::from_slice(&rejected.stderr).unwrap();
+        assert_eq!(reply["ok"], false);
+        assert!(reply["error"].as_str().unwrap().contains(reason), "{reply}");
+        assert!(!path.join("rejected budget.json").exists());
     }
 }
 
