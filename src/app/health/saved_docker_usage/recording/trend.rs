@@ -16,19 +16,20 @@ pub(super) struct Trend {
     metric: Sort,
 }
 
-struct Point<'a> {
+pub(super) struct Point<'a> {
     offset: u64,
     state: ReadingState<'a>,
 }
 
 enum ReadingState<'a> {
+    Outside,
     Gap(GapReason),
     Absent { sampled_at: &'a str },
     Present { sampled_at: &'a str, row: &'a Row },
 }
 
 impl<'a> Point<'a> {
-    fn for_slot(slot: &'a RecordingSlot, id: &str) -> Self {
+    pub(super) fn for_slot(slot: &'a RecordingSlot, id: &str) -> Self {
         let state = match &slot.sample {
             RecordingSample::Captured {
                 sampled_at,
@@ -45,28 +46,40 @@ impl<'a> Point<'a> {
         }
     }
 
-    fn row(&self) -> Option<&'a Row> {
+    pub(super) fn outside(offset: u64) -> Self {
+        Self {
+            offset,
+            state: ReadingState::Outside,
+        }
+    }
+
+    pub(super) fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    pub(super) fn row(&self) -> Option<&'a Row> {
         match self.state {
             ReadingState::Present { row, .. } => Some(row),
             _ => None,
         }
     }
 
-    fn sampled_at(&self) -> Option<&'a str> {
+    pub(super) fn sampled_at(&self) -> Option<&'a str> {
         match self.state {
             ReadingState::Present { sampled_at, .. } | ReadingState::Absent { sampled_at } => {
                 Some(sampled_at)
             }
-            ReadingState::Gap(_) => None,
+            ReadingState::Outside | ReadingState::Gap(_) => None,
         }
     }
 
-    fn value(&self, metric: Sort) -> Option<u64> {
+    pub(super) fn value(&self, metric: Sort) -> Option<u64> {
         metric.saved_value(self.row()?.usage.as_ref()?)
     }
 
-    fn status(&self, metric: Sort) -> String {
+    pub(super) fn status(&self, metric: Sort) -> String {
         match self.state {
+            ReadingState::Outside => "Outside this recording".into(),
             ReadingState::Gap(reason) => gap_label(reason).into(),
             ReadingState::Absent { .. } => "Container not present".into(),
             ReadingState::Present { row, .. } if row.usage.is_none() => "No usage reported".into(),
@@ -80,6 +93,27 @@ impl<'a> Point<'a> {
     fn label(&self, metric: Sort) -> String {
         format!("+{} s · {}", self.offset, self.status(metric))
     }
+}
+
+pub(super) fn paired_charts(points: [&[Point<'_>]; 2], selected: usize, metric: Sort) -> [View; 2] {
+    let ceiling = plot::ceiling(&points, metric);
+    let [before, after] = points;
+    [
+        plot::view_with_scale(
+            before,
+            selected,
+            metric,
+            ceiling,
+            "Before Docker usage trend chart",
+        ),
+        plot::view_with_scale(
+            after,
+            selected,
+            metric,
+            ceiling,
+            "After Docker usage trend chart",
+        ),
+    ]
 }
 
 impl Trend {

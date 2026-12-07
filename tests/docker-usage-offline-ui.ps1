@@ -489,6 +489,60 @@ try {
         Find-Element "Replacement matched by name${dot}Observed change 0 B${dot}Partial evidence"
     }
     Select-NativeComboItem 'Docker recording comparison metric' 'CPU peak change' -Close
+    Click 'Compare trends for cpu-heavy renamed'
+    $null = Wait-Until 'the paired trend compares the first readings with their actual timestamps' {
+        (Find-Element 'Docker usage trends') -and (Find-Element 'Replacement matched by name') -and
+            (Find-Element "Before${dot}218.75%") -and (Find-Element "After${dot}150.00%") -and
+            (Find-Element "Before sampled${dot}$localStamp") -and
+            (Find-Element "After sampled${dot}$afterLocal") -and
+            (Find-Element "Change $([char]0x2212)68.75 pp")
+    }
+    Select-NativeComboItem 'Docker paired trend offset' '+5 s' -Close
+    $null = Wait-Until 'the Before gap leaves the After sample available at the same offset' {
+        $beforeSample = Find-Element 'Open Before sample' $button
+        $afterSample = Find-Element 'Open After sample' $button
+        (Find-Element "Before${dot}Capture failed") -and (Find-Element "After${dot}250.00%") -and
+            (Find-Element "After sampled${dot}$deployedEndLocal") -and (Find-Element 'Change unavailable') -and
+            $beforeSample -and !$beforeSample.Current.IsEnabled -and $afterSample -and $afterSample.Current.IsEnabled
+    }
+    Click 'Open After sample'
+    $null = Wait-Until 'the After trend opens the exact replacement sample' {
+        (Find-Element 'Saved Docker usage recording') -and (Find-Element "Sampled${dot}$deployedEndLocal") -and
+            (Find-Element "ID $replacementId") -and !(Find-Element 'stable app')
+    }
+    Click 'Back to trend comparison'
+    $null = Wait-Until 'returning from the After sample restores the paired offset' {
+        (Find-Element "Before${dot}Capture failed") -and (Find-Element "After${dot}250.00%")
+    }
+    Select-NativeComboItem 'Docker paired trend offset' '+10 s' -Close
+    $null = Wait-Until 'the shorter recording ends before the delayed Before sample' {
+        $beforeSample = Find-Element 'Open Before sample' $button
+        $afterSample = Find-Element 'Open After sample' $button
+        (Find-Element "After${dot}Outside this recording") -and (Find-Element "Before${dot}12.50%") -and
+            (Find-Element "Before sampled${dot}$recordedEndLocal") -and (Find-Element 'Change unavailable') -and
+            $beforeSample -and $beforeSample.Current.IsEnabled -and $afterSample -and !$afterSample.Current.IsEnabled
+    }
+    Select-NativeComboItem 'Docker paired trend metric' 'Memory limit usage' -Close
+    $null = Wait-Until 'changing metrics keeps the offset and reports an unavailable reading' {
+        (Find-Element "Before sampled${dot}$recordedEndLocal") -and
+            (Find-Element "Before${dot}Metric unavailable") -and (Find-Element "After${dot}Outside this recording")
+    }
+    Click 'Open Before sample'
+    $null = Wait-Until 'the Before trend opens the original container reading by full ID' {
+        (Find-Element 'Saved Docker usage recording') -and (Find-Element "Sampled${dot}$recordedEndLocal") -and
+            (Find-Element ('ID ' + ('b' * 64))) -and !(Find-Element 'stable app')
+    }
+    Click 'Back to trend comparison'
+    $null = Wait-Until 'returning from the Before sample restores the offset and trend metric' {
+        (Find-Element "Before${dot}Metric unavailable") -and (Find-Element "After${dot}Outside this recording")
+    }
+    Click 'Back to recording comparison'
+    $null = Wait-CheckBox 'Match Docker replacements by name' ([System.Windows.Automation.ToggleState]::On)
+    $null = Wait-Until 'leaving the trends restores the comparison filter and peak metric' {
+        $filter = Find-Element 'Filter compared Docker recordings'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'bbbbb fffff' -and
+            (Find-Element "Replacement matched by name${dot}Observed change +31.25 pp${dot}Partial evidence")
+    }
     $pairOutput = Join-Path $State 'docker-recording-comparison.json'
     Invoke-NativeMenuAction 'Export Docker recording comparison' ('Save Docker recording comparison' + [char]0x2026)
     $save = Wait-OwnedDialog 'Save Docker recording comparison'
@@ -540,6 +594,12 @@ try {
             (Find-Element "0 matched by ID${dot}1 by name${dot}0 Before only${dot}0 After only") -and
             (Find-Element "Replacement matched by name${dot}Observed change 0 B${dot}Partial evidence")
     }
+    Click 'Compare trends for cpu-heavy renamed'
+    $null = Wait-Until 'both trend tracks can use the archived recording samples' {
+        (Find-Element 'Docker usage trends') -and (Find-Element "Before sampled${dot}$localStamp") -and
+            (Find-Element "After sampled${dot}$afterLocal")
+    }
+    Click 'Back to recording comparison'
     Click 'Open After peak for cpu-heavy renamed'
     $null = Wait-Until 'opening a peak uses the archived sample and exact replacement identity' {
         (Find-Element "Sampled${dot}$deployedEndLocal") -and (Find-Element "ID $replacementId") -and
@@ -613,6 +673,10 @@ try {
     if ((@((Control @('list')).sessions | ForEach-Object { $_.id }) -join ',') -ne $demoPanes) {
         throw 'An offline report opened an additional terminal pane'
     }
+} catch {
+    $failure = $_
+    $labels = try { (Get-NativeTextLabels) -join ' | ' } catch { $_.Exception.Message }
+    throw "$($failure.Exception.Message)$([char]10)$($failure.ScriptStackTrace)$([char]10)Labels: $labels"
 } finally {
     Close-FixtureApp $app
 }
