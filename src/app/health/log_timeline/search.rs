@@ -37,6 +37,7 @@ pub struct Loaded {
 #[derive(Clone)]
 struct Draft {
     paths: Vec<PathBuf>,
+    linked_report: Option<Arc<Report>>,
     query: Query,
     from: String,
     before: String,
@@ -83,6 +84,7 @@ impl Batch {
                 .iter()
                 .map(|source| source.path.clone())
                 .collect(),
+            linked_report: Some(report.clone()),
             query: stored.query(&report.query),
             from: stored.from.clone().unwrap_or_default(),
             before: stored.before.clone().unwrap_or_default(),
@@ -147,7 +149,11 @@ impl Batch {
             }
         };
         let pattern = draft.query.compile().context("Invalid log search")?;
-        let page = timeline::search(&draft.paths, &request, &pattern, cancel)?;
+        let page = if let Some(report) = &draft.linked_report {
+            timeline::search_linked(report, &request, &pattern, cancel)?
+        } else {
+            timeline::search(&draft.paths, &request, &pattern, cancel)?
+        };
         Ok(Loaded {
             next: page.next,
             report: page.into_report(&draft.query, &request, self.offset()),
@@ -288,6 +294,7 @@ impl TerminalApp {
     pub(in crate::app) fn open_log_timeline_search(&mut self, paths: Vec<PathBuf>) {
         self.show_log_timeline_form(Draft {
             paths,
+            linked_report: None,
             query: Query::default(),
             from: String::new(),
             before: String::new(),

@@ -2,8 +2,8 @@ use super::{FileCoverage, SnapshotInput, SnapshotScan, TimeWindow, local_time, r
 use crate::{
     sftp::TransferCancel,
     ssh::health::log_snapshot::{
-        bookmarks,
-        file::scan_snapshot,
+        Header, bookmarks,
+        file::{open_linked_snapshot_file, open_snapshot_file, scan_snapshot},
         text::{Query, TimestampFormat, log_line, without_timestamp},
         timeline_report::{
             ContextBlock, FORMAT, Hit, MAX_CONTEXT_LINES, MAX_HITS, MAX_SOURCES, Report,
@@ -197,14 +197,25 @@ pub(super) fn read_snapshot_digest(
     )
 }
 
-pub(in crate::ssh::health::log_snapshot) fn verify_replacement<'a>(
+pub(in crate::ssh::health::log_snapshot) fn verify_source<'a>(
     path: &Path,
+    (file, header): (File, Header),
     source: &Source,
     hits: impl Iterator<Item = &'a Hit>,
     cancel: &TransferCancel,
 ) -> Result<VerifiedSource> {
     let digest = source.snapshot_digest();
-    let mut scan = SnapshotScan::open(path, TimeWindow::default(), digest.is_none(), cancel)?;
+    ensure!(
+        !cancel.is_cancelled(),
+        "Relinking the SSH log snapshot was canceled"
+    );
+    let mut scan = SnapshotScan::from_snapshot(
+        file,
+        header,
+        TimeWindow::default(),
+        digest.is_none(),
+        cancel,
+    )?;
     let coverage = &scan.coverage;
     ensure!(
         source.endpoint.as_deref() == Some(coverage.endpoint.as_str())
@@ -301,6 +312,27 @@ pub fn search(
     pattern: &regex::Regex,
     cancel: &TransferCancel,
 ) -> Result<Page> {
+    search_sources(paths, request, pattern, cancel, open_snapshot_file)
+}
+
+/// Search the sources named by a saved timeline using only pinned local file handles.
+pub fn search_linked(
+    report: &Report,
+    request: &Request,
+    pattern: &regex::Regex,
+    cancel: &TransferCancel,
+) -> Result<Page> {
+    let paths: Vec<_> = report.files.iter().map(|file| file.path.clone()).collect();
+    search_sources(&paths, request, pattern, cancel, open_linked_snapshot_file)
+}
+
+fn search_sources(
+    paths: &[PathBuf],
+    request: &Request,
+    pattern: &regex::Regex,
+    cancel: &TransferCancel,
+    open: fn(&Path) -> Result<(File, Header)>,
+) -> Result<Page> {
     ensure!(
         (1..=MAX_SOURCES).contains(&paths.len()),
         "Choose 1 through {MAX_SOURCES} SSH log snapshots"
@@ -326,7 +358,9 @@ pub fn search(
     let mut files = Vec::with_capacity(paths.len());
     for (index, path) in paths.iter().enumerate() {
         let file_number = index + 1;
-        let result = search_file(path, file_number, request, pattern, cancel);
+        ensure!(!cancel.is_cancelled(), "SSH log search canceled");
+        let result = open(path)
+            .and_then(|snapshot| search_file(snapshot, file_number, request, pattern, cancel));
         ensure!(!cancel.is_cancelled(), "SSH log search canceled");
         let anchor_source = request.verify_after_entry
             && request
@@ -414,13 +448,13 @@ pub fn search(
 }
 
 fn search_file(
-    path: &Path,
+    (snapshot, header): (File, Header),
     file: usize,
     request: &Request,
     pattern: &regex::Regex,
     cancel: &TransferCancel,
 ) -> Result<(ScannedFile, Matches)> {
-    let mut scan = SnapshotScan::open(path, request.window, true, cancel)?;
+    let mut scan = SnapshotScan::from_snapshot(snapshot, header, request.window, true, cancel)?;
     let mut matches = Matches::new();
     let mut match_count = 0;
     let expected_anchor = request
@@ -516,10 +550,25 @@ mod tests {
         )?;
         let report = page.into_report(&query, &request, 0);
         assert!(report.timeline.is_empty());
+        assert_eq!(
+            report.open_verified_source(0, &cancel)?.1.endpoint,
+            "user@server:22"
+        );
 
         fs::rename(&original, &moved)?;
+        assert!(matches!(
+            report.open_verified_source(0, &cancel),
+            Err(error) if format!("{error:#}").contains("unavailable as a local file")
+        ));
         let relocated = report.relinked(0, moved.clone(), &cancel)?;
         assert_eq!(relocated.files[0].path, moved);
+        assert_eq!(
+            relocated.open_verified_source(0, &cancel)?.1.endpoint,
+            "user@server:22"
+        );
+        assert!(!relocated.has_local_source_bookmarks(0));
+        fs::write(moved.with_extension("w11bookmarks"), b"bookmarks")?;
+        assert!(relocated.has_local_source_bookmarks(0));
         assert_eq!(report.files[0].path, original);
         assert!(matches!(
             report.relinked(0, incomplete, &cancel),
@@ -564,8 +613,13 @@ mod tests {
             verify_after_entry: false,
         };
         let pattern = regex::Regex::new("ERROR")?;
-        let (file, matches) =
-            search_file(&path, 1, &request, &pattern, &TransferCancel::default())?;
+        let (file, matches) = search_file(
+            open_linked_snapshot_file(&path)?,
+            1,
+            &request,
+            &pattern,
+            &TransferCancel::default(),
+        )?;
         fs::rename(&path, directory.path().join("moved.txt"))?;
         fs::write(&path, b"replacement log")?;
 

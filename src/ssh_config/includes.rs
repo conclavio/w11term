@@ -1,6 +1,7 @@
 //! Expand global Include directives in order. Each file has its own Host/Match
 //! scope; options and aliases from all files feed the same first-value resolver.
 use super::*;
+use crate::local_files::validate_component as component;
 use regex::Regex;
 use std::io::Read;
 mod local;
@@ -319,37 +320,4 @@ fn absolute_pattern(raw: &str, base: &Path, allow_glob: bool) -> Result<PathBuf>
     }
     ensure!(result.file_name().is_some(), "expected a config filename");
     Ok(result)
-}
-
-fn component(name: &str, allow_glob: bool) -> Result<()> {
-    ensure!(
-        !name.is_empty()
-            && !name.ends_with(['.', ' '])
-            && name.encode_utf16().count() <= 255
-            && !name
-                .chars()
-                .any(|c| c.is_control() || r#"<>:"|\/"#.contains(c))
-            && (allow_glob || !name.contains(['*', '?'])),
-        "unsupported path component (globs are supported only in filenames)"
-    );
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap_or(name)
-        .trim_end_matches(' ')
-        .to_ascii_uppercase();
-    let reserved = matches!(
-        stem.as_str(),
-        "CON" | "NUL" | "AUX" | "PRN" | "CONIN$" | "CONOUT$" | "CLOCK$"
-    ) || stem
-        .strip_prefix("COM")
-        .or_else(|| stem.strip_prefix("LPT"))
-        .is_some_and(|digit| {
-            matches!(
-                digit,
-                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-            )
-        });
-    ensure!(!reserved, "device names are unsupported");
-    Ok(())
 }

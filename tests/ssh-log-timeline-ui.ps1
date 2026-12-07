@@ -342,6 +342,19 @@ try {
     [IO.File]::WriteAllText($source, $original, $utf8)
     Move-Item -LiteralPath $source -Destination $relocated
     [IO.File]::WriteAllText($wrong, $original.Replace('application failure', 'different application failure'), $utf8)
+    $diagnosticsWindow = (Control @('list-windows')).windows[0].window_id
+    $null = Control @('open-diagnostic','--window',"$diagnosticsWindow",'--kind','health-log-timeline','--file',$report)
+    Click-Timeline 'Next timeline page'
+    Click-Timeline 'Inspect timeline entry 13'
+    $null = Wait-Until 'the saved timeline opens and shows captured context after its source moved' {
+        (Find-Element 'Saved SSH log timeline') -and
+            (Read-NativeDocumentText (Find-Element 'Timeline source context')) -like '*application failure*retry detail*'
+    }
+    Click-Timeline 'Open original log line'
+    $null = Wait-Until 'an unavailable original points back to local source relinking' {
+        Get-NativeTextLabels | Where-Object { $_ -like '*The saved timeline file is unavailable as a local file. Locate and relink the snapshot.*' }
+    }
+    Click-Timeline 'Return to SSH log timeline'
     $expander = Wait-Until 'the timeline source list' { Find-Element 'Timeline sources' }
     $expander.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     Locate-TimelineSource 2 $wrong

@@ -10,7 +10,7 @@ use w11term::{
     ssh::health::log_snapshot::{
         Clock, Header, JOURNAL_BOOT_PREFIX, JOURNAL_SEVERITY_PREFIX, Scope,
         bookmarks as saved_bookmarks,
-        file::{open_snapshot_file, reopen_snapshot_source},
+        file::{open_linked_snapshot_file, open_snapshot_file, reopen_snapshot_source},
         text::leading_timestamp,
     },
     ssh::health::saved::history::oom_bundle::Journal,
@@ -67,7 +67,7 @@ impl Loaded {
         link: log_timeline::SourceLink,
         cancel: &TransferCancel,
     ) -> anyhow::Result<Self> {
-        let (file, header) = open_snapshot_file(&link.path)?;
+        let (file, header) = open_linked_snapshot_file(&link.path)?;
         anyhow::ensure!(
             header.endpoint == link.endpoint && header.source == link.source,
             "The source snapshot no longer matches the timeline"

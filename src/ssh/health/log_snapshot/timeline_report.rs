@@ -1,10 +1,10 @@
 use super::{
     Header, bookmarks,
     context::EXCERPT_TEXT_LIMIT,
-    file::open_read_only,
+    file::{open_linked_file, open_linked_snapshot_file, open_read_only, open_snapshot_file},
     search::{
         TimeCoverage, TimeWindow,
-        timeline::{Key, Request, VerifiedSource, search, verify_replacement},
+        timeline::{Key, Request, VerifiedSource, search_linked, verify_source},
     },
     text::{QUERY_LIMIT, Query, TimestampFormat},
 };
@@ -191,6 +191,12 @@ impl Report {
         Some(source.with_extension("w11bookmarks"))
     }
 
+    /// Check for adjacent bookmarks without following a path outside a local volume.
+    pub fn has_local_source_bookmarks(&self, index: usize) -> bool {
+        self.source_bookmark_path(index)
+            .is_some_and(|path| open_linked_file(&path).is_ok())
+    }
+
     pub fn import_source_bookmarks(
         &self,
         index: usize,
@@ -200,14 +206,11 @@ impl Report {
         let bookmark_path = self
             .source_bookmark_path(index)
             .context("This timeline source cannot import an adjacent bookmark file")?;
-        let input = open_read_only(&bookmark_path).context("Opening the timeline bookmark file")?;
-        ensure!(
-            input.metadata()?.is_file(),
-            "Choose a regular bookmark file"
-        );
         let verified = self
-            .verified_source(index, &self.files[index].path, cancel)
+            .verified_linked_source(index, cancel)
             .context("Verifying the bookmarked timeline snapshot")?;
+        let input =
+            open_linked_file(&bookmark_path).context("Opening the timeline bookmark file")?;
         let digest = verified.digest(cancel)?;
         store.import_checked(
             input,
@@ -253,7 +256,7 @@ impl Report {
             );
         }
         for (index, path) in replacements {
-            self.verified_source(*index, path, cancel)
+            self.verified_replacement(*index, path, cancel)
                 .with_context(|| {
                     format!("Verifying replacement for timeline source index {index}")
                 })?;
@@ -275,9 +278,8 @@ impl Report {
             self.can_relink(index),
             "This timeline source has no captured identity"
         );
-        let path = &self.files[index].path;
         let mut file = self
-            .verified_source(index, path, cancel)
+            .verified_linked_source(index, cancel)
             .with_context(|| format!("Verifying timeline source {}", index + 1))?
             .file;
         file.rewind()?;
@@ -298,14 +300,42 @@ impl Report {
         self.files[index].path = path;
     }
 
-    fn verified_source(
+    fn verified_linked_source(
+        &self,
+        index: usize,
+        cancel: &TransferCancel,
+    ) -> Result<VerifiedSource> {
+        self.verify_snapshot_from(
+            index,
+            &self.files[index].path,
+            open_linked_snapshot_file,
+            cancel,
+        )
+    }
+
+    fn verified_replacement(
         &self,
         index: usize,
         path: &Path,
         cancel: &TransferCancel,
     ) -> Result<VerifiedSource> {
-        verify_replacement(
+        self.verify_snapshot_from(index, path, open_snapshot_file, cancel)
+    }
+
+    fn verify_snapshot_from(
+        &self,
+        index: usize,
+        path: &Path,
+        open: fn(&Path) -> Result<(File, Header)>,
+        cancel: &TransferCancel,
+    ) -> Result<VerifiedSource> {
+        ensure!(
+            !cancel.is_cancelled(),
+            "Verifying the SSH log snapshot was canceled"
+        );
+        verify_source(
             path,
+            open(path)?,
             &self.files[index],
             self.timeline.iter().filter(|hit| hit.file_index == index),
             cancel,
@@ -344,12 +374,11 @@ impl Report {
         let query = settings.query(&self.query);
         let pattern = query.compile().context("Invalid saved log search")?;
         let request = settings.request(limit, cursor)?;
-        let paths: Vec<_> = self.files.iter().map(|file| file.path.clone()).collect();
         let offset = self
             .entry_offset
             .checked_add(self.timeline.len())
             .context("The saved timeline entry offset is out of range")?;
-        Ok(search(&paths, &request, &pattern, cancel)?.into_report(&query, &request, offset))
+        Ok(search_linked(self, &request, &pattern, cancel)?.into_report(&query, &request, offset))
     }
 
     pub fn write(&self, output: impl Write) -> io::Result<()> {

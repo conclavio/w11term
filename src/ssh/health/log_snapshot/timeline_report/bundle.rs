@@ -200,13 +200,13 @@ pub fn pack_reporting_with_bookmarks(
     report.validate()?;
     check_sources(&report)?;
     let mut snapshots = Vec::with_capacity(report.files.len());
-    for (index, source) in report.files.iter().enumerate() {
+    for index in 0..report.files.len() {
         observe(Progress::Verifying {
             current: index + 1,
             total: report.files.len(),
         })?;
         let verified = report
-            .verified_source(index, &source.path, cancel)
+            .verified_linked_source(index, cancel)
             .with_context(|| format!("Verifying timeline source index {index}"))?;
         let bookmark_file = if let Some(store) = store {
             let digest = verified.digest(cancel)?;
@@ -398,7 +398,7 @@ fn unpack_into(
         drop(snapshot);
         progress.verifying(index + 1, total_sources)?;
         let verified = report
-            .verified_source(index, &staged_path, cancel)
+            .verified_replacement(index, &staged_path, cancel)
             .with_context(|| format!("Validating bundled timeline source index {index}"))?;
         let path = destination.join(&name);
         if let Some(bytes) = manifest.bookmark_bytes(index) {

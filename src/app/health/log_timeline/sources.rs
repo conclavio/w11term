@@ -1,11 +1,10 @@
 use super::*;
 use anyhow::{Context, Result};
-use std::{os::windows::fs::MetadataExt, path::Path};
+use std::path::Path;
 use w11term::{
     sftp::TransferCancel,
     ssh::health::log_snapshot::bookmarks::{Store, portable::Imported},
 };
-use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 pub enum Action {
     Expand(Arc<()>, bool),
@@ -47,14 +46,6 @@ fn event(action: Action) -> Message {
     message(super::Action::Sources(action))
 }
 
-fn has_bookmarks(report: &Report, index: usize) -> bool {
-    report.source_bookmark_path(index).is_some_and(|path| {
-        path.symlink_metadata().is_ok_and(|info| {
-            info.is_file() && info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
-        })
-    })
-}
-
 impl Sources {
     pub(super) fn saved(report: &Report, timeline: &Path) -> Self {
         let timeline = std::path::absolute(timeline).ok();
@@ -69,7 +60,7 @@ impl Sources {
                 .map(|(index, source)| {
                     directory.is_some()
                         && source.path.parent() == directory
-                        && has_bookmarks(report, index)
+                        && report.has_local_source_bookmarks(index)
                 })
                 .collect(),
             ..Self::default()
@@ -219,9 +210,9 @@ impl TerminalApp {
         else {
             return;
         };
-        if !matches!(browser.origin, Origin::Saved(_)) {
+        let Origin::Saved(path) = &browser.origin else {
             return;
-        }
+        };
         match action {
             Action::Expand(visit, expanded) if Arc::ptr_eq(&visit, &browser.visit) => {
                 browser.sources.expanded = expanded;
@@ -235,14 +226,14 @@ impl TerminalApp {
                     return;
                 };
                 let report = browser.report.clone();
-                let previous = report.files[index].path.clone();
+                let picker_start = path.clone();
                 browser.sources.start(
                     index,
                     "Locating SSH log snapshot…",
                     move |cancel| {
                         let picked = file_picker::pick(
                             owner,
-                            file_picker::Purpose::RelinkLogTimelineSource(previous),
+                            file_picker::Purpose::RelinkLogTimelineSource(picker_start),
                         )?;
                         let Some(picked) = picked.filter(|_| !cancel.is_cancelled()) else {
                             return Ok(None);
@@ -250,7 +241,7 @@ impl TerminalApp {
                         let report = report
                             .relinked(index, picked.path, cancel)
                             .context("Could not relink SSH log snapshot")?;
-                        let has_bookmarks = has_bookmarks(&report, index);
+                        let has_bookmarks = report.has_local_source_bookmarks(index);
                         Ok(Some(Finished::Relinked {
                             report: Arc::new(report),
                             has_bookmarks,
