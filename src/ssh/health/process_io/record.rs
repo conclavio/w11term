@@ -3,7 +3,8 @@ use super::{
     history::{Observation, Report, Status},
 };
 use crate::ssh::health::{
-    HISTORY_INTERVAL, HISTORY_SLOTS, ProcessRecordingEnd, validate_record_duration,
+    HISTORY_INTERVAL, HISTORY_SLOTS, ProcessRecordingEnd, record::sample_recording_slot,
+    validate_record_duration,
 };
 use anyhow::{Context, Result, bail, ensure};
 use chrono::Local;
@@ -52,12 +53,17 @@ impl Target {
                 _ = lease.changed() => bail!("The selected SSH connection closed or changed"),
                 _ = time::sleep_until(scheduled) => {}
             }
-            if Instant::now() >= scheduled + HISTORY_INTERVAL {
-                previous = None;
-                continue;
-            }
-            let sample = match self.process_storage_sample(pid, started).await {
-                Ok(sample) => sample,
+            let sample = match sample_recording_slot(
+                scheduled + HISTORY_INTERVAL,
+                self.process_storage_sample(pid, started),
+            )
+            .await
+            {
+                Ok(Some(sample)) => sample,
+                Ok(None) => {
+                    previous = None;
+                    continue;
+                }
                 Err(error) => {
                     if let Some(end) = ProcessRecordingEnd::from_error(&error, index as u32)
                         && measured

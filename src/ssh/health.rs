@@ -2,7 +2,10 @@
 use super::{ConnectionShare, ShareSlot, triage};
 use anyhow::{Context, Result, bail, ensure};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
-use tokio::sync::{oneshot, watch};
+use tokio::{
+    sync::{MutexGuard, oneshot, watch},
+    time,
+};
 
 mod block_io;
 mod change;
@@ -79,6 +82,7 @@ const PROBE: &str = concat!(
     include_str!("health-probe.sh"),
 );
 const DEADLINE: Duration = Duration::from_secs(4);
+pub(crate) const QUEUE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_OUTPUT: usize = 256 * 1024;
 const PROCESS_DEADLINE: Duration = Duration::from_secs(7);
 const PROCESS_MAX_OUTPUT: usize = 768 * 1024;
@@ -86,6 +90,43 @@ const STORAGE_MAX_OUTPUT: usize = 1024 * 1024;
 const MAX_CPUS: usize = 4096;
 const MAX_FILESYSTEM_ROWS: usize = 2048;
 const MAX_FILESYSTEM_BYTES: usize = 48 * 1024;
+
+#[derive(Debug)]
+enum HealthTimeout {
+    Queue,
+    Probe(&'static str),
+}
+
+impl std::fmt::Display for HealthTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Queue => f.write_str("Waiting for the SSH Health channel timed out"),
+            Self::Probe(operation) => write!(f, "{operation} timed out"),
+        }
+    }
+}
+
+fn is_health_timeout(error: &anyhow::Error) -> bool {
+    error.is::<HealthTimeout>()
+}
+
+async fn run_queued<'a, T>(
+    mut lease: watch::Receiver<()>,
+    lock: impl Future<Output = MutexGuard<'a, ()>>,
+    request: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let run = async {
+        let _permit = time::timeout(QUEUE_TIMEOUT, lock)
+            .await
+            .context(HealthTimeout::Queue)?;
+        request.await
+    };
+    tokio::select! {
+        biased;
+        _ = lease.changed() => bail!("The selected SSH connection closed or changed"),
+        response = run => response,
+    }
+}
 
 fn comparable_interval(now: Duration, previous: Duration) -> Option<Duration> {
     let elapsed = now.checked_sub(previous)?;
@@ -221,21 +262,19 @@ impl Target {
         combined: bool,
         stdout: &mut impl triage::DiagnosticStdout,
     ) -> Result<()> {
-        let mut lease = self.lease.clone();
         let link = &self.link;
-        let sample = async {
-            let _permit = link.lock_health().await;
-            triage::read_diagnostic_streams(
-                link, operation, command, limit, stdout, None, combined,
+        run_queued(self.lease.clone(), link.lock_health(), async {
+            time::timeout(
+                deadline,
+                triage::read_diagnostic_streams(
+                    link, operation, command, limit, stdout, None, combined,
+                ),
             )
-            .await?;
+            .await
+            .context(HealthTimeout::Probe(operation))??;
             Ok(())
-        };
-        tokio::select! {
-            biased;
-            _ = lease.changed() => bail!("The selected SSH connection closed or changed"),
-            response = tokio::time::timeout(deadline, sample) => response.with_context(|| format!("{operation} timed out"))?,
-        }
+        })
+        .await
     }
 }
 
@@ -661,6 +700,42 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn health_queue_timeout_does_not_start_the_request() {
+        let lock = tokio::sync::Mutex::new(());
+        let _held = lock.lock().await;
+        let (_connection, lease) = watch::channel(());
+        let started = time::Instant::now();
+        let result: Result<()> = run_queued(lease, lock.lock(), async {
+            panic!("a request timed out in the queue must never start")
+        })
+        .await;
+        let error = result.unwrap_err();
+        assert_eq!(started.elapsed(), QUEUE_TIMEOUT);
+        assert!(matches!(error.downcast_ref(), Some(HealthTimeout::Queue)));
+        assert!(is_health_timeout(&error));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retiring_the_lease_cancels_a_queued_health_request() {
+        let lock = tokio::sync::Mutex::new(());
+        let held = lock.lock().await;
+        let (connection, lease) = watch::channel(());
+        let retire = async {
+            time::sleep(DEADLINE).await;
+            drop(connection);
+        };
+        let query = run_queued(lease, lock.lock(), async {
+            panic!("the retired request must never run")
+        });
+        let ((), result): ((), Result<()>) = tokio::join!(retire, query);
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains("connection closed or changed"));
+        assert!(!is_health_timeout(&error));
+        drop(held);
+        assert!(lock.try_lock().is_ok());
+    }
 
     fn filesystem_reply(records: &str) -> Result<Snapshot> {
         parse(

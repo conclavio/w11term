@@ -11,6 +11,14 @@ const STORAGE_AFTER: &str = concat!(
     "w11term-health-process-io-v1\nsample\twatch\t105\n",
     "read_bytes\t9216\nwrite_bytes\t18432\nsample-end\nend\n",
 );
+const STORAGE_RESUMED: &str = concat!(
+    "w11term-health-process-io-v1\nsample\twatch\t115\n",
+    "read_bytes\t921600\nwrite_bytes\t1843200\nsample-end\nend\n",
+);
+const STORAGE_FINAL: &str = concat!(
+    "w11term-health-process-io-v1\nsample\twatch\t120\n",
+    "read_bytes\t926720\nwrite_bytes\t1853440\nsample-end\nend\n",
+);
 const BOOT: &str = "90a364b8-a5d7-405f-8d04-920a94650d99";
 const DESCRIPTOR_COUNT: &str = concat!(
     "w11term-health-process-handles-v5\x0090a364b8-a5d7-405f-8d04-920a94650d99\x003\x00complete\x00",
@@ -19,6 +27,7 @@ const DESCRIPTOR_COUNT: &str = concat!(
 const GONE: &str = "no-longer-visible";
 const REUSED: &str = "pid-reused";
 const GENERIC: &str = "generic-error";
+const STALLED: &str = "stalled";
 const GONE_MESSAGE: &[u8] = b"The selected process is no longer visible.\n";
 const REUSED_MESSAGE: &[u8] =
     b"This PID now belongs to a different process. Select a current process in SSH Health.\n";
@@ -58,6 +67,9 @@ pub(super) fn reply(
         .with_context(|| format!("Unexpected fixture probe {probe} at {index}"))?;
     writeln!(fs::OpenOptions::new().append(true).open(trace)?, "{probe}")?;
     session.channel_success(channel)?;
+    if response == STALLED.as_bytes() {
+        return Ok(true);
+    }
     let failure = match response.as_slice() {
         mode if mode == GONE.as_bytes() => Some((81, GONE_MESSAGE)),
         mode if mode == REUSED.as_bytes() => Some((82, REUSED_MESSAGE)),
@@ -186,6 +198,32 @@ async fn storage_retains_the_measured_interval_when_the_pid_is_reused() {
 }
 
 #[tokio::test]
+async fn storage_retains_rates_and_resumes_sampling_after_a_stalled_probe() {
+    let (result, output) = record(
+        "ssh-process-storage-record",
+        20,
+        &[
+            ("storage", STORAGE_BEFORE),
+            ("storage", STORAGE_AFTER),
+            ("storage", STALLED),
+            ("storage", STORAGE_RESUMED),
+            ("storage", STORAGE_FINAL),
+        ],
+    )
+    .await;
+    let (path, report) = read_history(result, &output);
+    assert!(report["termination"].is_null());
+    let saved = process_io::history::Report::open(&path).unwrap();
+    let last = saved.buckets.last_chunk::<5>().unwrap();
+    assert!(last[0].is_none() && last[2].is_none() && last[3].is_none());
+    for sample in [last[1].as_ref().unwrap(), last[4].as_ref().unwrap()] {
+        assert_eq!(sample.interval_seconds, 5.0);
+        assert_eq!(sample.read_bytes_per_second, Some(1024));
+        assert_eq!(sample.write_bytes_per_second, Some(2048));
+    }
+}
+
+#[tokio::test]
 async fn descriptors_retain_a_count_only_snapshot_when_final_details_lose_identity() {
     let (result, output) = record(
         "ssh-descriptor-record",
@@ -223,6 +261,30 @@ async fn descriptors_retain_a_count_only_snapshot_when_final_details_lose_identi
             .collect::<Vec<_>>(),
         [3]
     );
+}
+
+#[tokio::test]
+async fn descriptors_keep_the_last_count_when_final_details_time_out() {
+    let (result, output) = record(
+        "ssh-descriptor-record",
+        5,
+        &[
+            ("descriptor-count", DESCRIPTOR_COUNT),
+            ("descriptor-details", STALLED),
+        ],
+    )
+    .await;
+    let (path, report) = read_history(result, &output);
+    let current = &report["current"];
+    let history = &current["descriptor_history"];
+    assert!(history["termination"].is_null());
+    assert_eq!(current["handles"], json!([]));
+    assert_eq!(current["descriptor_usage"]["count"], 3);
+    assert_eq!(
+        history["buckets"][HISTORY_SLOTS - 1]["sampled_at"],
+        current["sampled_at"]
+    );
+    process_handles::saved::Report::open(&path).unwrap();
 }
 
 #[tokio::test]

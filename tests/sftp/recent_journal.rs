@@ -2,7 +2,7 @@ use super::*;
 use std::num::NonZeroU64;
 use tokio::sync::oneshot;
 use w11term::ssh::health::{
-    Journal, JournalBootId, JournalFilter, JournalSeverity,
+    ContainerId, Journal, JournalBootId, JournalFilter, JournalSeverity, LogRange,
     log_snapshot::capture::{Options, Source},
 };
 
@@ -97,6 +97,68 @@ fn assert_retained_suffix(output: &str) {
         );
     }
     assert_eq!(lines.collect::<String>(), LATEST);
+}
+
+#[tokio::test]
+async fn queued_journal_gets_its_full_ssh_deadline_after_a_docker_log_read() {
+    use tokio::time::{sleep, timeout};
+
+    let (pane, _, remote, opens, server) = fixture(false).await;
+    let id = ContainerId::parse("a".repeat(64)).unwrap();
+    fs::write(remote.path().join("docker-log-streams-id"), id.full()).unwrap();
+    fs::write(remote.path().join(MODE_FILE), "complete").unwrap();
+    let initial_opens = opens.load(Ordering::Relaxed);
+    let trace = remote.path().join("session-channel-trace");
+    fs::write(&trace, []).unwrap();
+    let gate = tempfile::Builder::new()
+        .prefix("hold-session-open")
+        .rand_bytes(0)
+        .tempfile_in(remote.path())
+        .unwrap();
+    let generation = pane.health_connection_generation().unwrap();
+    let docker = pane.health_target(generation).unwrap();
+    let journal = pane.health_target(generation).unwrap();
+    let range = LogRange::new(
+        "2026-01-01T00:05:00Z".parse().unwrap(),
+        "2026-01-01T00:10:00Z".parse().unwrap(),
+    )
+    .unwrap();
+    let docker = tokio::task::spawn_blocking(move || {
+        let (_keep_reading, mut cancel) = oneshot::channel();
+        docker.container_log_range_blocking(id, range, &mut cancel)
+    });
+    let limit = Duration::from_secs(5);
+    timeout(limit, async {
+        while !fs::read_to_string(&trace).unwrap().starts_with("open ") {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the Docker read should be holding Health while SSH opens its channel");
+
+    let (requesting, requested) = oneshot::channel();
+    let mut journal = tokio::task::spawn_blocking(move || {
+        let (_keep_reading, cancel) = oneshot::channel();
+        requesting.send(()).unwrap();
+        journal.journal_snapshot_blocking(Journal::System(&filter()), cancel)
+    });
+    timeout(limit, requested).await.unwrap().unwrap();
+    assert!(
+        timeout(Duration::from_secs(8), &mut journal).await.is_err(),
+        "the journal must survive waiting longer than its seven-second SSH deadline"
+    );
+    assert_eq!(opens.load(Ordering::Relaxed), initial_opens + 1);
+    gate.close().unwrap();
+
+    let mut docker = timeout(limit, docker).await.unwrap().unwrap().unwrap();
+    docker.rewind().unwrap();
+    let mut docker_output = String::new();
+    docker.read_to_string(&mut docker_output).unwrap();
+    assert!(docker_output.contains("first stdout line"));
+    let snapshot = timeout(limit, journal).await.unwrap().unwrap().unwrap();
+    assert_retained_suffix(&snapshot.text);
+    assert_eq!(opens.load(Ordering::Relaxed), initial_opens + 2);
+    server.abort();
 }
 
 #[tokio::test]

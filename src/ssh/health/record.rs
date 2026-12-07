@@ -1,7 +1,8 @@
-use super::{OomIncrease, ProcessScope, Snapshot, Target};
+use super::{OomIncrease, ProcessScope, Snapshot, Target, is_health_timeout};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, FixedOffset, Local};
 use std::{
+    future::Future,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -21,6 +22,22 @@ pub fn validate_record_duration(seconds: u64) -> Result<()> {
         "SSH Health recording requires a multiple of 5 seconds from 5 through 115"
     );
     Ok(())
+}
+
+/// Keep the recording on its own schedule even when an interactive read would
+/// wait longer for the shared Health channel.
+pub(super) async fn sample_recording_slot<T>(
+    deadline: TokioInstant,
+    probe: impl Future<Output = Result<T>>,
+) -> Result<Option<T>> {
+    if TokioInstant::now() >= deadline {
+        return Ok(None);
+    }
+    match time::timeout_at(deadline, probe).await {
+        Ok(Ok(sample)) => Ok(Some(sample)),
+        Ok(Err(error)) if !is_health_timeout(&error) => Err(error),
+        Ok(Err(_)) | Err(_) => Ok(None),
+    }
 }
 
 #[derive(Debug)]
@@ -72,17 +89,17 @@ impl Target {
                     _ = time::sleep_until(scheduled) => {}
                 }
             }
-            if TokioInstant::now() >= scheduled + HISTORY_INTERVAL {
-                samples.push(None);
-                continue;
-            }
             let started_at = Local::now().fixed_offset();
-            let result = self.sample(ProcessScope::None).await;
+            let result = sample_recording_slot(
+                scheduled + HISTORY_INTERVAL,
+                self.sample(ProcessScope::None),
+            )
+            .await;
             if !matches!(lease.has_changed(), Ok(false)) {
                 bail!("The selected SSH connection closed or changed");
             }
             let sample = match result {
-                Ok(snapshot) => {
+                Ok(Some(snapshot)) => {
                     let previous = samples.iter().rev().find_map(Option::as_ref);
                     ensure!(
                         previous.is_none_or(|prior| {
@@ -111,16 +128,20 @@ impl Target {
                         started_at,
                     })
                 }
-                Err(error) if index == 0 => {
+                Err(error) if samples.iter().all(Option::is_none) => {
                     return Err(error).context("Taking the first SSH Health recording sample");
                 }
-                Err(_) => None,
+                Ok(None) | Err(_) => None,
             };
             samples.push(sample);
         }
         if !matches!(lease.has_changed(), Ok(false)) {
             bail!("The selected SSH connection closed or changed");
         }
+        ensure!(
+            samples.iter().any(Option::is_some),
+            "No SSH Health recording sample was collected"
+        );
         let (host, user, port, _) = self.link.verified_endpoint();
         Ok(Recording {
             host: host.into(),
@@ -129,5 +150,56 @@ impl Target {
             start: start.into_std(),
             samples,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HISTORY_INTERVAL, TokioInstant, sample_recording_slot, time};
+    use crate::ssh::health::HealthTimeout;
+
+    #[tokio::test(start_paused = true)]
+    async fn expired_recording_slots_leave_gaps_and_release_the_next_slot() {
+        let start = TokioInstant::now();
+        let first = sample_recording_slot(start + HISTORY_INTERVAL, async { Ok(1) })
+            .await
+            .unwrap();
+        time::sleep_until(start + HISTORY_INTERVAL).await;
+        let middle = sample_recording_slot(start + HISTORY_INTERVAL * 2, std::future::pending())
+            .await
+            .unwrap();
+        assert_eq!(TokioInstant::now(), start + HISTORY_INTERVAL * 2);
+        let expired = sample_recording_slot(start + HISTORY_INTERVAL * 2, async {
+            panic!("an expired slot must not start another SSH read")
+        })
+        .await
+        .unwrap();
+        let last = sample_recording_slot(start + HISTORY_INTERVAL * 3, async { Ok(3) })
+            .await
+            .unwrap();
+        assert_eq!(
+            [first, middle, expired, last],
+            [Some(1), None, None, Some(3)]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn recording_slots_distinguish_health_timeouts_from_hard_errors() {
+        let deadline = TokioInstant::now() + HISTORY_INTERVAL;
+        for timeout in [HealthTimeout::Queue, HealthTimeout::Probe("SSH Health")] {
+            let sample = sample_recording_slot::<()>(deadline, async {
+                Err(anyhow::anyhow!("elapsed deadline").context(timeout))
+            })
+            .await
+            .unwrap();
+            assert!(sample.is_none());
+        }
+
+        let error = sample_recording_slot::<()>(deadline, async {
+            anyhow::bail!("The remote system restarted")
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), "The remote system restarted");
     }
 }

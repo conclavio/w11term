@@ -46,6 +46,12 @@ impl DescriptorHistory {
     }
 
     pub(super) fn finish_early(&mut self, termination: ProcessRecordingEnd) -> Result<()> {
+        self.anchor_latest()?;
+        self.termination = Some(termination);
+        Ok(())
+    }
+
+    pub(super) fn anchor_latest(&mut self) -> Result<()> {
         let latest = self
             .buckets
             .iter()
@@ -54,7 +60,6 @@ impl DescriptorHistory {
         // Move the unused tail ahead of the recorded buckets so latest() still
         // identifies the last measured count and the recorded gaps stay intact.
         self.buckets.rotate_right(HISTORY_SLOTS - 1 - latest);
-        self.termination = Some(termination);
         Ok(())
     }
 
