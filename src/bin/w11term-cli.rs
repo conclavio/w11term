@@ -67,6 +67,7 @@ enum SuccessCheck {
     Command,
     SshGroup,
     OomEvidence,
+    DockerUsageRepeat,
     SftpDeployment,
     SftpDeploymentBatch,
     SftpRegressionGate,
@@ -206,6 +207,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
             health::docker_usage::CAPTURE_VERB
             | health::docker_usage::RECORD_VERB
             | health::docker_usage::PEAK_EVIDENCE_VERB
+            | health::docker_usage::REPEAT_VERB
                 if verb.is_none() =>
             {
                 ensure!(
@@ -215,12 +217,20 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                         && connection_generation.is_none(),
                     "{arg} accepts --pid and --pane before the command"
                 );
-                let request = if arg == health::docker_usage::PEAK_EVIDENCE_VERB {
-                    health::docker_usage::parse_peak_evidence(args, pane)?
-                } else {
-                    health::docker_usage::parse_live(&arg, args, pane)?
+                let request = match arg.as_str() {
+                    health::docker_usage::PEAK_EVIDENCE_VERB => {
+                        health::docker_usage::parse_peak_evidence(args, pane)?
+                    }
+                    health::docker_usage::REPEAT_VERB => {
+                        health::docker_usage::parse_repeat(args, pane)?
+                    }
+                    _ => health::docker_usage::parse_live(&arg, args, pane)?,
                 };
-                return Ok(Invocation::new(pid, request));
+                let mut invocation = Invocation::new(pid, request);
+                if arg == health::docker_usage::REPEAT_VERB {
+                    invocation.success_check = Some(SuccessCheck::DockerUsageRepeat);
+                }
+                return Ok(invocation);
             }
             health::rollout::OPEN_VERB if verb.is_none() => {
                 ensure!(
@@ -552,6 +562,7 @@ async fn main() -> ExitCode {
         println!("{}", health::docker_usage::PEAK_EVIDENCE_HELP);
         println!("{}", health::docker_usage::CAPTURE_HELP);
         println!("{}", health::docker_usage::RECORD_HELP);
+        println!("{}", health::docker_usage::REPEAT_HELP);
         println!("{}", health::docker_usage::SUMMARY_HELP);
         println!("{}", health::docker_usage::EXTRACT_HELP);
         println!("{}", health::COMPARE_GROUP_HELP);
@@ -705,6 +716,12 @@ async fn main() -> ExitCode {
         println!("{}", health::docker_usage::RECORD_HELP);
         return ExitCode::SUCCESS;
     }
+    if args == [health::docker_usage::REPEAT_VERB, "--help"]
+        || args == [health::docker_usage::REPEAT_VERB, "-h"]
+    {
+        println!("{}", health::docker_usage::REPEAT_HELP);
+        return ExitCode::SUCCESS;
+    }
     if args == [health::docker_usage::PEAK_EVIDENCE_VERB, "--help"]
         || args == [health::docker_usage::PEAK_EVIDENCE_VERB, "-h"]
     {
@@ -823,6 +840,12 @@ fn cli_exit_code(reply: &Reply, success_check: Option<SuccessCheck>) -> ExitCode
             _ => ExitCode::FAILURE,
         };
     }
+    if success_check == SuccessCheck::DockerUsageRepeat {
+        use serde::Deserialize;
+        use w11term::ssh::health::saved::Outcome;
+        return Outcome::deserialize(&result["outcome"])
+            .map_or(ExitCode::FAILURE, health::check_exit_code);
+    }
     if success_check == SuccessCheck::SftpRegressionGate {
         use serde::Deserialize;
         use w11term::sftp::deployment_evidence::compare::GateStatus;
@@ -880,6 +903,114 @@ mod tests {
     fn parse(args: impl IntoIterator<Item = String>) -> Result<(Option<u32>, Request)> {
         let invocation = parse_invocation(args)?;
         Ok((invocation.pid, invocation.request))
+    }
+
+    #[test]
+    fn docker_usage_repeat_pins_the_baseline_and_uses_gate_exit_codes() {
+        use w11term::ssh::health::saved::docker_usage::Sort;
+
+        let invocation = parse_invocation(
+            [
+                "--pid",
+                "27",
+                "--pane",
+                "4",
+                health::docker_usage::REPEAT_VERB,
+                "before recording.json",
+                "--connection-generation",
+                "6",
+                "--match-replacements-by-name",
+                "--max-cpu-increase-pp",
+                "34.99",
+                "--max-memory-increase-bytes",
+                "1024",
+                "--max-memory-limit-increase-pp",
+                "0",
+                "--output-file",
+                "checked recordings.json",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        )
+        .unwrap();
+        let Request::SshCheckDockerUsageRepeat(request) = invocation.request else {
+            panic!("expected a Docker baseline repeat request");
+        };
+        assert_eq!(invocation.pid, Some(27));
+        assert_eq!(request.pane, 4);
+        assert_eq!(
+            request.connection_generation.map(std::num::NonZeroU64::get),
+            Some(6)
+        );
+        assert_eq!(
+            request.baseline,
+            std::path::absolute("before recording.json").unwrap()
+        );
+        assert!(request.match_replacements_by_name);
+        assert_eq!(
+            request.output_file,
+            std::path::absolute("checked recordings.json").unwrap()
+        );
+        assert_eq!(
+            request
+                .budgets
+                .iter()
+                .map(|budget| (budget.metric, budget.maximum))
+                .collect::<Vec<_>>(),
+            [
+                (Sort::Cpu, 3499),
+                (Sort::Memory, 1024),
+                (Sort::MemoryLimit, 0)
+            ],
+        );
+
+        for (outcome, expected) in [
+            ("passed", ExitCode::SUCCESS),
+            ("exceeded", ExitCode::from(2)),
+            ("inconclusive", ExitCode::FAILURE),
+            ("unknown", ExitCode::FAILURE),
+        ] {
+            let reply = Reply::from_result(Ok(serde_json::json!({"outcome": outcome})));
+            assert_eq!(cli_exit_code(&reply, invocation.success_check), expected);
+        }
+    }
+
+    #[test]
+    fn docker_usage_repeat_rejects_missing_limits_and_capture_overrides() {
+        let parse_line = |line: &str| parse(line.split_ascii_whitespace().map(str::to_owned));
+        let base = health::docker_usage::REPEAT_VERB;
+        let valid = format!(
+            "{base} baseline.json --pane 4 --max-cpu-increase-pp 0 --output-file pair.json"
+        );
+        let (_, Request::SshCheckDockerUsageRepeat(request)) = parse_line(&valid).unwrap() else {
+            panic!("expected a Docker baseline repeat request");
+        };
+        assert!(!request.match_replacements_by_name);
+        assert_eq!(request.connection_generation, None);
+        for (from, to) in [
+            ("baseline.json", ""),
+            ("--pane 4", "--pane 0"),
+            ("--pane 4", "--pane 4 --connection-generation 0"),
+            ("--max-cpu-increase-pp 0", ""),
+            ("--max-cpu-increase-pp 0", "--max-cpu-increase-pp 0.001"),
+            (
+                "--max-cpu-increase-pp 0",
+                "--max-cpu-increase-pp 0 --max-cpu-increase-pp 1",
+            ),
+            ("--output-file pair.json", ""),
+        ] {
+            let invalid = valid.replacen(from, to, 1);
+            assert!(parse_line(&invalid).is_err(), "{invalid}");
+        }
+        for extra in [
+            "--seconds 5",
+            "--filter worker",
+            "--sort cpu",
+            "--compose-project another",
+            "--match-replacements-by-name --match-replacements-by-name",
+        ] {
+            assert!(parse_line(&format!("{valid} {extra}")).is_err(), "{extra}");
+        }
     }
 
     #[test]

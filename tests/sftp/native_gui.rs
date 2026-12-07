@@ -9340,13 +9340,15 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
             ("unavailable", gateway.clone()),
             ("hold", gateway.clone()),
             ("ok", gateway.clone()),
-            ("live", gateway),
+            ("live", gateway.clone()),
             ("unavailable", project.clone()),
             ("ok", project.clone()),
             ("live", project.clone()),
             ("ok", project.clone()),
             ("replaced", project.clone()),
             ("live", project),
+            ("ok", gateway.clone()),
+            ("ok", gateway),
         ]
     );
     assert!(!trace.contains(&sibling));

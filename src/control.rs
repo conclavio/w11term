@@ -96,6 +96,19 @@ pub struct DockerPeakEvidenceRequest {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct DockerUsageRepeatRequest {
+    pub pane: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_generation: Option<NonZeroU64>,
+    pub baseline: PathBuf,
+    pub budgets: Vec<crate::ssh::health::saved::docker_usage::Budget>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub match_replacements_by_name: bool,
+    pub output_file: PathBuf,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WatchJournalComparison {
     pub pane: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -230,6 +243,7 @@ pub enum Request {
     },
     CompareSshWatchJournals(WatchJournalComparison),
     CompareSshDockerPeakEvidence(DockerPeakEvidenceRequest),
+    SshCheckDockerUsageRepeat(DockerUsageRepeatRequest),
     CompareSshServiceRuns {
         pane: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2092,6 +2106,9 @@ impl Registry {
             Request::CompareSshDockerPeakEvidence(request) => {
                 self.compare_ssh_docker_peak_evidence(request).await
             }
+            Request::SshCheckDockerUsageRepeat(request) => {
+                self.ssh_check_docker_usage_repeat(request).await
+            }
             Request::CompareSshServiceRuns {
                 pane,
                 connection_generation,
@@ -3457,6 +3474,7 @@ async fn serve(
                     Request::SshHealthSnapshot { .. }
                         | Request::SshDockerUsageSnapshot { .. }
                         | Request::SshDockerUsageRecord { .. }
+                        | Request::SshCheckDockerUsageRepeat(_)
                         | Request::SshGroupHealthSnapshot { .. }
                         | Request::SshHealthHistory { .. }
                         | Request::SshHealthLog { .. }
@@ -3912,6 +3930,9 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
             | Request::SshProcessMemoryRecord { seconds, .. }
             | Request::SshProcessStorageRecord { seconds, .. } => {
                 (*seconds).min(crate::ssh::health::RECORD_MAX_SECONDS) + TIMEOUT.as_secs() + 30
+            }
+            Request::SshCheckDockerUsageRepeat(_) => {
+                crate::ssh::health::RECORD_MAX_SECONDS + TIMEOUT.as_secs() + 30
             }
             Request::LinuxTriage { .. } => crate::ssh::triage::DEADLINE.as_secs() + 20,
             Request::CapturePackets { .. } => crate::ssh::triage::packet_capture::CONTROL_SECONDS,

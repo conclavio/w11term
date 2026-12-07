@@ -216,6 +216,135 @@ function Test-UsageRecording([int]$LocalPane) {
     }
 }
 
+function Test-UsageRepeat([int]$LocalPane) {
+    $rankingMode = Join-Path $fixture 'docker-ranking-mode'
+    $rankingTrace = Join-Path $fixture 'docker-ranking-trace'
+    $baseline = Join-Path $State 'docker-repeat-baseline.json'
+    $archive = Join-Path $State 'docker-repeat-comparison.json'
+    $id = [IO.File]::ReadAllText((Join-Path $fixture 'docker-id'))
+    $ssh = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'
+    $endpoint = @{ host = $ssh.host; user = $ssh.user; port = $ssh.port }
+    $scope = @{ compose_project = 'edge-prod'; compose_service = 'gateway'; filter = 'WEB' }
+    $started = [DateTimeOffset]::Parse('2026-01-01T00:00:00Z')
+    $samples = @(for ($i = 0; $i -lt 2; $i++) {
+        $offset = 5 * $i
+        @{
+            offset_seconds = $offset; status = 'captured'; sampled_at = $started.AddSeconds($offset).ToString('o')
+            containers = @(@{
+                id = $id; name = 'web'; usage = @{
+                    cpu_basis_points = @(7000, 8000)[$i]; memory_used_bytes = 32MB; memory_limit_basis_points = 5000
+                    memory_display = '32MiB / 64MiB'; network_display = '--'; block_io_display = '--'; tasks = 7
+                }
+            })
+        }
+    })
+    $recording = @{
+        kind = 'w11term-docker-usage-recording'; schema_version = 1
+        endpoint = $endpoint; scope = $scope; sort = 'memory_used'; started_at = $started.ToString('o')
+        duration_seconds = 5; interval_seconds = 5; samples = $samples
+    }
+    [IO.File]::WriteAllText($baseline, ($recording | ConvertTo-Json -Depth 8))
+    $wrongBaseline = Join-Path $State 'docker-repeat-wrong-endpoint.json'
+    $recording.endpoint = @{ host = $ssh.host; user = 'other-recorded-user'; port = $ssh.port }
+    [IO.File]::WriteAllText($wrongBaseline, ($recording | ConvertTo-Json -Depth 8))
+
+    $connection = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','3')
+    $generation = $connection.connection_generation
+    $verb = 'ssh-check-docker-usage-repeat'
+    $options = @('--pane', "$remote", '--max-cpu-increase-pp', '125.00')
+    $oldNativePreference = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $priorCount = @(Read-LiveLogTrace $rankingTrace).Count
+        [IO.File]::WriteAllText($rankingMode, 'ok')
+        $reply = & $Cli --pid $app.Id $verb $baseline @options --connection-generation "$generation" --output-file $archive | ConvertFrom-Json
+        $result = $reply.result
+        if ($LASTEXITCODE -ne 2 -or !$reply.ok -or $result.outcome -cne 'exceeded' -or
+            $result.pane -ne $remote -or $result.connection_generation -ne $generation -or $result.path -cne $archive -or
+            $result.endpoint.host -cne $endpoint.host -or $result.endpoint.user -cne $endpoint.user -or
+            $result.endpoint.port -ne $endpoint.port -or $result.scope.compose_project -cne $scope.compose_project -or
+            $result.scope.compose_service -cne $scope.compose_service -or $result.scope.filter -cne $scope.filter -or
+            $result.sort -cne 'memory_used' -or $result.duration_seconds -ne 5 -or
+            $result.scheduled_samples -ne 2 -or $result.captured_samples -ne 2 -or
+            $result.budgets.Count -ne 1 -or $result.budgets[0].metric -cne 'cpu' -or $result.budgets[0].maximum -ne 12500) {
+            throw "The Docker repeat did not preserve the verified target, baseline settings, and breach: $($reply | ConvertTo-Json -Compress -Depth 8)"
+        }
+        $requests = @(Read-LiveLogTrace $rankingTrace | Select-Object -Skip $priorCount)
+        if ($requests.Count -ne 2 -or @($requests | Where-Object { $_.Split(' ', 2)[1] -cne "ok $id" }).Count -ne 0) {
+            throw "The repeat should make two scoped usage reads for $id. Actual reads: $($requests -join ' | ')"
+        }
+
+        $original = [IO.File]::ReadAllText($archive)
+        $bundle = $original | ConvertFrom-Json
+        if ($bundle.kind -cne 'w11term-docker-usage-recording-comparison-archive' -or
+            $bundle.gate.outcome -cne 'exceeded' -or $bundle.gate.budgets.Count -ne 1 -or
+            $bundle.gate.budgets[0].metric -cne 'cpu' -or $bundle.gate.budgets[0].maximum -ne 12500 -or
+            $bundle.before.name -cne [IO.Path]::GetFileName($baseline)) {
+            throw 'The repeat archive did not embed the baseline and applied budget'
+        }
+        $recordings = @($bundle.before.report, $bundle.after.report)
+        $cpu = @(@(7000, 8000), @(21875, 21875))
+        for ($side = 0; $side -lt 2; $side++) {
+            $saved = $recordings[$side]
+            if ($saved.scope.compose_project -cne $scope.compose_project -or
+                $saved.scope.compose_service -cne $scope.compose_service -or $saved.scope.filter -cne $scope.filter -or
+                $saved.sort -cne 'memory_used' -or $saved.duration_seconds -ne 5 -or
+                $saved.interval_seconds -ne 5 -or $saved.samples.Count -ne 2) {
+                throw 'An embedded Docker recording lost its original scope, sort, or schedule'
+            }
+            for ($slot = 0; $slot -lt 2; $slot++) {
+                $sample = $saved.samples[$slot]
+                if ($sample.offset_seconds -ne (5 * $slot) -or $sample.status -cne 'captured' -or
+                    $sample.containers.Count -ne 1 -or $sample.containers[0].id -cne $id -or
+                    $sample.containers[0].usage.cpu_basis_points -ne $cpu[$side][$slot]) {
+                    throw 'An embedded Docker recording lost its exact measured samples'
+                }
+            }
+        }
+
+        $inventoryBeforeRejection = [IO.File]::ReadAllText($trace)
+        $missing = Join-Path $State 'docker-repeat-rejected.json'
+        $rejections = @(
+            @{ Case = 'a different endpoint'; Baseline = $wrongBaseline; Generation = $generation; Output = $missing },
+            @{ Case = 'a stale generation'; Baseline = $baseline; Generation = $generation + 1; Output = $missing },
+            @{ Case = 'an existing archive'; Baseline = $baseline; Generation = $generation; Output = $archive }
+        )
+        foreach ($rejection in $rejections) {
+            $rejected = & $Cli --pid $app.Id $verb $rejection.Baseline @options --connection-generation "$($rejection.Generation)" --output-file $rejection.Output | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 1 -or $rejected.ok -or [IO.File]::Exists($missing) -or
+                @(Read-LiveLogTrace $rankingTrace).Count -ne ($priorCount + 2) -or
+                [IO.File]::ReadAllText($trace) -cne $inventoryBeforeRejection -or [IO.File]::ReadAllText($archive) -cne $original) {
+                throw "Rejecting $($rejection.Case) did not stop before reads or archive changes"
+            }
+        }
+
+        [IO.File]::Move($baseline, "$baseline.moved")
+        $replay = & $Cli check-docker-usage-recordings $archive | ConvertFrom-Json
+        $cpuCheck = $replay.checks[0]
+        $row = $cpuCheck.containers[0]
+        if ($LASTEXITCODE -ne 2 -or $replay.outcome -cne 'exceeded' -or !$replay.comparison.scope_matches -or
+            !$replay.comparison.schedule_matches -or $replay.comparison.sort -cne 'memory_used' -or
+            $replay.checks.Count -ne 1 -or $cpuCheck.metric -cne 'cpu' -or $cpuCheck.maximum -ne 12500 -or
+            $cpuCheck.containers.Count -ne 1 -or $row.before_id -cne $id -or $row.after_id -cne $id -or
+            $row.outcome -cne 'exceeded' -or $row.observed_increase -ne 13875) {
+            throw 'The offline check did not replay the stored repeat budget after moving the baseline'
+        }
+        $override = & $Cli check-docker-usage-recordings $archive --max-cpu-increase-pp 150 | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or $override.outcome -cne 'passed' -or
+            $override.checks[0].maximum -ne 15000 -or $override.checks[0].containers[0].observed_increase -ne 13875) {
+            throw 'The explicit offline limit did not override the stored budget for the same evidence'
+        }
+        if (!(Sessions | Where-Object { $_.id -eq $LocalPane -and $_.active })) {
+            throw 'Repeating the Docker baseline changed the active PowerShell pane'
+        }
+        Assert-LiveShell 'shell-after-background-docker-repeat/'
+        $archive
+    } finally {
+        $PSNativeCommandUseErrorActionPreference = $oldNativePreference
+        [IO.File]::Delete($rankingMode)
+    }
+}
+
 function Test-NativeUsageRecording {
     $rankingMode = Join-Path $fixture 'docker-ranking-mode'
     $rankingTrace = Join-Path $fixture 'docker-ranking-trace'
@@ -2450,6 +2579,7 @@ try {
     if (Find-Element 'Container logs') { throw 'The old container log survived switching to PowerShell' }
     Test-UsageCapture $local
     Test-UsageRecording $local
+    $repeatArchive = Test-UsageRepeat $local
     $null = Control @('focus-pane','--pane',"$remote")
     $null = Wait-Until 'returning to the original SSH pane restores its Health sidebar' {
         (Sessions | Where-Object id -eq $remote).active -and (Find-Element 'Inspect container web' $button)
@@ -2479,6 +2609,17 @@ try {
     $null = Control @('focus-pane','--pane',"$local")
     Test-BackgroundRecordingSampleTools $local
     Test-RecordingTrendEvidence $local
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $reopened = Control @('open-diagnostic','--window',"$windowId",'--kind','docker-usage-recording-archive','--file',$repeatArchive)
+    if (!$reopened.comparison) { throw 'Control did not open the archived repeat as a recording comparison' }
+    $null = Wait-Until 'Diagnostics restores the repeat verdict and its saved CPU limit' {
+        (Find-Element 'Docker recording comparison') -and (Find-Element 'Docker regression budget exceeded') -and
+            (Find-Element "CPU${dot}Exceeded${dot}Limit 125.00 pp") -and
+            (Find-Element "web${dot}Observed increase 138.75 pp")
+    }
+    if (!(Sessions | Where-Object { $_.id -eq $local -and $_.active })) {
+        throw 'Opening the stored repeat verdict changed the active PowerShell pane'
+    }
 } catch {
     $failure = $_
     $labels = try { (Get-NativeTextLabels) -join ' | ' } catch { $_.Exception.Message }

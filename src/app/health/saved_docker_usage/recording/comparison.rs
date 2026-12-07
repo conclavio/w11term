@@ -4,8 +4,9 @@ use w11term::ssh::health::{
     ContainerId, LogRange,
     log_snapshot::{DockerSampleContext, DockerSampleKind, comparison::CaptureSource},
     saved::docker_usage::{
-        RecordingArchive, RecordingArchiveView, RecordingChangeDirection, RecordingComparison,
-        RecordingComparisonOptions, RecordingComparisonRow, RecordingMatchKind, format_points,
+        Budget, RecordingArchive, RecordingArchiveView, RecordingChangeDirection,
+        RecordingComparison, RecordingComparisonOptions, RecordingComparisonRow,
+        RecordingMatchKind, format_points,
     },
 };
 mod regression;
@@ -93,6 +94,7 @@ pub struct Loaded {
     paths: [PathBuf; 2],
     recordings: [Arc<Recording>; 2],
     initial_view: RecordingArchiveView,
+    initial_budgets: Vec<Budget>,
     archive: Option<PathBuf>,
 }
 
@@ -112,15 +114,21 @@ impl Loaded {
                     paths,
                     recordings: [Arc::new(before), Arc::new(after)],
                     initial_view: RecordingArchiveView::default(),
+                    initial_budgets: Vec::new(),
                     archive: None,
                 })
             }
             Input::Archive(path) => {
-                let (paths, recordings, initial_view) = RecordingArchive::open(&path)?.into_parts();
+                let archive = RecordingArchive::open(&path)?;
+                let initial_budgets = archive
+                    .gate()
+                    .map_or_else(Vec::new, |gate| gate.budgets.clone());
+                let (paths, recordings, initial_view) = archive.into_parts();
                 Ok(Self {
                     paths,
                     recordings: recordings.map(Arc::new),
                     initial_view,
+                    initial_budgets,
                     archive: Some(path),
                 })
             }
@@ -632,7 +640,7 @@ impl TerminalApp {
                                 metric,
                                 match_names: loaded.initial_view.match_replacements_by_name,
                                 page: 0,
-                                budget: budget::Draft::default(),
+                                budget: budget::Draft::from_limits(&loaded.initial_budgets),
                                 trend: None,
                                 loaded,
                             }),
@@ -723,6 +731,18 @@ impl TerminalApp {
                 let query = browser.query.clone();
                 let sort = Sort::OPTIONS[browser.metric].0;
                 let match_replacements_by_name = browser.match_names;
+                let budgets =
+                    if matches!(format, Export::Archive) && !loaded.initial_budgets.is_empty() {
+                        match browser.budget.budgets(budget::Kind::Increase) {
+                            Ok(limits) => limits,
+                            Err(error) => {
+                                self.export.status = Some(error);
+                                return;
+                            }
+                        }
+                    } else {
+                        Vec::new()
+                    };
                 let subject = match format {
                     Export::Report => text_export::Subject::DockerUsageRecordingComparison,
                     Export::Archive => text_export::Subject::DockerUsageRecordingArchive,
@@ -738,6 +758,15 @@ impl TerminalApp {
                         match format {
                             Export::Report => loaded
                                 .report(options)
+                                .map_err(std::io::Error::other)?
+                                .write(file),
+                            Export::Archive if !budgets.is_empty() => loaded.recordings[0]
+                                .checked_comparison_archive(
+                                    &loaded.recordings[1],
+                                    loaded.paths.each_ref().map(PathBuf::as_path),
+                                    options,
+                                    &budgets,
+                                )
                                 .map_err(std::io::Error::other)?
                                 .write(file),
                             Export::Archive => loaded.recordings[0].write_comparison_archive(

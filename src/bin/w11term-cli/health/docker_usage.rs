@@ -7,7 +7,9 @@ use std::{
     process::ExitCode,
 };
 use w11term::{
-    control::{DockerPeakEvidenceRequest, DockerPeakEvidenceSource, Request},
+    control::{
+        DockerPeakEvidenceRequest, DockerPeakEvidenceSource, DockerUsageRepeatRequest, Request,
+    },
     ssh::health::{
         ContainerId,
         saved::docker_usage::{
@@ -47,7 +49,8 @@ pub(crate) const CHECK_RECORDINGS_HELP: &str = concat!(
     "w11term-cli check-docker-usage-recordings (BEFORE AFTER | ARCHIVE) ",
     "[--max-cpu-increase-pp N] [--max-memory-increase-bytes N] ",
     "[--max-memory-limit-increase-pp N] [--filter QUERY] [--sort cpu|memory|memory-limit] ",
-    "[--match-replacements-by-name | --match-by-id] [--output-file PATH]"
+    "[--match-replacements-by-name | --match-by-id] [--output-file PATH]\n",
+    "Provide at least one increase limit, or omit limits to replay a checked archive."
 );
 pub(crate) const PEAK_EVIDENCE_VERB: &str = "compare-ssh-docker-peak-evidence";
 pub(crate) const PEAK_EVIDENCE_HELP: &str = concat!(
@@ -67,6 +70,14 @@ pub(crate) const RECORD_HELP: &str = concat!(
     "w11term-cli [--pid PID] ssh-docker-usage-record --pane ID --seconds N --output-file PATH ",
     "[--connection-generation N] [--compose-project NAME [--compose-service NAME]] ",
     "[--filter QUERY] [--sort cpu|memory|memory-limit]"
+);
+pub(crate) const REPEAT_VERB: &str = "ssh-check-docker-usage-repeat";
+pub(crate) const REPEAT_HELP: &str = concat!(
+    "w11term-cli [--pid PID] ssh-check-docker-usage-repeat BASELINE --pane ID ",
+    "[--connection-generation N] [--match-replacements-by-name] ",
+    "[--max-cpu-increase-pp N] [--max-memory-increase-bytes N] ",
+    "[--max-memory-limit-increase-pp N] --output-file ARCHIVE\n",
+    "Provide at least one increase limit. Capture uses the baseline's scope and schedule."
 );
 pub(crate) const SUMMARY_VERB: &str = "summarize-docker-usage-recording";
 pub(crate) const SUMMARY_HELP: &str =
@@ -232,6 +243,71 @@ pub(crate) fn parse_peak_evidence(
             maximum: budget.maximum,
             source: source.context("Choose exactly one of --logs or --events")?,
             output_file: output.context("Provide --output-file for the Docker peak comparison")?,
+        },
+    ))
+}
+
+pub(crate) fn parse_repeat(
+    args: impl Iterator<Item = String>,
+    mut pane: Option<u64>,
+) -> Result<Request> {
+    let mut args = args.peekable();
+    let baseline = args
+        .next_if(|value| !value.is_empty() && !value.starts_with("--"))
+        .context("Provide a baseline Docker usage recording")?;
+    let baseline = path::absolute(baseline)?;
+    let (mut generation, mut output) = (None, None);
+    let mut match_replacements_by_name = false;
+    let mut budgets = Vec::new();
+    while let Some(flag) = args.next() {
+        let mut value = || {
+            args.next_if(|value| !value.is_empty() && !value.starts_with("--"))
+                .with_context(|| format!("{flag} requires a value"))
+        };
+        let duplicate = match flag.as_str() {
+            "--pane" => pane
+                .replace(
+                    value()?
+                        .parse()
+                        .context("--pane requires a positive integer")?,
+                )
+                .is_some(),
+            "--connection-generation" => generation
+                .replace(
+                    value()?
+                        .parse::<NonZeroU64>()
+                        .context("--connection-generation requires a positive integer")?,
+                )
+                .is_some(),
+            "--output-file" => output.replace(path::absolute(value()?)?).is_some(),
+            "--match-replacements-by-name" => {
+                std::mem::replace(&mut match_replacements_by_name, true)
+            }
+            _ => {
+                let metric = budget_metric(&flag, false)
+                    .with_context(|| format!("unknown option {flag} for {REPEAT_VERB}"))?;
+                add_budget(&mut budgets, false, metric, &flag, &value()?)?;
+                continue;
+            }
+        };
+        ensure!(!duplicate, "specify {flag} only once");
+    }
+    let pane = pane
+        .filter(|&pane| pane > 0)
+        .context("Provide a positive --pane ID")?;
+    ensure!(
+        !budgets.is_empty(),
+        "Specify at least one Docker usage budget"
+    );
+    Ok(Request::SshCheckDockerUsageRepeat(
+        DockerUsageRepeatRequest {
+            pane,
+            connection_generation: generation,
+            baseline,
+            budgets,
+            match_replacements_by_name,
+            output_file: output
+                .context("Provide --output-file for the Docker repeat comparison archive")?,
         },
     ))
 }
@@ -464,20 +540,29 @@ fn recording_pair(args: &[String], stdout: &mut dyn Write, verb: &str) -> Result
         *target = Some(value()?);
     }
     ensure!(
-        !checking || !budgets.is_empty(),
+        !checking || after.is_none() || !budgets.is_empty(),
         "Specify at least one Docker usage budget"
     );
-    let (paths, [before, after], view) = if let Some(after) = after {
+    let (paths, [before, after], view, saved_budgets) = if let Some(after) = after {
         let paths = [PathBuf::from(first), PathBuf::from(after)];
         let before =
             Recording::open(&paths[0]).context("Opening the Before Docker usage recording")?;
         let after =
             Recording::open(&paths[1]).context("Opening the After Docker usage recording")?;
-        (paths, [before, after], RecordingArchiveView::default())
+        (
+            paths,
+            [before, after],
+            RecordingArchiveView::default(),
+            Vec::new(),
+        )
     } else {
-        RecordingArchive::open(Path::new(first))
-            .context("Opening the Docker recording comparison archive")?
-            .into_parts()
+        let archive = RecordingArchive::open(Path::new(first))
+            .context("Opening the Docker recording comparison archive")?;
+        let saved_budgets = archive
+            .gate()
+            .map_or_else(Vec::new, |gate| gate.budgets.clone());
+        let (paths, recordings, view) = archive.into_parts();
+        (paths, recordings, view, saved_budgets)
     };
     let options = RecordingComparisonOptions {
         filter: filter.unwrap_or(&view.query),
@@ -486,14 +571,25 @@ fn recording_pair(args: &[String], stdout: &mut dyn Write, verb: &str) -> Result
     };
     let paths = paths.each_ref().map(PathBuf::as_path);
     if archive {
-        offline::write_report(stdout, output, |file| {
-            before.write_comparison_archive(&after, paths, options, file)
-        })?;
+        if saved_budgets.is_empty() {
+            offline::write_report(stdout, output, |file| {
+                before.write_comparison_archive(&after, paths, options, file)
+            })?;
+        } else {
+            let checked =
+                before.checked_comparison_archive(&after, paths, options, &saved_budgets)?;
+            offline::write_report(stdout, output, |file| checked.write(file))?;
+        }
         return Ok(ExitCode::SUCCESS);
     }
     let comparison = before.compare_peaks(&after, paths, options)?;
     if checking {
-        let report = comparison.check_increases(&budgets)?;
+        let limits = if budgets.is_empty() {
+            &saved_budgets
+        } else {
+            &budgets
+        };
+        let report = comparison.check_increases(limits)?;
         offline::write_report(stdout, output, |file| report.write(file))?;
         return Ok(check_exit_code(report.outcome));
     }

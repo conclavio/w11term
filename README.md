@@ -1497,6 +1497,8 @@ Use `w11term-cli compare-docker-usage-recordings BEFORE AFTER` to compare per-co
 
 Use `w11term-cli check-docker-usage-recordings` to gate peak increases between two captures or from a comparison archive. The verdict includes each container’s measured change and coverage. [Recording regression checks](CONTROL.md#check-peak-regressions-between-docker-recordings)
 
+Use `w11term-cli ssh-check-docker-usage-repeat` to repeat a saved baseline’s scope and schedule on a matching SSH pane and check the new recording. One archive keeps both recordings, the limits, and the verdict. [Repeat a Docker baseline](CONTROL.md#repeat-a-docker-baseline-and-check-its-budget)
+
 Expand **Docker peak increase budgets** in a Docker recording comparison to evaluate those limits with the current filter and matching mode. Use **Open Before** or **Open After** below a verdict’s example to inspect the exact sample behind an observed peak. **Back to recording comparison** restores the budget and filters. You can also save the same JSON the CLI produces.
 
 When the example has observed peaks on both sides, **Compare peak logs** and **Compare peak events** use a matching SSH pane to read five minutes around each peak’s actual capture time. Each side uses its own recorded container ID and time, including when the peaks occurred at different offsets. **Back to regression verdict** restores the budget review.

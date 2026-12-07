@@ -1,7 +1,7 @@
 use super::{Change, Endpoint, Report, Scope, Selection, Sort};
 use crate::ssh::health::saved::Outcome;
 use anyhow::{Result, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
     cmp::Reverse,
@@ -9,7 +9,8 @@ use std::{
     path::Path,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Budget {
     pub metric: Sort,
     /// Bytes for memory used, hundredths of a percent (or percentage point for an increase).

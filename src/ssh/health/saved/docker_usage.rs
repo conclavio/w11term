@@ -26,9 +26,10 @@ pub(super) use recording::{
 pub use recording::{
     ContainerSummary as RecordingContainer, DockerPeakEvidencePlan, DockerPeakEvidenceSample,
     GapReason, MetricSummary as RecordingMetric, Peak as RecordingPeak, PeakCheckReport,
-    PeakRegressionReason, PeakRegressionReport, Recording, RecordingArchive, RecordingArchiveView,
-    RecordingChangeDirection, RecordingComparison, RecordingComparisonOptions,
-    RecordingComparisonRow, RecordingMatchKind, Sample as RecordingSample, Slot as RecordingSlot,
+    PeakRegressionReason, PeakRegressionReport, Recording, RecordingArchive, RecordingArchiveGate,
+    RecordingArchiveView, RecordingChangeDirection, RecordingComparison,
+    RecordingComparisonOptions, RecordingComparisonRow, RecordingMatchKind,
+    Sample as RecordingSample, Slot as RecordingSlot, validate_recording_budgets,
 };
 
 pub(super) const KIND: &str = "w11term-docker-usage";
