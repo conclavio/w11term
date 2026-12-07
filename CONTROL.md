@@ -2630,6 +2630,23 @@ Exit code `0` requires matching scopes and schedules, at least one selected cont
 
 In Diagnostics, expand **Docker peak increase budgets** in the recording comparison. Enter any of the limits and review the result for the filtered containers. **Save Docker regression verdict…** saves the versioned JSON with the comparison evidence.
 
+### Capture Docker peak evidence from a script
+
+Use `compare-ssh-docker-peak-evidence` with two saved Docker usage recordings or one recording comparison archive. Select a positive SSH pane ID, a full lowercase hexadecimal Before container ID, and one budget flag from the recording check. Choose `--logs` or `--events` and a new output file. Omit `--after-id` to use the same container ID on both sides. When the IDs differ, they must form an unambiguous replacement pair in the recordings.
+
+```powershell
+w11term-cli compare-ssh-docker-peak-evidence before.json after.json --pane 7 `
+  --before-id $beforeId --after-id $afterId --events --max-cpu-increase-pp 20 `
+  --output-file peak-events.w11log
+w11term-cli compare-ssh-logs peak-events.w11log --category all
+```
+
+The selected pane must match the recorded SSH endpoint. Use `--connection-generation` to require a particular authenticated connection. Both reads use that connection's sibling tool channels and center separate five-minute windows on the two actual peak sample times. A successful capture exits zero and publishes the complete bundle, including any exceeded or inconclusive verdict. Use `check-docker-usage-recordings` when the verdict should determine the exit code.
+
+The control verb is `compare-ssh-docker-peak-evidence`. Send `pane`, optional `connection_generation`, absolute `before` and optional `after` paths, `before_id`, optional `after_id`, `metric`, `maximum`, `source`, and absolute `output_file`. A single path is a comparison archive. The source is `logs` or `events` and the metric is `cpu`, `memory_used`, or `memory_limit`. The maximum is in bytes or hundredths of a percentage point, following the metric.
+
+The receipt includes the verified `pane`, `connection_generation`, `endpoint` with `host`, `user`, and `port`, `source`, `metric`, recorded `verdict`, and published `path`. Each side gives `container_id`, `offset_seconds`, the UTC RFC 3339 `sampled_at`, and a `range` with inclusive `from` and exclusive `before` in Unix seconds. Open the bundle in Diagnostics or read it offline with `compare-ssh-logs`.
+
 ### Collect an SSH group Health snapshot
 
 Use `list-ssh-groups` to find the window and tab IDs, then collect a snapshot from the checked hosts shown by that group's current roster filter. The command captures the roster order and connection generations at launch and leaves the active pane in place.

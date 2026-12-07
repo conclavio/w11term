@@ -449,6 +449,102 @@ function Assert-RecordingEvidenceRequests([string]$Trace, [string[]]$Expected) {
     }
 }
 
+function Assert-PeakEvidenceCommandFails([string]$Case, [string[]]$Command) {
+    $previousNativePreference = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $reply = & $Cli --pid $app.Id @Command 2>&1
+        if ($LASTEXITCODE -ne 1) {
+            throw "Expected peak evidence command to reject $Case with exit 1. Reply: $($reply -join ' ')"
+        }
+    } finally {
+        $PSNativeCommandUseErrorActionPreference = $previousNativePreference
+    }
+}
+
+function Test-DetachedPeakEvidence([int]$LocalPane, [string[]]$Paths, [string[]]$Ids,
+        [DateTimeOffset[]]$Times, [hashtable]$Expected) {
+    $verb = 'compare-ssh-docker-peak-evidence'
+    $connection = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','3')
+    $generation = $connection.connection_generation
+    $endpoint = ([IO.File]::ReadAllText($Paths[0]) | ConvertFrom-Json).endpoint
+    $target = @('--pane', "$remote", '--before-id', $Ids[0], '--max-cpu-increase-pp', '34.99')
+    $pair = @($verb) + $Paths + $target + @('--after-id', $Ids[1])
+    $pin = @('--connection-generation', "$generation")
+    $inputArchive = Join-Path $State 'docker-cli-recording-comparison.json'
+    $null = & $Cli compare-docker-usage-recordings $Paths[0] $Paths[1] --filter 'excluded-by-archive-view' --archive --output-file $inputArchive
+    if ($LASTEXITCODE -ne 0 -or ![IO.File]::Exists($inputArchive)) {
+        throw 'The offline CLI did not save the fixture recording comparison archive'
+    }
+    $archivedInput = @($verb, $inputArchive) + $target + @('--after-id', $Ids[1])
+    $logMode = Join-Path $fixture 'log-history-mode'
+    $eventTrace = Join-Path $fixture 'docker-events-paired-trace'
+    $eventWindows = Join-Path $fixture 'docker-events-paired-windows'
+    $offsets = @(5, 0)
+    $captures = @(
+        @{ Kind = 'logs'; Input = $pair + $pin; Trace = (Join-Path $fixture 'log-history-trace'); Requests = $Expected.Logs },
+        @{ Kind = 'events'; Input = $archivedInput; Trace = $eventTrace; Requests = $Expected.Events }
+    )
+    foreach ($capture in $captures) {
+        if ($capture.Kind -eq 'events') { [IO.File]::Delete($logMode) }
+        $destination = Join-Path $State "docker-cli-peak-$($capture.Kind).w11log"
+        $saved = Control ($capture.Input + @("--$($capture.Kind)", '--output-file', $destination))
+        if ($saved.pane -ne $remote -or $saved.connection_generation -ne $generation -or
+            $saved.endpoint.host -cne $endpoint.host -or $saved.endpoint.user -cne $endpoint.user -or
+            $saved.endpoint.port -ne $endpoint.port -or $saved.source -cne $capture.Kind -or $saved.metric -cne 'cpu' -or
+            $saved.path -cne $destination -or ![IO.File]::Exists($destination) -or
+            $saved.verdict.outcome -cne 'exceeded' -or $saved.verdict.maximum -ne 3499 -or
+            $saved.verdict.observed_increase -ne 3500) {
+            throw "The detached peak receipt lost its verified target, output, or budget: $($saved | ConvertTo-Json -Compress -Depth 8)"
+        }
+        $samples = @($saved.before, $saved.after)
+        for ($i = 0; $i -lt 2; $i++) {
+            $sample = $samples[$i]
+            $seconds = $Times[$i].ToUnixTimeSeconds()
+            if ($sample.container_id -cne $Ids[$i] -or [DateTimeOffset]$sample.sampled_at -ne $Times[$i] -or
+                $sample.offset_seconds -ne $offsets[$i] -or $sample.range.from -ne ($seconds - 150) -or
+                $sample.range.before -ne ($seconds + 150)) {
+                throw "The detached peak receipt lost the precise sample and range: $($sample | ConvertTo-Json -Compress -Depth 5)"
+            }
+        }
+        Assert-RecordingEvidenceRequests $capture.Trace $capture.Requests
+    }
+    $eventReceipt = $saved
+    $originalBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($eventReceipt.path))
+    [IO.File]::WriteAllText($eventTrace, '')
+    $missing = Join-Path $State 'docker-cli-rejected.w11log'
+    $output = @('--events', '--output-file', $missing)
+    $wrongEndpointPaths = @(for ($i = 0; $i -lt 2; $i++) {
+        $document = [IO.File]::ReadAllText($Paths[$i]) | ConvertFrom-Json
+        $document.endpoint.user = 'other-recorded-user'
+        $path = Join-Path $State "docker-cli-wrong-endpoint-$i.json"
+        [IO.File]::WriteAllText($path, ($document | ConvertTo-Json -Depth 8))
+        $path
+    })
+    Assert-PeakEvidenceCommandFails 'a different recording endpoint' `
+        (@($verb) + $wrongEndpointPaths + $target + @('--after-id', $Ids[1]) + $pin + $output)
+    Assert-PeakEvidenceCommandFails 'a stale SSH generation' `
+        ($pair + @('--connection-generation', "$($generation + 1)") + $output)
+    Assert-PeakEvidenceCommandFails 'an unpaired full container ID' `
+        (@($verb) + $Paths + $target + @('--after-id', ('b' * 64)) + $pin + $output)
+    Assert-PeakEvidenceCommandFails 'an existing destination' `
+        ($pair + $pin + @('--events', '--output-file', $eventReceipt.path))
+    if ((Read-LiveLogTrace $eventTrace) -or [IO.File]::Exists($missing) -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($eventReceipt.path)) -cne $originalBytes) {
+        throw 'Rejected peak evidence requests contacted Docker or changed an output file'
+    }
+
+    [IO.File]::WriteAllLines($eventWindows, [string[]]@($Expected.Events[0]))
+    Assert-PeakEvidenceCommandFails 'a failed After event read' ($pair + $pin + $output)
+    Assert-RecordingEvidenceRequests $eventTrace $Expected.Events
+    if ([IO.File]::Exists($missing)) { throw 'A failed After event read published a partial archive' }
+    if (!(Sessions | Where-Object { $_.id -eq $LocalPane -and $_.active })) {
+        throw 'Detached Docker peak evidence changed the active PowerShell pane'
+    }
+    Assert-LiveShell 'shell-after-detached-docker-peak-evidence/'
+    $eventReceipt
+}
+
 function Test-RecordingEvidenceContext([string[]]$Recordings, [string[]]$Details, [string[]]$Sources,
         [string]$Verdict, [switch]$ReversedVerdict) {
     $labels = @(Get-NativeTextLabels)
@@ -676,7 +772,10 @@ function Test-RecordingTrendEvidence([int]$LocalPane) {
                 (Find-Element "Before observed peak 25.00%${dot}+5 s${dot}$beforeTime") -and
                 (Find-Element "After observed peak 60.00%${dot}+0 s${dot}$peakAfterLocal")
         }
-        $expected = & $setWindows @($actual[0], $starts[1])
+        $peakTimes = @($actual[0], $starts[1])
+        $expected = & $setWindows $peakTimes
+        $cliEvidence = Test-DetachedPeakEvidence $LocalPane $paths $ids $peakTimes $expected
+        $expected = & $setWindows $peakTimes
         $captures = @(
             @{ Kind = 'logs'; Title = 'SSH log comparison'; Trace = $logTrace; Commands = $expected.Logs; Sources = $logSources },
             @{ Kind = 'events'; Title = 'Docker event comparison'; Trace = $eventTrace; Commands = $expected.Events; Sources = $eventSources }
@@ -735,6 +834,18 @@ function Test-RecordingTrendEvidence([int]$LocalPane) {
                 throw 'The portable comparison exposed a local recording path'
             }
             [IO.File]::Move($path, "$path.moved")
+        }
+        $offline = & $Cli compare-ssh-logs $cliEvidence.path | ConvertFrom-Json
+        $capturedVerdict = $offline.metadata.docker_peak_verdict
+        if ($LASTEXITCODE -ne 0 -or $offline.kind -cne 'w11term-ssh-log-comparison' -or
+            $capturedVerdict.metric -cne $cliEvidence.metric -or $capturedVerdict.original_before -cne 'before' -or
+            $capturedVerdict.verdict.outcome -cne $cliEvidence.verdict.outcome -or
+            $capturedVerdict.verdict.maximum -ne $cliEvidence.verdict.maximum -or
+            $capturedVerdict.verdict.observed_increase -ne $cliEvidence.verdict.observed_increase -or
+            $offline.metadata.before.container_id -cne $ids[0] -or $offline.metadata.after.container_id -cne $ids[1] -or
+            $offline.metadata.before.docker_sample.offset_seconds -ne $cliEvidence.before.offset_seconds -or
+            $offline.metadata.after.docker_sample.offset_seconds -ne $cliEvidence.after.offset_seconds) {
+            throw 'The detached CLI archive lost its paired Docker samples or verdict when read offline'
         }
         $receipt = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log-comparison','--file',$archive)
         if ($receipt.kind -cne 'health-log-comparison' -or !$receipt.comparison) {

@@ -24,11 +24,11 @@ pub(super) use recording::{
     MAX_ARCHIVE_BYTES as MAX_RECORDING_ARCHIVE_BYTES, MAX_RECORDING_BYTES,
 };
 pub use recording::{
-    ContainerSummary as RecordingContainer, GapReason, MetricSummary as RecordingMetric,
-    Peak as RecordingPeak, PeakCheckReport, PeakRegressionReason, PeakRegressionReport, Recording,
-    RecordingArchive, RecordingArchiveView, RecordingChangeDirection, RecordingComparison,
-    RecordingComparisonOptions, RecordingComparisonRow, RecordingMatchKind,
-    Sample as RecordingSample, Slot as RecordingSlot,
+    ContainerSummary as RecordingContainer, DockerPeakEvidencePlan, DockerPeakEvidenceSample,
+    GapReason, MetricSummary as RecordingMetric, Peak as RecordingPeak, PeakCheckReport,
+    PeakRegressionReason, PeakRegressionReport, Recording, RecordingArchive, RecordingArchiveView,
+    RecordingChangeDirection, RecordingComparison, RecordingComparisonOptions,
+    RecordingComparisonRow, RecordingMatchKind, Sample as RecordingSample, Slot as RecordingSlot,
 };
 
 pub(super) const KIND: &str = "w11term-docker-usage";

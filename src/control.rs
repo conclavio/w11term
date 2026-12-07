@@ -69,6 +69,31 @@ const DIAGNOSTIC_OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 pub type CapturePng =
     Arc<dyn Fn(&Snapshot, TerminalSize, &Path) -> Result<(u32, u32)> + Send + Sync>;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DockerPeakEvidenceSource {
+    Logs,
+    Events,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DockerPeakEvidenceRequest {
+    pub pane: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_generation: Option<NonZeroU64>,
+    pub before: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<PathBuf>,
+    pub before_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_id: Option<String>,
+    pub metric: crate::ssh::health::saved::docker_usage::Sort,
+    pub maximum: u64,
+    pub source: DockerPeakEvidenceSource,
+    pub output_file: PathBuf,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WatchJournalComparison {
@@ -204,6 +229,7 @@ pub enum Request {
         calendar_rule: Option<NonZeroUsize>,
     },
     CompareSshWatchJournals(WatchJournalComparison),
+    CompareSshDockerPeakEvidence(DockerPeakEvidenceRequest),
     CompareSshServiceRuns {
         pane: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2063,6 +2089,9 @@ impl Registry {
             Request::CompareSshWatchJournals(request) => {
                 self.compare_ssh_watch_journals(request).await
             }
+            Request::CompareSshDockerPeakEvidence(request) => {
+                self.compare_ssh_docker_peak_evidence(request).await
+            }
             Request::CompareSshServiceRuns {
                 pane,
                 connection_generation,
@@ -3436,6 +3465,7 @@ async fn serve(
                         | Request::SshHealthTimers { .. }
                         | Request::SshHealthTimer { .. }
                         | Request::CompareSshWatchJournals(_)
+                        | Request::CompareSshDockerPeakEvidence(_)
                         | Request::CompareSshServiceRuns { .. }
                         | Request::CheckSftpDeployment { .. }
                         | Request::CheckSftpDeployments { .. }
@@ -3856,7 +3886,8 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
             Request::SshHealthLog { .. } | Request::SshHealthOomLog { .. } => {
                 TIMEOUT.as_secs() + 55
             }
-            Request::CompareSshWatchJournals(_)
+            Request::CompareSshDockerPeakEvidence(_)
+            | Request::CompareSshWatchJournals(_)
             | Request::CompareSshServiceRuns {
                 before_range: Some(_),
                 ..

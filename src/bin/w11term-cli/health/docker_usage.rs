@@ -2,12 +2,14 @@ use super::{check_exit_code, offline};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     io::Write,
+    num::NonZeroU64,
     path::{self, Path, PathBuf},
     process::ExitCode,
 };
 use w11term::{
-    control::Request,
+    control::{DockerPeakEvidenceRequest, DockerPeakEvidenceSource, Request},
     ssh::health::{
+        ContainerId,
         saved::docker_usage::{
             Archive, ArchiveView, Budget, Recording, RecordingArchive, RecordingArchiveView,
             RecordingComparisonOptions, Report, Scope, Selection, Sort,
@@ -46,6 +48,13 @@ pub(crate) const CHECK_RECORDINGS_HELP: &str = concat!(
     "[--max-cpu-increase-pp N] [--max-memory-increase-bytes N] ",
     "[--max-memory-limit-increase-pp N] [--filter QUERY] [--sort cpu|memory|memory-limit] ",
     "[--match-replacements-by-name | --match-by-id] [--output-file PATH]"
+);
+pub(crate) const PEAK_EVIDENCE_VERB: &str = "compare-ssh-docker-peak-evidence";
+pub(crate) const PEAK_EVIDENCE_HELP: &str = concat!(
+    "w11term-cli [--pid PID] compare-ssh-docker-peak-evidence (BEFORE AFTER | ARCHIVE) ",
+    "--pane ID [--connection-generation N] --before-id FULL_ID [--after-id FULL_ID] ",
+    "(--logs | --events) (--max-cpu-increase-pp N | --max-memory-increase-bytes N | ",
+    "--max-memory-limit-increase-pp N) --output-file PATH"
 );
 pub(crate) const CAPTURE_VERB: &str = "ssh-docker-usage-snapshot";
 pub(crate) const CAPTURE_HELP: &str = concat!(
@@ -134,6 +143,97 @@ pub(crate) fn parse_live(
         sort,
         output_file: output,
     })
+}
+
+pub(crate) fn parse_peak_evidence(
+    args: impl Iterator<Item = String>,
+    mut pane: Option<u64>,
+) -> Result<Request> {
+    let mut args = args.peekable();
+    let before = args
+        .next_if(|value| !value.is_empty() && !value.starts_with("--"))
+        .context("Provide Before and After Docker usage recordings or one comparison archive")?;
+    let before = path::absolute(before)?;
+    let after = if let Some(path) = args.next_if(|value| !value.starts_with("--")) {
+        ensure!(!path.is_empty(), "Provide an After Docker usage recording");
+        Some(path::absolute(path)?)
+    } else {
+        None
+    };
+    let (mut generation, mut before_id, mut after_id, mut output) = (None, None, None, None);
+    let (mut source, mut budget) = (None, None);
+    while let Some(flag) = args.next() {
+        let mut value = || {
+            args.next_if(|value| !value.is_empty() && !value.starts_with("--"))
+                .with_context(|| format!("{flag} requires a value"))
+        };
+        let duplicate = match flag.as_str() {
+            "--pane" => pane
+                .replace(
+                    value()?
+                        .parse()
+                        .context("--pane requires a positive integer")?,
+                )
+                .is_some(),
+            "--connection-generation" => generation
+                .replace(
+                    value()?
+                        .parse::<NonZeroU64>()
+                        .context("--connection-generation requires a positive integer")?,
+                )
+                .is_some(),
+            "--before-id" | "--after-id" => {
+                let id = ContainerId::parse(value()?).with_context(|| {
+                    format!("{flag} requires a full lowercase hexadecimal Docker container ID")
+                })?;
+                let slot = if flag == "--before-id" {
+                    &mut before_id
+                } else {
+                    &mut after_id
+                };
+                slot.replace(id.full().to_owned()).is_some()
+            }
+            "--output-file" => output.replace(path::absolute(value()?)?).is_some(),
+            "--logs" | "--events" => {
+                ensure!(source.is_none(), "Choose exactly one of --logs or --events");
+                source = Some(if flag == "--logs" {
+                    DockerPeakEvidenceSource::Logs
+                } else {
+                    DockerPeakEvidenceSource::Events
+                });
+                continue;
+            }
+            _ => {
+                let metric = budget_metric(&flag, false)
+                    .with_context(|| format!("unknown option {flag} for {PEAK_EVIDENCE_VERB}"))?;
+                ensure!(
+                    budget.is_none(),
+                    "Specify exactly one Docker peak increase budget"
+                );
+                budget = Some(parse_budget(false, metric, &flag, &value()?)?);
+                continue;
+            }
+        };
+        ensure!(!duplicate, "specify {flag} only once");
+    }
+    let pane = pane
+        .filter(|&pane| pane > 0)
+        .context("Provide a positive --pane ID")?;
+    let budget = budget.context("Specify exactly one Docker peak increase budget")?;
+    Ok(Request::CompareSshDockerPeakEvidence(
+        DockerPeakEvidenceRequest {
+            pane,
+            connection_generation: generation,
+            before,
+            after,
+            before_id: before_id.context("Provide --before-id for the Docker peak comparison")?,
+            after_id,
+            metric: budget.metric,
+            maximum: budget.maximum,
+            source: source.context("Choose exactly one of --logs or --events")?,
+            output_file: output.context("Provide --output-file for the Docker peak comparison")?,
+        },
+    ))
 }
 
 pub(crate) fn summarize(args: &[String], stdout: &mut dyn Write) -> Result<()> {
@@ -470,14 +570,18 @@ fn add_budget(
         budgets.iter().all(|budget| budget.metric != metric),
         "specify {flag} only once"
     );
-    budgets.push(Budget::parse(metric, value).with_context(|| match metric {
+    budgets.push(parse_budget(absolute, metric, flag, value)?);
+    Ok(())
+}
+
+fn parse_budget(absolute: bool, metric: Sort, flag: &str, value: &str) -> Result<Budget> {
+    Budget::parse(metric, value).with_context(|| match metric {
         Sort::Memory => format!("{flag} requires a nonnegative integer in bytes"),
         _ if absolute => {
             format!("{flag} requires a nonnegative percentage with up to two decimal places")
         }
         _ => format!("{flag} requires nonnegative percentage points with up to two decimal places"),
-    })?);
-    Ok(())
+    })
 }
 
 struct Pair {

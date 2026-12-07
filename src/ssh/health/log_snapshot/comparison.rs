@@ -23,8 +23,8 @@ mod live;
 pub use super::docker_verdict::RecordedDockerVerdict;
 pub use check::{CheckReport, Limits};
 pub use json::JsonRows;
-pub(crate) use live::save_journal_archive;
 pub use live::{CaptureRequest, CaptureSource, CaptureWatches};
+pub(crate) use live::{save_journal_archive, save_live_archive};
 
 const SORT_BYTES: usize = 8 * 1024 * 1024;
 const SORT_GROUPS: usize = 32_768;
