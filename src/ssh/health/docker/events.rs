@@ -1,4 +1,4 @@
-use super::{ContainerId, DEADLINE, Target, triage};
+use super::{ContainerId, DEADLINE, LogFollow, Target, triage};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -55,11 +55,28 @@ pub struct DockerEvent {
 }
 
 impl DockerEvent {
+    pub fn from_activity_line(line: &str) -> Result<Self> {
+        let record: Record = serde_json::from_str(line).context("Invalid Docker event")?;
+        Ok(record.into())
+    }
+
     pub fn container_id(&self) -> Option<ContainerId> {
         if self.kind == "container" && self.event.action != "destroy" {
             ContainerId::parse(self.id.clone()).ok()
         } else {
             None
+        }
+    }
+}
+
+impl From<Record> for DockerEvent {
+    fn from(record: Record) -> Self {
+        Self {
+            id: record.id,
+            kind: record.kind,
+            name: record.name.filter(|name| !name.is_empty()),
+            scope: record.scope.filter(|scope| !scope.is_empty()),
+            event: record.event.into(),
         }
     }
 }
@@ -110,7 +127,7 @@ impl Target {
     ) -> Result<Vec<ContainerEvent>> {
         let bytes = self.read_blocking(
             "SSH Docker container events",
-            command(Some(&id), window),
+            command(Some(&id), window, false),
             DEADLINE,
             MAX_OUTPUT,
             cancel,
@@ -125,24 +142,33 @@ impl Target {
     ) -> Result<Vec<DockerEvent>> {
         let bytes = self.read_blocking(
             "SSH Docker activity",
-            command(None, window),
+            command(None, window, false),
             DEADLINE,
             MAX_OUTPUT,
             cancel,
         )?;
         parse_activity(&bytes)
     }
+
+    pub fn follow_docker_activity(self, window: ContainerEventsWindow) -> LogFollow {
+        self.follow_json_lines("SSH Docker activity", command(None, window, true))
+    }
 }
 
-fn command(id: Option<&ContainerId>, window: ContainerEventsWindow) -> String {
+fn command(id: Option<&ContainerId>, window: ContainerEventsWindow, follow: bool) -> String {
     let format: String = FORMAT.lines().map(str::trim).collect();
     let filters = id.map_or_else(String::new, |id| {
         format!(" --filter=type=container --filter=container={}", id.full())
     });
     // Docker rounds relative bounds to seconds. End at the next second boundary
     // so an event recorded in the current second can appear in this snapshot.
+    let (prefix, until) = if follow {
+        ("exec env ", "")
+    } else {
+        ("", " --until=-1s")
+    };
     format!(
-        "LC_ALL=C docker events --since={} --until=-1s{filters} --format {}",
+        "{prefix}LC_ALL=C docker events --since={}{until}{filters} --format {}",
         window.duration(),
         triage::quote(&format)
     )
@@ -162,13 +188,7 @@ fn parse(id: &ContainerId, bytes: &[u8]) -> Result<Vec<ContainerEvent>> {
 
 fn parse_activity(bytes: &[u8]) -> Result<Vec<DockerEvent>> {
     Ok(parse_records(bytes, |_| Ok(()))?
-        .map(|record| DockerEvent {
-            id: record.id,
-            kind: record.kind,
-            name: record.name.filter(|name| !name.is_empty()),
-            scope: record.scope.filter(|scope| !scope.is_empty()),
-            event: record.event.into(),
-        })
+        .map(DockerEvent::from)
         .collect())
 }
 
@@ -201,7 +221,7 @@ mod tests {
             .into_iter()
             .zip(["15m", "1h", "24h"])
         {
-            let command = command(Some(&id), window);
+            let command = command(Some(&id), window, false);
             assert!(command.starts_with(&format!(
                 "LC_ALL=C docker events --since={duration} --until=-1s --filter=type=container --filter=container={} --format ",
                 id.full(),
@@ -214,10 +234,13 @@ mod tests {
 
     #[test]
     fn daemon_activity_preserves_object_scope_and_only_links_full_container_ids() -> Result<()> {
-        let command = command(None, ContainerEventsWindow::Hour);
+        let command = command(None, ContainerEventsWindow::Hour, false);
         assert!(command.starts_with("LC_ALL=C docker events --since=1h --until=-1s --format "));
         assert!(!command.contains("--filter"));
         assert!(!command.contains("{{json .Actor.Attributes}}"));
+        let live = super::command(None, ContainerEventsWindow::Day, true);
+        assert!(live.starts_with("exec env LC_ALL=C docker events --since=24h --format "));
+        assert!(!live.contains("--until") && !live.contains("--filter"));
         let id = "a".repeat(64);
         let record = |kind, actor: &str, name: Option<&str>, action| {
             json!({"id": actor, "name": name, "kind": kind, "action": action,

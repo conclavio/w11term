@@ -8538,6 +8538,7 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-events-trace"), []).unwrap();
     fs::write(root.join("docker-activity-mode"), "hold").unwrap();
     fs::write(root.join("docker-activity-trace"), []).unwrap();
+    fs::write(root.join("docker-activity-live-output"), []).unwrap();
     let mut activity = vec![json!({
         "id":"edge_data","kind":"volume","scope":"local","action":"mount",
         "time":1782864300,"time_nano":1782864300001020299i64,
@@ -9018,6 +9019,19 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         })
         .collect();
     assert_eq!(activity_queries, ["1h hold", "24h invalid", "24h empty"]);
+    let live_activity_channels: Vec<_> = live
+        .lines()
+        .filter_map(|line| line.strip_prefix("activity-follow "))
+        .map(|line| {
+            let (channel, window) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            assert_eq!(window, "24h");
+            assert!(live.lines().any(|line| line == format!("term {channel}")));
+            assert!(live.lines().any(|line| line == format!("close {channel}")));
+            channel
+        })
+        .collect();
+    assert_eq!(live_activity_channels.len(), 2);
     let volumes = fs::read_to_string(root.join("docker-volume-trace")).unwrap();
     let volume_calls: Vec<_> = volumes
         .lines()

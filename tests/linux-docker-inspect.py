@@ -131,9 +131,44 @@ def check_container_events(container, tag, projection):
         assert any(row["id"] == shadow and row["kind"] == "container" and row["name"] for row in rows), rows
         assert any(row["id"] == volume and row["kind"] == "volume" and row["scope"] == "local" for row in rows), rows
         assert private_argument not in activity and "private-activity-fixture" not in activity, activity
+        check_activity_follow(projection, volume)
     finally:
         docker("volume", "rm", volume)
         docker("container", "rm", "--force", shadow)
+
+
+def check_activity_follow(projection, retained_volume):
+    with tempfile.TemporaryDirectory() as directory, ExitStack() as cleanup:
+        output = Path(directory) / "events.jsonl"
+        with output.open("wb") as writer:
+            follower = subprocess.Popen(
+                ["docker", "events", "--since=1h", "--format", projection], stdout=writer,
+            )
+            try:
+                def await_volume(name):
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline and follower.poll() is None:
+                        text = output.read_bytes()
+                        complete = text[:text.rfind(b"\n") + 1]
+                        for line in complete.splitlines():
+                            event = json.loads(line)
+                            if event["id"] == name and event["kind"] == "volume" and event["action"] == "create":
+                                return
+                        time.sleep(0.05)
+                    raise AssertionError(f"Docker activity stream did not report volume {name}")
+
+                await_volume(retained_volume)
+                live_volume = docker("volume", "create", f"w11term-live-activity-{uuid.uuid4().hex}")
+                cleanup.callback(docker, "volume", "rm", live_volume)
+                await_volume(live_volume)
+                assert follower.poll() is None
+            finally:
+                follower.terminate()
+                try:
+                    follower.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    follower.kill()
+                    follower.wait()
 
 
 def check_attached_network(container, peer):

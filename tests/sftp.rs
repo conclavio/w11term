@@ -1295,6 +1295,63 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if self.root.join("docker-activity-live-output").is_file()
+            && let Ok(command) = std::str::from_utf8(command)
+            && let Some(window) = ["15m", "1h", "24h"].into_iter().find(|window| {
+                command.starts_with(&format!(
+                    "exec env LC_ALL=C docker events --since={window} --format "
+                ))
+            })
+        {
+            if command.contains("--until")
+                || command.contains("--filter")
+                || !command.contains(r#"index .Actor.Attributes "name""#)
+                || command.contains("{{json .Actor.Attributes}}")
+            {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            trace_live_log(&self.root, &format!("activity-follow {c} {window}"))?;
+            s.channel_success(c)?;
+            let root = self.root.clone();
+            let output = root.join("docker-activity-live-output");
+            let replay = fs::read(root.join("docker-activity"))?;
+            let handle = s.handle();
+            tokio::spawn(async move {
+                let closed = format!("close {c}");
+                let Ok(mut lines) = fs::read(&output) else {
+                    return;
+                };
+                let mut sent = lines.len();
+                let mut first = replay;
+                first.push(b'\n');
+                first.append(&mut lines);
+                if handle.data(c, first).await.is_err() {
+                    return;
+                }
+                let _ = tokio::time::timeout(Duration::from_secs(45), async {
+                    loop {
+                        if fs::read_to_string(root.join("live-log-trace"))
+                            .is_ok_and(|trace| trace.lines().any(|line| line == closed))
+                        {
+                            break;
+                        }
+                        if let Ok(bytes) = fs::read(&output)
+                            && let Some(extra) = bytes.get(sent..).filter(|extra| !extra.is_empty())
+                        {
+                            if handle.data(c, extra.to_vec()).await.is_err() {
+                                break;
+                            }
+                            sent = bytes.len();
+                        }
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                })
+                .await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if self.root.join("docker-events-mode").is_file()
             && let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("LC_ALL=C docker events --since=")

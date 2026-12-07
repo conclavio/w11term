@@ -304,6 +304,7 @@ pub enum Action {
     DockerCatalog(Arc<()>, docker_catalog::Edit),
     OpenDockerActivity(Arc<()>),
     DockerActivity(Arc<()>, docker_activity::Edit),
+    FollowDockerActivity(Arc<()>),
     OpenComposeLogs(Arc<()>, String),
     Log(Arc<()>, InventoryTarget),
     Inspect(Arc<()>, InventoryTarget),
@@ -2350,6 +2351,9 @@ impl TerminalApp {
         if let Action::Document(visit, log::Action::StartFollow) = &action {
             return self.follow_health_log(visit, ctx);
         }
+        if let Action::FollowDockerActivity(visit) = &action {
+            return self.follow_docker_activity(visit, ctx);
+        }
         if let Action::OpenUnitFile(visit, path) = &action {
             return self.open_health_unit_file(visit, path, ctx);
         }
@@ -2884,7 +2888,7 @@ impl TerminalApp {
                     log.update(&visit, action, ctx);
                 }
             }
-            Action::SaveOomEvidence(_) => (),
+            Action::SaveOomEvidence(_) | Action::FollowDockerActivity(_) => (),
             Action::Finished(ticket, result) => {
                 let Some(pending) = browser
                     .pending
@@ -3213,6 +3217,36 @@ impl TerminalApp {
         }
     }
 
+    fn follow_docker_activity(&mut self, visit: &Arc<()>, ctx: &ComponentContext<Self>) {
+        let Some((browser, connection)) =
+            self.health.inventory.as_ref().zip(self.health.connection)
+        else {
+            return;
+        };
+        let Some(window) = browser
+            .docker_activity
+            .as_ref()
+            .filter(|_| browser.inspection.is_none())
+            .and_then(|activity| activity.follow_window(visit, browser.pending()))
+        else {
+            return;
+        };
+        let result = self
+            .health_log_session()
+            .filter(|session| session.pane_id == connection.pane)
+            .context("The selected SSH pane changed")
+            .and_then(|session| session.health_target(connection.generation))
+            .map(|target| target.follow_docker_activity(window));
+        if let Some(activity) = self
+            .health
+            .inventory
+            .as_mut()
+            .and_then(|browser| browser.docker_activity.as_mut())
+        {
+            activity.start_follow(result, ctx);
+        }
+    }
+
     pub(super) fn reconcile_inventory(
         &mut self,
         connection: Connection,
@@ -3223,6 +3257,9 @@ impl TerminalApp {
         };
         if let Some(log) = &mut browser.log {
             log.poll_follow();
+        }
+        if let Some(activity) = &mut browser.docker_activity {
+            activity.poll_follow();
         }
         let Some(request) = browser.next_request() else {
             return;
@@ -3247,6 +3284,8 @@ impl TerminalApp {
                     timers.finish(&request, Err(error.to_string()));
                 } else if let Some(disk_usage) = &mut browser.docker_disk_usage {
                     disk_usage.finish(&request, Err(error.to_string()));
+                } else if let Some(activity) = &mut browser.docker_activity {
+                    activity.finish(&request, Err(error.to_string()));
                 } else if let Some(configuration) = &mut browser.compose_configuration {
                     configuration.finish(Err(error.to_string()));
                 } else if loading_boots {

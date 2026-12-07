@@ -1033,7 +1033,45 @@ try {
     $null = Wait-Until 'refresh obtains the newly selected time window' {
         Find-Element "0 of 0 retained events${dot}Last 24 hours"
     }
+    $activityOutput = Join-Path $fixture 'docker-activity-live-output'
+    Click-Docker 'Follow Docker activity'
+    $activityChannel = Wait-Until 'live activity opens a distinct channel for the selected window' {
+        $entry = Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'activity-follow * 24h' } | Select-Object -First 1
+        if ($entry) { $entry.Split(' ')[1] }
+    }
+    Assert-LiveShell 'shell-during-docker-activity-follow/'
+    $null = Wait-Until 'the replay replaces the empty snapshot and keeps the current filter' {
+        (Find-Element 'Following Docker activity') -and (Find-Element '1 of 28 captured events') -and
+            (Find-Element 'Inspect container web-shadow' $button)
+    }
+    $activityFilter = Wait-Until 'live activity remains searchable' { Find-Element 'Filter Docker activity' }
+    $activityFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('edge-live')
+    $liveEvent = '{"id":"edge-live","kind":"network","action":"connect","scope":"local","time":1782864310,"time_nano":1782864310000000000}'
+    [IO.File]::AppendAllText($activityOutput, $liveEvent.Substring(0, 26))
+    Assert-LiveShell 'shell-with-fragmented-docker-event/'
+    if (Find-Element "network${dot}edge-live") { throw 'An incomplete event arrived in the timeline' }
+    [IO.File]::AppendAllText($activityOutput, $liveEvent.Substring(26) + "`nmalformed docker event`n")
+    $null = Wait-Until 'the same stream renders a new complete event once and reports a malformed record' {
+        (Find-Element '1 of 29 captured events') -and (Find-Element "network${dot}edge-live") -and
+            (Find-Element 'Some Docker events were dropped or could not be read.')
+    }
+    Click-Docker 'Pause Docker activity'
+    Wait-LiveLogClose $followTrace $activityChannel
+    $null = Wait-Until 'paused Docker activity keeps the captured data and filter' {
+        (Find-Element 'Docker activity paused') -and (Find-Element '1 of 29 captured events')
+    }
+    Click-Docker 'Follow Docker activity'
+    $restartedActivityChannel = Wait-Until 'resuming activity opens a fresh live stream' {
+        $entries = @(Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'activity-follow * 24h' })
+        if ($entries.Count -eq 2) { $entries[-1].Split(' ')[1] }
+    }
+    [IO.File]::AppendAllText($activityOutput, $liveEvent.Replace('edge-live', 'edge-live-resumed') + "`n")
+    $null = Wait-Until 'new stream replay does not add duplicate rows' {
+        (Find-Element 'Following Docker activity') -and (Find-Element '2 of 30 captured events') -and
+            (Find-Element "network${dot}edge-live-resumed")
+    }
     Click-Docker 'Back to containers'
+    Wait-LiveLogClose $followTrace $restartedActivityChannel
     $null = Wait-Until 'leaving activity preserves the original container filter' { Find-Element '1 of 5 containers' }
     $volumeCatalogMode = Join-Path $fixture 'docker-volumes-mode'
     if (Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'volumes-list *' }) {
