@@ -549,46 +549,6 @@ impl Options {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn approval_escapes_layout_controls_in_paths_and_argv_without_rewriting_the_launch() {
-        let options = CpuLaunchOptions {
-            program: "/jobs/a\u{2028}worker\u{200b}".into(),
-            directory: "/work/a\u{2029}dir\u{2069}end\u{00ad}".into(),
-            arguments: [
-                "left\u{202e}right",
-                r"left\u{202e}right",
-                "one\u{2028}\u{2029}two",
-                "tag\u{200b}\u{e0061}",
-                r"tag\u{200b}\u{e0061}",
-                "quote\" and\nnewline",
-            ]
-            .map(str::to_owned)
-            .into(),
-            seconds: 5,
-            frequency: 99,
-            call_graph: CpuCallGraph::Fp,
-        };
-        options.validate().unwrap();
-        let raw = serde_json::to_vec(&options).unwrap();
-        let [program, directory, arguments] =
-            launch_review(&options.program, &options.directory, &options.arguments);
-        assert_eq!(program, r#"Executable "/jobs/a\u{2028}worker\u{200b}""#);
-        assert_eq!(
-            directory,
-            r#"Working directory "/work/a\u{2029}dir\u{2069}end\u{ad}""#
-        );
-        assert_eq!(
-            arguments,
-            r#"Arguments ["left\u{202e}right","left\\u{202e}right","one\u{2028}\u{2029}two","tag\u{200b}\u{e0061}","tag\\u{200b}\\u{e0061}","quote\" and\nnewline"]"#
-        );
-        assert_eq!(serde_json::to_vec(&options).unwrap(), raw);
-    }
-}
-
 fn send(action: Action) -> Message {
     message(ViewerAction::Capture(action))
 }
@@ -917,5 +877,45 @@ impl TerminalApp {
             },
             rejected,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn approval_escapes_layout_controls_in_paths_and_argv_without_rewriting_the_launch() {
+        let options = CpuLaunchOptions {
+            program: "/jobs/a\u{2028}worker\u{200b}".into(),
+            directory: "/work/a\u{2029}dir\u{2069}end\u{00ad}".into(),
+            arguments: [
+                "left\u{202e}right",
+                r"left\u{202e}right",
+                "one\u{2028}\u{2029}two",
+                "tag\u{200b}\u{e0061}",
+                r"tag\u{200b}\u{e0061}",
+                "quote\" and\nnewline",
+            ]
+            .map(str::to_owned)
+            .into(),
+            seconds: 5,
+            frequency: 99,
+            call_graph: CpuCallGraph::Fp,
+        };
+        options.validate().unwrap();
+        let raw = serde_json::to_vec(&options).unwrap();
+        let [program, directory, arguments] =
+            launch_review(&options.program, &options.directory, &options.arguments);
+        assert_eq!(program, r#"Executable "/jobs/a\u{2028}worker\u{200b}""#);
+        assert_eq!(
+            directory,
+            r#"Working directory "/work/a\u{2029}dir\u{2069}end\u{ad}""#
+        );
+        assert_eq!(
+            arguments,
+            r#"Arguments ["left\u{202e}right","left\\u{202e}right","one\u{2028}\u{2029}two","tag\u{200b}\u{e0061}","tag\\u{200b}\\u{e0061}","quote\" and\nnewline"]"#
+        );
+        assert_eq!(serde_json::to_vec(&options).unwrap(), raw);
     }
 }
