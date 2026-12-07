@@ -67,8 +67,15 @@ struct Peer {
 impl server::Handler for Peer {
     type Error = anyhow::Error;
 
-    async fn auth_publickey(&mut self, user: &str, key: &PublicKey) -> Result<server::Auth> {
-        if self.user_certificate.is_none() && user == USERS[self.index] && key == &self.identity {
+    async fn auth_publickey(
+        &mut self,
+        user: &str,
+        key: server::VerifiedPublicKey<'_>,
+    ) -> Result<server::Auth> {
+        if self.user_certificate.is_none()
+            && user == USERS[self.index]
+            && key.public_key == &self.identity
+        {
             self.seen.lock().unwrap().push(Seen::Auth(self.index));
             Ok(server::Auth::Accept)
         } else {

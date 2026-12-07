@@ -29,7 +29,7 @@ wezterm-term = { path = "vendor/wezterm-term" }
 wezterm-bidi = { git = "https://github.com/wezterm/wezterm", rev = "e2a98e1b8af156988ad0ac778658ac27b60a55fb" }
 termwiz = { git = "https://github.com/wezterm/wezterm", rev = "e2a98e1b8af156988ad0ac778658ac27b60a55fb" }
 wezterm-input-types = { git = "https://github.com/wezterm/wezterm", rev = "e2a98e1b8af156988ad0ac778658ac27b60a55fb" }
-russh = { version = "0.63.1", default-features = false, features = ["ring"] }
+russh = { version = "0.65.4", default-features = false, features = ["ring"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "fs", "signal"] }
 windows-reactor = "=0.100.0"
 windows-canvas = { version = "=0.100.0", default-features = false, features = ["reactor"] }
